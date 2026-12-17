@@ -97,7 +97,7 @@ import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
     LIVE_MARKER_MAX_AFTER_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    markerTimingStatus, markerFallbackNote, type FocusDetectCounters, type MarkerObserverSnapshot,
+    markerTimingStatus, markerFallbackNote, focusDeliverySignal, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
 import { JourneyFeedbackFence } from './feedbackFence';
@@ -107,7 +107,7 @@ import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type Edit
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
 import { observeActive } from './rwtNumericActive';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
-import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import { FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, readTargetInPage, type FocusSet, type SessionRow, type TargetRead } from './rwtFocusSameTarget';
 import {
     LEGACY_PHRASE, PROGRESS_FORMULA, REPEAT_METRIC_ROW, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
@@ -278,6 +278,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         generations: CoachingGenerationTap;
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
         coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
+        coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     } = { product: null, status: null, requests: 0, acceptedVersions: null, reason: null, reasonRead: null, generations };
     // J3.b (PO 2026-11-29): a fixture with a versioned rubric is judged by the bot from the served meaning model.
     // Exact-text review packets only for a checksum-verified SYNTHETIC fixture (review of #2015).
@@ -290,6 +291,15 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
                 suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input,
                 questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+        } };
+    }
+    if (coachingReviewMode({ key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 }, coachingRubric) === 'review_only') {
+        // No rubric, synthetic fixture (the full Focus take): the real input and output still go to the 1-day review artifact.
+        coaching.coachingReview = { record: (input) => {
+            writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
+                suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: REVIEW_ONLY_RUBRIC, input,
+                questions: { none: true }, scores: null, rows: [], stage: 'base',
             }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
         } };
     }
@@ -348,27 +358,32 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     })(press);
     let coachingCapture: ReturnType<typeof createCoachingTakeCapture> | null = null;
     // AHT-02/03 same-target-repeat: owner-scoped, never-thrown reads (a failed read is 'error' and holds the row).
-    const readFocusSource = async (id: string): Promise<SessionRow | null | 'error'> => {
+    // `ai_suggestions` is read only for the coaching-off and coaching-provenance rows; the same-target oracle never uses it.
+    const readFocusSource = async (id: string): Promise<(SessionRow & { ai_suggestions?: unknown }) | null | 'error'> => {
         if (!admin) return 'error';
         const { data, error } = await admin.from('sessions').select('id,user_id,product,ai_suggestions,status,transcript_state')
             .eq('id', id).eq('user_id', owner.uid).maybeSingle().then((r) => r, () => ({ data: null, error: { code: 'threw' } }));
-        return error ? 'error' : (data as SessionRow | null) ?? null;
+        return error ? 'error' : (data as (SessionRow & { ai_suggestions?: unknown }) | null) ?? null;
     };
-    // The product's own Focus set for a saved take (savedFocusPointsCoverage.ts): newest objective session, its brief and points.
+    // The product's own Focus set for a saved take (savedFocusPointsCoverage.ts): newest objective session, its brief and points,
+    // and (R3 #2187) each point's saved verdict, read here independently so the oracle derives the saved action itself.
     const readFocusSet = async (id: string): Promise<FocusSet | null | 'error'> => {
         if (!admin) return 'error';
         try {
-            const { data: os, error: osErr } = await admin.from('objective_session').select('brief_id').eq('source_session_id', id).eq('user_id', owner.uid)
+            const { data: os, error: osErr } = await admin.from('objective_session').select('id,brief_id').eq('source_session_id', id).eq('user_id', owner.uid)
                 .order('created_at', { ascending: false }).limit(1).maybeSingle();
             if (osErr) return 'error';
             if (!os) return null;
             const briefId = os.brief_id as string;
-            const [{ data: brief, error: bErr }, { data: pts, error: pErr }] = await Promise.all([
+            const [{ data: brief, error: bErr }, { data: pts, error: pErr }, { data: ev, error: eErr }] = await Promise.all([
                 admin.from('objective_brief').select('project_id,event_goal').eq('id', briefId).eq('user_id', owner.uid).maybeSingle(),
-                admin.from('objective_brief_point').select('label,sort_order').eq('brief_id', briefId).eq('user_id', owner.uid).order('sort_order', { ascending: true }),
+                admin.from('objective_brief_point').select('id,label,sort_order').eq('brief_id', briefId).eq('user_id', owner.uid).order('sort_order', { ascending: true }),
+                admin.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', os.id as string).eq('user_id', owner.uid),
             ]);
-            if (bErr || pErr || !brief || typeof brief.project_id !== 'string' || typeof brief.event_goal !== 'string') return 'error';
-            return { briefId, projectId: brief.project_id, topic: brief.event_goal, labels: (pts ?? []).map((p) => p.label as string) };
+            if (bErr || pErr || eErr || !brief || typeof brief.project_id !== 'string' || typeof brief.event_goal !== 'string') return 'error';
+            const verdictOf = new Map((ev ?? []).map((r) => [r.brief_point_id as string, r.verdict as string]));
+            return { briefId, projectId: brief.project_id, topic: brief.event_goal, labels: (pts ?? []).map((p) => p.label as string),
+                verdicts: (pts ?? []).map((p) => verdictOf.get(p.id as string) ?? null) };
         } catch { return 'error'; }
     };
     let claimed = false;
@@ -682,7 +697,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 { rows: before.statuses.length });
             await railStateRows(page, receipt, points.length, 'before');
             // #1593 case 3: arm BEFORE preparePrivateModelIfPrompted, which can itself start the take.
-            const armed = await armMarkerObserver(page, points.length);
+            const armed = await armMarkerObserver(page, points.length, true);
             markerToken = armed.token;
 
             const acquisitionStarted = Date.now();
@@ -774,7 +789,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         invokedAtMs: binding.invokedAtMs, armedAtMs: sealed.armedAtMs, frozenAtMs: sealed.frozenAtMs ?? 'none',
                         boundsMs: sealed.observations.map((o) => `${o.point}:${o.status}:${o.afterMs - origin}..${o.observedAtMs - origin}`).join(','),
                         observations: sealed.observations.length, railGenerations: sealed.railGenerations, rejected: sealed.rejected.length, polledFirstSec,
-                        ...focusDetectEvidence, markerFallback: markerFallbackNote(focusDetect, status === 'PASS'),
+                        ...focusDetectEvidence, ...focusDeliverySignal(sealed, origin), markerFallback: markerFallbackNote(focusDetect, status === 'PASS'),
                         pendingSeenMs: (sealed.pendingSeenAtMs ?? []).map((t) => (t === null ? 'none' : String(t - origin))).join(',') });
             }
             // Runbook v12: red "Not detected" is a FINAL, after-Stop verdict only — never during speech.
@@ -1159,22 +1174,21 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             repeatSessionId = again.savedSessionId;
             // #1258 / #1537: every session this journey saved (its take + the Practice-again take) is marked Focus Points.
             await productMarkerRows(receipt, admin as never, owner.uid, 'focus_points', [persistedId, again.savedSessionId]);
-            // Judge: the shown target, its retention after the repeat (harness boundary) and the repeat's Focus set.
-            // #1897 Codex P2 (ccca307): with coaching off or saving off there is no saved coaching target to practise, so the
-            // repeat must show none and still save under the first take's Focus set.
+            // Judge: the shown target against the saved action derived from the first take's saved results, that action kept
+            // after the repeat, and the repeat's Focus set.
+            // R3 #2176 (Sam, #2187): the target is the take's saved action, so it applies with AI coaching off too. Only with
+            // saving off is there no saved take to practise: then the repeat must show none and still save under the same set.
             const repeatMode = reviewModeOf(consent);
-            if (repeatMode === 'coaching_off_saved' || repeatMode === 'saving_off') {
+            if (repeatMode === 'saving_off') {
                 const repeatFocus = repeatSessionId ? await readFocusSet(repeatSessionId).then((f) => f === 'error' || f === null ? f : { briefId: f.briefId, labels: f.labels }) : null;
                 const offRepeat = offRepeatVerdict({ sourceId: persistedId, repeatSessionId, reads: targetReads,
                     sourceFocus: sameTargetSet === 'error' || sameTargetSet === null ? sameTargetSet : { briefId: sameTargetSet.briefId, labels: sameTargetSet.labels }, repeatFocus });
                 receipt.row(FOCUS_OFF_REPEAT_ROW, offRepeat.verdict, offRepeat.detail, { reason: offRepeat.reason, reviewMode: repeatMode, reads: targetReads.length });
                 return;
             }
-            const firstWitness = coachingCapture.get(persistedId);
             const sameTarget = focusSameTargetVerdict({
                 ownerId: owner.uid, source: sameTargetSource, sourceFocus: sameTargetSet, reads: targetReads,
-                sourceAfter: await readFocusSource(persistedId), repeatSessionId,
-                authority: 'take' in firstWitness ? firstWitness.take.authorityReceipt as never : null,
+                sourceFocusAfter: await readFocusSet(persistedId), repeatSessionId,
                 repeatFocus: repeatSessionId ? await readFocusSet(repeatSessionId).then((f) => f === 'error' || f === null ? f : { briefId: f.briefId, labels: f.labels }) : null,
             });
             receipt.row(FOCUS_SAME_TARGET_ROW, sameTarget.verdict, sameTarget.detail, sameTarget.evidence);

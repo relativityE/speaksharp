@@ -86,6 +86,13 @@ describe('coaching', () => {
     const saved = savedCoaching(stored);
     expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: 'Slow down.' })).toBe(false);
     expect(coachingShownAsSaved(saved, { well: null, next: null })).toBe(false);
+    // #2187: the take's saved action stands in place of the AI's step, which must then be absent; the action must be this take's.
+    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null, nextActionSession: 'take-1' }, 'take-1')).toBe(true);
+    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: 'Pause before key points.', nextActionSession: 'take-1' }, 'take-1')).toBe(false);
+    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null, nextActionSession: 'take-2' }, 'take-1')).toBe(false);
+    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null, nextActionSession: 'take-1' })).toBe(false);
+    expect(coachingShownAsSaved(saved, { well: 'Different.', next: null, nextActionSession: 'take-1' }, 'take-1')).toBe(false);
+    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null })).toBe(false);
   });
   it.each([
     ['nothing stored', null],

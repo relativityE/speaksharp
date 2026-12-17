@@ -52,7 +52,7 @@ test('J7.a reproduction: an ordinary leg killed at its deadline says so (budget:
     const seen={};
     const r=await runHostedOrdinary(await input(t,'J7.a',killedAtDeadline(seen)));
     // 12-12 ran this leg at the 450 s launcher default; it now launches with its own budget (ordinary-browser-budget.cjs).
-    assert.equal(seen.timeout,3_135_000,'J7.a launches with its own budget, not the 450 s default');
+    assert.equal(seen.timeout,3_191_000,'J7.a launches with its own budget, not the 450 s default');
     const out=publishOrdinary(r);
     // Unchanged: the same refusal, nothing executed, cleanup not run, no leg bound, so next-safe still stops.
     assert.deepEqual([out.executed,out.cleanup,out.reason,out.legs],[false,'not-run','run-owned-browser-ended-without-proof',{}]);

@@ -3,7 +3,7 @@
 // Inputs must come from the verified parent/supervisor and the reviewed guard,
 // not a child step result or a caller-supplied attestation.
 const SHA = /^[a-f0-9]{64}$/;
-const KINDS = new Set(['signup', 'start', 'save', 'coaching', 'lease']);
+const KINDS = new Set(['signup', 'start', 'save', 'coaching', 'lease', 'account']);
 const FAULTS = new Set(['request-lost', 'response-lost']);
 const hold = (reason) => ({ verdict: 'HOLD', reason });
 
@@ -19,6 +19,13 @@ function plannedDrop(fault, event) {
         && event.terminal?.attempt === event.attempt && event.terminal.backendConfirmed === true
         && event.terminal.savedRowCount === 1 && event.terminal.pageAnswered === false;
     return false;
+}
+
+/** Sam, 15 Dec: an ended response proves the request ended, not that the write settled. The guard marks only a complete 2xx. */
+function saveEnded(event) {
+    const t = event.terminal;
+    return t?.attempt === event.attempt && t.settledBy === 'durable-oracle' && t.backendConfirmed === false
+        && Number.isInteger(t.status) && t.status >= 200 && t.status < 300;
 }
 
 function decideJ4aWriters(expected, supervisor, journal) {
@@ -42,8 +49,11 @@ function decideJ4aWriters(expected, supervisor, journal) {
         }
         // A local abort or socket "finish" is not server completion. A terminal
         // witness must be produced by the reviewed endpoint-specific oracle.
-        if (event.decision !== 'forwarded' || event.upstreamStarted !== true
-            || event.terminal?.attempt !== event.attempt || event.terminal?.backendConfirmed !== true)
+        if (event.decision !== 'forwarded' || event.upstreamStarted !== true || event.terminal?.attempt !== event.attempt)
+            return hold('backend-write-unresolved');
+        // A save is a stopped writer once its own response ended with a 2xx (the request is over). That is not proof the take
+        // was saved: the parent's takes read settles every such save before PASS (j4a-save-witness.cjs, decideTakes).
+        if (event.kind === 'save' ? !saveEnded(event) : event.terminal.backendConfirmed !== true)
             return hold('backend-write-unresolved');
     }
     if (drops !== 1) return hold('planned-drop-unproven');
@@ -69,4 +79,4 @@ function readJ4aStoppedWriters(token, expected) {
     return proof && proof.binding === expected.binding && proof.runId === expected.runId && proof.owner === expected.owner ? proof : null;
 }
 
-module.exports = { decideJ4aWriters, verifyJ4aStoppedWriters, readJ4aStoppedWriters };
+module.exports = { decideJ4aWriters, saveEnded, verifyJ4aStoppedWriters, readJ4aStoppedWriters };

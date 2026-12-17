@@ -78,10 +78,10 @@ test('a job missing from needs, or with a blank result, is unproven even with a 
 });
 
 // ---- run(): find this run's own claim on the issuer's state commit, then write once ----
-function stateApi(claims, { calls = [] } = {}) {
+function stateApi(claims, { calls = [], paths = [], writes = [], itemOverrides = [], blobOverrides = [] } = {}) {
     const HEAD = '1'.repeat(40), TREE0 = '2'.repeat(40), TREE1 = '3'.repeat(40), NEW = '4'.repeat(40);
     const blobs = Object.fromEntries(claims.map((c, i) => [String(i + 5).repeat(40), c]));
-    const tree = Object.entries(blobs).map(([sha, c]) => ({ path: `occurrence/${c.slot.slice(0, 10)}.json`, type: 'blob', sha }));
+    const tree = Object.entries(blobs).map(([sha, c], i) => ({ path: paths[i] ?? `occurrence/${c.slot.slice(0, 10)}.json`, type: 'blob', sha, ...itemOverrides[i] }));
     let patched = false;
     return { calls, api: async (method, endpoint, body) => {
         calls.push(method);
@@ -90,8 +90,8 @@ function stateApi(claims, { calls = [] } = {}) {
         if (endpoint.endsWith(`/git/commits/${HEAD}`)) return { sha: HEAD, tree: { sha: TREE0 } };
         if (endpoint.includes(`/git/trees/${TREE0}`)) return { sha: TREE0, truncated: false, tree };
         const m = /\/git\/blobs\/([0-9a-f]{40})$/.exec(endpoint);
-        if (m) return { sha: m[1], encoding: 'base64', content: Buffer.from(JSON.stringify(blobs[m[1]])).toString('base64') };
-        if (method === 'POST' && endpoint.endsWith('/git/trees')) return { sha: TREE1 };
+        if (m) return { sha: m[1], encoding: 'base64', content: Buffer.from(JSON.stringify(blobs[m[1]])).toString('base64'), ...blobOverrides[Object.keys(blobs).indexOf(m[1])] };
+        if (method === 'POST' && endpoint.endsWith('/git/trees')) { writes.push(...body.tree); return { sha: TREE1 }; }
         if (method === 'POST' && endpoint.endsWith('/git/commits')) return { sha: NEW, tree: { sha: TREE1 }, parents: [{ sha: HEAD }] };
         if (method === 'PATCH') { patched = true; return {}; }
         throw Error(`unexpected ${method} ${endpoint}`);
@@ -122,4 +122,51 @@ test('run() writes nothing on attempt 2, unreadable needs, or a missing or ambig
         assert.deepEqual({ written: r.written, reason: r.reason }, { written: false, reason });
         assert.ok(s.calls.every(m => m === 'GET'));
     }
+});
+
+test('manual writer uses its own run key without accepting a mismatched or duplicate authority', async () => {
+    const root = artifacts();
+    const ownPath = 'occurrence/2026-12-14-run-700.json';
+    const neighbor = { ...claim, runId: '701' };
+    const writes = [];
+    const otherPath = 'occurrence/2026-12-14-run-701.json';
+    const good = stateApi([claim, neighbor], { paths: [ownPath, otherPath], writes });
+    const result = await run(env(root), { api: good.api });
+    assert.equal(result.written, true, JSON.stringify(result));
+    assert.deepEqual(writes.map((w) => w.path), ['cleanup/2026-12-14-run-700.json']);
+
+    const badCases = [
+        [[neighbor], [ownPath]],
+        [[claim], [otherPath]],
+        [[{ ...claim, attempt: 2 }], [ownPath]],
+        [[{ ...claim, slot: '2026-12-15T03:00:00Z' }], [ownPath]],
+        [[claim, claim], [ownPath, 'occurrence/2026-12-14.json']],
+        [[claim, claim], [ownPath, ownPath]],
+        [[neighbor, claim], [ownPath, 'occurrence/2026-12-14.json']],
+    ];
+    for (const [claims, paths] of badCases) {
+        const bad = stateApi(claims, { paths });
+        assert.deepEqual(await run(env(root), { api: bad.api }),
+            { written: false, reason: 'nightly-cleanup-own-claim-unverified' });
+        assert.ok(bad.calls.every(m => m === 'GET'));
+    }
+
+    // Even if a valid legacy date claim exists, never use it to override an unusable run-keyed claim.
+    const corrupt = [
+        { itemOverrides: [{ type: 'tree' }] },
+        { itemOverrides: [{ sha: 'unreadable-sha' }] },
+        { blobOverrides: [{ sha: '9'.repeat(40) }] },
+        { blobOverrides: [{ encoding: 'utf-8' }] },
+        { blobOverrides: [{ content: Buffer.from('{').toString('base64') }] },
+    ];
+    for (const shape of corrupt) {
+        const bad = stateApi([claim, claim], { paths: [ownPath, 'occurrence/2026-12-14.json'], ...shape });
+        assert.deepEqual(await run(env(root), { api: bad.api }),
+            { written: false, reason: 'nightly-cleanup-own-claim-unverified' });
+        assert.ok(bad.calls.every(m => m === 'GET'));
+    }
+
+    const incomplete = await run(env(artifacts({ 'ordinary-j7-c': { cleanup: 'unverified' } })),
+        { api: stateApi([claim], { paths: [ownPath] }).api });
+    assert.equal(incomplete.legs['J7.c'].cleanup, 'unproven');
 });

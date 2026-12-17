@@ -10,8 +10,10 @@
 //     proxy calls sent() after its upstream forward, and lost on failed() or if neither is ever called.
 // Teardown is not here: the product's own deletion needs an emailed link, so cleanup is the parent's (decision with Sam).
 const { guardedSignup } = require('./guarded-signup.cjs');
+const { j4Case } = require('./j4-cases.cjs');
 
-const LEG = 'J4.a';
+/** J4.a's leg, kept for callers that only ever ran AHT-05. The routes below take the leg from the bound case. */
+const LEG = j4Case('AHT-05').leg;
 const RUN_OWNED_PREFIX = 'rwt-journey-';
 const fail = (code, why) => Object.assign(new Error(`${code}: ${why}`), { code });
 
@@ -43,16 +45,18 @@ function j4aGuardedRoutes(cap, { identity, domain, configuredDomain, factory }) 
         throw fail('NOT_RUN', 'no bound J4.a capability: nothing on the page may be touched');
     if (!identity || typeof identity.runId !== 'string' || identity.attempt !== 1)
         throw fail('NOT_RUN', 'no bound run identity for the reservation email');
+    let leg;
+    try { leg = j4Case(identity.caseId).leg; } catch { throw fail('NOT_RUN', 'the bound identity names no supervised J4 case'); }
     const signUpGuarded = guardedSignup({
         prefix: RUN_OWNED_PREFIX, runId: identity.runId, runAttempt: String(identity.attempt), domain, configuredDomain, factory,
-        createAccount: (leg, lookupRef, send, options) => {
-            if (leg !== LEG) throw fail('NOT_RUN', 'the J4.a capability creates only the J4.a account');
+        createAccount: (asked, lookupRef, send, options) => {
+            if (asked !== leg) throw fail('NOT_RUN', 'the J4 capability creates only its own case\'s account');
             return cap.createAccount(lookupRef, send, options);
         },
     });
     return Object.freeze({
         /** Resolves { created: true, account, email } or { created: false, reason }; never retries. */
-        signUp: (page) => signUpGuarded(page, LEG),
+        signUp: (page) => signUpGuarded(page, leg),
         async pressStart(click) {
             if (typeof click !== 'function') throw fail('NOT_RUN', 'no Start click to guard');
             const r = await cap.send('starts', async () => { await click(); return null; });

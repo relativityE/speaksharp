@@ -77,7 +77,7 @@ describe('Private v2 STT evidence consolidation', () => {
 
 describe('normalizer artifact generation remains credentialless and isolated from release STT evidence', () => {
     it('preserves exactly the normalizer producer footprint and the pinned-upload recipe', () => {
-        const legacy = read('product_release/archive/workflows/generate-normalizer-goldens.yml');
+        const legacy = read('product_release/evidence/retained/workflow-contracts/generate-normalizer-goldens.yml');
         const action = '.github/actions/generate-normalizer-goldens/action.yml';
         expect(existsSync('.github/workflows/generate-normalizer-goldens.yml')).toBe(false);
         expect(workflow.on.push.paths).toEqual(legacy.on.push.paths.map(path =>

@@ -1,13 +1,13 @@
 diff --git a/tools/cloud-test/config/test-config.v1.json b/tools/cloud-test/config/test-config.v1.json
-index 416361e1a19a8d88e6b4bc6206ed85ce51dc0ac0..036bdcb60265054cde48603bd27f20dae6aa1ce2 100644
+index c54797b..f02a805 100644
 --- a/tools/cloud-test/config/test-config.v1.json
 +++ b/tools/cloud-test/config/test-config.v1.json
 @@ -6,7 +6,7 @@
    "note": "Active fail-closed receiver for the reviewed retained four-file aggregate. Current request, served-release identity, journal head and reconciliation remain occurrence-bound runtime evidence and are never admitted from this retained bundle."
   },
    "schema": "speaksharp.cloud-test.config.v1",
--  "configVersion": "1.4.3",
-+  "configVersion": "1.4.4",
+-  "configVersion": "1.4.6",
++  "configVersion": "1.4.7",
    "workflowVersion": "1.5.0",
    "target": {
      "url": "https://speaksharp-public.vercel.app",
@@ -15,23 +15,23 @@ index 416361e1a19a8d88e6b4bc6206ed85ce51dc0ac0..036bdcb60265054cde48603bd27f20da
    ],
    "harness": {
      "packetDir": "tools/cloud-test/harness",
--    "expectedCodeManifestSha256": "023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81",
+-    "expectedCodeManifestSha256": "675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179",
 -    "note": "r15 candidate hash, pending Product Owner approval. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
-+    "expectedCodeManifestSha256": "47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466",
++    "expectedCodeManifestSha256": "2d3773c8dfc6426b12b4a649f61b191a64974ddc0ca5daa8937f71634669fec6",
 +    "note": "r15 J4.a candidate hashes for offline CI; no live execution, package approval, or compatibility grant follows. Vendor the packet (README section 3); the execute job recomputes CODE.sha256 and refuses to run on any difference. Changing this value is a versioned config change.",
      "planBuilder": "tools/cloud-test/harness-adapter/build_plan.py",
--    "expectedPacketManifestSha256": "c666aad6614966443447596bf475841369a2403790cbe5f1d95cbf6e06c077b7"
-+    "expectedPacketManifestSha256": "ecc42283d909f33c5353832da9e74c16b6bfff0a833dcc022452c4d0e4589ec5"
+-    "expectedPacketManifestSha256": "d52b57bd535864b9de0c72362d32f985553f883d45df96e866002229def42261"
++    "expectedPacketManifestSha256": "1066d6e5655ab1a024d5b6e1864f7a6cf20e4a5bb7016dbc3376a9ecf7b0e90c"
    },
    "credentials": {
      "note": "Names only. The GitHub control plane (preflight and report) uses NO credentials and its workflow references none. The credentials below exist only in the run environment (the Claude task environment where the harness admission accepts the runtime attestation), and each stage receives only what it needs. Values are never written to this package.",
 diff --git a/tools/cloud-test/harness/PACKET-MANIFEST.sha256 b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
-index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06046ee48b 100644
+index d03cf42..26e3b79 100644
 --- a/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 +++ b/tools/cloud-test/harness/PACKET-MANIFEST.sha256
 @@ -1,4 +1,4 @@
--023819883f1e4f262db00c2d96f74b00bab36243df3f6e56e190e6cad131bb81  bundle/CODE.sha256
-+47ceba3a9b34d3c0984cc50d94a7a0dc14d81881a833b3033f5080adf16b4466  bundle/CODE.sha256
+-675185919a59955e2251a4706368c6132bf19b0a08be21d0a345f00ece432179  bundle/CODE.sha256
++2d3773c8dfc6426b12b4a649f61b191a64974ddc0ca5daa8937f71634669fec6  bundle/CODE.sha256
  61e4f0d2868a2a7ee77cdaa4d13a4a27cb7e60cdf0fa0c23c25353e090b798ff  bundle/config/admission.TEMPLATE.json
  373a1d00e902f6224dec9f841448f58fe16fd8fc68de782c778c30d7a735351b  bundle/config/campaign-plan.TEMPLATE.json
  17d6a2b1220aa08ea86ede35a4198a4dbedd61f63926b9c738f7478bd61ee347  bundle/config/cases/AHT-01.TEMPLATE.json
@@ -39,8 +39,8 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  bundle/config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  bundle/config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  bundle/config/provider-contract-evidence.TEMPLATE.json
--e25c0dcdbecc4639743df492e3080d85fa007341ba86b9a8563f09edabe09c48  bundle/config/reviewed-steps.EXAMPLE.json
-+c3a1f3d33f81585045e7a8dc378a9a0024788e1d9751f2d57802113296e88a0b  bundle/config/reviewed-steps.EXAMPLE.json
+-a06c5bfc0ca9880a40e79d9b08b8cff2ca911bf6b72d88e54012f44339200dc3  bundle/config/reviewed-steps.EXAMPLE.json
++8a4e12ac87fd19a535f8c1cae19d10f158c19b027eb550a325a7c6e840a5c797  bundle/config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  bundle/config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  bundle/config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  bundle/config/save-oracle.TEMPLATE.json
@@ -57,7 +57,7 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
  7fbb630b3bbc8905e2ee446c9cd8e0f8efe8fcd98c188c264efdf8eb023e9d44  bundle/harness/campaign-core.cjs
  aef3f26568ff59b0d3a0c91b2cace18a8d5cd454bec10a6fd3cc95f4cce83ed8  bundle/harness/campaign-ledger.cjs
 -a60d029535b8605b5b38f841c7febea55277f619d0daef00b14996174367eac5  bundle/harness/campaign-runner.cjs
-+69945b437313d564bcee2caa2fdc8818f36954ab4c3560ee37d82840163f6240  bundle/harness/campaign-runner.cjs
++4bfc454a047ad74ce580ad0317dbc72aebf8aca9dd7314fdc86669c6ecaf448c  bundle/harness/campaign-runner.cjs
  d1ef56564b191c9f1379d5c196907de9e7c1b6cc2a735c415c3c99b901fb163c  bundle/harness/case-results.cjs
  cf855623fdb1079c901d18949c3331c22ef7395f840a758b09b1e972d9baa791  bundle/harness/chrome-wrapper.sh
  fd8869a0d0e39e12fcb66cca524bc3b93563946fa8bedbb006183a3da288d83f  bundle/harness/completion-attempts.cjs
@@ -66,13 +66,13 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
  f382d5716093e4a7d91ed9d6be1b9063912101b006a27f23f87d3e20c9168744  bundle/harness/feedback-fault.cjs
  a4636a2728e37a15bb82fc7746e004ef7a4c5f887d05a8be6db42af22c89a21b  bundle/harness/final-attempts.cjs
 -3fffe7eda8f333047845040896c785a7adaed0bde6b798c9639cd66f1bb36a33  bundle/harness/guard-proxy.cjs
-+8080fd37b5d935e143d40836f90e66686eccb12694eb3025501976ab7965d47b  bundle/harness/guard-proxy.cjs
++11bd4f6e1f76b100a477a5a68e6b2e19567d3a1ce14be32592820e00b9370452  bundle/harness/guard-proxy.cjs
  60c64406021a811576f6a89d02a1aa8abb6f645b699380c983d55cb7d2bc971b  bundle/harness/identity-check.cjs
  06c4f2a17595cea0a1356392d6adada9b06f830a3cf18ad042284cc5fd3dac49  bundle/harness/identity-core.cjs
  7ae0bcdec6c7c8e38cb5bb2c4eef61912e5ec742b909355938fc5e679bbcdb63  bundle/harness/launch-boundary.cjs
  8ae9f2c1a8e79dbc7f808dd0f3306ca6ea0bb9c00702a7948fa14bf9b5b26103  bundle/harness/launch-ownership.cjs
 -1f35a5ce0d5f624ee8abed790a6ff96ce1665efd05a129a454bf2e0f1f0b703a  bundle/harness/launch.cjs
-+d11bc5e9b54862d422221678c9c2248a8d073606f35f00cf1fcf1a3547f55628  bundle/harness/launch.cjs
++944b0a5b62cbeabbb292ca626ef7f454469b88ba6d29bf81be2067de6c38d0ac  bundle/harness/launch.cjs
  0bab5fffe6323dadf4ec3b6fc520c1498c1a1bc3e85e66483036acea371f5c0a  bundle/harness/lighthouse-run.cjs
  95e1f1f166619db8685d77b16dc3f2c3b68565594eaadb0141876984802c52e8  bundle/harness/media-private.cjs
  255c928db92cbf98160fce574f0a93de16dab0b24ff183dea2895a4016235d0f  bundle/harness/operator-paths.cjs
@@ -84,12 +84,12 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
 +a701e50c9733631ada6efb11a43231758c8c3adbb33596821a646f824b5f57d4  bundle/harness/reviewed-oracle-loader.cjs
  1bb1898a1b27508e7f88d902aa4a06fcc9729406ff6f43bea644b1540cdd119e  bundle/harness/reviewed-step.cjs
 -c9291b751001b2cb3c466e2cbd023c22e91461769de3b52db1042c4da756a205  bundle/harness/run-guarded.cjs
-+f9c2e27669a8a531a9db9eef463491804dd72f2fd5ea9340374367983f55b1a7  bundle/harness/run-guarded.cjs
++57415efbb9affad9c2dcd43dab60e5b28d816e93b6a383aaf982e5d6ac8c6708  bundle/harness/run-guarded.cjs
  ac4ba469a1de58a081ef3e482b667edbb2843e8e93369436f2f48a614955fa80  bundle/harness/runtime-admission.cjs
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  bundle/harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  bundle/harness/stimulus-receipt.cjs
 @@ -131,7 +131,7 @@ b86f09e7bb6e607141495998497cd01ee8e4efbacfed61718fdf25fbe9e3459c  draft-adapters
- 659ff615c0d5d29f1f4e46320c2189e3779daeee2e287d471d830c98bdbf1b8b  draft-adapters/SOURCE.sha256.json
+ e2580528465c9e8fe92742be6cae02ab52f50f0a948d84ee9d18383d9daf5f1f  draft-adapters/SOURCE.sha256.json
  75c38e4483044aac94b84030b9a695c9a579741541139923311aadfb75c80130  draft-adapters/audio-timing.cjs
  d683db10146c3539a1fb4c9d2489a694ff85b53ecc80686668fe090d4b595cc6  draft-adapters/auth-controls.cjs
 -d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676  draft-adapters/browser-actions.cjs
@@ -97,27 +97,32 @@ index 9337b2bda215d2d63a2bc4bbea16e30d8d0abc14..51df7e6675b6138b44e8596920e14c06
  878edc05f610c3eb46df39c682cb2da3d1a9c3427f08760c551855a37bd4eb6b  draft-adapters/browser-observers.cjs
  18730e6f6535f2905ebf213107fb0c9603cd82b6c6c450ff5dff60a41406e782  draft-adapters/browser-readback.cjs
  fed1bfbdfbf1e65c9def7d9c282d17a9bb72e8cea3c6685cd0a61373524f6a0e  draft-adapters/coaching-failure-policy.cjs
-@@ -184,8 +184,8 @@ b5b998de4a339a822323b19887e07882039b133a4d9f4a01c1b45ccea28b0790  draft-adapters
+@@ -185,8 +185,8 @@ f4956af8f284d6d36ee2e56356f90f375b77a17bcfc82b51a05ebef5d84fb3a7  draft-adapters
  921fbef84724474320504fb35c2b89ffa7611e1f1311deedf1e7ba9acb981d9e  draft-adapters/receivers/github-job-evidence-reader.cjs
  0fca9f58dfde2b7d1ed4e12b6b3f28c5dee7d08ffedc63c5ce51ef112545ef9b  draft-adapters/receivers/unavailable-evidence-reader.cjs
  b486fbc59dc2ff3b92fc9584d018f87435b91e568445954bc17897c5e76b684b  draft-adapters/repeat-probes.cjs
 -a81cf11c88453d147e357c181dd57891279bc1fd58d85714c2334f3a34f32a8d  draft-adapters/save-fault-binding.cjs
--549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c  draft-adapters/source-adapters.cjs
+-bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2  draft-adapters/source-adapters.cjs
 +8e344514b9dd3e73f2aabbdaf1a679389fc3627d48125ea722983fac4a778a78  draft-adapters/save-fault-binding.cjs
-+8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a  draft-adapters/source-adapters.cjs
++17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231  draft-adapters/source-adapters.cjs
  e820d7a19a6c86fba4592f12f70ebb28c64f2ebb2eb1b5cbeb0cc082edbe361a  draft-adapters/source-control-crosswalk.json
  6b011922e95eefd52316138362438b83c44dc03b30c779eb5dcf2a1ef03cbbdc  draft-adapters/source/AnalyticsDashboard.tsx
  869c21919bd18b804d45945589f69e6b9efcb275dab3b4db814ebb76c1e2f80d  draft-adapters/source/AnalyticsPage.tsx
+@@ -243,3 +243,4 @@ d48463d0747ac4be4575194c49a422bf6fa13f22137c0d7d29aa9ccfaa48490c  draft-adapters
+ f4cfae4a710e4967c77cd407f7fc9f1087bb16b8d55a3b10dc919832d9908b2a  draft-adapters/oracles/smoke-saved-focus.cjs
+ 8f26d676d8a808300d3eeb52e12dbb1b0ed1f44efbc3bcf340c478ebeea22b16  draft-adapters/tests/guard-refused-navigation.offline.test.cjs
+ 23451658f5137495da690b2577a757323dd4eedbc476d6c84285f407df3f881d  bundle/harness/route-probe.cjs
++8ec840161d6834d21b6d70fb0b925f364251ff81c3a84d2f7641707c4daaa624  bundle/harness/save-journal.cjs
 diff --git a/tools/cloud-test/harness/bundle/CODE.sha256 b/tools/cloud-test/harness/bundle/CODE.sha256
-index 6e4177b32144c0aa10df28c755e23196fc3e84bc..4657c098c588bce1a6d4b2923cd411cf5169703a 100644
+index 4c0fa45..7d50c0b 100644
 --- a/tools/cloud-test/harness/bundle/CODE.sha256
 +++ b/tools/cloud-test/harness/bundle/CODE.sha256
 @@ -19,14 +19,14 @@ ce5873a401dcbde1c2c076379c9a75bef6ac74cd4d71b7963f7288b179fa9461  config/cases/A
  f52a00ba546cd6e87afde55efce389e70633294824ab734f44acff77f02f5793  config/policy.production.TEMPLATE.json
  74bb80906973dee5933c3d47c73f658a591a9aeff1fc7ca280cac0f29072923e  config/producer-receiver.TEMPLATE.json
  8c48c59655a31a0fbc9c972f8b55091edb1757477422472b54b4317648f7e2cf  config/provider-contract-evidence.TEMPLATE.json
--e25c0dcdbecc4639743df492e3080d85fa007341ba86b9a8563f09edabe09c48  config/reviewed-steps.EXAMPLE.json
-+c3a1f3d33f81585045e7a8dc378a9a0024788e1d9751f2d57802113296e88a0b  config/reviewed-steps.EXAMPLE.json
+-a06c5bfc0ca9880a40e79d9b08b8cff2ca911bf6b72d88e54012f44339200dc3  config/reviewed-steps.EXAMPLE.json
++8a4e12ac87fd19a535f8c1cae19d10f158c19b027eb550a325a7c6e840a5c797  config/reviewed-steps.EXAMPLE.json
  68cbcbb474a0ce2307e2a00a209f5ac9429e9f947ab1bf0bca600a8da065debc  config/reviewed-steps.TEMPLATE.json
  b96f5f984a5bc58834d39a30fdaea76609f4774b1cdd13cc3490697a3afdb511  config/runtime-attestation.TEMPLATE.json
  cf12bb5d77aa43818cfecbf1076646b09dc1da06a8e7699e36afed7ab58dff84  config/save-oracle.TEMPLATE.json
@@ -134,7 +139,7 @@ index 6e4177b32144c0aa10df28c755e23196fc3e84bc..4657c098c588bce1a6d4b2923cd411cf
  7fbb630b3bbc8905e2ee446c9cd8e0f8efe8fcd98c188c264efdf8eb023e9d44  harness/campaign-core.cjs
  aef3f26568ff59b0d3a0c91b2cace18a8d5cd454bec10a6fd3cc95f4cce83ed8  harness/campaign-ledger.cjs
 -a60d029535b8605b5b38f841c7febea55277f619d0daef00b14996174367eac5  harness/campaign-runner.cjs
-+69945b437313d564bcee2caa2fdc8818f36954ab4c3560ee37d82840163f6240  harness/campaign-runner.cjs
++4bfc454a047ad74ce580ad0317dbc72aebf8aca9dd7314fdc86669c6ecaf448c  harness/campaign-runner.cjs
  d1ef56564b191c9f1379d5c196907de9e7c1b6cc2a735c415c3c99b901fb163c  harness/case-results.cjs
  cf855623fdb1079c901d18949c3331c22ef7395f840a758b09b1e972d9baa791  harness/chrome-wrapper.sh
  fd8869a0d0e39e12fcb66cca524bc3b93563946fa8bedbb006183a3da288d83f  harness/completion-attempts.cjs
@@ -143,13 +148,13 @@ index 6e4177b32144c0aa10df28c755e23196fc3e84bc..4657c098c588bce1a6d4b2923cd411cf
  f382d5716093e4a7d91ed9d6be1b9063912101b006a27f23f87d3e20c9168744  harness/feedback-fault.cjs
  a4636a2728e37a15bb82fc7746e004ef7a4c5f887d05a8be6db42af22c89a21b  harness/final-attempts.cjs
 -3fffe7eda8f333047845040896c785a7adaed0bde6b798c9639cd66f1bb36a33  harness/guard-proxy.cjs
-+8080fd37b5d935e143d40836f90e66686eccb12694eb3025501976ab7965d47b  harness/guard-proxy.cjs
++11bd4f6e1f76b100a477a5a68e6b2e19567d3a1ce14be32592820e00b9370452  harness/guard-proxy.cjs
  60c64406021a811576f6a89d02a1aa8abb6f645b699380c983d55cb7d2bc971b  harness/identity-check.cjs
  06c4f2a17595cea0a1356392d6adada9b06f830a3cf18ad042284cc5fd3dac49  harness/identity-core.cjs
  7ae0bcdec6c7c8e38cb5bb2c4eef61912e5ec742b909355938fc5e679bbcdb63  harness/launch-boundary.cjs
  8ae9f2c1a8e79dbc7f808dd0f3306ca6ea0bb9c00702a7948fa14bf9b5b26103  harness/launch-ownership.cjs
 -1f35a5ce0d5f624ee8abed790a6ff96ce1665efd05a129a454bf2e0f1f0b703a  harness/launch.cjs
-+d11bc5e9b54862d422221678c9c2248a8d073606f35f00cf1fcf1a3547f55628  harness/launch.cjs
++944b0a5b62cbeabbb292ca626ef7f454469b88ba6d29bf81be2067de6c38d0ac  harness/launch.cjs
  0bab5fffe6323dadf4ec3b6fc520c1498c1a1bc3e85e66483036acea371f5c0a  harness/lighthouse-run.cjs
  95e1f1f166619db8685d77b16dc3f2c3b68565594eaadb0141876984802c52e8  harness/media-private.cjs
  255c928db92cbf98160fce574f0a93de16dab0b24ff183dea2895a4016235d0f  harness/operator-paths.cjs
@@ -161,12 +166,17 @@ index 6e4177b32144c0aa10df28c755e23196fc3e84bc..4657c098c588bce1a6d4b2923cd411cf
 +a701e50c9733631ada6efb11a43231758c8c3adbb33596821a646f824b5f57d4  harness/reviewed-oracle-loader.cjs
  1bb1898a1b27508e7f88d902aa4a06fcc9729406ff6f43bea644b1540cdd119e  harness/reviewed-step.cjs
 -c9291b751001b2cb3c466e2cbd023c22e91461769de3b52db1042c4da756a205  harness/run-guarded.cjs
-+f9c2e27669a8a531a9db9eef463491804dd72f2fd5ea9340374367983f55b1a7  harness/run-guarded.cjs
++57415efbb9affad9c2dcd43dab60e5b28d816e93b6a383aaf982e5d6ac8c6708  harness/run-guarded.cjs
  ac4ba469a1de58a081ef3e482b667edbb2843e8e93369436f2f48a614955fa80  harness/runtime-admission.cjs
  15dde05bf0b5ecf2aa43599151f8a9a61ca43d0b41d3d6bcd42f5b99a7ecebce  harness/runtime-selection.cjs
  1b05b5822bb8a7c6454ff39da0b89491678cdc9e68b0252c1a673f8cec980b34  harness/stimulus-receipt.cjs
+@@ -82,3 +82,4 @@ ae8f20037ec3ed80852430562cb096e6096a45c3b183f5e20985bfa7c56bf399  qualification/
+ 071c61aae0dfdbb425dba78a5ebd322af12310a97b3f0d1bd8337a1c37a46ea7  selftest/authenticated-job-producer.test.cjs
+ a2e790cf4327f3e500147e95407d480e639cd1bd4cf33d2de2eae0e0235d2f1f  harness/browser-prefix.cjs
+ 23451658f5137495da690b2577a757323dd4eedbc476d6c84285f407df3f881d  harness/route-probe.cjs
++8ec840161d6834d21b6d70fb0b925f364251ff81c3a84d2f7641707c4daaa624  harness/save-journal.cjs
 diff --git a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
-index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8fc16eb24d 100644
+index 7384c91..bf4abb4 100644
 --- a/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 +++ b/tools/cloud-test/harness/bundle/config/reviewed-steps.EXAMPLE.json
 @@ -20,7 +20,7 @@
@@ -187,7 +197,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -196,11 +196,11 @@
+@@ -200,11 +200,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -196,12 +206,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -226,7 +226,7 @@
+@@ -230,7 +230,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -210,7 +220,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -242,7 +242,7 @@
+@@ -246,7 +246,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -219,7 +229,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -402,11 +402,11 @@
+@@ -410,11 +410,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -228,12 +238,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -432,7 +432,7 @@
+@@ -440,7 +440,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -242,7 +252,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -448,7 +448,7 @@
+@@ -456,7 +456,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -251,7 +261,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -608,11 +608,11 @@
+@@ -620,11 +620,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -260,12 +270,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -638,7 +638,7 @@
+@@ -650,7 +650,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -274,7 +284,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -654,7 +654,7 @@
+@@ -666,7 +666,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -283,7 +293,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -814,11 +814,11 @@
+@@ -830,11 +830,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -292,30 +302,30 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -844,7 +844,7 @@
-         },
-         {
-           "path": "bundle/harness/reviewed-oracle-loader.cjs",
--          "sha256": "fb236d87e24f6418c5fa1e1652bd5bde601d95b8b27cc217cf5cbe889b997272"
-+          "sha256": "a701e50c9733631ada6efb11a43231758c8c3adbb33596821a646f824b5f57d4"
-         },
-         {
-           "path": "bundle/harness/reviewed-step.cjs",
 @@ -860,7 +860,7 @@
          },
          {
+           "path": "bundle/harness/reviewed-oracle-loader.cjs",
+-          "sha256": "fb236d87e24f6418c5fa1e1652bd5bde601d95b8b27cc217cf5cbe889b997272"
++          "sha256": "a701e50c9733631ada6efb11a43231758c8c3adbb33596821a646f824b5f57d4"
+         },
+         {
+           "path": "bundle/harness/reviewed-step.cjs",
+@@ -876,7 +876,7 @@
+         },
+         {
            "path": "draft-adapters/browser-actions.cjs",
 -          "sha256": "d19c91fa14afbb2f53946e42fad148e8a3434f96eefa29dbdf99b3e177bad676"
 +          "sha256": "72da66ddd6fae71cfa56d5a54ee865691cd4f3c3290f6396217037480e3d1961"
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1020,11 +1020,11 @@
+@@ -1040,11 +1040,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -324,12 +334,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1050,7 +1050,7 @@
+@@ -1070,7 +1070,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -338,7 +348,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1066,7 +1066,7 @@
+@@ -1086,7 +1086,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -347,7 +357,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1226,11 +1226,11 @@
+@@ -1250,11 +1250,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -356,12 +366,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1256,7 +1256,7 @@
+@@ -1280,7 +1280,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -370,7 +380,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1272,7 +1272,7 @@
+@@ -1296,7 +1296,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -379,7 +389,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1432,11 +1432,11 @@
+@@ -1460,11 +1460,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -388,12 +398,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1462,7 +1462,7 @@
+@@ -1490,7 +1490,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -402,7 +412,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1478,7 +1478,7 @@
+@@ -1506,7 +1506,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -411,7 +421,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1638,11 +1638,11 @@
+@@ -1670,11 +1670,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -420,12 +430,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1668,7 +1668,7 @@
+@@ -1700,7 +1700,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -434,7 +444,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1684,7 +1684,7 @@
+@@ -1716,7 +1716,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -443,7 +453,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -1844,11 +1844,11 @@
+@@ -1880,11 +1880,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -452,12 +462,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -1874,7 +1874,7 @@
+@@ -1910,7 +1910,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -466,7 +476,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -1890,7 +1890,7 @@
+@@ -1926,7 +1926,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -475,7 +485,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2050,11 +2050,11 @@
+@@ -2090,11 +2090,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -484,12 +494,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2080,7 +2080,7 @@
+@@ -2120,7 +2120,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -498,7 +508,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2096,7 +2096,7 @@
+@@ -2136,7 +2136,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -507,7 +517,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2256,11 +2256,11 @@
+@@ -2300,11 +2300,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -516,12 +526,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2286,7 +2286,7 @@
+@@ -2330,7 +2330,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -530,7 +540,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2302,7 +2302,7 @@
+@@ -2346,7 +2346,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -539,7 +549,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2462,11 +2462,11 @@
+@@ -2510,11 +2510,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -548,12 +558,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2492,7 +2492,7 @@
+@@ -2540,7 +2540,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -562,7 +572,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2508,7 +2508,7 @@
+@@ -2556,7 +2556,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -571,7 +581,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2668,11 +2668,11 @@
+@@ -2720,11 +2720,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -580,12 +590,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2698,7 +2698,7 @@
+@@ -2750,7 +2750,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -594,7 +604,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2714,7 +2714,7 @@
+@@ -2766,7 +2766,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -603,7 +613,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -2874,11 +2874,11 @@
+@@ -2930,11 +2930,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -612,12 +622,12 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
-@@ -2904,7 +2904,7 @@
+@@ -2960,7 +2960,7 @@
          },
          {
            "path": "bundle/harness/reviewed-oracle-loader.cjs",
@@ -626,7 +636,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "bundle/harness/reviewed-step.cjs",
-@@ -2920,7 +2920,7 @@
+@@ -2976,7 +2976,7 @@
          },
          {
            "path": "draft-adapters/browser-actions.cjs",
@@ -635,7 +645,7 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/browser-observers.cjs",
-@@ -3080,11 +3080,11 @@
+@@ -3140,11 +3140,11 @@
          },
          {
            "path": "draft-adapters/save-fault-binding.cjs",
@@ -644,13 +654,13 @@ index 9361d58fa043ccbb6202436bb7dceaa379750289..f0c7729bbf638901ee256ed621e2de8f
          },
          {
            "path": "draft-adapters/source-adapters.cjs",
--          "sha256": "549a472c77f38b57d15e05ba7a1f19e0853d2207ae8597698f4b8c4cf30adb5c"
-+          "sha256": "8342923c4c01b9920784dec667417dbde592ba03976678ab7896d629ed8f976a"
+-          "sha256": "bb20d1eba94cbe6bcd494435968407bc7e1c1185d6276987286426fe41cbebc2"
++          "sha256": "17ac34672f45d6fa087712f6f45ebd9959d27ee3f468649e308fbd54b0ecd231"
          },
          {
            "path": "draft-adapters/source-control-crosswalk.json",
 diff --git a/tools/cloud-test/harness/bundle/harness/admission.cjs b/tools/cloud-test/harness/bundle/harness/admission.cjs
-index ac1346e3621dff718a7d084116fb7c31198f7210..620919db60a96fbddfbc89576343b93929346c56 100644
+index ac1346e..620919d 100644
 --- a/tools/cloud-test/harness/bundle/harness/admission.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/admission.cjs
 @@ -17,11 +17,26 @@ function supervisedCommand(cmd,argv,options,deps={}){
@@ -702,7 +712,7 @@ index ac1346e3621dff718a7d084116fb7c31198f7210..620919db60a96fbddfbc89576343b939
  }
  function adapter(out){
 diff --git a/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs b/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs
-index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4a888b9f5 100644
+index 9b591db..9abdcc4 100644
 --- a/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/campaign-runner.cjs
 @@ -13,7 +13,14 @@ function canonicalOutputAncestor(dir){let p=path.resolve(dir);while(!fs.existsSy
@@ -721,7 +731,7 @@ index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4
  function capDenialReasons(guard){const denied=guard?.counters?.denied;if(!denied||typeof denied!=='object'||Array.isArray(denied))return [];return Object.entries(denied).filter(([name,count])=>name.startsWith('cap:')&&typeof count==='number'&&count>0).map(([name])=>name).sort();}
  function evaluateCaseBoundary(result,summary,commandResult){
   const attempts=finalAttemptViolations(summary?.guard),caps=capDenialReasons(summary?.guard).filter(x=>x!=='cap:case-allowance'),allowanceExhausted=summary?.guard?.caseAllowance?.exhausted===true||(summary?.guard?.counters?.denied?.['cap:case-allowance']||0)>0;
-@@ -38,10 +45,15 @@ function validateReusedAdmission(receipt,plan){
+@@ -38,10 +45,16 @@ function validateReusedAdmission(receipt,plan){
   if(!Number.isFinite(Date.parse(receipt.endedAt||''))||!Number.isFinite(Date.parse(id.endedAt||'')))throw new Error('BLOCKED_SETUP: reused admission completion time invalid');
   return receipt;
  }
@@ -730,7 +740,8 @@ index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4
 +// identity over IPC before any browser launch, every effect is reserved through `nightly` in this parent, and cleanup counts come
 +// only from the trusted residue reader held here (`trustedResidue(kind, scope)`), scoped to the confirmed create. Without
 +// `opts.nightly` the ordinary path below is unchanged.
-+const J4A_CASE='AHT-05';
++// Sam, 15 Dec: the supervised J4 cases (AHT-05 J4.a, AHT-06 J4.b); the case alone decides the leg.
++const {J4_CASES}=require('../../../nightly/j4-cases.cjs');
 +function createAdapter(plan,bundle,{executeR0=false,commandRunner=supervisedCommand,reusedAdmissionFile=null,reusedAdmissionSha256=null,trustedResidue=null,j4aTeardown=null,j4aOwner=null,verifyJ4aStopped=null}={}) {
   const root=path.resolve(plan.runRoot),admissionDir=path.join(root,'admission'),admissionFile=path.join(admissionDir,'admission-receipt.json');let cfg=null,admission=null,interrupted=false;const configs=new Map();
   const timeout=max=>Math.max(1,Math.min(max,Date.parse(plan.deadlineAt)-Date.now()-plan.cleanupReserveMs));
@@ -739,7 +750,7 @@ index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4
   const io={now:Date.now,
    async verifyRunIdentity(p){const r=p.runIdentity,codeSha=sha(fs.readFileSync(path.join(bundle,'CODE.sha256')));if(!/^[a-f0-9]{64}$/.test(p.requestSha256||'')||!p.executionIdentity||typeof p.executionIdentity.runId!=='string'||!p.executionIdentity.runId||p.executionIdentity.attempt!==1||!/^[a-f0-9]{64}$/.test(p.consumedPlanSha256||''))throw new Error('BLOCKED_SETUP: admitted request/execution/plan identity missing');if(r.runner.codeManifestSha256!==codeSha)throw new Error('BLOCKED_SETUP: runIdentity.runner.codeManifestSha256 differs from the runner bundle CODE.sha256 actually loaded');if(r.frontend.sourceSha!==p.sourceSha)throw new Error('BLOCKED_SETUP: runIdentity.frontend differs from the plan source SHA');const media=Object.fromEntries(p.cases.map(c=>[c.id,c.mediaSha256||null]));for(const c of p.cases)if(r.cases&&r.cases[c.id]&&(r.cases[c.id].driverSha256!==c.driverSha256))throw new Error('BLOCKED_SETUP: runIdentity driver hash differs from the plan for '+c.id);void media;},
    async verifyStimulusPreflight(p){const {verifyStimulusReceipt}=require('./stimulus-receipt.cjs');const f=readBound(p.stimulusPreflight.file,p.stimulusPreflight.sha256);const receipt=JSON.parse(f);const core=require('./campaign-core.cjs');const selected=core.selectedOrder(p),media=Object.fromEntries(p.cases.map(c=>[c.id,c.mediaSha256||null]));const admission=JSON.parse(readBound(p.admissionConfigFile,p.admissionConfigSha256));const browser=JSON.parse(readBound(admission.browserIdentityFile,admission.browserIdentitySha256));const driverOf=id=>require(path.resolve(p.cases.find(c=>c.id===id).driverFile));const errors=verifyStimulusReceipt(receipt,{selected,mediaShaByCase:media,needsDevice:id=>{const d=driverOf(id);const cfg=JSON.parse(readBound(p.cases.find(c=>c.id===id).configFile,p.cases.find(c=>c.id===id).configSha256));return typeof d.requiresCaptureDevice==='function'&&d.requiresCaptureDevice(cfg);},codeManifestSha256:sha(fs.readFileSync(path.join(bundle,'CODE.sha256'))),browserPath:browser.path,browserSha256:browser.observedBinarySha256,now:Date.now()});if(errors.length)throw new Error('BLOCKED_SETUP: stimulus preflight not proven: '+errors.join('; ').slice(0,200));},
-@@ -61,9 +73,12 @@ function createAdapter(plan,bundle,{executeR0=false,commandRunner=supervisedComm
+@@ -61,9 +74,12 @@ function createAdapter(plan,bundle,{executeR0=false,commandRunner=supervisedComm
     if(typeof driver.requiresCaptureDevice==='function'&&driver.requiresCaptureDevice(cc)){if(!c.mediaFile||!/^[0-9a-f]{64}$/.test(c.mediaSha256||''))throw new Error('BLOCKED_SETUP: '+c.id+' presses Start and requires a bound capture device (plan mediaFile/mediaSha256); media-less launch refused');if(c.mediaSha256!==cc.fixture?.sha256||cc.fixture?.launchSha256!==cc.fixture?.sha256)throw new Error('BLOCKED_SETUP: '+c.id+' plan media differs from the case fixture binding');}
     if((driver.contract?.requiredOracles||[]).length&&!c.caseOracleFile)throw new Error('BLOCKED_SETUP: required case oracle factory missing before admission');
     if(cc.privateEvidenceProducers){if(!c.producerReceiverFile)throw new Error('BLOCKED_SETUP: existing producer receiving capability missing before admission');const receiver=verifyReviewedStep({manifestFile:plan.stepManifestFile,expectedManifestSha256:plan.stepManifestSha256,stepRoot:plan.stepRoot,stepFile:c.producerReceiverFile});for(const [name,binding]of Object.entries(cc.privateEvidenceProducers)){validateProducerBinding(name,binding);if(binding.receiverSourceSha256!==receiver.stepSha256)throw new Error('BLOCKED_SETUP: producer receiver bytes differ from frozen binding');}}
@@ -754,12 +765,13 @@ index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4
    ledgerSnapshot(expected){return require('./campaign-ledger.cjs').Ledger.integritySnapshot(plan.campaignLedger,expected);},
    monotonicMs(){return Number(process.hrtime.bigint()/1000000n);},
    async identity(phase){const r=await command([path.join(bundle,'harness/identity-check.cjs'),'--authorize-identity-read','true','--url',plan.targetUrl,'--expect-sha',plan.servedSha,'--ledger',plan.identityLedger,'--cap',String(plan.identityCap),'--phase',phase],25000,transportEnvironment());let receipt;try{receipt=JSON.parse(r.stdout.trim().split('\n').pop());}catch{throw new Error('Identity outcome ambiguous; no retry');}if(r.status!==0)receipt.result='BLOCKED';return receipt;},
-@@ -74,24 +89,75 @@ function createAdapter(plan,bundle,{executeR0=false,commandRunner=supervisedComm
+@@ -74,24 +90,76 @@ function createAdapter(plan,bundle,{executeR0=false,commandRunner=supervisedComm
     const args=[path.join(bundle,'harness/run-guarded.cjs'),'--browser',path.join(admissionDir,'browser.json'),'--policy',cfg.policyFile,'--runtime-qualification',admission.runtimeQualificationReceipt,'--admission-receipt',admissionFile,'--admission-receipt-sha256',sha(fs.readFileSync(admissionFile)),'--campaign-id',plan.campaignId,'--security-approval',cfg.securityApprovalFile,'--step-root',plan.stepRoot,'--step-manifest',plan.stepManifestFile,'--step-manifest-sha256',plan.stepManifestSha256,'--script',c.driverFile,'--case-config',c.configFile,'--case-config-sha256',c.configSha256,'--run-dir',dir,'--ledger',plan.campaignLedger,'--max-ms',String(c.maxMs)];if(Number.isSafeInteger(opts?.requestAllowance)&&opts.requestAllowance>0)args.push('--case-request-allowance',String(opts.requestAllowance));
     if(c.mediaFile)args.push('--media-file',c.mediaFile,'--media-sha256',c.mediaSha256,'--private-media-parent',cfg.privateMediaParent);
     if(c.oracleConfigFile)args.push('--oracle-config',c.oracleConfigFile);if(c.caseOracleFile)args.push('--case-oracles',c.caseOracleFile);if(c.producerReceiverFile)args.push('--producer-receiver',c.producerReceiverFile);
 -   const r=await command(args,c.maxMs+plan.cleanupReserveMs,caseEnvironment(configs.get(c.id)));const resultFile=path.join(dir,'case-result.json'),summaryFile=path.join(dir,'summary.json');const result=fs.existsSync(resultFile)?JSON.parse(fs.readFileSync(resultFile,'utf8')):{assertions:[]};const summary=fs.existsSync(summaryFile)?JSON.parse(fs.readFileSync(summaryFile,'utf8')):null;
-+   const j4a=c.id===J4A_CASE&&opts?.nightly&&typeof opts.nightly.send==='function';let channel=null;
++   const j4Leg=Object.hasOwn(J4_CASES,c.id)?J4_CASES[c.id].leg:null;
++   const j4a=j4Leg!==null&&opts?.nightly&&typeof opts.nightly.send==='function';let channel=null;
 +   if(j4a)args.push('--j4a-binding','true','--runtime-start',runtimeStartFile,'--runtime-start-sha256',runtimeStartSha256);
 +   const r=await command(args,c.maxMs+plan.cleanupReserveMs,caseEnvironment(configs.get(c.id)),j4a?{ipc:child=>{const {attachParentChannel}=require('../../../nightly/j4a-supervised-channel.cjs');channel=attachParentChannel({port:child,identity:{campaignId:runtimeStart.campaignId,runId:runtimeStart.runId,attempt:1,caseId:c.id,requestSha256:runtimeStart.requestSha256,planSha256:runtimeStart.planSha256,configSha256:runtimeStart.configSha256,sourceSha:runtimeStart.sourceSha,servedSha:runtimeStart.servedSha},nightly:opts.nightly,confirmOwner:typeof j4aOwner==='function'?(lookupRef)=>j4aOwner({nightly:opts.nightly,confirmedAccount:lookupRef}):undefined});}}:{});
 +   const resultFile=path.join(dir,'case-result.json'),summaryFile=path.join(dir,'summary.json');
@@ -770,7 +782,7 @@ index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4
 +   let nightlyCleanup=null,j4aBinding=null;
 +   if(j4a){
 +    const hasTeardown=typeof j4aTeardown==='function';
-+    const readResidue=!hasTeardown&&typeof trustedResidue==='function'?async(kind,scope)=>{const x=await opts.nightly.cleanup('J4.a',()=>trustedResidue(kind,scope));return x.sent?x.value:null;}:undefined;
++    const readResidue=!hasTeardown&&typeof trustedResidue==='function'?async(kind,scope)=>{const x=await opts.nightly.cleanup(j4Leg,()=>trustedResidue(kind,scope));return x.sent?x.value:null;}:undefined;
 +    const out=channel?await channel.outcome({readResidue}):null;
 +    nightlyCleanup=out?.nightlyCleanup??{steps:[],left:[]};
 +    j4aBinding={bound:Boolean(out?.digest),refused:out?.refused??(out?null:'no supervised channel'),violations:out?.violations??[]};
@@ -811,8 +823,8 @@ index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4
     const ce=summary&&summary.cleanupEvidence,CE_KEYS=['browserCloseError','guardClosed','launchCleanupFailure','mediaCleanupFailure','ownedProcessesRemaining','schema','stopError'];
     const cleanupEvidence=ce&&typeof ce==='object'&&!Array.isArray(ce)&&JSON.stringify(Object.keys(ce).sort())===JSON.stringify(CE_KEYS)&&ce.schema==='speaksharp.cloud-test.case-cleanup-evidence.v1'&&Number.isSafeInteger(ce.ownedProcessesRemaining)&&ce.ownedProcessesRemaining>=0&&['launchCleanupFailure','mediaCleanupFailure','stopError','browserCloseError','guardClosed'].every(k=>typeof ce[k]==='boolean')?{...ce,cleanupIncomplete:r.cleanupIncomplete===true}:null;
 -   return{...boundary,...(outcomeClasses?{outcomeClasses}:{}),...(cleanup?{cleanup}:{}),cleanupEvidence,executionReceipt:{schema:'speaksharp.cloud-test.case-execution-receipt.v1',campaignId:plan.campaignId,runId:plan.executionIdentity.runId,attempt:1,caseId:c.id,requestSha256:plan.requestSha256,planSha256:plan.consumedPlanSha256,configSha256:c.configSha256,sourceSha:plan.sourceSha,servedSha:plan.servedSha,runtimeStartReceipt:runtimeStartFile,runtimeStartReceiptSha256:runtimeStartSha256,exitCode:r.status,summary:summaryFile,summarySha256:summary?sha(fs.readFileSync(summaryFile)):null,caseResult:resultFile,caseResultSha256:fs.existsSync(resultFile)?sha(fs.readFileSync(resultFile)):null}};
-+   if(j4a&&j4aBinding.violationStop){boundary.safetyStop=true;boundary.reason='J4.a supervised protocol violation: '+String(j4aBinding.violations[0]).slice(0,80);}
-+   if(j4a&&!j4aBinding.bound){boundary.safetyStop=true;boundary.assertions=[];boundary.reason='J4.a supervised binding refused: '+String(j4aBinding.refused).slice(0,80);}
++   if(j4a&&j4aBinding.violationStop){boundary.safetyStop=true;boundary.reason=j4Leg+' supervised protocol violation: '+String(j4aBinding.violations[0]).slice(0,80);}
++   if(j4a&&!j4aBinding.bound){boundary.safetyStop=true;boundary.assertions=[];boundary.reason=j4Leg+' supervised binding refused: '+String(j4aBinding.refused).slice(0,80);}
 +   return{...boundary,...(outcomeClasses?{outcomeClasses}:{}),...(cleanup?{cleanup}:{}),...(j4a?{nightlyCleanup,j4aBinding}:{}),cleanupEvidence,executionReceipt:{schema:'speaksharp.cloud-test.case-execution-receipt.v1',campaignId:plan.campaignId,runId:plan.executionIdentity.runId,attempt:1,caseId:c.id,requestSha256:plan.requestSha256,planSha256:plan.consumedPlanSha256,configSha256:c.configSha256,sourceSha:plan.sourceSha,servedSha:plan.servedSha,runtimeStartReceipt:runtimeStartFile,runtimeStartReceiptSha256:runtimeStartSha256,exitCode:r.status,summary:summaryFile,summarySha256:summary?sha(fs.readFileSync(summaryFile)):null,caseResult:resultFile,caseResultSha256:fs.existsSync(resultFile)?sha(fs.readFileSync(resultFile)):null}};
    }
   };return io;
@@ -837,10 +849,28 @@ index 9b591dbf5789186d64436a7f976a2166d4a09a60..51ef8dc933fdcc72057f95723bc00df4
 -module.exports={createAdapter,main,readBound,capDenialReasons,evaluateCaseBoundary,validateCampaignPaths,caseEnvironment,validateReusedAdmission};
 +module.exports={createAdapter,main,loadPinnedCampaign,withoutParentSecrets,readBound,capDenialReasons,evaluateCaseBoundary,validateCampaignPaths,caseEnvironment,validateReusedAdmission};
 diff --git a/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs b/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs
-index 315932dc081bf5b5685092a13e13050e8238d3e2..eddaee7889a346d3ae7f79ee95e6187f72d6b60f 100644
+index 315932d..89b7185 100644
 --- a/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/guard-proxy.cjs
-@@ -199,6 +199,13 @@ class Guard {
+@@ -33,6 +33,7 @@ const {CompletionAttempts}=require('./completion-attempts.cjs');
+ const {FeedbackFault,FIXTURE_SOURCE_SHA:FEEDBACK_FIXTURE_SOURCE,syntheticRejection,HOST:FEEDBACK_HOST,PATH:FEEDBACK_PATH,SOURCE_SHA:FEEDBACK_SOURCE,MODES:FEEDBACK_MODES}=require('./feedback-fault.cjs');
+ const { isReviewedOracle, isReviewedSessionOracleFactory } = require('./reviewed-oracle-loader.cjs');
+ const { validateFaultBinding, matchFaultRequest, verifyDurableReadback, capturedExpectedOperation } = require('./fault-contract.cjs');
++const { asksRollback } = require('./save-journal.cjs');
+ 
+ const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'proxy-authenticate', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
+ const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+@@ -181,6 +182,9 @@ class Guard {
+     this.closing = false; this.faults = []; this.downloadFaults=[];this.feedbackFaults=[];
+     this.c = { attempted: 0, forwarded: 0, completed: 0, denied: {}, connectAllowed: 0, connectRefused: 0, upgradesDenied: 0, plainHttpDenied: 0, inFlightMax: 0, outcomes: {}, redirectsSeen: 0, upstreamReasons: {} };
+     this.deadline = Date.parse(policy.deadlineAt);
++    // J4 parent save journal (save-journal.cjs), armed by the parent; absent for every other case.
++    this.saveJournal = opts.saveJournal ?? null;
++    if(this.saveJournal!==null&&(typeof this.saveJournal.reserve!=='function'||typeof this.saveJournal.settle!=='function')){this.ledger.release();try{fs.closeSync(this.logFd);}catch{}throw new Error('HARNESS_LIMITED: save journal invalid');}
+   }
+   // EventEmitter does not await callbacks. Every owned event route goes through this boundary.
+   guardCallback(fn,context='guard-event') {
+@@ -199,6 +203,13 @@ class Guard {
      Promise.resolve().then(()=>this.close('harness-fatal')).catch(()=>{});
      return this.fatalState;
    }
@@ -854,7 +884,7 @@ index 315932dc081bf5b5685092a13e13050e8238d3e2..eddaee7889a346d3ae7f79ee95e6187f
    reserveTakeForRequest(host,method,pathname) {
      if(host!==FEEDBACK_HOST||method!=='POST'||pathname!=='/rest/v1/rpc/create_session_and_update_usage')return false;
      if(typeof this.opts.reserveTake!=='function'){if(this.policy.testOnly===true)return false;throw new Error('guard action budget unavailable');}
-@@ -257,6 +264,15 @@ class Guard {
+@@ -257,6 +268,15 @@ class Guard {
      if(!isReviewedSessionOracleFactory(oracle)||this.saveReadbackInstalled)throw new Error('HARNESS_LIMITED: reviewed dynamic save oracle not available before Start');
      return Object.freeze({sourceSha:oracle.sourceSha,host:oracle.host,accountSubjectSha256:oracle.accountSubjectSha256});
    }
@@ -870,7 +900,18 @@ index 315932dc081bf5b5685092a13e13050e8238d3e2..eddaee7889a346d3ae7f79ee95e6187f
    bindSaveReadback(input) {
      const oracle=this.opts.readbackOracle;
      if(!isReviewedSessionOracleFactory(oracle)||this.saveReadbackInstalled||this.faults.length)throw new Error('HARNESS_LIMITED: save readback must be installed once before arming');
-@@ -392,6 +408,7 @@ class Guard {
+@@ -267,7 +287,9 @@ class Guard {
+   }
+   markCompletionRetry(id) {
+     if(!this.completionObserver||this.completionFaultId!==id)throw new Error('HARNESS_LIMITED: completion observer not bound');
+-    this.completionObserver.authorizeRetry();this.durableLog({kind:'completion-explicit-retry-window',faultId:id});return true;
++    this.completionObserver.authorizeRetry();this.durableLog({kind:'completion-explicit-retry-window',faultId:id});
++    if(this.saveJournal){try{this.saveJournal.retryIntent(this.completionObserver.scope.expectedSessionSha256);}catch{this.fatal('guard-log-unavailable','save-journal-intent');throw new Error('HARNESS_LIMITED: save journal unavailable');}}
++    return true;
+   }
+   completionAttemptSummary(id) {
+     if(!this.completionObserver||this.completionFaultId!==id)throw new Error('HARNESS_LIMITED: completion observer not bound');
+@@ -392,6 +414,7 @@ class Guard {
      this.inFlight.set(key, rec);
      this.c.inFlightMax = Math.max(this.c.inFlightMax, this.active);
      const finish = (outcome, extra = {}) => {
@@ -878,7 +919,31 @@ index 315932dc081bf5b5685092a13e13050e8238d3e2..eddaee7889a346d3ae7f79ee95e6187f
        if (rec.outcome) return;
        rec.outcome = outcome;
        try{
-@@ -449,6 +466,8 @@ class Guard {
+@@ -399,6 +422,7 @@ class Guard {
+       if(completionObservation?.index){this.completionObserver.finish(completionObservation.index,{outcome,status:extra.status,forwarded:rec.forwarded});this.log({kind:'completion-attempt-finished',faultId:this.completionFaultId,index:completionObservation.index,operationDigest:completionObservation.operationDigest,requestBodySha256:completionObservation.requestBodySha256,outcome,status:extra.status||null,forwarded:rec.forwarded});}
+       }catch{this.fatal('guard-callback-failure','attempt-finish');}
+       finally{clearTimeout(rec.timer);
++      if(rec.journal){const j=rec.journal;rec.journal=null;try{if(outcome==='fault-response-lost')this.saveJournal.settleResponseLost(j);else this.saveJournal.settle(j,{outcome,status:extra.status,complete:rec.upstreamComplete===true,forwarded:rec.forwarded,rollback:asksRollback(req.headers)});}catch{this.fatal('guard-log-unavailable','save-journal-terminal');}}
+       this.inFlight.delete(key); if(rec.slotHeld) {this.releaseSlot();rec.slotHeld=false;}
+       this.c.outcomes[outcome] = (this.c.outcomes[outcome] || 0) + 1;
+       if (outcome === 'completed') this.c.completed++;
+@@ -418,11 +442,14 @@ class Guard {
+     const candidateFault = this.faults.some(f => !f.selected && f.host === host && f.method === req.method && f.path.slice(1,-1) === u.pathname);
+     const observedCompletion=this.completionObserver?.matchesRoute({host,method:req.method,pathname:u.pathname});
+     const feedbackCandidates=(this.feedbackFaults||[]).filter(f=>f.matchesRoute({host,method:req.method,pathname:u.pathname}));
+-    if (candidateFault || observedCompletion || feedbackCandidates.length) {
++    const journalBody=this.saveJournal?.needsBody(host,req.method,u.pathname)===true;
++    if (candidateFault || observedCompletion || feedbackCandidates.length || journalBody) {
+       try { requestBody = await readBoundedBody(req, 1048576, remaining, ac.signal); }
+       catch (e) {if(feedbackCandidates.length)feedbackCandidates.at(-1).fail('feedback-body-unavailable'); if(observedCompletion)this.completionObserver.fail('completion-body-unavailable');if(!rec.outcome) { finish('harness-limited', {reason:'fault-body-unavailable'}); this.deny(res, 'fault-body-unavailable', ev); } return; }
+     }
+     if (rec.outcome || this.closing || Date.now() >= this.deadline) { if(!rec.outcome) deadline(); return; }
++    if(this.saveJournal){let sessionId=null;if(journalBody&&requestBody){try{sessionId=JSON.parse(requestBody.toString('utf8'))?.p_session_id??null;}catch{sessionId=null;}}
++      try{rec.journal=this.saveJournal.reserve(host,req.method,u.pathname,sessionId);}catch{this.fatal('guard-log-unavailable','save-journal-reserve');res.destroy();return;}}
+     const downloadFault=selectDownloadFault(this.downloadFaults,{url:u.href,method:req.method});
+     if(downloadFault?.mode==='offline-mid-download'&&this.browserPrefixObserver){
+       try{downloadFault.browserPrefixBinding=await this.browserPrefixObserver.bind(downloadFault.id);}
+@@ -449,6 +476,8 @@ class Guard {
        if(e?.code==='TAKE_CAP'){finish('case-take-cap');this.deny(res,'cap:case-takes',ev);return;}
        this.fatal('guard-action-budget-integrity','take-reservation');res.destroy();return;
      }
@@ -887,7 +952,7 @@ index 315932dc081bf5b5685092a13e13050e8238d3e2..eddaee7889a346d3ae7f79ee95e6187f
      if(this.closing||rec.outcome)return;
      this.c.forwarded++; rec.forwarded = true;
      let sock;
-@@ -471,6 +490,7 @@ class Guard {
+@@ -471,6 +500,7 @@ class Guard {
      // http.request over the already-established upstream TLS socket: no agent, no DNS, no second
      // connection. (An agent would ignore createConnection and resolve the host directly.)
      const up = http.request({ createConnection: () => sock, method: req.method, path: u.pathname + u.search, headers, signal: ac.signal });
@@ -895,8 +960,35 @@ index 315932dc081bf5b5685092a13e13050e8238d3e2..eddaee7889a346d3ae7f79ee95e6187f
      this.watch(up,'response', (ur) => {
        const status = ur.statusCode;
        if (status >= 300 && status < 400) {
+@@ -494,7 +524,7 @@ class Guard {
+             }
+             this.log({kind:'feedback-fault-not-fired',id:feedbackControl.binding.id,status,reason:'initial-plain-insert-created-response-unproved'});
+           }
+-          res.writeHead(status,ur.statusMessage,responseHeaders(ur));res.end(body);finish('completed',{status,bytes});
++          rec.upstreamComplete=rec.feedbackComplete===true;res.writeHead(status,ur.statusMessage,responseHeaders(ur));res.end(body);finish('completed',{status,bytes});
+         });return;
+       }
+       if(downloadFault?.mode==='offline-mid-download' && canInterruptDownload(status,ur.headers['content-length'],downloadFault.afterBytes)) {
+@@ -559,7 +589,7 @@ class Guard {
+       res.writeHead(status, ur.statusMessage, raw);
+       let bytes = 0;
+       this.watch(ur,'data', (d) => { bytes += d.length; });
+-      this.watch(ur,'end', () => finish('completed', { status, bytes }));
++      this.watch(ur,'end', () => { rec.upstreamComplete = ur.complete === true; finish('completed', { status, bytes }); });
+       this.watch(ur,'error', () => finish('upstream-error', { status, sent: true }));
+       ur.pipe(res);
+     });
+@@ -648,7 +678,7 @@ class Guard {
+       })));
+       let summary;
+       try{summary=this.summary();try{this.log({kind:'stop',reason:/^[a-z-]{1,48}$/.test(reason)?reason:'close',summary});}catch{}}
+-      finally{if(this.logFd!==undefined){try{fs.closeSync(this.logFd);}catch{}this.logFd=undefined;}try{this.ledger?.release();}catch{}}
++      finally{if(this.logFd!==undefined){try{fs.closeSync(this.logFd);}catch{}this.logFd=undefined;}try{this.ledger?.release();}catch{}try{this.saveJournal?.close();}catch{}}
+       return summary;
+     })();return this.closePromise;
+   }
 diff --git a/tools/cloud-test/harness/bundle/harness/launch.cjs b/tools/cloud-test/harness/bundle/harness/launch.cjs
-index f90474dfba0f73c972b85cc53ac365ad2b5604c9..aeb03ba6b489a42ca78a05af703d5983dcdb07a1 100644
+index f90474d..8787057 100644
 --- a/tools/cloud-test/harness/bundle/harness/launch.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/launch.cjs
 @@ -48,7 +48,7 @@ async function launchGuarded(opts) {
@@ -904,7 +996,7 @@ index f90474dfba0f73c972b85cc53ac365ad2b5604c9..aeb03ba6b489a42ca78a05af703d5983
    const owned=await ownedLaunch({signal:opts.signal,onPhase:opts.onPhase,
      prepareMedia:()=>opts.media ? mediaFlags(opts.media,opts.runDir,b.runAsUid,opts.privateMediaParent):null,
 -    createGuard:()=>startGuard(opts.policy,{signal:opts.signal,runDir:opts.runDir,ledgerFile:opts.ledgerFile,logFile:opts.logFile,securityApprovalFile:opts.securityApprovalFile,readbackOracle:opts.readbackOracle,expectedLedgerIdentity:opts.expectedLedgerIdentity,reserveTake:opts.reserveTake,caseRequestAllowance:opts.caseRequestAllowance,onAllowanceExhausted:opts.onAllowanceExhausted,onFatal:opts.onFatal}),
-+    createGuard:()=>startGuard(opts.policy,{signal:opts.signal,runDir:opts.runDir,ledgerFile:opts.ledgerFile,logFile:opts.logFile,securityApprovalFile:opts.securityApprovalFile,readbackOracle:opts.readbackOracle,expectedLedgerIdentity:opts.expectedLedgerIdentity,reserveTake:opts.reserveTake,reserveCoaching:opts.reserveCoaching,caseRequestAllowance:opts.caseRequestAllowance,onAllowanceExhausted:opts.onAllowanceExhausted,onFatal:opts.onFatal}),
++    createGuard:()=>startGuard(opts.policy,{signal:opts.signal,runDir:opts.runDir,ledgerFile:opts.ledgerFile,logFile:opts.logFile,securityApprovalFile:opts.securityApprovalFile,readbackOracle:opts.readbackOracle,saveJournal:opts.saveJournal,expectedLedgerIdentity:opts.expectedLedgerIdentity,reserveTake:opts.reserveTake,reserveCoaching:opts.reserveCoaching,caseRequestAllowance:opts.caseRequestAllowance,onAllowanceExhausted:opts.onAllowanceExhausted,onFatal:opts.onFatal}),
      createBrowser:async(guard,media)=>{
        if(media)guard.log({kind:'media',sha256:media.sha256});
        return chromium.launch({env:childEnvironment({node:process.execPath,bundleRoot:path.resolve(__dirname,'..'),approvalFile:path.resolve(opts.securityApprovalFile),port:guard.port,spki:guard.spki}),executablePath:b.wrapperPath,chromiumSandbox:true,
@@ -926,7 +1018,7 @@ index f90474dfba0f73c972b85cc53ac365ad2b5604c9..aeb03ba6b489a42ca78a05af703d5983
 +
 +module.exports = { observeBrowserClose, launchGuarded, browserFlags, inspectDescendants, checkSandboxedProcesses, sandboxReport, FORBIDDEN_FLAGS };
 diff --git a/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs b/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs
-index e25cff925f8eb0148ff296f4516c9f9d5e888e71..0d6054f9d7ced22b741728793b31b4a5318d12ea 100644
+index e25cff9..0d6054f 100644
 --- a/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/reviewed-oracle-loader.cjs
 @@ -13,6 +13,7 @@ const nonempty = s => typeof s === 'string' && s.trim().length > 0 && s.length <
@@ -982,19 +1074,21 @@ index e25cff925f8eb0148ff296f4516c9f9d5e888e71..0d6054f9d7ced22b741728793b31b4a5
 -module.exports = { loadReviewedOracle, normalizeReadbackBinding, readbackRequestHash, isReviewedOracle, isReviewedSessionOracleFactory, sessionReadbackBinding };
 +module.exports = { GUARDED_SIGNUP_OWNER, loadReviewedOracle, normalizeReadbackBinding, readbackRequestHash, isReviewedOracle, isReviewedSessionOracleFactory, sessionReadbackBinding };
 diff --git a/tools/cloud-test/harness/bundle/harness/run-guarded.cjs b/tools/cloud-test/harness/bundle/harness/run-guarded.cjs
-index 08b2e2e4e2a0fe71b3fb991293f205a3e292f69c..ee52446b745f54eaf007f273f9a2fafcf87b695a 100644
+index 08b2e2e..c140262 100644
 --- a/tools/cloud-test/harness/bundle/harness/run-guarded.cjs
 +++ b/tools/cloud-test/harness/bundle/harness/run-guarded.cjs
-@@ -21,7 +21,7 @@ const { requireRuntimeQualification } = require('./runtime-admission.cjs');
+@@ -21,7 +21,9 @@ const { requireRuntimeQualification } = require('./runtime-admission.cjs');
  const { loadReviewedOracle } = require('./reviewed-oracle-loader.cjs');
  const { verifyReviewedStep } = require('./reviewed-step.cjs');
  const path = require('path');
 -const { launchGuarded, inspectDescendants, checkSandboxedProcesses, sandboxReport } = require('./launch.cjs');
 +const { observeBrowserClose, launchGuarded, inspectDescendants, checkSandboxedProcesses, sandboxReport } = require('./launch.cjs');
++const { saveJournalFromEnv, saveJournalHost } = require('./save-journal.cjs');
++const { matchPolicyRule } = require('./guard-proxy.cjs');
  
  const a = {}; const argv = process.argv.slice(2);
  for (let i = 0; i < argv.length; i += 2) a[argv[i].replace(/^--/, '')] = argv[i + 1];
-@@ -40,7 +40,7 @@ const producerAbort=new AbortController();
+@@ -40,7 +42,7 @@ const producerAbort=new AbortController();
  const launchAbort=new AbortController();
  let pendingLaunch=null;
  let authenticationRejected=false,actionBudget=null;
@@ -1003,7 +1097,7 @@ index 08b2e2e4e2a0fe71b3fb991293f205a3e292f69c..ee52446b745f54eaf007f273f9a2fafc
  
  function stepLog(msg) { fs.appendFileSync(path.join(runDir, 'step.log'), new Date().toISOString() + ' ' + msg + '\n'); }
  
-@@ -58,8 +58,8 @@ async function stop(reason, code) {
+@@ -58,8 +60,8 @@ async function stop(reason, code) {
        if(pendingLaunch){try{h=await pendingLaunch;}catch(e){if(e?.cleanupErrors?.length){res.launchCleanupFailure=true;res.exitCode=3;}}}
        if (h) {
          h.guard.cancelAll(reason); // cancel at the boundary first, so in-flight work is recorded as cancelled
@@ -1014,7 +1108,7 @@ index 08b2e2e4e2a0fe71b3fb991293f205a3e292f69c..ee52446b745f54eaf007f273f9a2fafc
          try { res.guard = await h.guard.close(reason); } finally { h.cleanupMedia(); }
        }
      } catch (e) { res.stopError = 'OWNED_CLEANUP_FAILED';res.exitCode=3; }
-@@ -97,16 +97,21 @@ setTimeout(() => stop('deadline', 4), hardMs).unref();
+@@ -97,16 +99,24 @@ setTimeout(() => stop('deadline', 4), hardMs).unref();
  (async () => {
    try {
      if(a['case-config']) {const bytes=fs.readFileSync(a['case-config']);if(crypto.createHash('sha256').update(bytes).digest('hex')!==a['case-config-sha256'])throw new Error('NOT_RUN: case config hash unbound or changed');caseConfig=validateCaseConfig(JSON.parse(bytes));if(caseConfig.campaignId!==a['campaign-id'])throw new Error('NOT_RUN: case campaign identity differs from admitted campaign');caseRecorder=createCaseRecorder(caseConfig,runDir,{interrupted:()=>h?.guard?.ledger?.caseAllowanceState?.()?.exhausted===true});}
@@ -1034,11 +1128,14 @@ index 08b2e2e4e2a0fe71b3fb991293f205a3e292f69c..ee52446b745f54eaf007f273f9a2fafc
      const readPrivateEvidence=producerReceiver?createProducerEvidenceReader({caseConfig,notBefore:new Date(startedAt).toISOString(),receiver:producerReceiver,writeEvidence:caseRecorder?.writeEvidence,privateEvidenceDir:path.join(runDir,'private-producer'),signal:producerAbort.signal}):createPrivateEvidenceReader({caseConfig,campaignId:a['campaign-id'],notBefore:new Date(startedAt).toISOString()});
      if(stopping||launchAbort.signal.aborted)return;
 -    pendingLaunch = launchGuarded({signal:launchAbort.signal,downloadPrefixObservation:caseConfig?.caseId==='AHT-14',onFatal:()=>{void stop('guard-fatal',3);},onAllowanceExhausted:()=>{void stop('allowance-exhausted',6);},expectedLedgerIdentity:dispatchAdmission?.expectedLedgerIdentity,reserveTake:actionBudget?()=>actionBudget.reserveTake():null,readbackOracle, browserJson: a.browser, policy, runDir, ledgerFile: a.ledger, caseRequestAllowance: a['case-request-allowance']!==undefined?Number(a['case-request-allowance']):undefined, logFile: path.join(runDir, 'guard.jsonl'), securityApprovalFile: a['security-approval'], privateMediaParent: a['private-media-parent'], media: a['media-file'] ? { file: a['media-file'], sha256: a['media-sha256'] } : null });
-+    pendingLaunch = launchGuarded({signal:launchAbort.signal,downloadPrefixObservation:caseConfig?.caseId==='AHT-14',onFatal:()=>{void stop('guard-fatal',3);},onAllowanceExhausted:()=>{void stop('allowance-exhausted',6);},expectedLedgerIdentity:dispatchAdmission?.expectedLedgerIdentity,reserveTake:actionBudget?()=>actionBudget.reserveTake():null,reserveCoaching:j4aNightly?()=>require('../../../nightly/j4a-guarded-step.cjs').reserveCoaching(j4aNightly):undefined,readbackOracle, browserJson: a.browser, policy, runDir, ledgerFile: a.ledger, caseRequestAllowance: a['case-request-allowance']!==undefined?Number(a['case-request-allowance']):undefined, logFile: path.join(runDir, 'guard.jsonl'), securityApprovalFile: a['security-approval'], privateMediaParent: a['private-media-parent'], media: a['media-file'] ? { file: a['media-file'], sha256: a['media-sha256'] } : null });
++    // J4 parent save journal: only the reviewed save-recovery cases, and only when the parent armed it (all four values or none).
++    const armedJournal=saveJournalFromEnv(process.env,saveJournalHost(policy,matchPolicyRule));
++    if(armedJournal&&!['AHT-05','AHT-06'].includes(caseConfig?.caseId)){armedJournal.close();throw new Error('NOT_RUN: save journal armed for a case that is not a reviewed save-recovery case');}
++    pendingLaunch = launchGuarded({saveJournal:armedJournal,signal:launchAbort.signal,downloadPrefixObservation:caseConfig?.caseId==='AHT-14',onFatal:()=>{void stop('guard-fatal',3);},onAllowanceExhausted:()=>{void stop('allowance-exhausted',6);},expectedLedgerIdentity:dispatchAdmission?.expectedLedgerIdentity,reserveTake:actionBudget?()=>actionBudget.reserveTake():null,reserveCoaching:j4aNightly?()=>require('../../../nightly/j4a-guarded-step.cjs').reserveCoaching(j4aNightly):undefined,readbackOracle, browserJson: a.browser, policy, runDir, ledgerFile: a.ledger, caseRequestAllowance: a['case-request-allowance']!==undefined?Number(a['case-request-allowance']):undefined, logFile: path.join(runDir, 'guard.jsonl'), securityApprovalFile: a['security-approval'], privateMediaParent: a['private-media-parent'], media: a['media-file'] ? { file: a['media-file'], sha256: a['media-sha256'] } : null });
      h=await pendingLaunch; if(stopping)return;
      if (a.faults) for (const f of JSON.parse(fs.readFileSync(a.faults, 'utf8'))) h.guard.armFault(f);
      const sb = await sandboxReport(h.context);
-@@ -117,7 +122,7 @@ setTimeout(() => stop('deadline', 4), hardMs).unref();
+@@ -117,7 +127,7 @@ setTimeout(() => stop('deadline', 4), hardMs).unref();
      verifyReviewedStep({manifestFile:a['step-manifest'],expectedManifestSha256:a['step-manifest-sha256'],stepRoot:a['step-root'],stepFile:a.script});
      let oracles=Object.freeze({});
      if(a['case-oracles']) {verifyReviewedStep({manifestFile:a['step-manifest'],expectedManifestSha256:a['step-manifest-sha256'],stepRoot:a['step-root'],stepFile:a['case-oracles']}); const factory=require(path.resolve(a['case-oracles']));if(typeof factory.createOracles!=='function')throw new Error('NOT_RUN: oracle factory unavailable');oracles=await factory.createOracles({context:h.context,guard:h.guard,caseConfig,writeEvidence:caseRecorder?.writeEvidence,readPrivateEvidence,pdfTextExtractor:createPdfTextExtractor(runDir)});}
@@ -1047,8 +1144,200 @@ index 08b2e2e4e2a0fe71b3fb991293f205a3e292f69c..ee52446b745f54eaf007f273f9a2fafc
      const returned=await step({ context: h.context, browser: h.browser, guard: h.guard, log: stepLog, runDir,caseConfig,capabilities });
      authenticationRejected=returned?.executionSignals?.authenticationRejected===true;
      if(caseRecorder) caseRecorder.finish(returned);
+diff --git a/tools/cloud-test/harness/bundle/harness/save-journal.cjs b/tools/cloud-test/harness/bundle/harness/save-journal.cjs
+new file mode 100644
+index 0000000..3737438
+--- /dev/null
++++ b/tools/cloud-test/harness/bundle/harness/save-journal.cjs
+@@ -0,0 +1,186 @@
++'use strict';
++// save-journal.cjs: the guard's half of the J4 parent save journal (j4a-save-witness.cjs is the parent's half).
++//
++// The parent arms the file before the case launches (exclusive create, one header line {schema, token}) and seals it after the
++// supervised process has exited with no owned descendant. In between, only the guard appends, at its single egress boundary:
++//   - `reserved`: one line per writer attempt, fsynced BEFORE the request can be forwarded (or dropped by a planned fault), so a
++//     guard that dies mid-request leaves a reservation with no terminal, which the parent reads as unresolved (HOLD);
++//   - `terminal`: at most one line per reservation, its result. A terminal is backend-confirmed only where the exact endpoint
++//     contract below proves the response is terminal for the write; everything else is recorded as unresolved;
++//   - `intent`: the explicit Retry window the reviewed step opens for the lost take.
++// Every line is hash-chained to the line before (sha-256 of its bytes) and carries the parent's token. Content-free: sha-256 of the
++// session id and an opaque attempt digest, never ids, emails, headers or bodies.
++//
++// Classification is by exact method + path on the bound backend host, never by HTTP family and never by a shared policy rule:
++//   - a reviewed READ is not journaled;
++//   - a reviewed WRITER is journaled with its kind and terminal contract;
++//   - any other writing method on the bound host is journaled as kind `unmapped` with no terminal, so the parent holds.
++const crypto = require('node:crypto');
++const fs = require('node:fs');
++
++const SCHEMA = 'speaksharp.nightly.j4a-save-journal.v1';
++const SHA = /^[a-f0-9]{64}$/;
++const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
++const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
++const WRITING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
++
++// Terminal contracts. `postgrest-commit`: one synchronous PostgREST transaction; with the platform's fixed `db-tx-end=commit`
++// PostgREST answers a complete 2xx only after the transaction committed. A request asking for `tx=rollback` is never terminal.
++// `durable-oracle`: a save; its response alone is never backend confirmation (only the reviewed durable readback is).
++// `untraced-edge`: an Edge Function whose success path has not yet been traced to await every write; never terminal.
++// No 4xx is accepted as "no write": no endpoint error contract has been reviewed yet, so every non-2xx stays unresolved.
++const CONTRACTS = Object.freeze(['postgrest-commit', 'durable-oracle', 'untraced-edge']);
++const rpc = (name) => `/rest/v1/rpc/${name}`;
++const rest = (table) => `/rest/v1/${table}`;
++const fn = (name) => `/functions/v1/${name}`;
++const W = (kind, contract) => Object.freeze({ kind, contract });
++const ENDPOINTS = Object.freeze({
++    // Take start and the Practice-again repeat.
++    [`POST ${rpc('create_session_and_update_usage')}`]: W('start', 'postgrest-commit'),
++    [`POST ${rpc('register_practice_again_take_v1')}`]: W('start', 'postgrest-commit'),
++    // The save.
++    [`POST ${rpc('complete_session_v2')}`]: W('save', 'durable-oracle'),
++    // The take lease and the one-app-instance slot.
++    [`POST ${rpc('heartbeat_session')}`]: W('lease', 'postgrest-commit'),
++    [`POST ${rpc('checkpoint_session')}`]: W('lease', 'postgrest-commit'),
++    [`POST ${rpc('settle_closed_tab_takes')}`]: W('lease', 'postgrest-commit'),
++    [`POST ${rpc('open_app_instance')}`]: W('lease', 'postgrest-commit'),
++    [`POST ${rpc('renew_app_instance')}`]: W('lease', 'postgrest-commit'),
++    [`POST ${rpc('close_app_instance')}`]: W('lease', 'postgrest-commit'),
++    // Coaching.
++    [`POST ${fn('get-ai-suggestions')}`]: W('coaching', 'untraced-edge'),
++    // Other account writes.
++    [`POST ${rpc('set_practice_privacy_choices_v1')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('set_user_timezone')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('advance_recommendation_attempt')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('record_recommendation_attempt')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('record_progress_recommendation')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('record_progress_evaluation')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('objective_start_session_v1')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('objective_finalize_evidence_v1')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('issue_objective_project_v1')}`]: W('account', 'postgrest-commit'),
++    [`POST ${rpc('issue_objective_brief_v1')}`]: W('account', 'postgrest-commit'),
++    ...Object.fromEntries(['user_filler_words', 'user_goals', 'user_issue_reports', 'user_profiles'].flatMap((t) =>
++        ['POST', 'PATCH', 'DELETE'].map((m) => [`${m} ${rest(t)}`, W('account', 'postgrest-commit')]))),
++    [`POST ${fn('attest-session-engine')}`]: W('account', 'untraced-edge'),
++    [`POST ${fn('check-usage-limit')}`]: W('account', 'untraced-edge'),
++    [`POST ${fn('objective-register-source')}`]: W('account', 'untraced-edge'),
++    [`POST ${fn('account-closure')}`]: W('account', 'untraced-edge'),
++});
++// Reviewed reads that use a writing method: `get_practice_streak` is STABLE; `get_analytics_summary` only reads after the STABLE
++// product-access check. Auth token/logout writes are the auth service's own session state, not take state.
++const READS = Object.freeze(new Set([`POST ${rpc('get_practice_streak')}`, `POST ${rpc('get_analytics_summary')}`,
++    'POST /auth/v1/token', 'POST /auth/v1/logout', 'PUT /auth/v1/user']));
++
++/** The journal's classification of one request on the bound host: null (not journaled) or { kind, contract }. */
++function classify(method, pathname) {
++    const key = `${method} ${pathname}`;
++    if (Object.hasOwn(ENDPOINTS, key)) return ENDPOINTS[key];
++    if (READS.has(key) || !WRITING.has(method)) return null;
++    return Object.freeze({ kind: 'unmapped', contract: null });
++}
++
++/** True only when the request asks PostgREST to roll its transaction back. */
++function asksRollback(headers) {
++    const values = Object.entries(headers ?? {}).filter(([k]) => k.toLowerCase() === 'prefer').flatMap(([, v]) => [].concat(v));
++    return values.some((v) => /(^|[\s,;])tx\s*=\s*rollback($|[\s,;])/i.test(String(v)));
++}
++
++/**
++ * The terminal a finished request earns under its endpoint contract. `finish`: { outcome, status, complete, forwarded, rollback }.
++ * Returns the parent's fields { decision, upstreamStarted, terminal }.
++ */
++function terminalFor(attempt, contract, { outcome, status, complete, forwarded, rollback }) {
++    if (outcome === 'fault-request-lost') return { decision: 'planned-request-lost', upstreamStarted: false, terminal: null };
++    if (forwarded !== true) return { decision: 'not-forwarded', upstreamStarted: false, terminal: null };
++    const ok = outcome === 'completed' && complete === true && Number.isInteger(status) && status >= 200 && status < 300 && rollback !== true;
++    if (ok && contract === 'postgrest-commit') return { decision: 'forwarded', upstreamStarted: true, terminal: { attempt, backendConfirmed: true, status } };
++    // A save's complete 2xx answer proves only that the request ended (Sam, 15 Dec). It is never confirmed here: the parent's own
++    // takes read settles it (nightly/j4a-save-witness.cjs, decideTakes).
++    if (ok && contract === 'durable-oracle') return { decision: 'forwarded', upstreamStarted: true,
++        terminal: { attempt, backendConfirmed: false, settledBy: 'durable-oracle', status } };
++    return { decision: 'forwarded', upstreamStarted: true, terminal: null };
++}
++
++/**
++ * Opens the parent-armed journal for appending. Refuses a file that is missing, not exactly the parent's header, or already written.
++ * `binding` and `runId` come from the parent and are copied onto every reservation.
++ */
++function openSaveJournal({ file, token, binding, runId, host }) {
++    if (typeof file !== 'string' || !SHA.test(token ?? '') || !SHA.test(binding ?? '') || typeof runId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(runId)
++        || typeof host !== 'string' || !/^[a-z0-9.-]{1,253}$/.test(host)) throw new Error('HARNESS_LIMITED: save journal identity invalid');
++    const header = `${JSON.stringify({ schema: SCHEMA, token })}\n`;
++    let bytes;
++    try { bytes = fs.readFileSync(file); } catch { throw new Error('HARNESS_LIMITED: save journal not armed'); }
++    if (bytes.toString('utf8') !== header) throw new Error('HARNESS_LIMITED: save journal not armed by this parent, or already written');
++    const fd = fs.openSync(file, 'a');
++    let prev = sha(header.slice(0, -1));
++    let seq = 0;
++    let closed = false;
++    const open = new Map();
++    let n = 0;
++    const append = (line) => {
++        if (closed) throw new Error('HARNESS_LIMITED: save journal closed');
++        const text = JSON.stringify({ ...line, prev, seq: seq + 1, token });
++        fs.writeSync(fd, `${text}\n`);
++        fs.fsyncSync(fd);
++        seq += 1;
++        prev = sha(text);
++    };
++    const newAttempt = () => sha(`${token}:${runId}:${(n += 1)}`);
++    const sessionDigest = (id) => (typeof id === 'string' && UUID.test(id) ? sha(id.toLowerCase()) : null);
++    return Object.freeze({
++        /** True when the guard must read this request's body to name its take (a save). */
++        needsBody(reqHost, method, pathname) { return reqHost === host && classify(method, pathname)?.kind === 'save'; },
++        /** Before forwarding: a reservation for a writer, or null. `sessionId` is the save body's `p_session_id`, if any. */
++        reserve(reqHost, method, pathname, sessionId = null) {
++            if (reqHost !== host) return null; // the policy's other hosts (static app, model, telemetry) hold no take state
++            const c = classify(method, pathname);
++            if (!c) return null;
++            const attempt = newAttempt();
++            const session = c.kind === 'save' ? sessionDigest(sessionId) : null;
++            append({ phase: 'reserved', attempt, binding, runId, kind: c.kind, session });
++            const handle = Object.freeze({ attempt, contract: c.contract, kind: c.kind });
++            open.set(attempt, handle);
++            return handle;
++        },
++        /** The request's one terminal line. A second settle for the same reservation is refused. */
++        settle(handle, finish) {
++            if (!handle || open.get(handle.attempt) !== handle) throw new Error('HARNESS_LIMITED: save journal settle without reservation');
++            open.delete(handle.attempt);
++            append({ phase: 'terminal', attempt: handle.attempt, ...terminalFor(handle.attempt, handle.contract, finish) });
++        },
++        /** A planned lost answer, confirmed by the reviewed durable readback before the answer was withheld. */
++        settleResponseLost(handle) {
++            if (!handle || open.get(handle.attempt) !== handle || handle.kind !== 'save') throw new Error('HARNESS_LIMITED: response-lost settle without a save reservation');
++            open.delete(handle.attempt);
++            append({ phase: 'terminal', attempt: handle.attempt, decision: 'planned-response-lost', upstreamStarted: true,
++                terminal: { attempt: handle.attempt, backendConfirmed: true, savedRowCount: 1, pageAnswered: false } });
++        },
++        /** The reviewed step's explicit Retry for the lost take. */
++        retryIntent(sessionSha256) {
++            if (!SHA.test(sessionSha256 ?? '')) throw new Error('HARNESS_LIMITED: Retry intent names no take');
++            append({ phase: 'intent', attempt: newAttempt(), binding, runId, kind: 'retry-intent', session: sessionSha256 });
++        },
++        unsettled() { return open.size; },
++        close() { if (!closed) { closed = true; try { fs.closeSync(fd); } catch { /* already closed */ } } },
++    });
++}
++
++/** The one policy host that serves the save RPC: the backend whose writes the journal binds. */
++function saveJournalHost(policy, matchPolicyRule) {
++    const hosts = Object.keys(policy?.hosts ?? {}).filter((h) => matchPolicyRule(policy, h, 'POST', '/rest/v1/rpc/complete_session_v2'));
++    if (hosts.length !== 1) throw new Error('HARNESS_LIMITED: save journal backend host is not unique');
++    return hosts[0];
++}
++
++/** The run-guarded environment contract: all four values, or none. */
++function saveJournalFromEnv(env, host) {
++    const keys = ['J4A_SAVE_JOURNAL', 'J4A_SAVE_JOURNAL_TOKEN', 'J4A_SAVE_JOURNAL_BINDING', 'J4A_SAVE_JOURNAL_RUN'];
++    const present = keys.filter((k) => typeof env?.[k] === 'string' && env[k] !== '');
++    if (present.length === 0) return null;
++    if (present.length !== keys.length) throw new Error('HARNESS_LIMITED: save journal environment incomplete');
++    return openSaveJournal({ file: env.J4A_SAVE_JOURNAL, token: env.J4A_SAVE_JOURNAL_TOKEN, binding: env.J4A_SAVE_JOURNAL_BINDING, runId: env.J4A_SAVE_JOURNAL_RUN, host });
++}
++
++module.exports = { CONTRACTS, ENDPOINTS, READS, SCHEMA, asksRollback, classify, openSaveJournal, saveJournalFromEnv, saveJournalHost, terminalFor };
 diff --git a/tools/cloud-test/harness/draft-adapters/browser-actions.cjs b/tools/cloud-test/harness/draft-adapters/browser-actions.cjs
-index 36b9012f4d1ac547fd4fab59d9a033fbea5d8ac9..02fb1957644f2a2de5082836ce5755b0bedf1636 100644
+index 36b9012..02fb195 100644
 --- a/tools/cloud-test/harness/draft-adapters/browser-actions.cjs
 +++ b/tools/cloud-test/harness/draft-adapters/browser-actions.cjs
 @@ -9,7 +9,9 @@ async function pressStart(page,control,options={timeout:15000}){if(!START_CONTRO
@@ -1082,7 +1371,7 @@ index 36b9012f4d1ac547fd4fab59d9a033fbea5d8ac9..02fb1957644f2a2de5082836ce5755b0
 +}
 +module.exports={signUpDisposable,stopReason,guardDenyCode,NET_ERRORS,TRAIL_EVENTS,TRAIL_ROUTES,navigationTrail,trackedGoto,productsSnapshot,productsDiagnostic,KNOWN_UI_COPY,uiCopyIds,safeErrorSummary,currentStage,failurePage,failureStage,controlTrace,installControlTrace,bindStartPressRecorder,pressStart,submitLogin:auth.submit,visible,attr,login,products,privateMode,openMic,primary,recording,start,stop,saved,speak,take,repeat,setupFocus,closeFocus,reopen,fingerprint,sessionCleared,signout};
 diff --git a/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs b/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs
-index d6bd099a5c41c5e059937b683a2509e3e261768f..bd15337250fc3a122c9bedc9d216645d9abc84ea 100644
+index d6bd099..bd15337 100644
 --- a/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs
 +++ b/tools/cloud-test/harness/draft-adapters/save-fault-binding.cjs
 @@ -15,13 +15,16 @@ function requireThat(value,message){if(!value)unavailable(message);}
@@ -1105,7 +1394,7 @@ index d6bd099a5c41c5e059937b683a2509e3e261768f..bd15337250fc3a122c9bedc9d216645d
    return true;
  }
 diff --git a/tools/cloud-test/harness/draft-adapters/source-adapters.cjs b/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
-index 210281a0c8d5fcc5e8f0b56328fc1aa55722ee39..b04c2122c7e2e3cf87fd064b201b840394646218 100644
+index d95f68e..793a7b1 100644
 --- a/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
 +++ b/tools/cloud-test/harness/draft-adapters/source-adapters.cjs
 @@ -22,6 +22,7 @@ const finiteDenominator=require('./finite-aht-denominator.json');
@@ -1176,7 +1465,7 @@ index 210281a0c8d5fcc5e8f0b56328fc1aa55722ee39..b04c2122c7e2e3cf87fd064b201b8403
     leaseFacts=await smokeLeaseBoundary(page,c);
     requireThat(leaseFacts.ready,'pre-case lease boundary is unreadable or live; no expiry inferred and no forced release');
 diff --git a/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs b/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs
-index a7fa37e1ce6ced1b98d1ced07be7cae8c6dbefbb..7dd8d8d95442b7d860314194a98ebd4f25f0e39c 100644
+index a7fa37e..7dd8d8d 100644
 --- a/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs
 +++ b/tools/cloud-test/tests/node/proof/helpers/fake-run.cjs
 @@ -14,7 +14,7 @@ const SOURCE_ADAPTERS=fs.realpathSync(P+'/draft-adapters/source-adapters.cjs');

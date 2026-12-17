@@ -21,7 +21,7 @@ describe('specialized release proofs consolidated without running on ordinary CI
         expect(read('.github/workflows/rc-gates.yml').jobs['specialized-proof-admission']).toBeUndefined();
         for (const mode of ['private-recording-proof', 'live-release-matrix', 'service-level-evidence']) {
             expect(existsSync('.github/workflows/' + mode + '.yml')).toBe(false);
-            const original = read('product_release/archive/workflows/' + mode + '.yml');
+            const original = read('product_release/evidence/retained/workflow-contracts/' + mode + '.yml');
             for (const [id, source] of Object.entries(original.jobs)) {
                 const { if: oldGuard, 'runs-on': oldRunner, permissions: oldPermissions, ...oldJob } = source;
                 const { if: guard, needs, permissions, concurrency, ...activeJob } = rc.jobs[id];

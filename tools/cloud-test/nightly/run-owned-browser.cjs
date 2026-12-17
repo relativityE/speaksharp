@@ -10,6 +10,8 @@ const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-seq
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {ordinaryBrowserBudgetMs} = require('./ordinary-browser-budget.cjs');
 const {admittedCoachingPlan}=require('./hosted-coaching-plan.cjs');
+const {BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_WITNESSED_FILE, WITNESS_LABELS, reservedOwner, sealTakeWitness, watchTakeHandoff,
+    witnessNoTakeWhileBlocked, witnessOneSavedTake} = require('./ordinary-take-witness.cjs');
 
 const REPOSITORY = 'relativityE/speaksharp';
 const WORKFLOW = `${REPOSITORY}/.github/workflows/nightly-node.yml@refs/heads/main`;
@@ -83,7 +85,7 @@ async function readExactReceipt(dir, expected, servedSha) {
  * independently reviewed authorization and an atomic, once-only budget reservation.
  */
 async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, jobEnv = {}, readAdmission, readServedSha,
-    reserve, coaching, launch = runBrowser } = {}) {
+    reserve, coaching, takeWitness, launch = runBrowser } = {}) {
     const plan=coaching?.plan;
     const reservation=coaching?.reservation;
     const exactCoaching=!!plan&&plan.launcher==='protected-browser'&&
@@ -113,7 +115,14 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     const identity = Object.freeze({
         runId:occurrence.runId, attempt:1, orchestrationSha:occurrence.sha, servedSha, dispatchId,
     });
-    let env, dir;
+    // Optional and evidence-only (ordinary-take-witness.cjs): the parent's own look at the leg's saved take before the test
+    // deletes its account. Only a leg with a reviewed witness may carry one, never the coaching path; anything else is refused
+    // before any admission. It adds two values to the child and one field to the result, and changes no other outcome.
+    const witnessing = takeWitness !== undefined;
+    if (witnessing && (exactCoaching || !Object.hasOwn(WITNESS_LABELS, dispatchId) || !/^\d{13}$/.test(takeWitness?.stamp ?? '') ||
+        !path.isAbsolute(takeWitness.dir ?? '') || typeof takeWitness.admin?.from !== 'function' ||
+        typeof takeWitness.pause !== 'function')) return failure('run-owned-browser-input-unverified');
+    let env, dir, reserved = null;
     try {
         const reviewed = await readAdmission(identity);
         const domain = jobEnv.LIVE_TEST_EMAIL_DOMAIN;
@@ -143,6 +152,15 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
                 ['RWT_PRIVATE_EVIDENCE_DIR','RWT_J1D_RUNNER_ADMISSION','RWT_J1D_LEG'].includes(k)&&typeof v==='string')):{}),
             RWT_RUN_SCOPE:'diagnostic', VITE_USE_LIVE_DB:'true', VITE_SKIP_MSW:'true',
         };
+        if (witnessing) {
+            // The one address this leg may sign up with, fixed here from the same run values the child is given below, so the
+            // parent finds the account from its own reservation and never from anything the child writes.
+            reserved = reservedOwner({ label:WITNESS_LABELS[dispatchId], stamp:takeWitness.stamp, runId:occurrence.runId, attempt:'1',
+                domain, repository:REPOSITORY, workflow:WORKFLOW });
+            if (!reserved) return failure('run-owned-browser-input-unverified');
+            env.RWT_NIGHTLY_ACCOUNT_STAMP = takeWitness.stamp;
+            env.RWT_NIGHTLY_HANDOFF_DIR = takeWitness.dir;
+        }
         if (await readServedSha() !== servedSha) return failure('run-owned-browser-serving-drift');
         if (await reserve(identity) !== true) return failure('run-owned-browser-reservation-refused');
     } catch { return failure('run-owned-browser-admission-unreadable'); }
@@ -151,8 +169,23 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     const after = (reason) => ({ ...failure(reason), admitted:true, ...(launchInfo ? {launch:launchInfo} : {}) });
     try {
         const started = Date.now();
-        const result = await launch({args,cwd,env,timeout});
+        // The watcher lives only while the browser does. It can never fail or delay the launch: its error is no handoff.
+        let ended = false;
+        const watching = !witnessing ? null : watchTakeHandoff({ dir:takeWitness.dir, done:()=>ended, wait:takeWitness.pause,
+            witness:()=>witnessOneSavedTake({ admin:takeWitness.admin, reserved, pause:takeWitness.pause }) }).catch(()=>null);
+        // J7.b/c: the parent's own zero, read while the download is still blocked and before the test may start recovery.
+        const blockedPhase = witnessing && BLOCKED_PHASE_LEGS.includes(dispatchId);
+        const watchingBlocked = !blockedPhase ? null : watchTakeHandoff({ dir:takeWitness.dir, done:()=>ended, wait:takeWitness.pause,
+            files:{ ready:BLOCKED_FILE, witnessed:BLOCKED_WITNESSED_FILE },
+            witness:()=>witnessNoTakeWhileBlocked({ admin:takeWitness.admin, reserved, pause:takeWitness.pause }) }).catch(()=>null);
+        let result;
+        try { result = await launch({args,cwd,env,timeout}); }
+        finally { ended = true; }
         launchInfo = launchFacts(result, Date.now() - started);
+        const witnessed = witnessing ? sealTakeWitness({ dispatchId, runId:occurrence.runId, attempt:1, servedSha,
+            sourceSha:occurrence.sha }, await watching) : undefined;
+        const blockedWitnessed = blockedPhase ? sealTakeWitness({ dispatchId, runId:occurrence.runId, attempt:1, servedSha,
+            sourceSha:occurrence.sha }, await watchingBlocked, 'no_take_while_blocked') : undefined;
         if (await readServedSha() !== servedSha) return after('run-owned-browser-serving-drift');
         if (result?.drained !== true) return after('run-owned-browser-process-tree-unverified');
         if (![0,1].includes(result?.code)) return after('run-owned-browser-ended-without-proof');
@@ -168,7 +201,8 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             files.set(name,raw);
         }
         // Exit 1 is not itself the product verdict. Let the caller require a passing cleanup row and a verified readback.
-        return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files, launch:launchInfo};
+        return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files, launch:launchInfo,
+            ...(witnessing ? {takeWitness:witnessed} : {}), ...(blockedPhase ? {blockedWitness:blockedWitnessed} : {})};
     } catch { return after('run-owned-browser-receipt-unreadable'); }
 }
 

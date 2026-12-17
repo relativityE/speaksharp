@@ -81,7 +81,7 @@ describe('disposable test-mode journey consolidation', () => {
         });
         expect(Object.keys(active.jobs)).toEqual(['journey', 'deletion', 'qualify']);
         for (const [lane, [file, id]] of Object.entries(cases)) {
-            const old = read('product_release/archive/workflows/' + file);
+            const old = read('product_release/evidence/retained/workflow-contracts/' + file);
             const { if: guard, ...job } = active.jobs[id];
             expect(guard).toBe("${{ inputs.lane == '" + lane + "' && (" + directManual + " || " + approvedNightly + ") }}");
             expect(active.permissions).toEqual(old.permissions);
@@ -93,7 +93,7 @@ describe('disposable test-mode journey consolidation', () => {
         }
         expect(existsSync('.github/workflows/account-deletion-local-stack.yml')).toBe(false);
         expect(existsSync('.github/workflows/stripe-commercial-lifecycle.yml')).toBe(false);
-        const oldCommercial = read('product_release/archive/workflows/stripe-commercial-lifecycle.yml').jobs.qualify;
+        const oldCommercial = read('product_release/evidence/retained/workflow-contracts/stripe-commercial-lifecycle.yml').jobs.qualify;
         const { if: guard, steps, ...settings } = active.jobs.qualify;
         expect(guard).toBe("${{ inputs.lane == 'commercial_lifecycle' && " + directManual + " }}");
         const { steps: oldSteps, ...oldSettings } = oldCommercial;

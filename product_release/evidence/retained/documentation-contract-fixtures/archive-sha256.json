@@ -1,0 +1,32 @@
+{
+  "sourceCommit": "9c4e52be8f5b0e7a5ded7037495fdce13aaddf23",
+  "sha256": {
+    "archive/legacy-docs/d31102a8/ARCHITECTURE.md": "60f8c3011c61e595ee9e7751a2de8b5fce3ca787d70053707fbfbd269996963a",
+    "archive/legacy-docs/d31102a8/CHANGELOG.md": "7947b535f0b6ebe3b184016b89473075b31a3fac88986ba70a9680d5355612da",
+    "archive/legacy-docs/d31102a8/PRD.md": "82360156e6623698bdf2c65736a1890fd9ed246ccc6f92e1f26b5741c571ba24",
+    "archive/legacy-docs/d31102a8/ROADMAP.md": "a0a512e8a57588e4f1db00e67fe7668cc33227b4fd92bbcbe077af6123f7da10",
+    "archive/superseded-docs-2026-08-29/ARCHITECTURE.operational.md": "7916e33f441e9e035a50f92c8187ec7c84b1104c10626415128e4a315aa1a8b1",
+    "archive/superseded-docs-2026-08-29/BACKLOG.md": "ae5121e7fda7dcded3275c689c917655a242a5f91c1b251833015febbf7c0e9a",
+    "archive/superseded-docs-2026-08-29/CODEBASE_MAP.md": "7809a7e7a7b1dde381943918e05846f5a918342b52caee8557b407041ce81bc4",
+    "archive/superseded-docs-2026-08-29/DOC_MIGRATION_LEDGER.md": "bb5f55dd82fc0fccda6d7a9f8eed09de7845164b8dcd6abd9d11bfdd1bf4face",
+    "archive/superseded-docs-2026-08-29/ENV_INVENTORY.md": "6c539c41ac909fe9a45a16b215d86bb07c0946b428fc1261ed7928deec55f4f2",
+    "archive/superseded-docs-2026-08-29/INTERNAL_TEST_PROTOCOL.md": "53ed41d080d00f31f8069912afa68a62486ebb3dd3026e5676ca91c6ca2dec53",
+    "archive/superseded-docs-2026-08-29/LAUNCH_ENV_CHECKLIST.md": "080208f6b80f3f2df8865b8f47467c5b33985023cb16545676471589c8062c32",
+    "archive/superseded-docs-2026-08-29/MANUAL_HARDWARE_VALIDATION.md": "a80306f2fe602290c357110eb190e2624311ef4dbd0759294c45a12258fdcef8",
+    "archive/superseded-docs-2026-08-29/OPS_HEALTH_DASHBOARD.md": "e9ab5862c04c208688bf8136765bdf795512d616c035def68f796677ef2a3116",
+    "archive/superseded-docs-2026-08-29/PAID_OPS_HARDENING_RUNBOOK.md": "aca3b595ac02aeb8742238fe8679a52a969190f12b282f2b1db28d6130a961c7",
+    "archive/superseded-docs-2026-08-29/PRD.operational.md": "da3d75811068f35d7f874a9366ef3449297e2639f9aa83cda75f66df5b066664",
+    "archive/superseded-docs-2026-08-29/PRECEDENCE.md": "e168c558f9e9f4f39c7a950e1f8ff4407b09c9c3105169f3c79cfe994b480004",
+    "archive/superseded-docs-2026-08-29/PRODUCT_FEATURES.operational.md": "9f8e18b407f8ee381d2e5a1654fd42a9856ce06f563a69cde18662609ba375ca",
+    "archive/superseded-docs-2026-08-29/QUALITY_METRICS.md": "7b7de71f9c5559f6b43fb337ee69aa6fa842cc982f44393a17c24e6ab18c681a",
+    "archive/superseded-docs-2026-08-29/RC_GATES.md": "5b04539a03dbe6664eed987680ec58ae92225e583d0f3f40bab368c6c1c18eeb",
+    "archive/superseded-docs-2026-08-29/RC_TEST_INVENTORY.md": "6561c095ceaa227dfe111e2f7f04b9a3c7336fb86a7ab9d522f25a8c2dab702f",
+    "archive/superseded-docs-2026-08-29/RELEASE_RECOVERY.md": "2b813204c2c5056d33e0027f14c213da4341e2c06d9cbb36c00d3c9df8ffef89",
+    "archive/superseded-docs-2026-08-29/SCA_EXCEPTIONS.md": "0e53fc91104dfdd32abdcdd27d37206b58fb963152b3e251d36f0fdd17e304c1",
+    "archive/superseded-docs-2026-08-29/SECRET_ROTATION_RUNBOOK.md": "369ffb68d6662002642acbba1b45020ed1579cf9d26566eff047171817b80a84",
+    "archive/superseded-docs-2026-08-29/SERVICE_LEVELS.operational.md": "23dbb5e66ff297b285051d2a3e74b5e58a214f52e62261b3a37cfee3148ae161",
+    "archive/superseded-docs-2026-08-29/SOFTWARE_QUALITY.operational.md": "7bc40ad09ebf83bb75a1a067b3da0903ca685f54ad88214e093c871484d5d950",
+    "archive/superseded-docs-2026-08-29/SOFT_RELEASE_TESTER_INSTRUCTIONS.md": "3f305080d124aaa42680f94778057ea97699c78c614698b94114d06652f2cf6a",
+    "archive/superseded-docs-2026-08-29/SPEAKSHARP_SESSION_PROGRESS.operational.md": "87963c858ef85e1ee605e11d710a9c05c58fc7352e2e7055a2167d7fd82c0fc0"
+  }
+}

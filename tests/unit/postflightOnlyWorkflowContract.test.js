@@ -16,7 +16,7 @@ import yaml from 'js-yaml';
 // mutate migrations.
 
 const WORKFLOW_DIR = resolve(process.cwd(), '.github/workflows');
-const POSTFLIGHT_ONLY = resolve(process.cwd(), 'product_release/archive/workflows/postflight-only-1314.yml');
+const POSTFLIGHT_ONLY = resolve(process.cwd(), 'product_release/evidence/retained/workflow-contracts/postflight-only-1314.yml');
 const APPLY_EXACT = join(WORKFLOW_DIR, 'apply-exact-allowlisted-migration.yml');
 const SCRIPTS = resolve(process.cwd(), 'scripts');
 const POOLER_VALIDATE = join(SCRIPTS, 'supabase-pooler-validate.sh');

@@ -7,7 +7,7 @@ const {isVerifiedManualRuntime}=require('./hosted-occurrence.cjs');
 const {coachingPlan}=require('./hosted-coaching-plan.cjs');
 const {BASE_URL,CANARY_ACK,WRITES_ACK}=require('./regression-sequence.cjs');
 const {spawnRunner}=require('./j8-live-adapters.cjs');
-const {J8_SUITE}=require('./j8-receipt-mapping.cjs');
+const {J8_REASON_CODES,J8_SUITE}=require('./j8-receipt-mapping.cjs');
 const {J8_RUNNER_LOG}=require('./artifact-files.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const WORKFLOW='relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main';
@@ -23,7 +23,13 @@ function safeSummary(r,status){
         !['complete','incomplete',null].includes(r.cleanup)||
         !['resolved','pending','unresolved',null].includes(r.createJournal)||
         !['clear','held',null].includes(r.stepDeadline))return false;
-    return isDeepStrictEqual(r,{exitCode:status,legs:r.legs,cleanup:r.cleanup,createJournal:r.createJournal,stepDeadline:r.stepDeadline});
+    // #10: each leg's reasons are fixed labels only, in their reporting order, none for a PASS leg and at least one otherwise.
+    if(!r.reasons||!isDeepStrictEqual(Object.keys(r.reasons).sort(),LEGS)||!LEGS.every(id=>{
+        const v=r.reasons[id];
+        return Array.isArray(v)&&(r.legs[id]==='PASS'?v.length===0:v.length>0)&&
+            isDeepStrictEqual(v,J8_REASON_CODES.filter(c=>v.includes(c)))&&new Set(v).size===v.length;
+    }))return false;
+    return isDeepStrictEqual(r,{exitCode:status,legs:r.legs,reasons:r.reasons,cleanup:r.cleanup,createJournal:r.createJournal,stepDeadline:r.stepDeadline});
 }
 
 /** Use the existing one-account J8 parent and its cleanup, never a second privileged browser path. */

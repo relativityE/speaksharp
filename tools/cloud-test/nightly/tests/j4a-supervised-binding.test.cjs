@@ -63,7 +63,7 @@ test('run, campaign, source, request, plan and config are all bound', () => {
 
 test('wrong case, retry attempt, shortened digest and extra fields are refused', () => {
     for (const extra of [
-        { caseId: 'AHT-06' }, { attempt: 2 }, { planSha256: 'abc123' }, { token: 'fixture' },
+        { caseId: 'AHT-07' }, { caseId: 'aht-05' }, { attempt: 2 }, { planSha256: 'abc123' }, { token: 'fixture' },
     ]) assert.throws(() => beginBinding({ ...identity, ...extra }), /BINDING_INVALID/);
     const parent = beginBinding(identity);
     assert.throws(() => acknowledgeBinding(identity, { ...parent.offer, fallback: true }), /BINDING_REJECTED/);
@@ -78,4 +78,14 @@ test('a stale reply cannot bind another attempt, and rejection is terminal', () 
     assert.notEqual(first.offer.nonce, second.offer.nonce);
     assert.throws(() => second.accept(oldReply), /BINDING_REJECTED/);
     assert.throws(() => second.accept(acknowledgeBinding(identity, second.offer)), /ALREADY_CONSUMED/);
+});
+
+// Sam, 15 Dec: AHT-06 (J4.b) binds too. The case is inside the digest, so a child holding one case cannot answer the other's offer.
+test('AHT-06 binds on its own case; a crossed case is rejected both ways', () => {
+    const j4b = { ...identity, caseId: 'AHT-06' };
+    const parent = beginBinding(j4b);
+    assert.equal(parent.accept(acknowledgeBinding(j4b, parent.offer)), parent.offer.digest);
+    assert.notEqual(beginBinding(identity).offer.digest, parent.offer.digest);
+    assert.throws(() => acknowledgeBinding(identity, beginBinding(j4b).offer), /BINDING_REJECTED/);
+    assert.throws(() => acknowledgeBinding(j4b, beginBinding(identity).offer), /BINDING_REJECTED/);
 });

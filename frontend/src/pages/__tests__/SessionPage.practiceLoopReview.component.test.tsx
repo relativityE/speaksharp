@@ -146,6 +146,10 @@ beforeEach(() => {
     getSessionById.mockResolvedValue(savedRow('available'));
 });
 
+// R3 #2176 (Sam, #2187): the accepted target is the source take's saved pace cue ("Slow toward 150 words per minute."), never
+// its cached AI sentence, which the row still holds and which must never reach the Session page.
+const SLOW_SIGNAL = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+const SAVED_ACTION = 'Slow toward 150 words per minute.';
 describe('#1548 accepted instruction reaches the actual Session parent', () => {
     it.each(['delayed', 'failed'] as const)('save B through the normal progress caller then start C with %s advancement: no inherited A advice', async advancement => {
         localStorage.clear();
@@ -158,12 +162,12 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
             return { data: null, error: { code: 'downstream-unavailable' } };
         });
         vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke }, rpc, from: (table: string) => ({ select: () => {
-            const query = { eq: () => query, maybeSingle: async () => ({ data: table === 'sessions' ? { product: 'open_mic', ai_suggestions: {
+            const query = { eq: () => query, maybeSingle: async () => ({ data: table === 'sessions' ? { product: 'open_mic', next_action_signal: SLOW_SIGNAL, ai_suggestions: {
                 version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Name the price first.',
             } } : null, error: null }) }; return query;
         } }) } as unknown as ReturnType<typeof getSupabaseClient>);
         const reference = await validateDisplayedTarget({ ownerId: 'owner-1', epoch: authEpoch(), sessionId: 'source-A',
-            product: 'open_mic', instruction: 'Name the price first.', focus: null, isCurrent: () => true });
+            product: 'open_mic', instruction: SAVED_ACTION, focus: null, isCurrent: () => true });
         setOpenAttempt({ userId: 'owner-1', attemptId: 'repeat-B', sourceSessionId: 'source-A',
             acceptedAtIso: '2026-10-19T10:00:00.000Z', repeatTarget: reference });
         const start = vi.fn();
@@ -171,7 +175,8 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
         useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'owner-1' });
         const page = render(<SessionPage />);
         try {
-            expect(await screen.findByText('Name the price first.')).toBeInTheDocument();
+            expect(await screen.findByText(SAVED_ACTION)).toBeInTheDocument();
+            expect(document.body).not.toHaveTextContent('Name the price first.');
             let outcome: Awaited<ReturnType<typeof wireProgressEvaluationOnSave>> | undefined;
             await act(async () => { outcome = await wireProgressEvaluationOnSave({ sessionId: 'saved-repeat-B', status: 'completed',
                 attributionStatus: 'verified', metricsPersisted: true, userId: 'owner-1', takeStartedAtIso: '2026-10-19T10:01:00.000Z' }); });
@@ -188,7 +193,7 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
                 handleStartStop: start, sttStatus: { type: 'recording', message: 'Recording active' } } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
             act(() => { useSessionStore.getState().setCaptureLive(true); page.rerender(<SessionPage />); });
             expect(screen.getByTestId('coaching-card')).toHaveAttribute('data-coaching-state', 'during');
-            expect(screen.queryByText('Name the price first.')).not.toBeInTheDocument();
+            expect(screen.queryByText(SAVED_ACTION)).not.toBeInTheDocument();
             expect(getOpenAttemptForUser('owner-1')?.resolutionSessionId).toBe('saved-repeat-B');
         } finally {
             await act(async () => { releaseAdvance({ data: null, error: { code: 'offline' } }); for (let i = 0; i < 25; i++) await Promise.resolve(); });
@@ -197,26 +202,27 @@ describe('#1548 accepted instruction reaches the actual Session parent', () => {
     });
     it('renders the same instruction before/during, then immediately removes it after account invalidation', async () => {
         Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
-        const sourceRead = vi.fn().mockResolvedValue({ data: { product: 'open_mic', ai_suggestions: {
+        const sourceRead = vi.fn().mockResolvedValue({ data: { product: 'open_mic', next_action_signal: SLOW_SIGNAL, ai_suggestions: {
             version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Name the price first.',
         } }, error: null });
         vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke }, from: () => ({ select: () => {
             const query = { eq: () => query, maybeSingle: sourceRead }; return query;
         } }) } as unknown as ReturnType<typeof getSupabaseClient>);
         const reference = await validateDisplayedTarget({ ownerId: 'owner-1', epoch: authEpoch(), sessionId: 'source-1',
-            product: 'open_mic', instruction: 'Name the price first.', focus: null, isCurrent: () => true });
+            product: 'open_mic', instruction: SAVED_ACTION, focus: null, isCurrent: () => true });
         setOpenAttempt({ userId: 'owner-1', attemptId: 'repeat-1', sourceSessionId: 'source-1', repeatTarget: reference });
         mockLifecycle.mockReturnValue({ ...lifecycle(), showAnalyticsPrompt: false } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
         const page = render(<SessionPage />);
-        expect(await screen.findByText('Name the price first.')).toBeInTheDocument();
+        expect(await screen.findByText(SAVED_ACTION)).toBeInTheDocument();
+        expect(document.body).not.toHaveTextContent('Name the price first.');
         expect(screen.getByTestId('coaching-card')).toHaveAttribute('data-coaching-state', 'before');
         mockLifecycle.mockReturnValue({ ...lifecycle(), isListening: true, showAnalyticsPrompt: false,
             sttStatus: { type: 'recording', message: 'Recording active' } } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
         act(() => { useSessionStore.getState().setCaptureLive(true); page.rerender(<SessionPage />); });
         expect(screen.getByTestId('coaching-card')).toHaveAttribute('data-coaching-state', 'during');
-        expect(screen.getByTestId('repeat-practice-target')).toHaveTextContent('Name the price first.');
+        expect(screen.getByTestId('repeat-practice-target')).toHaveTextContent(SAVED_ACTION);
         act(() => { setCurrentLogin('owner-2', 200); page.rerender(<SessionPage />); });
-        expect(screen.queryByText('Name the price first.')).not.toBeInTheDocument();
+        expect(screen.queryByText(SAVED_ACTION)).not.toBeInTheDocument();
         clearOpenAttempt();
     });
 });
@@ -241,9 +247,12 @@ describe('F-07 completed-session Practice Loop review', () => {
         const [first] = invoke.mock.calls.map((call) => (call[1] as { body: CoachingBody }).body);
         expect(first.diagnostic_attempt_id, 'the attempt id identifies the invocation, not the lifecycle').not.toBe(first.diagnostic_request_id);
         expect(await screen.findAllByText('What went well')).toHaveLength(1);
-        // The fix sits in the signature `TRY THIS NEXT RUN` block (S-12b). Still exactly one of each: the
-        // 1+1 contract is unchanged, only the fix's label moved to the slot a future verdict will sit above.
-        expect(screen.getAllByText('Try this next run')).toHaveLength(1);
+        // The fix sits in the signature block (S-12b). Still exactly one of each: the 1+1 contract is unchanged.
+        // R3 #2176: this take has no saved measurable action, so the AI sentence is the coach's note and no
+        // "Try this next run" action is shown.
+        expect(screen.getAllByText('Coach’s note')).toHaveLength(1);
+        expect(screen.getByText('Put the supporting example before the implementation detail.')).toBeInTheDocument();
+        expect(screen.queryByText('Try this next run')).not.toBeInTheDocument();
         expect(screen.getByText('Your opening stated the decision clearly.')).toBeInTheDocument();
         expect(screen.queryByText(/Session saved — nice work/i)).not.toBeInTheDocument();
     });
@@ -276,6 +285,24 @@ describe('F-07 completed-session Practice Loop review', () => {
         expect(await screen.findByTestId('practice-loop-review-not-ready')).toBeInTheDocument();
         await new Promise((resolve) => setTimeout(resolve, 50));
         expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it('#2187 Codex P2: a saved take whose transcript was not saved still shows its one saved action, with no coaching request', async () => {
+        publishCompletedSession(4);
+        getSessionById.mockResolvedValue(savedRow('not_captured', null));
+        vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke }, from: (table: string) => ({ select: () => {
+            const query = { eq: () => query, maybeSingle: async () => ({ data: table === 'sessions' ? { id: 'session-complete-1', product: 'open_mic',
+                next_action_signal: SLOW_SIGNAL, ai_suggestions: null, transcript_state: 'not_captured', duration: 60 } : null, error: null }) };
+            return query;
+        } }) } as unknown as ReturnType<typeof getSupabaseClient>);
+
+        render(<SessionPage />);
+
+        expect(await screen.findByTestId('practice-loop-review-not-ready')).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', 'session-complete-1'));
+        expect(screen.getAllByTestId('review-next-action')).toHaveLength(1);
+        expect(screen.getByTestId('review-next-action')).toHaveTextContent(SAVED_ACTION.replace(/\.$/, ''));
+        expect(invoke).not.toHaveBeenCalledWith('get-ai-suggestions', expect.anything());
     });
 
     it('CASUALTY: a STALLED read settles as unavailable WITH Retry, not a permanent spinner', async () => {
@@ -1040,4 +1067,74 @@ describe('PO 2026-11-30 — the review keeps the product its take was RECORDED a
         expect(start).toHaveBeenCalledTimes(1);
         expect(briefAtStart).toBeNull();
     });
+});
+
+/**
+ * PO (Dec 13): BOTH coaching providers fail after a take saves. The Edge answers 502 once the whole Auto order failed
+ * (selected Gemini, Claude, the other Gemini). On the real page, in the journey a person runs without leaving it, the
+ * failure must not hide the save, must not show the previous take's advice, and must not repeat the take or the request.
+ */
+describe('PO Dec 13 — both coaching providers fail after take B saves', () => {
+    const ADVICE_A = { version: 'gemini_coaching_v1', what_worked: 'Take A opened clearly.', what_to_try_next: 'Take A: lead with the recommendation.' };
+    const bothProvidersFailed = () => {
+        const body = {
+            error: 'AI coaching could not be generated. Please try again.', reason: 'provider_http_5xx',
+            diagnostics: { request_id: '0f8fad5b-d9cb-469f-a165-70867728950e', attempt_id: '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+                phase: 'provider', reason: 'provider_http_5xx', status: 502, provider_status: 503, provider: 'google_gemini',
+                configured_model: 'gemini-3.6-flash', observed_model: null, source: 'fresh', provider_attempts: 3, fallback_mode: 'auto',
+                fallback_path: 'selected_gemini>claude>other_gemini', fallback_moved: true, fallback_claude: 'reserved', fallback_override: 'none' },
+        };
+        const err = Object.assign(new Error('Edge Function returned a non-2xx status code'), {
+            name: 'FunctionsHttpError', context: new Response(JSON.stringify(body), { status: 502 }) });
+        return { data: null, error: err };
+    };
+
+    it('JOURNEY A→B: A coached, Practice again, B saved and every provider fails — B says saved, keeps its take, shows none of A, asks once', async () => {
+        const start = vi.fn();
+        mockLifecycle.mockReturnValue({ ...lifecycle(), handleStartStop: start } as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
+        publishCompletedSession(4, 'session-take-A');
+        getSessionById.mockResolvedValue(savedRow('available', 'take A transcript', 'session-take-A'));
+        invoke.mockResolvedValue({ data: { suggestions: ADVICE_A }, error: null });
+
+        render(<SessionPage />);
+        expect(await screen.findByText(ADVICE_A.what_to_try_next)).toBeInTheDocument();
+
+        // Practice again: B starts (A's completed identity is superseded), then B stops and SAVES.
+        await act(async () => {
+            const store = useSessionStore.getState();
+            store.setFinalizedAnalysis(null);
+            store.setCompletedSessionId(null);
+        });
+        invoke.mockReset();
+        invoke.mockResolvedValue(bothProvidersFailed());
+        getSessionById.mockClear();
+        getSessionById.mockResolvedValue(savedRow('available', 'take B transcript', 'session-take-B'));
+        await act(async () => {
+            publishCompletedSession(7, 'session-take-B');
+            // B's save resolved the Progress gate for this owner with nothing owed (as the save caller does), so the
+            // only thing left that could hold Practice again is the coaching failure itself.
+            useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'owner-1' });
+        });
+
+        await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal'));
+        // Longer than the card's automatic-retry backoff: a retry that WOULD happen has happened by now.
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2_800)); });
+
+        // The save is not hidden: the failed review states it, and the take's own saved words are still on the page.
+        expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/Your session is saved\./);
+        expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal');
+        expect((document.body.textContent ?? '').replace(/\s+/g, ' '), 'take B\'s saved words are still on the page').toContain('take B transcript');
+        // No stale advice: nothing of A's review is anywhere on B's page.
+        expect(screen.queryByText(ADVICE_A.what_worked)).not.toBeInTheDocument();
+        expect(screen.queryByText(ADVICE_A.what_to_try_next)).not.toBeInTheDocument();
+        expect(screen.queryByTestId('ai-suggestions-pair')).not.toBeInTheDocument();
+        // No duplicate request: B is asked exactly once, and A is never asked again.
+        expect(invoke.mock.calls.map((call) => (call[1] as { body: CoachingBody }).body.sessionId)).toEqual(['session-take-B']);
+        // No duplicate take: the failure starts nothing and reads B's saved row a bounded number of times, never A's.
+        expect(start, 'a coaching failure never starts or saves another take').not.toHaveBeenCalled();
+        expect(getSessionById.mock.calls.every(([id]) => id === 'session-take-B'), 'only B\'s saved row is read').toBe(true);
+        expect(getSessionById.mock.calls.length, 'B\'s row is not re-read because coaching failed').toBeLessThanOrEqual(1);
+        // The loop goes on without the review: Practice again stays available.
+        expect(screen.getByTestId('verdict-practice-again')).toBeEnabled();
+    }, 15_000);
 });

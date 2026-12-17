@@ -55,12 +55,19 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             let admitted: Session | null = null;
             let firstOpen = true;
             let pendingSignInOwner: string | undefined;
+            // Reload/reopen (12-14): the owner this document was last admitted for. A full document load in the same tab
+            // (reload, typed URL) must not wait out this document's 90 s slot when its keepalive close never lands, so an
+            // admitted document leaves the same tab-scoped departure note as a pending sign-in. The note names only this
+            // document's instance; the successor closes exactly that instance with its own login session, and the server
+            // still refuses a live holder elsewhere, a different login session, and a fresh recording.
+            let heldOwner: string | undefined;
             const signInDocument = enteredThroughSignIn();
             leavePendingSignInOpen = () => {
-                if (!pendingSignInOwner || pendingSignInOwner !== current?.user.id) return;
+                const owner = pendingSignInOwner ?? heldOwner;
+                if (!owner || owner !== current?.user.id) return;
                 try {
                     sessionStorage.setItem(ABANDONED_SIGN_IN_OPEN, JSON.stringify({
-                        owner: pendingSignInOwner, instance: instanceId, expires: Date.now() + ABANDONED_SIGN_IN_TTL_MS,
+                        owner, instance: instanceId, expires: Date.now() + ABANDONED_SIGN_IN_TTL_MS,
                     }));
                 } catch { /* storage unavailable: preserve normal strict refusal */ }
             };
@@ -90,30 +97,52 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                     firstOpen = false;
                     if (signInDocument) pendingSignInOwner = requestAuth?.user.id;
                 }
-                const call = async (op: typeof operation, id: string) => {
-                    const request = client.rpc(op, { p_instance_id: id });
+                const send = async (op: string, args: Record<string, string>) => {
+                    const request = client.rpc(op, args);
                     const bound = requestAuth && typeof request.setHeader === 'function'
                         ? request.setHeader('Authorization', 'Bearer ' + requestAuth.access_token)
                         : request;
                     return await (signal && typeof bound.abortSignal === 'function' ? bound.abortSignal(signal) : bound);
                 };
+                const call = (op: typeof operation, id: string) => send(op, { p_instance_id: id });
                 let { data, error } = await call(operation, instance);
                 if (firstAdmission) pendingSignInOwner = undefined;
                 if (firstAdmission && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
                     const abandoned = consumeAbandonedSignInOpen(requestAuth.user.id, instance);
                     if (!error && data === false && abandoned) {
-                        // The server checks the old instance AND Auth session. Never replace a live holder,
-                        // even if that holder happens to share this login. Retry this new instance once.
-                        const closed = await call('close_app_instance', abandoned);
-                        if (!closed.error && typeof closed.data === 'boolean'
+                        // J6: the slot is never freed. This document first releases exactly its own tab's predecessor (the
+                        // same checks close used: same login session, exact instance, no live recording; an already landed
+                        // pagehide release is simply repeated), then ONE atomic server step moves the slot to it. A waiting
+                        // device is refused throughout. A refusal (stale or wrong predecessor, live recording, another
+                        // holder) leaves everything as it was: this document stays refused and nothing is deleted.
+                        const missing = (result: { error: unknown }) => (result.error as { code?: unknown } | null)?.code === 'PGRST202';
+                        const released = await send('release_app_instance', { p_instance_id: abandoned });
+                        const moved = !released.error && released.data === true && sameRequestSession(requestAuth, current)
+                            && !retired && !signal?.aborted
+                            ? await send('handoff_app_instance', { p_from_instance_id: abandoned, p_to_instance_id: instance })
+                            : null;
+                        if (moved && !moved.error && moved.data === true) {
+                            ({ data, error } = moved);
+                        } else if (missing(released)
                             && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
-                            ({ data, error } = await call(operation, instance));
+                            // Old schema only (the release RPC itself does not exist): the #2207 close-then-open handoff. A
+                            // successful release proves the new schema, so nothing after it ever closes. The server checks
+                            // the old instance AND Auth session; never replace a live holder. Retry this new instance once.
+                            const closed = await call('close_app_instance', abandoned);
+                            if (!closed.error && typeof closed.data === 'boolean'
+                                && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
+                                ({ data, error } = await call(operation, instance));
+                            }
                         }
                     }
                 }
                 if (operation !== 'close_app_instance' && !error && data === true && requestAuth
                     && requestAuth.user.id === current?.user.id && requestAuth.access_token === current?.access_token) {
                     admitted = requestAuth;
+                }
+                if (operation !== 'close_app_instance' && !error && typeof data === 'boolean') {
+                    // Refusal or displacement means this document no longer holds the slot: it leaves no note.
+                    heldOwner = data && requestAuth ? requestAuth.user.id : undefined;
                 }
                 return { data, error };
             }, instanceId, update, () => {
@@ -124,7 +153,11 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 const apiKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
                 if (!token || !base || !apiKey || token !== current?.access_token || admitted?.user.id !== current?.user.id) return false;
                 try {
-                    const url = base.replace(/\/$/, '') + '/rest/v1/rpc/close_app_instance';
+                    // J6 (nightly 49570277411): pagehide RELEASES rather than closes. A close freed the slot at once, so a
+                    // device left waiting could take it before this same tab's reloaded document opened. Release keeps the
+                    // slot for at most 10 s: this tab's successor hands off through the departure note above, and a real
+                    // close still frees the account within about 10 s. Sign-out keeps the immediate close.
+                    const url = base.replace(/\/$/, '') + '/rest/v1/rpc/release_app_instance';
                     void fetch(url, {
                         method: 'POST',
                         keepalive: true,

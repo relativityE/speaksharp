@@ -8,7 +8,7 @@ import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import type { Browser, Page, TestInfo } from '@playwright/test';
 import { expect } from './rwtProductionTest';
-import { cleanupRunOwnedAccount } from './runOwnedCleanup';
+import { cleanupRunOwnedAccount, SAVE_JOURNAL_COUNT_FN } from './runOwnedCleanup';
 import {
     AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, installMicAcquisitionCounter, loadRwtFixture, micAcquisitionLog,
     suppressPageSnapshot, telemetryClassRows,
@@ -37,12 +37,13 @@ import {
     type RecoveryAcquisition, micRecoveryPlan, micRecoverySavedVerdict, recoveryAcquisition, samePageRecoveryState, sameDocument,
 } from './rwtMicRecovery';
 import type { SessionRowFacts } from './rwtSaveRetry';
+import { awaitParentTakeWitness, recoveryMayStart } from './rwtParentWitness';
 import {
     type ModelBytesRead, type RecoveryAttempt, type RecoveryControl, type ReopenObservation, RECOVERY_CONTROLS, isRecoveryControl,
     type AttemptPhase, type BetweenFilesSnapshot, type ShownFailure, attemptPhase, coldTakeSettledVerdict, betweenFilesFailureVerdict,
     betweenFilesGate, faultUnprovenRecoveryVerdict, offlineNotExercisedVerdict, phaseAcrossPendingStart, runBetweenFilesFault, shownFailureVerdict, unprovenRestoreVerdict,
     worstVerdict, NOT_SUPPORTED_WORDING, pollShownFailure, shownToastTexts,
-    recoverySavedVerdict, retrySetupOutcome, reviewReopenVerdict, savedTranscriptDigest,
+    recoverySavedVerdict, retrySetupOutcome, reviewReopenVerdict, savedTranscriptDigest, waitForColdStartDebtZero, guardColdStartCleanup, coldStartDebtSettled,
 } from './rwtAdverseRecovery';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -446,17 +447,17 @@ async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: 
  * the recovery (`pressRecovery`) then presses only its variant's designed control (`RECOVERY_CONTROLS`), never in a loop, and
  * presses nothing when the page offers anything else. Each press, by its line:
  *  AHT-12 mic denied (J7.a; same-page recovery PO 2026-12-05) — at most 2, on the same page:
- *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:580);
- *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:633). No
+ *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:611);
+ *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:664). No
  *   third press, reload or new tab; a recovery that is not attempted (`micRecoveryPlan`) presses nothing. `mic-retry`
  *   none. So `mic-start` may take both presses and `mic-download` at most one (the model is downloaded once). The catalog's
  *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
- *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:688);
- *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:330);
- *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:336).
- *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:710), then the same `mic-retry` and
- *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:330, :336).
+ *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:719);
+ *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:331);
+ *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:337).
+ *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:741), then the same `mic-retry` and
+ *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:331, :337).
  * #1835 (Sam, Nov 20; #1916): every press above runs `gate.confirm()` inside the press, immediately before its click
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
  * nothing pressed unless it is exactly the variant's fixed choice (`adverseConsentMode`: J7.a Save No; J7.b/c Save Yes, Coaching No).
@@ -469,6 +470,8 @@ const START_PRESS_BUDGET: Record<AdverseVariant, StartPressBudget> = {
 };
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
+/** J7.b/c final parent witness step: above the helper's 40 s wait (rwtParentWitness.ts PARENT_WITNESS_POLL_MS). */
+const PARENT_WITNESS_STEP_MS = 45_000;
 
 /** #1593 (live case 12): the journey's finalization must survive a test timeout — see `JourneyFinalizer`. */
 export const finalizer = new JourneyFinalizer();
@@ -485,6 +488,19 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
     const owner: RunOwner = { email: '', uid: '' };
     const takes: string[] = [];
     let claimed = false;
+    let failedColdOwner: string | null = null, verifiedRecoveryId: string | null = null;
+    let failedColdZeroSeen = false;
+    const readColdStartDebtZero = async (uid: string, savedId: string | null): Promise<boolean | null> => {
+        if (!admin || !uid) return null;
+        const leases = await admin.from('active_recording_lease').select('lease_id', { count: 'exact', head: true }).eq('user_id', uid);
+        if (leases.error || typeof leases.count !== 'number' || !Number.isSafeInteger(leases.count) || leases.count < 0) return null;
+        if (leases.count !== 0) return false;
+        const journal = await admin.rpc(SAVE_JOURNAL_COUNT_FN, { p_user_id: uid });
+        if (journal.error || typeof journal.data !== 'number' || !Number.isSafeInteger(journal.data) || journal.data < 0) return null;
+        const saved = savedId !== null && journal.data === 1
+            ? await admin.from('sessions').select('id,user_id,status').eq('user_id', uid).eq('id', savedId).maybeSingle() : null;
+        return saved?.error ? null : coldStartDebtSettled({ leases: leases.count, journal: journal.data, owner: uid, savedId, saved: saved?.data });
+    };
     const context = page.context();
     // J7.c option B: the next model file of the cold download, held at its start until the browser is offline (offline variant only).
     const hold = new BetweenFilesHold<object>();
@@ -504,6 +520,14 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
         await steps.step('offline restore', () => context.setOffline(false));
         await steps.step('held model file release', () => hold.releaseAll());
         await steps.step('model route restore', () => context.unroute(MODEL_ASSETS));
+        // Once a J7.c cold Start reaches the offline fault, abandonment may be queued even if the verdict is unproven.
+        // Leave that same page alive long enough to prove settlement; never retry Start here.
+        const failedOwner = failedColdOwner, savedId = verifiedRecoveryId;
+        const readZero = (uid: string) => readColdStartDebtZero(uid, savedId);
+        if (failedOwner !== null) await steps.step('failed cold Start settlement', async (alive) => {
+            await waitForColdStartDebtZero({ readZero: () => readZero(failedOwner), alive });
+            if (alive()) failedColdZeroSeen = true;
+        }, 11_000);
         await steps.step('site permission session', async () => { await site?.close(); });
         await steps.step('no cloud row', () => {
             const cloudVerdict = noCloudVerdict(cloud.requests);
@@ -518,11 +542,18 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             parity.startPressRow(aliveReceipt(receipt, alive), START_PRESS_BUDGET[variant]);
         });
         await steps.step('owned pages closed', (alive) => parity.ownedPagesClosedRow(aliveReceipt(receipt, alive)), PARITY_CLOSE_STEP_MS);
+        // J7.b/c nightly take witness (Sam, 15 Dec: exactly one take after recovery): every owned page is closed and the account
+        // still exists, so the parent may look at it for itself. Bounded, writes no row; the owned cleanup below is unchanged.
+        if (variant !== 'mic-denied') await steps.step('J7 parent witness', (alive) => awaitParentTakeWitness({ alive }), PARENT_WITNESS_STEP_MS);
         // A signup that died before its uid was read is still found by its created email.
         if (owner.uid || owner.email) {
             // Sam, #1662 RETURN on f527a033 (item 1): ONE owned deletion; its own settlement decides the row. Writers: the journey's pages.
             await finalizeOwnedCleanup(steps, receipt, new OwnedCleanup(
-                () => cleanupRunOwnedAccount({ admin: admin as never, capturedUid: owner.uid, createdEmail: owner.email, runOwnedPrefix: RWT_ACCOUNT_PREFIX, stoppedTakes: { writersClosedAt: () => parity.ownedPagesClosedAt, unsettledSaves: () => parity.unsettledSaves } })));
+                () => guardColdStartCleanup({
+                    expectedOwner: failedOwner, cleanupOwner: owner.uid, observedZero: failedColdZeroSeen, readZero,
+                    cleanup: () => cleanupRunOwnedAccount({ admin: admin as never, capturedUid: owner.uid, createdEmail: owner.email, runOwnedPrefix: RWT_ACCOUNT_PREFIX,
+                        stoppedTakes: { writersClosedAt: () => parity.ownedPagesClosedAt, unsettledSaves: () => parity.unsettledSaves } }),
+                })));
         }
         await steps.step('telemetry rows', () => telemetryClassRows(receipt, tap, claimed, false));
         steps.report(receipt);
@@ -724,7 +755,10 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                     read: () => readModelBytes(page),
                     release: () => hold.release(),
                     isOnline: () => page.evaluate(() => navigator.onLine).catch(() => null),
-                    armFault: () => { watch.setFaultPhase(true); fault.armFault(); transfer.armFault(); },
+                    armFault: () => {
+                        failedColdOwner = owner.uid; // Bind before attempting the network cut; verdicts cannot disarm cleanup.
+                        watch.setFaultPhase(true); fault.armFault(); transfer.armFault();
+                    },
                     disarmFault: () => { transfer.disarm(); fault.disarm(); watch.setFaultPhase(false); },
                     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
                     now: () => Date.now(),
@@ -785,6 +819,18 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             receipt.row('model download failure is stated truthfully', failure.status, failure.detail,
                 { faultInjected: injected, modelWeightFailuresAfterFault: fault.failures, statusesObserved: history.observed, statusChanges: history.statuses.length,
                     finalStatus: await modelStatus(page), mode: await sttMode(page), ...midDownload, ...(await tabState(page)) });
+            // J7.b/c (Sam, 15 Dec): a server-side, run-owned zero before recovery may start. While the download is still blocked, the
+            // parent reads this run's account for itself: no take, no lease. Outside the nightly leg nothing is asked. If the nightly
+            // asked and the parent did not answer, recovery is not started, so no recovered take is claimed without that zero.
+            const blockedLook = await awaitParentTakeWitness({ phase: 'blocked' });
+            if (!recoveryMayStart(blockedLook)) {
+                receipt.row('Retry downloads the model and a take saves', 'HOLD', blockedLook === 'refused'
+                    ? 'the parent\'s look while the download was blocked did not verify zero takes and leases, so recovery was not started'
+                    : 'the parent\'s zero-take look while the download was blocked was not answered, so recovery was not started',
+                    { parentBlockedLook: blockedLook });
+                await reopenRow(receipt, page, { savedId: null, savedDigest: null });
+                return;
+            }
             // Remove the cause the way it ends for a person: the asset host answers again, or the network comes back.
             if (variant === 'download-fails') await context.unroute(MODEL_ASSETS);
             else await context.setOffline(false);
@@ -810,6 +856,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             // Retry is judged only after a failed download was stated with Retry; otherwise there is nothing to recover from.
             const recovered = await saveRecoveredTake(page, variant, failure.status === 'PASS', accountRows, `adverse-${variant}`, takes, gate,
                 variant === 'offline-mid-download' ? () => watch.noteRetryAdmission() : undefined);
+            if (variant === 'offline-mid-download' && recovered.verdict.status === 'PASS') verifiedRecoveryId = recovered.savedId;
             const after = await modelStatuses(page);
             receipt.row('Retry downloads the model and a take saves', recovered.verdict.status, recovered.verdict.detail,
                 { ...recovered.evidence, sawReadyAfterRetry: after.observed && after.statuses.includes('ready'), statusesObserved: after.observed,

@@ -17,7 +17,7 @@ test('child reads the exact reserved slot from the bound immutable commit and cu
     }});
     assert.equal(r,true);
     assert.deepEqual(paths,[`/repos/${repo}/git/ref/heads/nightly-regression-state`,
-        `/repos/${repo}/contents/occurrence/2026-12-11.json?ref=${stateCommit}`]);
+        `/repos/${repo}/contents/occurrence/2026-12-11-run-123.json?ref=${stateCommit}`]);
 });
 test('child denies missing state, changed release, replay, wrong date, and invalid file body',async()=>{
     for(const c of [null,{...claim,attempt:2},{...claim,servedSha:sha('e')},{...claim,runId:'124'}]){

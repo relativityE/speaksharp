@@ -47,8 +47,7 @@ const VIEW = {
     recommendationId: 'rec-1',
 };
 
-function renderPanel(nextActionOwnedByReview = false) {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPanel(nextActionOwnedByReview = false, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
     return render(<QueryClientProvider client={qc}><MemoryRouter><ProgressPanel session={{ id: 's1' }} nextActionOwnedByReview={nextActionOwnedByReview} /></MemoryRouter></QueryClientProvider>);
 }
 
@@ -75,6 +74,25 @@ describe('Session improvement on the normal saved review', () => {
         expect(loadSessionImprovement).toHaveBeenCalledWith('s1', 'user-1');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('previous comparable take');
         expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
+    });
+
+    it('refreshes the source comparison after returning with a cached pre-repeat view', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        client.setQueryData(['sessionProgress', 's1', 'user-1'], VIEW);
+        let settle!: (value: unknown) => void;
+        loadSessionProgress.mockImplementation(() => new Promise(resolve => { settle = resolve; }));
+        renderPanel(true, client);
+        expect(screen.getByTestId('progress-loading')).toBeInTheDocument();
+        expect(screen.queryByTestId('progress-direction')).not.toBeInTheDocument();
+        expect(loadSessionProgress).toHaveBeenCalledWith('s1');
+        settle({
+            ...VIEW,
+            takeaways: { ...VIEW.takeaways, target: { metric: 'clear_delivery', direction: 'maintain', targetValue: 94, units: 'points' } },
+            latestAttempt: { id: 'attempt-1', lifecycle: 'completed', outcome: 'moved' },
+        });
+        expect(await screen.findByTestId('progress-attempt-target')).toHaveTextContent('Clear delivery');
+        expect(screen.getByTestId('progress-attempt-outcome')).toHaveTextContent('stayed the same or increased');
+        expect(screen.getByTestId('progress-attempt-scope')).toHaveTextContent('not whether the coaching tip was followed');
     });
 
     it('shows a baseline without a fabricated percentage', async () => {

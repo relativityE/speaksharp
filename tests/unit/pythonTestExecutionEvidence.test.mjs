@@ -380,3 +380,17 @@ test('exact cloud request method must call the two bound sources, not just impor
       'a passing neighboring method cannot lend exact-call credit to the enrolled method');
   } finally {fs.rmSync(f.root,{recursive:true,force:true});}
 });
+
+test('only the exact failed nightly method can publish a bounded failure kind',()=>{
+  const file='tools/cloud-test/tests/test_nightly_suite.py';
+  const id='_evidence_'+hash(file)+'.NightlySuite.test_every_nightly_node_test_passes_and_none_is_skipped';
+  const inspect=(testFile,outcome)=>pythonPhaseDiagnostics({report:{outcomes:[outcome]}},{testFile,batch:0}).failedTests[0];
+  const row={id,status:'failed',failureKind:'node-nonzero'};
+  for(const failureKind of ['node-timeout','node-nonzero','tap-count-mismatch'])
+    assert.equal(inspect(file,{...row,failureKind}).failureKind,failureKind);
+  assert.equal(inspect(file,{...row,id:id+'-other'}).failureKind,undefined);
+  assert.equal(inspect(file,{...row,status:'error'}).failureKind,undefined);
+  assert.equal(inspect('tools/cloud-test/tests/test_other.py',row).failureKind,undefined);
+  for(const failureKind of ['private-code', ['node-nonzero'], null, 7])
+    assert.equal(inspect(file,{...row,failureKind}).failureKind,undefined);
+});

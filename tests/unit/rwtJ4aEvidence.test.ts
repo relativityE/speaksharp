@@ -153,7 +153,7 @@ describe('J4.a and J4.b keep separate verdicts', () => {
         expect(response.product).toContain('J4.b: cleanup removed the privacy choice');
         expect(lost.product).not.toContain('J4.b: cleanup removed the privacy choice');
         // J4.a stops after the Retry readback: the second-take rows are J4.b's only, and J4.a must not carry them.
-        for (const row of ['next take saves only itself', 'review reopens the saved take']) {
+        for (const row of ['next take saves only itself', 'review reopens the saved take', 'review reopens the Retry Save take']) {
             expect(lost.product).not.toContain(row);
             expect(lost.absent).toContain(row);
             expect(response.product).toContain(row);
