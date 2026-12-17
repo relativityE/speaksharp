@@ -7,6 +7,9 @@
  * The page must instead keep offering the Start control it showed before the press (`mic-start`, or `mic-download` on a cold
  * model), so the one press after allowing the microphone re-requests it and records. A genuine setup failure keeps Retry.
  */
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { fileURLToPath, URL as NodeURL } from 'node:url';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 import React from 'react';
@@ -20,6 +23,17 @@ import { MicCard } from '@/components/session/MicCard';
 import { publishPageModelStatus, resetPageModelStatusForTests } from '../pageModelStatus';
 
 vi.mock('../STTStrategyFactory');
+// The engine strategy is mocked; this test does not need a speech WASM asset from the host checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
 vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
 
@@ -283,12 +297,16 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
 
     it('G10 (signal contract): every production writer of the page model status publishes through the application state', () => {
         // A writer that set the attribute directly would bypass the publication generation, so a late refusal could overwrite it.
-        const sources = import.meta.glob('/frontend/src/**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-        const direct = Object.entries(sources)
-            .filter(([file]) => !file.includes('/__tests__/') && !file.endsWith('/services/transcription/pageModelStatus.ts'))
-            .filter(([, text]) => /setAttribute\(\s*['"]data-model-status['"]/.test(text))
-            .map(([file]) => file);
-        expect(Object.keys(sources).length).toBeGreaterThan(100); // the glob really scanned the source tree
+        // Read source bytes without putting one-line ?raw transforms into the coverage cache.
+        const sourceRoot = fileURLToPath(new NodeURL('../../../', import.meta.url));
+        const sources = readdirSync(sourceRoot, { recursive: true, withFileTypes: true })
+            .filter((entry) => entry.isFile() && /\.tsx?$/u.test(entry.name))
+            .map((entry) => relative(sourceRoot, join(entry.parentPath, entry.name)).split(sep).join('/'))
+            .filter((file) => !file.split('/').some((segment) => segment.startsWith('.')));
+        const direct = sources
+            .filter((file) => !file.split('/').includes('__tests__') && file !== 'services/transcription/pageModelStatus.ts')
+            .filter((file) => /setAttribute\(\s*['"]data-model-status['"]/.test(readFileSync(join(sourceRoot, file), 'utf8')));
+        expect(sources.length).toBeGreaterThan(100); // the scan really traversed the source tree
         expect(direct).toEqual([]);
     });
 });
