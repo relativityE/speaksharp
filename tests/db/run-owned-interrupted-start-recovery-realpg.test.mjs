@@ -68,7 +68,10 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
   }
   assert.ok(bin, 'NOT RUN: installed local PostgreSQL initdb/pg_ctl/psql toolchain unavailable');
   const without = process.env.RECOVERY_WITHOUT === '1';
-  const migrations = readdirSync(DIR).filter(isProductReplayMigration).filter(f => f !== CANDIDATE || !without).sort();
+  // Scoped to this proof's own prefix (through 20261217013000). A later reviewed migration (the 20261217140000 J7.c
+  // repin) is proven by its own suite and must not change what this one replays.
+  const migrations = readdirSync(DIR).filter(isProductReplayMigration).filter(f => f <= CANDIDATE)
+    .filter(f => f !== CANDIDATE || !without).sort();
   assert.ok(without || migrations.at(-1) === CANDIDATE, `last replayed migration is ${migrations.at(-1)}`);
 
   const root = mkdtempSync(join(tmpdir(), 'run-recovery-'));
