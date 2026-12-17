@@ -29,7 +29,7 @@ function fixture() {
     };
     f.verify = (opts = {}) => verifyBaseOnlyEngineering({
         repository, eventName: 'pull_request', event: { action: 'ready_for_review', pull_request: pull }, checkoutHead: checkout,
-        currentRunId: 42, verifyCheckout: (_root, b, h, c, priorHead) => b === base && h === head && c === checkout && priorHead === head,
+        currentRunId: 42, readReadyTree: (_root, b, h, c) => b === base && h === head && c === checkout ? f.readyTree ?? tree : null,
         readArtifact: async args => {
             expect(args).toEqual({ runId: 41, artifactId: 20, digest });
             return f.origin;
@@ -45,7 +45,7 @@ function fixture() {
             if (path.includes('/artifacts?')) return { total_count: 1, artifacts: [{ name:'ci-metrics', id:20,
                 expired:false, size_in_bytes:1200, digest, workflow_run:{id:41, head_sha:head} }] };
             if (path.endsWith('/git/commits/' + checkout)) return f.checkoutCommit;
-            if (path.endsWith('/git/commits/' + head)) return { sha:head, tree:{sha:tree} };
+            if (path.endsWith('/git/commits/' + head)) return { sha:head, tree:{sha:f.headTree ?? tree} };
             if (path.includes('/contents/')) return { sha: path.endsWith(head) ? f.workflow ?? sha('5') : sha('5') };
             if (path.endsWith('/actions/runs/41')) return f.source;
             throw new Error(path);
@@ -68,12 +68,19 @@ describe('Ready reuses only immutable engineering evidence', () => {
         expect(acceptBaseOnlyAudit(proof,{...env,PR_ACTION:'synchronize'})).toBe(false);
         expect(acceptBaseOnlyAudit(proof,{...env,PR_BASE_SHA:sha('7')})).toBe(false);
     });
+    it('reuses the proven integration tree even when the PR head alone lacks a base-only change', async () => {
+        const f = fixture();
+        f.headTree = sha('8');
+        expect(await f.verify()).toMatchObject({ eligible:true, source:{ tree }, target:{ head, base, checkoutHead:checkout } });
+    });
     it.each([
         ['engineering failed', f => { f.jobs.find(j => j.name === 'quality').conclusion = 'failure'; }, 'ready-prior-engineering-check-not-green'],
         ['missing shard', f => { f.jobs = f.jobs.filter(j => j.name !== 'unit-shard-5'); }, 'ready-prior-engineering-check-not-green'],
         ['newer failed run', f => { f.additional = [{ ...prior, id:43, created_at:completed }]; }, 'ready-run-history-unverified'],
         ['different original base', f => { f.origin.comparisonBase = sha('7'); }, 'prior-origin-identity-mismatch'],
         ['different merge tree', f => { f.checkoutCommit.tree.sha = sha('8'); }, 'prior-integration-checkout-not-exact'],
+        ['different current integration tree', f => { f.readyTree = sha('8'); }, 'prior-integration-checkout-not-exact'],
+        ['different prior integration parent', f => { f.checkoutCommit.parents[0].sha = sha('8'); }, 'prior-integration-checkout-not-exact'],
         ['candidate-edited workflow', f => { f.workflow = sha('9'); }, 'prior-workflow-not-trusted'],
     ])('fails closed when %s', async (_, change, reason) => {
         const f = fixture(); change(f);

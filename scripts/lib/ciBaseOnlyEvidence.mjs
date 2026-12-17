@@ -21,16 +21,25 @@ const validSha = x => typeof x === 'string' && SHA.test(x);
 const hold = reason => ({ eligible: false, reason });
 const date = value => typeof value === 'string' ? Date.parse(value) : NaN;
 
+const gitAt = (root, ...args) => execFileSync('git', ['--no-replace-objects',...args], {cwd:root,encoding:'utf8',timeout:10000}).trim();
+
+// Ready reruns may check out a real integration tree containing base-only changes.
+// Prove its exact parents; the caller must still compare it with the previously tested tree.
+export function readReadyIntegrationTree(root, base, head, checkout) {
+    return gitAt(root,'rev-parse','HEAD') === checkout
+        && gitAt(root,'show','-s','--format=%P',checkout) === `${base} ${head}`
+        ? gitAt(root,'rev-parse',`${checkout}^{tree}`) : null;
+}
+
 export function verifyIntegrationCheckout(root, base, head, checkout, priorHead) {
-    const git = (...args) => execFileSync('git', ['--no-replace-objects',...args], {cwd:root,encoding:'utf8',timeout:10000}).trim();
-    return git('rev-parse','HEAD') === checkout
-        && git('show','-s','--format=%P',checkout) === `${base} ${head}`
-        && git('rev-parse',`${checkout}^{tree}`) === git('rev-parse',`${head}^{tree}`)
-        && git('rev-parse',`${head}^{tree}`) === git('rev-parse',`${priorHead}^{tree}`);
+    const checkoutTree = readReadyIntegrationTree(root,base,head,checkout);
+    const headTree = gitAt(root,'rev-parse',`${head}^{tree}`);
+    return checkoutTree === headTree && headTree === gitAt(root,'rev-parse',`${priorHead}^{tree}`);
 }
 
 export async function verifyBaseOnlyEngineering({ root, repository, eventName, event, checkoutHead, read, readArtifact,
-    currentRunId, inspect = inspectBaseOnlyCiInputs, verifyCheckout = verifyIntegrationCheckout } = {}) {
+    currentRunId, inspect = inspectBaseOnlyCiInputs, verifyCheckout = verifyIntegrationCheckout,
+    readReadyTree = readReadyIntegrationTree } = {}) {
     const pr = event?.pull_request?.number;
     const ready = event?.action === 'ready_for_review';
     const newHead = ready ? event?.pull_request?.head?.sha : event?.after;
@@ -43,7 +52,9 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         || event.pull_request.base?.repo?.full_name !== REPO || event.pull_request.head?.repo?.full_name !== REPO
         || event.pull_request.draft !== false) return hold('not-a-bounded-same-repo-refresh');
     try {
-        if (!verifyCheckout(root,newBase,newHead,checkoutHead,oldHead)) return hold('integration-checkout-not-exact');
+        const readyTree = ready ? readReadyTree(root,newBase,newHead,checkoutHead) : null;
+        if (ready ? !validSha(readyTree) : !verifyCheckout(root,newBase,newHead,checkoutHead,oldHead))
+            return hold('integration-checkout-not-exact');
         const endpoint = `/repos/${REPO}`;
         const pull = await read(`${endpoint}/pulls/${pr}`);
         const same = p => p?.number === pr && p.state === 'open' && p.draft === false
@@ -117,7 +128,7 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         const [originalCheckout, previousHead] = await Promise.all([
             read(`${endpoint}/git/commits/${recordedCheckout}`), read(`${endpoint}/git/commits/${oldHead}`),
         ]);
-        if (originalCheckout?.sha !== recordedCheckout || previousHead?.sha !== oldHead || previousHead.tree?.sha !== observed.tree
+        if (originalCheckout?.sha !== recordedCheckout || previousHead?.sha !== oldHead || (ready ? readyTree !== observed.tree : previousHead.tree?.sha !== observed.tree)
             || originalCheckout.tree?.sha !== observed.tree || originalCheckout.parents?.length !== 2
             || originalCheckout.parents[0].sha !== oldBase || originalCheckout.parents[1].sha !== oldHead)
             return hold('prior-integration-checkout-not-exact');
