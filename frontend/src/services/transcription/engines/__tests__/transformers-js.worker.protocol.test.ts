@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANDIDATES } from '../../candidateRegistry';
 import { buildWhisperDecodeOptions } from '../../decodeOptions';
@@ -24,12 +24,9 @@ type WorkerMessage = {
 const postedMessages: WorkerMessage[] = [];
 
 function installWorkerPostMessageSpy(): void {
-    Object.defineProperty(self, 'postMessage', {
-        configurable: true,
-        value: vi.fn((message: WorkerMessage) => {
-            postedMessages.push(message);
-        }),
-    });
+    vi.stubGlobal('postMessage', vi.fn((message: WorkerMessage) => {
+        postedMessages.push(message);
+    }));
 }
 
 async function loadWorkerModule(): Promise<void> {
@@ -60,6 +57,10 @@ describe('transformers-js.worker protocol contract', () => {
         vi.resetModules();
         vi.clearAllMocks();
         vi.unstubAllGlobals();
+        // The real worker has no DOM. Keep its V8 map separate from browser asset wrappers.
+        vi.stubGlobal('self', globalThis);
+        vi.stubGlobal('onmessage', null);
+        vi.stubGlobal('location', new URL('http://localhost:3000/'));
         postedMessages.length = 0;
         installWorkerPostMessageSpy();
     });
