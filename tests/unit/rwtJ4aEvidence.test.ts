@@ -165,11 +165,16 @@ describe('J4.a and J4.b keep separate verdicts', () => {
         const spec = readFileSync('tests/live/rwt-save-retry-recovery.live.spec.ts', 'utf8');
         expect(spec).toContain("const j4a = variant === 'request-lost';");
         const gated = spec.split('if (j4a) {');
-        expect(gated.length).toBe(5);
+        expect(gated.length).toBe(6);
+        // #2224: the run header the parent's readback compares before any provider lookup is written for J4.a only.
         expect(gated[1]).toContain("row('J4.a: one take, nothing after Retry'");
-        expect(gated[2]).toContain('await page.context().route(J4A_COACHING_ROUTE, (route) => coachingGuard.handler(route));');
-        expect(gated[3]).toContain("receipt.row('J4.a: the first save request never reached the server'");
-        expect(gated[4]).toContain("receipt.row('J4.a: Retry Save saved one take for this account only'");
+        expect(gated[2]).toContain("nightlyLeg: 'J4.a'");
+        expect(gated[2]).toContain('nightlyRunId: runText(process.env.GITHUB_RUN_ID)');
+        expect(gated[3]).toContain('await page.context().route(J4A_COACHING_ROUTE, (route) => coachingGuard.handler(route));');
+        expect(gated[4]).toContain("receipt.row('J4.a: the first save request never reached the server'");
+        expect(gated[5]).toContain("receipt.row('J4.a: Retry Save saved one take for this account only'");
+        // The Retry Save binding is computed for J4.a only; J4.b writes no retrySave binding.
+        expect(spec).toContain('const retrySave = j4a ? j4aRetrySaveTake({');
         // The consent settle and the privacy cleanup run for both legs, never only inside a J4.a branch.
         for (const part of gated.slice(1)) {
             expect(part.split('\n        }')[0]).not.toContain('settleFixedConsentOnPractice(');

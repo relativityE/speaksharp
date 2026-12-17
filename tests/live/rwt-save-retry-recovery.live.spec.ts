@@ -37,7 +37,7 @@ import {
 } from './helpers/rwtSaveRetry';
 import {
     type CompletionAttempt, SAVED_ROW_COLUMNS, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict,
-    parseCompletionAttempt, NOT_REOPENED, type ReopenRead, detailRouteSessionId, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, transcriptDigest,
+    parseCompletionAttempt, j4aRetrySaveTake, NOT_REOPENED, type ReopenRead, detailRouteSessionId, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, transcriptDigest,
 } from './helpers/rwtSaveRetryAttempts';
 import {
     J4A_COACHING_MAXIMUM, J4A_COACHING_ROUTE, J4A_START_PRESS_BUDGET, j4aCoachingBlockedRow, j4aCoachingGuard, j4aNoSecondTakeVerdict,
@@ -178,6 +178,12 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
     // J4.a (request lost) is bounded (Sam, Nov 19; PO's approved run): ONE take, zero coaching requests, and the journey stops
     // right after the Retry Save readback. BOTH legs prove Save: Yes / Coaching: No at each Start click (#1835; Sam, Nov 20).
     const j4a = variant === 'request-lost';
+    // #9 (J4.a, Sam 16 Dec): where the faulted take's window opens in the sent telemetry (just before its Start) and the owner's
+    // saved ids at the final one-take read, so the readback binds the Retry Save receipt to the take the database proved. The
+    // window runs to the END of the run, not the Retry click: a Start's beacon may flush after the click, and the final parity
+    // count already rules out any other Start, so a second `session_started` anywhere after the opening is ambiguous. J4.b: unused.
+    let takeFrom: number | null = null;
+    let ownerSessionIds: string[] | null = null;
     const leg = j4a ? 'J4.a' : 'J4.b';
     let choiceVerified = false;
     // J4.a: coaching is blocked in the browser, not only counted (Sam, Nov 19 on c558f4c). Armed below, before the first page.
@@ -229,6 +235,7 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         if (j4a) {
             await steps.step('J4.a one take', async (alive) => {
                 const ownerRows = owner.uid ? await readSavedRows(owner.uid) : null;
+                ownerSessionIds = ownerRows ? ownerRows.map((r) => (typeof r.id === 'string' ? r.id : '')) : null;
                 const one = j4aNoSecondTakeVerdict({ takeSessionId: drop.droppedSessionId, ownerRows, attemptSessionIds: attempts.map((a) => a.sessionId) });
                 aliveReceipt(receipt, alive).row('J4.a: one take, nothing after Retry', one.status, one.detail,
                     { reason: one.reason, ownerRows: ownerRows?.length ?? null, completionPosts: attempts.length });
@@ -256,7 +263,22 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         });
         await steps.step('telemetry rows', () => telemetryClassRows(receipt, tap, claimed, false));
         steps.report(receipt);
-        receipt.write(testInfo, bindReadbackJourneys(tap.events, { recording: [], feedback: false }), tap.trafficTypes());
+        // #9 (J4.a only): the Retry Save receipt is corroboration under the proven one-Start/one-saved-take constraint, never an id
+        // join and never the save proof itself (the parent's witness is). J4.b's readback is unchanged.
+        const retrySave = j4a ? j4aRetrySaveTake({
+            events: tap.events, fromIndex: takeFrom ?? tap.events.length, toIndex: tap.events.length,
+            presses: parity.startPressesByControl, takeBindings: parity.takeBindings(),
+            completionSessionIds: attempts.map((a) => a.sessionId), droppedSessionId: drop.droppedSessionId, ownerSessionIds,
+        }) : undefined;
+        // #9 (J4.a only): the run this receipt was written for, which the parent's readback compares with ITS admitted run, attempt
+        // and leg before any provider lookup (ordinary-readback.cjs RUN_BOUND_SUITES). A missing value is written as null and HOLDs.
+        if (j4a) {
+            const runText = (v: string | undefined) => (typeof v === 'string' && /^[1-9]\d{0,15}$/.test(v) ? v : null);
+            Object.assign(receipt.meta, { nightlyRunId: runText(process.env.GITHUB_RUN_ID), nightlyRunAttempt: runText(process.env.GITHUB_RUN_ATTEMPT),
+                nightlyLeg: 'J4.a' });
+        }
+        receipt.write(testInfo, bindReadbackJourneys(tap.events, { recording: [], feedback: false, ...(retrySave ? { retrySave } : {}) }),
+            tap.trafficTypes());
     });
     try {
         await suppressPageSnapshot(testInfo);
@@ -312,6 +334,7 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         await selectBenchmarkMode(page, 'private');
         // The faulted take's Start: the cold model helper reads consent back at its own Download click; when it did not record,
         // the ordinary Start reads it back at its click. The confirmed capture records the privacy row PASS.
+        takeFrom = tap.events.length;
         const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() });
         if (!setup.recordingAlreadyStarted) {
             await waitForPrivateEngineReady(page, 600_000);
