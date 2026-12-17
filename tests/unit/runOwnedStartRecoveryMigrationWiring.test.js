@@ -32,7 +32,7 @@ const RETENTION = '20261129233000';
 const REFUND = '20261112130000';
 const matched = ' 20260810120000 | 20260810120000 | 2026-08-10 12:00:00';
 const workflowPath = '.github/workflows/apply-exact-allowlisted-migration.yml';
-const FUNCTIONS = ['read_run_owned_start_recovery_v1', 'register_run_owned_start_recovery_pin_v1', 'recover_run_owned_interrupted_start_v1'];
+const FUNCTIONS = ['read_run_owned_start_recovery_v1', 'read_run_owned_start_recovery_account_v1', 'register_run_owned_start_recovery_pin_v1', 'recover_run_owned_interrupted_start_v1'];
 
 const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: RECOVERY });
 // Production after #2223 (16 Dec: the fence-open lock applied, billing 129 applied); the privacy pair and the refund
@@ -126,7 +126,7 @@ describe('J7.c run-owned start recovery migration in the apply workflow', () => 
         const terminal = steps.find(step => step.id === 'terminal');
         expect(terminal.run).toContain(`"postflight_${RECOVERY}=\${{ steps.postflight_${RECOVERY}.outcome }}"`);
         expect(TARGET_POSTFLIGHT_GATES).toContainEqual({ id: `postflight_${RECOVERY}`, targetFile: RECOVERY_FILE.replace(/\.sql$/, '') });
-        for (const name of ['recover_run_owned_interrupted_start_v1', 'register_run_owned_start_recovery_pin_v1'])
+        for (const name of ['recover_run_owned_interrupted_start_v1', 'register_run_owned_start_recovery_pin_v1', 'read_run_owned_start_recovery_account_v1'])
             expect(steps.some(step => (step.run ?? '').includes(name))).toBe(false);
     });
 
@@ -137,14 +137,14 @@ describe('J7.c run-owned start recovery migration in the apply workflow', () => 
         return src.slice(start, src.indexOf('$$', start));
     };
 
-    it('the postflight SQL is read-only, calls no recovery function, and pins all three exact bodies and service-role-only EXECUTE', () => {
+    it('the postflight SQL is read-only, calls no recovery function, and pins all four exact bodies and service-role-only EXECUTE', () => {
         const sql = readFileSync('scripts/run-owned-start-recovery-db-postflight.sql', 'utf8');
         expect(sql).toMatch(/^begin read only;$/m);
         expect(sql).not.toMatch(/\b(insert|update|delete|truncate|alter|create|drop|grant|revoke)\b(?![^']*')/i);
-        expect(sql).not.toMatch(/public\.(recover_run_owned_interrupted_start|register_run_owned_start_recovery_pin|read_run_owned_start_recovery)_v1\(\s*'/);
+        expect(sql).not.toMatch(/public\.(recover_run_owned_interrupted_start|register_run_owned_start_recovery_pin|read_run_owned_start_recovery|read_run_owned_start_recovery_account)_v1\(\s*'/);
         for (const name of FUNCTIONS) expect(sql).toContain(`md5(prosrc) = '${createHash('md5').update(body(name)).digest('hex')}'`);
         for (const needle of ["has_function_privilege('service_role', fn, 'EXECUTE')", "array['anon', 'authenticated']", 'a.grantee = 0',
-            "'2026-12-16-run-49809044924/J7.c'", 't.owner_digest is null', 't.completed_at is null']) {
+            "'2026-12-16-run-49809044924/J7.c'", 't.owner_digest is null', 't.completed_at is null', 't.recovered_user_id is null']) {
             expect(sql).toContain(needle);
         }
     });

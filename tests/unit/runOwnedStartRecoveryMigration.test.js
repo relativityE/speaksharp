@@ -143,6 +143,7 @@ describe('20261217013000 run-owned interrupted-Start recovery (exact bytes, PGli
     it('service-role only: anon and authenticated cannot execute either function', async () => {
         for (const role of ['anon', 'authenticated']) {
             for (const fn of ['recover_run_owned_interrupted_start_v1(text,text)', 'read_run_owned_start_recovery_v1(text)',
+                'read_run_owned_start_recovery_account_v1(text,text)',
                 'register_run_owned_start_recovery_pin_v1(text,text)']) {
                 const { rows } = await db.query(`SELECT has_function_privilege($1, 'public.${fn}', 'EXECUTE') AS ok`, [role]);
                 expect({ role, fn, canExecute: rows[0].ok }).toEqual({ role, fn, canExecute: false });

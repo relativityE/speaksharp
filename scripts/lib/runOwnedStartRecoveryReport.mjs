@@ -5,8 +5,8 @@
 // Two linked facts, never one: the receipt for the exact pinned target (the database removed the account in the same
 // transaction that stamped it), AND the Auth admin API reporting that same account id as not found. A migration ledger row,
 // a green postflight, NOTHING_FOUND (already absent), a HOLD, or an Auth lookup that is anything but an explicit not-found
-// never yields CLEARED. The pin (the owner's account digest) is compared locally and sent only to the recovery RPC; it is
-// never returned, logged or placed in a report.
+// never yields CLEARED. The pin (the owner's account digest) is sent only to the recovery and the account-id read; it and the
+// account id are never returned, logged or placed in a report.
 import { createHash } from 'node:crypto';
 
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -50,28 +50,48 @@ export function buildRunOwnedStartRecoveryReport({ target, receipt, account } = 
 
 /**
  * Effectful wrapper. `rpc(name, args)` calls a service-role database function and resolves its jsonb answer;
- * `getUserById(id)` resolves { status } from the Auth admin API. The account id and pin come from the protected input; the
- * pin must be this account's digest for this exact target before anything is called. A lost recovery response is resumed
- * by reading the committed receipt, never by calling the recovery again.
+ * `getUserById(id)` resolves { status } from the Auth admin API. The only protected input is the pin (the owner's account
+ * digest); the account id is never an input. A committed receipt is read first and is never re-run: a fresh process after a
+ * lost response or a killed process only reads. The account id behind a committed receipt comes from
+ * read_run_owned_start_recovery_account_v1, which returns it only against the registered pin; this process then recomputes
+ * the digest from that id and requires it to equal the pin, and asks Auth for that id. The id is used in memory only and
+ * never appears in a result.
  */
-export async function collectRunOwnedStartRecovery({ target, userId, pin, rpc, getUserById } = {}) {
+export async function collectRunOwnedStartRecovery({ target, pin, rpc, getUserById } = {}) {
     const no = (reason) => ({ cleared: false, reason });
     if (!validTarget(target) || typeof rpc !== 'function' || typeof getUserById !== 'function') return no('collector-unbound');
-    if (!UUID.test(String(userId ?? '').toLowerCase()) || !DIGEST.test(pin ?? '')) return no('identity-input-invalid');
-    if (runOwnedAccountDigest({ ...target, userId }) !== pin) return no('identity-input-mismatch');
+    if (!DIGEST.test(pin ?? '')) return no('identity-input-invalid');
+    const read = () => rpc('read_run_owned_start_recovery_v1', { p_target: target.key });
     let receipt;
     try {
-        receipt = await rpc('recover_run_owned_interrupted_start_v1', { p_target: target.key, p_owner_digest: pin });
+        receipt = await read();
     } catch {
+        return no('receipt-unreadable');
+    }
+    if (receipt?.status === 'NOT_RECOVERED') {
         try {
-            receipt = await rpc('read_run_owned_start_recovery_v1', { p_target: target.key });
+            receipt = await rpc('recover_run_owned_interrupted_start_v1', { p_target: target.key, p_owner_digest: pin });
         } catch {
-            return no('receipt-unreadable');
+            try {
+                receipt = await read();
+            } catch {
+                return no('receipt-unreadable');
+            }
         }
     }
+    if (receipt?.status !== 'CLEARED') return buildRunOwnedStartRecoveryReport({ target, receipt });
+    let ref;
+    try {
+        ref = await rpc('read_run_owned_start_recovery_account_v1', { p_target: target.key, p_owner_digest: pin });
+    } catch {
+        return no('account-ref-unreadable');
+    }
+    if (ref?.status !== 'CLEARED' || ref.target !== target.key || ref.runId !== target.runId || ref.attempt !== target.attempt
+        || ref.leg !== target.leg || !UUID.test(String(ref.accountId ?? ''))) return no('account-ref-invalid');
+    if (runOwnedAccountDigest({ ...target, userId: ref.accountId }) !== pin) return no('identity-input-mismatch');
     let account;
     try {
-        account = await getUserById(String(userId).toLowerCase());
+        account = await getUserById(ref.accountId);
     } catch {
         account = { status: 'error' };
     }

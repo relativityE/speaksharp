@@ -198,13 +198,16 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
       assert.match(post().err, /service_role has access/);
       sql('REVOKE SELECT ON public.run_owned_start_recovery_targets FROM service_role');
       sql(`UPDATE public.run_owned_start_recovery_targets SET owner_digest='${'0'.repeat(64)}',pinned_at=now(),found=1,deleted=1,
-        remaining=0,completed_at=now() WHERE target_key='${J7C_KEY}'`);
+        remaining=0,completed_at=now(),recovered_user_id=gen_random_uuid() WHERE target_key='${J7C_KEY}'`);
       assert.match(post().err, /not exactly the J7.c target, unpinned and unrecovered/);
       sql(`UPDATE public.run_owned_start_recovery_targets SET owner_digest=NULL,pinned_at=NULL,found=NULL,deleted=NULL,remaining=NULL,
-        completed_at=NULL WHERE target_key='${J7C_KEY}'`);
+        completed_at=NULL,recovered_user_id=NULL WHERE target_key='${J7C_KEY}'`);
       sql(`ALTER FUNCTION public.read_run_owned_start_recovery_v1(text) VOLATILE`);
       assert.match(post().err, /read_run_owned_start_recovery_v1 is not the exact reviewed definition/);
       sql(`ALTER FUNCTION public.read_run_owned_start_recovery_v1(text) STABLE`);
+      sql('GRANT EXECUTE ON FUNCTION public.read_run_owned_start_recovery_account_v1(text,text) TO authenticated');
+      assert.match(post().err, /authenticated can execute/);
+      sql('REVOKE EXECUTE ON FUNCTION public.read_run_owned_start_recovery_account_v1(text,text) FROM authenticated');
       assert.equal(post().ok, true);
     });
 
@@ -220,6 +223,9 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
       // Receipt-only: no answer of any function echoes the registered digest.
       assert.equal(JSON.stringify(r).includes(a.pin), false, 'the receipt echoes the pin');
       assert.equal(JSON.stringify(read(a.tg.key)).includes(a.pin), false, 'the read echoes the pin');
+      // The removed account's id stays in the closed table: neither the recovery nor the receipt read returns it.
+      assert.equal(JSON.stringify(r).includes(a.uid), false, 'the receipt returns the account id');
+      assert.equal(JSON.stringify(read(a.tg.key)).includes(a.uid), false, 'the read returns the account id');
       assert.deepEqual(state(a.uid), GONE);
       // The adapter accepts this committed receipt only beside an independent not-found for the same account.
       const t = { key: a.tg.key, runId: a.tg.runId, attempt: 1, leg: 'J7.c' };
@@ -235,6 +241,65 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
       // A repeat under any other digest is refused, and the receipt is unchanged.
       assert.deepEqual(recover(a, digest(a.tg.runId, 1, 'J7.c', randomUUID())), { status: 'HOLD_IDENTITY_MISMATCH' });
       assert.deepEqual(read(a.tg.key), receipt);
+    });
+
+    await t.test('process loss: the recovering process dies after commit; a fresh process with only the key and pin proves it', async () => {
+      const a = stuck();
+      const psqlEnv = { ...env, RECOVERY_PSQL: bin.psql, RECOVERY_PSQL_ARGS: JSON.stringify(args) };
+      // The first process commits the recovery and is killed before it can answer anyone.
+      const crash = join(root, 'crash-after-commit.mjs');
+      writeFileSync(crash, `import { execFileSync } from 'node:child_process';
+        execFileSync(process.env.RECOVERY_PSQL, [...JSON.parse(process.env.RECOVERY_PSQL_ARGS), '-c',
+          "SET ROLE service_role; SELECT public.recover_run_owned_interrupted_start_v1('" + process.env.KEY + "','" + process.env.PIN + "')"],
+          { stdio: 'ignore' });
+        setInterval(() => {}, 60_000);`);
+      const first = spawn(process.execPath, [crash], { env: { ...psqlEnv, KEY: a.tg.key, PIN: a.pin }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let firstOut = ''; first.stdout.on('data', x => { firstOut += x; });
+      const firstGone = new Promise(ok => first.on('close', (code, signal) => ok(signal)));
+      await waitFor(() => stamped(a.tg.key), 20_000, 'the first process never committed the recovery');
+      first.kill('SIGKILL');
+      assert.equal(await within(firstGone, 10_000, 'the first process did not die'), 'SIGKILL');
+      assert.equal(firstOut, '', 'the killed process answered');
+      assert.deepEqual(state(a.uid), GONE);
+
+      // A fresh process: the adapter with only the target key and the protected digest; the account id is never an input.
+      const fresh = join(root, 'fresh-process.mjs');
+      writeFileSync(fresh, `import { execFileSync } from 'node:child_process';
+        import { collectRunOwnedStartRecovery } from ${JSON.stringify(resolve('scripts/lib/runOwnedStartRecoveryReport.mjs'))};
+        const psql = text => execFileSync(process.env.RECOVERY_PSQL, [...JSON.parse(process.env.RECOVERY_PSQL_ARGS), '-c', text],
+          { encoding: 'utf8' }).trim().split('\\n').at(-1);
+        const calls = [];
+        const rpc = async (name, a) => {
+          calls.push(name);
+          const list = Object.values(a).map(v => "'" + v + "'").join(',');
+          return JSON.parse(psql('SET ROLE service_role; SELECT public.' + name + '(' + list + ')'));
+        };
+        const getUserById = async id => ({ status: psql("SELECT count(*) FROM auth.users WHERE id = '" + id + "'") === '0' ? 'not_found' : 'found' });
+        const result = await collectRunOwnedStartRecovery({ target: JSON.parse(process.env.TARGET), pin: process.env.PIN, rpc, getUserById });
+        process.stdout.write(JSON.stringify({ result, calls }));`);
+      const t = { key: a.tg.key, runId: a.tg.runId, attempt: 1, leg: 'J7.c' };
+      const resume = pin => execFileSync(process.execPath, [fresh],
+        { env: { ...psqlEnv, TARGET: JSON.stringify(t), PIN: pin }, encoding: 'utf8', timeout: 30_000 });
+      const out = resume(a.pin);
+      assert.deepEqual(JSON.parse(out), { result: { cleared: true, report: { mode: 'delete', status: 'CLEARED', found: 1, deleted: 1,
+        remaining: 0, runId: a.tg.runId, attempt: 1, leg: 'J7.c' } },
+        calls: ['read_run_owned_start_recovery_v1', 'read_run_owned_start_recovery_account_v1'] }, 'the fresh process recovered again');
+      assert.equal(out.includes(a.uid), false, 'the fresh process printed the account id');
+      assert.equal(out.includes(a.pin), false, 'the fresh process printed the pin');
+
+      // Another digest gets no account id and never clears; nor does an account Auth still reports.
+      const wrong = JSON.parse(resume(digest(a.tg.runId, 1, 'J7.c', randomUUID())));
+      assert.deepEqual(wrong.result, { cleared: false, reason: 'account-ref-invalid' });
+      assert.deepEqual(sql(`SET ROLE service_role; SELECT public.read_run_owned_start_recovery_account_v1('${a.tg.key}','${'0'.repeat(64)}')`),
+        '{"status": "HOLD_IDENTITY_MISMATCH"}');
+      sql(`INSERT INTO auth.users(id,email) VALUES('${a.uid}','${a.email}')`);
+      assert.deepEqual(JSON.parse(resume(a.pin)).result, { cleared: false, reason: 'account-still-present' });
+      sql(`DELETE FROM auth.users WHERE id='${a.uid}'`);
+      // Before any recovery the account read returns no id, even to the registered pin.
+      const pending = stuck();
+      assert.deepEqual(JSON.parse(last(`${as(randomUUID(), 'service_role')}
+        SELECT public.read_run_owned_start_recovery_account_v1('${pending.tg.key}','${pending.pin}');`)),
+        { status: 'NOT_RECOVERED', target: pending.tg.key });
     });
 
     await t.test('identity before any change: write-once pin; no pin, another digest, another account, two, already gone', () => {

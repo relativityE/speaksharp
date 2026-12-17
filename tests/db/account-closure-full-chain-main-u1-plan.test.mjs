@@ -125,7 +125,7 @@ const WITHHELD=Object.freeze({name:'20261110173548_account_coaching_local_retire
   sha256:'cc3ee4369dec74d2926557128a06265fb3019077b018cdc5dc848f055a6f8e04'});
 const J6_RELOAD_GRACE=Object.freeze({name:'20261215170000_app_instance_reload_grace_j6.sql',version:'20261215170000',sha256:'7e92565cf58bd57195e2edfb932b0749c3d7bb05f22e5828c2c9425989b123a9'});
 const FEEDBACK_FENCE_OPEN_LOCK=Object.freeze({name:'20261216190000_feedback_fence_open_owner_lock.sql',version:'20261216190000',sha256:'f4f49cbc039a339cae5767b8169a5eb953eab2c1b2bf915be95b158a77ed7567'});
-const RUN_OWNED_START_RECOVERY=Object.freeze({name:'20261217013000_run_owned_interrupted_start_recovery.sql',version:'20261217013000',sha256:'db1fe9f25b91f28a496fe6398859ef4a0d70aef747dea8a203422936e490e991'});
+const RUN_OWNED_START_RECOVERY=Object.freeze({name:'20261217013000_run_owned_interrupted_start_recovery.sql',version:'20261217013000',sha256:'01b78ee4b3618bc4f486ba88f8a49553ba899de1e7d8610b198e6366b43cd071'});
 const repositoryPhysical = readdirSync(join(root, 'backend/supabase/migrations')).filter(name => name.endsWith('.sql')).sort().map(name => ({
   name, version: name.match(/^(\d{8}|\d{14})_.+\.sql$/)?.[1] ?? null,
   sha256: hash(readFileSync(join(root, 'backend/supabase/migrations', name))),

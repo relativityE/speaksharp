@@ -28,6 +28,11 @@
 --  * Receipt: the target row is stamped found=1, deleted=1, remaining=0 in the same transaction, beside the pin, and
 --    outlives the account. A repeated call, or read_run_owned_start_recovery_v1 after a lost response, returns that
 --    committed receipt without running again. An account already gone with no receipt is NOTHING_FOUND, never cleared.
+--  * Restart: the receipt also keeps the removed account's id, in this closed table only. No result above returns it.
+--    read_run_owned_start_recovery_account_v1(target, owner_digest), service_role only, returns it only for a committed
+--    receipt and only to a caller presenting the registered pin, so a fresh process that holds just the target key and
+--    the protected digest can prove the removal independently (its own digest check and an Auth not-found) without
+--    running the recovery again.
 BEGIN;
 DO $$ BEGIN
   IF to_regprocedure('public.abandon_recording_start_v1(uuid)') IS NULL
@@ -55,9 +60,11 @@ CREATE TABLE public.run_owned_start_recovery_targets (
   pinned_at timestamptz,
   found integer, deleted integer, remaining integer,
   completed_at timestamptz,
+  recovered_user_id uuid,
   CHECK ((owner_digest IS NULL) = (pinned_at IS NULL)),
-  CHECK ((completed_at IS NULL AND found IS NULL AND deleted IS NULL AND remaining IS NULL)
-    OR (completed_at IS NOT NULL AND owner_digest IS NOT NULL AND found = 1 AND deleted = 1 AND remaining = 0))
+  CHECK ((completed_at IS NULL AND found IS NULL AND deleted IS NULL AND remaining IS NULL AND recovered_user_id IS NULL)
+    OR (completed_at IS NOT NULL AND owner_digest IS NOT NULL AND found = 1 AND deleted = 1 AND remaining = 0
+        AND recovered_user_id IS NOT NULL))
 );
 ALTER TABLE public.run_owned_start_recovery_targets ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.run_owned_start_recovery_targets FROM PUBLIC, anon, authenticated, service_role;
@@ -79,6 +86,23 @@ BEGIN
   RETURN jsonb_build_object('status', 'CLEARED', 'target', r.target_key, 'runId', r.run_id, 'attempt', r.run_attempt,
     'leg', r.leg, 'pinned', true, 'found', r.found, 'deleted', r.deleted, 'remaining', r.remaining,
     'completedAt', r.completed_at);
+END $$;
+
+-- The restart read: the removed account's id, only for a committed receipt and only against the registered pin.
+CREATE FUNCTION public.read_run_owned_start_recovery_account_v1(p_target text, p_owner_digest text)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE r public.run_owned_start_recovery_targets;
+BEGIN
+  IF p_owner_digest IS NULL OR p_owner_digest !~ '^[0-9a-f]{64}$' THEN
+    RETURN jsonb_build_object('status', 'HOLD_IDENTITY_UNPINNED');
+  END IF;
+  SELECT * INTO r FROM public.run_owned_start_recovery_targets WHERE target_key = p_target;
+  IF NOT FOUND THEN RETURN jsonb_build_object('status', 'HOLD_UNKNOWN_TARGET'); END IF;
+  IF r.owner_digest IS NULL THEN RETURN jsonb_build_object('status', 'HOLD_IDENTITY_UNPINNED'); END IF;
+  IF r.owner_digest IS DISTINCT FROM p_owner_digest THEN RETURN jsonb_build_object('status', 'HOLD_IDENTITY_MISMATCH'); END IF;
+  IF r.completed_at IS NULL THEN RETURN jsonb_build_object('status', 'NOT_RECOVERED', 'target', r.target_key); END IF;
+  RETURN jsonb_build_object('status', 'CLEARED', 'target', r.target_key, 'runId', r.run_id, 'attempt', r.run_attempt,
+    'leg', r.leg, 'accountId', r.recovered_user_id);
 END $$;
 
 CREATE FUNCTION public.register_run_owned_start_recovery_pin_v1(p_target text, p_owner_digest text)
@@ -241,14 +265,16 @@ BEGIN
 
   -- 7. The receipt, committed with the deletion.
   UPDATE public.run_owned_start_recovery_targets
-     SET found = 1, deleted = 1, remaining = 0, completed_at = clock_timestamp()
+     SET found = 1, deleted = 1, remaining = 0, completed_at = clock_timestamp(), recovered_user_id = v
    WHERE target_key = p_target;
   RETURN public.read_run_owned_start_recovery_v1(p_target) || jsonb_build_object('repeated', false);
 END $$;
 
-REVOKE ALL ON FUNCTION public.read_run_owned_start_recovery_v1(text), public.register_run_owned_start_recovery_pin_v1(text, text),
+REVOKE ALL ON FUNCTION public.read_run_owned_start_recovery_v1(text), public.read_run_owned_start_recovery_account_v1(text, text),
+  public.register_run_owned_start_recovery_pin_v1(text, text),
   public.recover_run_owned_interrupted_start_v1(text, text) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.read_run_owned_start_recovery_v1(text), public.register_run_owned_start_recovery_pin_v1(text, text),
+GRANT EXECUTE ON FUNCTION public.read_run_owned_start_recovery_v1(text), public.read_run_owned_start_recovery_account_v1(text, text),
+  public.register_run_owned_start_recovery_pin_v1(text, text),
   public.recover_run_owned_interrupted_start_v1(text, text) TO service_role;
 NOTIFY pgrst, 'reload schema';
 COMMIT;

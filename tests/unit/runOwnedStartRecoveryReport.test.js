@@ -74,52 +74,89 @@ describe('buildRunOwnedStartRecoveryReport', () => {
 
 describe('collectRunOwnedStartRecovery', () => {
     const calls = [];
+    // Answers by function name; an array is consumed in order (one answer per call).
     const rpcWith = (answers) => async (name, args) => {
         calls.push({ name, args });
-        const answer = answers[name];
+        const a = answers[name];
+        const answer = Array.isArray(a) ? a.shift() : a;
         if (answer instanceof Error) throw answer;
         return answer;
     };
-    const auth = (status) => async () => ({ status });
+    const auth = (status, seen = []) => async (id) => { seen.push(id); return { status }; };
+    const unrecovered = { status: 'NOT_RECOVERED', target: target.key, pinned: true };
+    const ref = { status: 'CLEARED', target: target.key, runId: target.runId, attempt: 1, leg: 'J7.c', accountId: userId };
+    const READ = 'read_run_owned_start_recovery_v1', RECOVER = 'recover_run_owned_interrupted_start_v1',
+        ACCOUNT = 'read_run_owned_start_recovery_account_v1';
 
-    it('calls the recovery once with the pin, then the independent Auth read, and clears', async () => {
+    it('first run: reads, recovers once with the pin, reads the account id against the pin, asks Auth for it, clears', async () => {
         calls.length = 0;
-        const result = await collectRunOwnedStartRecovery({ target, userId, pin,
-            rpc: rpcWith({ recover_run_owned_interrupted_start_v1: receipt }), getUserById: auth('not_found') });
+        const seen = [];
+        const result = await collectRunOwnedStartRecovery({ target, pin,
+            rpc: rpcWith({ [READ]: unrecovered, [RECOVER]: receipt, [ACCOUNT]: ref }), getUserById: auth('not_found', seen) });
         expect(result).toEqual({ cleared: true, report });
-        expect(calls).toEqual([{ name: 'recover_run_owned_interrupted_start_v1', args: { p_target: target.key, p_owner_digest: pin } }]);
+        expect(calls).toEqual([{ name: READ, args: { p_target: target.key } },
+            { name: RECOVER, args: { p_target: target.key, p_owner_digest: pin } },
+            { name: ACCOUNT, args: { p_target: target.key, p_owner_digest: pin } }]);
+        expect(seen).toEqual([userId]);
+        expect(JSON.stringify(result)).not.toContain(userId);
+        expect(JSON.stringify(result)).not.toContain(pin);
     });
 
-    it('lost response: resumes by reading the committed receipt, never by calling the recovery again', async () => {
+    it('fresh process after a committed recovery: only reads, never recovers again', async () => {
         calls.length = 0;
-        const result = await collectRunOwnedStartRecovery({ target, userId, pin, getUserById: auth('not_found'),
-            rpc: rpcWith({ recover_run_owned_interrupted_start_v1: new Error('socket hang up'), read_run_owned_start_recovery_v1: receipt }) });
+        const result = await collectRunOwnedStartRecovery({ target, pin,
+            rpc: rpcWith({ [READ]: receipt, [RECOVER]: new Error('must not be called'), [ACCOUNT]: ref }), getUserById: auth('not_found') });
         expect(result).toEqual({ cleared: true, report });
-        expect(calls.map(({ name }) => name)).toEqual(['recover_run_owned_interrupted_start_v1', 'read_run_owned_start_recovery_v1']);
-        expect(calls[1].args).toEqual({ p_target: target.key });
+        expect(calls.map(({ name }) => name)).toEqual([READ, ACCOUNT]);
+    });
+
+    it('lost recovery response: re-reads the committed receipt, never calls the recovery twice', async () => {
         calls.length = 0;
-        expect(await collectRunOwnedStartRecovery({ target, userId, pin, getUserById: auth('not_found'),
-            rpc: rpcWith({ recover_run_owned_interrupted_start_v1: new Error('lost'), read_run_owned_start_recovery_v1: new Error('lost') }) }))
+        const result = await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+            rpc: rpcWith({ [READ]: [unrecovered, receipt], [RECOVER]: new Error('socket hang up'), [ACCOUNT]: ref }) });
+        expect(result).toEqual({ cleared: true, report });
+        expect(calls.map(({ name }) => name)).toEqual([READ, RECOVER, READ, ACCOUNT]);
+        calls.length = 0;
+        expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+            rpc: rpcWith({ [READ]: [unrecovered, new Error('lost')], [RECOVER]: new Error('lost') }) }))
             .toEqual({ cleared: false, reason: 'receipt-unreadable' });
+        expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+            rpc: rpcWith({ [READ]: new Error('down') }) })).toEqual({ cleared: false, reason: 'receipt-unreadable' });
     });
 
-    it('a pin that is not this account\'s digest for this exact target calls nothing', async () => {
+    it('an id that is not the pinned account, or a bad account read, never clears and never reaches Auth', async () => {
+        const other = '3f1c2a9e-5b7d-4e2a-9c1b-0a2b3c4d5e60';
+        for (const [answer, reason] of [
+            [{ ...ref, accountId: other }, 'identity-input-mismatch'],
+            [{ status: 'HOLD_IDENTITY_MISMATCH' }, 'account-ref-invalid'],
+            [{ ...ref, leg: 'J7.b' }, 'account-ref-invalid'],
+            [{ ...ref, accountId: 'not-a-uuid' }, 'account-ref-invalid'],
+            [new Error('down'), 'account-ref-unreadable'],
+        ]) {
+            const seen = [];
+            expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found', seen),
+                rpc: rpcWith({ [READ]: receipt, [ACCOUNT]: answer }) })).toEqual({ cleared: false, reason });
+            expect(seen).toEqual([]);
+        }
+    });
+
+    it('a malformed pin calls nothing; holds and already-absent never clear', async () => {
         calls.length = 0;
-        const rpc = rpcWith({ recover_run_owned_interrupted_start_v1: receipt });
-        for (const [input, reason] of [
-            [{ pin: runOwnedAccountDigest({ ...target, leg: 'J7.b', userId }) }, 'identity-input-mismatch'],
-            [{ userId: '3f1c2a9e-5b7d-4e2a-9c1b-0a2b3c4d5e60' }, 'identity-input-mismatch'],
-            [{ pin: 'not-a-digest' }, 'identity-input-invalid'],
-            [{ userId: 'not-a-uuid' }, 'identity-input-invalid'],
-        ]) expect(await collectRunOwnedStartRecovery({ target, userId, pin, rpc, getUserById: auth('not_found'), ...input })).toEqual({ cleared: false, reason });
+        expect(await collectRunOwnedStartRecovery({ target, pin: 'not-a-digest', rpc: rpcWith({}), getUserById: auth('not_found') }))
+            .toEqual({ cleared: false, reason: 'identity-input-invalid' });
         expect(calls).toEqual([]);
+        for (const [answer, reason] of [[{ status: 'NOTHING_FOUND', found: 0 }, 'nothing-found'],
+            [{ status: 'HOLD_SHAPE', reason: 'binding_not_exact' }, 'hold-shape'], [{ status: 'HOLD_IDENTITY_MISMATCH' }, 'hold-identity-mismatch']]) {
+            expect(await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: unrecovered, [RECOVER]: answer }) })).toEqual({ cleared: false, reason });
+        }
     });
 
     it('an Auth error or a still-present account never clears', async () => {
-        const rpc = rpcWith({ recover_run_owned_interrupted_start_v1: receipt });
-        expect(await collectRunOwnedStartRecovery({ target, userId, pin, rpc, getUserById: async () => { throw new Error('503'); } }))
+        const rpc = () => rpcWith({ [READ]: receipt, [ACCOUNT]: ref });
+        expect(await collectRunOwnedStartRecovery({ target, pin, rpc: rpc(), getUserById: async () => { throw new Error('503'); } }))
             .toEqual({ cleared: false, reason: 'account-unverified' });
-        expect(await collectRunOwnedStartRecovery({ target, userId, pin, rpc, getUserById: auth('found') }))
+        expect(await collectRunOwnedStartRecovery({ target, pin, rpc: rpc(), getUserById: auth('found') }))
             .toEqual({ cleared: false, reason: 'account-still-present' });
     });
 });
