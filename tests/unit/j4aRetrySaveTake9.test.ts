@@ -52,6 +52,22 @@ describe('j4aRetrySaveTake: one eligible Start, one saved take, one sent Start',
         expect(j4aRetrySaveTake(evidence({ events: [start('att-1'), start('att-1')], fromIndex: 0, toIndex: 2 }))).toEqual({ reason: 'ambiguous_take' });
     });
 
+    it('every canary Start in the window counts BEFORE identity is checked: an extra malformed Start is ambiguous_take', () => {
+        const noAttempt = { event: 'session_started', at: 1, journeyId: 'j-1', trafficType: 'canary' };
+        const noJourney = { event: 'session_started', at: 1, attemptId: 'att-2', trafficType: 'canary' };
+        const emptyAttempt = { ...start('att-2'), attemptId: '' };
+        for (const extra of [noAttempt, noJourney, emptyAttempt]) {
+            expect(j4aRetrySaveTake(evidence({ events: [start('att-1'), extra], fromIndex: 0, toIndex: 2 }))).toEqual({ reason: 'ambiguous_take' });
+            expect(j4aRetrySaveTake(evidence({ events: [extra, start('att-1')], fromIndex: 0, toIndex: 2 }))).toEqual({ reason: 'ambiguous_take' });
+        }
+        // The sole canary Start must carry its full identity; without it there is no take to bind.
+        expect(j4aRetrySaveTake(evidence({ events: [noAttempt], fromIndex: 0, toIndex: 1 }))).toEqual({ reason: 'no_take' });
+        expect(j4aRetrySaveTake(evidence({ events: [noJourney], fromIndex: 0, toIndex: 1 }))).toEqual({ reason: 'no_take' });
+        // A non-canary Start alongside the valid one is still not this run's.
+        expect(j4aRetrySaveTake(evidence({ events: [start('att-1'), start('att-2', 'j-2', 'user')], fromIndex: 0, toIndex: 2 })))
+            .toEqual({ take: { attemptId: 'att-1', journeyId: 'j-1' } });
+    });
+
     it('only the window counts: an unrelated Start before or after it does not bind', () => {
         const events = [start('att-0'), start('att-1'), start('att-2')];
         expect(j4aRetrySaveTake(evidence({ events, fromIndex: 1, toIndex: 2 }))).toEqual({ take: { attemptId: 'att-1', journeyId: 'j-1' } });

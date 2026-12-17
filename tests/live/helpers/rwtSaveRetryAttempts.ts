@@ -202,7 +202,8 @@ export const transcriptDigest = (text: string): string => sha256(text.trim());
  *  - the parity tap's one take wrote only the dropped session, with no stray save;
  *  - every completion post, the dropped one and at least one Retry, named the dropped session;
  *  - the owner holds exactly that one session row;
- *  - exactly one canary `session_started` was sent in the take's window (its Start to the Retry click).
+ *  - exactly one canary `session_started`, of ANY shape, was sent from the take's Start to the end of the run, and that one
+ *    carries its full identity (a malformed extra Start is ambiguous, a malformed sole Start is no take).
  * The result is the take, or a closed reason the readback plan records as a named missing binding (so the leg HOLDs).
  */
 export type J4aTakeMiss = 'no_take' | 'ambiguous_take' | 'db_take_mismatch';
@@ -227,10 +228,16 @@ export function j4aRetrySaveTake(e: J4aTakeEvidence): J4aRetrySaveTake {
     const others = Object.keys(e.presses).filter((c) => !ELIGIBLE_TAKE_STARTS.includes(c)).reduce((n, c) => n + count(c), 0);
     if (eligible > 1 || others > 0) return { reason: 'ambiguous_take' };
     if (eligible === 0) return { reason: 'no_take' };
-    const sent = e.events.slice(Math.max(0, e.fromIndex), Math.max(0, e.toIndex)).filter((x) => x.event === 'session_started'
-        && x.trafficType === 'canary' && typeof x.journeyId === 'string' && x.journeyId !== '' && typeof x.attemptId === 'string' && x.attemptId !== '');
+    // Count EVERY canary Start in the window first; identity is required of the sole one afterwards. Filtering malformed
+    // Starts out before counting would let a second, id-less Start hide behind the valid one (Sam's #2224 review).
+    const sent = e.events.slice(Math.max(0, e.fromIndex), Math.max(0, e.toIndex))
+        .filter((x) => x.event === 'session_started' && x.trafficType === 'canary');
     if (sent.length > 1) return { reason: 'ambiguous_take' };
     if (sent.length === 0) return { reason: 'no_take' };
+    const sole = sent[0];
+    if (typeof sole.journeyId !== 'string' || sole.journeyId === '' || typeof sole.attemptId !== 'string' || sole.attemptId === '') {
+        return { reason: 'no_take' };
+    }
     const id = e.droppedSessionId;
     const one = e.takeBindings.takes;
     const dbProven = typeof id === 'string' && id !== ''
@@ -239,5 +246,5 @@ export function j4aRetrySaveTake(e: J4aTakeEvidence): J4aRetrySaveTake {
         && e.completionSessionIds.length >= 2 && e.completionSessionIds.every((s) => s === id)
         && e.ownerSessionIds !== null && e.ownerSessionIds.length === 1 && e.ownerSessionIds[0] === id;
     if (!dbProven) return { reason: 'db_take_mismatch' };
-    return { take: { attemptId: sent[0].attemptId as string, journeyId: sent[0].journeyId as string } };
+    return { take: { attemptId: sole.attemptId, journeyId: sole.journeyId } };
 }
