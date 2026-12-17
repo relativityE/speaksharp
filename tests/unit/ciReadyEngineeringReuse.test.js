@@ -115,9 +115,18 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
         size_in_bytes:1500, digest, created_at:completed, workflow_run:{id:42,head_sha:head} };
     const attemptOne = { ...current, status:'completed', conclusion:'failure' };
     const attemptTwo = { ...current, run_attempt:2 };
+    const retryCreated = new Date(Date.parse(completed) + 60_000).toISOString();
+    const retryCompleted = new Date(Date.parse(completed) + 120_000).toISOString();
     const cases = [
         ['same inherited scope', {}, true],
+        ['reissued job ID for inherited execution', { latest:{ ...scope,id:52,run_attempt:2,created_at:retryCreated } }, true],
         ['new scope', { latest:{...scope,id:52,run_attempt:2} }, false],
+        ['scope reran in retry', { latest:{ ...scope,id:52,run_attempt:2,created_at:retryCreated,
+            started_at:retryCreated,completed_at:retryCompleted } }, false],
+        ['only the finish timestamp differs', { latest:{ ...scope,id:52,run_attempt:2,created_at:retryCreated,
+            completed_at:retryCompleted } }, false],
+        ['job was not reissued after the original scope completed', { latest:{ ...scope,id:52,run_attempt:2,created_at:date } }, false],
+        ['reissued job reported on the wrong attempt', { latest:{ ...scope,id:52,run_attempt:3,created_at:retryCreated } }, false],
         ['unverified original scope', { old:{...scope,conclusion:'failure'} }, false],
         ['a failed engineering job in the latest attempt', { latestExtra:{ ...scope,id:53,name:'unit-coverage-merge',conclusion:'failure' } }, false],
         ['failed or re-run source', { source:{...prior,run_attempt:2} }, false],
@@ -126,7 +135,7 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
         ['copied artifact', { archive:{ ...artifact, workflow_run:{id:43,head_sha:head} } }, false],
         ['unrelated base movement', { pr:{ ...pull,base:{ ...pull.base,sha:sha('9') } } }, false],
     ];
-    for (const [, variant, expected] of cases) {
+    for (const [label, variant, expected] of cases) {
         const read = async path => {
             if (path.endsWith('/pulls/2203')) return variant.pr ?? pull;
             if (path.endsWith('/runs/42/attempts/1')) return attemptOne;
@@ -140,7 +149,7 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
             if (path.endsWith('/runs/41')) return variant.source ?? prior;
             throw Error(path);
         };
-        expect(await acceptEngineeringAudit(proof,variant.environment ?? env,{ read,readArtifact:async()=>variant.archived??proof }))
-            .toBe(expected);
+        const accepted = await acceptEngineeringAudit(proof,variant.environment ?? env,{ read,readArtifact:async()=>variant.archived??proof });
+        expect({ label, accepted }).toEqual({ label, accepted:expected });
     }
 });

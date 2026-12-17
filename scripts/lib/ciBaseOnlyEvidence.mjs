@@ -172,8 +172,8 @@ export function acceptBaseOnlyAudit(proof, env) {
 }
 
 
-// A failed-only retry can keep the successful scope job. Bind that exact job and
-// its original immutable artifact before letting either gate consume its proof.
+// A failed-only retry can inherit a successful scope execution under a new job ID.
+// Bind the unchanged execution window and its original immutable artifact.
 export async function acceptEngineeringAudit(proof, env, { read, readArtifact } = {}) {
     if (acceptBaseOnlyAudit(proof, env)) return true;
     const from = Number(proof?.runAttempt), now = Number(env.GITHUB_RUN_ATTEMPT), id = Number(env.GITHUB_RUN_ID);
@@ -212,7 +212,13 @@ export async function acceptEngineeringAudit(proof, env, { read, readArtifact } 
             || evidence?.id !== proof.source.runId || evidence.run_attempt !== proof.source.attempt
             || evidence.head_sha !== proof.source.head || evidence.status !== 'completed') return false;
         const original = scope(oldJobs), latest = scope(latestJobs);
-        if (!original || latest?.id !== original.id || (Object.hasOwn(original,'run_attempt') && original.run_attempt !== from)) return false;
+        if (!original || !latest || (Object.hasOwn(original,'run_attempt') && original.run_attempt !== from)) return false;
+        const scopeStart = date(original.started_at), scopeEnd = date(original.completed_at);
+        if (!Number.isFinite(scopeStart) || !Number.isFinite(scopeEnd) || scopeStart >= scopeEnd
+            || date(latest.started_at) !== scopeStart || date(latest.completed_at) !== scopeEnd) return false;
+        // GitHub can reissue the job row with the retry's creation time and attempt while retaining
+        // the exact start/end of its original execution. A scope that executed again must not qualify.
+        if (latest.id !== original.id && (latest.run_attempt !== now || !(date(latest.created_at) > scopeEnd))) return false;
         // Retrying review must not mask an observed engineering failure in the same run.
         const expected = new Set(READY_REUSE_REQUIRED.filter(name => name !== 'report'));
         if (latestJobs.jobs.some(job => expected.has(job.name) && !['success', 'skipped'].includes(job.conclusion))) return false;
