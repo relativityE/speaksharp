@@ -126,7 +126,7 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
         ['copied artifact', { archive:{ ...artifact, workflow_run:{id:43,head_sha:head} } }, false],
         ['unrelated base movement', { pr:{ ...pull,base:{ ...pull.base,sha:sha('9') } } }, false],
     ];
-    for (const [label, variant, expected] of cases) {
+    for (const [, variant, expected] of cases) {
         const read = async path => {
             if (path.endsWith('/pulls/2203')) return variant.pr ?? pull;
             if (path.endsWith('/runs/42/attempts/1')) return attemptOne;
