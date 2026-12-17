@@ -7,6 +7,8 @@ const {buildHostedNightlyReport}=require('./hosted-nightly-report.cjs');
 const {collectHostedBrowserDispositions}=require('./collect-hosted-browser-dispositions.cjs');
 const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
+const {cleanupProven}=require('./leg-proof.cjs');
+const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -51,8 +53,11 @@ async function reportFromHostedArtifacts({root,binding}={}){
         for(const id of report.executedLegs){
             const outcome=report.legs?.[id];
             if(!['PASS','FAIL','HOLD'].includes(outcome))continue;
+            // #10: a non-PASS J8 leg names its first fixed reason label (closed set) instead of the generic observation.
+            const label=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
+                J8_REASON_CODES.find(c=>report.legReasons[id].includes(c)):undefined;
             rows.push({binding,id,scope:'deployed-product',executed:true,outcome,
-                cleanupVerified:report.stop===false,reason:report.stop===false?'named-browser-check-observed':'cleanup-unproven'});
+                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven'});
         }
     }
     let trialBrowser=null;
@@ -73,7 +78,7 @@ async function reportFromHostedArtifacts({root,binding}={}){
                     'Your free trial has ended',
                     'We could not confirm your access',
                 ].includes(report.observedCopy)?report.observedCopy:null;
-                trialBrowser={...assertions,cleanupVerified:report.cleanupVerified===true,observedCopy:copy};
+                trialBrowser={...assertions,cleanupVerified:cleanupProven.trial(report),observedCopy:copy};
                 const product=keys.filter(k=>k!=='cleanup').map(k=>assertions[k]);
                 if(report.executed===true&&assertions.crossing!=='NOT RUN'){
                     rows.push({binding,id:'J1.e',scope:'deployed-product',executed:true,
@@ -94,9 +99,8 @@ async function reportFromHostedArtifacts({root,binding}={}){
                 ['PASSED','NOT_PROVEN'].includes(r.result)?r:null;
         }catch{return null;}
     };
-    const safeCleanup=r=>[r.stackStopped,r.stackDestroyed,r.stripeFixturesRemoved].every(x=>x==='PASSED');
     const addSandbox=(id,r,verdict)=>{
-        const cleanupVerified=safeCleanup(r);
+        const cleanupVerified=cleanupProven.sandbox(r);
         const outcome=cleanupVerified&&verdict==='PASSED'?'PASS':'HOLD';
         sandboxRows.push({id,outcome,cleanupVerified});
         rows.push({binding,id,scope:'stripe-test-mode-sandbox',executed:true,outcome,cleanupVerified,

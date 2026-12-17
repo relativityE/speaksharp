@@ -555,6 +555,128 @@ test(SOURCE_ASSERTION,()=>{
   fs.writeFileSync(binding.sourceContract.witnessFile,JSON.stringify(witness));
 });
 
+// #2187 (R3): the Practice Loop 1+1 count reads the AI step under "Coach’s note" first; qualification is the wiring only.
+test('practice loop wiring rejects a fix counted from the saved action alone, or counts that never reach the verdict',()=>{
+  const file='tests/live/practice-loop-journey.live.spec.ts';
+  const source=fs.readFileSync(path.join(root,file),'utf8');
+  const proof=inspectSourceContract(root,file,source);
+  assert.equal(proof.kind,'wiring-contract');
+  assert.equal(proof.liveExecution,'NOT RUN');
+  assert.equal(proof.checks,4);assert.equal(proof.detectedFaults,4);
+  for(const [from,to] of [
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'))","await visibleNonEmptyPhrase('Try this next run')"],
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || ","(await visibleNonEmptyPhrase('Try this next run')) || "],
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'))","1"],
+    ["await visibleNonEmptyPhrase('What went well')","1"],
+    ['renderedPhraseCounts: { whatWentWell, whatToImprove }','renderedPhraseCounts: { whatWentWell: 1, whatToImprove: 1 }'],
+    ['const failures = practiceLoopJourneyFailures(evidence);','const failures: string[] = [];'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);
+  }
+  for(const [from,to] of [
+    ['    practiceLoopJourneyFailures,\n','    type practiceLoopJourneyFailures,\n'],
+    ['    practiceLoopJourneyFailures,\n',''],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);
+  }
+});
+
+// Read-only run-wide nightly inventory: qualification is the entry point's exact wiring, never an inventory that ran.
+test('nightly run inventory wiring rejects a disconnected authority, claim, credential check, report or verdict',()=>{
+  const file='tests/live/nightly-run-inventory.live.spec.ts';
+  const source=fs.readFileSync(path.join(root,file),'utf8');
+  const proof=inspectSourceContract(root,file,source);
+  assert.equal(proof.kind,'wiring-contract');
+  assert.equal(proof.liveExecution,'NOT RUN');
+  assert.equal(proof.checks,16);assert.equal(proof.detectedFaults,16);
+  for(const [from,to] of [
+    ["ack: '',","ack: process.env.RWT_WRITES_ACK ?? '',"],
+    ['head: checkoutHead()','head: sha'],
+    ['defaultBranch: PROTECTED_DEFAULT_BRANCH','defaultBranch: process.env.GITHUB_REF_NAME'],
+    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? ''","attempt: '1'"],
+    ['if (!authority.ok) throw','if (false) throw'],
+    ["readRunInventoryClaim(process.env.NIGHTLY_RUN_INVENTORY_CLAIM_FILE ?? '', run)","readRunInventoryClaim(process.env.OTHER_FILE ?? '', run)"],
+    ['if (!verified.ok) throw','if (false) throw'],
+    ['runInventoryTokenVerdict(process.env)','runInventoryTokenVerdict({})'],
+    ['if (!tokens.ok) throw','if (false) throw'],
+    ['const claim = verified.claim;','const claim = other;'],
+    ['if (!claimIsInventoryTarget(claim)) throw','if (false) throw'],
+    ["hasUrl: SUPABASE_URL !== ''",'hasUrl: true'],
+    ["hasServiceRole: SERVICE_ROLE !== ''",'hasServiceRole: true'],
+    ['if (!credentials.ok) throw new Error(credentials.message);','if (!credentials.ok) test.skip(true, credentials.message);'],
+    ['inventoryNightlyRun({ admin: admin as never, claim })','inventoryNightlyRun({ admin: admin as never, claim, surfaces: [] })'],
+    ['inventoryNightlyRun({ admin: admin as never, claim })','inventoryNightlyRun({ admin: admin as never, claim, target: other })'],
+    ['console.log(runInventoryReportLine(report,','console.log(JSON.stringify(report),'],
+    ["runId: process.env.GITHUB_RUN_ID ?? ''","runId: '1'"],
+    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha };","attempt: '1', sha };"],
+    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha };","attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha: 'x' };"],
+    ['console.log(runInventoryReportLine(report, run));','console.log(runInventoryReportLine(report, other));'],
+    ['runInventoryVerdict(report)','{ ok: true, message: \'\' }'],
+    ['expect(verdict.ok, verdict.message).toBe(true)','expect(verdict.ok, verdict.message).toBeDefined()'],
+    ['persistSession: false','persistSession: true'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);
+  }
+  // The route's real imports are required: a type-only or dropped import is not the wiring.
+  for(const [from,to] of [
+    ['import { inventoryNightlyRun, readRunInventoryClaim,','import type { inventoryNightlyRun, readRunInventoryClaim,'],
+    ['runInventoryTokenVerdict, runInventoryVerdict }','runInventoryTokenVerdict }'],
+    ['runInventoryReportLine, runInventoryTokenVerdict,','runInventoryReportLine,'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);
+  }
+});
+
+// Single-target nightly leg recovery: qualification is the entry point's exact wiring, never a recovery that ran.
+test('nightly leg recovery wiring rejects a disconnected authority, claim, account pin or verdict',()=>{
+  const file='tests/live/nightly-leg-recovery.live.spec.ts';
+  const source=fs.readFileSync(path.join(root,file),'utf8');
+  const proof=inspectSourceContract(root,file,source);
+  assert.equal(proof.kind,'wiring-contract');
+  assert.equal(proof.liveExecution,'NOT RUN');
+  assert.equal(proof.checks,14);assert.equal(proof.detectedFaults,14);
+  for(const [from,to] of [
+    ['deleteAuthorized: authority.deleteAuthorized, hasUrl','deleteAuthorized: false, hasUrl'],
+    ["hasUrl: SUPABASE_URL !== ''",'hasUrl: true'],
+    ["hasServiceRole: SERVICE_ROLE !== ''",'hasServiceRole: true'],
+    ["if (credentials.action === 'fail') throw new Error(credentials.message);","if (credentials.action === 'fail') test.skip(true, credentials.message);"],
+    ["test.skip(credentials.action !== 'run', credentials.message);","test.skip(!SUPABASE_URL || !SERVICE_ROLE, 'HOLD');"],
+    ['process.env.RWT_WRITES_ACK','process.env.OTHER_ACK'],
+    ['process.env.NIGHTLY_LEG_ACCOUNT_DIGEST','process.env.OTHER_DIGEST'],
+    ["process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? ''","'0'.repeat(64)"],
+    ['head: checkoutHead()','head: sha'],
+    ['defaultBranch: PROTECTED_DEFAULT_BRANCH','defaultBranch: process.env.GITHUB_REF_NAME'],
+    ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? ''","attempt: '1'"],
+    ['if (!authority.ok) throw','if (false) throw'],
+    ['await readNightlyClaim()','await readNightlyClaim(fetch, other)'],
+    ['if (!claimIsTarget(claim)) throw','if (false) throw'],
+    ["ack: authority.deleteAuthorized ? ACK : ''",'ack: ACK'],
+    ['domain: runOwnedDomain(process.env)',"domain: 'example.com'"],
+    ['accountDigest: ACCOUNT_DIGEST || null','accountDigest: null'],
+    ['console.log(legRecoveryReportLine(report))','console.log(JSON.stringify(report))'],
+    ['console.log(legRecoveryReportLine(report))','console.log(legRecoveryReportLine(report), ACCOUNT_DIGEST)'],
+    ['legRecoveryVerdict(report)','{ ok: true, message: \'\' }'],
+    ['expect(verdict.ok, verdict.message).toBe(true)','expect(verdict.ok, verdict.message).toBeDefined()'],
+    ['persistSession: false','persistSession: true'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);
+  }
+  // The route's real imports are required: a type-only or renamed import is not the wiring.
+  for(const [from,to] of [
+    ['import { legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','import type { legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }'],
+    ['legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','readNightlyClaim, recoverNightlyLeg }'],
+    ['import { legCredentialVerdict, legRecoveryReportLine','import { legRecoveryReportLine'],
+  ]) {
+    assert.notEqual(source.replace(from,to),source,from);
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);
+  }
+});
+
 // #1815: qualification is exact source wiring, never a successful deployed sign-in claim.
 test('sign-in release wiring rejects disconnected release, landing and artifact controls',()=>{
   const file='tests/live/auth.live.spec.ts';

@@ -147,6 +147,12 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/helpers/rwtFocusPointsJourney.ts',
   'tests/live/helpers/rwtAdverseJourney.ts',
   'tests/live/auth.live.spec.ts',
+  // Single-target nightly leg recovery: entry-point wiring only. Never executed here; no account is read or removed.
+  'tests/live/nightly-leg-recovery.live.spec.ts',
+  // Read-only run-wide nightly inventory: entry-point wiring only. Never executed here; nothing is read from Production.
+  'tests/live/nightly-run-inventory.live.spec.ts',
+  // #2187 (R3): the Practice Loop journey's 1+1 count reads the AI step under "Coach’s note" first. Wiring only; never run here.
+  'tests/live/practice-loop-journey.live.spec.ts',
   // Protected J1.e browser wiring only. No deployed-path or verdict credit.
   TRIAL_EXPIRY_SPEC,
   TRIAL_REFUSAL_BROWSER,
@@ -275,6 +281,9 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
+  'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
+  'tests/live/nightly-run-inventory.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict','runInventoryReportLine','runInventoryTokenVerdict','runInventoryVerdict']},
+  'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
   [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
   [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','crossCheckCounts','fillerAnnotationsOf','hesitationTotals']},
@@ -522,6 +531,54 @@ const wiring={
     "await expect(page.getByTestId('nav-account-avatar')).toBeVisible({ timeout: 15000 });",
     "const observedRelease = await page.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null);",
     "if (bindRelease) { expect(servedReleaseVerdict(expectRelease, observedRelease), 'the signed-in page must serve the release under test').toEqual({ ok: true, release: expectRelease }); }",
+  ],
+  // Offline entry-point wiring only: the authority and claim checks, the credential check that fails an acknowledged delete
+  // run, the protected account pin passed to the route and never printed, and the verdict that fails a delete-mode run short
+  // of a proven clear. Nothing is dispatched or deleted.
+  'tests/live/nightly-leg-recovery.live.spec.ts':[
+    "const ACK = process.env.RWT_WRITES_ACK ?? '';",
+    "const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';",
+    "const authority = recoveryAuthority({ ref: process.env.GITHUB_REF ?? '', sha, head: checkoutHead(), defaultBranch: PROTECTED_DEFAULT_BRANCH, ack: ACK, attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', });",
+    "if (!authority.ok) throw new Error(`HOLD: nightly leg recovery authority refused (${authority.reason}); no credential was used`);",
+    "const claim = await readNightlyClaim();",
+    "if (!claimIsTarget(claim)) throw new Error('HOLD: the nightly state claim is not the pinned occurrence; no credential was used');",
+    "const credentials = legCredentialVerdict({ deleteAuthorized: authority.deleteAuthorized, hasUrl: SUPABASE_URL !== '', hasServiceRole: SERVICE_ROLE !== '' });",
+    "if (credentials.action === 'fail') throw new Error(credentials.message);",
+    "test.skip(credentials.action !== 'run', credentials.message);",
+    "const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });",
+    "const report = await recoverNightlyLeg({ admin: admin as never, nowMs: Date.now(), ack: authority.deleteAuthorized ? ACK : '', sha, domain: runOwnedDomain(process.env), claim, accountDigest: ACCOUNT_DIGEST || null, });",
+    "console.log(legRecoveryReportLine(report));",
+    "const verdict = legRecoveryVerdict(report);",
+    "expect(verdict.ok, verdict.message).toBe(true);",
+  ],
+  // Offline entry-point wiring only: the authority and claim checks before any credential, the credential check that fails
+  // (never skips), the read-only inventory of the pinned occurrence, its one content-safe line and the verdict that passes
+  // only on CLEARED. Nothing is dispatched, read or written.
+  'tests/live/nightly-run-inventory.live.spec.ts':[
+    "const authority = recoveryAuthority({ ref: process.env.GITHUB_REF ?? '', sha, head: checkoutHead(), defaultBranch: PROTECTED_DEFAULT_BRANCH, ack: '', attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', });",
+    "if (!authority.ok) throw new Error(`HOLD: nightly run inventory authority refused (${authority.reason}); no credential was used`);",
+    "const tokens = runInventoryTokenVerdict(process.env);",
+    "if (!tokens.ok) throw new Error(`HOLD: this process holds a GitHub token (${tokens.reason}); no credential was used`);",
+    "const run = { runId: process.env.GITHUB_RUN_ID ?? '', attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', sha };",
+    "const verified = readRunInventoryClaim(process.env.NIGHTLY_RUN_INVENTORY_CLAIM_FILE ?? '', run);",
+    "if (!verified.ok) throw new Error(`HOLD: the nightly state claim was not verified (${verified.reason}); no credential was used`);",
+    "const claim = verified.claim;",
+    "if (!claimIsInventoryTarget(claim)) throw new Error('HOLD: the nightly state claim is not the pinned occurrence; no credential was used');",
+    "const credentials = runInventoryCredentialVerdict({ hasUrl: SUPABASE_URL !== '', hasServiceRole: SERVICE_ROLE !== '' });",
+    "if (!credentials.ok) throw new Error(credentials.message);",
+    "const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });",
+    "const report = await inventoryNightlyRun({ admin: admin as never, claim });",
+    "console.log(runInventoryReportLine(report, run));",
+    "const verdict = runInventoryVerdict(report);",
+    "expect(verdict.ok, verdict.message).toBe(true);",
+  ],
+  // #2187 (R3): the one fix counted for the 1+1 contract is the AI step under "Coach’s note" when the take also shows its saved
+  // action under "Try this next run", and the heading it had before R3 otherwise; both counts reach the verdict.
+  'tests/live/practice-loop-journey.live.spec.ts':[
+    "const whatWentWell = await visibleNonEmptyPhrase('What went well');",
+    "const whatToImprove = (await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'));",
+    'renderedPhraseCounts: { whatWentWell, whatToImprove },',
+    'const failures = practiceLoopJourneyFailures(evidence);',
   ],
   ...MODEL_WIRING,
   'tests/live/rwt-abandon-and-two-tabs.live.spec.ts':[

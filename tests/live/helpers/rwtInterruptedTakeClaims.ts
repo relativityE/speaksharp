@@ -21,8 +21,13 @@ import { routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } f
 export type ClaimVerdict = 'PASS' | 'FAIL' | 'HOLD';
 export interface Claim { verdict: ClaimVerdict; reason: string }
 export interface SavedPair { what_worked: string; what_to_try_next: string }
+/**
+ * #2187 (Sam's call on review P2): what the reopened review SHOWS — the AI's pair, or "What went well" with this take's saved
+ * next action in place of the AI's step (never both).
+ */
+export type ShownPair = SavedPair | { what_worked: string; next_action_session_id: string };
 export interface TimingObservation { claim: Claim; pair: SavedPair | null }
-export interface VisibleObservation { claim: Claim; shownPair: SavedPair | null }
+export interface VisibleObservation { claim: Claim; shownPair: ShownPair | null }
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const TIMING_POLL_MS = 1_000;
@@ -78,22 +83,30 @@ export async function interruptedTimingClaim(o: {
 
 /** In-page, one DOM snapshot: the exact Open Mic card's shown pair and the detail's transcript presentation. Never throws. */
 export function readInterruptedReviewInPage(sessionId: string): {
-    onRoute: boolean; cards: number; reviewState: string | null; pair: SavedPair | null;
+    onRoute: boolean; cards: number; reviewState: string | null; pair: ShownPair | null;
     transcript: 'available' | 'expired' | 'other' | 'none'; transcriptText: string | null;
 } {
     const shown = (el: HTMLElement): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
     const onRoute = location.pathname === '/progress/' + sessionId || location.pathname === '/analytics/' + sessionId;
     const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="saved-review"]')]
         .filter((el) => el.getAttribute('data-session-id') === sessionId && shown(el));
-    let pair: SavedPair | null = null;
+    let pair: ShownPair | null = null;
     if (cards.length === 1) {
+        const all = (id: string) => [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
         const phrase = (id: string): string => {
-            const m = [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
+            const m = all(id);
             return m.length === 1 ? m[0].innerText.trim() : '';
         };
         const well = phrase('review-what-went-well');
-        const next = phrase('review-try-next');
-        pair = well && next ? { what_worked: well, what_to_try_next: next } : null;
+        // #2187: the AI's step, or this take's saved action in its place; both, neither or another take's action is no pair.
+        const steps = all('review-try-next');
+        const actions = all('review-next-action');
+        const title = actions.length === 1 ? actions[0].querySelector<HTMLElement>('[data-testid="review-next-action-title"]') : null;
+        const next = actions.length === 0 ? phrase('review-try-next') : '';
+        pair = !well ? null
+            : actions.length === 0 ? (next ? { what_worked: well, what_to_try_next: next } : null)
+                : steps.length === 0 && actions.length === 1 && actions[0].getAttribute('data-next-action-session') === sessionId
+                    && title !== null && shown(title) && title.innerText.trim() !== '' ? { what_worked: well, next_action_session_id: sessionId } : null;
     }
     const visible = (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
     const available = visible('session-detail-transcript');
@@ -129,7 +142,7 @@ export async function interruptedVisibleClaim(o: {
     loadMs?: number; settleMs?: number; now?: () => number;
 }): Promise<VisibleObservation> {
     const same = o.same ?? ((a: string, b: string) => a.trim() === b.trim());
-    const out = (verdict: ClaimVerdict, reason: string, shownPair: SavedPair | null = null): VisibleObservation =>
+    const out = (verdict: ClaimVerdict, reason: string, shownPair: ShownPair | null = null): VisibleObservation =>
         ({ claim: { verdict, reason }, shownPair });
     if (!o.sessionId || !UUID.test(o.sessionId) || !o.expectedUid) return out('HOLD', 'no-session');
     const id = o.sessionId;
@@ -182,7 +195,8 @@ export async function interruptedVisibleClaim(o: {
     if (c.coaching.state === 'malformed') return out('FAIL', 'malformed');
     if (c.coaching.state !== 'pair') return out('HOLD', 'pair-not-saved');
     if (!view.pair) return out('FAIL', 'not-shown');
-    const shownMatches = same(view.pair.what_worked, c.coaching.well) && same(view.pair.what_to_try_next, c.coaching.next);
+    const shownMatches = same(view.pair.what_worked, c.coaching.well) && ('what_to_try_next' in view.pair
+        ? same(view.pair.what_to_try_next, c.coaching.next) : view.pair.next_action_session_id === id);
     if (!shownMatches) return out('FAIL', 'shown-differs');
     if (o.timingPair && !(same(o.timingPair.what_worked, c.coaching.well) && same(o.timingPair.what_to_try_next, c.coaching.next))) {
         return out('FAIL', 'pair-changed');

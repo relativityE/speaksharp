@@ -198,8 +198,20 @@ async function readLiveCoachingPair(page, product) {
             const el = block.querySelector(`[data-testid="${id}"]`);
             return el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' ? el.innerText.trim() : '';
         };
+        const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+        const version = kind === 'focus_points' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1';
         const well = text('review-what-went-well');
-        const next = text('review-try-next');
-        return well && next ? { sessionId, pair: { version: kind === 'focus_points' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1', what_worked: well, what_to_try_next: next } } : null;
+        // #2187 (Sam's call on review P2): the next step shown is the AI's own, or this take's saved action in its place,
+        // never both. Ported from rwtCoachingCollector.ts readLiveCoachingPair + rwtShownNext.ts classifyShownNext.
+        const aiSteps = [...block.querySelectorAll('[data-testid="review-try-next"]')].filter(visible).map((el) => el.innerText.trim());
+        const actions = [...block.querySelectorAll('[data-testid="review-next-action"]')].filter(visible);
+        if (!well)
+            return null;
+        if (actions.length === 0)
+            return aiSteps.length === 1 && aiSteps[0] ? { sessionId, pair: { version, what_worked: well, what_to_try_next: aiSteps[0] } } : null;
+        const title = actions[0].querySelector('[data-testid="review-next-action-title"]');
+        const bound = actions.length === 1 && aiSteps.length === 0 && actions[0].getAttribute('data-next-action-session') === sessionId
+            && !!title && title.innerText.trim() !== '';
+        return bound ? { sessionId, pair: { version, what_worked: well, next_action_session_id: sessionId } } : null;
     }, product);
 }

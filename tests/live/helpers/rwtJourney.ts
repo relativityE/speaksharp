@@ -28,7 +28,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -71,6 +71,7 @@ export { humanWorksheet, receiptAcceptance, type ReceiptRow, type Verdict };
 export { COACHING_FAILURE_REASONS, coachingFailureReason } from './coachingExternal';
 import { characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
 import { coachingFallbackRow } from './rwtCoachingFallback';
+import { readShownNext, savedActionShownFor, shownAiStep, shownNextAgrees } from './rwtShownNext';
 
 /**
  * #1258 (Codex r4188372882 / r4188372897) — read a failed coaching response's closed reason as a PROMISE the spec
@@ -378,10 +379,14 @@ export function telemetryClassRows(receipt: RwtReceipt, tap: AnalyticsTap, claim
     const canaryJourneys = tap.journeyIds('canary');
     const userJourneys = tap.journeyIds('user');
     // Codex r4199883459: the claim is limited to bodies the browser EXPOSES; Blob beacons are counted, never claimed decoded.
-    receipt.row('telemetry decodable', tap.undecodable === 0 && tap.events.length > 0 ? 'PASS' : 'FAIL',
-        tap.blindBeacons === 0 ? 'every analytics body decoded'
-            : `every exposed analytics body decoded; ${tap.blindBeacons} beacon body(ies) not exposed by the browser (not claimed — the received readback decides)`,
-        { events: tap.events.length, undecodable: tap.undecodable, blindBeacons: tap.blindBeacons });
+    const decoded = tap.undecodable === 0 && tap.events.length > 0;
+    const decodeDetail = tap.undecodable > 0 ? 'at least one exposed analytics body could not be decoded'
+        : tap.events.length === 0 ? (tap.eventlessBodies > 0 ? 'analytics bodies decoded but none held an event record'
+            : tap.blindBeacons > 0 ? 'no event was decoded; some beacon bodies were not exposed' : 'no analytics event was observed')
+            : tap.blindBeacons === 0 ? 'every analytics body decoded'
+                : `every exposed analytics body decoded; ${tap.blindBeacons} beacon body(ies) not exposed by the browser (not claimed — the received readback decides)`;
+    receipt.row('telemetry decodable', decoded ? 'PASS' : 'FAIL', decodeDetail,
+        { events: tap.events.length, undecodable: tap.undecodable, blindBeacons: tap.blindBeacons, eventlessBodies: tap.eventlessBodies });
     receipt.row('signup-stage telemetry (user class)', userJourneys.length > 0 ? 'PASS' : 'HOLD',
         'pre-claim signup events were sent as ordinary user traffic (sent, not yet received)',
         { userEvents: tap.events.filter((e) => e.trafficType === 'user').length, userJourneys: userJourneys.length });
@@ -774,10 +779,16 @@ export function analyticsRoute(path: string | null | undefined): boolean {
  * reported that request failed; `pending` while no outcome is known; `unobservable` when capture ended first.
  */
 export type TransportOutcome = '2xx' | '3xx' | '4xx' | '5xx' | 'other_status' | 'failed' | 'aborted' | 'pending' | 'unobservable';
-/** One PostHog request the tap saw carry events (decoded) or an opaque body (blind), and its outcome. Names only. */
+/**
+ * What one recognized capture request's body turned out to hold (Sam, 15 Dec, #9): `events` (at least one named event
+ * decoded), `eventless` (decoded, but no named event: an empty array or an unrecognized envelope), `undecodable` (bytes no
+ * known encoding reads) or `opaque` (the browser exposed no body). Recorded per request, beside that request's outcome.
+ */
+export type TransportBody = 'events' | 'eventless' | 'undecodable' | 'opaque';
+/** One recognized PostHog capture request, its body state and its outcome. Names only. */
 export interface BatchTransport {
     /** Every decoded batch number taken from this request (a repeated attach decodes the same request again). */
-    batches: number[]; names: string[]; blind: boolean; outcome: TransportOutcome;
+    batches: number[]; names: string[]; blind: boolean; body: TransportBody; outcome: TransportOutcome;
 }
 export function statusClass(status: number | null | undefined): TransportOutcome {
     if (typeof status !== 'number' || !Number.isInteger(status)) return 'other_status';
@@ -818,6 +829,12 @@ export class AnalyticsTap {
     /** #1258 F3: every capture attempt's closed outcome, so a missing binding says WHY in the receipt (content-free). */
     readonly actionCaptures: ActionCaptureAttempt[] = [];
     undecodable = 0;
+    /**
+     * Sam, 15 Dec (#9): exposed analytics bodies that DID decode but held no record with an event name (an opaque or
+     * wrapped batch). Counted per request, never per event: nothing inside such a body is claimed. Before this, such a
+     * request left no trace, so a run with only opaque bodies read the same as one that sent nothing.
+     */
+    eventlessBodies = 0;
     /** #1258 R11: sequence number of decoded event payloads, so each event keeps its batch (see `SentEvent.batch`). */
     private batchSeq = 0;
     /** PostHog POSTs whose body the browser does not expose (a Blob `sendBeacon` on page-hide). See `sentVerdict`. */
@@ -871,17 +888,24 @@ export class AnalyticsTap {
         this.listeners.push(['requestfinished', onFinished as never], ['requestfailed', onFailed as never]);
         page.on('request', (request) => {
             if (mainNavigation(request)) { this.noteDocument(request.url()); return; }
-            let host = '';
-            try { host = new URL(request.url()).host; } catch { host = ''; }
-            if (!/posthog\.com$/i.test(host)) return;
+            if (request.method() !== 'POST') return;
+            let url: URL;
+            try { url = new URL(request.url()); } catch { return; }
+            if (!/(^|\.)posthog\.com$/i.test(url.hostname)) return;
+            // The SDK POSTs to /flags/ on the analytics host too. A control response is never a telemetry flush,
+            // even when the browser hides the body. Keep all actual event payloads subject to decoding.
+            if (/^\/(flags|decide)\/?$/i.test(url.pathname)) return;
             const body = request.postDataBuffer();
-            // A blind POST is an event beacon too, so it also marks a flush; non-event requests (flags, recorder) never do.
-            if (request.method() === 'POST' && (!body || body.length === 0)) {
+            if (!body || body.length === 0) {
                 this.blindBeacons += 1; this.blindAt.push(Date.now()); this.blindSent.push({ at: Date.now(), page }); this.notePosthogRequest(Date.now(), page);
-                this.track(request, { batches: [], names: [], blind: true, outcome: 'pending' });
+                this.track(request, { batches: [], names: [], blind: true, body: 'opaque', outcome: 'pending' });
                 return;
             }
+            // Sam, 15 Dec (#9): track the recognized request BEFORE decoding, so a malformed, empty or unrecognized body
+            // still gets its own same-request outcome; its body state is filled in once decoding has run.
+            const tracked = this.track(request, { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' });
             const before = this.events.length;
+            const undecodableBefore = this.undecodable;
             const batch = ++this.batchSeq;
             let batchIndex = 0;
             for (const entry of this.decode(body)) {
@@ -940,21 +964,31 @@ export class AnalyticsTap {
                 Object.defineProperty(this.events[i], 'sourceDocument', { get: () => (ref.resolved ? ref.generation : undefined), enumerable: false });
                 Object.defineProperty(this.events[i], 'sourceDocumentAt', { get: () => (ref.resolved ? ref.committedAt : undefined), enumerable: false });
             }
-            if (this.events.length > before) {
-                this.notePosthogRequest(Date.now(), page);
-                this.track(request, { batches: [batch], names: this.events.slice(before).map((e) => e.event), blind: false, outcome: 'pending' });
+            const decodedEvents = this.events.length > before;
+            const state: TransportBody = decodedEvents ? 'events' : this.undecodable > undecodableBefore ? 'undecodable' : 'eventless';
+            if (state === 'eventless') this.eventlessBodies += 1;
+            if (tracked) {
+                // A request that ever decoded events stays `events` (a repeated attach can't downgrade it).
+                if (tracked.record.body !== 'events') tracked.record.body = state;
+                if (decodedEvents) {
+                    tracked.record.batches.push(batch);
+                    if (tracked.fresh) tracked.record.names.push(...this.events.slice(before).map((e) => e.event));
+                }
             }
+            if (decodedEvents) this.notePosthogRequest(Date.now(), page);
         });
     }
 
-    private track(request: Request, transport: BatchTransport): void {
+    /** The request's transport record (`fresh` when this call created it), or null once capture has closed. */
+    private track(request: Request, transport: BatchTransport): { record: BatchTransport; fresh: boolean } | null {
         // After capture closed no new transport record is made; the sent-event capture itself is unchanged.
-        if (!this.transportOpen) return;
+        if (!this.transportOpen) return null;
         // The SAME request decoded again (a repeated attach) joins its existing record — one request, one outcome.
         const existing = this.transportByRequest.get(request);
-        if (existing) { existing.batches.push(...transport.batches); return; }
+        if (existing) { existing.batches.push(...transport.batches); return { record: existing, fresh: false }; }
         this.transports.push(transport);
         this.transportByRequest.set(request, transport);
+        return { record: transport, fresh: true };
     }
 
     private removeTransportListeners(): void {
@@ -1009,6 +1043,12 @@ export class AnalyticsTap {
         out.transport_blind_requests = blind.length;
         out.transport_blind_outcomes = blind.length === 0 ? 'none'
             : [...blind.reduce((m, t) => m.set(t.outcome, (m.get(t.outcome) ?? 0) + 1), new Map<TransportOutcome, number>())].map(([o, n]) => `${o}:${n}`).sort().join(',');
+        // Sam, 15 Dec (#9): requests whose exposed body held no readable event, each with its OWN outcome, as
+        // `state/outcome:count`. Request-level only: nothing in such a body is claimed or attributed to a take.
+        const unread = this.transports.filter((t) => t.body === 'eventless' || t.body === 'undecodable');
+        out.transport_unread_requests = unread.length;
+        out.transport_unread_outcomes = unread.length === 0 ? 'none'
+            : [...unread.reduce((m, t) => m.set(`${t.body}/${t.outcome}`, (m.get(`${t.body}/${t.outcome}`) ?? 0) + 1), new Map<string, number>())].map(([o, n]) => `${o}:${n}`).sort().join(',');
         return out;
     }
 
@@ -2126,7 +2166,10 @@ export function nextStartRows(receipt: RwtReceipt, next: Awaited<ReturnType<type
 /** The saved coaching response (`sessions.ai_suggestions`), held in memory only. */
 export interface SavedCoaching { well: string; next: string }
 export interface CoachingShown {
-    /** Each saved phrase is the text inside the saved review block, word for word (G20). */
+    /**
+     * Each saved phrase is the text inside the saved review block, word for word (G20). #2187: `next` is also true when the
+     * take's own saved action is shown in place of the AI's step (Sam's call on review P2), never when both are shown.
+     */
     well: boolean; next: boolean;
     /** The saved review is the FIRST block of the detail, ahead of the Progress panel. */
     first: boolean;
@@ -2144,7 +2187,7 @@ export const normalisePhraseText = (t: string): string =>
  * The saved review on the Analytics detail (G20), read from its own block. Compared in Node; only booleans leave.
  * `evidencePattern` is the product's measurement shape (Open Mic: per-minute delivery; Focus Points: detected points).
  */
-async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePattern?: RegExp): Promise<CoachingShown> {
+async function coachingShownOnPage(page: Page, saved: SavedCoaching, sessionId: string, evidencePattern?: RegExp): Promise<CoachingShown> {
     const none: CoachingShown = { well: false, next: false, first: false, evidenceShown: false, evidenceMatches: false, oneAction: false };
     const block = page.getByTestId('saved-review');
     if (!(await block.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false))) return none;
@@ -2161,7 +2204,7 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePat
     const competing = (await page.getByTestId('progress-accept').count()) + (await page.getByTestId('progress-practice-next').count());
     return {
         well: same(await text('review-what-went-well'), saved.well),
-        next: same(await text('review-try-next'), saved.next),
+        next: shownNextAgrees(await readShownNext(block), sessionId, saved.next, normalisePhraseText),
         first,
         evidenceShown: /From this session/i.test(evidence),
         evidenceMatches: evidencePattern ? evidencePattern.test(evidence) : evidence !== '',
@@ -2176,6 +2219,53 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePat
  * the detail — that would skip the button the PO clicks. Digests only; the text is never returned.
  */
 /**
+ * J1.a run 49299045098: "reopen after reload" FAILED while the post-reload PDF still held the saved transcript. What the
+ * reloaded page showed, as closed codes only: where it landed, Session Not Found, how many transcript elements, which
+ * transcript state rendered and whether the digest matched. The best-effort probe runs after the existing checks.
+ * No text and no ids leave. The row's verdict is unchanged.
+ */
+export interface ReloadDiagnostic {
+    route: 'detail' | 'list' | 'signin' | 'other';
+    notFound: boolean;
+    admission: 'none' | 'checking' | 'occupied' | 'unavailable_or_reconnecting' | 'unknown';
+    transcriptCount: number;
+    stateKind: 'available' | 'expired' | 'unavailable' | 'not_captured' | 'none' | 'several';
+    digestEqual: boolean | null;
+}
+
+const TRANSCRIPT_STATES = ['expired', 'unavailable', 'not_captured'] as const;
+
+async function reloadState(page: Page, sessionId: string, savedDigest: string): Promise<ReloadDiagnostic> {
+    const pathname = (() => { try { return new URL(page.url()).pathname.replace(/\/$/, ''); } catch { return ''; } })();
+    const route: ReloadDiagnostic['route'] = pathname === `/progress/${sessionId}` || pathname === `/analytics/${sessionId}` ? 'detail'
+        : pathname === '/progress' || pathname === '/analytics' ? 'list'
+            : pathname.startsWith('/auth') ? 'signin' : 'other';
+    // One snapshot, no locator wait. Raw text stays in the test process, never in a receipt.
+    const sample = await page.evaluate((states) => {
+        const byId = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
+        const transcript = byId('session-detail-transcript');
+        const [admission] = byId('app-instance-admission');
+        return {
+            admissionNotice: admission ? admission.querySelector('p')?.innerText ?? '' : null,
+            notFound: byId('session-not-found-heading').length > 0,
+            transcriptCount: transcript.length,
+            alternativeStates: states.filter(kind => byId(`session-detail-transcript-${kind}`).length > 0),
+            transcriptText: transcript.length === 1 ? transcript[0].innerText : null,
+        };
+    }, TRANSCRIPT_STATES);
+    const { notFound, transcriptCount, alternativeStates, transcriptText, admissionNotice } = sample;
+    const admission: ReloadDiagnostic['admission'] = admissionNotice === null ? 'none'
+        : admissionNotice.startsWith('Checking if SpeakSharp is already open') ? 'checking'
+            : admissionNotice.startsWith('SpeakSharp is open elsewhere on your account') ? 'occupied'
+                : admissionNotice.startsWith('SpeakSharp couldn’t confirm this is your only open instance') ? 'unavailable_or_reconnecting'
+                    : 'unknown';
+    const kinds: ReloadDiagnostic['stateKind'][] = transcriptCount > 0 ? ['available', ...alternativeStates] : alternativeStates;
+    const stateKind = transcriptCount > 1 || kinds.length > 1 ? 'several' : kinds[0] ?? 'none';
+    const digestEqual = transcriptText === null ? null : sha256Hex(transcriptText) === savedDigest;
+    return { route, notFound, admission, transcriptCount, stateKind, digestEqual };
+}
+
+/**
  * `afterReload` (PM RETURN 5870036039: the PO's manual v12 order) runs AFTER the detail's reload checks — the Open Mic
  * PDF is downloaded there, as the person does it. The reload minted a new journey, so its receipt is qualified in that
  * journey (`bindReadbackJourneys` … `pdfExport`), never claimed for the recording journey.
@@ -2183,11 +2273,12 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, evidencePat
 export async function analyticsThroughActions(page: Page, sessionId: string, savedDigest: string, savedCoaching?: SavedCoaching, evidencePattern?: RegExp,
     afterReload?: () => Promise<void>): Promise<{
     actionClicked: boolean; listed: boolean; detailOpened: boolean; detailMatches: boolean; reloadMatches: boolean;
-    coachingBefore: CoachingShown | null; coachingAfter: CoachingShown | null;
+    coachingBefore: CoachingShown | null; coachingAfter: CoachingShown | null; reloadDiagnostic: ReloadDiagnostic | null;
 }> {
     const result = {
         actionClicked: false, listed: false, detailOpened: false, detailMatches: false, reloadMatches: false,
         coachingBefore: null as CoachingShown | null, coachingAfter: null as CoachingShown | null,
+        reloadDiagnostic: null as ReloadDiagnostic | null,
     };
     // The live after state's review link, or — after Back restored the session (#1258 D1) — its "See all sessions".
     const action = page.getByTestId('post-save-review-session-link').or(page.getByTestId('saved-session-return-see-all')).first();
@@ -2208,11 +2299,21 @@ export async function analyticsThroughActions(page: Page, sessionId: string, sav
     const detail = page.getByTestId('session-detail-transcript');
     const shown = await detail.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false);
     result.detailMatches = shown && savedDigest !== '' && sha256Hex(await detail.innerText()) === savedDigest;
-    if (savedCoaching) result.coachingBefore = await coachingShownOnPage(page, savedCoaching, evidencePattern);
+    if (savedCoaching) result.coachingBefore = await coachingShownOnPage(page, savedCoaching, sessionId, evidencePattern);
     await page.reload({ waitUntil: 'domcontentloaded' });
     const again = await page.getByTestId('session-detail-transcript').waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false);
     result.reloadMatches = again && sha256Hex(await page.getByTestId('session-detail-transcript').innerText()) === savedDigest;
-    if (savedCoaching) result.coachingAfter = await coachingShownOnPage(page, savedCoaching, evidencePattern);
+    if (savedCoaching) result.coachingAfter = await coachingShownOnPage(page, savedCoaching, sessionId, evidencePattern);
+    // Snapshot the detail before the PDF callback navigates away. Never wait for a transcript here.
+    let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        result.reloadDiagnostic = await Promise.race([
+            reloadState(page, sessionId, savedDigest).catch(() => null),
+            new Promise<null>(resolve => { diagnosticTimer = setTimeout(() => resolve(null), 1_000); }),
+        ]);
+    } finally {
+        clearTimeout(diagnosticTimer);
+    }
     if (afterReload) await afterReload();
     return result;
 }
@@ -2261,7 +2362,7 @@ export async function backFromProgressRestoresSession(page: Page, sessionId: str
         && (await restored.getAttribute('data-session-id').catch(() => null)) === sessionId;
     result.idleShown = (await page.getByTestId('mic-start').count()) > 0;
     if (!result.restored) return result;
-    result.review = await readRestoredReview(page, savedCoaching);
+    result.review = await readRestoredReview(page, sessionId, savedCoaching);
     return result;
 }
 
@@ -2270,15 +2371,16 @@ export async function backFromProgressRestoresSession(page: Page, sessionId: str
  * terminal not-available band. Shared by the Back and reload checks so both read the SAME state (Browser PM RETURN on
  * c76283d12). Only a label leaves.
  */
-async function readRestoredReview(page: Page, savedCoaching?: SavedCoaching): Promise<'saved' | 'try_again' | 'not_available' | 'missing'> {
+async function readRestoredReview(page: Page, sessionId: string, savedCoaching?: SavedCoaching): Promise<'saved' | 'try_again' | 'not_available' | 'missing'> {
     const retry = page.getByTestId('restored-review-retry');
-    const settled = page.getByTestId('review-try-next').or(retry).first();
+    // #2187: "What went well" is shown with every saved pair; the next step may be the AI's or the take's saved action.
+    const settled = page.getByTestId('review-what-went-well').or(retry).first();
     await settled.waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
     if (await retry.isVisible().catch(() => false)) {
         return (await retry.getAttribute('data-retry').catch(() => null)) === 'available' ? 'try_again' : 'not_available';
     }
     if (savedCoaching) {
-        const shown = await coachingShownOnPage(page, savedCoaching);
+        const shown = await coachingShownOnPage(page, savedCoaching, sessionId);
         return shown.well && shown.next ? 'saved' : 'missing';
     }
     return 'missing';
@@ -2302,7 +2404,7 @@ export async function reloadRestoredSession(page: Page, sessionId: string, saved
     const transcriptMatches = savedDigest !== '' && await transcript.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false)
         && sha256Hex(await transcript.innerText()) === savedDigest;
     // The review is read AFTER the reload too, never inferred from the Back state.
-    const review = sameSession ? await readRestoredReview(page, savedCoaching) : 'missing';
+    const review = sameSession ? await readRestoredReview(page, sessionId, savedCoaching) : 'missing';
     return { restored: shown, sameSession, idleShown, liveTracks, transcriptMatches, review };
 }
 
@@ -2345,14 +2447,15 @@ export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof 
         a.detailMatches ? 'the session opened from its own control with the saved transcript (digest equal)'
             : a.detailOpened ? 'the opened transcript differs from the saved one' : 'the session detail did not open from its control');
     receipt.row('reopen after reload', a.reloadMatches ? 'PASS' : 'FAIL',
-        a.reloadMatches ? 'after a hard reload the detail still shows the saved transcript' : 'after reload the detail was missing or differed');
+        a.reloadMatches ? 'after a hard reload the detail still shows the saved transcript' : 'after reload the detail was missing or differed',
+        a.reloadDiagnostic ? { ...a.reloadDiagnostic } : undefined);
     // Runbook (3) row 6 (PM 2026-09-25): the reopened session's Analytics detail shows BOTH saved AI suggestions,
     // before and after a reload. Home may show only the next-action teaser; it is not checked here.
     if (a.coachingBefore && a.coachingAfter) {
         const both = (c: CoachingShown) => c.well && c.next;
         const ok = both(a.coachingBefore) && both(a.coachingAfter);
         receipt.row('analytics detail shows both AI suggestions', ok ? 'PASS' : 'FAIL',
-            ok ? 'the session detail shows both saved suggestions, before and after reload'
+            ok ? 'the session detail shows both saved suggestions (or this take\'s saved next action in place of the AI\'s step), before and after reload'
                 : 'the session detail does not show both saved suggestions (Practice Loop product repair)',
             { wellBefore: a.coachingBefore.well, nextBefore: a.coachingBefore.next, wellAfterReload: a.coachingAfter.well, nextAfterReload: a.coachingAfter.next });
         // G20 (runbook v12 row 6): the saved review leads the page, carries a product-specific "From this session"
@@ -2639,6 +2742,11 @@ export async function focusCoachingRows(
          * is handed over in memory and the judged rows are written after the timing-sensitive steps.
          */
         coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
+        /**
+         * A synthetic fixture with NO rubric: the same in-memory hand-over, for the review packet only. It adds no row,
+         * changes no verdict and leaves the human row below exactly as it is; a failed read or write is swallowed.
+         */
+        coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     },
 ): Promise<SavedCoaching | null> {
     const card = page.getByTestId('ai-suggestions-card');
@@ -2658,8 +2766,12 @@ export async function focusCoachingRows(
     // '' and the row below FAILs; the rendered-vs-saved check is unchanged.
     const phrase = (testId: 'review-what-went-well' | 'review-try-next') => readCoachingPhrase(card, testId);
     const well = await phrase('review-what-went-well');
-    const next = await phrase('review-try-next');
-    const two = terminal && state === 'ready' && well !== '' && next !== '';
+    // #2187 (Sam's call on review P2): the next step shown is the AI's own, or this take's saved action in its place, never
+    // both. The coaching has rendered when "What went well" and exactly one of them are shown.
+    const shownNext = await readShownNext(card);
+    const actionShown = savedActionShownFor(shownNext, sessionId);
+    const shownStep = shownAiStep(shownNext);
+    const two = terminal && state === 'ready' && well !== '' && (shownStep !== '' || actionShown);
     // #1258 (PO 2026-10-14, PM 6171519534): a PROVED provider outage that the app handled gracefully is EXTERNAL, never PASS.
     // Codex P1 r4277023741: exactly one completed save on the fresh run-owned account, and it is this take's row.
     const firstSave = two ? null : await firstTakeSavedExactlyOnce(admin, uid, sessionId);
@@ -2672,7 +2784,8 @@ export async function focusCoachingRows(
         graceful: { savedTakeProven, reviewState: state, ...ui, requestBoundToSession: take.unique },
     });
     receipt.row('Focus coaching rendered', parent.verdict,
-        two ? 'two coaching phrases rendered after Stop without any click' : parent.detail,
+        two ? (actionShown ? 'What went well and this take\'s saved next action rendered after Stop without any click'
+            : 'two coaching phrases rendered after Stop without any click') : parent.detail,
         { reviewState: state, httpStatus: take.unique ? take.evidence.httpStatus : request.status, failureReason: take.unique ? take.evidence.reason : request.reason ?? null,
             providerStatus: take.evidence.providerStatus, ...coachingAttemptsEvidence(take.evidence), externalOutcome: parent.external, savedTakeProven: two ? null : savedTakeProven,
             accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
@@ -2688,7 +2801,8 @@ export async function focusCoachingRows(
         ? coachingRequestBindingRow(request.generations, sessionId)
         : { verdict: 'HOLD' as const, detail: 'no coaching request record was attached', bound: null };
     receipt.row('Focus coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
-    if (!two && request.coachingJudge) {
+    const packet = request.coachingJudge ?? request.coachingReview;
+    if (!two && packet) {
         // PR 2 (PO 2026-11-29 / Sam): a take with no answer still leaves its review packet — inputs, attempts, timing and an
         // explicit "no output" with why — so it can be worked offline. Never a receipt row.
         const failedProvenance = exchangeProvenance(takeExchanges, take);
@@ -2696,10 +2810,10 @@ export async function focusCoachingRows(
         const failedInput = { well: '', next: '', labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
             omission: 'HOLD' as const, transcript: failedTranscript, transcriptStatus: failedTranscriptStatus, provenance: failedProvenance,
             noOutputReason: take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
-        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it.
-        request.coachingJudge.record(failedInput);
-        request.coachingJudge.record({ ...failedInput,
-            review: await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }) });
+        // Review of #2015: the base packet first; optional enrichment (one shared deadline) can only add to it. Review of #2205:
+        // a packet write or evidence read that throws never aborts the no-answer rows below.
+        await recordNoAnswerPacket(packet, failedInput, () => readReviewEvidence(admin as never,
+            { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: failedProvenance }));
     }
     if (!two) {
         if (parent.verdict === 'EXTERNAL') {
@@ -2723,6 +2837,15 @@ export async function focusCoachingRows(
         }
         return null;
     }
+    // The saved coaching, read once (it was read after the quality rows before #2187; nothing between depends on the order).
+    const { data: row, error } = await admin.from('sessions').select('ai_suggestions').eq('id', sessionId).eq('user_id', uid).single();
+    if (error) throw new Error(`saved coaching read failed (fail closed): ${error.code ?? 'unknown'}`);
+    const saved = (row?.ai_suggestions ?? null) as { version?: unknown; what_worked?: unknown; what_to_try_next?: unknown } | null;
+    const savedWell = typeof saved?.what_worked === 'string' ? saved.what_worked.trim() : '';
+    const savedNext = typeof saved?.what_to_try_next === 'string' ? saved.what_to_try_next.trim() : '';
+    // #2187: the model's own next step. When the take's saved action is shown in its place, the quality rows below still judge
+    // what the model wrote (the saved pair), at full strength; "visible = saved" then proves the step is NOT shown.
+    const next = actionShown ? savedNext : shownStep;
     const inTarget = (n: number) => n >= COACHING_PHRASE_TARGET_MIN_WORDS && n <= COACHING_PHRASE_TARGET_WORDS;
     const withinTarget = inTarget(countWords(well)) && inTarget(countWords(next));
     receipt.row('Focus coaching length', 'PASS',
@@ -2756,23 +2879,32 @@ export async function focusCoachingRows(
         receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
         humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
             'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
+        if (request.coachingReview) {
+            // Review packet only (synthetic fixture, no rubric): the real input and output for offline review. Never a row.
+            try {
+                const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
+                const reviewProvenance = exchangeProvenance(takeExchanges, take);
+                const reviewInput = { well, next, labels: request.openPoints?.labels ?? [], statuses: request.openPoints?.statuses ?? [],
+                    omission: omission.status, transcript, transcriptStatus, provenance: reviewProvenance };
+                request.coachingReview.record(reviewInput);
+                request.coachingReview.record({ ...reviewInput, review: await readReviewEvidence(admin as never,
+                    { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance: reviewProvenance }) });
+            } catch { /* the packet never changes the journey */ }
+        }
     }
 
-    const { data: row, error } = await admin.from('sessions').select('ai_suggestions').eq('id', sessionId).eq('user_id', uid).single();
-    if (error) throw new Error(`saved coaching read failed (fail closed): ${error.code ?? 'unknown'}`);
-    const saved = (row?.ai_suggestions ?? null) as { version?: unknown; what_worked?: unknown; what_to_try_next?: unknown } | null;
-    const savedWell = typeof saved?.what_worked === 'string' ? saved.what_worked.trim() : '';
-    const savedNext = typeof saved?.what_to_try_next === 'string' ? saved.what_to_try_next.trim() : '';
     // #1538 (PROPOSAL): the saved pair's provenance and the request's declared capability. Closed-set values only.
     const provenance = focusCoachingProvenanceVerdict({
         savedVersion: typeof saved?.version === 'string' ? saved.version : null, acceptedVersions: request.acceptedVersions,
     });
     receipt.row('Focus coaching provenance', provenance.verdict, provenance.detail,
         { savedVersion: typeof saved?.version === 'string' ? saved.version : null });
-    const matches = savedWell !== '' && savedNext !== ''
-        && normalisePhraseText(well) === normalisePhraseText(savedWell) && normalisePhraseText(next) === normalisePhraseText(savedNext);
+    const matches = savedWell !== '' && savedNext !== '' && normalisePhraseText(well) === normalisePhraseText(savedWell)
+        && shownNextAgrees(shownNext, sessionId, savedNext, normalisePhraseText);
     receipt.row('Focus coaching visible = saved', matches ? 'PASS' : 'FAIL',
-        matches ? 'both visible phrases equal the saved coaching response' : 'a visible phrase differs from, or is missing in, the saved response');
+        !matches ? 'a visible phrase differs from, or is missing in, the saved response'
+            : actionShown ? 'What went well equals the saved coaching response; this take\'s saved next action is shown in place of the AI\'s own step'
+                : 'both visible phrases equal the saved coaching response');
     const { data: authority, error: aErr } = await admin.from('ai_suggestion_authority_receipts')
         .select('session_id,provider_request_made').eq('session_id', sessionId).eq('user_id', uid).maybeSingle();
     if (aErr) throw new Error(`coaching receipt query failed (fail closed): ${aErr.code ?? 'unknown'}`);

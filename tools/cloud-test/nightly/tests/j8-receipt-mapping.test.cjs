@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 const { expect } = require('./expect-lite.cjs');
-const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt } = require('../j8-receipt-mapping.cjs');
+const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_REASON_CODES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt } = require('../j8-receipt-mapping.cjs');
 const { splitCaseResult } = require('../case-results.cjs');
 const { rowsForLeg } = require('../journey-plan.cjs');
 
@@ -48,6 +48,35 @@ const thrown = (f) => { try { f(); } catch (e) { return String(e.message); } ret
 const planId = (row) => (row.startsWith('invariant:') || row.startsWith('new:') ? row.slice(row.indexOf(':') + 1) : row);
 
 describe('J8 receipt mapping', () => {
+    it('#10 REASON LABELS: a non-PASS row names the fixed label of what held or failed it; a PASS row names none', () => {
+        const r = passingReceipt();
+        const id = 'AHT-07:received-feedback-proof';
+        const causes = (out, leg = 'J8.b', row = id) => rowOf(out, leg, row).causes;
+        for (const a of map(r).assertions) expect({ id: a.id, c: a.causes }).toEqual({ id: a.id, c: [] });
+        // Browser/save failure despite good telemetry: the readback QUALIFIED every journey, a scored receipt step FAILed.
+        expect(causes(map(withVerdict(r, 'J8.b: final submit isolated from the fault legs', 'FAIL')))).toEqual(['receipt-step-failed']);
+        expect(causes(map(without(r, 'J8.b: final feedback pair sent')))).toEqual(['receipt-step-held']);
+        // Missing independent readback.
+        expect(causes(mapJ8Receipt(r))).toEqual(['readback-missing']);
+        // J8.b's readback on a journey that is not its final submit's.
+        expect(causes(map(r, { ...readbackFor(r), finalSubmit: { journeyId: 'journey-fault-1' } }))).toEqual(['readback-not-final-submit']);
+        // Budget skip: an earlier call spent the readback budget, so J8.b's journey was never read.
+        const unread = readbackFor(r, { 'journey-final-b': 'HOLD' });
+        expect(causes(map(r, { ...unread, cutOff: 'a readback or coaching call passed its deadline' }))).toEqual(['readback-budget-cut-off']);
+        // Negative control: the same unqualified journey with no cut-off is plain unqualified, not a budget skip.
+        expect(causes(map(r, unread))).toEqual(['readback-unqualified']);
+        expect(causes(map(r, readbackFor(r, { 'journey-final-b': 'FAIL' })))).toEqual(['readback-received-failed']);
+        expect(causes(map(r, { ...readbackFor(r), binding: undefined }))).toEqual(['readback-unbound']);
+        // Unconsumed steps and leg setup.
+        expect(causes(map(passingReceipt([{ step: 'J8.b: a renamed step', verdict: 'FAIL', detail: '' }])))).toEqual(['unmapped-step-failed']);
+        expect(causes(map(withVerdict(passingReceipt([{ step: 'J8.c: prerequisites', verdict: 'PASS', detail: '' }]), 'J8.c: prerequisites', 'FAIL')), 'J8.c', 'no-session-choice-with-takes')).toEqual(['leg-setup-failed']);
+        expect(causes(map(passingReceipt([{ step: 'J8.c: prerequisites', verdict: 'HOLD', detail: '' }])), 'J8.c', 'no-session-choice-with-takes')).toEqual(['leg-not-opened']);
+        // Another leg's failure never labels J8.b, and every label is from the closed set.
+        expect(causes(map(r, readbackFor(r, { 'journey-a': 'FAIL' })))).toEqual([]);
+        const all = map(withVerdict(r, 'J8.b: final submit isolated from the fault legs', 'FAIL'), readbackFor(r, { 'journey-a': 'HOLD' })).assertions.flatMap((a) => a.causes);
+        expect(all.every((c) => J8_REASON_CODES.includes(c))).toBe(true);
+    });
+
     it('covers exactly every plan row of every J8 leg, once each', () => {
         const out = map(passingReceipt());
         for (const leg of LEGS) {

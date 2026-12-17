@@ -13,6 +13,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
+import { confirmedSaveFor, currentLogin, setCurrentLogin, type LoginIdentity } from '../loginSessionLog';
 
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
@@ -24,6 +25,7 @@ const OTHER = 'b2d0c8e1-1111-4111-8111-222222222222';
 type PrivateController = {
     updateSessionPersisted: (persisted: boolean, details?: { sessionId?: string | null; mode?: string | null }) => void;
     pendingAttributionRetry: { sessionId: string } | null;
+    recordingLogin: LoginIdentity | null;
 };
 const priv = () => SpeechRuntimeController.getInstance() as unknown as PrivateController;
 
@@ -36,6 +38,35 @@ beforeEach(() => {
         document.documentElement.removeAttribute(a.name);
     }
     priv().pendingAttributionRetry = null;
+    priv().recordingLogin = null;
+    setCurrentLogin(null, null);
+});
+
+describe('Home’s confirmed-save signal comes from the real controller boundary', () => {
+    it('publishes a named durable save without requiring a product label or attribution settlement', () => {
+        setCurrentLogin('owner', 1);
+        priv().recordingLogin = currentLogin();
+        priv().pendingAttributionRetry = { sessionId: SESSION };
+        priv().updateSessionPersisted(false, { sessionId: SESSION });
+        expect(confirmedSaveFor('owner')).toBeNull();
+
+        priv().updateSessionPersisted(true, { sessionId: SESSION });
+        const first = confirmedSaveFor('owner');
+        expect(first).toMatchObject({ ownerId: 'owner', sessionId: SESSION });
+        expect(confirmedSaveFor('other')).toBeNull();
+
+        priv().pendingAttributionRetry = null;
+        priv().updateSessionPersisted(true, { sessionId: SESSION });
+        expect(confirmedSaveFor('owner')).toBe(first);
+    });
+
+    it('does not publish a late save from an earlier sign-in', () => {
+        setCurrentLogin('owner', 1);
+        priv().recordingLogin = currentLogin();
+        setCurrentLogin('owner', 2);
+        priv().updateSessionPersisted(true, { sessionId: SESSION });
+        expect(confirmedSaveFor('owner')).toBeNull();
+    });
 });
 
 describe('#1403 the save marker claims only what the controller knows', () => {

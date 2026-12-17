@@ -79,3 +79,25 @@ test('without independent telemetry a clean dispatch is held, not promoted to pa
     assert.equal(v.legs['J3.b'],'HOLD');
     assert.equal(v.reason,'independent-telemetry-readback-not-proven');
 });
+
+test('#10: the collector carries the J8 runner\'s fixed reason labels into the disposition, closed set only',async()=>{
+    const {J8_SUITE}=require('../j8-receipt-mapping.cjs');
+    const {J8_RUNNER_LOG}=require('../artifact-files.cjs');
+    const run=async summary=>{
+        const x=fixture('J8');
+        x.ports.launchJ8=async ({reservation})=>({drained:true,executed:true,reservation,files:new Map([
+            [J8_SUITE+'.receipt.json',JSON.stringify({suite:J8_SUITE,release:servedSha,rows:[{step:'receipt content-free',verdict:'PASS'}]})],
+            [J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify(summary)+'\n']])});
+        return runHostedCoaching(x.args);
+    };
+    const base={exitCode:1,cleanup:'complete',createJournal:'resolved',stepDeadline:'clear'};
+    const r=await run({...base,legs:{'J8.a':'FAIL','J8.b':'HOLD','J8.c':'PASS'},
+        reasons:{'J8.a':['receipt-step-failed'],'J8.b':['readback-not-final-submit','readback-budget-cut-off'],'J8.c':[]}});
+    assert.deepEqual(r.legReasons,{'J8.a':['receipt-step-failed'],'J8.b':['readback-budget-cut-off','readback-not-final-submit']});
+    assert.deepEqual(r.legs,{'J8.a':'FAIL','J8.b':'HOLD','J8.c':'PASS'});
+    // Unknown labels and free text are dropped; a PASS leg carries none; no labels means no field at all.
+    const odd=await run({...base,legs:{'J8.a':'HOLD','J8.b':'PASS','J8.c':'HOLD'},
+        reasons:{'J8.a':['free text a@b.example'],'J8.b':['readback-missing'],'J8.c':['not-a-label']}});
+    assert.equal(odd.legReasons,undefined);
+    assert.ok(!JSON.stringify(odd).includes('example'));
+});

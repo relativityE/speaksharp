@@ -51,16 +51,21 @@ async function nightlyAttemptIsTerminal(binding,fetchImpl=globalThis.fetch){
         if(head?.ref!=='refs/heads/nightly-regression-state'||head.object?.type!=='commit'||!SHA.test(head.object.sha??''))
             return false;
         const date=manualRun.created_at.slice(0,10);
-        const path=base+'/contents/occurrence/'+date+'.json?ref='+head.object.sha;
-        const file=await read(path);
-        if(file?.type!=='file'||file.encoding!=='base64'||!Number.isSafeInteger(file.size)||file.size<1||file.size>8192||
-            typeof file.content!=='string'||file.content.length>16384)return false;
-        const bytes=Buffer.from(file.content,'base64');
-        if(bytes.length!==file.size)return false;
-        const claim=JSON.parse(bytes.toString('utf8'));
-        return verifyManualChildClaim({runId,slot:date+'T03:00:00Z',sourceSha:manualRun.head_sha,
-            servedSha:claim?.servedSha,stateCommit:head.object.sha,
-            read:async p=>p===path?file:p===base+'/git/ref/heads/nightly-regression-state'?head:null});
+        // This run's own run-keyed claim; a manual run claimed before that change is read under its date key.
+        for(const preChangeDateKey of [false,true]){
+            const path=base+'/contents/occurrence/'+(preChangeDateKey?date:date+'-run-'+runId)+'.json?ref='+head.object.sha;
+            const file=await read(path);
+            if(file?.type!=='file')continue;
+            if(file.encoding!=='base64'||!Number.isSafeInteger(file.size)||file.size<1||file.size>8192||
+                typeof file.content!=='string'||file.content.length>16384)return false;
+            const bytes=Buffer.from(file.content,'base64');
+            if(bytes.length!==file.size)return false;
+            const claim=JSON.parse(bytes.toString('utf8'));
+            return verifyManualChildClaim({runId,slot:date+'T03:00:00Z',sourceSha:manualRun.head_sha,
+                servedSha:claim?.servedSha,stateCommit:head.object.sha,preChangeDateKey,
+                read:async p=>p===path?file:p===base+'/git/ref/heads/nightly-regression-state'?head:null});
+        }
+        return false;
     }catch{return false;}
 }
 module.exports={isNightlyRecoveryBinding,nightlyAttemptIsTerminal};

@@ -121,7 +121,7 @@ test.describe('User-facing session and analytics regressions', () => {
     // it still appears in the per-word breakdown, but is not counted in the headline. This true-filler count
     // is the session-page metric that must reach analytics unchanged. `after-stats` reads "<n> fillers · <n> words".
     await expect(page.getByTestId('filler-breakdown')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('after-stats')).toContainText('1 fillers');
+    await expect(page.getByTestId('after-stats')).toHaveText(/^1 filler ·/);
 
     // #1306 Option A: diagnostics carry LENGTHS/codes only — the save-candidate NEVER exposes transcript text
     // (the privacy boundary covers test/E2E artifacts too). Assert a real candidate was selected via its length,

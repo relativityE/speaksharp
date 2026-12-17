@@ -14,8 +14,8 @@ import { load } from 'js-yaml';
 const WF_PATH = '.github/workflows/canary.yml';
 const wf = load(readFileSync(WF_PATH, 'utf8'));
 
-const DAILY = '0 5 * * *';
-const WEEKLY = '0 6 * * 1';
+const DAILY = '5 5 * * *';
+const WEEKLY = '10 6 * * 1';
 // Mirror of the workflow's cadence decision: ONLY the WEEKLY schedule runs the billing qualification. There
 // is NO manual route — no dispatch input can select or count as the paid qualification. Everything else
 // (daily schedule, push, dispatch diagnostic) is active-trial only.

@@ -2,6 +2,8 @@
 const {isDeepStrictEqual} = require('node:util');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
+const {cleanupProven} = require('./leg-proof.cjs');
+const {BLOCKED_PHASE_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
 const run = /^[1-9]\d{0,15}$/;
@@ -37,10 +39,19 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
             rows.push(notRun('same-run-browser-identity-mismatch'));
             continue;
         }
-        const cleanup = parsed.cleanup === 'verified' ? 'verified' : 'unverified';
+        const cleanup = cleanupProven.ordinary(parsed) ? 'verified' : 'unverified';
         const fail = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'FAIL'});
-        rows.push({id, executed:true, cleanup, outcome:fail?'FAIL':'HOLD',
-            reason: fail ? 'browser-assertion-failed'
+        // PASS only when the job itself published PASS for exactly this leg on its verified independent readback.
+        // A leg with a reviewed saved-take witness also needs that exact verified witness in the same disposition.
+        const witnessed = !Object.hasOwn(WITNESS_LABELS, id)
+            || isDeepStrictEqual(parsed.takeWitness, {scope:'evidence-only', witness:'verified', reason:'one_saved_take'});
+        // J7.b/c: and the blocked-phase zero, verified before recovery started.
+        const blockedZero = !BLOCKED_PHASE_LEGS.includes(id)
+            || isDeepStrictEqual(parsed.blockedWitness, {scope:'evidence-only', witness:'verified', reason:'no_take_while_blocked'});
+        const pass = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'PASS'}) && parsed.reason === 'scored-settled-receipts'
+            && witnessed && blockedZero;
+        rows.push({id, executed:true, cleanup, outcome:fail?'FAIL':pass?'PASS':'HOLD',
+            reason: fail ? 'browser-assertion-failed' : pass ? 'scored-settled-receipts'
                 : cleanup==='unverified' ? 'run-owned-cleanup-unverified' : 'independent-telemetry-readback-not-proven'});
     }
     return {qualification:'nightly-browser-subset-only', required:rows.length, executed:rows.filter(r=>r.executed).length,

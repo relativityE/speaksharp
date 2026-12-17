@@ -1348,6 +1348,128 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            describe('#2174 slow device: the first-commit cut and the numeric-loop retry', () => {
+                // begin() starts from a committed transcript; these takes have none yet.
+                const noCommitYet = () => { (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = ''; };
+                const join = (...parts: Float32Array[]) => Float32Array.from(parts.flatMap((p) => [...p]));
+
+                it('the committing decode (retried audio plus new audio) is cut at the gap between words, and the rest leads the next live decode', async () => {
+                    await begin(0);
+                    noCommitYet();
+                    scripted(['here is our plan for a better', 'here is our plan for a better weekly handoff first', 'updates get lost across scattered tools'], () => 0);
+                    const a = batch(); const b = gapped(); const c = batch();
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS); // held: first agreement round
+                    frame?.(b); await vi.advanceTimersByTimeAsync(1000); // retried `a` + `b`: agrees, commits
+                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
+                    const live = audioCalls().filter((c) => !c.final);
+                    expect(live[0].audio).toEqual(a); // no gap near its end: decoded whole
+                    const ab = join(a, b);
+                    const head = live[1].audio;
+                    expect(head.length).toBeLessThan(ab.length);
+                    expect(ab.length - head.length).toBeLessThanOrEqual(Math.round(WORD_SAFE_SEARCH_SECONDS * SR));
+                    expect(ab[head.length]).toBe(0); // the cut is inside the gap
+                    expect(head).toEqual(ab.slice(0, head.length));
+                    // The first transcript committed from the cut decode, and the next live decode starts with the carried audio.
+                    expect(updates().some((u) => (u.final ?? '').startsWith('here is our plan for a better'))).toBe(true);
+                    expect(live[2].audio).toEqual(join(ab.slice(head.length), c));
+                    expect(head.length + live[2].audio.length).toBe(a.length + b.length + c.length);
+                    await finish();
+                });
+
+                it('a held decode that is cut keeps the order: its retry is the head, then the carry, then new audio, nothing lost or repeated', async () => {
+                    await begin(0);
+                    noCommitYet();
+                    scripted(['here is our plan', 'here is our plan for a better weekly handoff first', 'updates get lost'], () => 0);
+                    const a = batch(); const g = gapped(); const c = batch();
+                    frame?.(a); frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS); // held: first agreement round
+                    const ag = join(a, g);
+                    const head = audioCalls()[0].audio;
+                    expect(head.length).toBeLessThan(ag.length);
+                    expect(ag[head.length]).toBe(0);
+                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
+                    const live = audioCalls().filter((c) => !c.final);
+                    // The retry decode holds the whole take so far, in order: the retained head, the carry and the new piece.
+                    expect(live[1].audio).toEqual(join(ag, c));
+                    await finish();
+                });
+
+                it('a decode too short to commit after a cut (under 2 s) is decoded whole', async () => {
+                    await begin(0);
+                    noCommitYet();
+                    scripted([], () => 0);
+                    const g = gapped(); // 2.25 s; a cut in its gap would leave about 1.96 s
+                    expect(g.length - Math.round(0.29 * SR)).toBeLessThan(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * SR);
+                    frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    expect(audioCalls()[0].audio).toEqual(g);
+                    await finish();
+                });
+
+                it('after the first commit, a carry-led decode that loops into numbers is decoded again with the next piece, so its words are not lost', async () => {
+                    await begin(0);
+                    scripted(['after that we will', 'that we will pilot the board with 1,2,3,3,3,3,3', 'that we will pilot the board with one team before anyone else uses it'], () => 0);
+                    const a = gapped(); const b = batch(); const c = batch();
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    frame?.(b); await vi.advanceTimersByTimeAsync(1000); // carry + b: loops into numbers
+                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
+                    const live = audioCalls().filter((c) => !c.final);
+                    const head = live[0].audio.length;
+                    expect(head).toBeLessThan(a.length);
+                    expect(live[1].audio).toEqual(join(a.slice(head), b));
+                    // The looped piece leads the next decode, followed by the new piece: nothing lost, reordered or repeated.
+                    expect(live[2].audio).toEqual(join(a.slice(head), b, c));
+                    const finals = updates().filter((u) => u.final).map((u) => u.final);
+                    expect(finals).toEqual(['after that we will', 'that we will pilot the board with one team before anyone else uses it']);
+                    expect(finals.some((f) => /\d/.test(f ?? ''))).toBe(false);
+                    // The marker decode after that commit joins the take's pieces once each, in order: no audio twice.
+                    expect(live[3].audio).toEqual(join(a, b, c));
+                    await finish();
+                });
+
+                it('if the second decode loops too, only the words before the loop are kept, and the take goes on', async () => {
+                    await begin(0);
+                    // The fourth decode is the marker decode after the trimmed commit.
+                    scripted(['after that we will', 'that we will pilot the board with 1,2,3,3,3,3,3', 'that we will pilot the board with one 2,3,3,3,3,3', 'marker text', 'before anyone else uses it'], () => 0);
+                    const a = gapped(); const b = batch(); const c = batch(); const d = batch();
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
+                    frame?.(d); await vi.advanceTimersByTimeAsync(1000);
+                    const live = audioCalls().filter((c) => !c.final);
+                    expect(live[2].audio).toEqual(join(a.slice(live[0].audio.length), b, c));
+                    expect(live[3].audio).toEqual(join(a, b, c));
+                    // No third try: the piece after the trimmed decode is decoded on its own.
+                    expect(live[4].audio).toEqual(d);
+                    const finals = updates().filter((u) => u.final).map((u) => u.final);
+                    expect(finals).toEqual(['after that we will', 'that we will pilot the board with one', 'before anyone else uses it']);
+                    await finish();
+                });
+
+                it('control: a carry-led silence hallucination ("Thank you.") is still dropped, not decoded again', async () => {
+                    await begin(0);
+                    scripted(['after that we will', 'Thank you.', 'before anyone else uses it'], () => 0);
+                    const a = gapped(); const b = batch(); const c = batch();
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
+                    const live = audioCalls().filter((c) => !c.final);
+                    expect(live[2].audio).toEqual(c);
+                    expect(updates().filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will', 'before anyone else uses it']);
+                    await finish();
+                });
+
+                it('Open Mic take: the first decodes are never cut either', async () => {
+                    await begin(0, undefined, false);
+                    noCommitYet();
+                    scripted(['here is our plan', 'here is our plan for a better weekly handoff first'], () => 0);
+                    const a = batch(); const g = gapped(); const c = batch();
+                    frame?.(a); frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
+                    const live = audioCalls().filter((c) => !c.final);
+                    expect(live.map((c) => c.audio.length)).toEqual([a.length + g.length, a.length + g.length + c.length]);
+                    await finish();
+                });
+            });
+
             it('Stop: the final decode takes the whole take, carried audio included, and is never cut', async () => {
                 await begin(0);
                 const finals: string[] = [];

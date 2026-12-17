@@ -23,3 +23,17 @@ test('wrong build, unreadable bytes, and absent cleanup cannot produce qualified
     assert.deepEqual(report.rows.filter(r=>['J4.a','J4.b','J5.b'].includes(r.id)).map(r=>r.outcome),['NOT RUN','NOT RUN','HOLD']);
     assert.equal(collectHostedBrowserDispositions({...identity,attempt:2,artifacts}),null);
 });
+
+test('J7.b/c count as PASS only with both the final one take and the blocked-phase zero in the disposition', ()=>{
+    const final={scope:'evidence-only',witness:'verified',reason:'one_saved_take'};
+    const zero={scope:'evidence-only',witness:'verified',reason:'no_take_while_blocked'};
+    const row=(id,edit)=>collectHostedBrowserDispositions({...identity,artifacts:new Map([[name(id),
+        receipt(id,'PASS',{reason:'scored-settled-receipts',...edit})]])}).rows.find(r=>r.id===id).outcome;
+    for (const id of ['J7.b','J7.c']) {
+        assert.equal(row(id,{takeWitness:final,blockedWitness:zero}),'PASS',id);
+        assert.equal(row(id,{takeWitness:final}),'HOLD',`${id}: no blocked-phase zero`);
+        assert.equal(row(id,{takeWitness:final,blockedWitness:{...zero,witness:'refused',reason:'take_while_blocked'}}),'HOLD',id);
+        assert.equal(row(id,{takeWitness:final,blockedWitness:final}),'HOLD',`${id}: the final look is not the zero`);
+        assert.equal(row(id,{blockedWitness:zero}),'HOLD',`${id}: no final look`);
+    }
+});

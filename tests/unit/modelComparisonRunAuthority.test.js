@@ -463,7 +463,9 @@ describe('#1432 PM decisions 5651830241 / 5651842972 — workflow contracts: one
   it('the diagnostic receives only this run\'s minted file and a read token, and uploads the attempt\'s content-free authorization', () => {
     const diagnostic = step('Run DAST Live Gate (DIAGNOSTIC single spec — NOT a Gate 3 pass)');
     expect(diagnostic).toContain("MODEL_COMPARISON_AUTHORIZATION_FILE: ${{ github.event.inputs.comparison_cell != 'none' && format('{0}/model-comparison-authorization/model-comparison-authorization.json', runner.temp) || '' }}");
-    expect(diagnostic).toContain('MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.token }}');
+    // Every spec but the read-only nightly inventory receives the read token; that one selector receives an empty value.
+    expect(diagnostic).toContain("          MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && github.token || '' }}\n");
+    expect(diagnostic.match(/MODEL_COMPARISON_GITHUB_TOKEN:/g)).toHaveLength(1);
     const upload = step('Upload model-comparison authorization (content-free)');
     expect(upload).toContain('name: model-comparison-authorization-attempt-${{ github.run_attempt }}');
     expect(upload).toContain('path: ${{ runner.temp }}/model-comparison-authorization/model-comparison-authorization.json');

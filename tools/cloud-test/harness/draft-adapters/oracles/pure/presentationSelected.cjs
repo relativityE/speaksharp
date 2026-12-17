@@ -14,10 +14,14 @@ exports.COACHING_WORD_TARGET = COACHING_WORD_TARGET;
 /** #1258 (Codex r4188372867): ABOUT 8-10 words — a shorter phrase is not within the target. */
 const COACHING_WORD_TARGET_MIN = 8;
 exports.COACHING_WORD_TARGET_MIN = COACHING_WORD_TARGET_MIN;
-/** Accepted headings (runbook (3) row 5: Akin also accepts "What to try next"). */
+/**
+ * Accepted headings (runbook (3) row 5: Akin also accepts "What to try next"). R3 #2176: the saved AI sentence now sits
+ * under "Coach’s note", and "Try this next run" heads the take's saved measurable action, so the coach's note is read FIRST;
+ * the older headings remain for a build served before R3.
+ */
 const WELL_HEADINGS = ['What went well'];
 exports.WELL_HEADINGS = WELL_HEADINGS;
-const NEXT_HEADINGS = ['Try this next run', 'What to try next'];
+const NEXT_HEADINGS = ['Coach’s note', 'Try this next run', 'What to try next'];
 exports.NEXT_HEADINGS = NEXT_HEADINGS;
 /** Same phrase, ignoring case, spacing and trailing punctuation. */
 const samePhrase = (a, b) => (0, exports.normalisePhraseText)(a) !== '' && (0, exports.normalisePhraseText)(a) === (0, exports.normalisePhraseText)(b);

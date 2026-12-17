@@ -73,6 +73,19 @@ export interface CoachingPair {
   what_to_try_next: string;
 }
 
+/**
+ * #2187 (Sam's call on review P2: "Keep What went well; omit the independent AI action when a saved action exists").
+ * What a review RENDERED. With no saved next action it is the AI's pair, word for word. When the take's own saved next
+ * action is shown, the AI's step is not shown at all, so the record is "What went well" plus the take that action is bound
+ * to: the server's step is never passed off as rendered.
+ */
+export interface RenderedWithSavedAction {
+  version: CoachingPair['version'];
+  what_worked: string;
+  next_action_session_id: string;
+}
+export type RenderedCoaching = CoachingPair | RenderedWithSavedAction;
+
 export interface CoachingAuthorityReceipt {
   session_id: string;
   user_id: string;
@@ -128,8 +141,24 @@ interface PromptGenerationReceipt {
     has_session: boolean;
     client_release_id: string | null;
     session_binding_sha256: string | null;
+    /** PO 2026-12-04 Auto fallback: present only when the Edge ran Auto (see AUTO_FALLBACK_RESPONSE_KEYS). */
+    fallback_mode?: string;
+    fallback_path?: string | null;
+    fallback_moved?: boolean;
+    fallback_claude?: string;
+    fallback_override?: string;
+    attempt_1_reason?: string | null;
+    attempt_1_status?: number | null;
+    attempt_2_reason?: string | null;
+    attempt_2_status?: number | null;
   };
 }
+
+/** The Edge diagnostic's Auto-fallback fields, copied into the generation receipt only when the Edge emitted them. */
+export const AUTO_FALLBACK_RESPONSE_KEYS = Object.freeze([
+  'fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude', 'fallback_override',
+  'attempt_1_reason', 'attempt_1_status', 'attempt_2_reason', 'attempt_2_status',
+] as const);
 
 export interface RwtCoachingTakeEvidence {
   runId: string;
@@ -172,7 +201,7 @@ export interface RwtCoachingTakeEvidence {
   promptSha256: string | null;
   promptGenerationReceipt?: PromptGenerationReceipt;
   authorityReceipt: CoachingAuthorityReceipt;
-  renderedSuggestions: CoachingPair;
+  renderedSuggestions: RenderedCoaching;
 }
 
 export interface RwtCoachingEvidenceInput {
@@ -223,6 +252,15 @@ export function canonicalSuggestionSha256(value: unknown): string {
   return createHash('sha256').update(jsonbText(value), 'utf8').digest('hex');
 }
 
+const exactRenderedAction = (value: unknown): value is RenderedWithSavedAction => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return JSON.stringify(Object.keys(item).sort()) === JSON.stringify(['next_action_session_id', 'version', 'what_worked'])
+    && (item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
+    && typeof item.what_worked === 'string' && item.what_worked.trim().length > 0
+    && typeof item.next_action_session_id === 'string' && item.next_action_session_id.length > 0;
+};
+
 const exactPair = (value: unknown): value is CoachingPair => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
@@ -234,6 +272,20 @@ const exactPair = (value: unknown): value is CoachingPair => {
 
 const PROMPT_INPUT_MAX_CHARS = 8000;
 const PROMPT_FOCUS_LABEL_MAX_CHARS = 200;
+/** R7: byte-for-byte the Edge's `FILLER_LOWER_BOUND_RULE` (get-ai-suggestions/index.ts); change both together. */
+const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
+const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+
+// A zero detector result cannot distinguish clean speech from missed disfluencies (#1472).
+// Keep this rule identical in the Edge prompt and independent prompt reconstruction.
+function hasObservedFillers(evidence: unknown, legacy: boolean): boolean {
+  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) return false;
+  const counts = Object.values(evidence).map((value: unknown) =>
+    legacy && value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>).count : value);
+  return counts.every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= 1_000_000)
+    && counts.some((count) => typeof count === 'number' && count > 0);
+}
 
 /** Recompute the Edge's response-only selected-session binding from the authenticated DB readback identity. */
 export function coachingSessionBindingSha256(userId: string, sessionId: string): string {
@@ -292,7 +344,9 @@ export function recomputeCoachingPromptSha256(
   if (!['wpm', 'filler_counts', 'filler_words', 'next_action_signal'].every((key) => Object.prototype.hasOwnProperty.call(metrics, key))) return null;
   if (metrics.wpm !== null && (typeof metrics.wpm !== 'number' || !Number.isFinite(metrics.wpm))) return null;
   const fillerEvidence = metrics.filler_counts ?? metrics.filler_words;
-  const fillers = `- Filler Words: ${fillerEvidence == null ? 'N/A' : JSON.stringify(fillerEvidence)}`;
+  const fillers = !hasObservedFillers(fillerEvidence, metrics.filler_counts == null)
+    ? FILLER_UNAVAILABLE_SIGNAL
+    : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}\n      ${FILLER_LOWER_BOUND_RULE}`;
   const pace = `- Words Per Minute (WPM): ${metrics.wpm ?? 'N/A'}`;
   let metricsText: string;
   let focusText = '';
@@ -329,7 +383,7 @@ export function recomputeCoachingPromptSha256(
   return createHash('sha256').update(prompt, 'utf8').digest('hex');
 }
 
-function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string) {
+export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string) {
   const hold = (reason: string) => ({ verdict: 'HOLD' as const, reason });
   const proof = take.promptGenerationReceipt;
   const computed = recomputeCoachingPromptSha256(take.savedInputReadback);
@@ -342,11 +396,16 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
     response = exactKeys(proof.response,
       ['request_id', 'attempt_id', 'client_attempt', 'status', 'outcome', 'reason', 'provider', 'configured_model',
         'observed_model', 'source', 'provider_attempts', 'retry_count', 'prompt_sha256', 'product', 'has_session',
-        'client_release_id', 'session_binding_sha256'], [], 'promptGenerationReceipt.response');
+        'client_release_id', 'session_binding_sha256'], AUTO_FALLBACK_RESPONSE_KEYS, 'promptGenerationReceipt.response');
   } catch {
     return hold('generation_receipt_shape_unavailable');
   }
   const expectedSessionBinding = coachingSessionBindingSha256(take.savedInputReadback.userId, take.savedInputReadback.sessionId);
+  // A receipt that claims the Auto fallback must prove all of it; one that does not claim it keeps today's exact rules.
+  // Edge sends fallback_mode:'auto' on every Auto request, so the claim is a move or a Claude answer for a Gemini
+  // selection, never the mode alone (a first-attempt Gemini success is ordinary Gemini proof).
+  const fallback = response.fallback_moved === true || response.provider === 'anthropic_claude'
+    && approvedCoachingProvider(String(response.configured_model)) === 'google_gemini';
   const requestMatches = request.sessionId === take.savedInputReadback.sessionId
     && request.product === take.savedInputReadback.product
     && request.requestId === response.request_id && request.attemptId === response.attempt_id
@@ -356,13 +415,15 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
         && take.diagnosticAttemptId === request.attemptId
         && take.diagnosticClientAttempt === request.clientAttempt));
   const responseMatches = response.status === 200 && response.outcome === 'success' && response.reason === 'none'
-    && response.provider === approvedCoachingProvider(String(response.configured_model)) && response.source === 'fresh' && response.has_session === true
+    && response.provider === (fallback ? 'anthropic_claude' : approvedCoachingProvider(String(response.configured_model)))
+    && response.source === 'fresh' && response.has_session === true
     && response.provider === take.authorityReceipt.provider
     && response.product === take.savedInputReadback.product && response.client_release_id === releaseSha
     && isApprovedCoachingSelection(String(response.configured_model))
     && (take.source !== 'fresh' || response.configured_model === take.configuredModel)
     && response.observed_model === take.authorityReceipt.model
-    && (response.configured_model === coachingContract.model
+    && (fallback ? APPROVED_CLAUDE_MODELS.includes(String(response.observed_model))
+      : response.configured_model === coachingContract.model
       ? (response.observed_model === coachingContract.model
         || /^-\d{3}$/.test(String(response.observed_model).slice(coachingContract.model.length))
           && String(response.observed_model).startsWith(coachingContract.model))
@@ -370,7 +431,7 @@ function evaluatePromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string
     && Number.isInteger(response.provider_attempts) && Number(response.provider_attempts) >= 1
     && response.retry_count === Number(response.provider_attempts) - 1
     && response.session_binding_sha256 === expectedSessionBinding;
-  if (!requestMatches || !responseMatches) {
+  if (!requestMatches || !responseMatches || (fallback && !provenAutoFallback(take, releaseSha))) {
     return { verdict: 'FAIL' as const, reason: 'generation_request_or_session_binding_mismatch', recomputedSha256: computed };
   }
   if (!SHA64.test(String(response.prompt_sha256)) || response.prompt_sha256 !== computed
@@ -396,6 +457,37 @@ export function approvedCoachingProvider(id: string): 'google_gemini' | 'anthrop
 }
 export function isApprovedCoachingSelection(id: string): boolean {
     return approvedCoachingProvider(id) !== null;
+}
+
+/**
+ * PO 2026-12-04 coaching fallback (Sam 2026-12-14): Auto may answer a selected Gemini's request with an approved Claude. That
+ * Claude answer counts ONLY when the take's own bound generation receipt (same request, attempt, session binding and release)
+ * proves the whole path: Auto mode, exactly `selected_gemini>claude`, moved, Claude reserved inside the cap, no Claude-first
+ * override, an eligible first failure (the Gemini's own timeout, a 429 or a 503), and a fresh approved Claude answer on the
+ * second attempt. A cache replay, a pin, an override start or any other path keeps today's rule: the model's own provider.
+ */
+export function provenAutoFallback(take: RwtCoachingTakeEvidence, releaseSha: string): boolean {
+  const proof = take.promptGenerationReceipt;
+  if (!proof || take.source !== 'fresh') return false;
+  const r = proof.response;
+  const q = proof.request;
+  const eligibleFailure = r.attempt_1_reason === 'provider_timeout'
+    || (r.attempt_1_reason === 'provider_http_4xx' && r.attempt_1_status === 429)
+    || (r.attempt_1_reason === 'provider_http_5xx' && r.attempt_1_status === 503);
+  return r.fallback_mode === 'auto' && r.fallback_path === 'selected_gemini>claude' && r.fallback_moved === true
+    && r.fallback_claude === 'reserved' && ['none', 'set', 'not_set'].includes(String(r.fallback_override))
+    && eligibleFailure && r.attempt_2_reason === 'none' && r.attempt_2_status === 200
+    && r.status === 200 && r.outcome === 'success' && r.reason === 'none' && r.source === 'fresh'
+    && approvedCoachingProvider(String(r.configured_model)) === 'google_gemini' && r.configured_model === take.configuredModel
+    && r.provider === 'anthropic_claude' && APPROVED_CLAUDE_MODELS.includes(String(r.observed_model))
+    && r.provider_attempts === 2 && r.retry_count === 1 && take.providerAttempts === 2 && take.retryCount === 1
+    && q.sessionId === take.sessionId && q.product === take.product
+    && q.requestId === take.diagnosticRequestId && q.attemptId === take.diagnosticAttemptId
+    && q.clientAttempt === take.diagnosticClientAttempt
+    && r.request_id === q.requestId && r.attempt_id === q.attemptId && r.client_attempt === q.clientAttempt
+    && q.clientReleaseId === releaseSha && r.client_release_id === releaseSha
+    && r.session_binding_sha256 === coachingSessionBindingSha256(take.userId, take.sessionId)
+    && take.authorityReceipt.provider === 'anthropic_claude' && take.authorityReceipt.model === r.observed_model;
 }
 
 function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: string): void {
@@ -442,7 +534,10 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
   const receipt = take.authorityReceipt;
   const computedSuggestionSha256 = canonicalSuggestionSha256(receipt.ai_suggestions);
   if (receipt.session_id !== take.sessionId || receipt.user_id !== take.userId
-    || receipt.provider !== approvedCoachingProvider(take.configuredModel) || receipt.provider_request_made !== true
+    || receipt.provider !== (provenAutoFallback(take, releaseSha) ? 'anthropic_claude' : approvedCoachingProvider(take.configuredModel))
+    // A receipt that claims an Auto move must prove all of it, even when the configured model alone would pass (a pin).
+    || (take.promptGenerationReceipt?.response.fallback_moved === true && !provenAutoFallback(take, releaseSha))
+    || receipt.provider_request_made !== true
     || !MODEL_ID.test(receipt.model) || !SHA64.test(receipt.receipt_suggestion_sha256)
     || !SHA64.test(receipt.current_suggestion_sha256)
     || receipt.current_suggestion_sha256 !== receipt.receipt_suggestion_sha256) {
@@ -463,10 +558,14 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
   if (take.source === 'cache' && (take.providerAttempts !== 0 || take.retryCount !== 0 || take.providerDurationMs !== 0)) {
     throw new Error(`${label}: cache replay must not claim a provider attempt or provider latency`);
   }
-  if (!exactPair(take.renderedSuggestions)
-    || take.renderedSuggestions.version !== receipt.ai_suggestions.version
-    || take.renderedSuggestions.what_worked !== receipt.ai_suggestions.what_worked
-    || take.renderedSuggestions.what_to_try_next !== receipt.ai_suggestions.what_to_try_next) {
+  const rendered = take.renderedSuggestions;
+  const renderedAgrees = exactPair(rendered)
+    ? rendered.version === receipt.ai_suggestions.version && rendered.what_worked === receipt.ai_suggestions.what_worked
+      && rendered.what_to_try_next === receipt.ai_suggestions.what_to_try_next
+    // #2187: the AI's step was withheld for this take's own saved action; "What went well" must still be the saved one.
+    : exactRenderedAction(rendered) && rendered.version === receipt.ai_suggestions.version
+      && rendered.what_worked === receipt.ai_suggestions.what_worked && rendered.next_action_session_id === take.sessionId;
+  if (!renderedAgrees) {
     throw new Error(`${label}: rendered suggestions differ from the server-authorized saved pair`);
   }
   if (take.product === 'open_mic' && receipt.ai_suggestions.version !== 'gemini_coaching_v1') {
@@ -504,8 +603,8 @@ export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceIn
     product: input.firstTake.product,
     fixture: { name: input.firstTake.fixtureName, sha256: input.firstTake.fixtureSha256 },
     ...(distinctRepeat ? { repeatFixture: { name: input.repeatTake.fixtureName, sha256: input.repeatTake.fixtureSha256 } } : {}),
-    firstTake: { ...input.firstTake, promptBinding: evaluatePromptBinding(input.firstTake, input.releaseSha) },
-    repeatTake: { ...input.repeatTake, promptBinding: evaluatePromptBinding(input.repeatTake, input.releaseSha) },
+    firstTake: { ...input.firstTake, promptBinding: evaluateCoachingPromptBinding(input.firstTake, input.releaseSha) },
+    repeatTake: { ...input.repeatTake, promptBinding: evaluateCoachingPromptBinding(input.repeatTake, input.releaseSha) },
   };
 }
 

@@ -45,10 +45,19 @@ function guardJournal(cap) {
     return {
         attempt(kind, { session = null, decision = 'forwarded', upstreamStarted = true, confirmed = true, savedRowCount = undefined } = {}) {
             const attempt = sha(crypto.randomUUID());
-            const terminal = decision === 'forwarded' && confirmed ? { attempt, backendConfirmed: true, ...(savedRowCount === undefined ? {} : { savedRowCount }) } : null;
-            const line = JSON.stringify({ attempt, binding: cap.digest, decision, kind, prev, runId: cap.identity.runId, seq: (seq += 1), session, terminal, token, upstreamStarted });
-            fs.appendFileSync(file, `${line}\n`);
-            prev = sha(line);
+            // The guard's real terminals: a save's complete 2xx answer awaits the parent's takes read; other writers are confirmed.
+            const terminal = decision !== 'forwarded' || !confirmed ? null : kind === 'save'
+                ? { attempt, status: savedRowCount === 0 ? 500 : 200, settledBy: 'durable-oracle', backendConfirmed: false }
+                : { attempt, backendConfirmed: true };
+            // The guard's two-phase lines (harness/bundle/harness/save-journal.cjs): a reservation, then its result; a Retry is one intent line.
+            const lines = kind === 'retry-intent'
+                ? [{ phase: 'intent', attempt, binding: cap.digest, kind, runId: cap.identity.runId, session }]
+                : [{ phase: 'reserved', attempt, binding: cap.digest, kind, runId: cap.identity.runId, session }, { phase: 'terminal', attempt, decision, upstreamStarted, terminal }];
+            for (const l of lines) {
+                const line = JSON.stringify({ ...l, prev, seq: (seq += 1), token });
+                fs.appendFileSync(file, `${line}\n`);
+                prev = sha(line);
+            }
             return attempt;
         },
     };

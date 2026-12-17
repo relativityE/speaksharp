@@ -9,10 +9,12 @@
 //   - the takes: the parent's own read of the bound owner's sessions during teardown, before anything is deleted.
 // From those it decides, fail closed:
 //   1. the save path: exactly one completion dropped before it left (planned-request-lost, upstream never started), then exactly one
-//      explicit Retry for that same take, then exactly one forwarded completion for it with a backend-confirmed terminal readback of
-//      exactly one saved row; every other take saved by exactly one confirmed completion; nothing else dropped, retried or unresolved;
+//      explicit Retry for that same take, then exactly one forwarded completion for it whose own answer ended with a 2xx; every other
+//      take completed by exactly one such ended completion; nothing else dropped, retried or unresolved. An ended answer is not a
+//      saved take: step 3 is the durable settlement of every one of them;
 //   2. the stopped writer: j4a-writer-evidence's verifyJ4aStoppedWriters over these records (never a canned or child-supplied proof);
-//   3. the takes: the bound take is exactly one completed row, and the completed rows are exactly the confirmed saves (no duplicate,
+//   3. the takes (the durable oracle for saves): the bound take is exactly one completed row, and the completed rows are exactly the
+//      ended saves (no duplicate,
 //      no extra, nothing missing, nothing left open).
 // Anything missing, malformed, out of order or unobserved is HOLD. The row gate then holds the case's save rows unless all three agree,
 // so a child-reported PASS alone never passes J4.a. Offline only: the production guard does not write this journal yet (the sealed
@@ -21,21 +23,31 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { verifyJ4aStoppedWriters } = require('./j4a-writer-evidence.cjs');
+const { saveEnded, verifyJ4aStoppedWriters } = require('./j4a-writer-evidence.cjs');
 
 const SCHEMA = 'speaksharp.nightly.j4a-save-journal.v1';
 const SHA = /^[a-f0-9]{64}$/;
-const WRITER_KINDS = Object.freeze(['signup', 'start', 'save', 'coaching', 'lease']);
+const WRITER_KINDS = Object.freeze(['signup', 'start', 'save', 'coaching', 'lease', 'account']);
 const SAVE_ROWS = Object.freeze(['fault-exercised', 'retry-saved-once', 'completion-attempts']);
 const RUN_GUARDED = path.join('harness', 'run-guarded.cjs');
-const ENTRY_KEYS = Object.freeze(['attempt', 'binding', 'decision', 'kind', 'prev', 'runId', 'seq', 'session', 'terminal', 'token', 'upstreamStarted']);
 const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
 const hold = (reason) => Object.freeze({ verdict: 'HOLD', reason });
 
 /**
- * Reads the sealed journal bytes. Returns { entries } or { hold }: the header must carry this witness's token, and every entry the
- * closed shape, the same token, contiguous sequence numbers and the digest of the line before it.
+ * Reads the sealed journal bytes the guard wrote (harness/bundle/harness/save-journal.cjs). Returns { entries } or { hold }.
+ * The header must carry this witness's token; every line the closed shape of its phase, the same token, contiguous sequence numbers
+ * and the digest of the line before it. Lines fold into one entry per attempt, in reservation order:
+ *   - `reserved` (before the request could be forwarded or dropped) opens an attempt;
+ *   - `terminal` closes it, at most once, after its reservation;
+ *   - `intent` is the explicit Retry, an entry of its own.
+ * A reservation the journal never closed (the guard died, or the parent sealed early) folds to `unresolved` with no terminal, so
+ * every later rule holds on it.
  */
+const PHASE_KEYS = Object.freeze({
+    reserved: ['attempt', 'binding', 'kind', 'phase', 'prev', 'runId', 'seq', 'session', 'token'].join(),
+    intent: ['attempt', 'binding', 'kind', 'phase', 'prev', 'runId', 'seq', 'session', 'token'].join(),
+    terminal: ['attempt', 'decision', 'phase', 'prev', 'seq', 'terminal', 'token', 'upstreamStarted'].join(),
+});
 function parseJournal(bytes, token) {
     if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes[bytes.length - 1] !== 0x0a) return { hold: 'the save journal is empty or torn' };
     const lines = bytes.toString('utf8').slice(0, -1).split('\n');
@@ -43,18 +55,34 @@ function parseJournal(bytes, token) {
     try { header = JSON.parse(lines[0]); } catch { return { hold: 'the save journal header is unreadable' }; }
     if (!header || header.schema !== SCHEMA || header.token !== token || Object.keys(header).sort().join() !== 'schema,token')
         return { hold: 'the save journal was not armed by this witness' };
-    const entries = [];
+    const folded = [];
+    const byAttempt = new Map();
     let prev = sha(lines[0]);
     for (let i = 1; i < lines.length; i += 1) {
         let e;
         try { e = JSON.parse(lines[i]); } catch { return { hold: 'a save journal line is unreadable' }; }
-        if (!e || typeof e !== 'object' || Array.isArray(e) || Object.keys(e).sort().join() !== ENTRY_KEYS.join())
+        if (!e || typeof e !== 'object' || Array.isArray(e) || !Object.hasOwn(PHASE_KEYS, e.phase) || Object.keys(e).sort().join() !== PHASE_KEYS[e.phase])
             return { hold: 'a save journal line has the wrong shape' };
         if (e.token !== token || e.seq !== i || e.prev !== prev) return { hold: 'the save journal chain is broken' };
         prev = sha(lines[i]);
-        entries.push(e);
+        if (!SHA.test(e.attempt ?? '')) return { hold: 'a save journal attempt is malformed' };
+        if (e.phase === 'terminal') {
+            const open = byAttempt.get(e.attempt);
+            if (!open || open.closed) return { hold: 'a save journal result has no open reservation' };
+            open.closed = true;
+            // The result keeps its own position in the journal: ordering against a loss is judged at the loss's result line.
+            Object.assign(open.entry, { decision: e.decision, upstreamStarted: e.upstreamStarted, terminal: e.terminal, endLine: i });
+            continue;
+        }
+        if (byAttempt.has(e.attempt)) return { hold: 'a save journal attempt is repeated' };
+        if ((e.phase === 'intent') !== (e.kind === 'retry-intent')) return { hold: 'a save journal Retry line is malformed' };
+        const entry = { attempt: e.attempt, binding: e.binding, decision: e.phase === 'intent' ? 'intent' : 'unresolved', kind: e.kind,
+            prev: e.prev, runId: e.runId, seq: folded.length + 1, session: e.session, terminal: null, token: e.token,
+            upstreamStarted: e.phase === 'intent' ? false : null, line: i, endLine: e.phase === 'intent' ? i : null };
+        byAttempt.set(e.attempt, { entry, closed: e.phase === 'intent' });
+        folded.push(entry);
     }
-    return { entries };
+    return { entries: folded, unresolved: folded.filter((x) => x.decision === 'unresolved').length };
 }
 
 /**
@@ -88,30 +116,40 @@ function decideSavePath(entries, { binding, runId, fault }) {
         if (![...WRITER_KINDS, 'retry-intent'].includes(e.kind)) return hold('a save journal entry has an unknown kind');
         if ((e.kind === 'save' || e.kind === 'retry-intent') && !SHA.test(e.session ?? '')) return hold('a save or Retry names no take');
     }
+    // J4.a and J4.b run with coaching off (regression-sequence.cjs: coaching 0). Any coaching request, answered or not, is HOLD.
+    if (entries.some((e) => e.kind === 'coaching')) return hold('a coaching request was made in a coaching-off save case');
     const other = Object.values(SAVE_FAULTS).find((f) => f !== planned).decision;
     if (entries.some((e) => e.decision === other)) return hold('the journal names the other planned save fault');
     const drops = entries.filter((e) => e.kind === 'save' && e.decision === planned.decision);
     if (drops.length !== 1) return hold(`expected exactly one lost save, saw ${drops.length}`);
     const [drop] = drops;
     if (!planned.dropped(drop)) return hold(planned.refusal);
-    const confirmed = (e) => e.decision === 'forwarded' && e.upstreamStarted === true && e.terminal?.attempt === e.attempt
-        && e.terminal.backendConfirmed === true && e.terminal.savedRowCount === 1;
+    // A save completion is never confirmed by its own answer (Sam, 15 Dec). Here it must have ENDED: forwarded, and its own
+    // response complete with a 2xx. Whether its take was saved is settled only by the parent's takes read (decideTakes), which
+    // verdict() always applies before PASS: each ended save's take completed exactly once, and nothing else.
+    const confirmed = (e) => e.decision === 'forwarded' && e.upstreamStarted === true && saveEnded(e);
     const retries = entries.filter((e) => e.kind === 'retry-intent');
     if (retries.length !== 1) return hold(`expected exactly one explicit Retry, saw ${retries.length}`);
     const [retry] = retries;
-    if (retry.session !== drop.session || retry.seq < drop.seq) return hold('the Retry is not for the lost take, or came before it was lost');
+    if (retry.session !== drop.session) return hold('the Retry is not for the lost take, or came before it was lost');
+    // Sam, 15 Dec: the Retry counts only after the loss's own result line, never merely after its reservation.
+    if (!Number.isInteger(drop.endLine) || !Number.isInteger(retry.line) || retry.line <= drop.endLine)
+        return hold('the Retry is not for the lost take, or came before it was lost');
     const bound = entries.filter((e) => e.kind === 'save' && e.session === drop.session);
     if (bound.length !== 2 || bound[0] !== drop) return hold(`the lost take has ${bound.length} completion attempt(s), not the lost one and one Retry`);
     const retried = bound[1];
-    if (retried.seq < retry.seq) return hold('the second completion was sent before the explicit Retry');
-    if (!confirmed(retried)) return hold('the retried completion has no backend-confirmed single saved row');
+    if (retried.seq < retry.seq || !Number.isInteger(retried.line) || retried.line <= retry.line)
+        return hold('the second completion was sent before the explicit Retry');
+    if (!confirmed(retried)) return hold('the retried completion did not end with a 2xx answer');
     const savedSessions = new Set([drop.session]);
     for (const e of entries) {
         if (e.kind !== 'save' || e.session === drop.session) continue;
         if (savedSessions.has(e.session)) return hold('another take was completed more than once');
-        if (!confirmed(e)) return hold('another take\'s completion has no backend-confirmed single saved row');
+        if (!confirmed(e)) return hold('another take\'s completion did not end with a 2xx answer');
         savedSessions.add(e.session);
     }
+    // J4.b (Sam, 15 Dec): the original take plus exactly one DISTINCT repeat. Original and Retry settling alone is not J4.b.
+    if (fault === 'response-lost' && savedSessions.size !== 2) return hold('J4.b needs the original take and exactly one distinct repeat');
     for (const e of entries) {
         if (e.kind === 'save' || e.kind === 'retry-intent') continue;
         if (e.decision !== 'forwarded' || e.upstreamStarted !== true || e.terminal?.attempt !== e.attempt || e.terminal.backendConfirmed !== true)
@@ -240,7 +278,7 @@ function j4aSaveWitness({ dir, now = Date.now, fault: saveFault } = {}) {
         const held = SAVE_ROWS.map((id) => ({ id, result: 'HOLD', detail: { parentSaveWitness: v.reason } }));
         return { ...result, assertions: [...(Array.isArray(result.assertions) ? result.assertions : []), ...held], j4aSaveWitness: witness };
     }
-    return Object.freeze({ commandRunner, verifier, observeTakes, gate, verdict });
+    return Object.freeze({ fault: saveFault, commandRunner, verifier, observeTakes, gate, verdict });
 }
 
 module.exports = { SAVE_FAULTS, SAVE_ROWS, SCHEMA, decideSavePath, decideTakes, j4aSaveWitness, parseJournal, supervisorClose };

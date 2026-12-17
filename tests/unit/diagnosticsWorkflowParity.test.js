@@ -17,14 +17,14 @@ describe('read-only diagnostics consolidation', () => {
     it('retains exact proof steps and per-job environment, permissions and outputs', () => {
         expect(Object.keys(active.on)).toEqual(['workflow_dispatch']);
         expect(existsSync('.github/workflows/cloud-test.yml')).toBe(true);
-        expect(existsSync('product_release/archive/workflows/cloud-test.yml')).toBe(false);
+        expect(existsSync('product_release/evidence/retained/workflow-contracts/cloud-test.yml')).toBe(false);
         expect(active.permissions).toEqual({ contents: 'read' });
         expect(active.on.workflow_dispatch.inputs.check.options).toEqual([...checks, 'merge-train-plan']);
         expect(Object.keys(active.on.workflow_dispatch.inputs).length).toBeLessThanOrEqual(25);
         expect(Object.keys(active.jobs)).toEqual(['verify-selection', ...checks, 'merge-train-plan']);
         for (const check of checks) {
             expect(existsSync('.github/workflows/' + check + '.yml')).toBe(false);
-            const old = read('product_release/archive/workflows/' + check + '.yml');
+            const old = read('product_release/evidence/retained/workflow-contracts/' + check + '.yml');
             expect(old.permissions).toEqual(active.permissions);
             const [[label, definition]] = Object.entries(old.jobs);
             const expected = JSON.parse(JSON.stringify(definition)

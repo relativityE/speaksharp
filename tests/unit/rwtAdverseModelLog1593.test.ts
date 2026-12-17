@@ -100,10 +100,11 @@ describe('the fault counts only its own attempt\'s failures, armed before induct
         // `setOffline(true)` (its scripted cases in rwtAdverseRecovery.test.ts prove that order); the journey's armFault arms here.
         const offline = spec.indexOf('await runBetweenFilesFault({');
         const armBeforeRoute = spec.lastIndexOf('fault.armFault();', route);
-        const armForOffline = spec.indexOf('armFault: () => { watch.setFaultPhase(true); fault.armFault(); transfer.armFault(); },', offline);
+        const offlineBody = spec.slice(offline);
+        const armForOffline = offlineBody.search(/armFault: \(\) => \{[^}]*watch\.setFaultPhase\(true\); fault\.armFault\(\); transfer\.armFault\(\);\s*\},/);
         expect(armBeforeRoute).toBeGreaterThan(-1);
         expect(offline).toBeGreaterThan(route);
-        expect(armForOffline).toBeGreaterThan(offline);
+        expect(armForOffline).toBeGreaterThan(0);
         const press = spec.indexOf("await pressCaptureControl(page, ['mic-download'], { beforeClick: () => gate.confirm() });", route);
         expect(press).toBeGreaterThan(route);
         expect(spec.lastIndexOf('fault.startAttempt();', press)).toBeGreaterThan(route);

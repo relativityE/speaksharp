@@ -19,6 +19,15 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
+  // J6: execute the exact migration and the read-only catalog postflight in PGlite, not a live database.
+  Object.freeze({consumer:'tests/unit/appInstanceReloadGraceMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261215170000_app_instance_reload_grace_j6.sql',
+      'scripts/app-instance-reload-handoff-db-postflight.sql'])}),
+  // #2223 (J7.c): execute the exact owner-lock migration and its read-only pre/postflight in PGlite over the exact #1811 fence
+  // migration, each refusing the opposite state; the native lock races run in the full-chain proof workflow. No live database.
+  Object.freeze({consumer:'tests/unit/feedbackFenceOpenLockMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261216190000_feedback_fence_open_owner_lock.sql',
+      'scripts/feedback-fence-open-lock-db-preflight.sql','scripts/feedback-fence-open-lock-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),
@@ -777,7 +786,39 @@ const coachingRetiredSttScriptsProfiles = coachingAppInstanceProfiles.map(item =
 const coachingArchiveAndRetiredSttProfiles = coachingAppInstanceProfiles.map(item => ({
   ...item, files: {...item.files, 'package.json': '1fb5e31b46548299319dfa5e869c25a82ce1f4cf7cc3b8d1bd00501ed24291e3'},
 }));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles];
+// #2172 (R8) adds only network-boundary privacy cases to the coaching handler test. Admit those exact test bytes on the
+// current manifest layer; the reviewed handler, providers, approved selections, lockfile and synthetic-only permissions
+// (GEMINI_API_KEY only) are unchanged.
+const coachingR8PrivacyBoundaryProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: 'e599364d22a530ead5b2abeec86166e99396467c86e687b9b74b394206c42820'},
+}));
+// R9 #2173 adds one handler-test case (an Auto move to Claude answers and saves the same take). Only the test bytes move: the
+// handler, closure, approved selections, manifest, lockfile and synthetic-only permissions are the exact current layer's.
+const coachingSameTakeFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: 'd6daf61cca06e9ef30d74dc55566260ac3d373b0c857dcb7926312b8fffcac60'},
+}));
+// Combined R8 privacy and R9 same-take fallback cases. Admit only the integrated test bytes; keep reviewed permissions unchanged.
+const coachingPrivacyAndFallbackProfiles = coachingArchiveAndRetiredSttProfiles.map(item => ({
+  ...item, files: {...item.files, [coachingTest]: '835156fe2c44160786b643e75e17210f9f3644476b703034f9b18ec311ac3ea7'},
+}));
+// #2169 adds exact lower-bound and unavailable-filler handling. Only the reviewed handler, tests and wire fixture
+// changed. Inherit the existing selection, closure, lockfile and synthetic-only permission policy without alteration.
+const coachingFillerEvidenceProfiles = coachingPrivacyAndFallbackProfiles.map(item => ({
+  ...item, files: {...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts': '12ac9df73286b75585d7ad2abb692d94e27dd1ec398465860fcebe023a39428e',
+    [coachingTest]: '4504c19fa5d02bd88501f8152b1e0dafa8c27ad75d178a2690188eb30ffe3488',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json': '362c2d19809892a464a269cc0008e2432016a33909afd35845b12530897eab06',
+  },
+}));
+// Vite security update: admit this exact manifest/lock pair for the otherwise identical synthetic coaching profile.
+// Keep prior profiles and every coaching import, selection and permission pin unchanged.
+const coachingViteSecurityProfiles = coachingFillerEvidenceProfiles.map(item => ({
+  ...item, files: {...item.files,
+    'package.json': 'd3eb5988b76eb431d681514dc691990e182374d0db3b6c74f3447a683f656e46',
+    'pnpm-lock.yaml': 'e3c389e0d0c66ef8a5b8cfeecf85c2338ae5e97e83b168f34a1ac28f98176cf0',
+  },
+}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

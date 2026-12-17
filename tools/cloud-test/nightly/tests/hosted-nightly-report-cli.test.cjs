@@ -140,3 +140,17 @@ test('J1.e records generic copy as FAIL and unreached assertions as NOT RUN',asy
     assert.match(renderHostedNightlySummary(v),/Subscribe message before payment wall: FAIL/);
     assert.match(renderHostedNightlySummary(v),/Payment wall after sign-in: NOT RUN/);
 });
+test('#10: a non-PASS J8 leg names its first fixed reason label; free text and unknown labels never reach the report',async t=>{
+    const {J8_REASON_CODES}=require('../j8-receipt-mapping.cjs');
+    const SAFE_REASON=/^[a-z][a-z0-9-]{0,79}$/;
+    assert.ok(J8_REASON_CODES.every(c=>SAFE_REASON.test(c)));
+    const f=await fixture(t);
+    await f.write('nightly-coaching-J8-126-1','nightly-j8-disposition.json',{binding,executed:true,admitted:true,qualification:'nightly-only',
+        stop:false,executedLegs:['J8.a','J8.b','J8.c'],legs:{'J8.a':'FAIL','J8.b':'HOLD','J8.c':'PASS'},
+        legReasons:{'J8.a':['readback-missing','receipt-step-failed'],'J8.b':['free text a@b.example','not-a-label'],'J8.c':['readback-missing']}});
+    const v=await reportFromHostedArtifacts({root:f.root,binding});
+    const sub=id=>v.journeys.find(j=>j.journey==='J8').subtests.find(s=>s.id===id);
+    assert.deepEqual(['J8.a','J8.b','J8.c'].map(id=>[sub(id).outcome,sub(id).reason]),[
+        ['FAIL','receipt-step-failed'],['HOLD','named-browser-check-observed'],['PASS','named-browser-check-observed']]);
+    assert.ok(!JSON.stringify(v).includes('example')&&!JSON.stringify(v).includes('not-a-label'));
+});

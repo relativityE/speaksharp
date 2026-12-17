@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const wf = readFileSync('product_release/archive/workflows/account-deletion-local-stack.yml', 'utf8');
-const billing = readFileSync('product_release/archive/workflows/billing-local-stack-journey.yml', 'utf8');
+const wf = readFileSync('product_release/evidence/retained/workflow-contracts/account-deletion-local-stack.yml', 'utf8');
+const billing = readFileSync('product_release/evidence/retained/workflow-contracts/billing-local-stack-journey.yml', 'utf8');
 const at = (needle: string) => { const i = wf.indexOf(needle); if (i < 0) throw new Error(`missing in the workflow: ${needle}`); return i; };
 
 describe('account deletion local-stack workflow', () => {
@@ -57,7 +57,12 @@ describe('consolidated nightly TEST callers retain the manual boundary', () => {
     it('keeps manual approval and uses the existing main-only credentials for exact, guarded reuse', () => {
         const active = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
         expect(active).toContain("inputs.nightly_sandbox_scope == '' && 'billing-local-stack' || 'trusted-main-credentials'");
-        expect(active.indexOf('Prove the exact nightly TEST lane before exposing any Stripe key')).toBeLessThan(active.indexOf('STRIPE_TEST_SECRET_KEY:'));
+        // The workflow_call header only declares the secret NAME (optional, no value); exposure happens in jobs, and
+        // no job step may hold the Stripe key before the nightly admission proof.
+        expect(active).toMatch(/\n {4}secrets:\n {6}STRIPE_TEST_SECRET_KEY:\n {8}required: false\n/);
+        const jobs = active.slice(active.indexOf('\njobs:\n'));
+        expect(jobs.indexOf('Prove the exact nightly TEST lane before exposing any Stripe key')).toBeGreaterThan(0);
+        expect(jobs.indexOf('Prove the exact nightly TEST lane before exposing any Stripe key')).toBeLessThan(jobs.indexOf('STRIPE_TEST_SECRET_KEY:'));
         expect(active.match(/\(github\.event_name == 'schedule' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.nightly_kickoff_mode == 'full-once' && inputs\.nightly_manual_state_commit != ''\)\) && github\.run_attempt == '1'/g)).toHaveLength(2);
         expect(active).toContain("inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_value_loop' && secrets.GEMINI_API_KEY");
         expect(active).not.toContain('secrets.STRIPE_SECRET_KEY');

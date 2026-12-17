@@ -13,9 +13,14 @@ const notify = () => {
     }
 };
 
+/**
+ * R3 #2176 (Sam, #2187): the repeat target is the take's saved action, hashed under this criterion. A reference stored
+ * under the earlier AI-sentence criterion no longer matches any target and reads as unavailable.
+ */
+export const REPEAT_TARGET_CRITERION = 'repeat_saved_action_v1';
 export interface RepeatTargetReference {
     version: 1;
-    criterion: 'repeat_cached_instruction_v1';
+    criterion: typeof REPEAT_TARGET_CRITERION;
     product: 'open_mic' | 'focus_points';
     instructionHash: string;
     focus?: { projectId: string; briefId: string; setHash: string };
@@ -28,7 +33,7 @@ const digest = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{
 export function sanitizeRepeatTarget(value: unknown): RepeatTargetReference | UnavailableReference | undefined {
     if (value === undefined) return undefined;
     const v = value as Partial<RepeatTargetReference> | null;
-    if (!v || v.version !== 1 || v.criterion !== 'repeat_cached_instruction_v1' || !digest(v.instructionHash)
+    if (!v || v.version !== 1 || v.criterion !== REPEAT_TARGET_CRITERION || !digest(v.instructionHash)
         || (v.product !== 'open_mic' && v.product !== 'focus_points')) return { version: 'unavailable' };
     if (v.product === 'open_mic') return { version: 1, criterion: v.criterion, product: v.product, instructionHash: v.instructionHash };
     if (!v.focus || !identity(v.focus.projectId) || !identity(v.focus.briefId) || !digest(v.focus.setHash)) return { version: 'unavailable' };

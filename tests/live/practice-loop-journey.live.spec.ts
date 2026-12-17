@@ -513,9 +513,11 @@ test.describe('#1437 — Practice Loop journey on canonical Production', () => {
                 return counted;
             };
             const whatWentWell = await visibleNonEmptyPhrase('What went well');
-            // S-12b: the fix sits in the signature `TRY THIS NEXT RUN` block — the same one-imperative-sentence
-            // slot the review keeps when a verdict arrives. The 1+1 contract is unchanged: one strength, one fix.
-            const whatToImprove = await visibleNonEmptyPhrase('Try this next run');
+            // S-12b: the fix sits in the signature block. The 1+1 contract is unchanged: one strength, one fix.
+            // R3 #2176 / #2187: the one fix is the take's saved measurable action under "Try this next run" when it has one
+            // (the AI's own step is then not shown), and otherwise the AI's step under "Coach’s note". A build served before
+            // R3 shows the AI's step under "Try this next run".
+            const whatToImprove = (await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'));
 
             const savedSessionId = await page.evaluate(
                 () => document.documentElement.getAttribute('data-session-persisted-id'),

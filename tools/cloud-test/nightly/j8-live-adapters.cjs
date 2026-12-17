@@ -169,9 +169,20 @@ async function drainTagged(tag, { list = scanTaggedPids, kill = (pid) => process
  */
 function spawnRunner({ drain = drainTagged, newTag = () => require('node:crypto').randomUUID(), closeGraceMs = CLOSE_GRACE_MS,
     spawn = require('node:child_process').spawn, stderr = 'inherit' } = {}) {
+    // 'capture' keeps stderr in memory for the caller to classify; it is never written anywhere by this runner.
+    const capture = stderr === 'capture';
     return (command, args, { env, cwd, timeout }) => new Promise((resolve) => {
         const tag = newTag();
         let stdout = '';
+        let errText = '';
+        let errClosed = !capture;
+        let onErrClosed = () => {};
+        // Bounded like stdout: a grandchild holding stderr open delays classification by at most the grace period.
+        const errEnd = () => new Promise((done) => {
+            if (errClosed) { done(); return; }
+            const grace = setTimeout(done, closeGraceMs);
+            onErrClosed = () => { clearTimeout(grace); done(); };
+        });
         let timedOut = false;
         let settling = false;
         let child;
@@ -192,11 +203,13 @@ function spawnRunner({ drain = drainTagged, newTag = () => require('node:crypto'
                 .then(async (drained) => {
                     const eof = await endOfFile();
                     if (!eof) { try { child.stdout.destroy(); } catch { /* already closed */ } }
-                    resolve({ status: timedOut ? null : status, stdout, timedOut, drained: drained && eof });
+                    if (capture) { await errEnd(); try { child.stderr.destroy(); } catch { /* already closed */ } }
+                    resolve({ status: timedOut ? null : status, stdout, timedOut, drained: drained && eof,
+                        ...(capture ? { stderr: errText, spawned: Boolean(child?.pid) } : {}) });
                 });
         };
-        try { child = spawn(command, args, { env: { ...env, [PROC_TAG_ENV]: tag }, cwd, stdio: ['ignore', 'pipe', stderr], detached: true }); }
-        catch { closed = true; settle(null); return; }
+        try { child = spawn(command, args, { env: { ...env, [PROC_TAG_ENV]: tag }, cwd, stdio: ['ignore', 'pipe', capture ? 'pipe' : stderr], detached: true }); }
+        catch { closed = true; errClosed = true; settle(null); return; }
         // Only while the child is alive is its pid its group's id, so the group is killed only here; then the tag decides.
         timer = setTimeout(() => {
             timedOut = true;
@@ -206,7 +219,13 @@ function spawnRunner({ drain = drainTagged, newTag = () => require('node:crypto'
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', (d) => { if (stdout.length < 16 * 1024 * 1024) stdout += d; });
         child.stdout.on('close', pipeClosed);
-        child.on('error', () => { if (!child.pid) closed = true; settle(null); });
+        if (capture) {
+            child.stderr.setEncoding('utf8');
+            child.stderr.on('data', (d) => { if (errText.length < 1024 * 1024) errText += d; });
+            child.stderr.on('error', () => { /* a lost diagnostic stream never changes the result */ });
+            child.stderr.on('close', () => { errClosed = true; onErrClosed(); });
+        }
+        child.on('error', () => { if (!child.pid) { closed = true; errClosed = true; } settle(null); });
         child.on('exit', (code) => settle(typeof code === 'number' ? code : null));
     });
 }

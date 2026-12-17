@@ -99,7 +99,7 @@ describe('account-closure-only: main-gated, exactly one function, post-129 ledge
   const jqFile = (file, args, input) => execFileSync('jq', [...args, '-f', resolve(process.cwd(), file)], { encoding: 'utf8', input });
 
   it('is a separate, exactly confirmed production-release operation that never enables the ten-function path', () => {
-    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'account-closure-only', 'enable-coaching-readiness', 'claude-test-grant']);
+    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'account-closure-only', 'enable-coaching-readiness', 'claude-test-grant', 'coaching-only']);
     const caller = release.jobs['release-account-closure'];
     expect(caller.uses).toBe('./.github/workflows/deploy-supabase-migrations.yml');
     expect(caller.with).toMatchObject({ operation: 'account-closure-only', deploy_edge_functions: false, deploy_production: true });
@@ -309,5 +309,13 @@ describe('coaching readiness flag release', () => {
     const refused = run({ mutation: '1' });
     expect(refused.status).not.toBe(0);
     expect(refused.stdout.match(/supabase:/g)).toHaveLength(1);
+  });
+});
+
+
+describe('coaching-only deliberate release', () => {
+  it('passes isolated routing, roster and receipt tests with no live service', () => {
+    const result = spawnSync(process.execPath, ['--test', 'tests/release/coaching-only.test.mjs'], { encoding: 'utf8' });
+    expect(result.status === 0 ? 'pass' : result.stderr + result.stdout).toBe('pass');
   });
 });

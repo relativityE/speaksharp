@@ -114,3 +114,22 @@ test('no bound capability, or a domain that is not the configured one: refused b
     const cap = { send: async () => ({}), createAccount: async () => ({}) };
     assert.throws(() => j4aGuardedRoutes(cap, { identity, domain: 'example.com', configuredDomain: 'other.com', factory: async () => ({}) }), /not fixed to the configured test domain/);
 });
+
+// Sam, 15 Dec: AHT-06 (J4.b) runs the same supervised path. Its leg comes from the bound case alone (j4-cases.cjs).
+test('AHT-06: the parent reserves and creates under J4.b, never J4.a; an unknown case touches nothing', async (t) => {
+    const j4b = Object.freeze({ ...identity, caseId: 'AHT-06' });
+    const nightly = boundedNightly();
+    const ports = portPair();
+    t.after(ports.close);
+    const parent = attachParentChannel({ port: ports.parent, identity: j4b, nightly });
+    const cap = await connectChildChannel({ port: ports.child, identity: j4b, timeoutMs: 2000 });
+    assert.match(await parent.bound, /^[a-f0-9]{64}$/);
+    const routes = j4aGuardedRoutes(cap, { identity: j4b, domain: 'example.com', configuredDomain: 'example.com', factory: async () => ({ uid: 'u-1' }) });
+    assert.equal((await routes.signUp({})).created, true);
+    assert.deepEqual(nightly.records.map((r) => r.leg), ['J4.b']);
+    for (const caseId of ['AHT-07', undefined]) {
+        assert.throws(() => j4aGuardedRoutes(cap, { identity: { ...identity, caseId }, domain: 'example.com', configuredDomain: 'example.com', factory: async () => ({}) }),
+            { code: 'NOT_RUN' }, String(caseId));
+        assert.throws(() => attachParentChannel({ port: ports.parent, identity: { ...identity, caseId }, nightly }), /J4A_BINDING_INVALID|J4_CASE_UNKNOWN/);
+    }
+});

@@ -74,3 +74,22 @@ test('missing installed ports or mismatched source never launches, and unproven 
     assert.equal(failed.legs['J5.b'].outcome,'FAIL');
     assert.match(failed.stop,/cleanup not proven/);
 });
+
+// Sam, 15 Dec: hosted J7.b/c need the take-witness port before any launch; a missing or unusable port launches nothing.
+test('hosted J7.b/c: no usable take-witness port means no reservation and no browser launch; other legs are unchanged',async t=>{
+    for (const id of ['J7.b','J7.c']) {
+        const f=await fixture(t,id);
+        const r=await runHostedOrdinary(f.input);
+        assert.equal(r.reason,'hosted-take-witness-port-missing',id);
+        assert.equal(r.admitted,false,id);
+        assert.deepEqual(f.calls,[],id);
+        const bad=await fixture(t,id);
+        const unusable=await runHostedOrdinary({...bad.input,ports:{...bad.input.ports,takeWitness:{stamp:'x',dir:'relative',admin:null,pause:null}}});
+        assert.notEqual(unusable.executed,true,id);
+        assert.ok(!bad.calls.some(c=>c.startsWith('browser ')),`${id}: ${bad.calls}`);
+    }
+    // Control: a leg outside the blocked phase still launches without the port.
+    const j5=await fixture(t,'J5.c');
+    assert.equal((await runHostedOrdinary(j5.input)).legs['J5.c'].outcome,'PASS');
+    assert.deepEqual(j5.calls,['reserve J5.c','browser J5.c','settle J5.c']);
+});

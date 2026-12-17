@@ -8,7 +8,10 @@ const {isDeepStrictEqual} = require('node:util');
 const {approvedAdminOrigin} = require('./j4a-nightly-entry.cjs');
 const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-sequence.cjs');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
+const {ordinaryBrowserBudgetMs} = require('./ordinary-browser-budget.cjs');
 const {admittedCoachingPlan}=require('./hosted-coaching-plan.cjs');
+const {BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_WITNESSED_FILE, WITNESS_LABELS, reservedOwner, sealTakeWitness, watchTakeHandoff,
+    witnessNoTakeWhileBlocked, witnessOneSavedTake} = require('./ordinary-take-witness.cjs');
 
 const REPOSITORY = 'relativityE/speaksharp';
 const WORKFLOW = `${REPOSITORY}/.github/workflows/nightly-node.yml@refs/heads/main`;
@@ -17,11 +20,48 @@ const DOMAIN = /^(?:[a-z0-9-]{1,63}\.)+[a-z]{2,16}$/;
 const MAX_BYTES = 1024 * 1024;
 const failure = (reason) => ({admitted:false, reason, files:null});
 
-const runQuietly = spawnRunner({stderr:'ignore'});
-async function runBrowser({args, cwd, env, timeout=450_000}) {
-    // Use the existing process-tree drain and never emit browser output.
-    const result = await runQuietly(args[0],args.slice(1),{cwd,env,timeout});
-    return {code:result.status,drained:result.drained};
+// Stderr is captured in memory only so it can be classified (Playwright reports config and module failures there).
+const runQuietly = spawnRunner({stderr:'capture'});
+/**
+ * A fixed, content-free category for the browser's own output. The output itself is never kept, echoed or uploaded:
+ * only one of these slugs leaves this function, so a failed launch can say *why* without exposing a transcript,
+ * address or credential. Order matters: the most specific cause wins.
+ */
+const OUTPUT_CLASSES = Object.freeze([
+    ['blocked-setup', /BLOCKED_SETUP/],
+    ['no-tests-found', /No tests found/i],
+    ['browser-launch-failed', /browserType\.launch|Executable doesn't exist|Failed to launch/i],
+    ['timeout', /Timeout \d+ms exceeded|Test timeout of \d+ms exceeded/i],
+    ['config-or-module-error', /Cannot find module|Error loading config|SyntaxError|ERR_MODULE_NOT_FOUND/],
+    ['test-failed', /^\s*\d+ failed\b/m],
+    ['test-passed', /^\s*\d+ passed\b/m],
+]);
+const OUTPUT_CLASS_SET = new Set([...OUTPUT_CLASSES.map(([name]) => name), 'no-output', 'unclassified']);
+function classifyBrowserOutput(text) {
+    if (typeof text !== 'string' || !text.trim()) return 'no-output';
+    for (const [name, pattern] of OUTPUT_CLASSES) if (pattern.test(text)) return name;
+    return 'unclassified';
+}
+function makeRunBrowser(run) {
+    return async function runBrowser({args, cwd, env, timeout=450_000}) {
+        // Use the existing process-tree drain and never emit browser output; keep only its category.
+        const result = await run(args[0],args.slice(1),{cwd,env,timeout});
+        const text = [result?.stdout, result?.stderr].filter(t => typeof t === 'string' && t).join('\n');
+        return {code:result?.status,drained:result?.drained,timedOut:result?.timedOut===true,spawned:result?.spawned===true,
+            outputClass:classifyBrowserOutput(text)};
+    };
+}
+const runBrowser = makeRunBrowser(runQuietly);
+/** Content-free facts about one launch: integers, booleans and a known category only. */
+function launchFacts(result, ms) {
+    return Object.freeze({
+        // Only a launcher that confirms the process was created can claim it spawned.
+        spawned:result?.spawned === true,
+        exitCode:Number.isInteger(result?.code) ? result.code : null,
+        timedOut:result?.timedOut === true,
+        ms:Number.isInteger(ms) && ms >= 0 ? ms : null,
+        outputClass:OUTPUT_CLASS_SET.has(result?.outputClass) ? result.outputClass : 'unclassified',
+    });
 }
 
 async function readExactReceipt(dir, expected, servedSha) {
@@ -45,7 +85,7 @@ async function readExactReceipt(dir, expected, servedSha) {
  * independently reviewed authorization and an atomic, once-only budget reservation.
  */
 async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, jobEnv = {}, readAdmission, readServedSha,
-    reserve, coaching, launch = runBrowser } = {}) {
+    reserve, coaching, takeWitness, launch = runBrowser } = {}) {
     const plan=coaching?.plan;
     const reservation=coaching?.reservation;
     const exactCoaching=!!plan&&plan.launcher==='protected-browser'&&
@@ -61,7 +101,10 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             '--project=deployed-live-chromium','--reporter=line','--workers=1','--retries=0','--forbid-only']
         : ordinaryBrowserCommand(dispatchId);
     const dispatch = DISPATCHES.find(d => d.id === dispatchId);
-    if (!args || !dispatch || !SHA.test(servedSha ?? '') || !SHA.test(occurrence?.sha ?? '') ||
+    // The coaching path keeps its reviewed 28-minute budget; an ordinary leg launches only with its own reviewed budget,
+    // which outlasts the spec's test.setTimeout so Playwright's timeout and the spec's cleanup fire first (12-12 J7.a).
+    const timeout = exactCoaching ? 28*60_000 : ordinaryBrowserBudgetMs(dispatchId);
+    if (!args || !dispatch || !Number.isInteger(timeout) || !SHA.test(servedSha ?? '') || !SHA.test(occurrence?.sha ?? '') ||
         occurrence?.repo !== REPOSITORY || occurrence?.workflow !== '.github/workflows/nightly-node.yml' ||
         (occurrence?.name !== 'schedule'&&!isVerifiedManualRuntime(occurrence,servedSha)) || occurrence?.ref !== 'refs/heads/main' || occurrence.refProtected !== true ||
         occurrence.attempt !== 1 || !/^[1-9]\d{0,15}$/.test(occurrence.runId ?? '') ||
@@ -72,7 +115,14 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     const identity = Object.freeze({
         runId:occurrence.runId, attempt:1, orchestrationSha:occurrence.sha, servedSha, dispatchId,
     });
-    let env, dir;
+    // Optional and evidence-only (ordinary-take-witness.cjs): the parent's own look at the leg's saved take before the test
+    // deletes its account. Only a leg with a reviewed witness may carry one, never the coaching path; anything else is refused
+    // before any admission. It adds two values to the child and one field to the result, and changes no other outcome.
+    const witnessing = takeWitness !== undefined;
+    if (witnessing && (exactCoaching || !Object.hasOwn(WITNESS_LABELS, dispatchId) || !/^\d{13}$/.test(takeWitness?.stamp ?? '') ||
+        !path.isAbsolute(takeWitness.dir ?? '') || typeof takeWitness.admin?.from !== 'function' ||
+        typeof takeWitness.pause !== 'function')) return failure('run-owned-browser-input-unverified');
+    let env, dir, reserved = null;
     try {
         const reviewed = await readAdmission(identity);
         const domain = jobEnv.LIVE_TEST_EMAIL_DOMAIN;
@@ -102,28 +152,58 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
                 ['RWT_PRIVATE_EVIDENCE_DIR','RWT_J1D_RUNNER_ADMISSION','RWT_J1D_LEG'].includes(k)&&typeof v==='string')):{}),
             RWT_RUN_SCOPE:'diagnostic', VITE_USE_LIVE_DB:'true', VITE_SKIP_MSW:'true',
         };
+        if (witnessing) {
+            // The one address this leg may sign up with, fixed here from the same run values the child is given below, so the
+            // parent finds the account from its own reservation and never from anything the child writes.
+            reserved = reservedOwner({ label:WITNESS_LABELS[dispatchId], stamp:takeWitness.stamp, runId:occurrence.runId, attempt:'1',
+                domain, repository:REPOSITORY, workflow:WORKFLOW });
+            if (!reserved) return failure('run-owned-browser-input-unverified');
+            env.RWT_NIGHTLY_ACCOUNT_STAMP = takeWitness.stamp;
+            env.RWT_NIGHTLY_HANDOFF_DIR = takeWitness.dir;
+        }
         if (await readServedSha() !== servedSha) return failure('run-owned-browser-serving-drift');
         if (await reserve(identity) !== true) return failure('run-owned-browser-reservation-refused');
     } catch { return failure('run-owned-browser-admission-unreadable'); }
+    let launchInfo;
+    // Every outcome after the spawn carries the launch facts, so a refusal can be told apart on the hosted runner.
+    const after = (reason) => ({ ...failure(reason), admitted:true, ...(launchInfo ? {launch:launchInfo} : {}) });
     try {
-        const result = await launch({args,cwd,env,...(exactCoaching?{timeout:28*60_000}:{})});
-        if (await readServedSha() !== servedSha) return { ...failure('run-owned-browser-serving-drift'), admitted:true };
-        if (result?.drained !== true) return { ...failure('run-owned-browser-process-tree-unverified'), admitted:true };
-        if (![0,1].includes(result?.code)) return { ...failure('run-owned-browser-ended-without-proof'), admitted:true };
+        const started = Date.now();
+        // The watcher lives only while the browser does. It can never fail or delay the launch: its error is no handoff.
+        let ended = false;
+        const watching = !witnessing ? null : watchTakeHandoff({ dir:takeWitness.dir, done:()=>ended, wait:takeWitness.pause,
+            witness:()=>witnessOneSavedTake({ admin:takeWitness.admin, reserved, pause:takeWitness.pause }) }).catch(()=>null);
+        // J7.b/c: the parent's own zero, read while the download is still blocked and before the test may start recovery.
+        const blockedPhase = witnessing && BLOCKED_PHASE_LEGS.includes(dispatchId);
+        const watchingBlocked = !blockedPhase ? null : watchTakeHandoff({ dir:takeWitness.dir, done:()=>ended, wait:takeWitness.pause,
+            files:{ ready:BLOCKED_FILE, witnessed:BLOCKED_WITNESSED_FILE },
+            witness:()=>witnessNoTakeWhileBlocked({ admin:takeWitness.admin, reserved, pause:takeWitness.pause }) }).catch(()=>null);
+        let result;
+        try { result = await launch({args,cwd,env,timeout}); }
+        finally { ended = true; }
+        launchInfo = launchFacts(result, Date.now() - started);
+        const witnessed = witnessing ? sealTakeWitness({ dispatchId, runId:occurrence.runId, attempt:1, servedSha,
+            sourceSha:occurrence.sha }, await watching) : undefined;
+        const blockedWitnessed = blockedPhase ? sealTakeWitness({ dispatchId, runId:occurrence.runId, attempt:1, servedSha,
+            sourceSha:occurrence.sha }, await watchingBlocked, 'no_take_while_blocked') : undefined;
+        if (await readServedSha() !== servedSha) return after('run-owned-browser-serving-drift');
+        if (result?.drained !== true) return after('run-owned-browser-process-tree-unverified');
+        if (![0,1].includes(result?.code)) return after('run-owned-browser-ended-without-proof');
         if (!(await fs.lstat(path.dirname(dir))).isDirectory() || !(await fs.lstat(dir)).isDirectory())
-            return { ...failure('run-owned-browser-receipt-unverified'), admitted:true };
+            return after('run-owned-browser-receipt-unverified');
         const names = Object.keys(dispatch.suites).map(suite=>suite+'.receipt.json');
         const receipts = (await fs.readdir(dir)).filter(name=>name.endsWith('.receipt.json'));
-        if (!isDeepStrictEqual(receipts.sort(),names.sort())) return { ...failure('run-owned-browser-receipt-set-mismatch'), admitted:true };
+        if (!isDeepStrictEqual(receipts.sort(),names.sort())) return after('run-owned-browser-receipt-set-mismatch');
         const files = new Map();
         for (const name of names) {
             const raw = await readExactReceipt(dir,name,servedSha);
-            if (!raw) return { ...failure('run-owned-browser-receipt-unverified'), admitted:true };
+            if (!raw) return after('run-owned-browser-receipt-unverified');
             files.set(name,raw);
         }
         // Exit 1 is not itself the product verdict. Let the caller require a passing cleanup row and a verified readback.
-        return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files};
-    } catch { return { ...failure('run-owned-browser-receipt-unreadable'), admitted:true }; }
+        return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files, launch:launchInfo,
+            ...(witnessing ? {takeWitness:witnessed} : {}), ...(blockedPhase ? {blockedWitness:blockedWitnessed} : {})};
+    } catch { return after('run-owned-browser-receipt-unreadable'); }
 }
 
-module.exports = { executeRunOwnedBrowser };
+module.exports = { classifyBrowserOutput, executeRunOwnedBrowser, makeRunBrowser };

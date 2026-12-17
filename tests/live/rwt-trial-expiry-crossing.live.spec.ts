@@ -115,6 +115,11 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
         'Your free trial has ended',
         'We could not confirm your access',
     ];
+    /**
+     * J1.e (PO option A): the exact saved take's dedicated notice comes first and names coaching and a subscription;
+     * Continue then leads to the wall, which signOutThenSignInFresh still judges. A wall seen first, or the notice and
+     * the wall visible together, is FAIL. The notice is not evidence for either server refusal probe.
+     */
     const captureCoachingScreen = async () => {
         const result = await page.waitForFunction(() => {
             const visible = (selector: string) => {
@@ -122,7 +127,9 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 return n instanceof HTMLElement && n.getClientRects().length > 0 ? n : null;
             };
             const wall = visible('[data-testid="trial-payment-wall"] h1')?.innerText.trim();
-            if (wall) return { screen: wall, wall: true };
+            const notice = visible('[data-testid="trial-coaching-subscribe-notice"]')?.innerText.trim();
+            if (notice) return { screen: notice, notice: true, wall: Boolean(wall) };
+            if (wall) return { screen: wall, notice: false, wall: true };
             const settledText = (selector: string) => {
                 const n = visible(selector);
                 return n && !n.closest('[data-testid="ai-suggestions-card"][data-lifecycle="pending"]')
@@ -130,17 +137,27 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
             };
             const screen = settledText('[data-testid="ai-suggestions-headline"]') ||
                 settledText('[data-testid="practice-loop-review-blocked"]');
-            if (screen) return { screen, wall: false };
+            if (screen) return { screen, notice: false, wall: false };
             // Do not read or upload the generated coaching text.
             return visible('[data-testid="ai-suggestions-card"][data-lifecycle="complete"] [data-testid="ai-suggestions-pair"]')
-                ? { screen: 'Coaching appeared after expiry', wall: false } : null;
+                ? { screen: 'Coaching appeared after expiry', notice: false, wall: false } : null;
         }, undefined, { timeout: 60_000 }).then(h => h.jsonValue()).catch(() => null);
         const seen = result?.screen ?? '';
-        const subscribe = !result?.wall && /(?:subscribe.{0,60}coach|coach.{0,60}subscribe)/i.test(seen);
+        const noticeCopy = /\bcoaching\b/i.test(seen) && /\bsubscription\b/i.test(seen);
         const known = feedbackCopy.find(copy => seen === copy);
-        if (subscribe) receipt.row('J1.e: subscribe message before wall', 'PASS', 'subscription message explicitly names coaching');
-        else if (result) receipt.row('J1.e: subscribe message before wall', 'FAIL',
-            known ? `Observed: ${known}` : 'Observed visible review or wall content without a subscribe-for-coaching message');
+        if (result?.notice && !result.wall && noticeCopy) {
+            receipt.row('J1.e: subscribe message before wall', 'PASS', 'dedicated notice names coaching and a subscription before the wall');
+        } else if (result) {
+            receipt.row('J1.e: subscribe message before wall', 'FAIL',
+                result.notice && result.wall ? 'Subscription notice and payment wall were visible together'
+                    : result.notice ? 'Subscription notice did not name coaching and a subscription'
+                        : known ? `Observed: ${known}` : 'Observed visible review or wall content without a subscribe-for-coaching message');
+        }
+        // Continue to the wall so the open-session wall check still runs after the notice.
+        if (result?.notice) {
+            await page.getByTestId('trial-coaching-subscribe-notice').getByRole('button', { name: 'Continue' })
+                .click({ timeout: 10_000 }).catch(() => undefined);
+        }
     };
     tap.attach(page);
     const watch = armWatchdog({ page, tap, profile: {}, label: suite, contexts: () => fresh ? [fresh] : [] });
