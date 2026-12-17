@@ -242,7 +242,8 @@ jobs:
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
         with:
-          install-native-deps: ${{ needs.scope.outputs.docs_only != 'true' && 'true' || 'false' }}
+          # Every draft runs the affected unit tests, docs-only included, and some of them load canvas/sharp.
+          install-native-deps: 'true'
           install-playwright: ${{ needs.scope.outputs.e2e_required }}
 
       - name: Validate Environment Variables
@@ -261,13 +262,7 @@ jobs:
           set -euo pipefail
           git diff --name-only --diff-filter=ACMR ${{ github.event.pull_request.base.sha }}...HEAD \
             | grep -E '\.(js|jsx|ts|tsx)$' > "$RUNNER_TEMP/changed-code.txt" || true
-          grep -E '(^|/)__tests__/|\.(test|spec)\.(js|jsx|ts|tsx)$' "$RUNNER_TEMP/changed-code.txt" \
-            > "$RUNNER_TEMP/changed-tests.txt" || true
-          # sources = code files that are NOT tests, so `vitest related` never re-runs a changed
-          # test file that the explicit step above already executed.
-          grep -vE '(^|/)__tests__/|\.(test|spec)\.(js|jsx|ts|tsx)$' "$RUNNER_TEMP/changed-code.txt" \
-            > "$RUNNER_TEMP/changed-sources.txt" || true
-          echo "changed code=$(wc -l < "$RUNNER_TEMP/changed-code.txt") tests=$(wc -l < "$RUNNER_TEMP/changed-tests.txt") sources=$(wc -l < "$RUNNER_TEMP/changed-sources.txt")"
+          echo "changed code=$(wc -l < "$RUNNER_TEMP/changed-code.txt")"
 
       - name: Lint Changed Files
         if: needs.scope.outputs.docs_only != 'true'
@@ -287,37 +282,26 @@ jobs:
             tests/config/documentationContract.test.ts tests/deps/docs-integrity.test.js \
             tests/release/tester-instructions.test.ts
 
-      - name: Directly Changed Test Files
-        if: needs.scope.outputs.docs_only != 'true'
+      # Draft feedback only (merge candidates run the complete suite in the full lane). `vitest related` saw only
+      # tests that IMPORT a changed file, and a docs-only draft ran only the three documentation contracts; tests
+      # that read changed files at run time (workflow, doc, migration and cloud-test contracts, repository scans,
+      # scripts run with spawn) were skipped. scripts/ci-draft-affected-tests.mjs also selects those, for every
+      # draft, and writes FULL (whole suite) when a file every test loads changes or when it cannot decide.
+      - name: Affected Unit Tests
         shell: bash
         env:
           VITEST_MAX_FORKS: '2'
         run: |
           set -euo pipefail
-          # `vitest related` selects tests that IMPORT a changed source file; it does not necessarily
-          # select a changed test file itself. Run those explicitly.
-          if [[ -s "$RUNNER_TEMP/changed-tests.txt" ]]; then
-            mapfile -t files < "$RUNNER_TEMP/changed-tests.txt"
-            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false \
-              --passWithNoTests "${files[@]}"
+          git diff --no-renames --name-only ${{ github.event.pull_request.base.sha }}...HEAD > "$RUNNER_TEMP/changed-all.txt"
+          node scripts/ci-draft-affected-tests.mjs "$RUNNER_TEMP/changed-all.txt" "$RUNNER_TEMP/affected-tests.txt"
+          if [[ "$(head -n 1 "$RUNNER_TEMP/affected-tests.txt")" == "FULL" ]]; then
+            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false
+          elif [[ -s "$RUNNER_TEMP/affected-tests.txt" ]]; then
+            mapfile -t files < "$RUNNER_TEMP/affected-tests.txt"
+            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false --passWithNoTests "${files[@]}"
           else
-            echo "No test files changed."
-          fi
-
-      - name: Related Unit Tests
-        if: needs.scope.outputs.docs_only != 'true'
-        shell: bash
-        env:
-          VITEST_MAX_FORKS: '2'
-        run: |
-          set -euo pipefail
-          if [[ -s "$RUNNER_TEMP/changed-sources.txt" ]]; then
-            mapfile -t files < "$RUNNER_TEMP/changed-sources.txt"
-            # --passWithNoTests: a changed file with no importing test must NOT fail the lane.
-            pnpm exec vitest related --run --config frontend/vitest.config.mjs \
-              --coverage.enabled=false --passWithNoTests "${files[@]}"
-          else
-            echo "No changed source files require related tests."
+            echo "No unit test can be affected by this change."
           fi
 
       - name: Build (frontend/e2e-affecting changes only)
@@ -1025,22 +1009,6 @@ jobs:
           echo "CT_CHROME=$chrome" >> "$GITHUB_ENV"
           echo "CT_BROWSER_RECEIPT=$receipt" >> "$GITHUB_ENV"
 
-      - name: Allow the owned offline-proof network namespace
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          unshare -rn true
-
-      - name: Generate same-job package proof for Python execution evidence
-        working-directory: tools/cloud-test
-        run: python3 -I scripts/generate_offline_proof.py --work "$RUNNER_TEMP/software-quality-proof-work" --proof-out "$RUNNER_TEMP/software-quality-proof.json"
-
-      - name: Bind package inputs for Python execution evidence
-        run: |
-          echo "CT_REQUIRE_INTEGRATION=1" >> "$GITHUB_ENV"
-          echo "CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/cloud-test.yml" >> "$GITHUB_ENV"
-          echo "CT_PROOF_FILE=$RUNNER_TEMP/software-quality-proof.json" >> "$GITHUB_ENV"
-          echo "CT_EXISTING_PDFJS_DIR=$GITHUB_WORKSPACE/tools/cloud-test/runner/node_modules/pdfjs-dist" >> "$GITHUB_ENV"
-
       - name: Prepare synthetic r15 proof cases when the package is present
         if: ${{ hashFiles('tools/cloud-test/scripts/proof_prep_cases.py') != '' }}
         env:
@@ -1059,6 +1027,68 @@ jobs:
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
+
+      - name: Bind pdfjs for native proof validation
+        run: echo "CT_EXISTING_PDFJS_DIR=$GITHUB_WORKSPACE/tools/cloud-test/runner/node_modules/pdfjs-dist" >> "$GITHUB_ENV"
+
+      - name: Begin fresh quality evidence attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { randomUUID } from 'node:crypto';
+          for (const name of ['software-quality.latest.json', 'software-quality-summary.latest.md', 'service-levels.latest.json', 'service-levels-summary.latest.md']) {
+            fs.rmSync(`product_release/evidence/${name}`, { force: true });
+          }
+          fs.appendFileSync(process.env.GITHUB_ENV, `SOFTWARE_QUALITY_INVOCATION=${randomUUID()}\n`);
+          NODE
+
+      - name: Resolve exact efficacy comparison base
+        env:
+          TEST_EFFICACY_BASE: ${{ needs.scope.outputs.comparison_base }}
+          TEST_EFFICACY_HEAD: ${{ needs.scope.outputs.comparison_head }}
+          TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TEST_EFFICACY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
+          SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const { appendFileSync } = await import('node:fs');
+          const { resolveCiComparison } = await import('./scripts/lib/testExecutionEvidence.mjs');
+          const { resolveVerifiedSquashComparison } = await import('./scripts/lib/ciManualSquashComparison.mjs');
+          const {base,head} = await resolveVerifiedSquashComparison(process.cwd()) ?? resolveCiComparison(process.cwd());
+          if (head !== process.env.TEST_EFFICACY_HEAD || base !== process.env.TEST_EFFICACY_BASE) {
+            throw new Error('Unbound scope/quality comparison');
+          }
+          appendFileSync(process.env.GITHUB_ENV, `TEST_EFFICACY_BASE=${base}\n`);
+          NODE
+
+      - name: Run changed native contracts once
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/write-native-execution-handoff.mjs --out "$RUNNER_TEMP/native-execution-handoff.json"
+          echo "NATIVE_EXECUTION_HANDOFF=$RUNNER_TEMP/native-execution-handoff.json" >> "$GITHUB_ENV"
+
+      - name: Allow the owned offline-proof network namespace
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn true
+
+      - name: Generate same-job package proof for Python execution evidence
+        working-directory: tools/cloud-test
+        run: python3 -I scripts/generate_offline_proof.py --work "$RUNNER_TEMP/software-quality-proof-work" --proof-out "$RUNNER_TEMP/software-quality-proof.json"
+
+      - name: Bind package inputs for Python execution evidence
+        run: |
+          echo "CT_REQUIRE_INTEGRATION=1" >> "$GITHUB_ENV"
+          echo "CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/cloud-test.yml" >> "$GITHUB_ENV"
+          echo "CT_PROOF_FILE=$RUNNER_TEMP/software-quality-proof.json" >> "$GITHUB_ENV"
+          echo "CT_EXISTING_PDFJS_DIR=$GITHUB_WORKSPACE/tools/cloud-test/runner/node_modules/pdfjs-dist" >> "$GITHUB_ENV"
 
       - name: Prove owned cold Deno conformance
         env:
@@ -1211,46 +1241,6 @@ jobs:
 
       - name: Verify Canonical Artifacts
         run: bash scripts/verify-artifacts.sh
-
-      # Generate and publish the qualified receipt only after every final assertion has succeeded.
-      # Failure diagnostics remain in the job log/HTML report; they can never resemble acceptance.
-      # Runs outside the candidate Node entrypoint, so even its syntax/import failure cannot
-      # leave old output in this job. This is freshness, not an independent security boundary.
-      - name: Begin fresh quality evidence attempt
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          import { randomUUID } from 'node:crypto';
-          for (const name of ['software-quality.latest.json', 'software-quality-summary.latest.md', 'service-levels.latest.json', 'service-levels-summary.latest.md']) {
-            fs.rmSync(`product_release/evidence/${name}`, { force: true });
-          }
-          fs.appendFileSync(process.env.GITHUB_ENV, `SOFTWARE_QUALITY_INVOCATION=${randomUUID()}\n`);
-          NODE
-
-      - name: Resolve exact efficacy comparison base
-        env:
-          TEST_EFFICACY_BASE: ${{ needs.scope.outputs.comparison_base }}
-          TEST_EFFICACY_HEAD: ${{ needs.scope.outputs.comparison_head }}
-          TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          TEST_EFFICACY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.number }}
-          SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --input-type=module <<'NODE'
-          const { appendFileSync } = await import('node:fs');
-          const { resolveCiComparison } = await import('./scripts/lib/testExecutionEvidence.mjs');
-          const { resolveVerifiedSquashComparison } = await import('./scripts/lib/ciManualSquashComparison.mjs');
-          const {base,head} = await resolveVerifiedSquashComparison(process.cwd()) ?? resolveCiComparison(process.cwd());
-          if (head !== process.env.TEST_EFFICACY_HEAD || base !== process.env.TEST_EFFICACY_BASE) {
-            throw new Error('Unbound scope/quality comparison');
-          }
-          appendFileSync(process.env.GITHUB_ENV, `TEST_EFFICACY_BASE=${base}\n`);
-          NODE
 
       - name: Generate qualified software quality evidence
         run: node scripts/write-software-quality-evidence.mjs

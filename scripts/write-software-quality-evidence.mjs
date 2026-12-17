@@ -243,7 +243,14 @@ try {
     return receipts;
   };
   evidence.testExecution = everyBatch(runVitestExecution);
-  evidence.nativeTestExecution=everyBatch(runNativeExecution);
+  // When the workflow handed over native evidence from its earlier job, re-check it here instead of executing it again.
+  const nativeHandoff=process.env.NATIVE_EXECUTION_HANDOFF;
+  if(nativeHandoff!==undefined&&!path.isAbsolute(nativeHandoff))throw new Error('NATIVE_EXECUTION_HANDOFF must be an absolute path');
+  if(nativeHandoff) {
+    const {readNativeHandoff,verifyNativeHandoff}=await import('./lib/nativeEvidenceHandoff.mjs');
+    evidence.nativeTestExecution=verifyNativeHandoff(readNativeHandoff(nativeHandoff),
+      {root:process.cwd(),expected:provenance,base:process.env.TEST_EFFICACY_BASE});
+  } else evidence.nativeTestExecution=everyBatch(runNativeExecution);
   evidence.pythonTestExecution=everyBatch(runPythonExecution);
   const changed=changedEvidencePaths(process.cwd(),process.env.TEST_EFFICACY_BASE);
   evidence.playwrightExecution=collectPlaywrightExecution({root:process.cwd(),expected:provenance,
