@@ -397,6 +397,51 @@ const ATTRIBUTION_BINDING = {
     check: savedTakesHaveOneVerifiedReceipt,
 } as const;
 
+/**
+ * #9 (J4.a, Sam 16 Dec) — THE FAULTED TAKE'S RETRY SAVE IS CORROBORATED BY EXACTLY ONE RECEIPT NAMING THAT TAKE.
+ *
+ * J4.a drops the take's first completion request; Retry Save then saves it through the full-save path, which emits a
+ * `retry_full_save` receipt naming the ORIGINAL take and no Stop `session_saved`. The run declares that one take
+ * (`expectedAttemptIds`); its own received `session_started` gives the take's boot, journey and ordinal; and exactly one
+ * verified `retry_full_save` receipt from that boot must name it on all four subject fields, as `savedTakesHaveOneVerifiedReceipt`
+ * matches a saved take. This is corroboration only: the save itself is proven by the parent's database witness, never here.
+ */
+export const retryFullSaveReceiptNamesTheDeclaredTake = (
+    rows: readonly DecodedTelemetryRow[],
+    context: QualificationStageContext = {},
+): string | null => {
+    const declared = [...new Set((context.expectedAttemptIds ?? []).filter(nonBlank))];
+    if (declared.length !== 1) return 'the run did not name exactly one declared take for its Retry Save, so no receipt can be bound to it';
+    const attemptId = declared[0];
+    const starts = rows.filter((r) => r?.event === 'session_started' && r.properties?.attempt_id === attemptId);
+    if (starts.length !== 1) return 'exactly one session_started for the declared take was not received, so the take the receipt must name is unknown';
+    const start = starts[0];
+    const attemptSeq = ordinal(start.properties?.attempt_seq);
+    if (!nonBlank(start.bootId) || !nonBlank(start.journeyId) || attemptSeq === null) {
+        return 'the declared take\'s Start carries no complete boot, journey and attempt identity, so no receipt can be bound to it';
+    }
+    const receipts = rows.filter((r) => r?.event === ATTRIBUTION_RECEIPT);
+    const names = (r: DecodedTelemetryRow) => {
+        const p = r.properties ?? {};
+        return p.subject_boot_id === start.bootId && p.subject_journey_id === start.journeyId
+            && p.subject_attempt_id === attemptId && ordinal(p.subject_attempt_seq) === attemptSeq;
+    };
+    const naming = receipts.filter(names);
+    if (receipts.some((r) => r.properties?.receipt_path === 'retry_full_save' && !names(r))) {
+        return 'a retry_full_save receipt names another take, so the declared take\'s Retry Save is not uniquely corroborated';
+    }
+    if (naming.some((r) => r.properties?.receipt_path !== 'retry_full_save')) {
+        return 'an attribution receipt for the declared take is not the retry_full_save path, so its Retry Save is not what settled it';
+    }
+    if (naming.length === 0) return 'no retry_full_save receipt names the declared take';
+    if (naming.some((r) => r.bootId !== start.bootId)) {
+        return 'the declared take\'s retry_full_save receipt was emitted by a different boot, so it does not corroborate this take';
+    }
+    if (naming.some((r) => r.properties?.attribution_status !== 'verified')) return 'the declared take\'s retry_full_save receipt is not verified';
+    if (naming.length > 1) return 'more than one retry_full_save receipt names the declared take, so its verdict is not unique';
+    return null;
+};
+
 /** The readback may return a boolean property as the string `'true'`; nothing else is true. */
 const isTrue = (v: unknown): boolean => v === true || v === 'true';
 /** Only a readable, explicit `false` — never null, missing or garbled — says a take was NOT saved. */
@@ -800,6 +845,15 @@ export const QUALIFICATION_STAGES: readonly QualificationStage[] = Object.freeze
      */
     { stage: 'analytics_inventory', requiredFamilies: ['products_menu_opened', 'saved_review_revisited'], invariants: [] },
     { stage: 'session_pdf_export', requiredFamilies: ['session_pdf_downloaded'], invariants: [] },
+    /**
+     * #9 (J4.a) — the faulted take's Retry Save, corroborated by its one `retry_full_save` receipt. Not a recording stage: the
+     * take emits no Stop `session_saved`, so only the pre-journey identity receipts and this receipt are demanded.
+     */
+    {
+        stage: 'retry_full_save_receipt',
+        requiredFamilies: ['model_attribution_receipt'],
+        invariants: [{ name: 'one_retry_full_save_receipt_for_the_declared_take', check: retryFullSaveReceiptNamesTheDeclaredTake }],
+    },
     {
         stage: 'share_feedback',
         // Open -> field state -> submit attempted. The storage RESULT is carried on `feedback_submit`
