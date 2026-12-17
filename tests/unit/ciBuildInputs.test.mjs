@@ -45,7 +45,8 @@ test('full-evidence checks the release of the build it tests before any evidence
   const at = (name) => steps.findIndex((s) => s.name === name), check = steps[at('Verify Build Release Is This Commit')];
   assert.match(check.run, /test -d artifacts\/build-artifacts\n.*node scripts\/ci-verify-build-release\.mjs artifacts\/build-artifacts/s);
   assert(check.if === undefined && check['continue-on-error'] === undefined);
-  assert(at('Organize Canonical Artifacts') < at('Verify Build Release Is This Commit') && at('Verify Build Release Is This Commit') < at('Begin fresh quality evidence attempt'));
+  assert(at('Organize Canonical Artifacts') < at('Verify Build Release Is This Commit')
+    && at('Verify Build Release Is This Commit') < at('Generate qualified software quality evidence'));
   const dist = mkdtempSync(join(tmpdir(), 'release-check-')), sha = 'a'.repeat(40);
   try {
     const page = (s) => `<script>window.__APP_RELEASE__="${s}";</script>`;

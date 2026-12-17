@@ -180,11 +180,19 @@ describe('full-evidence waits through needs and keeps its evidence in one job', 
     const writer = at('Generate qualified software quality evidence');
     expect(proof).toBeGreaterThan(-1);
     expect(proof < bind && bind < wait && wait < writer).toBe(true);
+    const begin = at('Begin fresh quality evidence attempt');
+    const compare = at('Resolve exact efficacy comparison base');
+    const native = at('Run changed native contracts once');
+    expect(begin > -1 && begin < compare && compare < native && native < proof).toBe(true);
+    expect(steps[native].run).toMatch(/node scripts\/write-native-execution-handoff\.mjs/);
+    expect(steps[native].run).toMatch(/NATIVE_EXECUTION_HANDOFF=.*GITHUB_ENV/);
+    expect(steps[native].if).toBeUndefined();
+    expect(steps[native]['continue-on-error']).toBeUndefined();
     expect(steps.slice(wait + 1).map((s) => s.name)).toEqual([
       'Download Named Artifacts', 'Summarise Downloaded Artifacts', 'Organize Canonical Artifacts', 'Merge E2E Reports',
       'Generate Final Report', 'Aggregate CI Metrics', 'Report CI Timing And Failures', 'Upload HTML Report',
       'Verify Build Release Is This Commit', 'Assert Required Evidence Is Present', 'Verify Canonical Artifacts',
-      'Begin fresh quality evidence attempt', 'Resolve exact efficacy comparison base', 'Generate qualified software quality evidence',
+      'Generate qualified software quality evidence',
       'Bind canonical CI quality inputs', 'Report changed test integrity (advisory only)', 'Upload CI Metrics',
     ]);
   });

@@ -723,6 +723,19 @@ export function pythonExecutionClaim(route, sourceCallObserved) {
   return 'actual Python unittest collection and execution only; not browser/database/live acceptance';
 }
 
+// The one native-execution check: full-evidence applies it to its own receipts or to receipts handed over from an
+// earlier job of the same run (scripts/lib/nativeEvidenceHandoff.mjs), and that earlier job applies it before handing off.
+export function validateNativeExecution(native,{root,expected,base,files}) {
+  for(const receipt of Array.isArray(native)?native:[native]) {
+    assertProvenance(receipt?.provenance,expected);
+    if(receipt.base!==(base||null))throw new Error('Wrong native execution comparison base');
+  }
+  const entries=sourceEntries(root);
+  if(hash(JSON.stringify(entries))!==expected.snapshotSha256)throw new Error('Native source snapshot changed');
+  return validateNativeReceipt(native,{root,provenance:expected,files,
+    inputSha256:hash(JSON.stringify(entries.filter(([,digest])=>digest!=='deleted').map(([file,digest])=>[file,digest])))});
+}
+
 export function executionCoverage(files, {root,expected,pilot,execution,native,python,playwright,smoke,base}={}) {
   const changes=changedPaths(root,base);
   const semantic=requiredSemanticContracts(base && base!=='0'.repeat(40)?changes:null,root);
@@ -743,17 +756,7 @@ export function executionCoverage(files, {root,expected,pilot,execution,native,p
   const selectedSmoke=files.filter(file=>SMOKE_FILE.test(file));
   if (!smokeRequired && smoke) throw new Error('Unexpected disposable smoke evidence');
   const smokeFiles=smoke ? validateSmokeExecution(smoke,{root,expected,requiredFiles:selectedSmoke}) : new Set();
-  let nativeFiles=new Set();
-  if(native) {
-    for(const receipt of Array.isArray(native)?native:[native]) {
-      assertProvenance(receipt?.provenance,expected);
-      if(receipt.base!==(base||null))throw new Error('Wrong native execution comparison base');
-    }
-    const entries=sourceEntries(root);
-    if(hash(JSON.stringify(entries))!==expected.snapshotSha256)throw new Error('Native source snapshot changed');
-    nativeFiles=validateNativeReceipt(native,{root,provenance:expected,files,
-      inputSha256:hash(JSON.stringify(entries.filter(([,digest])=>digest!=='deleted').map(([file,digest])=>[file,digest])))});
-  }
+  const nativeFiles=native?validateNativeExecution(native,{root,expected,base,files}):new Set();
   const pythonFiles=python?validatePythonReceipt(python,{root,base:base||null,provenance:expected,files}):new Set();
   // Only read call bindings after validatePythonReceipt independently revalidates each phase.
   const pythonSourceCallFiles=new Set((Array.isArray(python)?python:python?[python]:[])
