@@ -281,7 +281,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
-  'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
+  'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['j7cRepinInputs','legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
   'tests/live/nightly-run-inventory.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict','runInventoryReportLine','runInventoryTokenVerdict','runInventoryVerdict']},
   'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
   [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['observeOwnedExpiryRefusals']},
@@ -541,10 +541,13 @@ const wiring={
     // #2225: the delete-mode producer: the committed-receipt route, a content-free line, CLEARED only, then the report file.
     "const REPORT_FILE = process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? '';",
     "if (authority.deleteAuthorized && REPORT_FILE === '') throw new Error('HOLD: no recovery report file for the state writer; no credential was used');",
-    // The one J7.c pin repair (20261217140000): the J7.c-only pin when present, the shared value only as the repair's `from`.
+    // The one J7.c pin repair (20261217140000): an acknowledged delete needs the J7.c-only pin and the shared value as the
+    // repair's `from`; either missing refuses before any credential, and nothing falls back to the shared value as the pin.
     "const J7C_ACCOUNT_DIGEST = process.env.NIGHTLY_J7C_ACCOUNT_DIGEST ?? '';",
-    "const recoveryPin = J7C_ACCOUNT_DIGEST ? { pin: J7C_ACCOUNT_DIGEST, repinFrom: ACCOUNT_DIGEST } : { pin: ACCOUNT_DIGEST };",
-    "const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, ...recoveryPin, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });",
+    "const repin = j7cRepinInputs({ j7c: J7C_ACCOUNT_DIGEST, shared: ACCOUNT_DIGEST });",
+    "if (authority.deleteAuthorized && !repin.ok) throw new Error(repin.message);",
+    "if (!repin.ok) throw new Error(repin.message);",
+    "const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin: repin.pin, repinFrom: repin.repinFrom, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });",
     "console.log(runOwnedStartRecoveryLine(recovered));",
     "expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);",
     "writeFileSync(REPORT_FILE, `${JSON.stringify(recovered.report)}\\n`, { flag: 'wx', mode: 0o600 });",
