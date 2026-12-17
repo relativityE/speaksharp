@@ -173,7 +173,8 @@ describe('run-wide nightly inventory', () => {
         expect(held.status).toBe('UNREADABLE');
         expect(held.unreadableSurfaces).toEqual(['x_fences']);
         const byClass = (c: string) => RUN_INVENTORY_SURFACES.filter((s) => s.class === c).map((s) => s.table);
-        expect(byClass('intentional')).toEqual(['account_coaching_local_fences', 'account_coaching_fences', 'account_coaching_expiry_fences']);
+        expect(byClass('intentional')).toEqual(['account_coaching_local_fences', 'account_coaching_fences', 'account_coaching_expiry_fences',
+            'run_owned_start_recovery_targets']);
         expect(byClass('source')).toEqual(['rwt_feedback_fences', 'account_save_journal_cleanup_claims', 'trial_entitlements', 'provider_spend_attempts',
             'provider_spend_grant_runs', 'coaching_fallback_attempts', 'user_issue_reports']);
         expect(byClass('covered')).toEqual(['account_save_obligations']);
@@ -189,6 +190,27 @@ describe('run-wide nightly inventory', () => {
         const r = await inventoryNightlyRun({ admin: fake(), claim });
         expect(r.status).toBe('CLEARED');
         expect(r.unreadableSurfaces).toEqual([]);
+    });
+
+    it('the recovery receipt ledger is classified, never read and never counted; wrong or missing registry evidence holds the result', async () => {
+        const LEDGER = 'run_owned_start_recovery_targets';
+        const entry = RUN_INVENTORY_SURFACES.find((s) => s.table === LEDGER);
+        expect(entry?.class).toBe('intentional');
+        const admin = fake();
+        const r = await inventoryNightlyRun({ admin, claim });
+        expect(r.status).toBe('CLEARED');
+        // Never read: no query or function call names the ledger, and no source reports a count for it (not a zero).
+        expect(admin.calls.filter((c) => c.includes(LEDGER) || c.includes('run_owned_start_recovery'))).toEqual([]);
+        expect(JSON.stringify(r)).not.toContain(LEDGER);
+        const without = RUN_INVENTORY_SURFACES.filter((s) => s.table !== LEDGER);
+        const swap = (patch: Record<string, unknown>) => RUN_INVENTORY_SURFACES.map((s) => (s.table === LEDGER ? { ...s, ...patch } : s));
+        for (const surfaces of [without, swap({ class: 'unreadable' }), swap({ class: 'receipt' }), swap({ class: 'cascade', why: undefined }),
+            swap({ why: 'protected ledger' }), [...RUN_INVENTORY_SURFACES, entry]]) {
+            const held = await inventoryNightlyRun({ admin: fake(), claim, surfaces });
+            expect(held.status).toBe('UNREADABLE');
+            expect(held.unreadableSurfaces).toEqual([LEDGER]);
+            expect(runInventoryVerdict(held).ok).toBe(false);
+        }
     });
 
     it('reads nothing unless the claim is exactly the pinned occurrence', async () => {
