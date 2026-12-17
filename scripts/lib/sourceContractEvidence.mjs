@@ -538,6 +538,13 @@ const wiring={
   'tests/live/nightly-leg-recovery.live.spec.ts':[
     "const ACK = process.env.RWT_WRITES_ACK ?? '';",
     "const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';",
+    // #2225: the delete-mode producer: the committed-receipt route, a content-free line, CLEARED only, then the report file.
+    "const REPORT_FILE = process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? '';",
+    "if (authority.deleteAuthorized && REPORT_FILE === '') throw new Error('HOLD: no recovery report file for the state writer; no credential was used');",
+    "const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin: ACCOUNT_DIGEST, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });",
+    "console.log(runOwnedStartRecoveryLine(recovered));",
+    "expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);",
+    "writeFileSync(REPORT_FILE, `${JSON.stringify(recovered.report)}\\n`, { flag: 'wx', mode: 0o600 });",
     "const authority = recoveryAuthority({ ref: process.env.GITHUB_REF ?? '', sha, head: checkoutHead(), defaultBranch: PROTECTED_DEFAULT_BRANCH, ack: ACK, attempt: process.env.GITHUB_RUN_ATTEMPT ?? '', });",
     "if (!authority.ok) throw new Error(`HOLD: nightly leg recovery authority refused (${authority.reason}); no credential was used`);",
     "const claim = await readNightlyClaim();",
