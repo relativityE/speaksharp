@@ -90,6 +90,8 @@ export async function collectRunOwnedStartRecovery({ target, pin, rpc, getUserBy
         return no('receipt-unreadable');
     }
     if (receipt?.status === 'NOT_RECOVERED') {
+        // The exact target is checked on the readback BEFORE the first write (pin or recovery), not only on the final receipt.
+        if (receipt.target !== target.key) return no('receipt-target-mismatch');
         // Pin first (#2225 follow-up, PO-approved): register the owner's digest for THIS exact target and require the database
         // to confirm it is pinned with this same digest (`pinned: true`, first time or `repeated`). Any other answer — another
         // digest already pinned, malformed, unknown target, or an error — holds with no recovery call. Write-once in SQL.

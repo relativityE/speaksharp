@@ -189,6 +189,18 @@ describe('collectRunOwnedStartRecovery', () => {
         }
     });
 
+    it('CASUALTY (Sam): an unrecovered readback for another target registers nothing and recovers nothing', async () => {
+        expect.hasAssertions();
+        for (const readback of [{ ...unrecovered, target: '2026-12-15-run-1/J7.c' }, { ...unrecovered, target: `${target.key} ` },
+            { ...unrecovered, target: undefined }, { status: 'NOT_RECOVERED' }]) {
+            calls.length = 0;
+            const result = await collectRunOwnedStartRecovery({ target, pin, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: readback, [REGISTER]: new Error('must not be called'), [RECOVER]: new Error('must not be called') }) });
+            expect({ readback, result }).toEqual({ readback, result: { cleared: false, reason: 'receipt-target-mismatch' } });
+            expect(calls.map(({ name }) => name)).toEqual([READ]);
+        }
+    });
+
     it('CASUALTY: a missing or malformed digest registers nothing and recovers nothing', async () => {
         for (const bad of ['', undefined, null, 'A'.repeat(64), pin.slice(1)]) {
             calls.length = 0;
