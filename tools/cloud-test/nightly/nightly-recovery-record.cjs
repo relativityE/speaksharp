@@ -82,6 +82,8 @@ function buildRecoveryRecord({ claim, report, recovery, target = NIGHTLY_LEG_REC
 
 const GIT = `/repos/${REPO}/git`;
 
+// #2225: used by the converge writer (nightly-recovery-converge.cjs) only. This file's single-record writer keeps its original
+// once-only semantics (Sam, #2225 review 2): an existing recovery file always refuses here.
 /** A stored recovery record clears exactly this claim's leg: the same fields the prior-cleanup gate requires, plus 1/1/0. */
 function clearsLeg(stored, claim, target) {
     return stored !== null && typeof stored === 'object' && !Array.isArray(stored) && stored.schema === 'speaksharp-nightly-recovery/v1' &&
@@ -103,11 +105,9 @@ const STATE_REF = 'refs/heads/nightly-regression-state';
 
 /**
  * Writes the record once on the nightly state ref, beside the claim it clears. Same rules as the cleanup record: the
- * claim file must already be there and match exactly (it is read, never rewritten), one non-forced fast-forward commit,
- * and a readback. Any doubt before the ref update refuses; any doubt after it is 'unconfirmed', never retried or overwritten.
- * Re-run after a crash (#2225): if the recovery file already exists and is itself a clearing record for this exact claim
- * and leg (whichever recovery run wrote it), the leg is already recovered: `written: 'existing'`, nothing is written. Any
- * other existing file, or one that cannot be read, is never overwritten and refuses as before.
+ * claim file must already be there and match exactly (it is read, never rewritten), the recovery file must not exist, one
+ * non-forced fast-forward commit, and a readback. Any doubt before the ref update refuses; any doubt after it is
+ * 'unconfirmed', never retried or overwritten.
  */
 async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RECOVERY_TARGET } = {}) {
     const no = (reason) => ({ written: false, reason });
@@ -133,11 +133,7 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
         const key = targetKey(target);
         if (key === null) return no('nightly-recovery-claim-key-invalid');
         const file = `recovery/${key}/${target.leg}.json`;
-        const existing = listed.tree.find(item => item.path === file);
-        if (existing) {
-            const stored = await readJsonBlob(api, existing).catch(() => null);
-            return clearsLeg(stored, claim, target) ? { written: 'existing', stateCommit: old } : no('nightly-recovery-record-already-written');
-        }
+        if (listed.tree.some(item => item.path === file)) return no('nightly-recovery-record-already-written');
         const claimItem = listed.tree.find(item => item.path === `occurrence/${key}.json` && item.type === 'blob');
         if (!SHA.test(claimItem?.sha ?? '')) return no('nightly-recovery-claim-missing');
         const blob = await api('GET', `${GIT}/blobs/${claimItem.sha}`);

@@ -21,18 +21,19 @@ export function runOwnedAccountDigest({ runId, attempt, leg, userId }) {
 }
 
 /**
- * The Auth admin `getUserById` answer ({ data, error }) for the one account id, as { status }. Only the documented GoTrue
- * not-found shape proves the id is gone: HTTP 404 AND a not-found code or message (the same rule as
- * tests/live/helpers/proofAuthority.ts isNotFoundError). The same user back is `found`. A null user without an error, another
- * user, a 500 carrying not-found text, or any other error is `error`, which never clears.
+ * The Auth admin `getUserById` answer ({ data, error }) for the one account id, as { status }. Strict (Sam, #2225 review 3):
+ * only GoTrue's explicit user-not-found answer proves the id is gone, i.e. HTTP 404 with code `user_not_found`, or the exact
+ * legacy user-specific 404 `User not found` with no code. A generic 404 (a proxy or a wrong route), any other code or text,
+ * or a user returned together with an error is `error`, which never clears. The same user back, with no error, is `found`.
  */
 export function authLookupStatus(answer, id) {
     if (answer === null || typeof answer !== 'object') return { status: 'error' };
     const { data, error } = answer;
     if (error) {
-        const text = `${error.code ?? ''} ${error.message ?? ''}`;
-        return error.status === 404 && /user_not_found|not[_\s-]?found|does not exist|no user/i.test(text)
-            ? { status: 'not_found' } : { status: 'error' };
+        if (data?.user) return { status: 'error' };
+        const explicit = error.status === 404 && (error.code === 'user_not_found'
+            || ((error.code === undefined || error.code === null) && error.message === 'User not found'));
+        return explicit ? { status: 'not_found' } : { status: 'error' };
     }
     const user = data?.user;
     return user && typeof user.id === 'string' && typeof id === 'string' && user.id.toLowerCase() === id.toLowerCase()

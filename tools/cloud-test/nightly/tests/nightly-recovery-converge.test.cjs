@@ -114,6 +114,11 @@ test('never overwrites: a different base, a non-clearing recovery file, or a dif
         ['base without final LF', { [`cleanup/${KEY}.json`]: JSON.stringify(DEC16_CLEANUP_BASE) }, 'nightly-recovery-base-differs'],
         ['held recovery', { [`recovery/${KEY}/J7.c.json`]: `${JSON.stringify({ ...recordBy(1), outcome: 'held' })}\n` }, 'nightly-recovery-record-already-written'],
         ['unreadable recovery', { [`recovery/${KEY}/J7.c.json`]: 'not json' }, 'nightly-recovery-record-already-written'],
+        ['recovery without provenance', { [`recovery/${KEY}/J7.c.json`]: `${JSON.stringify({ ...recordBy(1), recovery: undefined })}\n` }, 'nightly-recovery-record-already-written'],
+        ['self-recovering provenance', { [`recovery/${KEY}/J7.c.json`]: `${JSON.stringify({ ...recordBy(1), recovery: { ...dispatch(1), runId: T.runId } })}\n` }, 'nightly-recovery-record-already-written'],
+        ['re-run provenance', { [`recovery/${KEY}/J7.c.json`]: `${JSON.stringify({ ...recordBy(1), recovery: { ...dispatch(1), attempt: 2 } })}\n` }, 'nightly-recovery-record-already-written'],
+        ['branch-name provenance', { [`recovery/${KEY}/J7.c.json`]: `${JSON.stringify({ ...recordBy(1), recovery: { ...dispatch(1), sha: 'main' } })}\n` }, 'nightly-recovery-record-already-written'],
+        ['uncleared evidence', { [`recovery/${KEY}/J7.c.json`]: `${JSON.stringify({ ...recordBy(1), evidence: { found: 1, deleted: 0, remaining: 1 } })}\n` }, 'nightly-recovery-record-already-written'],
     ]) {
         const s = gitStore({ [`occurrence/${KEY}.json`]: `${JSON.stringify(claim)}\n`, ...extra });
         assert.deepEqual(await convergeRecoveryState({ claim, record: recordBy(1), api: s.api }), { written: false, reason }, name);
@@ -132,10 +137,31 @@ test('refuses before any call: unbound claim, an unproven or uncleared record, o
         [{ claim: { ...claim, runId: '101' }, record: recordBy(1) }, 'nightly-recovery-claim-unbound'],
         [{ claim, record: null }, 'nightly-recovery-record-unbound'],
         [{ claim, record: { ...recordBy(1), evidence: { found: 1, deleted: 1, remaining: 1 } } }, 'nightly-recovery-record-unbound'],
-        [{ claim, record: recordBy(1), baseBytes: DEC16_CLEANUP_BASE_BYTES.replace('"unproven"', '"complete"') }, 'nightly-recovery-base-unpinned'],
-        [{ claim, record: recordBy(1), baseBytes: DEC16_CLEANUP_BASE_BYTES.replace('\n', '') }, 'nightly-recovery-base-unpinned'],
-        [{ claim, record: recordBy(1), baseSha256: '0'.repeat(64) }, 'nightly-recovery-base-unpinned'],
     ];
     for (const [input, reason] of cases) assert.deepEqual(await convergeRecoveryState({ ...input, api: s.api }), { written: false, reason });
     assert.equal(s.calls.length, 0);
 });
+
+test('Sam #2225 review 1: the built-in pin is the only authority; altered outcomes with their own matching hash are refused before any call', async () => {
+    const s = dec16();
+    const sha = (t) => createHash('sha256').update(t, 'utf8').digest('hex');
+    const altered = DEC16_CLEANUP_BASE_BYTES.replace('"J1.a":{"mayHaveLaunched":true,"cleanup":"complete"}', '"J1.a":{"mayHaveLaunched":true,"cleanup":"unproven"}');
+    assert.notEqual(altered, DEC16_CLEANUP_BASE_BYTES);
+    for (const override of [{ baseBytes: altered, baseSha256: sha(altered) }, { baseBytes: altered }, { baseSha256: sha(altered) },
+        { baseBytes: DEC16_CLEANUP_BASE_BYTES, baseSha256: DEC16_CLEANUP_BASE_SHA256 }, { base: DEC16_CLEANUP_BASE }]) {
+        assert.deepEqual(await convergeRecoveryState({ claim, record: recordBy(1), api: s.api, ...override }),
+            { written: false, reason: 'nightly-recovery-base-override' }, Object.keys(override).join());
+    }
+    assert.equal(s.calls.length, 0);
+});
+
+test('Sam #2225 review 2: an existing recovery file never stands in for the claim; a missing or changed claim refuses', async () => {
+    const rec = `${JSON.stringify(recordBy(1))}\n`;
+    const missing = gitStore({ [`recovery/${KEY}/J7.c.json`]: rec, [`cleanup/${KEY}.json`]: DEC16_CLEANUP_BASE_BYTES });
+    assert.deepEqual(await convergeRecoveryState({ claim, record: recordBy(2), api: missing.api }), { written: false, reason: 'nightly-recovery-claim-missing' });
+    const changed = gitStore({ [`occurrence/${KEY}.json`]: `${JSON.stringify({ ...claim, servedSha: 'b'.repeat(40) })}\n`,
+        [`recovery/${KEY}/J7.c.json`]: rec, [`cleanup/${KEY}.json`]: DEC16_CLEANUP_BASE_BYTES });
+    assert.deepEqual(await convergeRecoveryState({ claim, record: recordBy(2), api: changed.api }), { written: false, reason: 'nightly-recovery-claim-mismatch' });
+    assert.equal(missing.writes() + changed.writes(), 0);
+});
+

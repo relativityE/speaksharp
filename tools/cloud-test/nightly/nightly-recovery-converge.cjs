@@ -42,14 +42,17 @@ async function readBlobText(api, item) {
     return Buffer.from(blob.content, 'base64').toString('utf8');
 }
 
-async function convergeRecoveryState({ claim, record, api, target = NIGHTLY_LEG_RECOVERY_TARGET, baseBytes = DEC16_CLEANUP_BASE_BYTES,
-    baseSha256 = DEC16_CLEANUP_BASE_SHA256 } = {}) {
+async function convergeRecoveryState(input = {}) {
     const no = (reason) => ({ written: false, reason });
-    const bytes = baseBytes;
+    // Sam, #2225 review 1: the built-in bytes and hash are the only authority. A caller can never supply its own base or
+    // pin (a modified outcome plus its own matching hash would otherwise pass).
+    if (['base', 'baseBytes', 'baseSha256'].some(k => Object.prototype.hasOwnProperty.call(input, k))) return no('nightly-recovery-base-override');
+    const { claim, record, api, target = NIGHTLY_LEG_RECOVERY_TARGET } = input;
+    const bytes = DEC16_CLEANUP_BASE_BYTES;
     let base;
     try { base = JSON.parse(bytes); } catch { return no('nightly-recovery-base-unpinned'); }
     if (typeof api !== 'function' || !claimIsTarget(claim, target)) return no('nightly-recovery-claim-unbound');
-    if (sha256(bytes) !== baseSha256 || base.slot !== claim.slot || base.runId !== claim.runId || base.attempt !== claim.attempt ||
+    if (sha256(bytes) !== DEC16_CLEANUP_BASE_SHA256 || base.slot !== claim.slot || base.runId !== claim.runId || base.attempt !== claim.attempt ||
         base.sourceSha !== claim.sourceSha || base.servedSha !== claim.servedSha || base.legs?.[target.leg]?.cleanup !== 'unproven' ||
         base.legs === null || typeof base.legs !== 'object' || Object.keys(base.legs).sort().join('\n') !== [...REQUIRED].sort().join('\n'))
         return no('nightly-recovery-base-unpinned');

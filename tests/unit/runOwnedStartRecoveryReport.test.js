@@ -163,41 +163,52 @@ describe('collectRunOwnedStartRecovery', () => {
     });
 });
 
-// #2225 (PO 12-16): the real Auth admin answer, mapped once. Only the documented GoTrue not-found shape (HTTP 404 and a
-// not-found code or message, the same rule as tests/live/helpers/proofAuthority.ts isNotFoundError) proves the id is gone.
+// #2225 (PO 12-16; Sam's review 3): the real Auth admin answer, mapped once and strictly. Only GoTrue's explicit
+// user-not-found answer proves the id is gone: HTTP 404 with code `user_not_found`, or the exact legacy user-specific
+// 404 `User not found` with no code. A generic 404 (a proxy or a wrong route), any other code, or a user AND an error is
+// never not_found. Stricter than the live helpers' isNotFoundError, never looser.
 describe('authLookupStatus', () => {
     const ID = '0f0e0d0c-aaaa-4bbb-8ccc-0123456789ab';
-    it('maps only the documented 404 not-found answer to not_found', () => {
-        expect(authLookupStatus({ data: { user: null }, error: { status: 404, code: 'user_not_found', message: 'User not found' } }, ID))
-            .toEqual({ status: 'not_found' });
-        expect(authLookupStatus({ data: null, error: { status: 404, message: 'User not found' } }, ID)).toEqual({ status: 'not_found' });
+    const NOT_FOUND = [
+        { data: { user: null }, error: { status: 404, code: 'user_not_found', message: 'User not found' } },
+        { data: null, error: { status: 404, code: 'user_not_found' } },
+        { data: { user: null }, error: { status: 404, message: 'User not found' } },
+    ];
+    const NEVER = [
+        { data: null, error: { status: 404, message: 'Not Found' } },                 // generic route/proxy 404
+        { data: null, error: { status: 404, message: 'not found' } },
+        { data: null, error: { status: 404, code: 'not_found', message: 'Not Found' } },
+        { data: null, error: { status: 404, message: 'route missing' } },
+        { data: null, error: { status: 404, message: 'User not found.' } },            // not the exact legacy text
+        { data: null, error: { status: 404, code: 'user_not_found_v2', message: 'User not found' } },
+        { data: null, error: { status: 404, code: 'session_not_found', message: 'User not found' } },
+        { data: { user: { id: ID } }, error: { status: 404, code: 'user_not_found' } }, // user AND error: conflicting
+        { data: null, error: { status: 500, code: 'user_not_found', message: 'User not found' } },
+        { data: null, error: { status: 401, code: 'not_admin' } },
+        { data: null, error: { status: 429, message: 'rate limited' } },
+        { data: { user: null }, error: null },
+        { data: { user: { id: '0f0e0d0c-aaaa-4bbb-8ccc-0123456789ac' } }, error: null },
+        undefined, null, 'x',
+    ];
+    it('maps only the explicit user-not-found answer to not_found', () => {
+        for (const answer of NOT_FOUND) expect({ answer, mapped: authLookupStatus(answer, ID) }).toEqual({ answer, mapped: { status: 'not_found' } });
     });
-    it('maps the same user back to found, and anything else to error (never a clear)', () => {
+    it('maps the same user back to found, and every other answer to error (never a clear)', () => {
         expect(authLookupStatus({ data: { user: { id: ID.toUpperCase() } }, error: null }, ID)).toEqual({ status: 'found' });
-        for (const answer of [
-            { data: { user: null }, error: null },                                       // null user, no error: proves nothing
-            { data: { user: { id: '0f0e0d0c-aaaa-4bbb-8ccc-0123456789ac' } }, error: null }, // another user
-            { data: null, error: { status: 500, message: 'User not found' } },            // 500 carrying not-found text
-            { data: null, error: { status: 404, message: 'route missing' } },             // 404 without a not-found shape
-            { data: null, error: { status: 401, code: 'not_admin' } },
-            { data: null, error: { status: 429, message: 'rate limited' } },
-            undefined, null, 'x',
-        ]) expect({ answer, mapped: authLookupStatus(answer, ID) }).toEqual({ answer, mapped: { status: 'error' } });
+        for (const answer of NEVER) expect({ answer, mapped: authLookupStatus(answer, ID) }).toEqual({ answer, mapped: { status: 'error' } });
+    });
+    it('is never looser than the live helpers\' isNotFoundError', () => {
+        const accepted = [...NOT_FOUND, ...NEVER].filter(answer => authLookupStatus(answer, ID).status === 'not_found');
+        expect(accepted).toEqual(NOT_FOUND);
+        expect(accepted.map(answer => isNotFoundError(answer.error))).toEqual(NOT_FOUND.map(() => true));
     });
     it('a lookup answer that is not-found drives a clear; found or error never does', () => {
-        const target = { key: '2026-12-16-run-49809044924/J7.c', runId: '49809044924', attempt: 1, leg: 'J7.c' };
-        const receipt = { status: 'CLEARED', target: target.key, runId: target.runId, attempt: 1, leg: 'J7.c', pinned: true,
+        const t = { key: '2026-12-16-run-49809044924/J7.c', runId: '49809044924', attempt: 1, leg: 'J7.c' };
+        const r = { status: 'CLEARED', target: t.key, runId: t.runId, attempt: 1, leg: 'J7.c', pinned: true,
             found: 1, deleted: 1, remaining: 0, completedAt: '2026-12-17T03:00:00Z' };
-        const build = (answer) => buildRunOwnedStartRecoveryReport({ target, receipt, account: authLookupStatus(answer, ID) });
-        expect(build({ data: { user: null }, error: { status: 404, code: 'user_not_found' } }).cleared).toBe(true);
+        const build = (answer) => buildRunOwnedStartRecoveryReport({ target: t, receipt: r, account: authLookupStatus(answer, ID) });
+        expect(build(NOT_FOUND[0]).cleared).toBe(true);
         expect(build({ data: { user: { id: ID } }, error: null })).toEqual({ cleared: false, reason: 'account-still-present' });
-        expect(build({ data: null, error: { status: 500 } })).toEqual({ cleared: false, reason: 'account-unverified' });
-    });
-    it('agrees with the live helpers\' isNotFoundError on every error shape', () => {
-        for (const error of [{ status: 404, code: 'user_not_found' }, { status: 404, message: 'User not found' }, { status: 404, message: 'does not exist' },
-            { status: 404, message: 'no user' }, { status: 404, message: 'route missing' }, { status: 500, message: 'User not found' },
-            { status: 401, code: 'not_admin' }, { status: 404 }]) {
-            expect({ error, notFound: authLookupStatus({ data: null, error }, ID).status === 'not_found' }).toEqual({ error, notFound: isNotFoundError(error) });
-        }
+        expect(build({ data: null, error: { status: 404, message: 'Not Found' } })).toEqual({ cleared: false, reason: 'account-unverified' });
     });
 });

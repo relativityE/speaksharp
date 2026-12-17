@@ -516,7 +516,8 @@ test('run-owned interrupted-Start recovery: fence, removal and receipt in one tr
           const list = Object.values(a).map(v => "'" + v + "'").join(',');
           return JSON.parse(psql('SET ROLE service_role; SELECT public.' + name + '(' + list + ')'));
         };
-        // GoTrue's admin answer for a missing id is HTTP 404 user_not_found; a present id returns the user.
+        // SIMULATED Auth: this proves PostgreSQL + process restart only. The answer is GoTrue's documented shape (404
+        // user_not_found / the user), mapped by the real authLookupStatus; the real Auth client path is proven separately.
         const getUserById = async id => authLookupStatus(psql("SELECT count(*) FROM auth.users WHERE id = '" + id + "'") === '0'
           ? { data: { user: null }, error: { status: 404, code: 'user_not_found', message: 'User not found' } }
           : { data: { user: { id } }, error: null }, id);
