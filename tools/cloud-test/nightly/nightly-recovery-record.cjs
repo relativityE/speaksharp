@@ -1,7 +1,7 @@
 "use strict";
 /**
  * The bound recovery of ONE nightly leg: the reviewed target, and the record prior-cleanup-gate.cjs reads as
- * `recovery/<date>/<leg>.json` to clear a leg whose cleanup was never proven.
+ * `recovery/<key>/<leg>.json` to clear a leg whose cleanup was never proven.
  *
  * The target is a reviewed constant, not a dispatch input (Sam, 12-13: "pin the exact run/attempt/leg/source/served tuple;
  * no dispatch selectors"). It names the one leg of the one run whose run-owned account a recovery may remove: J7.a of the
@@ -15,23 +15,32 @@
  * Pure builder; the writer mirrors nightly-cleanup-record.cjs and is wired to no workflow here.
  */
 const { createHash } = require('node:crypto');
-const { claimKeyIn } = require('./occurrence-key.cjs');
+const { occurrenceKey } = require('./occurrence-key.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RUN = /^[1-9]\d{0,15}$/;
 const REPO = 'relativityE/speaksharp';
 
+// Sam, 12-16: J7.c of manual occurrence 2026-12-16-run-49809044924 ended run-owned-cleanup-not-proven, and the bound read-only
+// inventory (rc-gates 49838220220 on fac300cf) found exactly one account of that run, labelled adverse-offline-mid-download.
+// A manual target is read and bound only under its own run key, never a date key. The Dec 12 J7.a target it replaces is
+// frozen in tests/historical-dec12-leg-recovery-target.cjs; its recovery record on the state ref is untouched.
 const NIGHTLY_LEG_RECOVERY_TARGET = Object.freeze({
-    slot: '2026-12-12T03:00:00Z',
-    runId: '49002004878',
+    slot: '2026-12-16T03:00:00Z',
+    runId: '49809044924',
     attempt: 1,
-    leg: 'J7.a',
-    sourceSha: '3310f665e7095f63b893414060b7a8f21842646d',
-    servedSha: '3d0680d0edba3153ff3d24445d17c4a492101381',
+    leg: 'J7.c',
+    sourceSha: '1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0',
+    servedSha: '1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0',
     /** The label the leg's journey gives its one disposable account (rwtAdverseJourney.ts: `adverse-${variant}`). */
-    accountLabel: 'adverse-mic-denied',
+    accountLabel: 'adverse-offline-mid-download',
+    manual: true,
 });
+
+/** The one state-ref key the target may be bound under: a manual target's own run key, a scheduled target's date key. */
+const targetKey = (target = NIGHTLY_LEG_RECOVERY_TARGET) =>
+    occurrenceKey({ slot: target?.slot, runId: target?.runId, manual: target?.manual === true });
 
 /**
  * The protected binding to the ONE account the owner audited for this leg: SHA-256 over a fixed label, the run, attempt
@@ -99,8 +108,10 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
         const listed = await api('GET', `${GIT}/trees/${oldTree}?recursive=1`);
         if (listed?.sha !== oldTree || listed.truncated !== false || !Array.isArray(listed.tree))
             return no('nightly-state-tree-unverified');
-        const key = claimKeyIn(listed.tree, claim);
-        if (key === null) return no('nightly-recovery-claim-missing');
+        // Only the target's own key: a manual target never falls back to the date key (a scheduled night's claim), and a
+        // scheduled target never binds a run key.
+        const key = targetKey(target);
+        if (key === null) return no('nightly-recovery-claim-key-invalid');
         const file = `recovery/${key}/${target.leg}.json`;
         if (listed.tree.some(item => item.path === file)) return no('nightly-recovery-record-already-written');
         const claimItem = listed.tree.find(item => item.path === `occurrence/${key}.json` && item.type === 'blob');
@@ -128,4 +139,4 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
     }
 }
 
-module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord };
+module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord };

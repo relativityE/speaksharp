@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { completionBootstrap } from './account-completion-fixture.mjs';
+import { coldStartDebtSettled, guardColdStartCleanup, waitForColdStartDebtZero } from '../live/helpers/rwtAdverseRecovery';
 
 const scope = 'a'.repeat(64);
 const journal = 'backend/supabase/migrations/20261020230653_account_pending_completion_journal_1643.sql';
@@ -67,7 +68,8 @@ async function savedTake(a: Account) {
     '{"kind":"synthetic-control"}'::jsonb,3,70,6,'{}'::jsonb,'{}'::jsonb,'saved synthetic take')`));
   expect(done.success).toBe(true);
   expect((await value<Record<string, unknown>>(as(a, `SELECT release_recording_lease('${lease}')`))).released).toBe(true);
-  expect(await value(`SELECT phase FROM account_save_obligations WHERE user_id='${a.user}' AND lease_id='${lease}'`)).toBe('completed');
+    expect(await value(`SELECT phase FROM account_save_obligations WHERE user_id='${a.user}' AND lease_id='${lease}'`)).toBe('completed');
+    return created.new_session.id;
 }
 
 beforeAll(async () => {
@@ -100,6 +102,45 @@ afterAll(async () => {
 });
 
 describe('deleted-account save-journal cleanup (#1643)', () => {
+  it('J7.c: a successful Retry leaves one finished journal row; an extra cold debt prevents teardown even without a lease', async () => {
+    const a = await seed();
+    const coldLease = `c9230001-0000-4000-8000-${a.user.slice(-12)}`;
+    const orphanLease = `c9230002-0000-4000-8000-${a.user.slice(-12)}`;
+    const acquire = (lease: string) => value<{ acquired: boolean }>(as(a, `SELECT acquire_recording_lease('${lease}','synthetic',false)`));
+    const abandon = (lease: string) => value<{ abandoned: boolean }>(as(a, `SELECT abandon_recording_start_v1('${lease}')`));
+    expect((await acquire(coldLease)).acquired).toBe(true);
+    expect((await abandon(coldLease)).abandoned).toBe(true);
+    const savedId = await savedTake(a);
+    const read = async (owner: string, expectedSavedId: string | null = savedId) => coldStartDebtSettled({
+      owner, savedId: expectedSavedId,
+      leases: await value<number>(`SELECT count(*)::int FROM active_recording_lease WHERE user_id='${a.user}'`),
+      journal: await count(a),
+      saved: await value<{ id: string; user_id: string; status: string }>(`SELECT to_jsonb(s) FROM
+        (SELECT id,user_id,status FROM sessions WHERE user_id='${a.user}' AND id='${savedId}') s`),
+    });
+    expect(await count(a)).toBe(1); // The count RPC does NOT filter admitted debt.
+    expect(await read(a.user, null)).toBe(false); // An unproven save cannot explain that row.
+    const other = await seed();
+    expect(await read(other.user)).toBe(false); // An otherwise valid receipt cannot cross owners.
+    expect(await read(a.user, coldLease)).toBe(false); // Nor name a different take.
+    await waitForColdStartDebtZero({ readZero: () => read(a.user), alive: () => true });
+
+    expect((await acquire(orphanLease)).acquired).toBe(true);
+    expect(await value<{ released: boolean }>(as(a, `SELECT release_recording_lease('${orphanLease}')`))).toEqual(expect.objectContaining({ released: true }));
+    expect(await count(a)).toBe(2);
+    let deleted = false;
+    const remove = () => guardColdStartCleanup({ expectedOwner: a.user, cleanupOwner: a.user, observedZero: true, readZero: read,
+      cleanup: async () => { await claimAndDelete(a); deleted = true; } });
+    await expect(remove()).rejects.toThrow('cold-start-settlement-not-proven'); // Fresh read catches debt after the first proof.
+    expect(deleted).toBe(false);
+    expect(await failure(`DELETE FROM auth.users WHERE id='${a.user}'`)).toMatch(/admitted save unsettled/);
+    expect((await abandon(orphanLease)).abandoned).toBe(true);
+    await remove();
+    expect(deleted).toBe(true);
+    expect(await cleanup(a)).toBe(0);
+    expect(await count(a)).toBe(0);
+  });
+
   it('only service_role may execute; the journal and the claims stay closed to every client role; definer with an empty search_path', async () => {
     for (const fn of [`${CLAIM_FN}(uuid,jsonb,text)`, `${RESUME_FN}(uuid,text,jsonb,text)`, `${DELETE_FN}(uuid,text)`, `${COUNT_FN}(uuid)`]) {
       for (const [role, allowed] of [['anon', false], ['authenticated', false], ['service_role', true], ['public', false]] as const)
