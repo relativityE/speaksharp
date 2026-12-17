@@ -596,12 +596,15 @@ describe('the state-ref claim read and the entry point', () => {
         expect(spec).toContain('expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);\n            writeFileSync(REPORT_FILE,');
         expect(spec.match(/expect\(/g)?.length).toBe(2);
         // The only environment it reads: the Supabase pair, the acknowledgement, and GitHub's own run facts.
-        expect([...new Set([...spec.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]))].sort())
-            .toEqual(['GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'NIGHTLY_LEG_ACCOUNT_DIGEST', 'NIGHTLY_RECOVERY_REPORT_FILE', 'RWT_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL']);
+        expect([...new Set([...spec.matchAll(/process\.env\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort())
+            .toEqual(['GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'NIGHTLY_J7C_ACCOUNT_DIGEST', 'NIGHTLY_LEG_ACCOUNT_DIGEST', 'NIGHTLY_RECOVERY_REPORT_FILE', 'RWT_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL']);
         // The pin is passed to the route and nowhere else: never printed, and no pin in the workflow or the spec's source.
-        expect(spec.match(/ACCOUNT_DIGEST/g)?.length).toBe(4);
+        expect(spec.match(/ACCOUNT_DIGEST/g)?.length).toBe(9);
         expect(spec).toContain('accountDigest: ACCOUNT_DIGEST || null,');
-        expect(spec).toContain('pin: ACCOUNT_DIGEST, target: NIGHTLY_LEG_RECOVERY_TARGET');
+        // The one J7.c pin repair (20261217140000): the J7.c-only pin when present, with the shared value only as `from`.
+        expect(spec).toContain("const J7C_ACCOUNT_DIGEST = process.env.NIGHTLY_J7C_ACCOUNT_DIGEST ?? '';");
+        expect(spec).toContain('const recoveryPin = J7C_ACCOUNT_DIGEST ? { pin: J7C_ACCOUNT_DIGEST, repinFrom: ACCOUNT_DIGEST } : { pin: ACCOUNT_DIGEST };');
+        expect(spec).toContain('{ admin, ...recoveryPin, target: NIGHTLY_LEG_RECOVERY_TARGET');
         expect(spec.match(/console\.log\(/g)?.length).toBe(2);
         expect(spec).toContain('console.log(legRecoveryReportLine(report));');
         expect(spec).toContain('console.log(runOwnedStartRecoveryLine(recovered));');
@@ -617,6 +620,12 @@ describe('the state-ref claim read and the entry point', () => {
         // One non-comment mention in the whole workflow: this exact gated secret reference. No other step or job, no input, no literal.
         expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_LEG_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([PIN_LINE]);
         expect(wf.match(/secrets\.NIGHTLY_LEG_ACCOUNT_DIGEST/g)?.length).toBe(1);
+        // The J7.c-only corrected pin (20261217140000) is given the same way, beside it, and nowhere else.
+        const J7C_LINE = "          NIGHTLY_J7C_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && secrets.NIGHTLY_J7C_ACCOUNT_DIGEST || '' }}";
+        expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_J7C_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([J7C_LINE]);
+        expect(wf.match(/secrets\.NIGHTLY_J7C_ACCOUNT_DIGEST/g)?.length).toBe(1);
+        expect(wf.indexOf(J7C_LINE)).toBeGreaterThan(wf.indexOf(PIN_LINE));
+        expect(wf.lastIndexOf('\n      - name: ', wf.indexOf(J7C_LINE))).toBe(wf.lastIndexOf('\n      - name: ', wf.indexOf(PIN_LINE)));
         expect(wf).not.toMatch(/inputs\.[a-z_]*(digest|account_pin)/i);
         const pinAt = wf.indexOf(PIN_LINE);
         const stepAt = wf.lastIndexOf('\n      - name: ', pinAt) + 1;
@@ -634,7 +643,7 @@ describe('the state-ref claim read and the entry point', () => {
         expect(guard).toContain('          DIAGNOSTIC_SPEC: ${{ github.event.inputs.diagnostic_dast_spec }}\n');
         expect(guard).not.toMatch(/secrets\.|SERVICE_ROLE|SUPABASE_URL/);
         expect(wf.split('\n').filter((line) => line.includes('leg_recovery_spec') && !line.trim().startsWith('#')).map((line) => line.trim())).toEqual([
-            'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=false" >> "$GITHUB_OUTPUT"', PIN_LINE.trim(),
+            'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=false" >> "$GITHUB_OUTPUT"', PIN_LINE.trim(), J7C_LINE.trim(),
             // #2225: the report file path, and the credential-free hand-off step, both for the exact spec only.
             "NIGHTLY_RECOVERY_REPORT_FILE: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && format('{0}/nightly-recovery-report-{1}-{2}.json', runner.temp, github.run_id, github.run_attempt) || '' }}",
             "if: ${{ success() && steps.recovery_authority.outputs.leg_recovery_spec == 'true' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) }}",

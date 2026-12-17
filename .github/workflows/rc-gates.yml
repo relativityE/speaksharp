@@ -471,6 +471,9 @@ jobs:
           # case-sensitively by the credential-free authority step above; every other diagnostic spec gets an empty
           # value. Unset = the route holds before any delete.
           NIGHTLY_LEG_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}
+          # The one J7.c pin repair (20261217140000): the corrected J7.c-only pin, the same way and only to the same spec. Unset =
+          # no repair is attempted and the route behaves exactly as before.
+          NIGHTLY_J7C_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && secrets.NIGHTLY_J7C_ACCOUNT_DIGEST || '' }}
           # #2225: where the delete-mode recovery writes its CLEARED 8-key report for the state writer of this same run.
           NIGHTLY_RECOVERY_REPORT_FILE: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && format('{0}/nightly-recovery-report-{1}-{2}.json', runner.temp, github.run_id, github.run_attempt) || '' }}
           RWT_J1D_LEG: ${{ github.event.inputs.rwt_j1d_leg }}

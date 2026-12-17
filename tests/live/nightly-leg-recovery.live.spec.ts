@@ -32,6 +32,10 @@ const ACK = process.env.RWT_WRITES_ACK ?? '';
 // The owner's protected pin of the one audited account (a digest, never the id). Supplied only at the protected execution
 // step; absent here, so the route is unpinned and can only hold. Never printed.
 const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';
+// The one J7.c pin repair (20261217140000): the corrected J7.c-only digest, a separate protected value. When present it is the
+// pin, and the shared value above is only the `from` of the database's checked compare-and-set. Absent: unchanged behaviour.
+const J7C_ACCOUNT_DIGEST = process.env.NIGHTLY_J7C_ACCOUNT_DIGEST ?? '';
+const recoveryPin = J7C_ACCOUNT_DIGEST ? { pin: J7C_ACCOUNT_DIGEST, repinFrom: ACCOUNT_DIGEST } : { pin: ACCOUNT_DIGEST };
 // The producer's only output: the CLEARED report for the state writer of this same run (a runner temp path from rc-gates).
 const REPORT_FILE = process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? '';
 
@@ -63,7 +67,7 @@ test.describe('Nightly leg recovery (single target, governed)', () => {
         test.skip(credentials.action !== 'run', credentials.message);
         const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });
         if (authority.deleteAuthorized) {
-            const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin: ACCOUNT_DIGEST, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });
+            const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, ...recoveryPin, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });
             console.log(runOwnedStartRecoveryLine(recovered));
             expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);
             writeFileSync(REPORT_FILE, `${JSON.stringify(recovered.report)}\n`, { flag: 'wx', mode: 0o600 });

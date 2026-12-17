@@ -5,6 +5,7 @@ import {
     buildRunOwnedStartRecoveryReport,
     collectRunOwnedStartRecovery,
     collectRunOwnedStartRecoveryFromAdmin,
+    J7C_REPIN_TARGET,
     runOwnedStartRecoveryLine,
     runOwnedAccountDigest,
 } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
@@ -209,6 +210,54 @@ describe('collectRunOwnedStartRecovery', () => {
                 .toEqual({ cleared: false, reason: 'identity-input-invalid' });
             expect(calls).toEqual([]);
         }
+    });
+
+    // The one J7.c pin repair (20261217140000): the wrong pin is replaced by the database's own checked compare-and-set
+    // before the existing register and recovery calls, and only when the database confirms it.
+    const REPIN = 'repin_run_owned_start_recovery_j7c_v1';
+    const wrong = 'e'.repeat(64);
+    it('REPIN: repin (wrong -> pin) first, then register confirms the same pin, then the one recovery', async () => {
+        for (const answer of [{ repinned: true, repeated: false }, { repinned: true, repeated: true }]) {
+            calls.length = 0;
+            expect(await collectRunOwnedStartRecovery({ target, pin, repinFrom: wrong, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: unrecovered, [REPIN]: answer, [REGISTER]: { pinned: true, repeated: true }, [RECOVER]: receipt,
+                    [ACCOUNT]: ref }) })).toEqual({ cleared: true, report });
+            expect(calls.map(({ name }) => name)).toEqual([READ, REPIN, REGISTER, RECOVER, ACCOUNT]);
+            expect(calls[1].args).toEqual({ p_from: wrong, p_to: pin });
+        }
+        expect(J7C_REPIN_TARGET).toBe(target.key);
+    });
+
+    it('CASUALTY: any repin answer but repinned:true holds with ZERO register or recovery calls', async () => {
+        expect.hasAssertions();
+        for (const answer of [{ repinned: false, reason: 'claim_outside_window' }, { repinned: false, reason: 'pin_not_from' },
+            { repinned: 'true' }, {}, null, new Error('rpc-error')]) {
+            calls.length = 0;
+            const result = await collectRunOwnedStartRecovery({ target, pin, repinFrom: wrong, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: unrecovered, [REPIN]: answer, [REGISTER]: new Error('must not be called'),
+                    [RECOVER]: new Error('must not be called') }) });
+            expect({ answer, result }).toEqual({ answer, result: { cleared: false, reason: 'repin-unconfirmed' } });
+            expect(calls.map(({ name }) => name)).toEqual([READ, REPIN]);
+            expect(JSON.stringify(result)).not.toContain(pin);
+            expect(JSON.stringify(result)).not.toContain(wrong);
+        }
+    });
+
+    it('CASUALTY: repin is refused before any call for another target, a malformed `from`, or `from` equal to the pin', async () => {
+        const other = { ...target, key: '2026-12-15-run-1/J7.c' };
+        for (const [tg, from] of [[other, wrong], [target, ''], [target, null], [target, 'E'.repeat(64)], [target, pin]]) {
+            calls.length = 0;
+            expect(await collectRunOwnedStartRecovery({ target: tg, pin, repinFrom: from, getUserById: auth('not_found'),
+                rpc: rpcWith({ [READ]: unrecovered, [REPIN]: { repinned: true } }) })).toEqual({ cleared: false, reason: 'repin-unbound' });
+            expect(calls).toEqual([]);
+        }
+    });
+
+    it('a committed receipt never repins: a restart with repinFrom only reads', async () => {
+        calls.length = 0;
+        expect(await collectRunOwnedStartRecovery({ target, pin, repinFrom: wrong, getUserById: auth('not_found'),
+            rpc: rpcWith({ [READ]: receipt, [REPIN]: new Error('must not be called'), [ACCOUNT]: ref }) })).toEqual({ cleared: true, report });
+        expect(calls.map(({ name }) => name)).toEqual([READ, ACCOUNT]);
     });
 
     it('a committed receipt never re-registers the pin: a restart only reads', async () => {

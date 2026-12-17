@@ -541,7 +541,10 @@ const wiring={
     // #2225: the delete-mode producer: the committed-receipt route, a content-free line, CLEARED only, then the report file.
     "const REPORT_FILE = process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? '';",
     "if (authority.deleteAuthorized && REPORT_FILE === '') throw new Error('HOLD: no recovery report file for the state writer; no credential was used');",
-    "const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin: ACCOUNT_DIGEST, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });",
+    // The one J7.c pin repair (20261217140000): the J7.c-only pin when present, the shared value only as the repair's `from`.
+    "const J7C_ACCOUNT_DIGEST = process.env.NIGHTLY_J7C_ACCOUNT_DIGEST ?? '';",
+    "const recoveryPin = J7C_ACCOUNT_DIGEST ? { pin: J7C_ACCOUNT_DIGEST, repinFrom: ACCOUNT_DIGEST } : { pin: ACCOUNT_DIGEST };",
+    "const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, ...recoveryPin, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });",
     "console.log(runOwnedStartRecoveryLine(recovered));",
     "expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);",
     "writeFileSync(REPORT_FILE, `${JSON.stringify(recovered.report)}\\n`, { flag: 'wx', mode: 0o600 });",

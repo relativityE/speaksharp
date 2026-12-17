@@ -1248,6 +1248,9 @@ const FEEDBACK_FENCE_OPEN_LOCK=Object.freeze({name:'20261216190000_feedback_fenc
 // real-PG proof are separate.
 const RUN_OWNED_START_RECOVERY=Object.freeze({name:'20261217013000_run_owned_interrupted_start_recovery.sql',
   version:'20261217013000',sha256:'01b78ee4b3618bc4f486ba88f8a49553ba899de1e7d8610b198e6366b43cd071'});
+// The one J7.c recovery-pin repair: digest-pinned inventory only, like the recovery it repairs.
+const RUN_OWNED_START_RECOVERY_REPIN=Object.freeze({name:'20261217140000_repin_run_owned_start_recovery_j7c.sql',
+  version:'20261217140000',sha256:'9a99abb7cd7b2866c6387958516d250a1d15fb675724e20e4c495beb6849aeea'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1305,7 +1308,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     :profile===AT_CAP_FIRST_COMPLETION_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
     :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION,AT_CAP_FIRST_COMPLETION_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
-  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE,FEEDBACK_FENCE_OPEN_LOCK,RUN_OWNED_START_RECOVERY];
+  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE,FEEDBACK_FENCE_OPEN_LOCK,RUN_OWNED_START_RECOVERY,RUN_OWNED_START_RECOVERY_REPIN];
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
   for(const row of withheld) assert.equal(row.sha256,withheldPins.find(pin=>pin.name===row.name).sha256,
     'reviewed withheld migration digest changed: '+row.name);

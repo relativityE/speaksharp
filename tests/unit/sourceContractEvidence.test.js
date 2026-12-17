@@ -638,7 +638,7 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
   const proof=inspectSourceContract(root,file,source);
   assert.equal(proof.kind,'wiring-contract');
   assert.equal(proof.liveExecution,'NOT RUN');
-  assert.equal(proof.checks,20);assert.equal(proof.detectedFaults,20);
+  assert.equal(proof.checks,22);assert.equal(proof.detectedFaults,22);
   for(const [from,to] of [
     ['deleteAuthorized: authority.deleteAuthorized, hasUrl','deleteAuthorized: false, hasUrl'],
     ["hasUrl: SUPABASE_URL !== ''",'hasUrl: true'],
@@ -648,6 +648,9 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
     ['process.env.RWT_WRITES_ACK','process.env.OTHER_ACK'],
     ['process.env.NIGHTLY_LEG_ACCOUNT_DIGEST','process.env.OTHER_DIGEST'],
     ["process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? ''","'0'.repeat(64)"],
+    // The one J7.c pin repair: the J7.c-only pin must be the pin, and the shared value only the repair's `from`.
+    ['repinFrom: ACCOUNT_DIGEST','repinFrom: J7C_ACCOUNT_DIGEST'],
+    ['{ admin, ...recoveryPin,','{ admin, pin: ACCOUNT_DIGEST,'],
     ['head: checkoutHead()','head: sha'],
     ['defaultBranch: PROTECTED_DEFAULT_BRANCH','defaultBranch: process.env.GITHUB_REF_NAME'],
     ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? ''","attempt: '1'"],
@@ -665,7 +668,8 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
     // #2225 delete-mode producer.
     ["process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? ''","'/tmp/report.json'"],
     ["authority.deleteAuthorized && REPORT_FILE === ''",'false'],
-    ['pin: ACCOUNT_DIGEST, target','pin: SERVICE_ROLE, target'],
+    ['{ pin: J7C_ACCOUNT_DIGEST, repinFrom','{ pin: SERVICE_ROLE, repinFrom'],
+    [': { pin: ACCOUNT_DIGEST };',': { pin: SERVICE_ROLE };'],
     ['target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey','target: claim, occurrenceKey'],
     ['occurrenceKey: targetKey() })',"occurrenceKey: '2026-12-16' })"],
     ['console.log(runOwnedStartRecoveryLine(recovered))','console.log(JSON.stringify(recovered))'],
