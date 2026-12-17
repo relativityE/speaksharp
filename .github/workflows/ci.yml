@@ -1763,7 +1763,9 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
-    needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, full-evidence, review-qualification]
+    # Ready reuse retries audit these supplemental checks as well. Wait for their final results so
+    # review qualification cannot race a still-running supplemental retry.
+    needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, full-evidence, review-qualification, sca-osv, domain-zero-reference, u3-deps-prep, cross-page-evidence]
     # always(), NOT always() && !cancelled(): a cancelled upstream job must be REPORTED as unqualified
     # rather than skipping the gate that would have caught it. U3-only dispatches and non-main PRs
     # never select the core scope; selected-core failures still report unqualified; it has no merge authorization context.
