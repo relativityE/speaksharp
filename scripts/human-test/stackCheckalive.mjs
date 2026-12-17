@@ -26,13 +26,16 @@ const MAX_BYTES = 1024 * 1024;
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
 const validAttemptIds = (ids) => Array.isArray(ids) && ids.length > 0
   && ids.every((id) => matches(ID, id)) && new Set(ids).size === ids.length;
-// The known stages of completenessGate.ts that are not recording stages (a unit test pins the two together).
-export const NON_RECORDING_STAGES = Object.freeze(['analytics_inventory', 'session_pdf_export', 'share_feedback', 'practice_again']);
-// A feedback/PDF-only journey has no recording attempt, so its profile and receipt both declare none. Any recording,
-// empty or unknown stage declaration keeps the non-empty, unique attempt identity.
+// The non-recording stages that may declare no attempt at all: a feedback/PDF-only journey has no recording attempt.
+export const ATTEMPTLESS_STAGES = Object.freeze(['analytics_inventory', 'session_pdf_export', 'share_feedback', 'practice_again']);
+// The known stages of completenessGate.ts that are not recording stages (a unit test pins the two together). Needing
+// no Stop-save spine is not the same as omitting attempt ids: Retry Save is bound to exactly one take.
+export const NON_RECORDING_STAGES = Object.freeze([...ATTEMPTLESS_STAGES, 'retry_full_save_receipt']);
+// Only an attempt-less journey binds with no attempt on either side. Any recording, attempt-bound, empty or unknown
+// stage declaration keeps the non-empty, unique attempt identity.
 const boundAttempts = (expected, received, stages) => {
   if (Array.isArray(expected) && expected.length === 0 && Array.isArray(received) && received.length === 0) {
-    return Array.isArray(stages) && stages.length > 0 && stages.every((stage) => NON_RECORDING_STAGES.includes(stage));
+    return Array.isArray(stages) && stages.length > 0 && stages.every((stage) => ATTEMPTLESS_STAGES.includes(stage));
   }
   return validAttemptIds(expected) && validAttemptIds(received) && received.length === expected.length
     && expected.every((id) => received.includes(id));
