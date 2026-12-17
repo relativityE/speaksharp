@@ -44,6 +44,11 @@ def _tests(suite: unittest.TestSuite):
             yield item
 
 
+_NIGHTLY_SUITE_ID = ("_evidence_" + hashlib.sha256(b"tools/cloud-test/tests/test_nightly_suite.py").hexdigest()
+                     + ".NightlySuite.test_every_nightly_node_test_passes_and_none_is_skipped")
+_NIGHTLY_FAILURE_CODES = frozenset(("node-timeout", "node-nonzero", "tap-count-mismatch"))
+
+
 class ReceiptResult(unittest.TestResult):
     def __init__(self) -> None:
         super().__init__()
@@ -59,6 +64,9 @@ class ReceiptResult(unittest.TestResult):
     def addFailure(self, test, err):
         super().addFailure(test, err)
         self._record(test, "failed")
+        code = getattr(err[1], "nightly_failure_code", None)
+        if test.id() == _NIGHTLY_SUITE_ID and type(code) is str and code in _NIGHTLY_FAILURE_CODES:
+            self.outcomes[-1]["failureKind"] = code
 
     def addError(self, test, err):
         super().addError(test, err)
