@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { acceptBaseOnlyAudit, verifyBaseOnlyEngineering } from '../../scripts/lib/ciBaseOnlyEvidence.mjs';
+import { acceptBaseOnlyAudit, acceptEngineeringAudit, verifyBaseOnlyEngineering } from '../../scripts/lib/ciBaseOnlyEvidence.mjs';
 import { READY_REUSE_REQUIRED } from '../../scripts/lib/ciReadyReuseRun.mjs';
 
 const sha = n => n.repeat(40);
@@ -103,4 +103,44 @@ it('the actual workflow report reuses Ready evidence, but the merge job still re
     expect(run(merge,{RESULTS:results('success')}).status).toBe(0);
     const refused = run(merge,{RESULTS:results('failure')});
     expect(refused.status).not.toBe(0);
+});
+
+it('a failed-only retry may read the same Ready scope receipt, never another run or a replaced scope', async () => {
+    const proof = { ...await fixture().verify(), runId:'42', runAttempt:'1' };
+    const env = { GITHUB_REPOSITORY:repository, GITHUB_EVENT_NAME:'pull_request', PR_ACTION:'ready_for_review',
+        PR_NUMBER:'2203', GITHUB_RUN_ID:'42', GITHUB_RUN_ATTEMPT:'2', PR_HEAD_SHA:head, PR_BASE_SHA:base, GITHUB_SHA:checkout };
+    const scope = { name:'scope', id:50, run_id:42, run_attempt:1, head_sha:head, status:'completed',
+        conclusion:'success', started_at:date, completed_at:completed };
+    const artifact = { id:51, name:'verified-base-only-evidence', expired:false,
+        size_in_bytes:1500, digest, created_at:completed, workflow_run:{id:42,head_sha:head} };
+    const attemptOne = { ...current, status:'completed', conclusion:'failure' };
+    const attemptTwo = { ...current, run_attempt:2 };
+    const cases = [
+        ['same inherited scope', {}, true],
+        ['new scope', { latest:{...scope,id:52,run_attempt:2} }, false],
+        ['unverified original scope', { old:{...scope,conclusion:'failure'} }, false],
+        ['a failed engineering job in the latest attempt', { latestExtra:{ ...scope,id:53,name:'unit-coverage-merge',conclusion:'failure' } }, false],
+        ['failed or re-run source', { source:{...prior,run_attempt:2} }, false],
+        ['another run', { environment:{...env,GITHUB_RUN_ID:'43'} }, false],
+        ['changed proof', { archived:{ ...proof, checkout:sha('9') } }, false],
+        ['copied artifact', { archive:{ ...artifact, workflow_run:{id:43,head_sha:head} } }, false],
+        ['unrelated base movement', { pr:{ ...pull,base:{ ...pull.base,sha:sha('9') } } }, false],
+    ];
+    for (const [label, variant, expected] of cases) {
+        const read = async path => {
+            if (path.endsWith('/pulls/2203')) return variant.pr ?? pull;
+            if (path.endsWith('/runs/42/attempts/1')) return attemptOne;
+            if (path.endsWith('/runs/42')) return attemptTwo;
+            if (path.includes('/attempts/1/jobs')) return { total_count:1, jobs:[variant.old ?? scope] };
+            if (path.includes('/jobs?filter=latest')) {
+                const jobs = [variant.latest ?? scope, ...(variant.latestExtra ? [variant.latestExtra] : [])];
+                return { total_count:jobs.length, jobs };
+            }
+            if (path.includes('/artifacts?')) return { total_count:1, artifacts:[variant.archive ?? artifact] };
+            if (path.endsWith('/runs/41')) return variant.source ?? prior;
+            throw Error(path);
+        };
+        expect(await acceptEngineeringAudit(proof,variant.environment ?? env,{ read,readArtifact:async()=>variant.archived??proof }),label)
+            .toBe(expected);
+    }
 });

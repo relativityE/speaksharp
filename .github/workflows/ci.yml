@@ -1576,6 +1576,10 @@ jobs:
   # the aggregate has already reported success.
   report:
     name: report
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     env:
       VITE_SUPABASE_URL: ''
       VITE_SUPABASE_ANON_KEY: ''
@@ -1590,6 +1594,7 @@ jobs:
       - name: Enforce Selected Lane
         env:
           BASE_ONLY_PROOF: ${{ needs.scope.outputs.base_only_proof }}
+          EVIDENCE_READ_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -1639,8 +1644,8 @@ jobs:
             exit 1
           fi
           if [[ -n "${BASE_ONLY_PROOF:-}" ]]; then
-            node --input-type=module -e 'import { acceptBaseOnlyAudit } from "./scripts/lib/ciBaseOnlyEvidence.mjs";
-              if (process.env.FULL_REQUIRED !== "true" || !acceptBaseOnlyAudit(JSON.parse(process.env.BASE_ONLY_PROOF), process.env)) process.exit(1);'
+            node --input-type=module -e 'import { acceptEngineeringAudit } from "./scripts/lib/ciBaseOnlyEvidence.mjs";
+              if (process.env.FULL_REQUIRED !== "true" || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF), process.env)) process.exit(1);'
             echo "Required report: verified reuse of prior green CI for identical source tree; no tests claimed for this run."
             exit 0
           fi
@@ -1752,6 +1757,10 @@ jobs:
   # CI cycle per case.
   merge-qualification:
     name: merge-qualification
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, full-evidence, review-qualification]
     # always(), NOT always() && !cancelled(): a cancelled upstream job must be REPORTED as unqualified
     # rather than skipping the gate that would have caught it. U3-only dispatches and non-main PRs
@@ -1764,6 +1773,7 @@ jobs:
       - name: Evaluate merge qualification (fail closed)
         env:
           BASE_ONLY_PROOF: ${{ needs.scope.outputs.base_only_proof }}
+          EVIDENCE_READ_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -1796,9 +1806,9 @@ jobs:
              * of a merged tree rather than a pre-merge decision. Only the required-set exclusion is gone.
              */
             if (process.env.BASE_ONLY_PROOF) {
-              const {acceptBaseOnlyAudit} = await import("./scripts/lib/ciBaseOnlyEvidence.mjs");
+              const {acceptEngineeringAudit} = await import("./scripts/lib/ciBaseOnlyEvidence.mjs");
               if (process.env.FULL_REQUIRED !== "true" || results?.scope !== "success" || results["review-qualification"] !== "success"
-                || !acceptBaseOnlyAudit(JSON.parse(process.env.BASE_ONLY_PROOF),process.env)) process.exit(1);
+                || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF),process.env)) process.exit(1);
               console.log("MERGE-QUALIFIED: verified prior engineering reuse and current independent review qualification; not fresh engineering execution.");
               process.exit(0);
             }

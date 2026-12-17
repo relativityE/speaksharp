@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectBaseOnlyCiInputs } from './ciCarryInputIdentity.mjs';
 import { REQUIRED_RELEASE_JOBS } from '../production-release-policy.mjs';
-import { priorReadyRun, verifyReadyRunJobs } from './ciReadyReuseRun.mjs';
+import { READY_REUSE_REQUIRED, priorReadyRun, verifyReadyRunJobs } from './ciReadyReuseRun.mjs';
 
 const SHA = /^(?!0{40}$)[0-9a-f]{40}$/;
 const REPO = 'relativityE/speaksharp';
@@ -171,6 +171,60 @@ export function acceptBaseOnlyAudit(proof, env) {
         && /^[1-9]\d*$/.test(proof.runId ?? '') && /^[1-9]\d*$/.test(proof.runAttempt ?? '');
 }
 
+
+// A failed-only retry can keep the successful scope job. Bind that exact job and
+// its original immutable artifact before letting either gate consume its proof.
+export async function acceptEngineeringAudit(proof, env, { read, readArtifact } = {}) {
+    if (acceptBaseOnlyAudit(proof, env)) return true;
+    const from = Number(proof?.runAttempt), now = Number(env.GITHUB_RUN_ATTEMPT), id = Number(env.GITHUB_RUN_ID);
+    if (proof?.kind !== 'verified-ready-engineering-reuse' || !positive(from) || !positive(now) || from >= now
+        || !positive(id) || !acceptBaseOnlyAudit(proof, { ...env, GITHUB_RUN_ATTEMPT: String(from) })) return false;
+    const token = env.EVIDENCE_READ_TOKEN;
+    if ((!read || !readArtifact) && (typeof token !== 'string' || !token || /[\r\n]/.test(token))) return false;
+    const readApi = read ?? (async path => {
+        const result = await fetch('https://api.github.com' + path, { redirect:'error', signal:AbortSignal.timeout(7000),
+            headers:{ authorization:`Bearer ${token}`, accept:'application/vnd.github+json' } });
+        if (!result.ok) throw Error('Unverified Ready retry');
+        return result.json();
+    });
+    const download = readArtifact ?? (params => downloadBoundCiJson({ ...params, token }, 'base-only-evidence.json', true));
+    const url = `/repos/${REPO}/actions/runs/${id}`;
+    const exactRun = (r, attempt) => r?.id === id && r.run_attempt === attempt && r.head_sha === proof.target.head
+        && r.path === CI && r.event === 'pull_request' && r.repository?.full_name === REPO && r.head_repository?.full_name === REPO;
+    const scope = response => {
+        const jobs = response?.jobs;
+        if (!Array.isArray(jobs) || response.total_count !== jobs.length || jobs.length > 100
+            || new Set(jobs.map(job => job?.id)).size !== jobs.length) return null;
+        const matching = jobs.filter(job => job?.name === 'scope'), [job] = matching;
+        return matching.length === 1 && positive(job.id) && job.run_id === id && job.head_sha === proof.target.head
+            && job.status === 'completed' && job.conclusion === 'success' ? job : null;
+    };
+    try {
+        const [pull, first, current, oldJobs, latestJobs, receipt, evidence] = await Promise.all([
+            readApi(`/repos/${REPO}/pulls/${proof.pr}`),readApi(`${url}/attempts/${from}`),readApi(url),
+            readApi(`${url}/attempts/${from}/jobs?per_page=100`),readApi(`${url}/jobs?filter=latest&per_page=100`),
+            readApi(`${url}/artifacts?name=verified-base-only-evidence&per_page=100`),
+            readApi(`/repos/${REPO}/actions/runs/${proof.source.runId}`),
+        ]);
+        if (pull?.number !== proof.pr || pull.state !== 'open' || pull.draft !== false || pull.head?.repo?.full_name !== REPO
+            || pull.base?.repo?.full_name !== REPO || pull.base.ref !== 'main' || pull.head.sha !== proof.target.head
+            || pull.base.sha !== proof.target.base || !exactRun(first,from) || first.status !== 'completed' || !exactRun(current,now)
+            || evidence?.id !== proof.source.runId || evidence.run_attempt !== proof.source.attempt
+            || evidence.head_sha !== proof.source.head || evidence.status !== 'completed') return false;
+        const original = scope(oldJobs), latest = scope(latestJobs);
+        if (!original || latest?.id !== original.id || (Object.hasOwn(original,'run_attempt') && original.run_attempt !== from)) return false;
+        // Retrying review must not mask an observed engineering failure in the same run.
+        const expected = new Set(READY_REUSE_REQUIRED.filter(name => name !== 'report'));
+        if (latestJobs.jobs.some(job => expected.has(job.name) && !['success', 'skipped'].includes(job.conclusion))) return false;
+        const [artifact] = Array.isArray(receipt?.artifacts) ? receipt.artifacts : [];
+        if (receipt?.total_count !== 1 || receipt.artifacts.length !== 1 || artifact.name !== 'verified-base-only-evidence'
+            || !positive(artifact.id) || !positive(artifact.size_in_bytes) || artifact.size_in_bytes > MAX_ORIGIN_ARCHIVE
+            || artifact.expired !== false || !ORIGIN_DIGEST.test(artifact.digest ?? '') || artifact.workflow_run?.id !== id
+            || artifact.workflow_run?.head_sha !== proof.target.head
+            || !(date(artifact.created_at) >= date(original.started_at) && date(artifact.created_at) <= date(original.completed_at))) return false;
+        return JSON.stringify(await download({ artifactId:artifact.id,digest:artifact.digest })) === JSON.stringify(proof);
+    } catch { return false; }
+}
 
 // Download the selected immutable artifact ID, never a mutable run/name lookup.
 export function downloadPriorCiOrigin(options) {
