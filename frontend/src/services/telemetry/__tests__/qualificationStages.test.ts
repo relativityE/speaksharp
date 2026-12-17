@@ -51,6 +51,14 @@ const completeRows = (stage: QualificationStage, model: string = MODELS[0]): Dec
         if (family === 'recording_state') return row(family, { to_state: 'RECORDING', attempt_id: 'attempt-2', producer_ts: 2_600 });
         if (family === 'session_started') return row(family, { attempt_id: 'attempt-2', producer_ts: 2_700 });
     }
+    // #9 (J4.a): the declared take's own received Start and the one verified retry-full-save receipt naming it.
+    if (stage.stage === 'retry_full_save_receipt' && family === 'model_attribution_receipt') {
+        return [
+            { ...row('session_started', { attempt_id: 'attempt-1', attempt_seq: 1 }), journeyId: 'journey-1', bootId: 'boot-1' },
+            { ...row(family, { subject_boot_id: 'boot-1', subject_journey_id: 'journey-1', subject_attempt_id: 'attempt-1',
+                subject_attempt_seq: 1, attribution_status: 'verified', receipt_path: 'retry_full_save' }), journeyId: 'journey-1', bootId: 'boot-1' },
+        ];
+    }
     // #1258 (#1563): a received attempt and ITS outcome (same boot, same submit_seq, outcome after the attempt).
     if (family === 'feedback_submit') return [row(family, { outcome: 'attempted', submit_seq: 1, producer_ts: 1_000 }), row(family, { outcome: 'storage_ok', submit_seq: 1, producer_ts: 1_001 })];
     // #1258 (#1563): a received Practice-again press and the SAME press's arrival at its intended route.
