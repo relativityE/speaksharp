@@ -9,6 +9,9 @@ const checks = ['db-grant-check', 'read-authority-preflight', 'sentry-diagnose',
     'transcript-retention-preflight', 'unaffiliated-identity-audit', 'vercel-access-diagnostic', 'gemini-model-currency-proof',
     'billing-freeze-check', 'tester-evidence-audit', 'tester-cohort-audit'];
 const sha = 'a'.repeat(40);
+// #2100 credential boundary: the only intended delta from the archived originals. Each job gains a main-only
+// environment it never had; everything else must still match exactly.
+const BOUND = { 'db-grant-check': 'trusted-main-credentials', 'read-authority-preflight': 'trusted-main-credentials' };
 
 describe('read-only diagnostics consolidation', () => {
     it('retains exact proof steps and per-job environment, permissions and outputs', () => {
@@ -28,8 +31,10 @@ describe('read-only diagnostics consolidation', () => {
                 .replaceAll('inputs.reviewed_sha', 'inputs.expected_sha')
                 .replaceAll('inputs.target_sha', 'inputs.expected_sha'));
             delete expected.if;
-            const { if: guard, needs, ...job } = active.jobs[check];
-            expect(job).toEqual({ name: label, ...expected });
+            const { if: guard, needs, environment, ...job } = active.jobs[check];
+            // The archived original never had an environment where #2100 binds one; the live job has exactly the binding.
+            expect({ check, archived: BOUND[check] ? expected.environment : 'n/a' }).toEqual({ check, archived: BOUND[check] ? undefined : 'n/a' });
+            expect({ ...job, environment }).toEqual({ name: label, ...expected, environment: BOUND[check] ?? expected.environment });
             expect(needs).toBe('verify-selection');
             expect(guard).toBe("${{ inputs.check == '" + check + "' && github.ref == 'refs/heads/main' }}");
         }
