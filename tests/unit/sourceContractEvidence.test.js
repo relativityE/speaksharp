@@ -638,7 +638,7 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
   const proof=inspectSourceContract(root,file,source);
   assert.equal(proof.kind,'wiring-contract');
   assert.equal(proof.liveExecution,'NOT RUN');
-  assert.equal(proof.checks,14);assert.equal(proof.detectedFaults,14);
+  assert.equal(proof.checks,20);assert.equal(proof.detectedFaults,20);
   for(const [from,to] of [
     ['deleteAuthorized: authority.deleteAuthorized, hasUrl','deleteAuthorized: false, hasUrl'],
     ["hasUrl: SUPABASE_URL !== ''",'hasUrl: true'],
@@ -662,6 +662,16 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
     ['legRecoveryVerdict(report)','{ ok: true, message: \'\' }'],
     ['expect(verdict.ok, verdict.message).toBe(true)','expect(verdict.ok, verdict.message).toBeDefined()'],
     ['persistSession: false','persistSession: true'],
+    // #2225 delete-mode producer.
+    ["process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? ''","'/tmp/report.json'"],
+    ["authority.deleteAuthorized && REPORT_FILE === ''",'false'],
+    ['pin: ACCOUNT_DIGEST, target','pin: SERVICE_ROLE, target'],
+    ['target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey','target: claim, occurrenceKey'],
+    ['occurrenceKey: targetKey() })',"occurrenceKey: '2026-12-16' })"],
+    ['console.log(runOwnedStartRecoveryLine(recovered))','console.log(JSON.stringify(recovered))'],
+    ['expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true)','expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBeDefined()'],
+    ['JSON.stringify(recovered.report)','JSON.stringify(recovered)'],
+    ["flag: 'wx'","flag: 'w'"],
   ]) {
     assert.notEqual(source.replace(from,to),source,from);
     assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);

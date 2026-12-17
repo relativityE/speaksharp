@@ -1,81 +1,113 @@
 "use strict";
 /**
- * #2225: the protected recovery STATE WRITER job's entry point (Sam, 12-16: a dedicated job with job-level contents: write and
- * no database credentials). It never touches the database or Auth: its only input about the account is the content-free
- * delete report the recovery job produced from the committed receipt and an Auth not-found (runOwnedStartRecoveryReport.mjs).
+ * #2225: the protected recovery STATE WRITER job's entry point (Sam, 12-16: a dedicated rc-gates job with job-level
+ * contents: write and no database credentials). It never touches the database or Auth. Its only account input is the
+ * content-free delete report produced, in THIS same run and attempt at THIS commit, by the successful recovery producer job
+ * (runOwnedStartRecoveryReport.mjs); a report from another run, attempt or commit is refused.
  *
- * It reads the pinned occurrence's claim from the state ref, builds the recovery record bound to this dispatch (first attempt
- * only), converges BOTH Dec 16 records in one compare-and-swap commit (nightly-recovery-converge.cjs), then re-reads the state
- * tree and runs the UNCHANGED prior-cleanup gate on it. Success is a confirmed write, or records already present, AND the gate
- * admitting. Inputs: NIGHTLY_RECOVERY_REPORT (JSON), GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GH_TOKEN.
- * Prints reason codes and counts only.
+ * It mirrors the producer's authority (main, first attempt, the exact-commit delete acknowledgement, the exact recovery
+ * spec), reads the state since the REAL configured cleanup baseline through the canonical reader (prior-cleanup-read.cjs),
+ * builds the recovery record bound to this dispatch, converges BOTH Dec 16 records in one compare-and-swap commit
+ * (nightly-recovery-converge.cjs), then re-reads the state and requires, on that one snapshot, the exact claim, the pinned
+ * base and a J7.c record that clears it, before the UNCHANGED prior-cleanup gate may report success. Prints codes only.
  */
-const { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, buildRecoveryRecord } = require('./nightly-recovery-record.cjs');
-const { convergeRecoveryState } = require('./nightly-recovery-converge.cjs');
-const { priorCleanupAdmission, UNREADABLE } = require('./prior-cleanup-gate.cjs');
+const { isDeepStrictEqual } = require('node:util');
+const { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, buildRecoveryRecord, clearsLeg } = require('./nightly-recovery-record.cjs');
+const { convergeRecoveryState, DEC16_CLEANUP_BASE } = require('./nightly-recovery-converge.cjs');
+const { readPriorCleanupFiles } = require('./prior-cleanup-read.cjs');
+const { priorCleanupAdmission } = require('./prior-cleanup-gate.cjs');
 
-const GIT = '/repos/relativityE/speaksharp/git';
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
+const SPEC = 'tests/live/nightly-leg-recovery.live.spec.ts';
 const REPORT_KEYS = ['attempt', 'deleted', 'found', 'leg', 'mode', 'remaining', 'runId', 'status'].join();
 
-async function readStateFiles(api, { since }) {
-    const head = await api('GET', `${GIT}/ref/heads/nightly-regression-state`);
-    const commit = await api('GET', `${GIT}/commits/${head?.object?.sha}`);
-    const tree = await api('GET', `${GIT}/trees/${commit?.tree?.sha}?recursive=1`);
-    if (!SHA.test(head?.object?.sha ?? '') || commit?.sha !== head.object.sha || tree?.truncated !== false || !Array.isArray(tree.tree))
-        return null;
-    const files = {};
-    for (const item of tree.tree) {
-        const [top, key] = item.path.split('/');
-        if (item.type !== 'blob' || !['occurrence', 'cleanup', 'recovery'].includes(top) || !(key >= since)) continue;
-        try {
-            const blob = await api('GET', `${GIT}/blobs/${item.sha}`);
-            files[item.path] = JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8'));
-        } catch {
-            files[item.path] = UNREADABLE;
-        }
-    }
-    return files;
+function parse(text) { try { return JSON.parse(text ?? ''); } catch { return undefined; } }
+
+/** The three records the recovery must leave, all present on ONE snapshot, before the gate's answer counts. */
+function snapshotHasRecovery(files, { claim, target }) {
+    const key = targetKey(target);
+    return isDeepStrictEqual(files[`occurrence/${key}.json`], claim) &&
+        isDeepStrictEqual(files[`cleanup/${key}.json`], DEC16_CLEANUP_BASE) &&
+        clearsLeg(files[`recovery/${key}/${target.leg}.json`], claim, target);
 }
 
 async function run(env = process.env, { api, target = NIGHTLY_LEG_RECOVERY_TARGET } = {}) {
     const no = (reason) => ({ written: false, reason });
     if (env.GITHUB_RUN_ATTEMPT !== '1' || !RUN.test(env.GITHUB_RUN_ID ?? '') || !SHA.test(env.GITHUB_SHA ?? ''))
         return no('nightly-recovery-writer-attempt-invalid');
+    // The producer's authority, mirrored: main only, the delete acknowledgement bound to this exact commit, the exact spec.
+    if (env.GITHUB_REF !== 'refs/heads/main' || env.NIGHTLY_RECOVERY_ACK !== `RWT-INTERRUPTED-RUN-RECOVERY-DELETE@${env.GITHUB_SHA}` ||
+        env.NIGHTLY_RECOVERY_SPEC !== SPEC) return no('nightly-recovery-writer-unauthorized');
     if (typeof api !== 'function') return no('nightly-recovery-writer-unbound');
-    let report;
-    try { report = JSON.parse(env.NIGHTLY_RECOVERY_REPORT ?? ''); } catch { return no('nightly-recovery-report-unreadable'); }
+    // The report is data from the successful producer job of THIS run, attempt and commit; never another run's report.
+    const producer = parse(env.NIGHTLY_RECOVERY_PRODUCER);
+    if (!isDeepStrictEqual(producer, { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA, conclusion: 'success' }))
+        return no('nightly-recovery-report-not-this-run');
+    const report = parse(env.NIGHTLY_RECOVERY_REPORT);
+    if (report === undefined) return no('nightly-recovery-report-unreadable');
     // Content-free by shape: exactly the delete report's fields, nothing that could carry an account or a pin.
-    if (report === null || typeof report !== 'object' || Object.keys(report).sort().join() !== REPORT_KEYS)
+    if (report === null || typeof report !== 'object' || Array.isArray(report) || Object.keys(report).sort().join() !== REPORT_KEYS)
         return no('nightly-recovery-report-shape');
+    // The REAL configured baseline, never a default: without it the writer fails closed (a configuration blocker).
+    const baseline = { baselineCommit: env.NIGHTLY_CLEANUP_BASELINE_COMMIT, baselineDate: env.NIGHTLY_CLEANUP_BASELINE_DATE };
     try {
-        const since = target.slot.slice(0, 10);
-        const before = await readStateFiles(api, { since });
-        const claim = before?.[`occurrence/${targetKey(target)}.json`];
+        const before = await readPriorCleanupFiles({ api, ...baseline });
+        if (!before.read) return no(before.reason);
+        const claim = before.files[`occurrence/${targetKey(target)}.json`];
         if (!claimIsTarget(claim, target)) return no('nightly-recovery-claim-unverified');
         const record = buildRecoveryRecord({ claim, report, target,
             recovery: { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA } });
         if (!record) return no('nightly-recovery-record-unbuildable');
         const written = await convergeRecoveryState({ claim, record, api, target });
         if (written.written !== true && written.written !== 'existing') return written;
-        const after = await readStateFiles(api, { since });
-        if (!after) return { ...written, admission: 'nightly-state-readback-unverified' };
-        const gate = priorCleanupAdmission({ baselineDate: since, files: after });
-        return { ...written, admission: gate.admitted ? 'admitted' : gate.reason };
+        const after = await readPriorCleanupFiles({ api, ...baseline });
+        if (!after.read) return { ...written, records: 'unverified', admission: after.reason };
+        if (!snapshotHasRecovery(after.files, { claim, target }))
+            return { ...written, records: 'unverified', admission: 'nightly-recovery-readback-incomplete' };
+        // Sam, 12-16: the exact J7.c records being confirmed is a separate fact from the next nightly being admitted; an
+        // unrelated unresolved night can still hold the gate after this recovery is done.
+        const gate = priorCleanupAdmission({ baselineDate: baseline.baselineDate, files: after.files });
+        return { ...written, records: 'confirmed', admission: gate.admitted ? 'admitted' : gate.reason };
     } catch {
         return no('nightly-recovery-writer-failed');
     }
 }
 
-module.exports = { run };
+/**
+ * The producer job's credential-free publish step: the report file the recovery spec wrote, as one compact JSON line for
+ * the job output, only when it is exactly the CLEARED 8-key report. Anything else publishes nothing.
+ */
+function publishableReport(text) {
+    const report = parse(text);
+    if (report === null || typeof report !== 'object' || Array.isArray(report) || Object.keys(report).sort().join() !== REPORT_KEYS ||
+        report.mode !== 'delete' || report.status !== 'CLEARED' || report.found !== 1 || report.deleted !== 1 || report.remaining !== 0)
+        return null;
+    return JSON.stringify(report);
+}
 
-if (require.main === module) {
+module.exports = { run, snapshotHasRecovery, publishableReport };
+
+if (require.main === module && process.argv[2] === 'publish') {
+    // Producer side (gate 3, credential-free step): report file -> job outputs bound to this run, attempt and commit.
+    const fs = require('node:fs');
+    let line = null;
+    try { line = publishableReport(fs.readFileSync(process.argv[3], 'utf8')); } catch { line = null; }
+    if (!line || !process.env.GITHUB_OUTPUT) {
+        process.stdout.write('nightly-recovery-report-unpublishable\n');
+        process.exitCode = 78;
+    } else {
+        fs.appendFileSync(process.env.GITHUB_OUTPUT, `report=${line}\nrun_id=${process.env.GITHUB_RUN_ID}\nrun_attempt=${process.env.GITHUB_RUN_ATTEMPT}\nsha=${process.env.GITHUB_SHA}\n`);
+        process.stdout.write('nightly-recovery-report-published\n');
+    }
+} else if (require.main === module) {
     const { makeGh } = require('./prepare-hosted-browser-admission.cjs');
     run(process.env, { api: process.env.GH_TOKEN ? makeGh(process.env.GH_TOKEN) : undefined }).then(r => {
         process.stdout.write(`${JSON.stringify(r)}\n`);
-        // Only a confirmed or already-present pair of records that the unchanged gate admits is success. 'unconfirmed' fails
-        // the job; a fresh dispatch re-reads and converges.
-        process.exitCode = (r.written === true || r.written === 'existing') && r.admission === 'admitted' ? 0 : 78;
+        // 0: the exact records are confirmed on the re-read snapshot AND the unchanged gate admits. 2: the records are
+        // confirmed but another night still holds the gate (the recovery is done; the nightly is not yet admitted). 78:
+        // anything else; 'unconfirmed' fails the job and a fresh dispatch re-reads and converges.
+        const stored = (r.written === true || r.written === 'existing') && r.records === 'confirmed';
+        process.exitCode = stored && r.admission === 'admitted' ? 0 : stored ? 2 : 78;
     });
 }

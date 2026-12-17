@@ -4,6 +4,8 @@ import {
     authLookupStatus,
     buildRunOwnedStartRecoveryReport,
     collectRunOwnedStartRecovery,
+    collectRunOwnedStartRecoveryFromAdmin,
+    runOwnedStartRecoveryLine,
     runOwnedAccountDigest,
 } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
 import { isNotFoundError } from '../live/helpers/proofAuthority';
@@ -210,5 +212,53 @@ describe('authLookupStatus', () => {
         expect(build(NOT_FOUND[0]).cleared).toBe(true);
         expect(build({ data: { user: { id: ID } }, error: null })).toEqual({ cleared: false, reason: 'account-still-present' });
         expect(build({ data: null, error: { status: 404, message: 'Not Found' } })).toEqual({ cleared: false, reason: 'account-unverified' });
+    });
+});
+
+// #2225 wiring: the producer adapter over a real supabase-js client shape. Database errors never pass as answers, and the
+// real Auth answer goes through the strict mapping.
+describe('collectRunOwnedStartRecoveryFromAdmin', () => {
+    const T = { slot: '2026-12-16T03:00:00Z', runId: '49809044924', attempt: 1, leg: 'J7.c' };
+    const KEY = '2026-12-16-run-49809044924';
+    const ref = { status: 'CLEARED', target: target.key, runId: target.runId, attempt: 1, leg: 'J7.c', accountId: userId };
+    const adminWith = ({ rpc, auth, seen = [] }) => ({
+        rpc: async (name, args) => { seen.push({ name, args }); return rpc[name]; },
+        auth: { admin: { getUserById: async (id) => { seen.push({ auth: id }); return auth; } } },
+    });
+    const notFound = { data: { user: null }, error: { status: 404, code: 'user_not_found', message: 'User not found' } };
+
+    it('binds the database key to <occurrence key>/<leg> and clears only on a real explicit Auth not-found', async () => {
+        const seen = [];
+        const admin = adminWith({ seen, auth: notFound, rpc: {
+            read_run_owned_start_recovery_v1: { data: receipt, error: null },
+            read_run_owned_start_recovery_account_v1: { data: ref, error: null } } });
+        expect(await collectRunOwnedStartRecoveryFromAdmin({ admin, pin, target: T, occurrenceKey: KEY })).toEqual({ cleared: true, report });
+        expect(seen).toEqual([{ name: 'read_run_owned_start_recovery_v1', args: { p_target: target.key } },
+            { name: 'read_run_owned_start_recovery_account_v1', args: { p_target: target.key, p_owner_digest: pin } }, { auth: userId }]);
+    });
+
+    it('a generic 404, a present user or a database error never clears', async () => {
+        const rpc = { read_run_owned_start_recovery_v1: { data: receipt, error: null },
+            read_run_owned_start_recovery_account_v1: { data: ref, error: null } };
+        const results = await Promise.all([
+            collectRunOwnedStartRecoveryFromAdmin({ admin: adminWith({ rpc, auth: { data: null, error: { status: 404, message: 'Not Found' } } }), pin, target: T, occurrenceKey: KEY }),
+            collectRunOwnedStartRecoveryFromAdmin({ admin: adminWith({ rpc, auth: { data: { user: { id: userId } }, error: null } }), pin, target: T, occurrenceKey: KEY }),
+            collectRunOwnedStartRecoveryFromAdmin({ admin: adminWith({ auth: notFound, rpc: { read_run_owned_start_recovery_v1: { data: null, error: { message: 'down' } } } }), pin, target: T, occurrenceKey: KEY }),
+            collectRunOwnedStartRecoveryFromAdmin({ admin: adminWith({ auth: notFound, rpc: { ...rpc, read_run_owned_start_recovery_account_v1: { data: ref, error: { message: 'denied' } } } }), pin, target: T, occurrenceKey: KEY }),
+            collectRunOwnedStartRecoveryFromAdmin({ admin: {}, pin, target: T, occurrenceKey: KEY }),
+            collectRunOwnedStartRecoveryFromAdmin({ admin: adminWith({ rpc, auth: notFound }), pin, target: T, occurrenceKey: '' }),
+        ]);
+        expect(results).toEqual([{ cleared: false, reason: 'account-unverified' }, { cleared: false, reason: 'account-still-present' },
+            { cleared: false, reason: 'receipt-unreadable' }, { cleared: false, reason: 'account-ref-unreadable' },
+            { cleared: false, reason: 'collector-unbound' }, { cleared: false, reason: 'collector-unbound' }]);
+    });
+});
+
+describe('runOwnedStartRecoveryLine', () => {
+    it('prints counts or a bounded reason only, never an id, a pin or free text', () => {
+        expect(runOwnedStartRecoveryLine({ cleared: true, report })).toBe('nightly leg recovery: mode=delete status=CLEARED found=1 deleted=1 remaining=0');
+        expect(runOwnedStartRecoveryLine({ cleared: false, reason: 'account-still-present' })).toBe('nightly leg recovery: mode=delete status=HOLD reason=account-still-present');
+        for (const bad of [{ cleared: false, reason: userId }, { cleared: false, reason: pin }, { cleared: false, reason: 'a b' }, null, undefined])
+            expect(runOwnedStartRecoveryLine(bad)).toBe('nightly leg recovery: mode=delete status=HOLD reason=unknown');
     });
 });

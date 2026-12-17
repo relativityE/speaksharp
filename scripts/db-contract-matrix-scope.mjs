@@ -80,6 +80,8 @@ export const SUITE_PATHS = {
         "scripts/feedback-fence-open-lock-db-preflight.sql",
         "tests/db/run-owned-interrupted-start-recovery-realpg.test.mjs",
         "scripts/run-owned-start-recovery-db-postflight.sql",
+        "scripts/lib/runOwnedStartRecoveryReport.mjs",
+        "tests/db/run-owned-start-recovery-auth-localstack.test.mjs",
         "scripts/lib/feedbackFenceMigrationPostflight.mjs",
         "scripts/feedback-fence-migration-postflight.mjs",
         "tests/db/account-closure-concurrency-realpg.mjs",

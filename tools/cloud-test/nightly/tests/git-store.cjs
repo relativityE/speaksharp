@@ -23,7 +23,14 @@ function gitStore(initial) {
         if (method === 'GET' && (m = path.match(/^\/trees\/(\w+)\?recursive=1$/)))
             return { sha: m[1], truncated: false, tree: [...trees.get(m[1])].map(([p, sha]) => ({ path: p, type: 'blob', sha })) };
         if (method === 'GET' && (m = path.match(/^\/blobs\/(\w+)$/)))
-            return { sha: m[1], encoding: 'base64', content: Buffer.from(blobs.get(m[1])).toString('base64') };
+            return { sha: m[1], encoding: 'base64', size: Buffer.byteLength(blobs.get(m[1])), content: Buffer.from(blobs.get(m[1])).toString('base64') };
+        if (method === 'GET' && (m = endpoint.match(/^\/repos\/relativityE\/speaksharp\/compare\/(\w+)\.\.\.(\w+)$/))) {
+            // Ancestry along first parents: the reader requires the head to descend from the baseline commit.
+            let at = m[2], ahead = 0;
+            while (at && at !== m[1]) { at = commits.get(at)?.parents[0]; ahead += 1; }
+            return at === m[1] ? { status: ahead ? 'ahead' : 'identical', behind_by: 0, base_commit: { sha: m[1] } }
+                : { status: 'diverged', behind_by: 1, base_commit: { sha: 'f'.repeat(40) } };
+        }
         if (method === 'POST' && path === '/trees') {
             const next = new Map(trees.get(body.base_tree));
             for (const e of body.tree) next.set(e.path, putBlob(e.content));
@@ -43,7 +50,7 @@ function gitStore(initial) {
         try { return [p, JSON.parse(blobs.get(sha))]; } catch { return [p, UNREADABLE]; }
     }));
     const text = (p) => { const sha = trees.get(commits.get(ref).tree).get(p); return sha && blobs.get(sha); };
-    return { api, calls, files, text, head: () => ref, writes: () => calls.filter(c => c.method !== 'GET').length };
+    return { api, calls, files, text, base: c0, head: () => ref, writes: () => calls.filter(c => c.method !== 'GET').length };
 }
 
 module.exports = { gitStore };

@@ -67,6 +67,8 @@ on:
       - 'scripts/feedback-fence-open-lock-db-preflight.sql'
       - 'tests/db/run-owned-interrupted-start-recovery-realpg.test.mjs'
       - 'scripts/run-owned-start-recovery-db-postflight.sql'
+      - 'scripts/lib/runOwnedStartRecoveryReport.mjs'
+      - 'tests/db/run-owned-start-recovery-auth-localstack.test.mjs'
       - 'scripts/lib/feedbackFenceMigrationPostflight.mjs'
       - 'scripts/feedback-fence-migration-postflight.mjs'
       - 'tests/db/account-closure-concurrency-realpg.mjs'
@@ -1072,6 +1074,59 @@ jobs:
           actual_head="$(git rev-parse HEAD)"
           [ "$actual_head" = "$PROOF_HEAD_SHA" ] || { echo '::error::native proof source differs from requested head'; exit 1; }
           node --import tsx --test tests/db/deleted-account-save-journal-cleanup-realpg.test.mjs
+
+  account_closure_run-owned-auth:
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.account_closure != 'false')) }}
+    name: Run-owned recovery Auth lookup (disposable Supabase Auth)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PROOF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned Supabase CLI (bounded, verified)
+        timeout-minutes: 8
+        run: node scripts/ci/install-supabase-cli.mjs
+      # #2225 (Sam): the J7.c recovery's real Auth client path, proven on ONE pinned disposable stack, never production. An
+      # empty throwaway project (no repository migrations), loopback only; its local service key is masked and never stored.
+      - name: Start one disposable Supabase Auth stack (loopback)
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          workdir="$RUNNER_TEMP/run-owned-auth"
+          mkdir -p "$workdir"
+          supabase init --workdir "$workdir"
+          supabase start --workdir "$workdir" -x studio,imgproxy,vector,logflare
+          status="$(supabase status --workdir "$workdir" -o env)"
+          api_url="$(printf '%s\n' "$status" | sed -n 's/^API_URL="\(.*\)"$/\1/p')"
+          service_key="$(printf '%s\n' "$status" | sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p')"
+          [ -n "$api_url" ] && [ -n "$service_key" ] || { echo '::error::the disposable stack reported no API URL or service key'; exit 1; }
+          echo "::add-mask::$service_key"
+          case "$api_url" in http://127.0.0.1:*|http://localhost:*) ;; *) echo '::error::the disposable stack is not loopback'; exit 1 ;; esac
+          { echo "LOCAL_SUPABASE_URL=$api_url"; echo "LOCAL_SUPABASE_SERVICE_ROLE_KEY=$service_key"; } >> "$GITHUB_ENV"
+      - name: Prove the strict Auth lookup on the exact requested head
+        timeout-minutes: 3
+        env:
+          RUN_OWNED_AUTH_LOCALSTACK: required
+        run: |
+          set -euo pipefail
+          actual_head="$(git rev-parse HEAD)"
+          [ "$actual_head" = "$PROOF_HEAD_SHA" ] || { echo '::error::disposable Auth proof source differs from requested head'; exit 1; }
+          node --test tests/db/run-owned-start-recovery-auth-localstack.test.mjs
+      - name: Stop the disposable stack (always)
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: supabase stop --no-backup --workdir "$RUNNER_TEMP/run-owned-auth" || true
 
   partial_apply:
     needs: scope

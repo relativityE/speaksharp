@@ -117,3 +117,28 @@ export async function collectRunOwnedStartRecovery({ target, pin, rpc, getUserBy
     }
     return buildRunOwnedStartRecoveryReport({ target, receipt, account });
 }
+
+/**
+ * #2225 wiring: the recovery producer's adapter from a real supabase-js service-role client. `rpc` throws on any database
+ * error (the collector then re-reads or refuses); `getUserById` maps the real Auth admin answer through the strict
+ * authLookupStatus. `target` is the nightly-recovery-record target; the database key is `<occurrence key>/<leg>`.
+ */
+export async function collectRunOwnedStartRecoveryFromAdmin({ admin, pin, target, occurrenceKey } = {}) {
+    if (!admin || typeof admin.rpc !== 'function' || typeof admin.auth?.admin?.getUserById !== 'function' || !target
+        || typeof occurrenceKey !== 'string' || occurrenceKey.length === 0) return { cleared: false, reason: 'collector-unbound' };
+    const rpc = async (name, args) => {
+        const { data, error } = await admin.rpc(name, args);
+        if (error) throw new Error('rpc-error');
+        return data;
+    };
+    const getUserById = async (id) => authLookupStatus(await admin.auth.admin.getUserById(id), id);
+    return collectRunOwnedStartRecovery({ target: { key: `${occurrenceKey}/${target.leg}`, runId: target.runId,
+        attempt: target.attempt, leg: target.leg }, pin, rpc, getUserById });
+}
+
+/** One content-free line for the producer's log: the report's counts, or the refusal reason. Never an id or a pin. */
+export function runOwnedStartRecoveryLine(result) {
+    if (result?.cleared === true && result.report?.status === 'CLEARED')
+        return `nightly leg recovery: mode=delete status=CLEARED found=${result.report.found} deleted=${result.report.deleted} remaining=${result.report.remaining}`;
+    return `nightly leg recovery: mode=delete status=HOLD reason=${/^[a-z-]{1,48}$/.test(result?.reason ?? '') ? result.reason : 'unknown'}`;
+}

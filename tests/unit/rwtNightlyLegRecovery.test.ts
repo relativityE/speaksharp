@@ -592,15 +592,19 @@ describe('the state-ref claim read and the entry point', () => {
         expect(spec.match(/test\.skip\(/g)?.length).toBe(1);
         // The run's result is the verdict, so a hold in delete mode fails it.
         expect(spec).toContain('const verdict = legRecoveryVerdict(report);\n        expect(verdict.ok, verdict.message).toBe(true);');
-        expect(spec.match(/expect\(/g)?.length).toBe(1);
+        // #2225: delete mode's result is the committed-receipt recovery; only CLEARED passes, before any report is written.
+        expect(spec).toContain('expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);\n            writeFileSync(REPORT_FILE,');
+        expect(spec.match(/expect\(/g)?.length).toBe(2);
         // The only environment it reads: the Supabase pair, the acknowledgement, and GitHub's own run facts.
         expect([...new Set([...spec.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]))].sort())
-            .toEqual(['GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'NIGHTLY_LEG_ACCOUNT_DIGEST', 'RWT_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL']);
+            .toEqual(['GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'NIGHTLY_LEG_ACCOUNT_DIGEST', 'NIGHTLY_RECOVERY_REPORT_FILE', 'RWT_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL']);
         // The pin is passed to the route and nowhere else: never printed, and no pin in the workflow or the spec's source.
-        expect(spec.match(/ACCOUNT_DIGEST/g)?.length).toBe(3);
+        expect(spec.match(/ACCOUNT_DIGEST/g)?.length).toBe(4);
         expect(spec).toContain('accountDigest: ACCOUNT_DIGEST || null,');
-        expect(spec.match(/console\.log\(/g)?.length).toBe(1);
+        expect(spec).toContain('pin: ACCOUNT_DIGEST, target: NIGHTLY_LEG_RECOVERY_TARGET');
+        expect(spec.match(/console\.log\(/g)?.length).toBe(2);
         expect(spec).toContain('console.log(legRecoveryReportLine(report));');
+        expect(spec).toContain('console.log(runOwnedStartRecoveryLine(recovered));');
         expect(spec).not.toMatch(/[a-f0-9]{64}/);
         expect(spec).not.toMatch(/writeRecoveryRecord|GITHUB_TOKEN|method: 'P(OST|ATCH|UT)'/);
         const helper = readFileSync(resolve(__dirname, '../live/helpers/rwtNightlyLegRecovery.ts'), 'utf8');
@@ -631,6 +635,9 @@ describe('the state-ref claim read and the entry point', () => {
         expect(guard).not.toMatch(/secrets\.|SERVICE_ROLE|SUPABASE_URL/);
         expect(wf.split('\n').filter((line) => line.includes('leg_recovery_spec') && !line.trim().startsWith('#')).map((line) => line.trim())).toEqual([
             'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=false" >> "$GITHUB_OUTPUT"', PIN_LINE.trim(),
+            // #2225: the report file path, and the credential-free hand-off step, both for the exact spec only.
+            "NIGHTLY_RECOVERY_REPORT_FILE: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && format('{0}/nightly-recovery-report-{1}-{2}.json', runner.temp, github.run_id, github.run_attempt) || '' }}",
+            "if: ${{ success() && steps.recovery_authority.outputs.leg_recovery_spec == 'true' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) }}",
         ]);
         expect(wf).not.toMatch(/diagnostic_dast_spec == '[^']*' && secrets\./);
 
@@ -682,6 +689,9 @@ describe('the state-ref claim read and the entry point', () => {
         expect(guardAt).toBeGreaterThan(-1);
         expect(guard).toContain("github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts'");
         expect(guard).not.toMatch(/secrets\.|SERVICE_ROLE|SUPABASE_URL/);
-        expect(wf).not.toMatch(/contents: write/);
+        // #2225: the one write in the workflow is the separate state-writer job; gate 3, which runs the spec, gets none.
+        expect(wf.match(/contents: write/g)?.length).toBe(1);
+        const gate3 = wf.slice(wf.indexOf('\n  gate-3-dast:\n'), wf.indexOf('\n  nightly-recovery-state-writer:\n'));
+        expect(gate3).not.toMatch(/contents: write/);
     });
 });
