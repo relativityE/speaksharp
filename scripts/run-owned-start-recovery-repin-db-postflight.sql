@@ -7,14 +7,14 @@ begin read only;
 set local search_path = pg_catalog;
 do $guard$
 declare
-    repin_fn regprocedure := to_regprocedure('public.repin_run_owned_start_recovery_j7c_v1(text,text)');
+    repin_fn regprocedure := to_regprocedure('public.repin_run_owned_start_recovery_j7c_v1(text)');
     owner_name name;
     role_name text;
     rel text;
 begin
     if repin_fn is null then raise exception 'repin_run_owned_start_recovery_j7c_v1 missing'; end if;
     if not exists (select 1 from pg_proc where oid = repin_fn and prosecdef and prorettype = 'jsonb'::regtype
-          and provolatile = 'v' and proconfig = array['search_path=""']::text[] and md5(prosrc) = '10e40bf4d6d160fe0b2a04a016094143')
+          and provolatile = 'v' and proconfig = array['search_path=""']::text[] and md5(prosrc) = '1e8ea050c7331f0c74f4e509e0a2b5fe')
     then raise exception 'repin_run_owned_start_recovery_j7c_v1 is not the exact reviewed definition'; end if;
     if not has_function_privilege('service_role', repin_fn, 'EXECUTE') then raise exception 'service_role cannot execute the repin'; end if;
     foreach role_name in array array['anon', 'authenticated'] loop

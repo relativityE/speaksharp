@@ -84,10 +84,11 @@ export function buildRunOwnedStartRecoveryReport({ target, receipt, account } = 
 export async function collectRunOwnedStartRecovery({ target, pin, repinFrom, rpc, getUserById } = {}) {
     const no = (reason) => ({ cleared: false, reason });
     if (!validTarget(target) || typeof rpc !== 'function' || typeof getUserById !== 'function') return no('collector-unbound');
-    if (!DIGEST.test(pin ?? '')) return no('identity-input-invalid');
-    // The one J7.c pin repair (20261217140000): only for that exact target, and only from a well-formed, different digest.
-    if (repinFrom !== undefined && (target.key !== J7C_REPIN_TARGET || !DIGEST.test(repinFrom ?? '') || repinFrom === pin))
-        return no('repin-unbound');
+    // The one J7.c pin repair (20261217140000): only for that exact target, only from a well-formed wrong pin, and never with a
+    // supplied pin: the database derives the corrected pin itself and returns it on success, and it is held in memory only.
+    if (repinFrom !== undefined) {
+        if (target.key !== J7C_REPIN_TARGET || !DIGEST.test(repinFrom ?? '') || pin !== undefined) return no('repin-unbound');
+    } else if (!DIGEST.test(pin ?? '')) return no('identity-input-invalid');
     const read = () => rpc('read_run_owned_start_recovery_v1', { p_target: target.key });
     let receipt;
     try {
@@ -98,17 +99,19 @@ export async function collectRunOwnedStartRecovery({ target, pin, repinFrom, rpc
     if (receipt?.status === 'NOT_RECOVERED') {
         // The exact target is checked on the readback BEFORE the first write (pin or recovery), not only on the final receipt.
         if (receipt.target !== target.key) return no('receipt-target-mismatch');
-        // The J7.c repair first, when asked: the database replaces the wrong pin with this one only after its own checks
-        // (selected account, its original claim in the J7.c job window). Anything but `repinned: true` holds with no
-        // register or recovery call.
+        // The J7.c repair first, when asked: the database replaces the wrong pin only after the selected account and the
+        // original run's own claim in the J7.c job window agree, and answers with the pin it derived. Anything but
+        // `repinned: true` with a well-formed pin other than `from` holds with no register or recovery call.
         if (repinFrom !== undefined) {
             let repinned;
             try {
-                repinned = await rpc('repin_run_owned_start_recovery_j7c_v1', { p_from: repinFrom, p_to: pin });
+                repinned = await rpc('repin_run_owned_start_recovery_j7c_v1', { p_from: repinFrom });
             } catch {
                 return no('repin-unconfirmed');
             }
-            if (repinned?.repinned !== true) return no('repin-unconfirmed');
+            if (repinned?.repinned !== true || !DIGEST.test(String(repinned.pin ?? '')) || repinned.pin === repinFrom)
+                return no('repin-unconfirmed');
+            pin = repinned.pin;
         }
         // Pin first (#2225 follow-up, PO-approved): register the owner's digest for THIS exact target and require the database
         // to confirm it is pinned with this same digest (`pinned: true`, first time or `repeated`). Any other answer — another
@@ -131,6 +134,8 @@ export async function collectRunOwnedStartRecovery({ target, pin, repinFrom, rpc
         }
     }
     if (receipt?.status !== 'CLEARED') return buildRunOwnedStartRecoveryReport({ target, receipt });
+    // Repair mode that found the receipt already committed never learned the pin: it holds rather than guess.
+    if (!DIGEST.test(pin ?? '')) return no('repin-pin-unknown');
     let ref;
     try {
         ref = await rpc('read_run_owned_start_recovery_account_v1', { p_target: target.key, p_owner_digest: pin });

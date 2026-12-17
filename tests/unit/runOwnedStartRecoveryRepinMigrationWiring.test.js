@@ -93,7 +93,7 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         }
     });
 
-    it('adds exactly one service-role-only function fixed to the J7.c target; no table, row, trigger or product object', () => {
+    it('adds exactly one service-role-only function fixed to the J7.c target that derives the pin itself; no table, row, trigger or product object', () => {
         const src = readFileSync(`backend/supabase/migrations/${REPIN_FILE}`, 'utf8').replace(/^--.*$/gm, '');
         expect(src.match(/CREATE (OR REPLACE )?FUNCTION public\.\w+/g)).toEqual([`CREATE FUNCTION public.${FUNCTION}`]);
         expect(src).not.toMatch(/CREATE OR REPLACE|CREATE TABLE|CREATE TRIGGER|ALTER |DROP |INSERT INTO|DELETE FROM/);
@@ -102,7 +102,18 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         expect(src).toContain("window_start CONSTANT timestamptz := '2026-12-16 14:52:46+00';");
         expect(src).toContain("window_end CONSTANT timestamptz := '2026-12-16 14:54:44+00';");
         expect(src).not.toMatch(/[0-9a-f]{64}/); // no pin or digest is ever in source
-        expect(src).toMatch(new RegExp(`FUNCTION public\\.${FUNCTION}\\(p_from text, p_to text\\)\\s*RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''`));
+        // The corrected pin is derived, never an input; it is derived only after both identifications agree, and only a success
+        // returns it.
+        const body = src.slice(src.indexOf('CREATE FUNCTION'), src.indexOf('END $$;', src.indexOf('CREATE FUNCTION')));
+        expect(body).not.toMatch(/p_to\b/);
+        expect(body.indexOf('d := encode(sha256(')).toBeGreaterThan(body.indexOf("'claim_outside_window'"));
+        expect(body.indexOf("'claim_owner_mismatch'")).toBeLessThan(body.indexOf('d := encode(sha256('));
+        expect(body.match(/'pin', d/g)).toHaveLength(2);
+        // Every refusal carries a fixed reason and at most a count: never the account, the claim or a digest.
+        const refusals = [...body.matchAll(/jsonb_build_object\('repinned', false[^;]*;/g)].map((m) => m[0]);
+        expect(refusals.length).toBe(14);
+        for (const r of refusals) expect(r).toMatch(/^jsonb_build_object\('repinned', false, 'reason', '[a-z_]+'(, 'count', n)?\);$/);
+        expect(src).toMatch(new RegExp(`FUNCTION public\\.${FUNCTION}\\(p_from text\\)\\s*RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''`));
         expect(src).toMatch(/REVOKE ALL ON FUNCTION[\s\S]*FROM PUBLIC, anon, authenticated, service_role;\s*GRANT EXECUTE ON FUNCTION[\s\S]*TO service_role;/);
     });
 });

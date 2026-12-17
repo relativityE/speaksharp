@@ -23,7 +23,7 @@ import { createClient } from '@supabase/supabase-js';
 import { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, targetKey } from '../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import { collectRunOwnedStartRecoveryFromAdmin, runOwnedStartRecoveryLine } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
 import { PROTECTED_DEFAULT_BRANCH, recoveryAuthority, runOwnedDomain } from './helpers/rwtInterruptedRunRecovery';
-import { j7cRepinInputs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg } from './helpers/rwtNightlyLegRecovery';
+import { j7cRepairInput, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg } from './helpers/rwtNightlyLegRecovery';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
@@ -32,10 +32,9 @@ const ACK = process.env.RWT_WRITES_ACK ?? '';
 // The owner's protected pin of the one audited account (a digest, never the id). Supplied only at the protected execution
 // step; absent here, so the route is unpinned and can only hold. Never printed.
 const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';
-// The one J7.c pin repair (20261217140000): the corrected J7.c-only digest, a separate protected value. An acknowledged delete
-// requires it as the pin, with the shared value above only as the `from` of the database's checked compare-and-set; either
-// missing refuses. There is no fallback to the shared value. Detect mode does not read it.
-const J7C_ACCOUNT_DIGEST = process.env.NIGHTLY_J7C_ACCOUNT_DIGEST ?? '';
+// The one J7.c pin repair (20261217140000): in an acknowledged delete the value above is ONLY the `from` of the database's
+// checked compare-and-set; the database derives the corrected pin itself (nobody supplies one) and the collector holds it in
+// memory. A missing `from` refuses. Detect mode is unchanged.
 // The producer's only output: the CLEARED report for the state writer of this same run (a runner temp path from rc-gates).
 const REPORT_FILE = process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? '';
 
@@ -61,17 +60,17 @@ test.describe('Nightly leg recovery (single target, governed)', () => {
         const claim = await readNightlyClaim();
         if (!claimIsTarget(claim)) throw new Error('HOLD: the nightly state claim is not the pinned occurrence; no credential was used');
         if (authority.deleteAuthorized && REPORT_FILE === '') throw new Error('HOLD: no recovery report file for the state writer; no credential was used');
-        // An acknowledged delete without both J7.c repair inputs fails here, before any credential, client or collector call.
-        const repin = j7cRepinInputs({ j7c: J7C_ACCOUNT_DIGEST, shared: ACCOUNT_DIGEST });
-        if (authority.deleteAuthorized && !repin.ok) throw new Error(repin.message);
+        // An acknowledged delete without the J7.c repair input fails here, before any credential, client or collector call.
+        const repair = j7cRepairInput({ shared: ACCOUNT_DIGEST });
+        if (authority.deleteAuthorized && !repair.ok) throw new Error(repair.message);
         // Missing credentials skip a detect-only run, and FAIL an acknowledged delete run: it must never end as a skip.
         const credentials = legCredentialVerdict({ deleteAuthorized: authority.deleteAuthorized, hasUrl: SUPABASE_URL !== '', hasServiceRole: SERVICE_ROLE !== '' });
         if (credentials.action === 'fail') throw new Error(credentials.message);
         test.skip(credentials.action !== 'run', credentials.message);
         const admin = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } });
         if (authority.deleteAuthorized) {
-            if (!repin.ok) throw new Error(repin.message);
-            const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin: repin.pin, repinFrom: repin.repinFrom, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });
+            if (!repair.ok) throw new Error(repair.message);
+            const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, repinFrom: repair.repinFrom, target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey: targetKey() });
             console.log(runOwnedStartRecoveryLine(recovered));
             expect(recovered.cleared, runOwnedStartRecoveryLine(recovered)).toBe(true);
             writeFileSync(REPORT_FILE, `${JSON.stringify(recovered.report)}\n`, { flag: 'wx', mode: 0o600 });

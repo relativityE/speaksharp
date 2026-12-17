@@ -638,7 +638,7 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
   const proof=inspectSourceContract(root,file,source);
   assert.equal(proof.kind,'wiring-contract');
   assert.equal(proof.liveExecution,'NOT RUN');
-  assert.equal(proof.checks,24);assert.equal(proof.detectedFaults,24);
+  assert.equal(proof.checks,23);assert.equal(proof.detectedFaults,23);
   for(const [from,to] of [
     ['deleteAuthorized: authority.deleteAuthorized, hasUrl','deleteAuthorized: false, hasUrl'],
     ["hasUrl: SUPABASE_URL !== ''",'hasUrl: true'],
@@ -648,15 +648,14 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
     ['process.env.RWT_WRITES_ACK','process.env.OTHER_ACK'],
     ['process.env.NIGHTLY_LEG_ACCOUNT_DIGEST','process.env.OTHER_DIGEST'],
     ["process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? ''","'0'.repeat(64)"],
-    // The one J7.c pin repair: both inputs are required (no fallback to the shared value), the refusal comes before any
-    // credential, and the collector gets the checked J7.c pin with the shared value only as the repair's `from`.
-    ['j7c: J7C_ACCOUNT_DIGEST, shared: ACCOUNT_DIGEST','j7c: J7C_ACCOUNT_DIGEST || ACCOUNT_DIGEST, shared: ACCOUNT_DIGEST'],
-    ['j7c: J7C_ACCOUNT_DIGEST, shared: ACCOUNT_DIGEST','j7c: ACCOUNT_DIGEST, shared: J7C_ACCOUNT_DIGEST'],
-    ['if (authority.deleteAuthorized && !repin.ok) throw','if (false) throw'],
-    ['if (!repin.ok) throw new Error(repin.message);\n            const recovered','if (false) throw new Error(repin.message);\n            const recovered'],
-    ['pin: repin.pin, repinFrom: repin.repinFrom','pin: ACCOUNT_DIGEST, repinFrom: repin.repinFrom'],
-    ['pin: repin.pin, repinFrom: repin.repinFrom','pin: repin.pin, repinFrom: repin.pin'],
-    ['pin: repin.pin, repinFrom: repin.repinFrom','pin: repin.pin'],
+    // The one J7.c pin repair: in delete mode the shared value is only the repair's `from` (never the pin), a missing one
+    // refuses before any credential, and the collector is given no pin (the database derives it).
+    ['j7cRepairInput({ shared: ACCOUNT_DIGEST })',"j7cRepairInput({ shared: ACCOUNT_DIGEST || '0'.repeat(64) })"],
+    ['if (authority.deleteAuthorized && !repair.ok) throw','if (false) throw'],
+    ['if (!repair.ok) throw new Error(repair.message);\n            const recovered','if (false) throw new Error(repair.message);\n            const recovered'],
+    ['{ admin, repinFrom: repair.repinFrom, target','{ admin, pin: ACCOUNT_DIGEST, target'],
+    ['{ admin, repinFrom: repair.repinFrom, target','{ admin, pin: ACCOUNT_DIGEST, repinFrom: repair.repinFrom, target'],
+    ['{ admin, repinFrom: repair.repinFrom, target','{ admin, repinFrom: SERVICE_ROLE, target'],
     ['head: checkoutHead()','head: sha'],
     ['defaultBranch: PROTECTED_DEFAULT_BRANCH','defaultBranch: process.env.GITHUB_REF_NAME'],
     ["attempt: process.env.GITHUB_RUN_ATTEMPT ?? ''","attempt: '1'"],
@@ -674,7 +673,6 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
     // #2225 delete-mode producer.
     ["process.env.NIGHTLY_RECOVERY_REPORT_FILE ?? ''","'/tmp/report.json'"],
     ["authority.deleteAuthorized && REPORT_FILE === ''",'false'],
-    ["process.env.NIGHTLY_J7C_ACCOUNT_DIGEST ?? ''",'process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? \'\''],
     ['target: NIGHTLY_LEG_RECOVERY_TARGET, occurrenceKey','target: claim, occurrenceKey'],
     ['occurrenceKey: targetKey() })',"occurrenceKey: '2026-12-16' })"],
     ['console.log(runOwnedStartRecoveryLine(recovered))','console.log(JSON.stringify(recovered))'],
@@ -687,10 +685,10 @@ test('nightly leg recovery wiring rejects a disconnected authority, claim, accou
   }
   // The route's real imports are required: a type-only or renamed import is not the wiring.
   for(const [from,to] of [
-    ['import { j7cRepinInputs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','import type { j7cRepinInputs, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }'],
+    ['import { j7cRepairInput, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','import type { j7cRepairInput, legCredentialVerdict, legRecoveryReportLine, legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }'],
     ['legRecoveryVerdict, readNightlyClaim, recoverNightlyLeg }','readNightlyClaim, recoverNightlyLeg }'],
-    ['import { j7cRepinInputs, legCredentialVerdict, legRecoveryReportLine','import { j7cRepinInputs, legRecoveryReportLine'],
-    ['import { j7cRepinInputs, legCredentialVerdict','import { legCredentialVerdict'],
+    ['import { j7cRepairInput, legCredentialVerdict, legRecoveryReportLine','import { j7cRepairInput, legRecoveryReportLine'],
+    ['import { j7cRepairInput, legCredentialVerdict','import { legCredentialVerdict'],
   ]) {
     assert.notEqual(source.replace(from,to),source,from);
     assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/missing real imports or invalid syntax/,from);

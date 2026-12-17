@@ -1544,7 +1544,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'register_run_owned_start_recovery_pin_v1(p_target text, p_owner_digest text)',
                 'release_app_instance(p_instance_id uuid)',
                 // The one J7.c recovery-pin repair: one more service-role-only function.
-                'repin_run_owned_start_recovery_j7c_v1(p_from text, p_to text)']);
+                'repin_run_owned_start_recovery_j7c_v1(p_from text)']);
             expect(laterChangedFunctions).toEqual(['open_rwt_feedback_fence_v1(p_owner uuid, p_binding jsonb, p_case text, p_key_cap integer)',
                 'renew_app_instance(p_instance_id uuid)']);
             // The #1306 save and retention functions are among those checked unchanged.

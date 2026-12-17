@@ -332,16 +332,15 @@ export function legCredentialVerdict(p: { deleteAuthorized: boolean; hasUrl: boo
 }
 
 /**
- * The one J7.c pin repair (20261217140000): an acknowledged delete needs BOTH the corrected J7.c-only pin and the shared value
- * as the compare-and-set `from`. Either missing (or the two equal) refuses before any client or collector call; the shared
- * value is never the pin, so a missing J7.c input can never send the stale pin to register or recover. Values are never echoed.
+ * The one J7.c pin repair (20261217140000): an acknowledged delete sends the shared leg pin ONLY as the repair's `from` (the
+ * known wrong pin); the database derives the corrected pin itself, so the shared value is never the delete-mode pin. A missing
+ * or malformed `from` refuses before any client or collector call. Values are never echoed.
  */
-export function j7cRepinInputs(p: { j7c: unknown; shared: unknown }): { ok: true; pin: string; repinFrom: string } | { ok: false; message: string } {
-    if (typeof p.j7c !== 'string' || p.j7c === '' || typeof p.shared !== 'string' || p.shared === '') {
-        return { ok: false, message: 'NOT RECOVERED: the delete was acknowledged but the corrected J7.c pin or its compare-and-set input is not configured; nothing was read or removed' };
+export function j7cRepairInput(p: { shared: unknown }): { ok: true; repinFrom: string } | { ok: false; message: string } {
+    if (typeof p.shared !== 'string' || !/^[0-9a-f]{64}$/.test(p.shared)) {
+        return { ok: false, message: 'NOT RECOVERED: the delete was acknowledged but the J7.c repair input (the known wrong pin) is not configured; nothing was read or removed' };
     }
-    if (p.j7c === p.shared) return { ok: false, message: 'NOT RECOVERED: the corrected J7.c pin equals the stale shared pin; nothing was read or removed' };
-    return { ok: true, pin: p.j7c, repinFrom: p.shared };
+    return { ok: true, repinFrom: p.shared };
 }
 
 /**

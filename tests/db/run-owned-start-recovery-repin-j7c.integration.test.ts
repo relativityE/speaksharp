@@ -1,14 +1,15 @@
 // @vitest-environment node
 // The one J7.c recovery-pin repair (20261217140000), on the full shipped migration chain (PGlite, offline, synthetic accounts).
 // The production J7.c target row is the migration's own; every case seeds only synthetic accounts and claims for it.
-// - success: the wrong pin is replaced by compare-and-set only for the one selected account whose digest is `to`, whose own
-//   cleanup claim (made by the real claim writer) still names the exact run binding and address hash, made in the J7.c job
-//   window; the repeat writes nothing; register then confirms `to`, and the recovery now passes identity (it stops on shape,
-//   since these accounts have no admitted Start), so nothing is deleted here;
-// - refusals change nothing (the stored pin and pinned_at are unchanged): malformed or equal inputs, a pin other than `from`,
-//   a receipt already present, no account, two accounts, a canary-marked account, `to` naming another account, a missing
-//   claim, a claim with another binding or another address hash, a claim made before or after the window (inclusive bounds
-//   pass); the repeated call re-checks the claim and refuses a refreshed one;
+// - success: the wrong pin is replaced by compare-and-set from the known wrong pin with a pin the database derives itself,
+//   only when two independent identifications agree: the one account under the target's selector today, and the one cleanup
+//   claim of the run binding made in the J7.c job window (by the real claim writer), which must be that account's and still
+//   carry its address hash. The repeat writes nothing; register then confirms the derived pin, and the recovery passes
+//   identity (it stops on shape, since these accounts have no admitted Start), so nothing is deleted here;
+// - refusals change nothing (pin, pinned_at, receipt unchanged) and carry no id or digest: a malformed `from`, a stored pin
+//   other than `from`, an unpinned target, a receipt already present, no account, two accounts, a canary-marked account, no
+//   claim in the window (missing, other binding, before or after it, refreshed by the writer), two claims in it, the window's
+//   claim belonging to another account, a claim with another address hash;
 // - service_role only; the read-only postflight passes only on the exact body with the target pinned and unrecovered.
 // Negative control: REPIN_WITHOUT=1 replays the chain without the candidate; every assertion that calls it then fails.
 import { strict as assert } from 'node:assert';
@@ -95,8 +96,8 @@ async function asService<T>(run: () => Promise<T>): Promise<T> {
     await db.exec('SET ROLE service_role');
     try { return await run(); } finally { await db.exec('RESET ROLE'); }
 }
-const repin = (from: string, to: string) =>
-    asService(() => one<Record<string, unknown>>('SELECT public.repin_run_owned_start_recovery_j7c_v1($1,$2) AS r', [from, to]));
+const repin = (from: string) =>
+    asService(() => one<Record<string, unknown>>('SELECT public.repin_run_owned_start_recovery_j7c_v1($1) AS r', [from]));
 const register = (pin: string) =>
     asService(() => one<Record<string, unknown>>('SELECT public.register_run_owned_start_recovery_pin_v1($1,$2) AS r', [KEY, pin]));
 const recover = (pin: string) =>
@@ -125,25 +126,35 @@ async function wronglyPinned() {
     assert.deepEqual(await register(WRONG), { pinned: true, repeated: false });
     return row();
 }
-/** Calls the repair, requires a refusal that changed nothing (pin, pinned_at, receipt), and returns its reason. */
-async function refusal(from: string, to: string, before: Awaited<ReturnType<typeof row>>) {
-    const answer = await repin(from, to);
+/** A cleanup claim of the run binding whose account no longer exists (claims outlive accounts), made in the window. */
+async function orphanClaim(claimedAt = IN_WINDOW) {
+    const gone = await account({ claimedAt });
+    await db.query('DELETE FROM public.user_profiles WHERE id = $1', [gone.uid]);
+    await db.query('DELETE FROM auth.users WHERE id = $1', [gone.uid]);
+    return gone;
+}
+const IDENTIFIER = /[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+/** Calls the repair, requires a refusal that changed nothing (pin, pinned_at, receipt) and carries no id or digest. */
+async function refusal(from: string, before: Awaited<ReturnType<typeof row>>) {
+    const answer = await repin(from);
     assert.equal(answer?.repinned, false, JSON.stringify(answer));
+    assert.doesNotMatch(JSON.stringify(answer), IDENTIFIER);
+    assert.deepEqual(Object.keys(answer ?? {}).filter((k) => !['repinned', 'reason', 'count'].includes(k)), []);
     assert.deepEqual(await row(), before);
     return answer?.reason;
 }
 
 describe('J7.c recovery pin repair (20261217140000)', () => {
-    it('replaces the wrong pin once, for the claimed account in the J7.c window; the repeat writes nothing', async () => {
+    it('derives the pin for the claimed account and replaces the wrong pin once; the repeat writes nothing', async () => {
         await wronglyPinned();
         const a = await account();
-        assert.deepEqual(await repin(WRONG, a.pin), { repinned: true, repeated: false });
+        assert.deepEqual(await repin(WRONG), { repinned: true, repeated: false, pin: a.pin });
         const after = await row();
         assert.equal(after.owner_digest, a.pin);
         assert.equal(after.completed_at, null);
-        assert.deepEqual(await repin(WRONG, a.pin), { repinned: true, repeated: true });
+        assert.deepEqual(await repin(WRONG), { repinned: true, repeated: true, pin: a.pin });
         assert.deepEqual(await row(), after);
-        // The existing write-once register now confirms the corrected pin, and the recovery passes identity: it stops on the
+        // The existing write-once register now confirms the derived pin, and the recovery passes identity: it stops on the
         // shape (no admitted Start here), so nothing is removed and no receipt is written.
         assert.deepEqual(await register(a.pin), { pinned: true, repeated: true });
         assert.deepEqual(await register(WRONG), { pinned: false, reason: 'already_pinned' });
@@ -156,90 +167,100 @@ describe('J7.c recovery pin repair (20261217140000)', () => {
         for (const claimedAt of [WINDOW_START, WINDOW_END]) {
             await wronglyPinned();
             const a = await account({ claimedAt });
-            assert.deepEqual(await repin(WRONG, a.pin), { repinned: true, repeated: false }, claimedAt);
+            assert.deepEqual(await repin(WRONG), { repinned: true, repeated: false, pin: a.pin }, claimedAt);
             await db.close();
         }
         db = (await base.clone()) as PGlite;
     }, 60_000);
 
-    it('refuses malformed and equal inputs', async () => {
+    it('refuses a malformed `from`', async () => {
         const before = await wronglyPinned();
-        const a = await account();
-        assert.equal(await refusal(WRONG, 'nothex', before), 'malformed');
-        assert.equal(await refusal(WRONG.toUpperCase(), a.pin, before), 'malformed');
-        assert.equal(await refusal(WRONG, WRONG, before), 'malformed');
+        await account();
+        for (const from of ['nothex', WRONG.toUpperCase(), WRONG.slice(1), '']) assert.equal(await refusal(from, before), 'malformed', from);
     }, 60_000);
 
     it('refuses a stored pin other than `from`, and an unpinned target', async () => {
         const before = await wronglyPinned();
-        const a = await account();
-        assert.equal(await refusal(hex('some other digest'), a.pin, before), 'pin_not_from');
+        await account();
+        assert.equal(await refusal(hex('some other digest'), before), 'pin_not_from');
         db = (await base.clone()) as PGlite;
         const unpinned = await row();
-        const b = await account();
-        assert.equal(await refusal(WRONG, b.pin, unpinned), 'pin_not_from');
+        await account();
+        assert.equal(await refusal(WRONG, unpinned), 'pin_not_from');
     }, 60_000);
 
     it('refuses once a receipt exists', async () => {
         await wronglyPinned();
-        const a = await account();
+        await account();
         await db.query(`UPDATE public.run_owned_start_recovery_targets SET found = 1, deleted = 1, remaining = 0,
             completed_at = clock_timestamp(), recovered_user_id = $2 WHERE target_key = $1`, [KEY, randomUUID()]);
-        assert.equal(await refusal(WRONG, a.pin, await row()), 'receipt_exists');
+        assert.equal(await refusal(WRONG, await row()), 'receipt_exists');
     }, 60_000);
 
     it('refuses no account, two accounts, and a canary-marked account', async () => {
         const before = await wronglyPinned();
-        assert.equal(await refusal(WRONG, digest(randomUUID()), before), 'accounts');
-        const canary = await account({ meta: { canary_run: { runId: '1' } }, claim: false });
-        assert.equal(await refusal(WRONG, canary.pin, before), 'accounts');
-        const a = await account();
+        assert.equal(await refusal(WRONG, before), 'accounts');
+        await account({ meta: { canary_run: { runId: '1' } }, claim: false });
+        assert.equal(await refusal(WRONG, before), 'accounts');
         await account();
-        assert.equal(await refusal(WRONG, a.pin, before), 'accounts');
+        await account({ claim: false });
+        assert.equal(await refusal(WRONG, before), 'accounts');
     }, 60_000);
 
-    it('refuses `to` naming any account but the one selected', async () => {
-        const before = await wronglyPinned();
-        await account();
-        assert.equal(await refusal(WRONG, digest(randomUUID()), before), 'identity_mismatch');
-    }, 60_000);
-
-    it('refuses a missing claim, a claim with another binding, and a claim with another address hash', async () => {
+    it('refuses when no claim of the run binding was made in the window: missing, other binding, before, after', async () => {
         let before = await wronglyPinned();
-        const a = await account({ claim: false });
-        assert.equal(await refusal(WRONG, a.pin, before), 'claim_missing');
+        await account({ claim: false });
+        assert.equal(await refusal(WRONG, before), 'claims');
 
         before = await wronglyPinned();
         const b = await account();
         await db.query(`UPDATE public.account_save_journal_cleanup_claims SET run_binding = run_binding || '{"runAttempt":"2"}'::jsonb
             WHERE user_id = $1`, [b.uid]);
-        assert.equal(await refusal(WRONG, b.pin, before), 'claim_drift');
+        assert.equal(await refusal(WRONG, before), 'claims');
+        await db.close();
 
-        before = await wronglyPinned();
-        const c = await account();
-        await db.query(`UPDATE public.account_save_journal_cleanup_claims SET email_sha256 = sha256(convert_to('other@speaksharp.test','UTF8'))
-            WHERE user_id = $1`, [c.uid]);
-        assert.equal(await refusal(WRONG, c.pin, before), 'claim_drift');
-    }, 60_000);
-
-    it('refuses a claim made before or after the J7.c job window', async () => {
         for (const claimedAt of ['2026-12-16 14:52:45.999+00', '2026-12-16 14:54:44.001+00', '2026-12-17 12:00:00+00']) {
-            const before = await wronglyPinned();
-            const a = await account({ claimedAt });
-            assert.equal(await refusal(WRONG, a.pin, before), 'claim_outside_window');
+            before = await wronglyPinned();
+            await account({ claimedAt });
+            assert.equal(await refusal(WRONG, before), 'claims', claimedAt);
             await db.close();
         }
         db = (await base.clone()) as PGlite;
     }, 60_000);
 
+    it('refuses two claims in the window, and a window claim that belongs to another account', async () => {
+        let before = await wronglyPinned();
+        await account();
+        await orphanClaim();
+        assert.equal(await refusal(WRONG, before), 'claims');
+
+        before = await wronglyPinned();
+        await account({ claim: false });
+        await orphanClaim();
+        assert.equal(await refusal(WRONG, before), 'claim_owner_mismatch');
+
+        before = await wronglyPinned();
+        await account({ claimedAt: '2026-12-16 14:55:00+00' });
+        await orphanClaim();
+        assert.equal(await refusal(WRONG, before), 'claim_owner_mismatch');
+    }, 60_000);
+
+    it('refuses a window claim with another address hash', async () => {
+        const before = await wronglyPinned();
+        const c = await account();
+        await db.query(`UPDATE public.account_save_journal_cleanup_claims SET email_sha256 = sha256(convert_to('other@speaksharp.test','UTF8'))
+            WHERE user_id = $1`, [c.uid]);
+        assert.equal(await refusal(WRONG, before), 'claim_drift');
+    }, 60_000);
+
     it('re-checks the claim on the repeated path: a refreshed claim refuses even after a successful repin', async () => {
         await wronglyPinned();
         const a = await account();
-        assert.deepEqual(await repin(WRONG, a.pin), { repinned: true, repeated: false });
+        assert.deepEqual(await repin(WRONG), { repinned: true, repeated: false, pin: a.pin });
         const after = await row();
         await asService(() => db.query('SELECT public.claim_account_save_journal_cleanup_v1($1, $2::jsonb, $3)',
             [a.uid, JSON.stringify(BINDING), 'cd'.repeat(32)]));
-        assert.equal(await refusal(WRONG, a.pin, after), 'claim_outside_window');
+        assert.equal(await refusal(WRONG, after), 'claims');
     }, 60_000);
 
     it('the read-only postflight passes on the installed repair with the target pinned and unrecovered, and fails otherwise', async () => {
@@ -258,13 +279,13 @@ describe('J7.c recovery pin repair (20261217140000)', () => {
 
     it('is callable by service_role only', async () => {
         await wronglyPinned();
-        const a = await account();
+        await account();
         for (const role of ['authenticated', 'anon']) {
             await db.exec(`SET ROLE ${role}`);
-            await assert.rejects(db.query('SELECT public.repin_run_owned_start_recovery_j7c_v1($1,$2)', [WRONG, a.pin]), /permission denied/);
+            await assert.rejects(db.query('SELECT public.repin_run_owned_start_recovery_j7c_v1($1)', [WRONG]), /permission denied/);
             await db.exec('RESET ROLE');
         }
-        assert.equal(await one<boolean>(`SELECT has_function_privilege('public', 'public.repin_run_owned_start_recovery_j7c_v1(text,text)',
+        assert.equal(await one<boolean>(`SELECT has_function_privilege('public', 'public.repin_run_owned_start_recovery_j7c_v1(text)',
             'EXECUTE') AS r`), false);
     }, 60_000);
 });
