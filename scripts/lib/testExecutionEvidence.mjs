@@ -341,7 +341,7 @@ const J4A_SAVE_ROUTE_INPUTS=new Set([
 ]);
 const isRegisteredEvidenceInput = file => Boolean(registeredFixture(file) || registeredHelper(file)
   || registeredSourceContract(file) || nativeHelper(file) || sqlContract(file)
-  || Object.hasOwn(sqlConsumers,file) || pythonTestRoute(file)?.runner==='python-unittest-input');
+  || Object.hasOwn(sqlConsumers,file) || (pythonTestRoute(file)?.runner==='python-unittest-input' && !pythonTestRoute(file).removable));
 
 export function changedEvidencePaths(root, base) {
   // Keep both sides of a rename in the raw delta. Deleting ordinary obsolete

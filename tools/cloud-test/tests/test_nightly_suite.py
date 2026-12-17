@@ -19,7 +19,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / "nightly"
-EXPECTED_TESTS = 1213  # Linux: the full offline packet, including the three direct module contracts. +8 run-inventory manual target (exact binding, manual key both ways, nonzero, unreadable, one active target). +3 coaching failure kinds. +4 ordinary readback split. +10 preserved-33 guard. +1 J7.c cleanup guard. +3 J4.a readback run header and binding (replays, unchanged leg, exact binding). +12 #2225 two-record compare-and-swap convergence. +10 #2225 state-writer entry point; +1 writer-job isolation guard.
+# Each nightly test file's leaf-test count lives in its own nightly/test-counts/<name>.count file, so adding tests edits
+# only that file and parallel PRs stop colliding on one shared total. The pinned copied-in fixtures declare theirs here.
+COUNT_VALUE = re.compile(r"[1-9][0-9]*\n")
+COUNTS_DIR = NIGHTLY / "test-counts"
+COUNT_REPORTER = ROOT / "tests" / "nightly_test_counts.mjs"
 REPO = ROOT.parents[1]
 OFFLINE_PATCH = ROOT / "tests" / "fixtures" / "j4a-offline-packet.patch.fixture"
 OFFLINE_PATCH_SHA256 = "c303fd09075e7241d5eba1ee5388bc458db2c87647d66a82df57b0e1a80df006"
@@ -58,6 +62,167 @@ REVIEWED_OFFLINE_TEST_SHA256 = {
     "j4a-supervised-entrypoint.test.cjs.fixture": "64a018b508377be9faa4843134d23dc42935c5b66b42a3c2c003a13780627ef8",
     "j4a-supervisor-termination.test.cjs.fixture": "4e96f432f4a5a1c217851b693df89456a5c8f8faba31be0a71d197b1cdc597c7",
 }
+
+# Every nightly test file run in the isolated candidate, named (the 7 pinned copied fixtures included). Deleting a test
+# file and its count file must also remove it here, in review.
+NIGHTLY_TEST_FILES = (
+    "account-lookup.test.cjs",
+    "account-reservation.test.cjs",
+    "adapter-revalidation.test.cjs",
+    "additional-nightly-admission.test.cjs",
+    "billing-sandbox-receipt.test.cjs",
+    "billing.test.cjs",
+    "cleanup.test.cjs",
+    "coaching-row-diagnostics.test.cjs",
+    "collect-hosted-browser-dispositions.test.cjs",
+    "disposable-occurrence-store.test.cjs",
+    "harness-mapping.test.cjs",
+    "hosted-browser-issuer-admission-order.test.cjs",
+    "hosted-browser-issuer-transport.test.cjs",
+    "hosted-coaching-browser.test.cjs",
+    "hosted-coaching-entry.test.cjs",
+    "hosted-coaching-plan.test.cjs",
+    "hosted-coaching-readback.test.cjs",
+    "hosted-j8-cli.test.cjs",
+    "hosted-j8-launcher.test.cjs",
+    "hosted-nightly-report-cli.test.cjs",
+    "hosted-nightly-report.test.cjs",
+    "hosted-occurrence.test.cjs",
+    "hosted-ordinary-entry.test.cjs",
+    "hosted-sandbox-admission-cli.test.cjs",
+    "hosted-stripe-admission.test.cjs",
+    "hosted-trial-crossing-entry.test.cjs",
+    "j1f-j7d-sandbox-receipt.test.cjs",
+    "j4-cases.test.cjs",
+    "j4a-bridge.test.cjs",
+    "j4a-coaching-observation.test.cjs",
+    "j4a-guarded-owner.test.cjs",
+    "j4a-guarded-step.test.cjs",
+    "j4a-nightly-entry.test.cjs",
+    "j4a-parent-teardown.test.cjs",
+    "j4a-reply-binding.test.cjs",
+    "j4a-save-journal-guard.test.cjs",
+    "j4a-save-retry.test.cjs",
+    "j4a-save-witness.test.cjs",
+    "j4a-supervised-adapter.test.cjs",
+    "j4a-supervised-binding.test.cjs",
+    "j4a-supervised-channel.test.cjs",
+    "j4a-supervised-entrypoint.test.cjs",
+    "j4a-supervisor-termination.test.cjs",
+    "j4a-writer-evidence.test.cjs",
+    "j8-live-adapters.test.cjs",
+    "j8-nightly-entry.test.cjs",
+    "j8-receipt-mapping.test.cjs",
+    "journey-plan.test.cjs",
+    "launch-diagnostics.test.cjs",
+    "leg-proof.test.cjs",
+    "leg-verdicts.test.cjs",
+    "limits.test.cjs",
+    "make-browser-authority.test.cjs",
+    "make-nightly-authority-files.test.cjs",
+    "manual-admission-input.test.cjs",
+    "manual-child-claim.test.cjs",
+    "manual-occurrence.test.cjs",
+    "nightly-child-secrets.test.cjs",
+    "nightly-cleanup-record.test.cjs",
+    "nightly-cleanup-writer-cli.test.cjs",
+    "nightly-continuation-graph.test.cjs",
+    "nightly-offline-module-contracts.test.cjs",
+    "nightly-recovery-converge-cli.test.cjs",
+    "nightly-recovery-converge.test.cjs",
+    "nightly-recovery-readback.test.cjs",
+    "nightly-recovery-record.test.cjs",
+    "nightly-run-inventory-claim.test.cjs",
+    "nightly-run-inventory-target.test.cjs",
+    "nightly-run-inventory-write-cli.test.cjs",
+    "nightly-schedule-fixture.test.cjs",
+    "nightly-schedule-report-path.test.cjs",
+    "nightly-state-claim.test.cjs",
+    "occurrence-key.test.cjs",
+    "oracles.test.cjs",
+    "ordinary-browser-budget.test.cjs",
+    "ordinary-browser-command.test.cjs",
+    "ordinary-launch-facts.test.cjs",
+    "ordinary-readback-split.test.cjs",
+    "ordinary-readback.test.cjs",
+    "ordinary-row-diagnostics.test.cjs",
+    "ordinary-take-witness-wiring.test.cjs",
+    "ordinary-take-witness.test.cjs",
+    "preserved-unattributed-feedback.test.cjs",
+    "prior-cleanup-gate.test.cjs",
+    "prior-cleanup-read.test.cjs",
+    "prior-cleanup-run-inventory.test.cjs",
+    "regression-live-cli.test.cjs",
+    "regression-live-executor.test.cjs",
+    "regression-sequence.test.cjs",
+    "residue-inventory.test.cjs",
+    "reviewed-source-compatibility.test.cjs",
+    "run-budget.test.cjs",
+    "run-owned-browser.test.cjs",
+    "runner-bridge.test.cjs",
+    "same-run-ordinary-child.test.cjs",
+    "schedule-fixture-carrier.test.cjs",
+    "schedule-node-contract.test.cjs",
+    "scheduled-node-preflight.test.cjs",
+    "standing-additional-window.test.cjs",
+    "trial-continuation.test.cjs",
+    "trial-crossing-step.test.cjs",
+    "trial-refusal-call-plan.test.cjs",
+    "trial-refusal-receipts.test.cjs",
+    "weekly-billing-hosted-receipt.test.cjs",
+    "weekly-billing-parity.test.cjs",
+)
+
+
+REVIEWED_OFFLINE_TEST_COUNTS = {
+    "j4a-guarded-owner.test.cjs.fixture": 8,
+    "j4a-nightly-entry.test.cjs.fixture": 10,
+    "j4a-save-journal-guard.test.cjs.fixture": 7,
+    "j4a-save-retry.test.cjs.fixture": 9,
+    "j4a-supervised-adapter.test.cjs.fixture": 3,
+    "j4a-supervised-entrypoint.test.cjs.fixture": 8,
+    "j4a-supervisor-termination.test.cjs.fixture": 6,
+}
+
+
+def declared_test_counts(nightly, counts_dir=COUNTS_DIR):
+    """Every listed test file the run must report, with its declared leaf-test count. Any gap is an error."""
+    declared, problems = {}, []
+    present = sorted(path.name for path in (nightly / "tests").glob("*.test.cjs"))
+    problems.extend(f"{name}: listed in NIGHTLY_TEST_FILES but missing" for name in sorted(set(NIGHTLY_TEST_FILES) - set(present)))
+    problems.extend(f"{name}: present but not listed in NIGHTLY_TEST_FILES" for name in sorted(set(present) - set(NIGHTLY_TEST_FILES)))
+    expected_counts = {name[:-len(".test.cjs")] + ".count" for name in NIGHTLY_TEST_FILES
+                       if name + ".fixture" not in REVIEWED_OFFLINE_TEST_COUNTS}
+    found_counts = {path.name for path in counts_dir.iterdir()} if counts_dir.is_dir() else set()
+    problems.extend(f"{name}: count file without a listed test file" for name in sorted(found_counts - expected_counts))
+    for name in present:
+        fixture = name + ".fixture"
+        if fixture in REVIEWED_OFFLINE_TEST_COUNTS:
+            declared[name] = REVIEWED_OFFLINE_TEST_COUNTS[fixture]
+            continue
+        count = counts_dir / (name[:-len(".test.cjs")] + ".count")
+        text = count.read_text(encoding="utf-8") if count.is_file() and not count.is_symlink() else ""
+        if not COUNT_VALUE.fullmatch(text):
+            problems.append(f"{name}: needs {count.name} holding one positive integer")
+        else:
+            declared[name] = int(text)
+    return declared, problems
+
+
+def count_mismatches(declared, observed):
+    """Each declared file must report exactly its count, all passing; a file that reports nothing is missing."""
+    by_name = {}
+    for file, row in observed.items():
+        by_name.setdefault(Path(file).name, []).append(row)
+    problems = []
+    for name, want in sorted(declared.items()):
+        rows = by_name.pop(name, [])
+        got = rows[0] if len(rows) == 1 else {"pass": 0, "fail": 0, "skip": 0, "todo": 0, "reports": len(rows)}
+        if got != {"pass": want, "fail": 0, "skip": 0, "todo": 0}:
+            problems.append(f"{name}: declared {want}, observed {got}")
+    problems.extend(f"{name}: reported tests but is not an enumerated test file" for name in sorted(by_name))
+    return problems
+
 
 class NightlySuiteFailure(AssertionError):
     # The evidence reporter publishes a fixed code, never this exception's message.
@@ -148,19 +313,34 @@ class NightlySuite(unittest.TestCase):
         self.assertEqual(code_hash(ROOT), ACTIVE_CODE_SHA256)
 
     def test_every_nightly_node_test_passes_and_none_is_skipped(self):
+        self.assertEqual(sorted(REVIEWED_OFFLINE_TEST_COUNTS), sorted(REVIEWED_OFFLINE_TEST_SHA256))
         with self.isolated_candidate() as (nightly, env):
             files = sorted(str(p) for p in (nightly / "tests").glob("*.test.cjs"))
             self.assertTrue(files, "no nightly test files found")
+            # Read the checked-in counts and reporter bytes themselves (the offline patch never touches either), so a
+            # change to only a count file or the reporter is consumed by this exact test, not by a private copy.
+            declared, problems = declared_test_counts(nightly)
+            if problems:
+                raise NightlySuiteFailure("count-declaration", "\n".join(problems))
+            counts_path = nightly.parent / "nightly-test-counts.json"
+            reporter = nightly.parent / "nightly-count-reporter.mjs"
+            reporter.write_bytes(COUNT_REPORTER.read_bytes())
             try:
-                r = subprocess.run(["node", "--test", "--test-reporter=tap", *files], capture_output=True,
-                                   text=True, cwd=nightly, env=env, timeout=180)
+                r = subprocess.run(["node", "--test", "--test-reporter=tap", "--test-reporter-destination=stdout",
+                                    f"--test-reporter={reporter}", f"--test-reporter-destination={counts_path}", *files],
+                                   capture_output=True, text=True, cwd=nightly, env=env, timeout=180)
             except subprocess.TimeoutExpired as error:
                 raise NightlySuiteFailure("node-timeout", "Nightly Node tests exceeded 180 seconds") from error
+            observed = json.loads(counts_path.read_text(encoding="utf-8")) if counts_path.exists() else {}
         failures = re.findall(r"(?m)^ *not ok .*\n(?:^(?! *# Subtest:| *ok | *not ok ).*\n)*", r.stdout)
         if r.returncode != 0:
             raise NightlySuiteFailure("node-nonzero", "\n".join(failures)[-5000:] + r.stdout[-500:] + r.stderr[-1000:])
+        mismatches = count_mismatches(declared, observed)
+        if mismatches:
+            raise NightlySuiteFailure("file-count-mismatch", "\n".join(mismatches))
+        total = sum(declared.values())
         counts = {k: int(v) for k, v in re.findall(r"^# (tests|pass|fail|skipped|todo|cancelled) (\d+)$", r.stdout, re.M)}
-        expected = {"tests": EXPECTED_TESTS, "pass": EXPECTED_TESTS, "fail": 0, "skipped": 0, "todo": 0, "cancelled": 0}
+        expected = {"tests": total, "pass": total, "fail": 0, "skipped": 0, "todo": 0, "cancelled": 0}
         if counts != expected:
             raise NightlySuiteFailure("tap-count-mismatch", f"Observed {counts}; expected {expected}")
 
