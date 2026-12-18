@@ -145,7 +145,8 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
 
     it('a never-settling coaching request stops showing progress at the client deadline and keeps the take saved and retryable', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
-        invoke.mockImplementation(() => new Promise(() => { /* never settles */ }));
+        const lateReply = deferred<unknown>();
+        invoke.mockImplementationOnce(() => lateReply.promise);
         render(<AISuggestions transcript="hello" canReview sessionId="s-hang" />);
         await waitFor(() => expect(lifecycle().some((e) => e.stage === 'requested')).toBe(true));
         const [id] = requestIds();
@@ -174,6 +175,18 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         await act(async () => { vi.advanceTimersByTime(120_000); });
         expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toHaveLength(1);
         expect(invoke).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
+
+        // A timed-out lookup never proves the original request failed. Its own structured terminal response does.
+        await act(async () => {
+            lateReply.resolve({ data: null, error: { name: 'FunctionsHttpError', context: Response.json({
+                code: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx' },
+            }, { status: 502 }) } });
+        });
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledTimes(1);
+        expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toEqual(['ended:timeout']);
     });
 
     it('a MALFORMED response is received, parsed invalid and ends `invalid_response` — no ready or rendered claim', async () => {

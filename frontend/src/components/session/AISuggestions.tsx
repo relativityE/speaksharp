@@ -382,7 +382,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   /** #1258 D3: the closed reason behind the failure on screen, so a terminal reason renders without Try again. */
   const [failureReasonFor, setFailureReasonFor] = useState<{ sessionId: string; reason: PracticeLoopReviewFailureReason } | null>(null);
   const [verifySavedFor, setVerifySavedFor] = useState<string | null>(null);
-  const savedCheckRef = useRef<{ take: string; generation: number } | null>(null);
+  const savedCheckRef = useRef<{ take: string; generation: number; source: CoachingLifecycle | null; pending: boolean } | null>(null);
 
   // A route change can reuse this component instance. Render the new session's persisted value
   // immediately and invalidate every request captured for the previous session.
@@ -659,12 +659,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   }, []);
 
   const checkSavedReview = useCallback(async () => {
-    if (!reviewReady || !sessionId || savedCheckRef.current?.generation === requestGenerationRef.current) return;
+    if (!reviewReady || !sessionId || (savedCheckRef.current?.pending && savedCheckRef.current.generation === requestGenerationRef.current)) return;
     const consent = captureCoachingConsent();
     if (!consent) return;
     const take = sessionId;
     const generation = ++requestGenerationRef.current;
-    const check = { take, generation };
+    const check = { take, generation, source: lifecycleRef.current, pending: true };
     savedCheckRef.current = check;
     const current = () => mountedRef.current && activeSessionRef.current === take && requestGenerationRef.current === generation
       && usePracticePrivacyStore.getState().ownerId === consent.ownerId;
@@ -702,7 +702,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       }
     } finally {
       if (timer) clearTimeout(timer);
-      if (savedCheckRef.current === check) savedCheckRef.current = null;
+      if (savedCheckRef.current === check) check.pending = false;
     }
   }, [reviewReady, sessionId, product, showAmbiguousReview]);
 
@@ -824,7 +824,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         const noResponse = Boolean(invokeError) && isTransportFailure(invokeError) && errorStatus(invokeError) === null;
         lifecycleStage(lifecycle, noResponse ? 'transport_failed' : 'response_received');
         serverDiagnostic = await readServerDiagnostic(data);
-        if (timedOut) return;
+        if (timedOut && !invokeError) return;
         if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         if (invokeError) {
           throw invokeError;
@@ -870,7 +870,6 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         lifecycle.abort = null;
         const [diagnostic, closedFailure] = await Promise.all([readServerDiagnostic(err), readClosedFailure(err)]);
         serverDiagnostic = diagnostic;
-        if (timedOut) return;
         if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         const status = errorStatus(err);
         const knownPreProviderWait = status === 425 && serverDiagnostic?.status === 425
@@ -883,6 +882,25 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         const noVerdict = invoked && (status === null || status === 408 || status === 504
           || (err as { name?: unknown } | null)?.name === 'FunctionsRelayError'
           || (status === 425 && !knownPreProviderWait) || (status >= 500 && !trustedEdgeFailure));
+        if (timedOut) {
+          const check = savedCheckRef.current;
+          // A read-only check cannot supersede the invocation's final decision. A newer invocation,
+          // another take/owner, expired consent, or a completed saved-review read can.
+          const onlyReadIntervened = check?.source === lifecycle && check.take === requestSessionId
+            && check.generation === requestGenerationRef.current;
+          if (!noVerdict && (trustedEdgeFailure || knownPreProviderWait)
+            && (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
+            && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent)
+            && isCoachingPending(key)) {
+            const finalFailure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
+            ++requestGenerationRef.current; // Discard an in-flight read's older 'not found' answer.
+            setCoachingPending(key, false);
+            setVerifySavedFor(null);
+            setFailureReasonFor({ sessionId: requestSessionId, reason: finalFailure.reason });
+            setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: finalFailure.message, retrying: false });
+          }
+          return; // No automatic resend and no second terminal telemetry result.
+        }
         if (noVerdict) {
           const reason = status === null ? 'network' : 'unavailable';
           trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
