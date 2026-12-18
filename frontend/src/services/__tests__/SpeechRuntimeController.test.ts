@@ -14,6 +14,17 @@ import { markCompletionStage, __resetCompletionStagesForTests } from '../telemet
 import { beginJourney, beginRecordingAttempt, __resetJourneyIdentityForTests } from '../telemetry/journeyIdentity';
 import { MIC_BLOCKED_MESSAGE } from '@/lib/micAccessErrors';
 
+// This controller suite injects its decoder. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('posthog-js', () => ({ default: { capture: vi.fn(), identify: vi.fn(), reset: vi.fn(), reloadFeatureFlags: vi.fn() } }));
 
 // Mock Dependencies
@@ -2451,7 +2462,7 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         (controller as unknown as { handleTranscriptUpdate: (d: { transcript: { partial: string } }) => void }).handleTranscriptUpdate({ transcript: { partial: 'today i expect live transcript text to remain after stop' } });
         await controller.stopRecording().catch(() => undefined); // the full-save failure rejects the stop
         await controller.whenStable().catch(() => undefined);
-        expect(controller.pendingResolutionKind()).toBe('full_save');
+        expect(controller.pendingResolutionKind()).toBe('save_unconfirmed');
         expect((controller as unknown as { pendingFullSaveRetry: { sessionId: string } | null }).pendingFullSaveRetry).toMatchObject({ sessionId: 'sess-fullsave' });
         expect((controller as unknown as { pendingAttributionRetry: unknown }).pendingAttributionRetry).toBeNull(); // not the attribution slot
         expect((controller as unknown as { recordingStartedUnresolved: boolean }).recordingStartedUnresolved).toBe(true);

@@ -23,6 +23,17 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+// This controller suite injects its decoder. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('@/lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ status: 'saved', session: { id: 'sess-dwell' } }),
@@ -177,7 +188,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         // First retry fails (the server is still unavailable).
         vi.mocked(completeSession).mockResolvedValue({ success: false } as never);
         await expect(controller.retryRecordingSave()).resolves.toBe(false);
-        expect(controller.pendingResolutionKind(), 'a failed retry must not consume the recovery').toBe('full_save');
+        expect(controller.pendingResolutionKind(), 'a failed retry must not consume the recovery').toBe('save_unconfirmed');
 
         // They give up for now and switch tabs again.
         setVisibility('hidden');
@@ -185,7 +196,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         await vi.advanceTimersByTimeAsync(IDLE_RECLAMATION_MS * 3 + 1000);
         setVisibility('visible');
 
-        expect(controller.pendingResolutionKind(), 'still retryable after the second dwell').toBe('full_save');
+        expect(controller.pendingResolutionKind(), 'still retryable after the second dwell').toBe('save_unconfirmed');
         vi.mocked(completeSession).mockResolvedValue({ success: true } as never);  // the server recovers
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
         expect(controller.pendingResolutionKind()).toBeNull();

@@ -534,10 +534,10 @@ export class FinalizationTimeoutError extends Error {
 // completion RPC time on a slow connection without leaving the page stuck indefinitely.
 // This isn't a decode limit, database cancellation, or a measured user latency target.
 const SAVE_CONFIRMATION_TIMEOUT_MS = 30_000;
-class SaveConfirmationTimeoutError extends Error {
-    constructor() {
-        super('SESSION_SAVE_CONFIRMATION_TIMEOUT');
-        this.name = 'SaveConfirmationTimeoutError';
+class SaveConfirmationUncertainError extends Error {
+    constructor(timedOut = true) {
+        super(timedOut ? 'SESSION_SAVE_CONFIRMATION_TIMEOUT' : 'SESSION_COMPLETION_FAILED');
+        this.name = 'SaveConfirmationUncertainError';
     }
 }
 
@@ -552,7 +552,10 @@ async function completeSessionWithinConfirmationBudget(
     try {
         // A timeout says nothing about commit. The late promise has no controller continuation;
         // Retry Save replays the same session's idempotent completion, not a new recording.
-        return await Promise.race([completeSession(sessionId, options), deadline]);
+        return await Promise.race([
+            completeSession(sessionId, options).catch((): Awaited<ReturnType<typeof completeSession>> => ({ success: false })),
+            deadline,
+        ]);
     } finally {
         clearTimeout(timer);
     }
@@ -6536,21 +6539,22 @@ export class SpeechRuntimeController {
                             const completion = await completeSessionWithinConfirmationBudget(sessionId, completeArgs);
                             if (!completion?.success) {
                                 // #1033 (item 2/3): durable FULL SAVE is not confirmed. It may already
-                                // have committed if the response timed out. Keep the
+                                // have committed if the response was lost or unusable. Keep the
                                 // recording locked (recordingStartedUnresolved stays true from RECORDING) and
                                 // stash a FULL-SAVE retry so Retry Save re-runs the ACTUAL failed op
                                 // (completeSession + attribution), not just the attribution write. The recovery
                                 // draft remains content-free. Never overwrite a different session's retry.
-                                if (completion === null && !this.stopStillOwnsSharedState(stopAuthority, token)) {
+                                const uncertain = completion?.completionNotSent !== true;
+                                if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token)) {
                                     // The old operation can settle server-side; do not re-arm a recovery
                                     // slot after reset or write failed over the unconfirmed completion.
-                                    throw new SaveConfirmationTimeoutError();
+                                    throw new SaveConfirmationUncertainError(completion === null);
                                 }
                                 if (!this.pendingFullSaveRetry || this.pendingFullSaveRetry.sessionId === sessionId) {
                                     this.pendingFullSaveRetry = {
                                         sessionId,
                                         completeArgs,
-                                        ...(completion === null ? { saveConfirmationUncertain: true as const } : {}),
+                                        ...(uncertain ? { saveConfirmationUncertain: true as const } : {}),
                                         localReview: options?.onLocalTranscriptReview && stopRecordingId && stopOwnerId
                                             && userId === stopOwnerId
                                             ? { recordingId: stopRecordingId, ownerId: stopOwnerId, receive: options.onLocalTranscriptReview }
@@ -6563,7 +6567,7 @@ export class SpeechRuntimeController {
                                 } else {
                                     logger.error({ existing: this.pendingFullSaveRetry.sessionId, sessionId }, '[controller] full-save retry slot held by another session — failing closed, not overwriting (#1033)');
                                 }
-                                throw completion === null ? new SaveConfirmationTimeoutError() : new Error('SESSION_COMPLETION_FAILED');
+                                throw uncertain ? new SaveConfirmationUncertainError(completion === null) : new Error('SESSION_COMPLETION_FAILED');
                             }
                             // #1033: persist the finalizing engine identity + attribution_status in ONE
                             // atomic update. The row was created 'pending' (DB default); a VERIFIED tuple
@@ -7040,7 +7044,7 @@ export class SpeechRuntimeController {
                         liveGeneration: this.serviceGeneration,
                         tokenCancelled: token.cancelled,
                     });
-                    if (!(err instanceof SaveConfirmationTimeoutError)
+                    if (!(err instanceof SaveConfirmationUncertainError)
                         && stopAuthority.sessionId && !this.holdsRecoverableSave(stopAuthority.sessionId)) {
                         completeSession(stopAuthority.sessionId, {
                             status: 'failed',
@@ -7056,7 +7060,7 @@ export class SpeechRuntimeController {
 
                 const hasRecoveryDraftSignal = this.getStoreTranscriptLength() > 0;
                 // #1258: marking a recoverable or unconfirmed save failed would close it for good.
-                if (!(err instanceof SaveConfirmationTimeoutError)
+                if (!(err instanceof SaveConfirmationUncertainError)
                     && this.sessionId && !this.holdsRecoverableSave(this.sessionId)) {
                     completeSession(this.sessionId, {
                         status: 'failed',
@@ -7099,7 +7103,7 @@ export class SpeechRuntimeController {
                             ? 'The transcript from this recording was not saved. You can record again.'
                             : 'You can record again.',
                     });
-                } else if (err instanceof SaveConfirmationTimeoutError) {
+                } else if (err instanceof SaveConfirmationUncertainError) {
                     useSessionStore.getState().setSTTStatus({
                         type: 'warning',
                         message: 'We couldn’t confirm your session was saved.',

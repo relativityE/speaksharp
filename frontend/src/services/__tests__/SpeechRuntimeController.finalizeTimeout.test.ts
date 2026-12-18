@@ -210,7 +210,7 @@ describe('#1089 bounded finalization', () => {
         expect(useSessionStore.getState().isTranscriptFinalizing).toBe(true);
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(stopError).toMatchObject({ name: 'SaveConfirmationTimeoutError' });
+        expect(stopError).toMatchObject({ name: 'SaveConfirmationUncertainError', message: 'SESSION_SAVE_CONFIRMATION_TIMEOUT' });
         await stop;
         expect(useSessionStore.getState()).toMatchObject({ isTranscriptFinalizing: false, sessionSaved: false });
         expect(useSessionStore.getState().transcript.transcript).toBe('');

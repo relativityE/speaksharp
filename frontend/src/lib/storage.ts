@@ -434,6 +434,8 @@ export type TranscriptState = (typeof TRANSCRIPT_STATES)[number];
 
 export interface CompleteSessionResult {
   success: boolean;
+  /** Only local validation can prove this completion was never sent. */
+  completionNotSent?: true;
   /** Present only on success — the server's explicit outcome, never derived client-side. */
   transcriptOutcome?: TranscriptOutcome;
   transcriptState?: TranscriptState;
@@ -579,7 +581,7 @@ export const completeSession = async (
     if (!v.ok) {
       // Log only the SANITIZED code — never the offending key/value (which could be smuggled prose).
       logger.error({ sessionId, code: v.code }, '[Supabase DB] 🏁 rejected invalid filler_counts at the persistence boundary');
-      return { success: false };
+      return { success: false, completionNotSent: true };
     }
   }
 

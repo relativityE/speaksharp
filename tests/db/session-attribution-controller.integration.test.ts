@@ -42,6 +42,17 @@ const H = vi.hoisted(() => ({
   }),
 }));
 
+// This controller suite injects its decoder. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('@/lib/logger', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/lib/supabaseClient', () => ({
   getSupabaseClient: vi.fn(() => ({
@@ -215,7 +226,7 @@ describe('#1055 retryRecordingSave() drives a real DB row (PGlite-backed storage
     expect((await readRow(sessionId)).status).toBe('active');
     expect(H.attestInvoke).not.toHaveBeenCalled();
     expect(await count()).toBe(1);
-    expect(priv().pendingResolutionKind()).toBe('full_save');
+    expect(priv().pendingResolutionKind()).toBe('save_unconfirmed');
 
     // 2) storage recovers → retry returns true; the SAME row is completed and ATTESTED via the producer;
     //    still one row; lock released. (The authority row + attribution_status are written server-side —
