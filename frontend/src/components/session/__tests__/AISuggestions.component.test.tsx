@@ -8,6 +8,13 @@ import { OnDeviceCountsContext } from '@/components/session/onDeviceCounts';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 
 // Mock dependencies
+
+// The coaching UI does not initialize a speech decoder in these isolated tests.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/lib/supabaseClient');
 // The failure counter is the subject of one casualty below, so it is observed rather than stubbed away.
 vi.mock('@/services/practiceLoopTelemetry', async (orig) => {

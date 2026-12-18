@@ -22,6 +22,13 @@ import { usePracticePrivacyStore } from '@/services/practicePrivacy';
 // #1835: these suites cover the coaching / transcript path as it runs once the owner has opted in.
 beforeEach(() => { grantPracticePrivacy(); });
 
+
+// The coaching UI does not initialize a speech decoder in these isolated tests.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/lib/supabaseClient');
 
 const invoke = vi.fn();

@@ -19,6 +19,13 @@ import { __resetJourneyIdentityForTests, beginJourney } from '@/services/telemet
 import { __resetCompletionStagesForTests } from '@/services/telemetry/completionStages';
 import { grantPracticePrivacy } from '../../../../tests/test-utils/practicePrivacy';
 
+
+// The coaching UI does not initialize a speech decoder in these isolated tests.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/lib/supabaseClient');
 const invoke = vi.fn();
 const events: Array<{ event: string; properties: Record<string, unknown> }> = [];
