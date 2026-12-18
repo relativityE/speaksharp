@@ -104,6 +104,29 @@ describe('useAnalytics', () => {
         expect((result.current.weekly as { activity: unknown[] }).activity).toHaveLength(7);
     });
 
+    it('waits for an exact saved take even when it is absent from the loaded history page', () => {
+        const saved = { id: 'recovered-take', status: 'completed', transcript: 'Recovered words', duration: 60 };
+        (useParams as Mock).mockReturnValue({ sessionId: saved.id });
+        (usePracticeHistory as Mock).mockReturnValue({
+            data: [{ id: 'other-take' }], isLoading: false, error: null,
+        });
+        (useSession as Mock).mockReturnValue({ data: undefined, isLoading: true });
+
+        const { result, rerender } = renderHook(() => useAnalytics(), { wrapper });
+        expect(result.current.loading).toBe(true);
+        expect(result.current.sessionHistory).toEqual([]);
+
+        (useSession as Mock).mockReturnValue({ data: saved, isLoading: false });
+        rerender();
+        expect(result.current.loading).toBe(false);
+        expect(result.current.sessionHistory).toEqual([saved]);
+
+        (useSession as Mock).mockReturnValue({ data: null, isLoading: false });
+        rerender();
+        expect(result.current.loading).toBe(false);
+        expect(result.current.sessionHistory).toEqual([]);
+    });
+
     it('should filter sessions when sessionId is present in URL', async () => {
         const mockSessions = [
             { id: 's1', duration: 60, filler_counts: {} },

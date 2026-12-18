@@ -347,17 +347,9 @@ export const useAnalytics = () => {
     }, [sessionCountQuery.isSuccess, sessionCountQuery.isError, sessionCountQuery.data, summaryQuery.isError,
         summaryQuery.isPending, summaryQuery.data, summaryData, isLoading, error, allSessions, analyticsData]);
 
-    // CRITICAL: Don't wait for individual session query if the session list
-    // has already loaded and the session isn't in it. This prevents the
-    // "Session Not Found" UI from being blocked by a hanging session fetch
-    // (e.g., in E2E mocks where individual session routes aren't intercepted).
-    const sessionExistsInList = sessionId
-        ? sessionsToUse.some(s => s.id === sessionId)
-        : true;
-
-    const effectiveSessionLoading = sessionId && (isLoading || sessionExistsInList)
-        ? isSessionLoading
-        : false;
+    // A loaded, paged history is not evidence that an exact session is missing.
+    // Keep the detail loading state until its own lookup settles, including after a reload.
+    const effectiveSessionLoading = !!sessionId && isSessionLoading;
 
     // #1472: the window-derived `overallStats` / weekly fields are NOT returned bare; consumers read `allTime` / `weekly`.
     return {
