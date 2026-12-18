@@ -565,10 +565,10 @@ describe('existing transport, identity and observed failure boundaries', () => {
     });
     it('R9 #2173: a received move from Gemini to Claude is classified through the actual query, decoder and CLI', async () => {
         coachingDiagnosticExtra = { provider: 'anthropic_claude', observed_model: 'fixture-claude', provider_attempts: 2,
-            fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: 'true', fallback_claude: 'reserved', fallback_override: 'none' };
+            fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: 'true', fallback_claude: 'reserved', fallback_override: 'set' };
         const moved = await runShape('coaching');
         expectSuccess('coaching', moved);
-        expect(moved.out).toContain('"fallback":{"classification":"moved_to_claude","path":"selected_gemini>claude","claude":"reserved","override":"none","proves_claude_fallback":true}');
+        expect(moved.out).toContain('"fallback":{"classification":"moved_to_claude","path":"selected_gemini>claude","claude":"reserved","override":"set","proves_claude_fallback":true}');
         // Control: the same answer with no fallback record (a pin, Fixed, or an older page) is never credited as a move.
         coachingDiagnosticExtra = { provider: 'anthropic_claude', observed_model: 'fixture-claude' };
         const pinned = await runShape('coaching');

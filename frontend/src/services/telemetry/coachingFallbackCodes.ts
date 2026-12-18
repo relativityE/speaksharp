@@ -13,10 +13,17 @@ export type FallbackStep = typeof FALLBACK_STEPS[number];
 /** What happened to Claude on this request: not needed, skipped (and why), or reserved and tried. */
 export const FALLBACK_CLAUDE_OUTCOMES = ['not_needed', 'not_eligible', 'unavailable', 'no_time', 'cap_reached', 'cap_unavailable', 'reserved'] as const;
 /**
- * The 10-minute Claude override, exactly the values the Edge assigns: none, applied to this request, cleared, or its clear
- * skipped. PO 2026-12-18: the top Gemini always goes first, so a Claude answer no longer sets an override (no `set`/`not_set`).
+ * The 10-minute Claude override, exactly the values the Edge assigns today: none, applied to this request, cleared, or its
+ * clear skipped. PO 2026-12-18: the top Gemini always goes first, so a Claude answer no longer sets an override.
  */
-export const FALLBACK_OVERRIDE_OUTCOMES = ['none', 'applied', 'cleared', 'clear_skipped'] as const;
+export const FALLBACK_OVERRIDE_EDGE_OUTCOMES = ['none', 'applied', 'cleared', 'clear_skipped'] as const;
+/**
+ * The two codes the earlier Edge assigned (a Claude answer set the override, or did not). Still READ, so a newer client keeps
+ * a valid record whole if the Edge is rolled back; the current Edge never sends them (coachingFallbackCodes2173.test.ts).
+ */
+export const FALLBACK_OVERRIDE_LEGACY_OUTCOMES = ['set', 'not_set'] as const;
+/** What the client accepts: the current Edge's values plus exactly the two legacy codes. Anything else is rejected. */
+export const FALLBACK_OVERRIDE_OUTCOMES = [...FALLBACK_OVERRIDE_EDGE_OUTCOMES, ...FALLBACK_OVERRIDE_LEGACY_OUTCOMES] as const;
 
 /** Every path the Edge can report: one to three distinct steps, in order, joined by `>`. */
 export const FALLBACK_PATHS: readonly string[] = Object.freeze((() => {

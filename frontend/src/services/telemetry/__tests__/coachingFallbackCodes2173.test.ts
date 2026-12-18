@@ -6,7 +6,10 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FALLBACK_CLAUDE_OUTCOMES, FALLBACK_OVERRIDE_OUTCOMES, FALLBACK_PATHS, FALLBACK_STEPS, coachingFallbackFields } from '../coachingFallbackCodes';
+import {
+    FALLBACK_CLAUDE_OUTCOMES, FALLBACK_OVERRIDE_EDGE_OUTCOMES, FALLBACK_OVERRIDE_LEGACY_OUTCOMES, FALLBACK_OVERRIDE_OUTCOMES, FALLBACK_PATHS,
+    FALLBACK_STEPS, coachingFallbackFields,
+} from '../coachingFallbackCodes';
 
 const EDGE_DIR = path.resolve(__dirname, '../../../../../backend/supabase/functions/get-ai-suggestions');
 const edgeIndex = readFileSync(path.join(EDGE_DIR, 'index.ts'), 'utf8');
@@ -39,8 +42,12 @@ describe('R9 #2173: fallback vocabularies match the Edge', () => {
     it('the Claude outcomes are every value the Edge assigns, and no other', () => {
         expect(assigned('claude')).toEqual([...FALLBACK_CLAUDE_OUTCOMES].sort());
     });
-    it('the override outcomes are every value the Edge assigns, and no other', () => {
-        expect(assigned('override')).toEqual([...FALLBACK_OVERRIDE_OUTCOMES].sort());
+    it('the override outcomes are every value the Edge assigns plus exactly the two documented legacy codes, and no other', () => {
+        expect(assigned('override')).toEqual([...FALLBACK_OVERRIDE_EDGE_OUTCOMES].sort());
+        // #2234: the legacy codes stay readable (an Edge rollback keeps records whole), but the current producer never sends them.
+        expect([...FALLBACK_OVERRIDE_LEGACY_OUTCOMES]).toEqual(['set', 'not_set']);
+        for (const legacy of FALLBACK_OVERRIDE_LEGACY_OUTCOMES) expect(edgeIndex).not.toContain(`'${legacy}'`);
+        expect([...FALLBACK_OVERRIDE_OUTCOMES].sort()).toEqual([...FALLBACK_OVERRIDE_EDGE_OUTCOMES, ...FALLBACK_OVERRIDE_LEGACY_OUTCOMES].sort());
     });
     it('the diagnostic still reports these five fields, joined by ">"', () => {
         expect(edgeIndex).toContain("fallback_mode: 'auto',");
@@ -59,7 +66,7 @@ describe('R9 #2173: fallback vocabularies match the Edge', () => {
 });
 
 describe('R9 #2173: a fallback record is forwarded whole or not at all', () => {
-    const MOVED = { fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: true, fallback_claude: 'reserved', fallback_override: 'none' };
+    const MOVED = { fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: true, fallback_claude: 'reserved', fallback_override: 'set' };
     it('a coherent move is forwarded as itself', () => {
         expect(coachingFallbackFields(MOVED)).toEqual(MOVED);
     });
