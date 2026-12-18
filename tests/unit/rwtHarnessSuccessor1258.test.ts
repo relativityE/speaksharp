@@ -295,10 +295,10 @@ describe('R11 — a failure report is bound to ITS request by the page\'s emissi
         ]) {
             const from = page.indexOf(diagnostic);
             const until = page.indexOf(report, from);
-            expect(from, diagnostic).toBeGreaterThan(-1);
-            expect(until - from, 'a report belongs to its adjacent diagnostic').toBeGreaterThan(0);
+            expect({ diagnostic, found: from >= 0 }).toEqual({ diagnostic, found: true });
+            expect(until - from).toBeGreaterThan(0); // The report must follow its own diagnostic.
             expect(until - from).toBeLessThan(700);
-            expect(page.slice(from, until), 'the diagnostic and report may not yield to another request').not.toMatch(/\bawait\b/);
+            expect(page.slice(from, until)).not.toMatch(/\bawait\b/);
         }
         expect(read('tests/live/helpers/coachingFeedbackAdapter.ts')).toMatch(/failureCategory: \(e\) => capturedFailureCategory\(e, failureBindings\),/);
         for (const caller of ['tests/live/rwt-open-mic-first-session.live.spec.ts', 'tests/live/helpers/rwtFocusPointsJourney.ts', 'tests/live/rwt-feedback-association-boundaries.live.spec.ts']) {
