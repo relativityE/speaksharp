@@ -4379,10 +4379,11 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
     const gemini = await fallbackRun({ gemini: [{ status: 503 }, { status: 200, version: INCUMBENT }], claude: [{ status: 529 }], state: ranked });
     assertEquals([gemini.status, gemini.d.reason, gemini.mock.state.updated], [502, 'missing_model_version', null]);
     assertEquals(gemini.calls.at(-1), `gemini:${HYDROGEN}:200`);
-    const claude = await fallbackRun({ gemini: [{ status: 503 }], state: ranked, claude: [{ status: 200, body: { model: 'claude-haiku-5-5',
+    const claude = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], state: ranked, claude: [{ status: 200, body: { model: 'claude-haiku-5-5',
       stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(suggestionB) }], usage: { input_tokens: 10, output_tokens: 10 } } }] });
-    assertEquals([claude.status, claude.d.reason, claude.mock.state.updated], [502, 'missing_model_version', null]);
-    assertEquals(claude.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'an answered request is never moved');
+    // PO 2026-12-18 policy: Claude's refused answer is a Claude failure, so the lower Gemini is asked; Claude's answer is never saved.
+    assertEquals(claude.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:200`, 'settle', `gemini:${HYDROGEN}:200`]);
+    assertEquals([claude.status, claude.saved?.p_provider, claude.saved?.p_model], [200, 'google_gemini', HYDROGEN]);
     assertEquals(claude.rpc('set_coaching_fallback_override_v1').length, 0);
   });
   await t.step('with no stored ranking and the incumbent selected there is no third hop', async () => {
@@ -4468,37 +4469,43 @@ Deno.test('PO 2026-12-04 fallback: the selected Gemini\'s 429 (now, not only a t
   assertEquals([capped.status, capped.calls, capped.saved?.p_model], [200, [`gemini:${HYDROGEN}:503`, 'reserve', `gemini:${INCUMBENT}:200`], INCUMBENT]);
 });
 
-Deno.test('Sam on #2059: only a selected-Gemini 429, 503 or real attempt timeout reaches Claude; any other failure never reserves or calls Claude', async (t) => {
+Deno.test('PO 2026-12-18 order: ANY movable selected-Gemini failure goes to Claude NEXT; the lower Gemini only if Claude also fails', async (t) => {
   const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
-  const outside: Array<[string, FallbackStep]> = [
+  // PO 2026-12-18: "Gemini highest model first, immediate fallback is Claude, not another Gemini lower version. Only if fallback
+  // Claude fails, do we try a lower tier Gemini model." Policy change from #2059, where only a 429, 503 or own timeout reached Claude.
+  const movable: Array<[string, FallbackStep]> = [
     ['408', { status: 408 }], ['500', { status: 500 }], ['502', { status: 502 }], ['504', { status: 504 }],
     ['a transport error', { transport: 'TypeError' }],
     ['a timeout error that is not this attempt\'s own timeout', { transport: 'TimeoutError' }],
     ['a 200 whose body cannot be read', { unreadable: 'malformed' }],
+    ['a 200 with the wrong JSON shape (invalid_shape)', { status: 200, body: { modelVersion: INCUMBENT, candidates: [{ content: { parts: [{ text: '{"advice":"speak slower"}' }] } }] } }],
+    ['a 200 with no model version (missing_model_version)', { status: 200, version: null }],
+    ['a 429', { status: 429 }], ['a 503', { status: 503 }], ['a hang', { hang: true }], ['a body stalled past the attempt timeout', { unreadable: 'stalled' }],
   ];
-  for (const [label, step] of outside) {
-    await t.step(`${label}: no reservation and nothing sent to Anthropic; the free other Gemini answers`, async () => {
+  for (const [label, step] of movable) {
+    await t.step(`${label}: Claude is reserved and answers next, saved as Claude; the lower Gemini is never asked`, async () => {
       const r = await fallbackRun({ gemini: [step, { status: 200 }], state: ranked });
       assertEquals(r.status, 200, label);
-      assertEquals(r.calls, [`gemini:${INCUMBENT}:${stepLabel(step)}`, `gemini:${HYDROGEN}:200`], label);
-      assertEquals([r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length, r.rpc('settle_coaching_fallback_spend_v1').length],
-        [0, 0, 0], label);
-      assertEquals([r.d.fallback_path, r.d.fallback_claude, r.d.fallback_override], ['selected_gemini>other_gemini', 'not_eligible', 'none'], label);
-      assertEquals([r.saved?.p_provider, r.saved?.p_model, r.rpc('set_coaching_fallback_override_v1').length], ['google_gemini', HYDROGEN, 0], label);
+      assertEquals(r.calls.slice(0, 4), [`gemini:${INCUMBENT}:${stepLabel(step)}`, 'reserve', `claude:${SONNET}:200`, 'settle'], label);
+      assertEquals(r.calls.some((c) => c.startsWith(`gemini:${HYDROGEN}`)), false, label);
+      assertEquals([r.d.fallback_path, r.d.fallback_claude], ['selected_gemini>claude', 'reserved'], label);
+      assertEquals([r.saved?.p_provider, r.saved?.p_model, r.mock.state.quotaCount], ['anthropic_claude', SONNET, 1], label);
     });
   }
-  await t.step('with no other Gemini to try, the same failures end with today\'s error after the one try: still no Claude', async () => {
-    for (const [label, step] of outside) {
-      const r = await fallbackRun({ gemini: [step] });
-      assertEquals([r.status, r.calls, r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length],
-        [502, [`gemini:${INCUMBENT}:${stepLabel(step)}`], 0, 0], label);
+  await t.step('only if Claude also fails is the lower Gemini asked; one coaching slot, the rejected advice never saved', async () => {
+    for (const [label, step] of movable) {
+      const r = await fallbackRun({ gemini: [step, { status: 200 }], claude: [{ status: 529 }], state: ranked });
+      assertEquals(r.status, 200, label);
+      assertEquals(r.calls.filter((c) => c.startsWith('gemini:') || c.startsWith('claude:')),
+        [`gemini:${INCUMBENT}:${stepLabel(step)}`, `claude:${SONNET}:529`, `gemini:${HYDROGEN}:200`], label);
+      assertEquals([r.d.fallback_path, r.saved?.p_provider, r.saved?.p_model, r.mock.state.quotaCount],
+        ['selected_gemini>claude>other_gemini', 'google_gemini', HYDROGEN, 1], label);
     }
   });
-  await t.step('control: a 429, a 503, a hang and a body stalled past the attempt timeout each reserve and reach Claude', async () => {
-    for (const step of [{ status: 429 }, { status: 503 }, { hang: true }, { unreadable: 'stalled' }] as FallbackStep[]) {
-      const r = await fallbackRun({ gemini: [step], state: ranked });
-      assertEquals([r.status, r.calls.slice(0, 3), r.d.fallback_claude],
-        [200, [`gemini:${INCUMBENT}:${stepLabel(step)}`, 'reserve', `claude:${SONNET}:200`], 'reserved'], stepLabel(step));
+  await t.step('control: with the kill switch OFF the same failures never reserve or reach Claude', async () => {
+    for (const [label, step] of movable) {
+      const r = await fallbackRun({ gemini: [step], state: ranked, fallback: FALLBACK_OFF });
+      assertEquals([r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length], [0, 0], label);
     }
   });
 });
@@ -4932,8 +4939,18 @@ Deno.test('J3.a: a valid Focus answer Gemini sends in more than one part is the 
   for (const [label, parts, reason] of refused) {
     await t.step(`still refused: ${label}`, async () => {
       const r = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)] });
-      assertEquals([r.status, r.body.reason, r.calls], [502, reason, [`gemini:${HYDROGEN}:200`]], label);
-      assertEquals([r.anthropicBodies.length, r.saved], [0, null], 'a shape failure never reaches Claude and saves nothing');
+      // missing_text (no answer text at all, e.g. only thought parts or a safety block) stays terminal pending the PO's decision.
+      if (reason === 'missing_text') {
+        assertEquals([r.status, r.body.reason, r.calls, r.anthropicBodies.length, r.saved], [502, reason, [`gemini:${HYDROGEN}:200`], 0, null], label);
+        return;
+      }
+      // PO 2026-12-18 policy: the refused Gemini answer is still refused and never saved, and the request now moves to Claude.
+      assertEquals([r.status, r.calls.slice(0, 3)], [200, [`gemini:${HYDROGEN}:200`, 'reserve', `claude:${SONNET}:200`]], label);
+      assertEquals([r.saved?.p_provider, r.saved?.p_model, r.d.fallback_path], ['anthropic_claude', SONNET, 'selected_gemini>claude'], label);
+      assertEquals(r.d.attempt_1_reason, reason, `the Gemini answer was refused as ${reason}`);
+      // Control: with the kill switch OFF the same answer is today's terminal 502, never saved.
+      const off = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, product: 'focus_points', gemini: [j3aAnswer(parts)], fallback: FALLBACK_OFF });
+      assertEquals([off.status, off.body.reason, off.anthropicBodies.length, off.saved], [502, reason, 0, null], label);
     });
   }
 });
