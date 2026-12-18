@@ -8,6 +8,8 @@ import {
     ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, SAME_BROWSER_COPY, OPEN_RPC, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, STRICT_ENFORCED,
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
+    type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
+    g0Verdict, instanceTrace, requestLogin,
 } from '../live/helpers/rwtOneInstance';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
 
@@ -25,8 +27,104 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
     it('null is the server saying OFF: HOLD, never PASS', () => {
         expect(enforcementVerdict(ok(null))).toMatchObject({ mode: 'OFF', status: 'HOLD' });
     });
-    it('false on a fresh account is FAIL', () => {
+    it('false on a fresh account is FAIL, and its trace names one fixed refusal class with no ids (Sam, 12-18)', () => {
         expect(enforcementVerdict(ok(false))).toMatchObject({ mode: 'REFUSED', status: 'FAIL' });
+        const I1 = '11111111-1111-4111-8111-111111111111';
+        const I2 = '22222222-2222-4222-8222-222222222222';
+        const call = (op: InstanceCall['op'], body: unknown, instance: string, login: string | null): InstanceCall =>
+            ({ op, read: { state: 'observed', status: 200, body, at: 0, instance }, login });
+        // The sign-in race: the first document's admission is never closed, then a successor document of the same login is refused.
+        const race = [call('open', true, I1, 'L1'), call('open', false, I2, 'L1')];
+        expect(g0RefusalKind(race)).toBe('g0-refused-held-same-login-other-document');
+        expect(instanceTrace(race)).toEqual([
+            { op: 'open', status: 200, result: 'true', doc: 'first', login: 'new' },
+            { op: 'open', status: 200, result: 'false', doc: 'later', login: 'same' },
+        ]);
+        expect(JSON.stringify(instanceTrace(race))).not.toMatch(/1111|2222|L1/);
+        // A confirmed close of that document clears it; the refusal is then not the race.
+        expect(g0RefusalKind([race[0], call('close', true, I1, 'L1'), race[1]])).toBe('g0-refused-unclassified');
+        // Sign-out/sign-in: the old login held the slot.
+        expect(g0RefusalKind([call('open', true, I1, 'L1'), call('open', false, I2, 'L2')])).toBe('g0-refused-held-prior-login');
+        // The refused open itself was sent under an earlier login of this page.
+        expect(g0RefusalKind([call('open', true, I1, 'L1'), call('open', true, I2, 'L2'), call('open', false, I2, 'L1')])).toBe('g0-refused-stale-login');
+        // Nothing on this page was ever admitted.
+        expect(g0RefusalKind([call('open', false, I1, 'L1')])).toBe('g0-refused-held-unseen');
+        // No 200 false open: no class. Unknown logins never invent one.
+        expect(g0RefusalKind([call('open', true, I1, 'L1')])).toBeNull();
+        expect(g0RefusalKind([call('open', true, I1, null), call('open', false, I2, null)])).toBe('g0-refused-unclassified');
+        // Sam, 12-18: the sign-in handoff, the app's actual admission path. Exact current login + same target + an ordered true
+        // handoff after the refused open + the stable ready view is an admission (PASS, STRICT_ENFORCED); nothing weaker counts.
+        const I3 = '33333333-3333-4333-8333-333333333333';
+        const handoff = [call('open', true, I1, 'L1'), call('open', false, I2, 'L2'), call('release', true, I1, 'L2'), call('handoff', true, I2, 'L2')];
+        const refusedOpen = handoff[1].read;
+        expect(g0HandoffAdmitted(handoff, true)).toBe(true);
+        expect(g0Verdict(refusedOpen, handoff, true, true)).toMatchObject({ mode: STRICT_ENFORCED, status: 'PASS', admittedBy: 'handoff' });
+        expect(g0Verdict(refusedOpen, [...handoff, call('renew', true, I2, 'L2')], true, true)).toMatchObject({ status: 'PASS' });
+        // Same handoff, view not ready (blocked, unknown, or one look only): FAIL with its own class, never a refusal class.
+        for (const looks of [['ready', 'blocked'], ['unknown', 'ready'], ['ready']] as G0View[][]) {
+            expect(g0UiReady(looks)).toBe(false);
+            expect(g0Verdict(refusedOpen, handoff, true, g0UiReady(looks))).toMatchObject({ mode: 'REFUSED', status: 'FAIL', admittedBy: null });
+        }
+        expect(g0UiReady(['ready', 'ready'])).toBe(true);
+        expect(g0UiReady(['checking', 'checking'])).toBe(false);
+        // Sam, 12-18: a look is ready only on /session with the app's ready marker AND a visible Open Mic mic control. The global
+        // Products menu (nav only, on every page) is not evidence; the transient Checking… shell is not terminal; a terminal
+        // admission screen or the tab lock is blocked even if a control is also shown.
+        const READY: G0ViewFacts = { onSession: true, appVisibleReady: true, sessionControl: true, admission: 'none', tabLock: false };
+        expect(classifyG0View(READY)).toBe('ready');
+        expect(classifyG0View({ ...READY, sessionControl: false })).toBe('unknown'); // nav only: Practice or another page
+        expect(classifyG0View({ ...READY, onSession: false })).toBe('unknown');
+        expect(classifyG0View({ ...READY, appVisibleReady: false })).toBe('unknown');
+        expect(classifyG0View({ ...READY, sessionControl: false, admission: 'checking' })).toBe('checking');
+        expect(classifyG0View({ ...READY, admission: 'terminal' })).toBe('blocked');
+        expect(classifyG0View({ ...READY, tabLock: true })).toBe('blocked');
+        expect(classifyG0View(null)).toBe('unknown');
+        expect(g0Verdict(refusedOpen, handoff, true, g0UiReady([classifyG0View({ ...READY, sessionControl: false }), classifyG0View(READY)])))
+            .toMatchObject({ status: 'FAIL', admittedBy: null });
+        expect(g0RefusalKind(handoff)).toBe('g0-handoff-not-ready');
+        expect(instanceTrace(handoff).slice(-2)).toEqual([
+            { op: 'release', status: 200, result: 'true', doc: 'first', login: 'same' },
+            { op: 'handoff', status: 200, result: 'true', doc: 'later', login: 'same' },
+        ]);
+        // Each of these must not count, even with the ready view: it stays the refusal it was.
+        const notAdmitted: InstanceCall[][] = [
+            [...handoff.slice(0, 3), call('handoff', true, I2, 'L3')], // changed login
+            [...handoff.slice(0, 3), call('handoff', true, I2, null)], // unreadable login
+            [...handoff.slice(0, 3), call('handoff', true, I3, 'L2')], // other target
+            [...handoff.slice(0, 3), call('handoff', true, I1, 'L2')], // stale target (the predecessor)
+            [...handoff.slice(0, 3), call('handoff', false, I2, 'L2')], // refused handoff
+            [...handoff.slice(0, 3), call('handoff', null, I2, 'L2')], // not an exact boolean
+            [...handoff, call('renew', false, I2, 'L2')], // a later refusal
+            [...handoff, call('handoff', true, I2, 'L2')], // a second handoff
+            [handoff[0], handoff[1], call('release', false, I1, 'L2'), handoff[3]], // refused release
+            [handoff[0], handoff[1], call('renew', true, I2, 'L2'), handoff[3]], // anything else between
+            [handoff[0], call('open', false, I2, 'L1'), call('release', true, I1, 'L1'), call('handoff', true, I2, 'L1'), call('renew', true, I1, 'L2')], // not the current login
+            [call('handoff', true, I2, 'L2'), call('open', false, I2, 'L2')], // handoff before the refusal
+        ];
+        for (const calls of notAdmitted) {
+            expect(g0HandoffAdmitted(calls, true)).toBe(false);
+            expect(g0Verdict(calls[calls.findLastIndex((c) => c.op === 'open')]?.read ?? refusedOpen, calls, true, true).status).not.toBe('PASS');
+            expect(g0RefusalKind(calls)).not.toBe('g0-handoff-not-ready');
+        }
+        // An incomplete capture (dropped at the cap, or an unanswered call) cannot prove the handoff.
+        expect(g0HandoffAdmitted(handoff, false)).toBe(false);
+        expect(g0Verdict(refusedOpen, handoff, false, true)).toMatchObject({ status: 'FAIL', admittedBy: null });
+        // The plain path is unchanged: an exact true admits without the view; null stays OFF/HOLD whatever the trace says.
+        expect(g0Verdict(ok(true), [], false, null)).toMatchObject({ mode: STRICT_ENFORCED, status: 'PASS', admittedBy: 'open' });
+        expect(g0Verdict(ok(null), handoff, true, true)).toMatchObject({ mode: 'OFF', status: 'HOLD', admittedBy: null });
+        expect(G0_REFUSAL_KINDS).toHaveLength(6);
+        // Bounds and omission (Sam, 12-18): nothing on PASS; the last 12 calls otherwise; the class on FAIL only.
+        const many = Array.from({ length: 20 }, (_, i) => call(i % 2 ? 'renew' : 'open', true, I1, 'L1')).concat(race[1]);
+        expect(g0Evidence('PASS', many)).toEqual({});
+        const failed = g0Evidence('FAIL', many);
+        expect(INSTANCE_TRACE_CAP).toBe(12);
+        expect(failed.traceA?.split(',')).toHaveLength(12);
+        expect(failed.traceA?.split(',').at(-1)).toBe('open:200:false:later:same');
+        expect(failed.traceA).not.toMatch(/1111|2222|L1/);
+        expect(failed.g0RefusalKind).toBe('g0-refused-held-same-login-other-document');
+        expect(g0Evidence('HOLD', many)).toEqual({ traceA: encodeInstanceTrace(instanceTrace(many)) });
+        expect(encodeInstanceTrace([{ op: 'close', status: null, result: 'unobserved', doc: 'unknown', login: 'unknown' }]))
+            .toBe('close:-:unobserved:unknown:unknown');
     });
     it.each([
         ['missing', null],
@@ -192,7 +290,10 @@ describe('G4c A\'s login revoked on the server, scoped to it alone', () => {
 });
 
 describe('requestInstance', () => {
-    it('reads only a UUID-shaped p_instance_id', () => {
+    it('reads only a UUID-shaped p_instance_id; requestLogin reads only the bearer session_id claim (Sam, 12-18)', () => {
+        const jwt = (claims: object) => `Bearer h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
+        expect(requestLogin(jwt({ session_id: 'abc', sub: 'u' }))).toBe('abc');
+        for (const bad of [undefined, '', 'Bearer x', jwt({ sub: 'u' }), jwt({ session_id: 7 }), 'Bearer a.!!!.c']) expect(requestLogin(bad)).toBeNull();
         expect(requestInstance(JSON.stringify({ p_instance_id: A }))).toBe(A);
         expect(requestInstance(JSON.stringify({ p_instance_id: 'x' }))).toBe(null);
         expect(requestInstance(null)).toBe(null);
