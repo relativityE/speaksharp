@@ -5,6 +5,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION } from './exactMigrationGate.mjs';
+import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
+  RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
+  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -560,6 +563,32 @@ const strictAppInstanceNames = (kind) => Object.keys(STRICT_APP_INSTANCE_CATALOG
   .filter(key => key.startsWith(kind + ':public.'))
   .map(key => kind === 'trigger' ? key.split('.').at(-1) : key.split(':public.')[1].split('(')[0]);
 
+// Pinned logical catalog changes from replaying each reviewed successor SQL.
+const OBSERVER_SUCCESSORS = [
+  [APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, {
+    'function:public.renew_app_instance(uuid)': 'a06728415d61d86650cc0ed6d78c9273',
+    'function:public.release_app_instance(uuid)': '59ce4987dab14ff8f76a4f6c423626f3',
+    'function:public.handoff_app_instance(uuid, uuid)': '9c7de00926c49a0d108ff0088ccc420f',
+    'table:public.active_app_instance': 'c7acfc055fedefd75750b94db3125dd3',
+  }],
+  [FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, {
+    'function:public.open_rwt_feedback_fence_v1(uuid, jsonb, text, integer)': '2edcdea70322cba9654c4d6b06d6cb39',
+  }],
+  [RUN_OWNED_START_RECOVERY_MIGRATION, {
+    'function:public.recover_run_owned_interrupted_start_v1(text, text)': '4dc3fc6fce50492ee60c78d77c561637',
+    'function:public.register_run_owned_start_recovery_pin_v1(text, text)': '65fd48c156fddbe2dcf22f281f13087d',
+    'function:public.read_run_owned_start_recovery_v1(text)': '43e92358d910bf26187050bdad637662',
+    'function:public.read_run_owned_start_recovery_account_v1(text, text)': '7ab089784de74bfbead49ea184b01289',
+    'table:public.run_owned_start_recovery_targets': 'fd6e633efb6dc90797be99b60317c7f0',
+  }],
+  [RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, {
+    'function:public.repin_run_owned_start_recovery_j7c_v1(text)': '33a0ead6c3305634d6ba24af80eff0d2',
+  }],
+  [RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, {
+    'function:public.repin_run_owned_start_recovery_j7c_v1(text)': 'e24e9a139eda0ccb84108464d6d537cd',
+  }],
+];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -586,15 +615,27 @@ export function t2ReleaseContract(root, installed, options = {}) {
     if (!lstatSync(file).isFile() || realpathSync(file) !== file
       || createHash('sha256').update(readFileSync(file)).digest('hex') !== migration.sha256) throw new Error(message);
   };
-  // The observer is optional for releases. If applied, admit only its pinned source directly after J5.c,
-  // and retain its row in the full snapshot. Its own migration postflight verifies the view and ACLs.
+  // The observer still directly follows J5.c. Only a contiguous prefix of its reviewed
+  // successors may follow it. Keep every row in the exact snapshot and verify all sources.
   const observer = CANARY_READINESS_OBSERVER_MIGRATION;
-  const canaryReadinessObserver = Array.isArray(ledgerWithObserver) && ledgerWithObserver.includes(observer.version);
+  const observerIndex = Array.isArray(ledgerWithObserver) ? ledgerWithObserver.indexOf(observer.version) : -1;
+  const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
-  if (canaryReadinessObserver && (ledgerWithObserver.at(-1) !== observer.version
-    || ledgerWithObserver.at(-2) !== CLOSED_TAB_CHECKPOINT_MIGRATION.version)) throw new Error(observerMessage);
+  const observedSuccessors = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
+  if (canaryReadinessObserver && (observerIndex === 0
+    || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
+    || observedSuccessors.some((version, index) => OBSERVER_SUCCESSORS[index]?.[0].version !== version))) {
+    throw new Error(observerMessage);
+  }
+  const successors = OBSERVER_SUCCESSORS.slice(0, observedSuccessors.length);
   if (canaryReadinessObserver) exactSource(observer, observerMessage);
-  const ledgerFull = canaryReadinessObserver ? ledgerWithObserver.slice(0, -1) : ledgerWithObserver;
+  for (const [migration] of successors) {
+    exactSource(migration, `T2 observer successor source mismatch: ${migration.version}`);
+  }
+  const successorDelta = Object.assign({}, ...successors.map(([, delta]) => delta));
+  const successorNames = kind => Object.keys(successorDelta).filter(key => key.startsWith(kind + ':public.'))
+    .map(key => key.slice(kind.length + ':public.'.length).split('(')[0]);
+  const ledgerFull = canaryReadinessObserver ? ledgerWithObserver.slice(0, observerIndex) : ledgerWithObserver;
   // J5.c (20261208010000) sorts after #2090, so it is admitted only as the ledger's last row, only directly after #2090's row
   // (which then must be admitted as below), only with #2062 installed (its settle path reads the one-instance admission, and the
   // exact apply gate requires #2062 first) and only with its exact reviewed bytes.
@@ -794,16 +835,17 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (atCapFirstCompletion) pins.push({ version: AT_CAP_FIRST_COMPLETION_MIGRATION.version, sha256: AT_CAP_FIRST_COMPLETION_MIGRATION.sha256 });
   if (closedTabCheckpoint) pins.push({ version: CLOSED_TAB_CHECKPOINT_MIGRATION.version, sha256: CLOSED_TAB_CHECKPOINT_MIGRATION.sha256 });
   if (canaryReadinessObserver) pins.push({ version: observer.version, sha256: observer.sha256 });
+  for (const [{ version, sha256 }] of successors) pins.push({ version, sha256 });
   const c1Sources = [...C1_VERSIONS.slice(0, stage), ...(stage >= 3 ? [RETIREMENT_VERSION] : []),
     ...(stage >= 4 ? [ABANDONMENT_VERSION] : []), ...(stage >= 5 ? [FEEDBACK_FENCE_VERSION] : [])].map(version => sources[version]);
   const inventory = {
-    functions: [...new Set([...T2_INVENTORY.functions, ...(strictAppInstance ? strictAppInstanceNames('function') : []),
+    functions: [...new Set([...T2_INVENTORY.functions, ...successorNames('function'), ...(strictAppInstance ? strictAppInstanceNames('function') : []),
       ...(completionQualification ? ['grant_account_completion_qualification_v1', 'revoke_account_completion_qualification_v1'] : []),
       ...(closureReplayRetention ? ['_account_closure_attempt_email_v1', '_drop_terminal_account_completion_coverage_v1',
         '_keep_closure_trial_binding_v1', '_minimize_terminal_account_closure_email_v1',
         'purge_expired_account_closure_replay_v1'] : []), ...c1Sources.flatMap(source =>
       functionDefinitions(source).map(fn => fn.signature.split('(')[0].slice(7)))])].sort(),
-    tables: [...new Set([...T2_INVENTORY.tables, ...(strictAppInstance ? strictAppInstanceNames('table') : []), ...c1Sources.flatMap(source =>
+    tables: [...new Set([...T2_INVENTORY.tables, ...successorNames('table'), ...(strictAppInstance ? strictAppInstanceNames('table') : []), ...c1Sources.flatMap(source =>
       [...source.matchAll(/CREATE TABLE public\.([a-z_0-9]+)/g)].map(match => match[1])),
       ...(stage >= 2 ? ['transcript_retention_expiry_grants'] : []),
       ...(completionQualification ? ['account_completion_qualification_grants'] : []),
@@ -820,7 +862,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
     closureReplayRetention ? CLOSURE_REPLAY_RETENTION_CATALOG_DELTA : {},
     strictAppInstance ? STRICT_APP_INSTANCE_CATALOG_DELTA : {},
     takeCrossesExpiry ? TAKE_CROSSES_EXPIRY_CATALOG_DELTA : {}, atCapLease ? AT_CAP_LEASE_CATALOG_DELTA : {},
-    atCapFirstCompletion ? AT_CAP_FIRST_COMPLETION_CATALOG_DELTA : {}, closedTabCheckpoint ? CLOSED_TAB_CHECKPOINT_CATALOG_DELTA : {});
+    atCapFirstCompletion ? AT_CAP_FIRST_COMPLETION_CATALOG_DELTA : {}, closedTabCheckpoint ? CLOSED_TAB_CHECKPOINT_CATALOG_DELTA : {},
+    successorDelta);
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
   const c1 = stage >= 2 ? c1Contract(root, 'after', C1_VERSIONS[1])

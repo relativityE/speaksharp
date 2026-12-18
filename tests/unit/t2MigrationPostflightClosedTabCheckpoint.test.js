@@ -13,7 +13,9 @@ import { CLOSED_TAB_CHECKPOINT_CATALOG_DELTA, T2_VERSIONS, t2EdgeReleaseContract
   assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION,
   CANARY_READINESS_OBSERVER_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
-  REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
+  FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
+  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const MINE = CLOSED_TAB_CHECKPOINT_MIGRATION.version;
 const FIRST = AT_CAP_FIRST_COMPLETION_MIGRATION.version;
@@ -29,6 +31,8 @@ const CHAIN = [COACHING_READINESS_MIGRATION.version, COACHING_CHECKS_MIGRATION.v
 const WITHOUT = [...STAGE9, ...CHAIN, INSTANCE, TAKE, LEASE, FIRST].sort();
 const WITH = [...WITHOUT, MINE];
 const OBSERVER = CANARY_READINESS_OBSERVER_MIGRATION;
+const POST_OBSERVER = [APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
+  RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION];
 const refused = /T2 closed-tab checkpoint migration source or predecessor mismatch/;
 
 it('J5.c T2: admitted only as the last ledger row, directly after #2090, with #2062 installed; no T2 expectation moves', () => {
@@ -64,6 +68,16 @@ it('admits only the pinned canary observer directly after the installed J5.c mig
   expect(contract.pins).toEqual([...without.pins, { version: OBSERVER.version, sha256: OBSERVER.sha256 }]);
   expect(contract.expected).toEqual(without.expected);
   expect(contract.c1).toEqual(without.c1);
+  for (let n = 1; n <= POST_OBSERVER.length; n++) {
+    const suffix = POST_OBSERVER.slice(0, n).map(({ version, sha256 }) => ({ version, sha256 }));
+    const advanced = [...ledger, ...suffix.map(({ version }) => version)];
+    const release = t2EdgeReleaseContract(process.cwd(), advanced);
+    expect(release.ledger).toEqual(advanced);
+    expect(release.pins).toEqual([...contract.pins, ...suffix]);
+  }
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, POST_OBSERVER[1].version])).toThrow(/T2 /);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...WITH, ...POST_OBSERVER.map(({ version }) => version)])).toThrow(/T2 /);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, ...POST_OBSERVER.map(({ version }) => version), '20261217180001'])).toThrow(/T2 /);
   const refusedObserver = /T2 canary readiness observer migration source or predecessor mismatch/;
   expect(() => t2EdgeReleaseContract(process.cwd(), [...WITHOUT, OBSERVER.version])).toThrow(refusedObserver);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...WITHOUT, OBSERVER.version, MINE])).toThrow(/T2 strict app-instance migration source, predecessor or ledger mismatch/);
@@ -75,6 +89,11 @@ it('admits only the pinned canary observer directly after the installed J5.c mig
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, OBSERVER.file), '-- not the pinned observer SQL');
     expect(() => t2EdgeReleaseContract(scratch, ledger)).toThrow(refusedObserver);
+    writeFileSync(join(dir, OBSERVER.file), readFileSync(join('backend/supabase/migrations', OBSERVER.file)));
+    const first = POST_OBSERVER[0];
+    writeFileSync(join(dir, first.file), '-- not the reviewed J6 migration');
+    expect(() => t2EdgeReleaseContract(scratch, [...ledger, first.version])).toThrow(
+      `T2 observer successor source mismatch: ${first.version}`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -124,7 +143,7 @@ describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes wit
     expect(JSON.parse(beforeRows[0])).toEqual(WITHOUT);
   });
 
-  it('after the observer apply: both release checks use the complete ledger but the product catalog stays unchanged', async () => {
+  it('checks the full release snapshot through the observer and each reviewed successor', async () => {
     const contract = t2EdgeReleaseContract(process.cwd(), [...WITH, OBSERVER.version]);
     const before = await t2(release);
     await pg.exec(readFileSync(join(dir, OBSERVER.file), 'utf8'));
@@ -134,5 +153,19 @@ describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes wit
     expect(after.slice(1)).toEqual(before.slice(1));
     expect(JSON.parse(after[0])).toEqual([...WITH, OBSERVER.version]);
     expect(() => assertT2ReleaseSnapshot(release, after)).toThrow('T2 release ledger changed');
+    const ledger = [...WITH, OBSERVER.version];
+    for (const migration of POST_OBSERVER) {
+      await pg.exec(readFileSync(join(dir, migration.file), 'utf8'));
+      await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [migration.version]);
+      ledger.push(migration.version);
+      const exact = t2EdgeReleaseContract(process.cwd(), ledger);
+      const snapshot = await t2(exact);
+      expect(assertT2ReleaseSnapshot(exact, snapshot).passed).toBe(true);
+      expect(JSON.parse(snapshot[0])).toEqual(ledger);
+    }
+    const exact = t2EdgeReleaseContract(process.cwd(), ledger);
+    await pg.exec('REVOKE EXECUTE ON FUNCTION public.handoff_app_instance(uuid, uuid) FROM authenticated');
+    const changed = await t2(exact);
+    expect(() => assertT2ReleaseSnapshot(exact, changed)).toThrow('T2 catalog mismatch: function:public.handoff_app_instance(uuid, uuid)');
   });
 });
