@@ -86,6 +86,12 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         expect(spec).toContain("import { waitForAppVisibleReady } from '../e2e/helpers';");
         expect(looks).toContain('await waitForAppVisibleReady(page, 15_000).then(() => true, () => false)');
         expect(looks).not.toContain('data-app-visible-ready');
+        // The barrier's own bound: Playwright's waitForFunction takes (predicate, arg, options), so the shell-text wait passes
+        // `undefined` as its arg; `{ timeout }` in the arg slot would leave it unbounded (both markers, empty shell).
+        const helpers = read('tests/e2e/helpers.ts');
+        const barrier = helpers.slice(helpers.indexOf('export async function waitForAppVisibleReady('), helpers.indexOf('/** @deprecated Use waitForAppVisibleReady. */'));
+        expect(barrier).toContain('return Boolean(shell) && visibleText.length > 0;\n  }, undefined, { timeout });');
+        expect(barrier).not.toMatch(/\n {2}\}, \{ timeout \}\);/);
         expect(g0Verdict(refusedOpen, handoff, true, g0UiReady([classifyG0View({ ...READY, sessionControl: false }), classifyG0View(READY)])))
             .toMatchObject({ status: 'FAIL', admittedBy: null });
         expect(g0RefusalKind(handoff)).toBe('g0-handoff-not-ready');
