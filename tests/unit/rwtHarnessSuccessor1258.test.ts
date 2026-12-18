@@ -289,8 +289,17 @@ describe('R11 — a failure report is bound to ITS request by the page\'s emissi
         const block = allowlist.slice(start, allowlist.indexOf('] as const;', start));
         expect([...block.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...PAGE_FAILURE_REASONS].sort());
         const page = read('frontend/src/components/session/AISuggestions.tsx');
-        expect(page, 'the page emits the failure diagnostic, then the report, with no await between')
-            .toMatch(/outcome: shouldRetry \? 'retrying' : failure\.reason === 'network' \? 'network_failure' : 'failure',[\s\S]{0,700}?trackPracticeLoopReviewFailed\(failure\.reason\);/);
+        for (const [diagnostic, report] of [
+            ["outcome: 'failure', reason: failure.reason", 'trackPracticeLoopReviewFailed(failure.reason);'],
+            ["(status === null ? 'network_failure' : 'failure')", 'trackPracticeLoopReviewFailed(reason);'],
+        ]) {
+            const from = page.indexOf(diagnostic);
+            const until = page.indexOf(report, from);
+            expect(from, diagnostic).toBeGreaterThan(-1);
+            expect(until - from, 'a report belongs to its adjacent diagnostic').toBeGreaterThan(0);
+            expect(until - from).toBeLessThan(700);
+            expect(page.slice(from, until), 'the diagnostic and report may not yield to another request').not.toMatch(/\bawait\b/);
+        }
         expect(read('tests/live/helpers/coachingFeedbackAdapter.ts')).toMatch(/failureCategory: \(e\) => capturedFailureCategory\(e, failureBindings\),/);
         for (const caller of ['tests/live/rwt-open-mic-first-session.live.spec.ts', 'tests/live/helpers/rwtFocusPointsJourney.ts', 'tests/live/rwt-feedback-association-boundaries.live.spec.ts']) {
             expect({ caller, passes: read(caller).includes('observedEvents: tap.events') }).toEqual({ caller, passes: true });
