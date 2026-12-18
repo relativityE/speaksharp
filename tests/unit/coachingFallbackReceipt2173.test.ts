@@ -21,7 +21,7 @@ const ATT = '44444444-4444-4444-8444-444444444444';
 const MODEL = 'gemini-3.6-flash';
 const SONNET = 'claude-sonnet-5-5';
 const expected: CoachingDiagnosticExpectation = { requestSha256: sha(REQ), attemptSha256: sha(ATT), product: 'focus_points', configuredModel: MODEL, outcome: 'success' };
-const MOVED = { fallbackMode: 'auto', fallbackPath: 'selected_gemini>claude', fallbackMoved: true, fallbackClaude: 'reserved', fallbackOverride: 'set' };
+const MOVED = { fallbackMode: 'auto', fallbackPath: 'selected_gemini>claude', fallbackMoved: true, fallbackClaude: 'reserved', fallbackOverride: 'none' };
 const diag = (over: Partial<ReceivedCoachingRow> = {}): ReceivedCoachingRow => ({
     event: 'ai_coaching_diagnostic', requestId: REQ, attemptId: ATT, outcome: 'success', product: 'focus_points', configuredModel: MODEL,
     observedModel: SONNET, provider: 'anthropic_claude', status: 200, providerStatus: 200, source: 'fresh', providerAttempts: 2,
@@ -39,7 +39,7 @@ describe('R9 #2173: the receipt credits a move to Claude only when this request 
     it('PROOF: a fresh success moved from the selected Gemini to Claude, answered by Claude → PASS and proves the fallback', () => {
         const r = judge(diag());
         expect(r.verdict).toBe('PASS');
-        expect(r.fallback).toEqual({ classification: 'moved_to_claude', path: 'selected_gemini>claude', claude: 'reserved', override: 'set', proves_claude_fallback: true });
+        expect(r.fallback).toEqual({ classification: 'moved_to_claude', path: 'selected_gemini>claude', claude: 'reserved', override: 'none', proves_claude_fallback: true });
     });
 
     it('the readback may return the move as the string "true": still proof; any other spelling is not a boolean', () => {

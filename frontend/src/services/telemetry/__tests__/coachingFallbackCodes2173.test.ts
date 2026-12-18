@@ -59,7 +59,7 @@ describe('R9 #2173: fallback vocabularies match the Edge', () => {
 });
 
 describe('R9 #2173: a fallback record is forwarded whole or not at all', () => {
-    const MOVED = { fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: true, fallback_claude: 'reserved', fallback_override: 'set' };
+    const MOVED = { fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: true, fallback_claude: 'reserved', fallback_override: 'none' };
     it('a coherent move is forwarded as itself', () => {
         expect(coachingFallbackFields(MOVED)).toEqual(MOVED);
     });

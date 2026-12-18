@@ -12,8 +12,11 @@ export type FallbackStep = typeof FALLBACK_STEPS[number];
 
 /** What happened to Claude on this request: not needed, skipped (and why), or reserved and tried. */
 export const FALLBACK_CLAUDE_OUTCOMES = ['not_needed', 'not_eligible', 'unavailable', 'no_time', 'cap_reached', 'cap_unavailable', 'reserved'] as const;
-/** The 10-minute Claude override: none, applied to this request, cleared, set by this request's Claude answer, or not. */
-export const FALLBACK_OVERRIDE_OUTCOMES = ['none', 'applied', 'cleared', 'clear_skipped', 'set', 'not_set'] as const;
+/**
+ * The 10-minute Claude override, exactly the values the Edge assigns: none, applied to this request, cleared, or its clear
+ * skipped. PO 2026-12-18: the top Gemini always goes first, so a Claude answer no longer sets an override (no `set`/`not_set`).
+ */
+export const FALLBACK_OVERRIDE_OUTCOMES = ['none', 'applied', 'cleared', 'clear_skipped'] as const;
 
 /** Every path the Edge can report: one to three distinct steps, in order, joined by `>`. */
 export const FALLBACK_PATHS: readonly string[] = Object.freeze((() => {
