@@ -189,8 +189,12 @@ test('through the entry and the publisher: a verified witness is published as ev
     // Control: the same leg with no witness port. Everything but the one evidence field is identical.
     const b=await dirs(t), plain=world();
     const without=publishOrdinary(await runHostedOrdinary({env:hostedEnv,cwd:b.cwd,checkoutSha:sha,servedSha,dispatchId:'J4.a',ports:ports(plain)}),'J4.a');
+    // The strict verdict never reads the witness. The separate PRODUCT verdict (Sam 12-17) needs the witness AND every
+    // reviewed J4.a product row; this fake receipt records none of them, so it is HOLD either way (nightly-two-verdicts
+    // pins the witness and the rows). Everything but the evidence field is identical.
     const {takeWitness,...rest}=out;
     assert.ok(takeWitness);
+    assert.deepEqual([out.product,without.product],[{'J4.a':'HOLD'},{'J4.a':'HOLD'}]);
     assert.deepEqual(rest,without);
     assert.equal('takeWitness' in without,false);
     assert.equal(exitCode(out),exitCode(without));

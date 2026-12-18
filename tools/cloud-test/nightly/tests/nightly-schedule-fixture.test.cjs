@@ -58,6 +58,14 @@ function evaluate(expr, ctx) {
     if (s === '!cancelled()') return true;
     if (s === 'false') return false;
     if (s === 'github.ref_protected') return true;
+    // The reviewed plan's leg list (Sam 12-17): contains(fromJSON(<output>), '<leg>'), optionally negated.
+    let c = /^(!?)contains\(fromJSON\(([\w.-]+)\), '([^']+)'\)$/.exec(s);
+    if (c) {
+        const raw = lookup(c[2], ctx);
+        const list = JSON.parse(raw === '' ? 'null' : raw); // GitHub fromJSON('') fails the job: never treat it as empty
+        if (!Array.isArray(list)) throw new Error(`plan_legs is not a JSON list: ${raw}`);
+        return (c[1] === '!') !== list.includes(c[3]);
+    }
     // GitHub expression string equality ignores case ('ENABLED' == 'enabled' is true).
     let m = /^([\w.-]+) == '([^']*)'$/.exec(s);
     if (m) return String(lookup(m[1], ctx)).toLowerCase() === m[2].toLowerCase();
@@ -79,7 +87,7 @@ function lookup(ref, ctx) {
 }
 
 /** Simulate one run: the issuer admits or refuses (its real exact-case schedule check first); every child proves next_safe. */
-function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true }) {
+function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true, planLegs = [...REQUIRED], unsafe = [] }) {
     issuerAdmits = issuerAdmits && !scheduleRefusal({ GITHUB_EVENT_NAME: event, NIGHTLY_SCHEDULE_RUN: vars.NIGHTLY_SCHEDULE_RUN });
     const jobs = jobsOf(YML);
     const ctx = { event, inputs, vars, outputs: {}, results: {} };
@@ -93,10 +101,10 @@ function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true }) {
         ran.push(name);
         if (name === ISSUER) {
             ctx.results[name] = issuerAdmits ? 'success' : 'failure';
-            ctx.outputs[name] = issuerAdmits ? { admitted: 'true', run_mode: 'full-once' } : {};
+            ctx.outputs[name] = issuerAdmits ? { admitted: 'true', run_mode: 'full-once', plan_legs: JSON.stringify(planLegs) } : {};
         } else {
             ctx.results[name] = 'success';
-            ctx.outputs[name] = { next_safe: 'true', test_step: 'success' };
+            ctx.outputs[name] = { next_safe: unsafe.includes(name) ? 'false' : 'true', test_step: 'success' };
         }
     }
     return { ran, jobs };
@@ -112,6 +120,53 @@ test('enabled schedule with blank manual inputs: issuer, all 17 children, report
     // The report and the writer each wait for every child, and the children own exactly the 23 required rows.
     for (const n of AFTER) assert.deepEqual([...jobs[n].needs].sort(), [ISSUER, ...CHILDREN].sort(), n);
     assert.deepEqual(WRITER_JOBS.flatMap(j => j.legs).sort(), [...REQUIRED].sort());
+});
+
+test('J4.a-only plan: only ordinary-j4-a launches; the report and the cleanup writer still run', () => {
+    const { ran } = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J4.a'] });
+    assert.deepEqual(ran.filter(n => n !== ISSUER && !AFTER.includes(n)), ['ordinary-j4-a']);
+    assert.ok(AFTER.every(n => ran.includes(n)), ran.join(','));
+});
+
+test('subset plan: a selected job with no next_safe stops every later selected job; unselected ones never gate', () => {
+    const plan = ['J3.a', 'J4.a', 'J5.a'];
+    assert.deepEqual(simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: plan }).ran
+        .filter(n => n !== ISSUER && !AFTER.includes(n)), ['coaching-j3-a', 'ordinary-j4-a', 'ordinary-j5-a']);
+    const stopped = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: plan, unsafe: ['ordinary-j4-a'] });
+    assert.deepEqual(stopped.ran.filter(n => n !== ISSUER && !AFTER.includes(n)), ['coaching-j3-a', 'ordinary-j4-a']);
+    assert.ok(AFTER.every(n => stopped.ran.includes(n)), 'report and cleanup still run after a stop');
+    // A grouped job runs whole: selecting J7.d's job is by its group's leg (the plan always carries the whole group).
+    const del = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.e', 'J1.f', 'J7.d'] });
+    assert.deepEqual(del.ran.filter(n => n !== ISSUER && !AFTER.includes(n)), ['trial-j1-e', 'sandbox-deletion']);
+});
+
+test('full plan: the chain is exactly as strict as before (any unsafe job stops all later ones)', () => {
+    const { ran } = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: ['ordinary-j5-b'] });
+    const kids = ran.filter(n => n !== ISSUER && !AFTER.includes(n));
+    assert.deepEqual(kids, CHILDREN.slice(0, CHILDREN.indexOf('ordinary-j5-b') + 1));
+});
+
+test('every leg job\'s needs and if are exactly the shared plan gate (nightly-job-gates.cjs)', () => {
+    const { needsFor, gateFor, LEG_JOBS } = require('../nightly-job-gates.cjs');
+    const jobs = jobsOf(YML);
+    assert.deepEqual(LEG_JOBS.map(j => j.job), CHILDREN);
+    for (const { job } of LEG_JOBS) {
+        assert.deepEqual(jobs[job].needs, needsFor(job), job);
+        assert.equal(jobs[job].if, gateFor(job), job);
+    }
+});
+
+test('the report gets the plan digest and GitHub\'s job results, and its last step is red unless the verdict is PASS', () => {
+    const start = YML.indexOf('\n  nightly-journey-report:\n');
+    const body = YML.slice(start, YML.indexOf('\n  nightly-cleanup-writer:\n'));
+    assert.ok(start > 0 && body.length > 0);
+    assert.match(body, /^          NIGHTLY_PLAN_DIGEST: \$\{\{ needs\.reviewed-browser-issuer\.outputs\.plan_digest \}\}$/m);
+    assert.match(body, /^          NIGHTLY_NEEDS: \$\{\{ toJSON\(needs\) \}\}$/m);
+    const verdict = body.slice(body.indexOf('- name: Nightly verdict for the selected checks'));
+    assert.ok(body.indexOf('upload-artifact') < body.indexOf('- name: Nightly verdict'), 'published before it is judged');
+    assert.match(verdict, /if \[ "\$verdict" != "PASS" \]; then\n\s+echo "::error::[^\n]+\n\s+exit 1\n/);
+    // The cleanup writer never waits on the report, so a red verdict cannot stop cleanup.
+    assert.equal(jobsOf(YML)['nightly-cleanup-writer'].needs.includes('nightly-journey-report'), false);
 });
 
 test('schedule while disabled (unset, empty or any other value): nothing runs at all', () => {

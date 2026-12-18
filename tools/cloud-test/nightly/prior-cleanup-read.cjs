@@ -12,10 +12,12 @@ const REF = 'refs/heads/nightly-regression-state';
 const SHA = /^[a-f0-9]{40}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX = 16 * 1024;
+// A subset night's stored plan (Sam 12-17) lists its tests, so it may exceed a record's size; it is still bounded.
+const MAX_PLAN = 128 * 1024;
 // <key> is the UTC date (scheduled night) or <date>-run-<runId> (a manual run, occurrence-key.cjs). Both are read: a
 // manual run's records skipped here would never reach the gate, and its unproven cleanup would pass unseen.
 const KEY = String.raw`(\d{4}-\d{2}-\d{2})(?:-run-[1-9]\d{0,15})?`;
-const RECORD = new RegExp(String.raw`^(?:occurrence\/${KEY}\.json|cleanup\/${KEY}\.json|recovery\/${KEY}\/(?:[A-Z][A-Za-z0-9.]{0,7}|run)\.json)$`);
+const RECORD = new RegExp(String.raw`^(?:occurrence\/${KEY}\.json|cleanup\/${KEY}\.json|plan\/${KEY}\.json|recovery\/${KEY}\/(?:[A-Z][A-Za-z0-9.]{0,7}|run)\.json)$`);
 
 async function readPriorCleanupFiles({ api, baselineCommit, baselineDate } = {}) {
     if (typeof api !== 'function' || !SHA.test(baselineCommit ?? '') || !DATE.test(baselineDate ?? ''))
@@ -39,7 +41,7 @@ async function readPriorCleanupFiles({ api, baselineCommit, baselineDate } = {})
             const m = RECORD.exec(item?.path ?? '');
             if (!m || (m[1] ?? m[2] ?? m[3]) < baselineDate) continue;
             if (item.type !== 'blob' || !SHA.test(item.sha ?? '')) { files[item.path] = UNREADABLE; continue; }
-            files[item.path] = await readBlob(api, item.sha);
+            files[item.path] = await readBlob(api, item.sha, item.path.startsWith('plan/') ? MAX_PLAN : MAX);
         }
         return { read: true, files, stateHead: tip };
     } catch {
@@ -47,10 +49,10 @@ async function readPriorCleanupFiles({ api, baselineCommit, baselineDate } = {})
     }
 }
 
-async function readBlob(api, sha) {
+async function readBlob(api, sha, max = MAX) {
     try {
         const b = await api('GET', `${API}/blobs/${sha}`);
-        if (b?.sha !== sha || b.encoding !== 'base64' || !Number.isSafeInteger(b.size) || b.size < 1 || b.size > MAX ||
+        if (b?.sha !== sha || b.encoding !== 'base64' || !Number.isSafeInteger(b.size) || b.size < 1 || b.size > max ||
             typeof b.content !== 'string') return UNREADABLE;
         const bytes = Buffer.from(b.content, 'base64');
         if (bytes.length !== b.size) return UNREADABLE;

@@ -20,7 +20,13 @@ test('wrong build, unreadable bytes, and absent cleanup cannot produce qualified
         [name('J4.b'),Buffer.from('{')],[name('J5.b'),receipt('J5.b','FAIL',{cleanup:'unverified'})]]);
     const report=collectHostedBrowserDispositions({...identity,artifacts});
     assert.equal(report.executed,1);
-    assert.deepEqual(report.rows.filter(r=>['J4.a','J4.b','J5.b'].includes(r.id)).map(r=>r.outcome),['NOT RUN','NOT RUN','HOLD']);
+    // An observed FAIL stays FAIL without cleanup proof (Sam/PO 12-17); its cleanup is still recorded unverified.
+    assert.deepEqual(report.rows.filter(r=>['J4.a','J4.b','J5.b'].includes(r.id)).map(r=>r.outcome),['NOT RUN','NOT RUN','FAIL']);
+    assert.equal(report.rows.find(r=>r.id==='J5.b').cleanup,'unverified');
+    // A PASS without cleanup proof is never credited.
+    const pass=collectHostedBrowserDispositions({...identity,artifacts:new Map([[name('J5.b'),
+        receipt('J5.b','PASS',{cleanup:'unverified',reason:'scored-settled-receipts'})]])});
+    assert.equal(pass.rows.find(r=>r.id==='J5.b').outcome,'HOLD');
     assert.equal(collectHostedBrowserDispositions({...identity,attempt:2,artifacts}),null);
 });
 

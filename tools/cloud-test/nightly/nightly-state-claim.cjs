@@ -1,6 +1,7 @@
 "use strict";
 const {isAuthorizedManualOccurrence,manualApprovalDigest}=require('./manual-occurrence.cjs');
 const {occurrenceKey}=require('./occurrence-key.cjs');
+const {verifyPlan}=require('./test-selection.cjs');
 
 const REPO='relativityE/speaksharp';
 const WORKFLOW='.github/workflows/nightly-node.yml';
@@ -17,7 +18,7 @@ const refused=reason=>({admitted:false,reason});
  * This module cannot create a branch, force a ref, retry a failed write, or choose an authority URL.
  * Only a dedicated audited parent job may supply api() with contents:write.
  */
-async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoot, api } = {}) {
+async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoot, api, plan } = {}) {
     const slot=occurrence?.slot;
     const runId=occurrence?.runId;
     if (occurrence?.repo!==REPO||occurrence?.workflow!==WORKFLOW||(occurrence?.name!=='schedule'&&!isAuthorizedManualOccurrence(occurrence,servedSha))||
@@ -33,6 +34,12 @@ async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoo
     const approvalSha256=manual?manualApprovalDigest(occurrence):null;
     if(manual&&approvalSha256===null)return refused('nightly-state-scope-unverified');
     const used=manual?`approval/${approvalSha256}.json`:null;
+    // Sam 12-17: a subset night persists its exact plan beside the claim, in the same commit, before anything launches, so
+    // cleanup and the next admission judge it against that plan. The claim itself stays the unchanged v1 record. A full
+    // plan writes nothing extra: the full nightly's state is byte-for-byte what it was.
+    if(plan!==undefined&&(!verifyPlan(plan)||plan.run.runId!==runId||plan.run.attempt!==1||plan.run.sourceSha!==occurrence.sha||
+        plan.run.servedSha!==servedSha))return refused('nightly-state-plan-unbound');
+    const planFile=plan?.scope==='subset'?`plan/${file.slice('occurrence/'.length)}`:null;
     try {
         const before=await api('GET',`${API}/ref/heads/nightly-regression-state`);
         const old=before?.object?.sha;
@@ -48,10 +55,12 @@ async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoo
             return refused('nightly-state-tree-unverified');
         if (listed.tree.some(item=>item.path===file)) return refused('nightly-slot-already-claimed');
         if (used!==null&&listed.tree.some(item=>item.path===used)) return refused('nightly-approval-already-used');
+        if (planFile!==null&&listed.tree.some(item=>item.path===planFile)) return refused('nightly-slot-already-claimed');
         const claim={schema:'speaksharp-nightly-claim/v1',slot,runId,attempt:1,sourceSha:occurrence.sha,servedSha,policyDigest};
         const entries=[{path:file,mode:'100644',type:'blob',content:`${JSON.stringify(claim)}\n`}];
         if (used!==null) entries.push({path:used,mode:'100644',type:'blob',content:`${JSON.stringify({
             schema:'speaksharp-nightly-approval-use/v1',approvalSha256,runId,slot})}\n`});
+        if (planFile!==null) entries.push({path:planFile,mode:'100644',type:'blob',content:`${JSON.stringify(plan)}\n`});
         const tree=await api('POST',`${API}/trees`,{base_tree:oldTree,tree:entries});
         if (!SHA.test(tree?.sha??'')||tree.sha===oldTree) return refused('nightly-state-new-tree-unverified');
         const commit=await api('POST',`${API}/commits`,{message:`Reserve nightly occurrence ${slot}`,tree:tree.sha,parents:[old]});
@@ -61,7 +70,7 @@ async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoo
         await api('PATCH',`${API}/refs/heads/nightly-regression-state`,{sha:commit.sha,force:false});
         const back=await api('GET',`${API}/ref/heads/nightly-regression-state`);
         if (back?.ref!==REF||back.object?.sha!==commit.sha) return refused('nightly-state-claim-readback-unverified');
-        return {admitted:true,claim:Object.freeze(claim),stateCommit:commit.sha};
+        return {admitted:true,claim:Object.freeze(claim),stateCommit:commit.sha,planFile};
     } catch {
         // On a lost response or CAS race, never run after an unconfirmed reservation.
         return refused('nightly-state-claim-not-confirmed');

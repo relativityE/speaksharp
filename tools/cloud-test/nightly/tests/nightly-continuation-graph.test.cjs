@@ -73,11 +73,22 @@ function producerFailures(text, job) {
     return f;
 }
 
-/** Every chained leg: a job that needs the issuer and exactly one earlier leg. */
+const PLAN = 'fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs)';
+const NOT_LEGS = new Set([REPORT, 'nightly-cleanup-writer']);
+/** The leg a job's own condition selects it by (Sam 12-17 plan gate), or null. */
+const selfLeg = (cond) => {
+    const m = new RegExp(String.raw`(?:^| && )contains\(fromJSON\(needs\.reviewed-browser-issuer\.outputs\.plan_legs\), '([^']+)'\)(?: && |$)`).exec(cond ?? '');
+    return m ? m[1] : null;
+};
+
+/** Every chained leg: a job that needs the issuer and at least one earlier leg (all earlier legs, in run order). */
 function chainedLegs(jobs) {
     return Object.entries(jobs)
-        .filter(([name, j]) => name !== REPORT && j.needs.includes(ISSUER) && j.needs.length === 2)
-        .map(([name, j]) => ({ name, prev: j.needs.find(n => n !== ISSUER), cond: j.if }));
+        .filter(([name, j]) => !NOT_LEGS.has(name) && j.needs.includes(ISSUER) && j.needs.length >= 2)
+        .map(([name, j]) => {
+            const earlier = j.needs.filter(n => n !== ISSUER);
+            return { name, prev: earlier.at(-1), earlier, cond: j.if };
+        });
 }
 
 function guardFailures(nodeText, readChild = read) {
@@ -85,27 +96,47 @@ function guardFailures(nodeText, readChild = read) {
     const failures = [];
     const legs = chainedLegs(jobs);
     if (legs.length === 0) failures.push('no chained legs found');
-    for (const { name, prev, cond } of legs) {
+    const checked = new Set();
+    for (const { name, prev, earlier, cond } of legs) {
         const c = cond ?? '';
         if (!c.startsWith('!cancelled() && ')) failures.push(`${name}: must start with !cancelled()`);
-        if (!c.includes(`needs.${prev}.outputs.next_safe == 'true'`))
-            failures.push(`${name}: must require needs.${prev}.outputs.next_safe == 'true'`);
-        if (/\bresult\s*==\s*'success'|\bsuccess\(\)|\balways\(\)|\|\|/.test(c))
+        // Every earlier job gates this one: its next_safe, either bare or behind the exact plan-selection term for that
+        // job's own leg. The selection term is the ONLY permitted OR; nothing else may bypass next_safe.
+        let rest = c;
+        for (const e of earlier) {
+            if (!c.includes(`needs.${e}.outputs.next_safe == 'true'`)) failures.push(`${name}: must require needs.${e}.outputs.next_safe == 'true'`);
+            const leg = selfLeg(jobs[e]?.if);
+            const term = `(!contains(${PLAN}, '${leg}') || needs.${e}.outputs.next_safe == 'true')`;
+            if (c.includes(`|| needs.${e}.outputs.next_safe`) && !c.includes(term))
+                failures.push(`${name}: the selection term for ${e} must use ${e}'s own leg`);
+            rest = rest.split(term).join('SELECTED');
+        }
+        if (/\bresult\s*==\s*'success'|\bsuccess\(\)|\balways\(\)|\|\|/.test(rest))
             failures.push(`${name}: a success()/result/always() path must not bypass next_safe`);
         if (!c.includes("needs.reviewed-browser-issuer.outputs.admitted == 'true'"))
             failures.push(`${name}: must keep the issuer admission gate`);
-        const p = jobs[prev];
-        if (!p) { failures.push(`${name}: predecessor ${prev} is not a job`); continue; }
-        const exposes = p.uses
-            ? callOutputsOf(readChild(path.basename(p.uses))).includes('next_safe')
-            : p.outputs.includes('next_safe');
-        if (!exposes) { failures.push(`${prev}: must expose a next_safe output for ${name}`); continue; }
-        const childText = p.uses ? readChild(path.basename(p.uses)) : nodeText;
-        const producers = p.uses ? mappedJobs(childText) : [prev];
-        if (!producers) failures.push(`${prev}: next_safe must be format('{0}{1}', <one job>, <sibling>) with no OR`);
-        for (const job of producers ?? []) for (const f of producerFailures(childText, job)) failures.push(`${prev}/${f}`);
+        for (const e of earlier) {
+            if (checked.has(e)) continue;
+            checked.add(e);
+            const p = jobs[e];
+            if (!p) { failures.push(`${name}: predecessor ${e} is not a job`); continue; }
+            const exposes = p.uses
+                ? callOutputsOf(readChild(path.basename(p.uses))).includes('next_safe')
+                : p.outputs.includes('next_safe');
+            if (!exposes) { failures.push(`${e}: must expose a next_safe output for ${name}`); continue; }
+            const childText = p.uses ? readChild(path.basename(p.uses)) : nodeText;
+            const producers = p.uses ? mappedJobs(childText) : [e];
+            if (!producers) failures.push(`${e}: next_safe must be format('{0}{1}', <one job>, <sibling>) with no OR`);
+            for (const job of producers ?? []) for (const f of producerFailures(childText, job)) failures.push(`${e}/${f}`);
+        }
     }
     return failures;
+}
+
+/** Run order: each chained leg needs exactly the legs before it (first leg, then the chain), so one serial path. */
+function chainOrder(jobs) {
+    const legs = chainedLegs(jobs).sort((a, b) => a.earlier.length - b.earlier.length);
+    return legs.length ? [...legs[0].earlier.slice(0, 1), ...legs.map(l => l.name)] : [];
 }
 
 test('every chained nightly leg is gated on its predecessor\'s next_safe proof, with no success bypass', () => {
@@ -115,11 +146,28 @@ test('every chained nightly leg is gated on its predecessor\'s next_safe proof, 
 test('the chain is the full serial order from J1 to J9.a (no leg left unchained or dropped)', () => {
     const jobs = jobsOf(read('nightly-node.yml'));
     const legs = chainedLegs(jobs);
-    const order = ['coaching-j1'];
-    for (let next = legs.find(l => l.prev === order.at(-1)); next; next = legs.find(l => l.prev === order.at(-1)))
-        order.push(next.name);
+    const order = chainOrder(jobs);
+    assert.equal(order[0], 'coaching-j1');
     assert.equal(order.at(-1), 'sandbox-j9-a');
     assert.equal(order.length, legs.length + 1, 'every chained leg is on the single serial path');
+    for (const l of legs) assert.deepEqual(l.earlier, order.slice(0, order.indexOf(l.name)), `${l.name} needs every earlier leg`);
+    // Every leg (the first included) is selected by its own plan leg, and each leg job has a distinct one.
+    const self = order.map(n => selfLeg(jobs[n].if));
+    assert.ok(self.every(Boolean), self.join(','));
+    assert.equal(new Set(self).size, self.length);
+});
+
+test('negative control: dropping one earlier job from a gate, or using another job\'s leg, is rejected', () => {
+    const text = read('nightly-node.yml');
+    const term = "(!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.b') || needs.coaching-j3-b.outputs.next_safe == 'true')";
+    const line = text.split('\n').find(l => l.startsWith('    if: ') && l.includes("'J4.a') && "));
+    assert.ok(line && line.includes(term));
+    const dropped = text.replace(line, line.replace(` && ${term}`, ''));
+    assert.ok(guardFailures(dropped).some(x => x.includes("ordinary-j4-a: must require needs.coaching-j3-b.outputs.next_safe == 'true'")));
+    const wrongLeg = text.replace(line, line.replace(term, term.replace("'J3.b'", "'J9.a'")));
+    assert.ok(guardFailures(wrongLeg).some(x => x.includes("must use coaching-j3-b's own leg")));
+    const extraOr = text.replace(line, line.replace(term, `${term} || needs.reviewed-browser-issuer.outputs.admitted == 'true'`));
+    assert.ok(guardFailures(extraOr).some(x => x.includes('bypass')));
 });
 
 test('negative control: the pre-fix graph (implicit success chain) is rejected', () => {
@@ -180,14 +228,23 @@ function evaluate(cond, { cancelled, inputs, outputs }) {
     // GitHub adds an implicit success() when no status function is present; the issuer succeeded here, so it
     // reduces to "the run was not cancelled".
     if (!/\b(cancelled|success|failure|always)\(\)/.test(cond) && cancelled) return false;
-    return cond.split(' && ').every(term => {
-        if (term === '!cancelled()') return !cancelled;
-        let m = /^inputs\.([\w-]+) == '([^']*)'$/.exec(term);
+    const term = (t) => {
+        if (t === '!cancelled()') return !cancelled;
+        let m = /^\((.+) \|\| (.+)\)$/.exec(t);
+        if (m) return term(m[1]) || term(m[2]);
+        m = /^(!?)contains\(fromJSON\(needs\.([\w-]+)\.outputs\.([\w-]+)\), '([^']+)'\)$/.exec(t);
+        if (m) {
+            const list = JSON.parse((outputs[m[2]] ?? {})[m[3]] ?? 'null');
+            if (!Array.isArray(list)) throw new Error(`not a JSON list: ${m[2]}.${m[3]}`);
+            return (m[1] === '!') !== list.includes(m[4]);
+        }
+        m = /^inputs\.([\w-]+) == '([^']*)'$/.exec(t);
         if (m) return inputs[m[1]] === m[2];
-        m = /^needs\.([\w-]+)\.outputs\.([\w-]+) == '([^']*)'$/.exec(term);
+        m = /^needs\.([\w-]+)\.outputs\.([\w-]+) == '([^']*)'$/.exec(t);
         if (m) return (outputs[m[1]] ?? {})[m[2]] === m[3];
-        throw new Error(`unsupported condition term: ${term}`);
-    });
+        throw new Error(`unsupported condition term: ${t}`);
+    };
+    return cond.split(' && ').every(term);
 }
 
 const O = 'a'.repeat(40), S = 'b'.repeat(40), RUN = '48964884535';
@@ -215,12 +272,11 @@ function bindingFor(name) {
 }
 
 /** Run the chain: each executed leg's next_safe comes from the real shared proof over its disposition. */
-function simulate(j1Disposition, { cancelled = false } = {}) {
+const ALL_PLAN_LEGS = [...require('../schedule-node-contract.cjs').REQUIRED];
+function simulate(j1Disposition, { cancelled = false, planLegs = ALL_PLAN_LEGS } = {}) {
     const jobs = jobsOf(read('nightly-node.yml'));
-    const legs = chainedLegs(jobs);
-    const order = ['coaching-j1'];
-    for (let n = legs.find(l => l.prev === order.at(-1)); n; n = legs.find(l => l.prev === order.at(-1))) order.push(n.name);
-    const outputs = { [ISSUER]: { admitted: 'true', run_mode: 'full-once' } };
+    const order = chainOrder(jobs);
+    const outputs = { [ISSUER]: { admitted: 'true', run_mode: 'full-once', plan_legs: JSON.stringify(planLegs) } };
     const ran = [];
     for (const name of order) {
         if (!evaluate(jobs[name].if, { cancelled, inputs: { mode: 'full-once' }, outputs })) continue;
@@ -249,6 +305,14 @@ test('end-to-end: J1 fails and leaves cleanup unproven → the chain stops after
     assert.equal(report.executed, 0);
     assert.equal(report.cleanupComplete, false);
     assert.ok(report.journeys.every(j => j.outcome === 'NOT RUN'));
+});
+
+test('end-to-end, subset plan: J1 unproven stops a selected later leg; with J1 unselected the same leg runs', () => {
+    const unproven = { admitted: true, executed: false, reason: 'coaching-launched-without-exact-proof', stop: true, binding: BIND };
+    const withJ1 = simulate(unproven, { planLegs: ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J4.a'] });
+    assert.deepEqual(withJ1.ran, ['coaching-j1']);
+    const j4Only = simulate(unproven, { planLegs: ['J4.a'] });
+    assert.deepEqual(j4Only.ran, ['ordinary-j4-a'], 'an unselected job never runs and never gates');
 });
 
 test('end-to-end: a cancelled run starts no further leg', () => {

@@ -30,7 +30,7 @@ const utcMs = (s) => (UTC.test(s ?? '') && new Date(Date.parse(s)).toISOString()
  * reader would reject later. Claude grant digests stay null for the manual Gemini-first path (Sam, 2026-12-14).
  */
 function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoot, domain, actorId, nonce, notBefore, notAfter,
-    claudeGrantDigests = { 'J1.b': null, 'J3.b': null } } = {}) {
+    claudeGrantDigests = { 'J1.b': null, 'J3.b': null }, selection = null } = {}) {
     const { servedSha, sourceSha, gitDiffSha256 } = reviewedSource ?? {};
     if (!SHA.test(servedSha ?? '') || !SHA.test(sourceSha ?? '') || !DIGEST.test(gitDiffSha256 ?? '')) throw Error('reviewed-source-invalid');
     if (!SHA.test(orchestrationSha ?? '')) throw Error('orchestration-sha-invalid');
@@ -59,8 +59,13 @@ function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoo
         trialExpiry: { maxOwnedAccounts: 1, maxExpiryWrites: 1, maxSaveRefusalProbes: 1, maxCoachingProbes: 1 },
         sandbox: { mode: 'stripe-test-mode', lanes: ['conversion', 'account_deletion', 'paid_account_kept', 'weekly-billing'],
             maxWeeklyCustomers: 1, liveCharges: false } }));
-    const manual = Buffer.from(JSON.stringify({ schema: 'nightly-manual-once/v1', actorId, nonce,
-        checkoutSha: orchestrationSha, servedSha, notBefore, notAfter }));
+    // Sam 12-17 option B: a selected subset is pinned in the one-run approval (v2). No selection keeps v1 = the full nightly.
+    if (selection !== null && (typeof selection !== 'object' || !selection.request || !Array.isArray(selection.authorized)
+        || selection.authorized.length === 0)) throw Error('selection-invalid');
+    const manual = Buffer.from(JSON.stringify(selection === null
+        ? { schema: 'nightly-manual-once/v1', actorId, nonce, checkoutSha: orchestrationSha, servedSha, notBefore, notAfter }
+        : { schema: 'nightly-manual-once/v2', actorId, nonce, checkoutSha: orchestrationSha, servedSha, notBefore, notAfter,
+            selection: selection.request, authorizedLegs: [...selection.authorized] }));
     return {
         files: new Map([[FILES.policy, policy], [FILES.pairs, pairs], [FILES.scope, scope], [FILES.manual, manual]]),
         // Names and non-secret digests only; the authority commit is known only after these files are committed.
@@ -126,8 +131,12 @@ if (require.main === module) {
     const cwd = process.cwd();
     const orchestrationSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd }).toString().trim();
     const reviewedSource = readReviewedSourcePair({ cwd, servedSha: arg('served'), currentSha: orchestrationSha, approvedSha: arg('approved-source') });
+    // Optional subset: --selection '<json request>' --authorized-legs '<json leg list>' (both or neither).
+    const selection = arg('selection') === undefined && arg('authorized-legs') === undefined ? null
+        : { request: JSON.parse(arg('selection')), authorized: JSON.parse(arg('authorized-legs')) };
     const built = buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoot: arg('state-root'), domain: arg('domain'),
-        actorId: Number(arg('actor-id')), nonce: randomBytes(32).toString('hex'), notBefore: arg('not-before'), notAfter: arg('not-after') });
+        actorId: Number(arg('actor-id')), nonce: randomBytes(32).toString('hex'), notBefore: arg('not-before'), notAfter: arg('not-after'),
+        selection });
     const dispatchOut = arg('dispatch-out');
     if (!path.isAbsolute(dispatchOut ?? '')) throw Error('dispatch-path-must-be-absolute');
     if (!path.isAbsolute(arg('out') ?? '')) throw Error('output-dir-must-be-absolute');

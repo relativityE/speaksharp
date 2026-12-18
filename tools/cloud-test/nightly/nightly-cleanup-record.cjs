@@ -13,6 +13,7 @@
 const { legProof } = require('./leg-proof.cjs');
 const { REQUIRED } = require('./schedule-node-contract.cjs');
 const { claimKeyIn } = require('./occurrence-key.cjs');
+const { expectedLegsFor } = require('./test-selection.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
@@ -21,17 +22,33 @@ const CLEARED = new Set(['run-owned-cleanup-verified', 'sandbox-teardown-verifie
 const JOB_RAN = new Set(['success', 'failure']);
 const UNPROVEN = Object.freeze({ mayHaveLaunched: true, cleanup: 'unproven' });
 
-function buildCleanupRecord({ claim, jobs } = {}) {
+/**
+ * `plan` is the subset plan stored beside the claim (Sam 12-17), or undefined for a full night. With a plan the record names
+ * exactly the plan's legs. A job outside the plan must be one GitHub skipped with no receipt or step outcome; anything else
+ * (an unplanned job that ran, or a job only partly in the plan) writes nothing, which the next admission refuses.
+ */
+function buildCleanupRecord({ claim, jobs, plan } = {}) {
     if (claim?.schema !== 'speaksharp-nightly-claim/v1' || !RUN.test(claim.runId ?? '') || claim.attempt !== 1 ||
         !/^\d{4}-\d{2}-\d{2}T03:00:00Z$/.test(claim.slot ?? '') || !SHA.test(claim.sourceSha ?? '') ||
         !SHA.test(claim.servedSha ?? '') || !Array.isArray(jobs)) return null;
     // A job naming a leg outside the issuer's set means the inputs are not this workflow's: write nothing.
     if (jobs.some(j => !Array.isArray(j?.legs) || j.legs.length === 0 || j.legs.some(id => !REQUIRED.includes(id))))
         return null;
+    let expected = REQUIRED;
+    if (plan !== undefined) {
+        const planned = expectedLegsFor(claim, plan);
+        if (planned === null) return null;
+        expected = planned;
+        const outside = jobs.filter(j => !j.legs.some(id => planned.includes(id)));
+        if (jobs.some(j => j.legs.some(id => planned.includes(id)) && j.legs.some(id => !planned.includes(id)))) return null;
+        if (outside.some(j => j.jobResult !== 'skipped' || (j.bytes !== null && j.bytes !== undefined) ||
+            (j.testStep !== '' && j.testStep !== undefined))) return null;
+        jobs = jobs.filter(j => !outside.includes(j));
+    }
     const seen = new Map();
     for (const j of jobs) for (const id of j.legs) seen.set(id, (seen.get(id) ?? 0) + 1);
     const pinned = { runId: claim.runId, attempt: 1, orchestrationSha: claim.sourceSha, servedSha: claim.servedSha };
-    const legs = Object.fromEntries(REQUIRED.map(id => [id, UNPROVEN]));
+    const legs = Object.fromEntries(expected.map(id => [id, UNPROVEN]));
     for (const j of jobs) {
         if (j.legs.some(id => seen.get(id) !== 1)) continue; // a duplicate never adds proof
         let state = UNPROVEN;
@@ -68,7 +85,7 @@ const STATE_REF = 'refs/heads/nightly-regression-state';
  * fast-forward commit, and a readback. Any doubt before the ref update refuses and leaves the occurrence unrecorded,
  * which the next night's gate reads as missing and refuses (fail closed). Any doubt after it is 'unconfirmed'.
  */
-async function writeCleanupRecord({ claim, record, api } = {}) {
+async function writeCleanupRecord({ claim, record, api, plan } = {}) {
     const no = (reason) => ({ written: false, reason });
     if (typeof api !== 'function' || record?.schema !== 'speaksharp-nightly-cleanup/v1' || record.slot !== claim?.slot ||
         record.runId !== claim.runId || record.sourceSha !== claim.sourceSha || record.servedSha !== claim.servedSha)
@@ -99,6 +116,16 @@ async function writeCleanupRecord({ claim, record, api } = {}) {
             ? JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8')) : null;
         if (blob?.sha !== claimItem.sha || JSON.stringify(stored) !== JSON.stringify(claim))
             return no('nightly-cleanup-claim-mismatch');
+        // The plan the record was built against must be exactly the one stored with the claim, or absent for both.
+        const planItem = listed.tree.find(item => item.path === `plan/${key}.json`);
+        if ((planItem === undefined) !== (plan === undefined)) return no('nightly-cleanup-plan-mismatch');
+        if (planItem !== undefined) {
+            if (planItem.type !== 'blob' || !SHA.test(planItem.sha ?? '')) return no('nightly-cleanup-plan-mismatch');
+            const pb = await api('GET', `${GIT}/blobs/${planItem.sha}`);
+            const storedPlan = pb?.encoding === 'base64' && typeof pb.content === 'string'
+                ? JSON.parse(Buffer.from(pb.content, 'base64').toString('utf8')) : null;
+            if (pb?.sha !== planItem.sha || JSON.stringify(storedPlan) !== JSON.stringify(plan)) return no('nightly-cleanup-plan-mismatch');
+        }
         const tree = await api('POST', `${GIT}/trees`, { base_tree: oldTree, tree: [
             { path: file, mode: '100644', type: 'blob', content: `${JSON.stringify(record)}\n` },
         ] });

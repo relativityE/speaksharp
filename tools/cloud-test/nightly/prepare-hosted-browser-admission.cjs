@@ -10,6 +10,8 @@ const {prepareBrowserAuthority}=require('./make-browser-authority.cjs');
 const {additionalNightlyAdmission,reviewedAdditionalScope}=require('./additional-nightly-admission.cjs');
 const {readReviewedSourcePair}=require('./reviewed-source-compatibility.cjs');
 const {admitAfterPriorCleanup,pinStateHead}=require('./prior-cleanup-read.cjs');
+const {manualSelection}=require('./manual-occurrence.cjs');
+const {selectionRecord}=require('./nightly-plan.cjs');
 const HASH=/^[a-f0-9]{64}$/;
 const SHA=/^[a-f0-9]{40}$/;
 const REPO='relativityE/speaksharp';
@@ -76,6 +78,22 @@ function scheduleRefusal(env){
     return env.GITHUB_EVENT_NAME==='schedule'&&env.NIGHTLY_SCHEDULE_RUN!=='enabled'?'nightly-schedule-disabled':null;
 }
 
+/**
+ * The plan for a verified occurrence. A schedule run and a v1 manual approval select the full nightly; a v2 approval's
+ * pinned selection and authority are used exactly. Anything but a PLANNED record refuses before any reservation.
+ */
+function nightlyPlan(occurrence,servedSha){
+    let input={runId:occurrence?.runId,attempt:occurrence?.attempt};
+    if(occurrence?.name==='workflow_dispatch'){
+        const pinned=manualSelection(occurrence);
+        if(pinned===undefined)return out('nightly-plan-selection-unverified');
+        if(pinned)input={...input,request:pinned.request,authorized:pinned.authorized};
+    }else if(occurrence?.name!=='schedule')return out('nightly-plan-occurrence-unknown');
+    const record=selectionRecord({binding:{state:'MATCH',reason:null,servedSha},checkoutSha:occurrence.sha,input});
+    if(record.state!=='PLANNED')return out(`nightly-plan-${record.reason}`);
+    return {admitted:true,plan:record.plan};
+}
+
 /** Protected parent entry point. Do not activate before all required adapters have a reviewed hosted binding. */
 async function run(env=process.env,cwd=process.cwd()) {
     if(!env.GH_TOKEN||!HASH.test(env.NIGHTLY_REVIEWED_POLICY_SHA256??'')||
@@ -98,6 +116,10 @@ async function run(env=process.env,cwd=process.cwd()) {
             }});
         if(!seen.admitted)return out(seen.reason);
         const {deployed}=seen;
+        // Sam 12-17, option B: the run's plan, before any read of reviewed pairs or any reservation. A scheduled night and a
+        // v1 approval are the full nightly; a v2 approval carries its pinned selection and explicit leg authority.
+        const plan=nightlyPlan(seen.occurrence,deployed.releaseSha);
+        if(!plan.admitted)return out(plan.reason);
         const source=inspectTestSource({cwd,servedSha:deployed.releaseSha,sourceSha:seen.occurrence.sha});
         const policy=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-browser-standing.json',8192);
         const pairBytes=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-browser-test-pairs.json',128*1024);
@@ -130,7 +152,7 @@ async function run(env=process.env,cwd=process.cwd()) {
         const prepared=await prepareBrowserAuthority({occurrence:seen.occurrence,servedSha:deployed.releaseSha,
             approvedPolicy:policy,approvedDigest:env.NIGHTLY_REVIEWED_POLICY_SHA256,source,reviewedSource,commandFor:ordinaryBrowserCommand,
             reviewedPairs:Object.fromEntries(Object.entries(pairs).map(([id,v])=>[id,Buffer.from(JSON.stringify(v))])),
-            async claim(x){confirmedState=await claimHostedNight({...x,api:pinStateHead(api,prior.stateHead)});return confirmedState;}});
+            async claim(x){confirmedState=await claimHostedNight({...x,plan:plan.plan,api:pinStateHead(api,prior.stateHead)});return confirmedState;}});
         if(!prepared.admitted)return out(prepared.reason);
         let additionalDigest=null;
         if(additional){
@@ -147,9 +169,13 @@ async function run(env=process.env,cwd=process.cwd()) {
             await fs.writeFile(path.join(legDir,'test-compatibility.json'),value.testCompatibility,{flag:'wx',mode:0o600});
             dispositions.push({id,occurrenceDigest:value.occurrenceDigest,pairDigest:value.pairDigest});
         }
+        const planDir=path.join(env.RUNNER_TEMP,'nightly-plan');
+        await fs.mkdir(planDir,{mode:0o700});
+        await fs.writeFile(path.join(planDir,'nightly-plan.json'),`${JSON.stringify(plan.plan)}\n`,{flag:'wx',mode:0o600});
         return {admitted:true,scope:prepared.scope,servedSha:deployed.releaseSha,sourceSha:seen.occurrence.sha,
-            stateCommit:prepared.stateCommit,dispositions,additionalDigest};
+            stateCommit:prepared.stateCommit,dispositions,additionalDigest,
+            planLegs:[...plan.plan.legs],planDigest:plan.plan.digest,planScope:plan.plan.scope};
     } catch {return out('nightly-parent-authority-or-state-unavailable');}
 }
 if(require.main===module)run().then(r=>{process.stdout.write(JSON.stringify(r)+'\n');process.exitCode=r.admitted?0:78;});
-module.exports={run,makeGh,additionalScopeRefusal,scheduleRefusal};
+module.exports={run,makeGh,additionalScopeRefusal,scheduleRefusal,nightlyPlan};

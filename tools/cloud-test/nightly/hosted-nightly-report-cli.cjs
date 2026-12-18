@@ -26,7 +26,26 @@ async function exactFile(root,artifact,file){
     }catch{return null;}
 }
 
-async function reportFromHostedArtifacts({root,binding}={}){
+/** The issuer's plan artifact, read like every other same-run file (no link, one name), up to 128 KiB, and pinned to the
+ * issuer's plan digest output. Anything else is null, which the report judges NOT_SET. */
+async function readPlan(root,runId,digest){
+    if(!DIGEST.test(digest??''))return null;
+    try{
+        const dir=path.join(root,'nightly-plan-'+runId+'-1');
+        if(!(await fs.lstat(dir)).isDirectory())return null;
+        const f=await fs.open(path.join(dir,'nightly-plan.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+        try{
+            const st=await f.stat();
+            if(!st.isFile()||st.nlink!==1||st.size<1||st.size>128*1024)return null;
+            const bytes=await f.readFile();
+            if(bytes.length!==st.size)return null;
+            const plan=JSON.parse(bytes.toString('utf8'));
+            return plan?.digest===digest?plan:null;
+        }finally{await f.close();}
+    }catch{return null;}
+}
+
+async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}){
     if(!path.isAbsolute(root??'')||typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||
         binding.attempt!==1||!SHA.test(binding.servedSha??'')||!SHA.test(binding.orchestrationSha??''))return null;
     const suffix=binding.runId+'-1';
@@ -38,7 +57,9 @@ async function reportFromHostedArtifacts({root,binding}={}){
     }
     const ordinary=collectHostedBrowserDispositions({...binding,artifacts});
     const rows=(ordinary?.rows??[]).filter(x=>x.executed).map(x=>({binding,id:x.id,scope:'deployed-product',
-        executed:true,outcome:x.outcome,cleanupVerified:x.cleanup==='verified',reason:x.reason}));
+        executed:true,outcome:x.outcome,cleanupVerified:x.cleanup==='verified',reason:x.reason,
+        ...(x.product!==undefined?{product:x.product}:{}),...(x.telemetry!==undefined?{telemetry:x.telemetry}:{}),
+        ...(x.reopen!==undefined?{reopen:x.reopen}:{}),...(x.rows!==undefined?{rows:x.rows}:{})}));
     for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const bytes=await exactFile(root,'nightly-coaching-'+dispatch+'-'+suffix,dispatch==='J8'?
             'nightly-j8-disposition.json':'nightly-coaching-disposition.json');
@@ -126,15 +147,23 @@ async function reportFromHostedArtifacts({root,binding}={}){
                 !defects.some(defect=>unwitnessedDeletionLeg.has(defect)))addSandbox(id,deleted,deleted.legs[id]);
         }
     }
-    return {...buildHostedNightlyReport({binding,receipts:rows}),supplemental:{trialBrowser,sandboxRows}};
+    const plan=await readPlan(root,binding.runId,planDigest);
+    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows}};
 }
 if(require.main===module){
     const root=process.env.NIGHTLY_DISPOSITIONS_DIRECTORY;
     const binding={runId:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT==='1'?1:null,
         orchestrationSha:process.env.GITHUB_SHA,servedSha:process.env.NIGHTLY_SERVED_SHA};
-    reportFromHostedArtifacts({root,binding}).then(r=>{
+    // GitHub's own result per job (toJSON(needs)): only a 'skipped' job is never-launched. Unreadable means none known.
+    let jobResults;
+    try{
+        const needs=JSON.parse(process.env.NIGHTLY_NEEDS??'');
+        if(needs&&typeof needs==='object'&&!Array.isArray(needs))
+            jobResults=Object.fromEntries(Object.entries(needs).filter(([,v])=>typeof v?.result==='string').map(([k,v])=>[k,v.result]));
+    }catch{jobResults=undefined;}
+    reportFromHostedArtifacts({root,binding,planDigest:process.env.NIGHTLY_PLAN_DIGEST,jobResults}).then(r=>{
         process.stdout.write(JSON.stringify(r??{reason:'nightly-report-binding-unavailable'})+'\n');
         process.exitCode=r?0:78;
     });
 }
-module.exports={reportFromHostedArtifacts};
+module.exports={reportFromHostedArtifacts,readPlan};

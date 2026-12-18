@@ -44,11 +44,16 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
         if (await ports.readServedSha() !== servedSha) return {...hold('hosted-release-drift'), admitted:true, executed:true};
         const dispatch = DISPATCHES.find(d=>d.id===dispatchId);
         const score = scoreDispatch(dispatch,settled.files,servedSha);
+        const reopen = reopenEvidence(dispatchId,settled.files,servedSha);
         return {
             admitted:true, executed:true, qualification:'nightly-only', identity:browser.identity,
             stop:score.stop, legs:Object.fromEntries(score.legs), suites:score.suites,
             // Verified only by the settle port's own bound readback (ordinary-readback.cjs); never inferred here.
             telemetryVerified:settled.telemetryVerified===true,
+            // Sam 12-17: the spec declared no readback stage (ordinary-readback.cjs); reported, never verified.
+            ...(settled.telemetryVerified!==true&&settled.telemetry==='not-declared'?{telemetry:'not-declared'}:{}),
+            // Sam 12-17 19:52: J7.b's review-reopen booleans, evidence only (never read by the score or any verdict).
+            ...(reopen ? {reopen} : {}),
             // Evidence only: carried beside the score, never read by it (ordinary-take-witness.cjs).
             ...('takeWitness' in browser ? {takeWitness:browser.takeWitness} : {}),
             ...('blockedWitness' in browser ? {blockedWitness:browser.blockedWitness} : {}),
@@ -63,4 +68,26 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
 if (require.main === module) {
     runHostedOrdinary().then(r => { process.stdout.write(`${JSON.stringify(r)}\n`); process.exitCode=78; });
 }
-module.exports = {runHostedOrdinary};
+/**
+ * Sam 12-17 19:52: the five booleans the J7.b spec's reopenRow already records on its one "the recovered take reopens from
+ * Analytics" row (listed, detailShown, reloadShown, reopenedMatchesSaved, reloadedMatchesSaved), so the planned subset can
+ * tell the product branch apart. Exactly those five booleans from exactly one such row of the served release's own J7.b
+ * receipt; anything else is null. No transcript, digest, id or text is read or carried.
+ */
+const REOPEN_STEP='the recovered take reopens from Analytics';
+const REOPEN_FIELDS=Object.freeze(['listed','detailShown','reloadShown','reopenedMatchesSaved','reloadedMatchesSaved']);
+const REOPEN_SUITES=Object.freeze({'J7.b':'adverse-mic-model-download-fails'});
+function reopenEvidence(dispatchId,files,servedSha){
+    const suite=REOPEN_SUITES[dispatchId];
+    const raw=suite&&files instanceof Map?files.get(`${suite}.receipt.json`):undefined;
+    if(typeof raw!=='string')return null;
+    let receipt;
+    try{receipt=JSON.parse(raw);}catch{return null;}
+    if(receipt?.suite!==suite||receipt.release!==servedSha||!Array.isArray(receipt.rows))return null;
+    const rows=receipt.rows.filter(r=>r?.step===REOPEN_STEP);
+    const e=rows.length===1?rows[0].evidence:null;
+    if(e===null||typeof e!=='object'||!REOPEN_FIELDS.every(k=>typeof e[k]==='boolean'))return null;
+    return Object.fromEntries(REOPEN_FIELDS.map(k=>[k,e[k]]));
+}
+
+module.exports = {runHostedOrdinary,reopenEvidence};

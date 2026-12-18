@@ -14,10 +14,14 @@
  * only with exact complete cleanup proof ('complete') or trusted pre-action no-effects proof ('no-effects'). Anything
  * else is 'unproven' and blocks until a bound recovery exists. The record must name exactly the issuer's leg set.
  *   recovery/<key>/<leg>.json     a bound recovery that clears one leg
+ *   plan/<key>.json               a subset night's plan, written with its claim (Sam 12-17). Its record must name exactly
+ *                                 the plan's legs; with no plan file it must name the full issuer set. A plan that does
+ *                                 not verify or binds another run refuses: it never falls back to either set.
  */
 const { REQUIRED } = require('./schedule-node-contract.cjs');
 const { runInventoryClears } = require('./nightly-run-inventory-record.cjs');
 const { parseOccurrencePath } = require('./occurrence-key.cjs');
+const { expectedLegsFor } = require('./test-selection.cjs');
 
 const UNREADABLE = Symbol('unreadable');
 const EXPECTED = [...REQUIRED].sort().join('\n');
@@ -49,6 +53,11 @@ function priorCleanupAdmission({ baselineDate, files, inventoryTarget } = {}) {
             !RUN.test(claim.runId ?? '') || (runId !== null && claim.runId !== runId) || claim.attempt !== 1 ||
             !SHA.test(claim.sourceSha ?? '') || !SHA.test(claim.servedSha ?? ''))
             return deny('nightly-prior-claim-unreadable', { slot: key });
+        const stored = files[`plan/${key}.json`];
+        if (stored === UNREADABLE) return deny('nightly-prior-plan-unreadable', { slot: key });
+        const planned = stored === undefined ? null : expectedLegsFor(claim, stored);
+        if (stored !== undefined && planned === null) return deny('nightly-prior-plan-unverified', { slot: key });
+        const expected = planned === null ? EXPECTED : [...planned].sort().join('\n');
         const record = files[`cleanup/${key}.json`];
         if (record === undefined) {
             // PO, 12-15: a night with no cleanup record (it died before its writer) clears only by ONE bound run-wide
@@ -63,7 +72,7 @@ function priorCleanupAdmission({ baselineDate, files, inventoryTarget } = {}) {
             continue;
         }
         if (record?.schema !== 'speaksharp-nightly-cleanup/v1' || !bindsTo(record, claim, date) || !plain(record.legs) ||
-            Object.keys(record.legs).sort().join('\n') !== EXPECTED)
+            Object.keys(record.legs).sort().join('\n') !== expected)
             return deny('nightly-prior-cleanup-record-unverified', { slot: key });
         for (const [leg, state] of Object.entries(record.legs)) {
             if (!plain(state) || typeof state.mayHaveLaunched !== 'boolean' || !CLEANUP.has(state.cleanup) ||

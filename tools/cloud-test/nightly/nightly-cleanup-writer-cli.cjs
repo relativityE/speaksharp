@@ -11,7 +11,7 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
-const { parseOccurrencePath } = require('./occurrence-key.cjs');
+const { parseOccurrencePath, claimKeyIn } = require('./occurrence-key.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
 const { buildCleanupRecord, writeCleanupRecord } = require('./nightly-cleanup-record.cjs');
 
@@ -112,6 +112,27 @@ async function readOwnClaim({ api, stateCommit, runId }) {
     return own.length === 1 ? own[0] : null;
 }
 
+/**
+ * The subset plan stored with this run's claim on the issuer's confirmed state commit: {plan} (undefined for a full night,
+ * which stores none), or null when it cannot be read exactly. Never guessed: an unreadable plan writes no record.
+ */
+async function readOwnPlan({ api, stateCommit, claim }) {
+    const SHA = /^[a-f0-9]{40}$/;
+    const git = '/repos/relativityE/speaksharp/git';
+    const commit = await api('GET', `${git}/commits/${stateCommit}`);
+    if (commit?.sha !== stateCommit || !SHA.test(commit.tree?.sha ?? '')) return null;
+    const listed = await api('GET', `${git}/trees/${commit.tree.sha}?recursive=1`);
+    if (listed?.sha !== commit.tree.sha || listed.truncated !== false || !Array.isArray(listed.tree)) return null;
+    const key = claimKeyIn(listed.tree, claim);
+    if (key === null) return null;
+    const item = listed.tree.find(i => i?.path === `plan/${key}.json`);
+    if (item === undefined) return { plan: undefined };
+    if (item.type !== 'blob' || !SHA.test(item.sha ?? '')) return null;
+    const blob = await api('GET', `${git}/blobs/${item.sha}`);
+    if (blob?.sha !== item.sha || blob.encoding !== 'base64' || typeof blob.content !== 'string') return null;
+    try { return { plan: JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8')) }; } catch { return null; }
+}
+
 async function run(env = process.env, { api } = {}) {
     if (env.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9]\d{0,15}$/.test(env.GITHUB_RUN_ID ?? ''))
         return { written: false, reason: 'nightly-cleanup-writer-attempt-invalid' };
@@ -120,10 +141,12 @@ async function run(env = process.env, { api } = {}) {
     try {
         const claim = await readOwnClaim({ api, stateCommit: env.NIGHTLY_STATE_COMMIT, runId: env.GITHUB_RUN_ID });
         if (!claim) return { written: false, reason: 'nightly-cleanup-own-claim-unverified' };
+        const own = await readOwnPlan({ api, stateCommit: env.NIGHTLY_STATE_COMMIT, claim });
+        if (!own) return { written: false, reason: 'nightly-cleanup-own-plan-unverified' };
         const jobs = await writerJobs({ root: env.NIGHTLY_DISPOSITIONS_DIRECTORY, needs, claim });
-        const record = jobs && buildCleanupRecord({ claim, jobs });
+        const record = jobs && buildCleanupRecord({ claim, jobs, plan: own.plan });
         if (!record) return { written: false, reason: 'nightly-cleanup-record-unbuildable' };
-        const written = await writeCleanupRecord({ claim, record, api });
+        const written = await writeCleanupRecord({ claim, record, api, plan: own.plan });
         return { ...written, legs: record.legs };
     } catch {
         return { written: false, reason: 'nightly-cleanup-writer-failed' };
@@ -138,4 +161,4 @@ if (require.main === module) {
         process.exitCode = r.written === true ? 0 : 78;
     });
 }
-module.exports = { WRITER_JOBS, writerJobs, readOwnClaim, run };
+module.exports = { WRITER_JOBS, writerJobs, readOwnClaim, readOwnPlan, run };
