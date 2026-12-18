@@ -147,7 +147,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         vi.useFakeTimers({ shouldAdvanceTime: true });
         const lateReply = deferred<unknown>();
         invoke.mockImplementationOnce(() => lateReply.promise);
-        render(<AISuggestions transcript="hello" canReview sessionId="s-hang" />);
+        const view = render(<AISuggestions transcript="hello" canReview sessionId="s-hang" />);
         await waitFor(() => expect(lifecycle().some((e) => e.stage === 'requested')).toBe(true));
         const [id] = requestIds();
         const card = screen.getByTestId('ai-suggestions-card');
@@ -186,6 +186,25 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
         expect(invoke).toHaveBeenCalledTimes(1);
         expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toEqual(['ended:timeout']);
+        view.unmount();
+
+        const unmountedReply = deferred<unknown>();
+        invoke.mockImplementationOnce(() => unmountedReply.promise);
+        const sameTake = () => render(<AISuggestions transcript="hello" canReview sessionId="s-hang-remount" />);
+        const original = sameTake();
+        await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+        await act(async () => { vi.advanceTimersByTime(61_000); });
+        expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
+        original.unmount(); // Same route; a temporarily absent card does not cancel accepted work.
+        await act(async () => {
+            unmountedReply.resolve({ data: null, error: { name: 'FunctionsHttpError', context: Response.json({
+                code: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx' },
+            }, { status: 502 }) } });
+        });
+        sameTake();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled());
+        expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledTimes(2); // An explicit button, never an automatic resend.
     });
 
     it('a MALFORMED response is received, parsed invalid and ends `invalid_response` — no ready or rendered claim', async () => {

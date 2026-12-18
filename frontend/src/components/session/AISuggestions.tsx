@@ -304,20 +304,36 @@ const EDGE_TERMINAL_REVIEW_REASONS = new Set([
   'provider_malformed_response', 'missing_text', 'invalid_shape', 'over_character_ceiling', 'missing_model_version',
 ]);
 const AMBIGUOUS_REVIEW_MESSAGE = "Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.";
-const pendingInMemory = new Set<string>();
+const pendingInMemory = new Map<string, string | null>();
 const pendingKey = (ownerId: string, takeId: string): string => `coaching-pending:${ownerId}:${takeId}`;
-const isCoachingPending = (key: string): boolean => {
-  if (pendingInMemory.has(key)) return true;
-  try { return sessionStorage.getItem(key) === '1'; } catch { return false; }
+const readCoachingMarker = (key: string): string | null => {
+  if (pendingInMemory.has(key)) return pendingInMemory.get(key) ?? null;
+  try { return sessionStorage.getItem(key); } catch { return null; }
 };
-const setCoachingPending = (key: string, pending: boolean): void => {
+const writeCoachingMarker = (key: string, marker: string | null): void => {
   try {
+    if (marker === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, marker);
     pendingInMemory.delete(key);
-    if (pending) sessionStorage.setItem(key, '1');
-    else sessionStorage.removeItem(key);
   } catch {
-    if (pending) pendingInMemory.add(key);
-    else pendingInMemory.delete(key);
+    pendingInMemory.set(key, marker);
+  }
+};
+const settleCoachingMarker = (key: string, attempt: string, marker: string | null): boolean => {
+  if (readCoachingMarker(key) !== attempt) return false;
+  writeCoachingMarker(key, marker);
+  return true;
+};
+// Store only a closed status code, not raw errors or coaching content, across card remounts.
+const rememberedCoachingRefusal = (marker: string | null): SafeSuggestionError | null => {
+  switch (marker) {
+    case 'refused:rate_limited': return getSafeAiSuggestionError({ context: { status: 429 } });
+    case 'refused:access_denied': return getSafeAiSuggestionError({ context: { status: 403 } });
+    case 'refused:transcript_unavailable': return getSafeAiSuggestionError({ context: { status: 409 } });
+    case 'refused:not_found': return getSafeAiSuggestionError({ context: { status: 404 } });
+    case 'refused:service_configuration': return getSafeAiSuggestionError({ context: { status: 503 } }, SERVICE_CONFIGURATION_CODE);
+    case 'refused:unavailable': return { reason: 'unavailable', message: UNAVAILABLE_MESSAGE };
+    default: return null;
   }
 };
 interface CoachingLifecycle {
@@ -658,11 +674,20 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     setVerifySavedFor(takeId);
   }, []);
 
+  const showKnownRefusal = useCallback((take: string, refusal: SafeSuggestionError) => {
+    setVerifySavedFor(null);
+    setFailureReasonFor({ sessionId: take, reason: refusal.reason });
+    setView({ sessionId: take, suggestions: null, isLoading: false, error: refusal.message, retrying: false });
+  }, []);
+
   const checkSavedReview = useCallback(async () => {
     if (!reviewReady || !sessionId || (savedCheckRef.current?.pending && savedCheckRef.current.generation === requestGenerationRef.current)) return;
     const consent = captureCoachingConsent();
     if (!consent) return;
     const take = sessionId;
+    const key = pendingKey(consent.ownerId, take);
+    const refusal = rememberedCoachingRefusal(readCoachingMarker(key));
+    if (refusal) { showKnownRefusal(take, refusal); return; }
     const generation = ++requestGenerationRef.current;
     const check = { take, generation, source: lifecycleRef.current, pending: true };
     savedCheckRef.current = check;
@@ -687,15 +712,23 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         return;
       }
       const saved = reply && !reply.error && reply.data?.id === take ? parseAISuggestions(reply.data.ai_suggestions, product) : null;
-      if (!saved) { showAmbiguousReview(take); return; }
-      setCoachingPending(pendingKey(consent.ownerId, take), false);
+      if (!saved) {
+        const known = rememberedCoachingRefusal(readCoachingMarker(key));
+        if (known) showKnownRefusal(take, known);
+        else showAmbiguousReview(take);
+        return;
+      }
+      writeCoachingMarker(key, null);
       setView({ sessionId: take, suggestions: saved, isLoading: false, error: null, retrying: false });
       setVerifySavedFor(null);
       setFailureReasonFor(null);
     } catch {
       if (current()) {
-        if (coachingConsentStillHolds(consent)) showAmbiguousReview(take);
-        else {
+        if (coachingConsentStillHolds(consent)) {
+          const known = rememberedCoachingRefusal(readCoachingMarker(key));
+          if (known) showKnownRefusal(take, known);
+          else showAmbiguousReview(take);
+        } else {
           setView({ sessionId: take, suggestions: null, isLoading: false, error: null, retrying: false });
           setRevokedFor(take);
         }
@@ -704,9 +737,9 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       if (timer) clearTimeout(timer);
       if (savedCheckRef.current === check) check.pending = false;
     }
-  }, [reviewReady, sessionId, product, showAmbiguousReview]);
+  }, [reviewReady, sessionId, product, showAmbiguousReview, showKnownRefusal]);
 
-  const fetchSuggestions = useCallback(async () => {
+  const fetchSuggestions = useCallback(async (explicitRetry = false) => {
     if (!reviewReady || !sessionId) return;
     // #1835 — no fresh request unless THIS owner's recorded choice allows coaching now. The token is checked again before
     // every attempt and before a result is shown, so a turn-off while the request runs drops its answer.
@@ -714,7 +747,13 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     if (!consent) return;
     const requestSessionId = sessionId;
     const key = pendingKey(consent.ownerId, requestSessionId);
-    if (isCoachingPending(key)) { showAmbiguousReview(requestSessionId); return; }
+    const marker = readCoachingMarker(key);
+    const refusal = rememberedCoachingRefusal(marker);
+    if (refusal && (!explicitRetry || NO_MANUAL_RETRY_REASONS.has(refusal.reason))) {
+      showKnownRefusal(requestSessionId, refusal);
+      return;
+    }
+    if (marker !== null && !refusal) { showAmbiguousReview(requestSessionId); return; }
     setVerifySavedFor(null);
     setRevokedFor(null);
     const requestGeneration = requestGenerationRef.current + 1;
@@ -776,7 +815,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       lifecycleStage(lifecycle, 'requested');
       // The browser may reload or leave before learning what the Edge accepted. Keep this take blocked in
       // this tab until a known response (or an exact persisted review) proves how to proceed.
-      setCoachingPending(key, true);
+      const pendingAttempt = `pending:${diagnosticAttemptId ?? `${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`}`;
+      writeCoachingMarker(key, pendingAttempt);
       let timedOut = false;
       if (lifecycle.watchdog) clearTimeout(lifecycle.watchdog);
       lifecycle.watchdog = setTimeout(() => {
@@ -831,7 +871,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         }
 
         const persistedSuggestions = data?.error ? null : parseAISuggestions(data?.suggestions, product);
-        if (persistedSuggestions) setCoachingPending(key, false);
+        if (persistedSuggestions) settleCoachingMarker(key, pendingAttempt, null);
         lifecycleStage(lifecycle, 'response_parsed', { parseValid: Boolean(persistedSuggestions) });
         // #1835 — a late answer after a turn-off (or a re-recorded choice, or another owner) is dropped, not shown.
         if (persistedSuggestions && !coachingConsentStillHolds(consent)) {
@@ -892,17 +932,17 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           // another take/owner, expired consent, or a completed saved-review read can.
           const onlyReadIntervened = check?.source === lifecycle && check.take === requestSessionId
             && check.generation === requestGenerationRef.current;
-          if (!noVerdict && (definitiveRefusal || trustedEdgeFailure || knownPreProviderWait)
-            && (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
-            && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent)
-            && isCoachingPending(key)) {
+          if (!noVerdict && (definitiveRefusal || trustedEdgeFailure || knownPreProviderWait)) {
             const finalFailure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
-            ++requestGenerationRef.current; // Discard an in-flight read's older 'not found' answer.
-            setCoachingPending(key, false);
-            setVerifySavedFor(null);
-            setFailureReasonFor({ sessionId: requestSessionId, reason: finalFailure.reason });
-            setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: finalFailure.message, retrying: false });
-            if (status === 403 && closedFailure.code === CONSENT_REQUIRED_CODE) void loadPracticePrivacy(consent.ownerId);
+            // Settle this take's exact request even if its old card unmounted. The next mount
+            // shows the known refusal rather than automatically sending another generation.
+            const settled = settleCoachingMarker(key, pendingAttempt, `refused:${finalFailure.reason}`);
+            if (settled && (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
+              && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent)) {
+              ++requestGenerationRef.current; // Discard an in-flight read's older 'not found' answer.
+              showKnownRefusal(requestSessionId, finalFailure);
+              if (status === 403 && closedFailure.code === CONSENT_REQUIRED_CODE) void loadPracticePrivacy(consent.ownerId);
+            }
           }
           return; // No automatic resend and no second terminal telemetry result.
         }
@@ -925,7 +965,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           }
           return;
         }
-        setCoachingPending(key, false);
+        settleCoachingMarker(key, pendingAttempt, null);
         // Focus results or model readiness can be briefly pending before any quota or provider call.
         // Both use the same bounded wait without consuming a lifecycle attempt.
         if (knownPreProviderWait && pendingWaits < FOCUS_RESULTS_PENDING_WAITS) {
@@ -986,7 +1026,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       setFailureReasonFor({ sessionId: requestSessionId, reason: failure.reason });
       return;
     }
-  }, [reviewReady, sessionId, retryBackoffMs, product, showAmbiguousReview]);
+  }, [reviewReady, sessionId, retryBackoffMs, product, showAmbiguousReview, showKnownRefusal]);
 
   useEffect(() => {
     if (!reviewReady || !sessionId) return;
@@ -1169,7 +1209,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           {manualRetryOffered && (
             <button
               type="button"
-              onClick={() => { void (verifySavedFor === sessionId ? checkSavedReview() : fetchSuggestions()); }}
+              onClick={() => { void (verifySavedFor === sessionId ? checkSavedReview() : fetchSuggestions(true)); }}
               disabled={isLoading || retrying || !reviewReady}
               className="mt-3.5 inline-flex h-10 items-center rounded-lg border border-ink-muted px-4 text-[14px] font-extrabold text-ink-text disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signature focus-visible:ring-offset-2 focus-visible:ring-offset-ink"
               data-testid="ai-suggestions-retry"
