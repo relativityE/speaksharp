@@ -4285,14 +4285,14 @@ Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s ha
       assertEquals(r.status, 200, label);
       const geminiOutcome = 'hang' in step ? 'hang' : String(step.status);
       // One try on the selected Gemini, then Claude — reserved against the monthly cap BEFORE it is sent, settled after.
-      assertEquals(r.calls, [`gemini:${INCUMBENT}:${geminiOutcome}`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:${geminiOutcome}`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
       assertEquals(r.sleeps, [], 'a move is to a DIFFERENT model: no backoff before it');
       assertEquals(r.timeouts, [15_000, 15_000], 'the selected Gemini is cut at 15 s and Claude gets its full 15 s');
       assertEquals(r.elapsed, 'hang' in step ? 15_000 : 0);
       // Every answer records the model that answered.
       assertEquals([r.saved?.p_provider, r.saved?.p_model], ['anthropic_claude', SONNET]);
       assertEquals([r.d.provider, r.d.observed_model, r.d.fallback_mode, r.d.fallback_path, r.d.fallback_moved, r.d.fallback_claude, r.d.fallback_override],
-        ['anthropic_claude', SONNET, 'auto', 'selected_gemini>claude', true, 'reserved', 'set']);
+        ['anthropic_claude', SONNET, 'auto', 'selected_gemini>claude', true, 'reserved', 'none']);
       assertEquals(r.body.suggestions.what_worked, suggestionB.what_worked);
       // The move never spends a second daily coaching slot.
       assertEquals(r.mock.state.quotaCount, 1);
@@ -4302,9 +4302,8 @@ Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s ha
       const [settle] = r.rpc('settle_coaching_fallback_spend_v1');
       // Sonnet 5.5: 1500 x 2000 + 400 x 10000 nano-USD.
       assertEquals([settle.p_attempt_id, settle.p_cause, settle.p_settled_nano_usd], [reserve.p_attempt_id, 'answered', 7_000_000]);
-      // The override after a move: Claude only, never longer than the plan's 10 minutes, remembering the Gemini it left.
-      const [set] = r.rpc('set_coaching_fallback_override_v1');
-      assertEquals(set, { p_provider: 'anthropic_claude', p_model: SONNET, p_preferred_model: INCUMBENT, p_reason: moveReason, p_ttl_ms: 600_000 });
+      // PO 2026-12-18: a move starts no override, so the next request starts on the top Gemini again.
+      assertEquals(r.rpc('set_coaching_fallback_override_v1').length, 0, moveReason);
       // The ordinary synthetic-grant ledger is never touched by ordinary traffic.
       assertEquals(r.rpc('reserve_provider_spend_v1').length, 0);
     });
@@ -4316,7 +4315,7 @@ Deno.test('R9 #2173: an Auto move to Claude answers the SAME take it was asked a
     await t.step(product, async () => {
       const r = await fallbackRun({ gemini: [{ status: 429 }], product });
       assertEquals(r.status, 200);
-      assertEquals(r.calls, [`gemini:${INCUMBENT}:429`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:429`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
       // The one admission, the one save and the response all name the take that was asked about.
       const admission = r.mock.state.admissionArgs as Record<string, unknown> | null;
       assertEquals([admission?.p_session_id, admission?.p_user_id], ['session-a', 'pro-user']);
@@ -4397,59 +4396,28 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
     assertEquals([r.status, r.d.fallback_claude, r.anthropicBodies.length, r.elapsed], [502, 'no_time', 0, 30_000]);
     // Control: with time left, the same order reaches Claude third.
     const ok = await fallbackRun({ gemini: [{ status: 503 }, { status: 503 }], state: ranked, fallback: lastOrder });
-    assertEquals(ok.calls, [`gemini:${INCUMBENT}:503`, `gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+    assertEquals(ok.calls, [`gemini:${INCUMBENT}:503`, `gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
   });
 });
 
-Deno.test('PO 2026-12-04 fallback: the override starts the next request on Claude for at most 10 minutes; it expires; any Claude failure or a low cap ends it at once', async (t) => {
-  // id null: the override row carries no id at all (a default parameter would turn an explicit undefined back into OVERRIDE_ID).
-  const override = (minutes: number, model = SONNET, id: string | null = OVERRIDE_ID) => ({ data: { ranking: [], month_used_nano_usd: 0, override: {
-    ...(id === null ? {} : { id }), provider: 'anthropic_claude', model, preferred_model: INCUMBENT,
+Deno.test('PO 2026-12-18: a stored Claude override is never applied — the top Gemini goes first; Claude only after its own failure', async (t) => {
+  // Replaces the 12-04 "override starts the next request on Claude for 10 minutes" behaviour (PO 2026-12-18: Gemini first always).
+  const override = (minutes: number) => ({ data: { ranking: [], month_used_nano_usd: 0, override: { id: OVERRIDE_ID,
+    provider: 'anthropic_claude', model: SONNET, preferred_model: INCUMBENT,
     expires_at: new Date(Date.now() + minutes * 60_000).toISOString() } }, error: null });
-  await t.step('a live override starts on Claude; nothing reaches the selected Gemini; the override is never extended', async () => {
-    const r = await fallbackRun({ state: override(9) });
-    assertEquals(r.status, 200);
-    assertEquals(r.calls, ['reserve', `claude:${SONNET}:200`, 'settle']);
-    assertEquals([r.d.fallback_path, r.d.fallback_override, r.d.fallback_moved, r.saved?.p_provider], ['claude', 'applied', false, 'anthropic_claude']);
-  });
-  await t.step('an expired override (or one naming another Claude model) is ignored: the selected Gemini serves', async () => {
-    for (const state of [override(-1), override(9, 'claude-haiku-5-5')]) {
+  await t.step('a live, bound override: the first call is the top Gemini; nothing is reserved, sent to Claude, set or cleared', async () => {
+    for (const state of [override(9), override(-1), { data: null, error: { code: '57014' } }]) {
       const r = await fallbackRun({ state });
-      assertEquals([r.status, r.calls, r.d.fallback_override], [200, [`gemini:${INCUMBENT}:200`], 'none']);
+      assertEquals([r.status, r.calls, r.d.fallback_override, r.saved?.p_provider], [200, [`gemini:${INCUMBENT}:200`], 'none', 'google_gemini']);
+      assertEquals([r.anthropicBodies.length, r.rpc('set_coaching_fallback_override_v1').length,
+        r.rpc('clear_coaching_fallback_override_v1').length], [0, 0, 0]);
     }
   });
-  await t.step('a Claude failure under the override clears it at once and the request moves back to the selected Gemini', async () => {
-    const r = await fallbackRun({ state: override(9), claude: [{ status: 529 }] });
-    assertEquals(r.status, 200);
-    assertEquals(r.calls, ['reserve', `claude:${SONNET}:529`, 'settle', 'clear:override', `gemini:${INCUMBENT}:200`]);
-    // Sam on #2059: the clear names the override this request SAW, so a stale request can never end a newer one.
-    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_override_id: OVERRIDE_ID, p_reason: 'claude_failed', p_recovered_model: null }]);
-    assertEquals([r.d.fallback_path, r.d.fallback_override, r.saved?.p_provider], ['claude>selected_gemini', 'cleared', 'google_gemini']);
-  });
-  await t.step('a cap that cannot cover the call clears the override before anything is sent to Claude', async () => {
-    const r = await fallbackRun({ state: override(9), reserve: [{ data: { reserved: false, reason: 'cap_reached' }, error: null }] });
-    assertEquals(r.calls, ['reserve', 'clear:override', `gemini:${INCUMBENT}:200`]);
-    assertEquals(r.rpc('clear_coaching_fallback_override_v1'), [{ p_override_id: OVERRIDE_ID, p_reason: 'cap_reached', p_recovered_model: null }]);
-  });
-  await t.step('a cap that cannot cover ANOTHER call: the answer is kept, the override ends now; a moved request starts none', async () => {
-    const low = { data: { reserved: true, remaining_nano_usd: 1_000 }, error: null };
-    const live = await fallbackRun({ state: override(9), reserve: [low] });
-    assertEquals([live.status, live.calls.at(-1), live.rpc('clear_coaching_fallback_override_v1')],
-      [200, 'clear:override', [{ p_override_id: OVERRIDE_ID, p_reason: 'cap_low', p_recovered_model: null }]]);
-    const moved = await fallbackRun({ gemini: [{ status: 503 }], reserve: [low] });
-    assertEquals([moved.status, moved.rpc('set_coaching_fallback_override_v1').length, moved.d.fallback_override], [200, 0, 'none']);
-  });
-  await t.step('Sam on #2059: an override that does not name its id cannot be bound, so it is no override (control: with its id it applies)', async () => {
-    for (const id of [null, 'not-a-uuid']) {
-      const r = await fallbackRun({ state: override(9, SONNET, id) });
-      assertEquals([r.status, r.calls, r.d.fallback_override], [200, [`gemini:${INCUMBENT}:200`], 'none'], String(id));
-    }
-    const bound = await fallbackRun({ state: override(9) });
-    assertEquals([bound.calls[0], bound.d.fallback_override], ['reserve', 'applied']);
-  });
-  await t.step('an unreadable fallback state is "no override": the request starts on the selected Gemini', async () => {
-    const r = await fallbackRun({ state: { data: null, error: { code: '57014' } } });
-    assertEquals([r.status, r.calls], [200, [`gemini:${INCUMBENT}:200`]]);
+  await t.step('under a live override the top Gemini still goes first; Claude follows only its failure, and a move sets no override', async () => {
+    const r = await fallbackRun({ state: override(9), gemini: [{ status: 503 }] });
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:200`, 'settle']);
+    assertEquals([r.status, r.d.fallback_path, r.saved?.p_provider, r.rpc('set_coaching_fallback_override_v1').length],
+      [200, 'selected_gemini>claude', 'anthropic_claude', 0]);
   });
 });
 
@@ -4460,8 +4428,8 @@ Deno.test('PO 2026-12-04 fallback: the selected Gemini\'s 429 (now, not only a t
     const updates = r.selectionLog as Array<{ update: string[]; filters: string[] }>;
     assertEquals(updates.length, 1, `one re-check request after ${status}`);
     assertEquals(updates[0].filters.includes('eq:revision:7') && updates[0].filters.includes(`eq:model:${JSON.stringify(HYDROGEN)}`), true);
-    // The move remembers the readiness-chosen Gemini as the one to return to.
-    assertEquals(r.rpc('set_coaching_fallback_override_v1')[0].p_preferred_model, HYDROGEN);
+    // PO 2026-12-18: the move starts no override; the next request starts on the readiness-chosen Gemini again.
+    assertEquals(r.rpc('set_coaching_fallback_override_v1').length, 0);
   }
   // A readiness-chosen model's other Gemini is the incumbent, which must name itself too.
   const capped = await fallbackRun({ readiness: { selected: HYDROGEN, revision: 7 }, gemini: [{ status: 503 }, { status: 200 }],
@@ -4525,20 +4493,18 @@ Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, Auto
       assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `Auto from its first provider call, bookkeeping included, ends by 45 s (took ${r.elapsed} ms)`);
     });
   }
-  await t.step('a live override: Claude hangs, its settlement and the clear follow, then the selected Gemini hangs', async () => {
-    const state = { data: { ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0, override: { id: OVERRIDE_ID, provider: 'anthropic_claude', model: SONNET,
-      preferred_model: HYDROGEN, expires_at: new Date(Date.now() + 540_000).toISOString() } }, error: null };
-    const r = await fallbackRun({ readiness, state, claude: [{ hang: true }], gemini: [{ hang: true }, { hang: true }], rpcMs: SLOW_RPCS });
+  await t.step('the selected Gemini hangs, then Claude hangs: its settlement follows, all inside the one budget', async () => {
+    const r = await fallbackRun({ readiness, state: ranked, claude: [{ hang: true }], gemini: [{ hang: true }, { hang: true }], rpcMs: SLOW_RPCS });
     assertEquals(r.status, 502);
-    assertEquals(r.calls.slice(0, 5), ['reserve', `claude:${SONNET}:hang`, 'settle', 'clear:override', `gemini:${HYDROGEN}:hang`]);
+    assertEquals(r.calls.slice(0, 4), [`gemini:${HYDROGEN}:hang`, 'reserve', `claude:${SONNET}:hang`, 'settle']);
     assertEquals(claudeTimeout(r), 15_000);
     assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
   });
-  await t.step('control: Claude answers after a move and its settlement, the re-check request and the new override still all happen', async () => {
+  await t.step('control: Claude answers after a move, and its settlement and the re-check request still happen (no override is set)', async () => {
     const r = await fallbackRun({ readiness, gemini: [{ status: 503 }], claude: [{ status: 200, ms: 14_000 }], state: ranked, rpcMs: SLOW_RPCS });
     assertEquals(r.status, 200);
-    assertEquals(r.calls, [`gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
-    assertEquals([claudeTimeout(r), r.d.fallback_override, r.selectionLog.length], [15_000, 'set', 1]);
+    assertEquals(r.calls, [`gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
+    assertEquals([claudeTimeout(r), r.d.fallback_override, r.selectionLog.length], [15_000, 'none', 1]);
     assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
   });
   await t.step('a reservation that answers late: the full 15 s is checked again AFTER it, nothing is sent with less, and the reservation is released', async () => {
@@ -4581,7 +4547,7 @@ Deno.test('Sam on #2059 (second review): a stalled consent read, entitlement re-
     const r = await hardMove(full, EVIDENCE_RUN);
     by45(r);
     assertEquals([r.status, r.saved?.p_model, r.body.suggestions.what_worked, r.evidence], [200, SONNET, suggestionB.what_worked, ['purge', 'insert']]);
-    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', `claude:${SONNET}:200`, 'settle', 'set:override']);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
   });
   await t.step('a consent read that stalls before the move to Claude: refused as unverifiable, nothing sent to Anthropic', async () => {
     const r = await hardMove({ ...full, consent: consent(STALL_MS, FULL_DB_BOUNDS.consent) });
@@ -4685,9 +4651,10 @@ Deno.test('PO 2026-12-04 fallback: a FIXED pair and a PIN never move and never r
     assertEquals(pinned.calls, [1, 2, 3].flatMap(() => ['grant_reserve', 'claude:claude-haiku-5-5:529', 'grant_settle']));
     assertEquals([pinned.rpc('read_coaching_fallback_state_v1').length, pinned.rpc('reserve_coaching_fallback_spend_v1').length, 'fallback_mode' in pinned.d],
       [0, 0, false]);
-    // Control: the same authorized owner with NO pin row is ordinary Auto traffic: it reads the override and starts on Claude.
+    // Control: the same authorized owner with NO pin row is ordinary Auto traffic: it reads the fallback state, and (PO 2026-12-18)
+    // still starts on the selected Gemini despite the stored override.
     const unpinned = await fallbackRun({ meta, pin: { data: null, error: null }, state: sonnetOverride });
-    assertEquals(unpinned.calls, ['reserve', `claude:${SONNET}:200`, 'settle']);
+    assertEquals([unpinned.calls, unpinned.rpc('read_coaching_fallback_state_v1').length], [[`gemini:${INCUMBENT}:200`], 1]);
   });
 });
 
