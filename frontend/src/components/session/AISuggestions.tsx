@@ -883,12 +883,16 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           || (err as { name?: unknown } | null)?.name === 'FunctionsRelayError'
           || (status === 425 && !knownPreProviderWait) || (status >= 500 && !trustedEdgeFailure));
         if (timedOut) {
+          // These are the same definitive refusals surfaced before the deadline; a relay
+          // failure or missing verdict still cannot prove what the original invocation did.
+          const definitiveRefusal = status === 401 || status === 403 || status === 404
+            || status === 409 || status === 429;
           const check = savedCheckRef.current;
           // A read-only check cannot supersede the invocation's final decision. A newer invocation,
           // another take/owner, expired consent, or a completed saved-review read can.
           const onlyReadIntervened = check?.source === lifecycle && check.take === requestSessionId
             && check.generation === requestGenerationRef.current;
-          if (!noVerdict && (trustedEdgeFailure || knownPreProviderWait)
+          if (!noVerdict && (definitiveRefusal || trustedEdgeFailure || knownPreProviderWait)
             && (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
             && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent)
             && isCoachingPending(key)) {
@@ -898,6 +902,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
             setVerifySavedFor(null);
             setFailureReasonFor({ sessionId: requestSessionId, reason: finalFailure.reason });
             setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: finalFailure.message, retrying: false });
+            if (status === 403 && closedFailure.code === CONSENT_REQUIRED_CODE) void loadPracticePrivacy(consent.ownerId);
           }
           return; // No automatic resend and no second terminal telemetry result.
         }

@@ -177,13 +177,12 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         expect(invoke).toHaveBeenCalledTimes(1);
         expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
 
-        // A timed-out lookup never proves the original request failed. Its own structured terminal response does.
+        // A timed-out lookup cannot settle the invocation. Its own definitive rate-limit response can.
         await act(async () => {
-            lateReply.resolve({ data: null, error: { name: 'FunctionsHttpError', context: Response.json({
-                code: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx' },
-            }, { status: 502 }) } });
+            lateReply.resolve({ data: null, error: { name: 'FunctionsHttpError', context: Response.json({}, { status: 429 }) } });
         });
-        expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+        expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/temporarily limited/i);
+        expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
         expect(invoke).toHaveBeenCalledTimes(1);
         expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toEqual(['ended:timeout']);
