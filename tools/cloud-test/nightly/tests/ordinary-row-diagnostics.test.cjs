@@ -206,10 +206,14 @@ test('a failing shared-harness row is named under its own leg through the real p
         const rows=own.map(([step],i)=>({step,verdict:i%2?'HOLD':'FAIL',detail:PLANTED[0],evidence:{who:PLANTED[1]}}));
         const r=await executed(t,d.id,rows,{meta:metaOf(d.id)});
         const without=publishOrdinary(r),withIds=publishOrdinary(r,d.id);
-        const {diagnostics,...rest}=withIds;
+        const {diagnostics,rows:evaluated,...rest}=withIds;
+        const {rows:noRows,...bare}=without;
         assert.deepEqual(diagnostics,{byOwner:{[d.id]:{notPassing:own.map(([,id],i)=>({id,verdict:i%2?'HOLD':'FAIL'})),truncated:0}},unlisted:0},d.id);
+        // Sam 12-17 20:02: the evaluated product rows are bound to the dispatch too, and carry only reviewed ids with PASS/FAIL.
+        assert.deepEqual(noRows,{},`${d.id}: no dispatch, no evaluated rows`);
+        assert.ok(Object.values(evaluated).every(m=>Object.values(m).every(v=>v==='PASS'||v==='FAIL')),d.id);
         // Publication only: legs, cleanup, reason, exit code and the next-leg proof are what they are without any ids.
-        assert.deepEqual(rest,without,`${d.id}: every other field is unchanged`);
+        assert.deepEqual(rest,bare,`${d.id}: every other field is unchanged`);
         assert.deepEqual(proofOf(withIds,d.id),proofOf(without,d.id),`${d.id}: the same next-leg proof`);
         const text=JSON.stringify(withIds);
         for(const p of [...PLANTED,...own.map(([step])=>step)])assert.ok(!text.includes(p),`${d.id}: raw text leaked: ${p.slice(0,12)}`);

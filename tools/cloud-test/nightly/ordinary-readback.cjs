@@ -1,5 +1,6 @@
 "use strict";
 const {coachingReadback}=require('./hosted-coaching-readback.cjs');
+const {NO_READBACK_STAGE_SUITES}=require('./no-readback-stage.cjs');
 
 const nonEmptyText=v=>typeof v==='string'&&v.length>0;
 
@@ -47,6 +48,20 @@ function ordinaryReadback({cwd,env={},inject={},suites}={}){
         if(!(files instanceof Map)||!nonEmptyText(identity?.servedSha)||expected.size===0)return unverified;
         const receipts=[...files.keys()].filter(name=>name.endsWith('.receipt.json'));
         if(receipts.length!==expected.size||receipts.some(name=>!expected.has(name.slice(0,-'.receipt.json'.length))))return unverified;
+        // Sam 12-17: a spec that declares NO provider-readback stage is reported as exactly that, never as a query that
+        // returned zero. Only for suites in the REVIEWED config (no-readback-stage.cjs), never from an empty receipt alone,
+        // and only when every receipt is from the served release, binds no journey and names no missing binding. A run-bound
+        // suite (J4.a) never qualifies. It stays telemetryVerified false: nothing was read.
+        const declaresNone=receipts.every(name=>{
+            let receipt;
+            try{receipt=JSON.parse(files.get(name));}catch{return false;}
+            const r=receipt?.readback;
+            const suite=name.slice(0,-'.receipt.json'.length);
+            return receipt?.release===identity.servedSha&&NO_READBACK_STAGE_SUITES.includes(suite)&&!Object.hasOwn(RUN_BOUND_SUITES,suite)&&
+                r!==null&&typeof r==='object'&&Array.isArray(r.journeys)&&r.journeys.length===0&&
+                Array.isArray(r.missingBindings??[])&&(r.missingBindings??[]).length===0;
+        });
+        if(declaresNone)return {...unverified,telemetry:'not-declared'};
         for(const name of receipts){
             let receipt;
             try{receipt=JSON.parse(files.get(name));}catch{return unverified;}

@@ -4,9 +4,12 @@ const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
 const {cleanupProven} = require('./leg-proof.cjs');
 const {BLOCKED_PHASE_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
+const {REQUIRED_PRODUCT_IDS} = require('./coaching-row-allowlist.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
 const run = /^[1-9]\d{0,15}$/;
+const TELEMETRY = Object.freeze(['verified', 'not-declared', 'unverified']);
+const REOPEN_FIELDS = Object.freeze(['listed', 'detailShown', 'reloadShown', 'reopenedMatchesSaved', 'reloadedMatchesSaved']);
 
 /** Read-only, partial report. The caller must fetch each artifact from the exact GitHub run attempt. */
 function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, servedSha, artifacts} = {}) {
@@ -40,7 +43,9 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
             continue;
         }
         const cleanup = cleanupProven.ordinary(parsed) ? 'verified' : 'unverified';
-        const fail = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'FAIL'});
+        // Sam/PO 12-17: an observed product assertion failure on this exact identity is FAIL whatever its cleanup or
+        // telemetry. Cleanup stays recorded separately ('unverified' still blocks the next admission); it never hides a FAIL.
+        const fail = isDeepStrictEqual(parsed.legs, {[id]:'FAIL'});
         // PASS only when the job itself published PASS for exactly this leg on its verified independent readback.
         // A leg with a reviewed saved-take witness also needs that exact verified witness in the same disposition.
         const witnessed = !Object.hasOwn(WITNESS_LABELS, id)
@@ -50,7 +55,25 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
             || isDeepStrictEqual(parsed.blockedWitness, {scope:'evidence-only', witness:'verified', reason:'no_take_while_blocked'});
         const pass = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'PASS'}) && parsed.reason === 'scored-settled-receipts'
             && witnessed && blockedZero;
-        rows.push({id, executed:true, cleanup, outcome:fail?'FAIL':pass?'PASS':'HOLD',
+        // Sam 12-17: the two verdicts beside the strict one. Product: an observed FAIL, or PASS on this leg's own product
+        // PASS with verified cleanup and the same witnesses; telemetry: the job's own closed state, anything else unverified.
+        const productFail = fail || isDeepStrictEqual(parsed.product, {[id]:'FAIL'});
+        const productPass = cleanup === 'verified' && isDeepStrictEqual(parsed.product, {[id]:'PASS'}) && witnessed && blockedZero;
+        const telemetry = TELEMETRY.includes(parsed.telemetry) ? parsed.telemetry : 'unverified';
+        // Sam 12-17 19:52: J7.b's five review-reopen booleans, exactly those keys, evidence only.
+        const reopen = id === 'J7.b' && parsed.reopen !== null && typeof parsed.reopen === 'object' &&
+            REOPEN_FIELDS.every(k => typeof parsed.reopen[k] === 'boolean') && Object.keys(parsed.reopen).length === REOPEN_FIELDS.length
+            ? Object.fromEntries(REOPEN_FIELDS.map(k => [k, parsed.reopen[k]])) : undefined;
+        // Sam 12-17 20:02: the leg's exact evaluated product rows, by reviewed id: only this leg's reviewed ids, PASS/FAIL.
+        const allowed = Object.entries(dispatch.suites ?? {}).filter(([, legs]) => legs.includes(id))
+            .flatMap(([suite]) => REQUIRED_PRODUCT_IDS.get(suite) ?? []);
+        const own = parsed.rows !== null && typeof parsed.rows === 'object' ? parsed.rows[id] : undefined;
+        const evaluated = own !== null && typeof own === 'object' && !Array.isArray(own) &&
+            Object.entries(own).every(([k, v]) => allowed.includes(k) && (v === 'PASS' || v === 'FAIL'))
+            ? Object.fromEntries(Object.entries(own)) : {};
+        rows.push({id, executed:true, cleanup, rows:evaluated, ...(reopen ? {reopen} : {}), product:productFail?'FAIL':productPass?'PASS':'HOLD',
+            telemetry:pass ? 'verified' : telemetry === 'verified' ? 'unverified' : telemetry,
+            outcome:fail?'FAIL':pass?'PASS':'HOLD',
             reason: fail ? 'browser-assertion-failed' : pass ? 'scored-settled-receipts'
                 : cleanup==='unverified' ? 'run-owned-cleanup-unverified' : 'independent-telemetry-readback-not-proven'});
     }
