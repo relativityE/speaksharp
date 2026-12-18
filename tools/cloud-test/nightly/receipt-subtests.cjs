@@ -11,6 +11,7 @@ const selector = require('./test-selection.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
 const { REQUIRED_PRODUCT_IDS } = require('./coaching-row-allowlist.cjs');
 const { CONFIG, runnerGroups } = require('./nightly-selection-config.cjs');
+const { ordinaryBrowserCommand } = require('./ordinary-browser-command.cjs');
 
 const suitesOf = (legId) => DISPATCHES.flatMap(d => Object.entries(d.suites ?? {})
     .filter(([, legs]) => legs.includes(legId)).map(([suite]) => suite));
@@ -20,6 +21,16 @@ function receiptRowsForLeg(legId) {
     const owned = suitesOf(legId);
     if (owned.length === 0 || !owned.every(s => REQUIRED_PRODUCT_IDS.has(s))) return null;
     return Object.freeze([...new Set(owned.flatMap(s => REQUIRED_PRODUCT_IDS.get(s)))]);
+}
+
+/**
+ * True when the hosted report can carry an evaluated {rowId, verdict} for `legId`: the leg has reviewed receipt rows AND is
+ * owned by an ordinary browser dispatch, whose collector is the only adapter that publishes evaluated rows. Coaching, trial,
+ * sandbox and billing legs have no such adapter, so as a subset they could launch but never earn a row verdict (Codex P2).
+ */
+function hasEvaluatedRowAdapter(legId) {
+    if (receiptRowsForLeg(legId) === null) return false;
+    return DISPATCHES.some(d => ordinaryBrowserCommand(d.id) && Object.values(d.suites ?? {}).some(legs => legs.includes(legId)));
 }
 
 /** The selector's catalog input: reviewed receipt ids where they exist, otherwise the journey-plan rows. */
@@ -40,4 +51,4 @@ function selectionCatalog() {
     return selector.buildCatalog(SELECTION_PLAN, { ...CONFIG, runnerGroups: groups });
 }
 
-module.exports = { receiptRowsForLeg, uncoveredDesignRows, selectionCatalog, SELECTION_PLAN };
+module.exports = { receiptRowsForLeg, hasEvaluatedRowAdapter, uncoveredDesignRows, selectionCatalog, SELECTION_PLAN };

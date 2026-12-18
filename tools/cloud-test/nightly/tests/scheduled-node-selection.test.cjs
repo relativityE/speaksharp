@@ -42,11 +42,9 @@ test('3. a subset needs explicit authority covering every leg it launches, prere
     const short = rec({ ...RUN, request, authorized: ['J1.b'] });
     assert.equal(short.reason, 'plan-scope-not-authorized');
     assert.deepEqual(short.legs, ['J1.a', 'J1.c', 'J1.d'], 'the shared J1 runner legs are named, never added silently');
-    const ok = rec({ ...RUN, request, authorized: ['J1.a', 'J1.b', 'J1.c', 'J1.d'] });
-    assert.equal(ok.state, 'PLANNED');
-    assert.equal(ok.plan.scope, 'subset');
-    assert.deepEqual(ok.plan.requestedLegs, ['J1.b']);
-    assert.deepEqual(ok.plan.prerequisites, ['J1.a', 'J1.c', 'J1.d']);
+    // Fully authorized, the J1 subset still cannot plan: no J1 leg has an evaluated-row adapter (test 8, Codex P2).
+    const full = rec({ ...RUN, request, authorized: ['J1.a', 'J1.b', 'J1.c', 'J1.d'] });
+    assert.deepEqual([full.state, full.reason], ['REFUSED', 'selection-row-evidence-unavailable']);
     // The J1.f/J7.d shared sandbox job is a runner group too, and the journey plan's `needs` closure is named with it.
     const del = rec({ ...RUN, request: { mode: 'custom', ids: ['J7.d'] }, authorized: ['J7.d'] });
     assert.deepEqual([del.reason, del.legs], ['plan-scope-not-authorized', ['J1.e', 'J1.f']]);
@@ -91,4 +89,23 @@ test('7. drift guard: runner groups come from DISPATCHES plus named workflow job
     assert.equal(runnerGroups('nope'), null);
     const bad = selectionRecord({ binding: MATCH, checkoutSha: SRC, input: { ...RUN } });
     assert.equal(bad.state, 'PLANNED');
+});
+
+test('8. a subset is refused before any reservation unless every launched leg has an evaluated-row adapter (Codex P2)', () => {
+    // J2-only can launch but its report adapter never carries evaluated rows, so it could never earn a row verdict.
+    const j2 = rec({ ...RUN, request: { mode: 'custom', ids: ['J2'] }, authorized: ['J2'] });
+    assert.deepEqual([j2.state, j2.reason, j2.plan, j2.legs], ['REFUSED', 'selection-row-evidence-unavailable', null, ['J2']]);
+    // A subset that pulls in a leg without row evidence (the shared J1 runner) is refused and names those legs.
+    const j1 = rec({ ...RUN, request: { mode: 'custom', ids: ['J1.b'] }, authorized: ['J1.a', 'J1.b', 'J1.c', 'J1.d'] });
+    assert.deepEqual([j1.state, j1.reason, j1.legs], ['REFUSED', 'selection-row-evidence-unavailable', ['J1.a', 'J1.b', 'J1.c', 'J1.d']]);
+    // Negative control: the four ordinary legs with reviewed receipt rows still admit as one subset plan.
+    const four = ['J4.a', 'J6', 'J7.b', 'J7.c'];
+    const ok = rec({ ...RUN, request: { mode: 'custom', ids: four }, authorized: four });
+    assert.equal(ok.state, 'PLANNED');
+    assert.equal(ok.plan.scope, 'subset');
+    assert.deepEqual([...ok.plan.legs].sort(), [...four].sort());
+    // Full-nightly scope is unchanged: the full plan still covers every reviewed leg, including those without row adapters.
+    const full = rec({ ...RUN });
+    assert.equal(full.state, 'PLANNED');
+    assert.deepEqual(full.plan.legs, [...REQUIRED].sort());
 });

@@ -7,7 +7,7 @@ const selector = require('./test-selection.cjs');
 const { REQUIRED } = require('./schedule-node-contract.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
 const { CONFIG: SELECTION_CONFIG } = require('./nightly-selection-config.cjs');
-const { selectionCatalog } = require('./receipt-subtests.cjs');
+const { selectionCatalog, hasEvaluatedRowAdapter } = require('./receipt-subtests.cjs');
 const { WRITER_JOBS } = require('./nightly-cleanup-writer-cli.cjs');
 
 /**
@@ -57,6 +57,13 @@ function selectionRecord({ binding, checkoutSha, input = {} } = {}) {
     const built = selector.buildPlan({ catalog: cat.catalog, selection, authorized, runs,
         run: { runId: String(input.runId), attempt: input.attempt, sourceSha: checkoutSha, servedSha: binding.servedSha } });
     if (!built.ok) return refused(built.reason, built.legs ? { legs: built.legs } : {});
+    // Codex P2 (Sam 12-18): a subset must be able to pass. Refuse it here, before any reservation, when a launched leg has
+    // no evaluated-row adapter; its required subtests could only ever be NOT_SET. The full nightly keeps its scope and
+    // its parents' strict leg verdict, so this applies to subsets only.
+    if (built.plan.scope !== 'full') {
+        const noRows = built.plan.legs.filter(id => !hasEvaluatedRowAdapter(id));
+        if (noRows.length) return refused('selection-row-evidence-unavailable', { legs: [...noRows].sort() });
+    }
     return { state: 'PLANNED', reason: null, plan: built.plan };
 }
 
