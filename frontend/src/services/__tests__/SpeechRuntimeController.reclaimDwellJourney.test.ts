@@ -76,20 +76,19 @@ const setVisibility = (state: 'visible' | 'hidden') => {
 };
 
 /** The draft a clean stop leaves behind: final metrics + one structured next action. No transcript text. */
-const writeFinalizedDraft = () => {
+const writeFinalizedDraft = (uncertain = false) => {
     saveSessionRecoveryDraft({
         sessionId: SESSION,
         userId: USER,
         recoveryState: 'finalized_pending_save',
         durationSeconds: 92,
         mode: 'private',
-        metrics: { totalWords: 240, clarityScore: 88, wpm: 156, fillerCounts: { um: 3 }, pauseMetrics: {} },
+        ...(uncertain ? { saveConfirmationUncertain: true as const } : {}),
+        metrics: { totalWords: 240, clarityScore: 88, wpm: 156, fillerCounts: uncertain ? {} : { um: 3 }, pauseMetrics: {} },
         nextActionSignal: {
-            reasonCode: 'HIGH_FILLER_RATE',
-            actionCode: 'REDUCE_FILLERS',
-            metric: 'filler_rate',
-            value: 1.25,
-            comparator: 'above_target',
+            ...(uncertain
+                ? { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target' } as const
+                : { reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 1.25, comparator: 'above_target' } as const),
             templateVersion: NEXT_ACTION_TEMPLATE_VERSION,
         },
         subject: null,
@@ -139,11 +138,11 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
     });
 
     it('a failed save still offers Retry Save after a >5 minute tab switch, and the retry completes the take', async () => {
-        writeFinalizedDraft();
+        writeFinalizedDraft(true);
 
         // The state the user is in: stop finished, the save did not, Retry Save is on screen.
         expect(controller.rehydrateUnresolvedRecording(USER), 'production arms recovery from the finalized draft').toBe(true);
-        expect(controller.pendingResolutionKind()).toBe('full_save');
+        expect(controller.pendingResolutionKind()).toBe('save_unconfirmed');
         expect(controller.isEngineSelectionLocked()).toBe(true);
 
         // They switch tabs and stay away past the reclamation window.
@@ -152,14 +151,22 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         await vi.advanceTimersByTimeAsync(IDLE_RECLAMATION_MS * 2 + 1000);
 
         // THE ASSERTION THAT MATTERS: coming back, the take is still there to retry.
-        expect(controller.pendingResolutionKind(), 'Retry Save must still be armed after the dwell').toBe('full_save');
+        expect(controller.pendingResolutionKind(), 'Retry Save must still be armed after the dwell').toBe('save_unconfirmed');
         expect(controller.isEngineSelectionLocked(), 'the take is still unresolved, so the engine stays locked').toBe(true);
         expect(fakeService.destroy, 'the engine must not have been torn down under an unsaved take').not.toHaveBeenCalled();
         setVisibility('visible');
 
         // And Retry Save actually works — the row completes and the recording resolves.
+        vi.mocked(completeSession).mockImplementation(async (_id, options) => ({
+            // A never-saved row has no existing filler map. The real RPC rejects null, not measured zero.
+            success: options?.metrics?.fillerCounts != null,
+        }));
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
-        expect(completeSession).toHaveBeenCalledWith(SESSION, expect.objectContaining({ status: 'completed', duration: 92 }));
+        expect(completeSession).toHaveBeenCalledWith(SESSION, expect.objectContaining({
+            status: 'completed',
+            duration: 92,
+            metrics: expect.objectContaining({ fillerCounts: {} }),
+        }));
         expect(controller.pendingResolutionKind(), 'a settled retry leaves nothing pending').toBeNull();
     });
 
