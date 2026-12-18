@@ -13,7 +13,7 @@
 import { readdirSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
-import type { BrowserContext, Dialog, Page, TestInfo } from '@playwright/test';
+import type { BrowserContext, Dialog, Page, Request, TestInfo } from '@playwright/test';
 import { test, expect } from './helpers/rwtProductionTest';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { routeVercelBypass } from './helpers/deployedLiveTest';
@@ -506,6 +506,9 @@ const G0_ORDER_CAP = 2 * INSTANCE_TRACE_CAP;
 function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     let tracing = options.g0Trace === true;
     let overflowed = false;
+    // J6 G0 (Sam, 12-18): every instance call tab A SENT while tracing, until its answer or failure arrives. A call still
+    // unanswered at G0 makes the capture incomplete; the set is bounded by the same cap (beyond it, also incomplete).
+    const unanswered = new Set<Request>();
     const order = (slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead }) => {
         if (!tracing) return;
         if (log.ordered.length >= G0_ORDER_CAP) { overflowed = true; return; }
@@ -537,6 +540,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         if (AUTH_TOKEN_PATH.test(path) && new URL(response.url()).searchParams.get('grant_type') === 'refresh_token') log.refreshes.push(response.status());
         const into = bucket(response.url());
         if (into) {
+            unanswered.delete(response.request());
             // J6 G0 (Sam, 12-18): the same answer, also kept in arrival order with its op and login (compared in memory only).
             const slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead } = {
                 op: opOf(into), login: requestLogin(response.request().headers()['authorization']),
@@ -550,10 +554,15 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         const at = path.indexOf('/auth/v1/');
         const apikey = request.headers()['apikey'];
         if (at >= 0 && apikey) log.auth = { base: new URL(request.url()).origin + path.slice(0, at), apikey };
+        if (tracing && bucket(request.url())) {
+            if (unanswered.size >= G0_ORDER_CAP) overflowed = true;
+            else unanswered.add(request);
+        }
     });
     page.on('requestfailed', (request) => {
         const into = bucket(request.url());
         if (!into) return;
+        unanswered.delete(request);
         const read: RpcRead = { state: 'unobserved', reason: 'the request failed without an answer', instance: instanceOf(into, request.postData()) };
         into.push(read);
         order({ op: opOf(into), login: requestLogin(request.headers()['authorization']), read });
@@ -564,10 +573,13 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         settle: async () => { await Promise.allSettled(log.pending); },
         /** Tab A's G0 only: every answered call in arrival order (logins and instances stay in memory, never published). */
         calls: (): InstanceCall[] => log.ordered.flatMap((c) => (c.read ? [{ op: c.op, read: c.read, login: c.login }] : [])),
-        /** The capture holds every call since the page opened: none dropped at the cap, none still unanswered. */
-        traceComplete: (): boolean => tracing && !overflowed && log.ordered.every((c) => c.read !== undefined),
-        /** After G0: stop capturing and drop the held logins and instances from memory. */
-        endTrace: (): void => { tracing = false; log.ordered.length = 0; },
+        /**
+         * The capture holds every call since the page opened: none dropped at the cap, none sent but still unanswered (an
+         * open/release/handoff in flight at G0's decision), and every answer's body read.
+         */
+        traceComplete: (): boolean => tracing && !overflowed && unanswered.size === 0 && log.ordered.every((c) => c.read !== undefined),
+        /** After G0: stop capturing and drop the held logins, instances and in-flight requests from memory. */
+        endTrace: (): void => { tracing = false; log.ordered.length = 0; unanswered.clear(); },
         /** The latest observed open by arrival time; null when none arrived. */
         latestOpen: (): RpcRead | null => [...log.opens].sort((x, y) => (x.state === 'observed' ? x.at : 0) - (y.state === 'observed' ? y.at : 0)).pop() ?? null,
     };
