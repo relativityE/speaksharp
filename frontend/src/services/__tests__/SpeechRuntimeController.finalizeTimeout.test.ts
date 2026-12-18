@@ -254,7 +254,7 @@ describe('#1089 bounded finalization', () => {
         await vi.advanceTimersByTimeAsync(8_000);
         expect(controller.pendingResolutionKind()).toBe('attribution');
         await expect(acknowledgedRetry).resolves.toBe(true);
-        expect(useSessionStore.getState().sessionSaved).toBe(true);
+        expect(useSessionStore.getState()).toMatchObject({ sessionSaved: true, pendingResolutionKind: 'attribution' });
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
         expect(completeSession).toHaveBeenCalledTimes(3);
         for (const [id, args] of vi.mocked(completeSession).mock.calls) {

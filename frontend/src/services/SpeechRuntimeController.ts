@@ -1814,6 +1814,7 @@ export class SpeechRuntimeController {
                         }
                         this.publishIfStopOwner(retryAuthority, retryToken, 'retry_full_save_settlement', () => {
                         if (attrRes !== null) this.markRecordingResolved();
+                        else this.publishLockState(); // Still locked, but only verification may be retried.
                         // A confirmed completion is saved even while attribution remains pending.
                         this.updateSessionPersisted(true, {
                             sessionId: targetSessionId,
