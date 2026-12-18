@@ -836,7 +836,19 @@ const coachingViteSecurityProfiles = coachingFillerEvidenceProfiles.map(item => 
     'pnpm-lock.yaml': 'e3c389e0d0c66ef8a5b8cfeecf85c2338ae5e97e83b168f34a1ac28f98176cf0',
   },
 }));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles];
+// #2234 (PO 2026-12-18): in Auto the top Gemini always goes first, any movable failure goes to Claude next and the lower Gemini
+// only after Claude; no Claude-first override. Only the handler, its test and the selection record's comment change: the same
+// Auto pair and Claude model. Admit exactly those bytes; inherit the closure, lockfile and synthetic-only permission policy.
+const CLAUDE_SECOND_COACHING_SELECTIONS=Object.freeze({
+  '8a47fd3bff7340df14953cfbe2532534643d40343c4bc1904dcfa493d9c47c3e':Object.freeze({selection:'auto',
+    serving:'google_gemini:gemini-3.6-flash',claude:'anthropic_claude:claude-sonnet-5-5'}),
+  '402c6c64768509266176f676cfd267aeaee7da85a9c745fbd68c5767a6c8ae7c':'google_gemini:gemini-3.6-flash',
+});
+const coachingClaudeSecondProfiles=coachingViteSecurityProfiles.map(item=>({...item,selections:CLAUDE_SECOND_COACHING_SELECTIONS,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'6885b4b0b3c643c76d641136ae942db30338b2c2f04194564c27daddb83b606e',
+    [coachingTest]:'0de494c27d22e350e593bd10372df4a8fc489935d864bbb740c4a934e01968da',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
