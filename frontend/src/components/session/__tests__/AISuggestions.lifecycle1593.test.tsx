@@ -7,7 +7,7 @@
  * boot and recording attempt captured at request start), plus exactly one terminal `ended` with a closed reason.
  */
 import React from 'react';
-import { act, cleanup, render, screen, waitFor } from '../../../../tests/support/test-utils';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '../../../../tests/support/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AISuggestions from '@/components/session/AISuggestions';
 import { getSupabaseClient } from '@/lib/supabaseClient';
@@ -17,6 +17,7 @@ import { __resetJourneyIdentityForTests, beginJourney, beginRecordingAttempt } f
 import { __resetCompletionStagesForTests } from '@/services/telemetry/completionStages';
 import { projectEventProps } from '@/services/telemetryAllowlist';
 import { grantPracticePrivacy } from '../../../../tests/test-utils/practicePrivacy';
+import { usePracticePrivacyStore } from '@/services/practicePrivacy';
 
 // #1835: these suites cover the coaching / transcript path as it runs once the owner has opted in.
 beforeEach(() => { grantPracticePrivacy(); });
@@ -24,6 +25,20 @@ beforeEach(() => { grantPracticePrivacy(); });
 vi.mock('@/lib/supabaseClient');
 
 const invoke = vi.fn();
+const from = vi.fn();
+const savedRead = vi.fn();
+const safePending = () => ({ data: null, error: { name: 'FunctionsHttpError', context: Response.json({ diagnostics: { status: 425, reason: 'focus_results_pending' } }, { status: 425 }) } });
+const lostResponse = { data: null, error: { name: 'FunctionsFetchError', message: 'network' } };
+const installSavedRead = () => from.mockImplementation((table: string) => ({
+    select: (columns: string) => {
+        if (columns !== 'id, ai_suggestions') throw new Error('not the manual saved review read');
+        expect(table).toBe('sessions');
+        return { eq: (column: string, take: string) => {
+            expect(column).toBe('id');
+            return { abortSignal: (signal: AbortSignal) => ({ maybeSingle: () => savedRead(take, signal) }) };
+        } };
+    },
+}));
 const VALID_A = { version: 'gemini_coaching_v1' as const, what_worked: 'Take A worked.', what_to_try_next: 'Take A next.' };
 const VALID_B = { version: 'gemini_coaching_v1' as const, what_worked: 'Take B worked.', what_to_try_next: 'Take B next.' };
 
@@ -59,9 +74,12 @@ const exitRoute = (view: { unmount: () => void }) => {
 
 beforeEach(() => {
     setPath('/session');
+    sessionStorage.clear();
     vi.clearAllMocks();
+    from.mockReset();
+    savedRead.mockReset();
     invoke.mockReset();
-    vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke } } as unknown as ReturnType<typeof getSupabaseClient>);
+    vi.mocked(getSupabaseClient).mockReturnValue({ functions: { invoke }, from } as unknown as ReturnType<typeof getSupabaseClient>);
     __resetPracticeLoopTelemetryForTests();
     __resetJourneyIdentityForTests();
     __resetCompletionStagesForTests();
@@ -118,18 +136,37 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         expect(forRequest(idB).find((e) => e.stage === 'response_parsed')?.parse_valid).toBe(true);
     });
 
-    it('a NEVER-SETTLING invoke ends `timeout` at the client allowance (no abort), exactly once', async () => {
+    it('a never-settling coaching request stops showing progress at the client deadline and keeps the take saved and retryable', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         invoke.mockImplementation(() => new Promise(() => { /* never settles */ }));
         render(<AISuggestions transcript="hello" canReview sessionId="s-hang" />);
         await waitFor(() => expect(lifecycle().some((e) => e.stage === 'requested')).toBe(true));
         const [id] = requestIds();
+        const card = screen.getByTestId('ai-suggestions-card');
         await act(async () => { vi.advanceTimersByTime(59_000); });
         expect(stagesOf(id)).toEqual(['requested']);
+        expect(card).toHaveAttribute('data-lifecycle', 'pending');
         await act(async () => { vi.advanceTimersByTime(2_000); });
+
         expect(stagesOf(id)).toEqual(['requested', 'ended:timeout']);
+        expect(card).toHaveAttribute('data-lifecycle', 'terminal');
+        expect(card).toHaveAttribute('data-retry-scheduled', 'false');
+        expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/session (is )?saved/i);
+        expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
+        expect(screen.queryByTestId('ai-suggestions-pair')).not.toBeInTheDocument();
+
+        installSavedRead();
+        savedRead.mockImplementationOnce(() => new Promise(() => { /* the read can hang too */ }));
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+        expect(card).toHaveAttribute('data-lifecycle', 'pending');
+        await act(async () => { await vi.advanceTimersByTimeAsync(8_100); });
+        expect(card).toHaveAttribute('data-lifecycle', 'terminal');
+        expect(savedRead).toHaveBeenCalledTimes(1);
+        expect(savedRead.mock.calls[0][1].aborted).toBe(true);
+
         await act(async () => { vi.advanceTimersByTime(120_000); });
         expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toHaveLength(1);
+        expect(invoke).toHaveBeenCalledTimes(1);
     });
 
     it('a MALFORMED response is received, parsed invalid and ends `invalid_response` — no ready or rendered claim', async () => {
@@ -156,7 +193,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
     });
 
     it('UNMOUNT during a scheduled automatic retry ends `unmounted` and the retry never fires', async () => {
-        invoke.mockResolvedValueOnce({ data: null, error: { name: 'FunctionsFetchError', message: 'network' } });
+        invoke.mockResolvedValueOnce(safePending());
         const view = render(<AISuggestions transcript="hello" canReview sessionId="s-retry" retryBackoffMs={50} />);
         await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-retry-scheduled', 'true'));
         const [id] = requestIds();
@@ -168,7 +205,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
     });
 
     it('a SESSION CHANGE during a scheduled retry ends the old lifecycle `superseded_session` (never retry_cancelled), once', async () => {
-        invoke.mockResolvedValueOnce({ data: null, error: { name: 'FunctionsFetchError', message: 'network' } });
+        invoke.mockResolvedValueOnce(safePending());
         const view = render(<AISuggestions transcript="hello" canReview sessionId="s-old" retryBackoffMs={60_000} />);
         await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-retry-scheduled', 'true'));
         const [oldId] = requestIds();
@@ -227,7 +264,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
     });
 
     it('ROUTE EXIT during a retry wait cancels the retry; nothing was in flight, so nothing is reported aborted', async () => {
-        invoke.mockResolvedValueOnce({ data: null, error: { name: 'FunctionsFetchError', message: 'network' } });
+        invoke.mockResolvedValueOnce(safePending());
         const view = render(<AISuggestions transcript="hello" canReview sessionId="s-route-retry" retryBackoffMs={40} />);
         await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-retry-scheduled', 'true'));
         const [id] = requestIds();
@@ -265,15 +302,76 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         expect(lifecycle().some((e) => e.end_reason === 'unmounted')).toBe(false);
     });
 
-    it('Sam #1657: a TRANSPORT failure (FunctionsFetchError, no response) is `transport_failed`, never `response_received` — retry semantics kept', async () => {
-        invoke
-            .mockResolvedValueOnce({ data: null, error: { name: 'FunctionsFetchError', message: 'network' } })
-            .mockResolvedValueOnce({ data: null, error: { name: 'FunctionsFetchError', message: 'network' } });
-        render(<AISuggestions transcript="hello" canReview sessionId="s-transport" retryBackoffMs={5} />);
-        await waitFor(() => expect(lifecycle().some((e) => e.stage === 'ended')).toBe(true));
+    it('a lost coaching response stays uncertain: a same-take check can read the saved pair but cannot generate it', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        installSavedRead();
+        savedRead.mockResolvedValueOnce({ data: { id: 'another-take', ai_suggestions: VALID_B }, error: null });
+        invoke.mockResolvedValueOnce(lostResponse);
+        const renderTake = () => render(<AISuggestions transcript="Saved take" canReview sessionId="s-lost-reply" retryBackoffMs={10} />);
+        const first = renderTake();
+        await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal'));
         const [id] = requestIds();
-        expect(stagesOf(id)).toEqual(['requested', 'transport_failed', 'requested', 'transport_failed', 'ended:failed']);
-        expect(invoke).toHaveBeenCalledTimes(2);
+        expect(stagesOf(id)).toEqual(['requested', 'transport_failed', 'ended:failed']);
+        expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/session is saved/i);
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(invoke).toHaveBeenCalledTimes(1);
+
+        // A fresh mount in the same tab must not treat the lost reply as a new attempt.
+        first.unmount();
+        const view = renderTake();
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+        expect(savedRead).toHaveBeenCalledWith('s-lost-reply', expect.any(AbortSignal));
+        expect(screen.queryByText(VALID_B.what_to_try_next)).not.toBeInTheDocument();
+        expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal');
+        expect(invoke).toHaveBeenCalledTimes(1);
+
+        // A correct lookup that answers late for an old take cannot paint its review on another take.
+        const lateRead = deferred<unknown>();
+        savedRead.mockImplementationOnce(() => lateRead.promise);
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+        view.rerender(<AISuggestions transcript="Other take" canReview sessionId="s-other" initialSuggestions={VALID_B} />);
+        await act(async () => { lateRead.resolve({ data: { id: 's-lost-reply', ai_suggestions: VALID_A }, error: null }); });
+        expect(screen.getByText(VALID_B.what_to_try_next)).toBeInTheDocument();
+        expect(screen.queryByText(VALID_A.what_to_try_next)).not.toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledTimes(1);
+
+        view.unmount();
+        const oldOwnerRead = deferred<unknown>();
+        savedRead.mockImplementationOnce(() => oldOwnerRead.promise);
+        const previousOwner = renderTake();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+        act(() => { usePracticePrivacyStore.setState({ ownerId: 'replacement-owner' }); });
+        await act(async () => { oldOwnerRead.resolve({ data: { id: 's-lost-reply', ai_suggestions: VALID_A }, error: null }); });
+        expect(screen.queryByTestId('ai-suggestions-coaching-off')).not.toBeInTheDocument();
+        expect(screen.queryByText(VALID_A.what_to_try_next)).not.toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledTimes(1);
+        previousOwner.unmount();
+        grantPracticePrivacy();
+
+        savedRead.mockResolvedValueOnce({ data: { id: 's-lost-reply', ai_suggestions: VALID_A }, error: null });
+        renderTake();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+        expect(screen.getByText(VALID_A.what_to_try_next)).toBeInTheDocument();
+        expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'complete');
+        expect(invoke).toHaveBeenCalledTimes(1);
+
+        // A received gateway 502 is also not proof that the Edge declined. A malformed success
+        // is not proof that nothing was saved. Neither may unlock a second generation.
+        cleanup();
+        for (const [take, response] of [
+            ['s-gateway-502', { data: null, error: { name: 'FunctionsHttpError', context: Response.json({}, { status: 502 }) } }],
+            ['s-malformed-200', { data: { suggestions: { what_worked: 'not a pair' } }, error: null }],
+        ] as const) {
+            invoke.mockClear().mockResolvedValueOnce(response);
+            savedRead.mockResolvedValueOnce({ data: { id: take, ai_suggestions: null }, error: null });
+            const ambiguous = render(<AISuggestions transcript="Saved take" canReview sessionId={take} retryBackoffMs={10} />);
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled());
+            await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+            expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal');
+            expect(screen.queryByTestId('ai-suggestions-pair')).not.toBeInTheDocument();
+            expect(invoke).toHaveBeenCalledTimes(1);
+            ambiguous.unmount();
+        }
     });
 
     it('CONTROL: an HTTP ERROR response (FunctionsHttpError) WAS received — `response_received`, then the failure', async () => {

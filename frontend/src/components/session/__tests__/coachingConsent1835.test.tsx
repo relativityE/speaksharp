@@ -66,7 +66,7 @@ function setPrivacy(state: Partial<ReturnType<typeof usePracticePrivacyStore.get
 }
 
 function httpError(status: number, code: string) {
-    const response = new Response(JSON.stringify({ error: code, code }), { status, headers: { 'Content-Type': 'application/json' } });
+    const response = new Response(JSON.stringify({ error: code, code, diagnostics: { status, reason: status === 503 ? 'internal_error' : 'access_denied' } }), { status, headers: { 'Content-Type': 'application/json' } });
     const error = Object.assign(new Error(`Edge Function returned a non-2xx status code`), { name: 'FunctionsHttpError', context: response });
     return { data: null, error };
 }

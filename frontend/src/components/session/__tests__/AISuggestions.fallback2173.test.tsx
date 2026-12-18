@@ -59,6 +59,10 @@ describe('R9 #2173: a Gemini failure answered from Claude on the same request', 
         invoke.mockResolvedValueOnce(answered(diagnostics(MOVED)));
         render(card('take-a'));
         expect(await screen.findByText(CLAUDE_PAIR.what_to_try_next)).toBeInTheDocument();
+        expect(screen.getByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
+        expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'complete');
+        expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-retry-scheduled', 'false');
+        expect(screen.queryByTestId('ai-suggestions-retry')).not.toBeInTheDocument();
         // One request for this take: the move happened inside it, so the page never asks again or spends another slot.
         expect(invoke).toHaveBeenCalledTimes(1);
         expect((invoke.mock.calls[0][1] as { body: { sessionId: string; client_attempt: number } }).body).toMatchObject({ sessionId: 'take-a', client_attempt: 1 });
@@ -93,6 +97,9 @@ describe('R9 #2173: a Gemini failure answered from Claude on the same request', 
         render(card('take-b'));
         await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal'));
         expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent('Your session is saved.');
+        expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-retry-scheduled', 'false');
+        expect(screen.getByTestId('ai-suggestions-retry')).toBeEnabled();
+        expect(screen.queryByTestId('ai-suggestions-pair')).not.toBeInTheDocument();
         expect(screen.queryByText(CLAUDE_PAIR.what_to_try_next)).toBeNull();
         expect(screen.queryByText(/provider prose/i)).toBeNull();
         expect(invoke).toHaveBeenCalledTimes(1);
