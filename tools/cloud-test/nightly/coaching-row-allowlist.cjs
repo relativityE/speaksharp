@@ -346,6 +346,29 @@ const ORDINARY_ROW_ALLOWLIST = new Map([
     ['adverse-mic-model-download-fails', ownedWithHarness('J7.b', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_DOWNLOAD)],
     ['adverse-mic-model-offline-mid-download', ownedWithHarness('J7.c', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_DOWNLOAD)],
 ]);
+/**
+ * Sam 12-17 (subtest-first): the reviewed PRODUCT rows each ordinary suite must show as PASS before its leg's product
+ * verdict can pass: the suite's own groups above, never the shared base or harness rows. J6 uses its strict writer's
+ * reviewed rows (ONE_INSTANCE), not the older two-tab suite or the failure-only diagnostics; J4.a uses its own receipt
+ * contract, not J4.b's reopen rows. A missing required row keeps the product verdict HOLD; an observed FAIL still dominates.
+ */
+const steps = (...groups) => Object.freeze(groups.flat().map(([step]) => step));
+const REQUIRED_PRODUCT_STEPS = new Map([
+    ['save-retry-recovery-request-lost', steps(SAVE_RETRY_COMMON, SAVE_RETRY_REQUEST_LOST_ONLY)],
+    ['save-retry-recovery-response-lost', steps(SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY)],
+    ['pending-start-navigation', steps(PENDING_START)],
+    ['abandon-and-two-tabs-navigate-away', steps(ABANDON_COMMON, ABANDON_NAVIGATE_ONLY)],
+    ['abandon-and-two-tabs-close-tab', steps(ABANDON_COMMON, ABANDON_CLOSE_TAB_ONLY)],
+    ['one-instance-strict', steps(ONE_INSTANCE)],
+    ['adverse-mic-model-mic-denied', steps(ADVERSE_MIC_DENIED)],
+    ['adverse-mic-model-download-fails', steps(ADVERSE_DOWNLOAD)],
+    ['adverse-mic-model-offline-mid-download', steps(ADVERSE_DOWNLOAD)],
+]);
+/** The same rows by reviewed id (content-free): suite -> frozen ids, in the same order. */
+const REQUIRED_PRODUCT_IDS = new Map([...REQUIRED_PRODUCT_STEPS].map(([suite, list]) => {
+    const map = ORDINARY_ROW_ALLOWLIST.get(suite);
+    return [suite, Object.freeze(list.map(step => map.get(step).id))];
+}));
 const VERDICTS = new Set(['FAIL', 'HOLD', 'HUMAN', 'NOT RUN', 'NOT_RUN', 'EXTERNAL']);
 const MAX_IDS = 20;
 const PUBLISHED_FAILURE_KINDS = new Map([
@@ -411,4 +434,4 @@ const HARNESS_STEPS = Object.freeze({
     focus: Object.freeze(FOCUS_HARNESS.map(([step]) => step)),
 });
 
-module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, HARNESS_STEPS, rowDiagnostics, hasDiagnostics };
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, rowDiagnostics, hasDiagnostics };

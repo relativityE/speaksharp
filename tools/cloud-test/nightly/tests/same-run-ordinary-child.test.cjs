@@ -107,13 +107,14 @@ test('default CLI refuses and the child requires full-once admission with no dir
         'ordinary-j6','ordinary-j7-a','ordinary-j7-b','ordinary-j7-c'];
     const calls=[...p.matchAll(/^  (ordinary-[\w-]+):\n    needs: \[([\w, -]+)\]\n    if: \$\{\{ ([^\n]+) \}\}/gm)];
     assert.deepEqual(calls.map(m=>m[1]),sequence);
-    assert.deepEqual(calls.map(m=>m[2]),sequence.map((_,i)=>
-        i ? 'reviewed-browser-issuer, '+sequence[i-1] : 'reviewed-browser-issuer, coaching-j3-b'));
-    // Each leg starts only after its predecessor's shared next_safe proof (nightly-continuation-graph.test.cjs).
-    // The issuer sets run_mode only after admission (manual full-once or the enabled schedule), so no leg needs an OR.
-    assert.deepEqual(calls.map(m=>m[3]),sequence.map((_,i)=>"!cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && "+
-        "needs.reviewed-browser-issuer.outputs.admitted == 'true' && needs."+(i?sequence[i-1]:'coaching-j3-b')+
-        ".outputs.next_safe == 'true'"));
+    // Each leg starts only after every earlier SELECTED job's shared next_safe proof, and only when the issuer's reviewed
+    // plan selects it (nightly-job-gates.cjs; nightly-continuation-graph.test.cjs). The issuer sets run_mode only after
+    // admission (manual full-once or the enabled schedule).
+    const {needsFor,gateFor}=require('../nightly-job-gates.cjs');
+    assert.deepEqual(calls.map(m=>m[2]),sequence.map(job=>needsFor(job).join(', ')));
+    assert.deepEqual(calls.map(m=>m[3]),sequence.map(gateFor));
+    for(const [i,job] of sequence.entries())
+        assert.ok(gateFor(job).includes(`needs.${i?sequence[i-1]:'coaching-j3-b'}.outputs.next_safe == 'true'`),job);
     assert.match(p,/^        default: preflight$/m);
     // The only schedule is the daily 03:00 UTC cron, and the issuer admits it only when NIGHTLY_SCHEDULE_RUN is enabled.
     assert.deepEqual([...p.matchAll(/^\s*- cron: '([^']+)'$/gm)].map(m => m[1]), ['0 3 * * *']);

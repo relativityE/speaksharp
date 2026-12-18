@@ -9,7 +9,7 @@ const {inspectTestSource}=require('./same-run-ordinary-child.cjs');
 const {runHostedOrdinary}=require('./hosted-ordinary-entry.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
-const {ORDINARY_ROW_ALLOWLIST,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {ORDINARY_ROW_ALLOWLIST,REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {boundedAdminTransport}=require('./admin-transport.cjs');
 const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
 const {BLOCKED_PHASE_LEGS,WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
@@ -135,6 +135,51 @@ function publishedTakeWitness(result) {
         ...(result.blockedWitness!==undefined?{blockedWitness:publishedWitness(result.blockedWitness,'no_take_while_blocked')}:{})};
 }
 
+const REOPEN_FIELDS=Object.freeze(['listed','detailShown','reloadShown','reopenedMatchesSaved','reloadedMatchesSaved']);
+function publishedReopen(result,dispatchId){
+    const e=result?.executed===true&&dispatchId==='J7.b'?result.reopen:null;
+    if(e===null||typeof e!=='object'||!REOPEN_FIELDS.every(k=>typeof e[k]==='boolean'))return {};
+    return {reopen:Object.fromEntries(REOPEN_FIELDS.map(k=>[k,e[k]]))};
+}
+
+/**
+ * Sam 12-17 20:02: the exact EVALUATED product rows of each leg, by reviewed id (coaching-row-allowlist.cjs
+ * REQUIRED_PRODUCT_IDS): `{[leg]: {[rowId]: 'PASS'|'FAIL'}}`. A row is evaluated only when every occurrence in the leg's
+ * own scored suite agrees: any FAIL is FAIL, all PASS is PASS; a missing, HOLD or mixed row is simply absent (NOT_SET
+ * downstream). Only the dispatch's own suites bound to the leg, each with a reviewed list; nothing else is published.
+ */
+function evaluatedRows(suites, dispatchId) {
+    const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
+    if (!Array.isArray(suites)) return {};
+    // Per leg and row id, every suite bound to that leg that requires the row contributes: FAIL from any of them is FAIL,
+    // PASS only when each of them evaluated it PASS; otherwise the row is absent.
+    const seen = {};
+    for (const [name, legs] of Object.entries(dispatch?.suites ?? {})) {
+        const steps = REQUIRED_PRODUCT_STEPS.get(name);
+        const ids = REQUIRED_PRODUCT_IDS.get(name);
+        if (!steps || !ids) continue;
+        const scored = suites.filter(x => x?.suite === name);
+        const usable = scored.length === 1 && Array.isArray(scored[0].assertions);
+        steps.forEach((step, i) => {
+            const verdicts = usable ? scored[0].assertions.filter(a => a?.assertion === step).map(a => a.verdict) : [];
+            const v = verdicts.includes('FAIL') ? 'FAIL' : verdicts.length > 0 && verdicts.every(x => x === 'PASS') ? 'PASS' : null;
+            for (const leg of legs) ((seen[leg] ??= {})[ids[i]] ??= []).push(v);
+        });
+    }
+    return Object.fromEntries(Object.entries(seen).map(([leg, rows]) => [leg, Object.fromEntries(Object.entries(rows)
+        .map(([id, vs]) => [id, vs.includes('FAIL') ? 'FAIL' : vs.every(v => v === 'PASS') ? 'PASS' : null])
+        .filter(([, v]) => v !== null))]).filter(([, rows]) => Object.keys(rows).length > 0));
+}
+/** Whether every reviewed product row of `leg` was evaluated PASS (a leg with no reviewed list never is). */
+function productRowsProven(rows, dispatchId) {
+    const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
+    return leg => {
+        const owned = Object.entries(dispatch?.suites ?? {}).filter(([, legs]) => legs.includes(leg)).map(([suite]) => suite);
+        return owned.length > 0 && owned.every(name => REQUIRED_PRODUCT_IDS.has(name) &&
+            REQUIRED_PRODUCT_IDS.get(name).every(id => rows[leg]?.[id] === 'PASS'));
+    };
+}
+
 /**
  * The uploaded disposition. Never publish raw rows (including arbitrary text) from this executable.
  *
@@ -159,6 +204,19 @@ function publishOrdinary(result,dispatchId) {
         leg, value.outcome==='FAIL'?'FAIL':value.outcome==='PASS'&&readbackVerified&&!witnessHolds(leg)?'PASS':'HOLD',
     ]));
     const witnessBlocked = readbackVerified && Object.keys(legs).some(witnessHolds);
+    // Sam 12-17 (two verdicts, not a waiver): the PRODUCT verdict needs the scored assertions, verified cleanup and the
+    // required witnesses, but not telemetry; TELEMETRY is reported beside it. `legs` above stays the strict verdict every
+    // full-nightly and release consumer reads.
+    // Sam 12-17 (subtest-first): a product PASS also needs every reviewed product row of the leg's own suite, observed PASS
+    // (coaching-row-allowlist.cjs REQUIRED_PRODUCT_STEPS); a missing or non-passing required row keeps it HOLD.
+    const rows = evaluatedRows(result.executed === true ? result.suites : null, dispatchId);
+    const productRows = productRowsProven(rows, dispatchId);
+    const product=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
+        leg, value.outcome==='FAIL'?'FAIL'
+            :value.outcome==='PASS'&&cleanup==='verified'&&!witnessHolds(leg)&&productRows(leg)?'PASS':'HOLD',
+    ]));
+    const telemetry = readbackVerified ? 'verified'
+        : result.telemetryVerified !== true && result.telemetry === 'not-declared' ? 'not-declared' : 'unverified';
     const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
     const diagnostics = rowDiagnostics(result.executed === true ? result.suites : null,
         {allowlist:ORDINARY_ROW_ALLOWLIST, dispatchSuites:dispatch?.suites});
@@ -167,6 +225,9 @@ function publishOrdinary(result,dispatchId) {
         reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified'
             :witnessBlocked?'saved-take-witness-not-verified'
             :readbackVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'),legs,
+        ...(result.executed === true ? {product,telemetry,rows} : {}),
+        // Sam 12-17 19:52: J7.b's five review-reopen booleans, re-reduced here to exactly those booleans. Evidence only.
+        ...(publishedReopen(result,dispatchId)),
         ...(hasDiagnostics(diagnostics) ? {diagnostics} : {}),
         ...publishedTakeWitness(result),
         // Re-reduced at the upload boundary to the fixed content-free shape.
@@ -181,4 +242,4 @@ if (require.main===module) runCli().then(r=>{
     process.exitCode=78;
 });
 
-module.exports={runCli,publishOrdinary,takeWitnessPort};
+module.exports={runCli,publishOrdinary,takeWitnessPort,evaluatedRows};

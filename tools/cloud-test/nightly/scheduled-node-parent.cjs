@@ -12,6 +12,7 @@ const { NIGHTLY, preflightMatches, trustedNightlyKickoff } = require('./release-
 const { createScheduledOrdinaryTransport } = require('./schedule-ordinary-transport.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
 const { REPO, WORKFLOW_PATH } = require('./regression-live-executor.cjs');
+const { selectionRecord, selectionInputFromEnv } = require('./nightly-plan.cjs');
 
 const PLANNED_PARENT = '.github/workflows/nightly-node.yml';
 const REQUIRED_SHA = /^[a-f0-9]{40}$/;
@@ -104,7 +105,7 @@ async function runScheduledNodeParent(boundary) {
 }
 
 /** Read-only deployment observation and wiring report. An identity match never enables runtime. */
-async function buildManualPreflight({ expectedSha, checkoutSha, readServed } = {}) {
+async function buildManualPreflight({ expectedSha, checkoutSha, readServed, selection } = {}) {
     const valid = REQUIRED_SHA.test(expectedSha ?? '') && REQUIRED_SHA.test(checkoutSha ?? '');
     let binding = { state: 'HOLD', reason: valid ? 'checkout-sha-mismatch' : 'release-binding-missing', servedSha: null };
     if (valid && expectedSha === checkoutSha) {
@@ -120,11 +121,11 @@ async function buildManualPreflight({ expectedSha, checkoutSha, readServed } = {
             binding = { state: 'HOLD', reason: 'served-sha-unverified', servedSha: null };
         }
     }
-    return preflightReport({ expectedSha, checkoutSha, binding });
+    return preflightReport({ expectedSha, checkoutSha, binding, selection });
 }
 
 /** Discovery for normal nightly use. A compatible prior deploy is not an error or runtime permission. */
-async function buildDeployedPreflight({ checkoutSha, discover, isAncestor } = {}) {
+async function buildDeployedPreflight({ checkoutSha, discover, isAncestor, selection } = {}) {
     let binding;
     if (!REQUIRED_SHA.test(checkoutSha ?? '') || typeof discover !== 'function' || typeof isAncestor !== 'function') {
         binding = { state:'HOLD', reason:'release-binding-missing', servedSha:null };
@@ -142,10 +143,10 @@ async function buildDeployedPreflight({ checkoutSha, discover, isAncestor } = {}
             binding = { state:'HOLD', reason:'serving-lineage-unreadable', servedSha:null };
         }
     }
-    return preflightReport({ checkoutSha, binding });
+    return preflightReport({ checkoutSha, binding, selection });
 }
 
-function preflightReport({ expectedSha, checkoutSha, binding }) {
+function preflightReport({ expectedSha, checkoutSha, binding, selection }) {
     const manifest=wiringManifest();
     const legs=manifest.flatMap(row=>row.subtests);
     return {
@@ -170,20 +171,22 @@ function preflightReport({ expectedSha, checkoutSha, binding }) {
         journeys: manifest.map(({journey, subtests}) => ({ journey, subtests: subtests.map(row => ({
             ...row, required: row.scope !== 'excluded', outcome: 'NOT RUN',
         })) })),
+        selection: selectionRecord({ binding, checkoutSha: REQUIRED_SHA.test(checkoutSha ?? '') ? checkoutSha : null, input: selection }),
     };
 }
 
 if (require.main === module) {
     const preflight = process.argv.length === 3 && process.argv[2] === 'preflight';
     const loadReleasePolicy = () => import(pathToFileURL(path.resolve(__dirname, '../../../scripts/production-release-policy.mjs')).href);
+    const selection = preflight ? selectionInputFromEnv() : undefined;
     const result = !preflight ? runScheduledNodeParent() : process.env.NIGHTLY_EXPECTED_RELEASE_SHA ? buildManualPreflight({
-        expectedSha: process.env.NIGHTLY_EXPECTED_RELEASE_SHA, checkoutSha: process.env.NIGHTLY_CHECKOUT_SHA,
+        expectedSha: process.env.NIGHTLY_EXPECTED_RELEASE_SHA, checkoutSha: process.env.NIGHTLY_CHECKOUT_SHA, selection,
         async readServed(sha) {
             const policy = await loadReleasePolicy();
             return policy.verifyServedRelease(sha);
         },
     }) : buildDeployedPreflight({
-        checkoutSha: process.env.NIGHTLY_CHECKOUT_SHA,
+        checkoutSha: process.env.NIGHTLY_CHECKOUT_SHA, selection,
         async discover() { return (await loadReleasePolicy()).discoverServedRelease(); },
         isAncestor(servedSha, checkoutSha) {
             const run = args => execFileSync('git', args, { timeout:10000, stdio:['ignore','pipe','ignore'] });
@@ -198,4 +201,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { PLANNED_PARENT, buildManualPreflight, buildDeployedPreflight, runScheduledNodeParent };
+module.exports = { PLANNED_PARENT, buildManualPreflight, buildDeployedPreflight, runScheduledNodeParent, selectionRecord, selectionInputFromEnv };
