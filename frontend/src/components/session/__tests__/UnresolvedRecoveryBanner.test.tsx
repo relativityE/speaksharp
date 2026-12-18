@@ -19,7 +19,7 @@ let onRetry: ReturnType<typeof vi.fn>;
 let onDiscard: ReturnType<typeof vi.fn>;
 
 const setup = (kind: 'initial_save' | 'full_save' | 'attribution' | 'discard' | null, hasWords = true) => {
-    render(
+    return render(
         <UnresolvedRecoveryBanner
             pendingResolutionKind={kind}
             hasTranscriptText={hasWords}
@@ -89,25 +89,32 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
         expect(onDiscard).not.toHaveBeenCalled();
     });
 
-    it('6. successful retry invokes the retry op and clears the error state', async () => {
+    it('an unconfirmed full-save retry keeps the words and permits another attempt without claiming loss', async () => {
         const user = userEvent.setup();
-        setup('full_save');
-        await user.click(screen.getByTestId('session-retry-save'));
-        await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
-        // No failure copy: the controller owns clearing recovery state + unlocking (proven in its own suite).
-        await waitFor(() => expect(screen.getByTestId('session-unresolved-message')).not.toHaveTextContent(/failed/i));
-    });
-
-    it('7. failed retry PRESERVES the actionable surface and shows a retryable error', async () => {
-        const user = userEvent.setup();
-        onRetry.mockResolvedValue(false);
-        setup('full_save');
-        await user.click(screen.getByTestId('session-retry-save'));
-        await waitFor(() => expect(screen.getByTestId('session-unresolved-message')).toHaveTextContent(/saving failed again/i));
-        // surface + both actions remain available for another attempt
-        expect(screen.getByTestId('session-unresolved-recovery')).toBeInTheDocument();
-        expect(screen.getByTestId('session-retry-save')).toBeEnabled();
-        expect(screen.getByTestId('session-discard')).toBeEnabled();
+        onRetry.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const { rerender } = setup('full_save');
+        const retry = screen.getByRole('button', { name: /retry save/i });
+        await user.click(retry);
+        const message = screen.getByTestId('session-unresolved-message');
+        await waitFor(() => expect(message).toHaveTextContent(/still couldn.t confirm that your recording was saved/i));
+        expect(message).toHaveTextContent(/your words are still here/i);
+        expect(message).not.toHaveTextContent(/saving failed|not saved/i);
+        rerender(
+            <UnresolvedRecoveryBanner
+                pendingResolutionKind="full_save"
+                hasTranscriptText={false}
+                hasMeasurementsOnly={false}
+                onRetry={onRetry as unknown as () => Promise<boolean>}
+                onDiscard={onDiscard as unknown as () => Promise<{ outcome: 'discarded' | 'retryable' }>}
+            />,
+        );
+        expect(message).not.toHaveTextContent(/your words are still here/i);
+        expect(retry).toBeEnabled();
+        expect(screen.getByRole('button', { name: /discard/i })).toBeEnabled();
+        await user.click(retry);
+        await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(message).not.toHaveTextContent(/still couldn.t confirm/i));
+        expect(onDiscard).not.toHaveBeenCalled();
     });
 
     it('7b. failed VERIFICATION retry says verification — never "saving"', async () => {

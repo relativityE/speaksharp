@@ -530,6 +530,34 @@ export class FinalizationTimeoutError extends Error {
     }
 }
 
+// The save acknowledgement has its own budget after decode. 30s gives the single
+// completion RPC time on a slow connection without leaving the page stuck indefinitely.
+// This isn't a decode limit, database cancellation, or a measured user latency target.
+const SAVE_CONFIRMATION_TIMEOUT_MS = 30_000;
+class SaveConfirmationTimeoutError extends Error {
+    constructor() {
+        super('SESSION_SAVE_CONFIRMATION_TIMEOUT');
+        this.name = 'SaveConfirmationTimeoutError';
+    }
+}
+
+async function completeSessionWithinConfirmationBudget(
+    sessionId: string,
+    options: CompleteSessionOptions,
+): Promise<Awaited<ReturnType<typeof completeSession>> | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>(resolve => {
+        timer = setTimeout(() => resolve(null), SAVE_CONFIRMATION_TIMEOUT_MS);
+    });
+    try {
+        // A timeout says nothing about commit. The late promise has no controller continuation;
+        // Retry Save replays the same session's idempotent completion, not a new recording.
+        return await Promise.race([completeSession(sessionId, options), deadline]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /**
  * #1161 runtime evidence posted to the trusted server producer (attest-session-engine). Advisory input only —
  * the server re-validates it and is the sole writer of the attribution authority. `provider` selects the class:
@@ -1596,8 +1624,8 @@ export class SpeechRuntimeController {
 
     /**
      * #1033 (item 2/3) unified Retry Save — re-runs the ACTUAL failed op for the last unresolved recording:
-     *  - a FULL-SAVE failure re-runs completeSession THEN the attribution write (the transcript row was never
-     *    persisted); only when BOTH succeed is the recording resolved and the lock released.
+     *  - a FULL-SAVE failure re-runs completeSession THEN the attribution write (the original save was not confirmed);
+     *    only when BOTH succeed is the recording resolved and the lock released.
      *  - an ATTRIBUTION-only failure re-runs just the attribution write (transcript already persisted).
      * Same session id throughout (never a duplicate). Idempotent: returns true when nothing is pending.
      * Session-safe compare-and-clear: only clears the slot it actually resolved.
@@ -1701,7 +1729,7 @@ export class SpeechRuntimeController {
                         });
                     }
                 }
-                const completion = await completeSession(targetSessionId, fullSave.completeArgs);
+                const completion = await completeSessionWithinConfirmationBudget(targetSessionId, fullSave.completeArgs);
                 if (!completion?.success) return false;
                 // #1161: attribution via the trusted server producer. null = transient → stay retryable.
                 const attrRes = await this.attestSessionEngine(targetSessionId, fullSave.attributionEvidence);
@@ -6485,14 +6513,19 @@ export class SpeechRuntimeController {
                                 clarity_score: clarityScore,
                                 next_action_signal: finalNextAction,
                             };
-                            const completion = await completeSession(sessionId, completeArgs);
-                            if (!completion.success) {
-                                // #1033 (item 2/3): the durable FULL SAVE failed — the transcript row is NOT
-                                // persisted (a strictly worse state than an attribution-only miss). Keep the
+                            const completion = await completeSessionWithinConfirmationBudget(sessionId, completeArgs);
+                            if (!completion?.success) {
+                                // #1033 (item 2/3): durable FULL SAVE is not confirmed. It may already
+                                // have committed if the response timed out. Keep the
                                 // recording locked (recordingStartedUnresolved stays true from RECORDING) and
                                 // stash a FULL-SAVE retry so Retry Save re-runs the ACTUAL failed op
                                 // (completeSession + attribution), not just the attribution write. The recovery
                                 // draft remains content-free. Never overwrite a different session's retry.
+                                if (completion === null && !this.stopStillOwnsSharedState(stopAuthority, token)) {
+                                    // The old operation can settle server-side; do not re-arm a recovery
+                                    // slot after reset or write failed over the unconfirmed completion.
+                                    throw new SaveConfirmationTimeoutError();
+                                }
                                 if (!this.pendingFullSaveRetry || this.pendingFullSaveRetry.sessionId === sessionId) {
                                     this.pendingFullSaveRetry = {
                                         sessionId,
@@ -6509,7 +6542,7 @@ export class SpeechRuntimeController {
                                 } else {
                                     logger.error({ existing: this.pendingFullSaveRetry.sessionId, sessionId }, '[controller] full-save retry slot held by another session — failing closed, not overwriting (#1033)');
                                 }
-                                throw new Error('SESSION_COMPLETION_FAILED');
+                                throw completion === null ? new SaveConfirmationTimeoutError() : new Error('SESSION_COMPLETION_FAILED');
                             }
                             // #1033: persist the finalizing engine identity + attribution_status in ONE
                             // atomic update. The row was created 'pending' (DB default); a VERIFIED tuple
@@ -6986,7 +7019,8 @@ export class SpeechRuntimeController {
                         liveGeneration: this.serviceGeneration,
                         tokenCancelled: token.cancelled,
                     });
-                    if (stopAuthority.sessionId && !this.holdsRecoverableSave(stopAuthority.sessionId)) {
+                    if (!(err instanceof SaveConfirmationTimeoutError)
+                        && stopAuthority.sessionId && !this.holdsRecoverableSave(stopAuthority.sessionId)) {
                         completeSession(stopAuthority.sessionId, {
                             status: 'failed',
                             reason: `Stop recording failed: ${(err as Error).message}`,
@@ -7000,8 +7034,9 @@ export class SpeechRuntimeController {
                 }
 
                 const hasRecoveryDraftSignal = this.getStoreTranscriptLength() > 0;
-                // #1258: a failed SAVE armed Retry Save for this session; marking it `failed` would close it for good.
-                if (this.sessionId && !this.holdsRecoverableSave(this.sessionId)) {
+                // #1258: marking a recoverable or unconfirmed save failed would close it for good.
+                if (!(err instanceof SaveConfirmationTimeoutError)
+                    && this.sessionId && !this.holdsRecoverableSave(this.sessionId)) {
                     completeSession(this.sessionId, {
                         status: 'failed',
                         reason: `Stop recording failed: ${(err as Error).message}`
@@ -7042,6 +7077,14 @@ export class SpeechRuntimeController {
                         detail: hasRecoveryDraftSignal
                             ? 'The transcript from this recording was not saved. You can record again.'
                             : 'You can record again.',
+                    });
+                } else if (err instanceof SaveConfirmationTimeoutError) {
+                    useSessionStore.getState().setSTTStatus({
+                        type: 'warning',
+                        message: 'We couldn’t confirm your session was saved.',
+                        detail: this.holdsRecoverableSave(this.sessionId)
+                            ? 'Use Retry Save to confirm this recording.'
+                            : undefined,
                     });
                 } else if (hasRecoveryDraftSignal && this.holdsRecoverableSave(this.sessionId)) {
                     // A save really failed: a finalized draft and Retry Save exist for this session.

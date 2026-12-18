@@ -15,6 +15,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SpeechRuntimeController, FinalizationTimeoutError } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
+import { completeSession } from '../../lib/storage';
 import { PRIV_STT } from '../transcription/sttConstants';
 import { ITranscriptionService } from '../../hooks/useSpeechRecognition/useTranscriptionService';
 
@@ -25,12 +26,13 @@ vi.mock('../../lib/logger', () => ({
 vi.mock('../../lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ session: { id: 'test-sess' }, usageExceeded: false }),
     heartbeatSession: vi.fn().mockResolvedValue({ success: true }),
-    completeSession: vi.fn().mockResolvedValue(undefined),
+    completeSession: vi.fn().mockResolvedValue({ success: true, transcriptOutcome: 'retained' }),
 }));
 
 vi.mock('../../lib/supabaseClient', () => ({
     getSupabaseClient: vi.fn(() => ({
         auth: { getSession: vi.fn().mockResolvedValue({ data: { session: { user: { id: 'test-user' } } } }) },
+        functions: { invoke: vi.fn().mockResolvedValue({ data: { attributed: false }, error: null }) },
     })),
 }));
 
@@ -54,6 +56,7 @@ describe('#1089 bounded finalization', () => {
         useSessionStore.getState().updateTranscript('the transcript captured before the hang', '');
 
         vi.clearAllMocks();
+        vi.mocked(completeSession).mockResolvedValue({ success: true, transcriptOutcome: 'retained' });
     });
 
     afterEach(() => {
@@ -138,80 +141,92 @@ describe('#1089 bounded finalization', () => {
         });
     });
 
-    it('D5: when a recoverable save really is pending, the save-issue copy stays', async () => {
-        (controller as unknown as { pendingFullSaveRetry: unknown }).pendingFullSaveRetry = { sessionId: 'test-sess' };
-        (controller as unknown as { service: unknown }).service = failingService(new Error('stop failed after save issue'));
-        await controller.stopRecording().catch(() => undefined);
-        expect(useSessionStore.getState().sttStatus).toMatchObject({
-            type: 'warning',
-            message: 'Session was not saved yet.',
-            detail: 'A local recovery draft was kept in this browser after a save issue.',
-        });
-        (controller as unknown as { pendingFullSaveRetry: unknown }).pendingFullSaveRetry = null;
-    });
+    const FINAL = 'The transcript captured before the hang and the final words decoded after stopping.';
+    const finalResult = { success: true, transcript: FINAL, stats: { total_words: 13 } };
+    const completedService = (stopTranscription: () => Promise<unknown>) => ({
+        getMode: vi.fn().mockReturnValue('private'),
+        getStartTime: vi.fn().mockReturnValue(Date.now() - 300_000),
+        stopTranscription,
+        destroy: vi.fn().mockResolvedValue(undefined),
+        isServiceDestroyed: () => false,
+        getState: vi.fn().mockReturnValue('RECORDING'),
+        subscribe: vi.fn(() => vi.fn()),
+        fsm: { is: vi.fn().mockReturnValue(false) },
+    } as unknown as ITranscriptionService);
 
-    it('does NOT time out a decode that completes within the ceiling', async () => {
-        const slowButWorking = {
-            getMode: vi.fn().mockReturnValue('private'),
-            getStartTime: vi.fn().mockReturnValue(Date.now() - 300_000),
-            stopTranscription: vi.fn(
-                () => new Promise((resolve) => {
-                    // ~77s is the measured worst legitimate case (600s cap at RTF ~0.128).
-                    setTimeout(() => resolve({ success: true, transcript: 'ok', stats: { total_words: 2 } }), 77_000);
-                }),
-            ),
-            destroy: vi.fn().mockResolvedValue(undefined),
-            isServiceDestroyed: () => false,
-            getState: vi.fn().mockReturnValue('RECORDING'),
-            subscribe: vi.fn(() => vi.fn()),
-            fsm: { is: vi.fn().mockReturnValue(false) },
-        } as unknown as ITranscriptionService;
+    it('keeps a slow take pending, then saves the exact final text once without adding the wait to spoken duration', async () => {
+        // The 77s synthetic wait models the documented historical planning case, not a latency SLA.
+        const wait = 77_000;
+        const slowButWorking = completedService(vi.fn(() => new Promise((resolve) => {
+            setTimeout(() => resolve(finalResult), wait);
+        })));
         (controller as unknown as { service: unknown }).service = slowButWorking;
 
-        const stopPromise = controller.stopRecording().catch((e: unknown) => e);
-        await vi.advanceTimersByTimeAsync(PRIV_STT.FINALIZE_HARD_TIMEOUT_MS);
-        const outcome = await stopPromise;
+        const stopPromise = controller.stopRecording();
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(useSessionStore.getState().isTranscriptFinalizing).toBe(true);
+        expect(useSessionStore.getState().sessionSaved).toBe(false);
+        expect(completeSession).not.toHaveBeenCalled();
 
-        expect(outcome).not.toBeInstanceOf(FinalizationTimeoutError);
-        expect(useSessionStore.getState().isTranscriptFinalizing).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(stopPromise).resolves.toBe(finalResult);
+        expect(completeSession).toHaveBeenCalledTimes(1);
+        expect(completeSession).toHaveBeenCalledWith('test-sess', expect.objectContaining({
+            status: 'completed', duration: 300, finalTranscript: FINAL,
+        }));
+        expect(useSessionStore.getState()).toMatchObject({
+            isTranscriptFinalizing: false, sessionSaved: true,
+        });
     });
 
-    it('#1089: a same-turn double stop yields ONE stop/finalize/save and zero restart', async () => {
-        let releaseStop!: (v: unknown) => void;
-        const stopTranscription = vi.fn(() => new Promise((resolve) => { releaseStop = resolve; }));
-        const svc = {
-            getMode: vi.fn().mockReturnValue('private'),
-            getStartTime: vi.fn().mockReturnValue(Date.now() - 10_000),
-            stopTranscription,
-            destroy: vi.fn().mockResolvedValue(undefined),
-            isServiceDestroyed: () => false,
-            getState: vi.fn().mockReturnValue('RECORDING'),
-            subscribe: vi.fn(() => vi.fn()),
-            fsm: { is: vi.fn().mockReturnValue(false) },
-        } as unknown as ITranscriptionService;
-        (controller as unknown as { service: unknown }).service = svc;
+    it('releases a stalled save as unconfirmed; Retry Save confirms the same take even after a late success', async () => {
+        // Save confirmation has a separate budget, even though the final transcript is already available.
+        const budget = 30_000;
+        const saved = { success: true, transcriptOutcome: 'retained' } as const;
+        let acknowledgeFirstSave!: (result: typeof saved) => void;
+        vi.mocked(completeSession)
+            .mockImplementationOnce(() => new Promise(resolve => { acknowledgeFirstSave = resolve; }))
+            .mockImplementationOnce(() => new Promise(() => { /* first retry also loses its response */ }));
+        (controller as unknown as { service: unknown }).service = completedService(vi.fn().mockResolvedValue(finalResult));
 
-        // Two invocations in the SAME turn (a user double-click). enqueue serialises them; the finalize is
-        // held pending so both are in flight before either resolves.
-        const p1 = controller.stopRecording().catch((e: unknown) => e);
-        const p2 = controller.stopRecording().catch((e: unknown) => e);
-        await vi.advanceTimersByTimeAsync(0);
-
-        // Exactly one stop/finalize is underway; the control is latched finalizing (not Ready yet).
-        expect(stopTranscription).toHaveBeenCalledTimes(1);
+        let stopError: unknown;
+        const stop = controller.stopRecording().catch((err: unknown) => { stopError = err; });
+        await vi.advanceTimersByTimeAsync(budget - 1);
+        expect(completeSession).toHaveBeenCalledTimes(1);
+        const [sessionId, immutableArgs] = vi.mocked(completeSession).mock.calls[0]!;
+        expect(sessionId).toBe('test-sess');
+        expect(immutableArgs).toMatchObject({ status: 'completed', duration: 300, finalTranscript: FINAL });
         expect(useSessionStore.getState().isTranscriptFinalizing).toBe(true);
 
-        // Complete the single finalize.
-        releaseStop({ success: true, transcript: 'the finished take', stats: { total_words: 3 } });
-        const [, r2] = await Promise.all([p1, p2]);
-        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(stopError).toMatchObject({ name: 'SaveConfirmationTimeoutError' });
+        await stop;
+        expect(useSessionStore.getState()).toMatchObject({ isTranscriptFinalizing: false, sessionSaved: false });
+        expect(useSessionStore.getState().transcript.transcript).toBe('');
+        expect(useSessionStore.getState().sttStatus).toMatchObject({
+            type: 'warning', message: 'We couldn’t confirm your session was saved.',
+        });
 
-        expect(stopTranscription).toHaveBeenCalledTimes(1);      // one stop/finalize despite the double action
-        expect(r2).toBeNull();                                   // the 2nd invocation was a no-op — no second session/identity
-        expect(useSessionStore.getState().isTranscriptFinalizing).toBe(false); // Ready ONLY after completion
-        expect(useSessionStore.getState().runtimeState).not.toBe('RECORDING'); // zero restart
-        expect(useSessionStore.getState().isListening).toBe(false);
+        acknowledgeFirstSave(saved);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(useSessionStore.getState().sessionSaved).toBe(false);
+        expect(completeSession).toHaveBeenCalledTimes(1);
+
+        const stalledRetry = controller.retryRecordingSave();
+        await vi.advanceTimersByTimeAsync(budget);
+        await expect(stalledRetry).resolves.toBe(false);
+        expect(useSessionStore.getState().sessionSaved).toBe(false);
+
+        await expect(controller.retryRecordingSave()).resolves.toBe(true);
+        expect(completeSession).toHaveBeenCalledTimes(3);
+        for (const [id, args] of vi.mocked(completeSession).mock.calls) {
+            expect(id).toBe(sessionId);
+            expect(args).toBe(immutableArgs);
+        }
+        expect(useSessionStore.getState().recoveredSaveSessionId).toBe(sessionId);
     });
+
+    // Double Stop is covered at a real save boundary in duplicateStopDuringFinalize1258.test.ts.
 
     // #1089: freezeTranscriptLifecycleAtStop latches finalization TRUE before the STOPPING transition. If
     // that transition is rejected, the latch must be cleared (control re-enabled) and the frozen snapshot

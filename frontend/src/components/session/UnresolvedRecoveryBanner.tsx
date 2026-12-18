@@ -59,6 +59,8 @@ export interface UnresolvedRecoveryBannerProps {
  * rendered, focused, or invoked to "resolve" a metadata problem. The retry action reuses the same
  * controller primitive, but its label and status describe VERIFICATION, never saving.
  */
+const SAVE_UNCONFIRMED_ERROR = Symbol('save-unconfirmed');
+
 export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> = ({
     pendingResolutionKind,
     hasTranscriptText,
@@ -68,7 +70,7 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
 }) => {
     const [confirmDiscard, setConfirmDiscard] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<string | typeof SAVE_UNCONFIRMED_ERROR | null>(null);
     // Guards against a second submission even if a click lands before React re-renders the disabled state.
     const inFlight = React.useRef(false);
 
@@ -91,10 +93,12 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
         ? DISCARD_CONFIRMATION_COPY
         : DISCARD_CONFIRMATION_COPY_METRICS_ONLY;
 
+    // Retry Save may time out after the server accepted the take. Report uncertainty, not loss.
+    const fullSaveUnconfirmed = `We still couldn’t confirm that your recording was saved.${recoverableSuffix} You can retry.`;
     const message = busy
         ? 'Working…'
         : error
-            ? error
+            ? (error === SAVE_UNCONFIRMED_ERROR ? fullSaveUnconfirmed : error)
             : isUnsettledDiscard
                 ? 'Your last recording wasn’t saved, but we couldn’t finish clearing it.'
             : isAttributionOnly
@@ -121,10 +125,14 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
                             ? 'Clearing it failed again. You can try again.'
                             : isAttributionOnly
                             ? 'Verification failed again. You can retry.'
+                            : pendingResolutionKind === 'full_save'
+                            ? SAVE_UNCONFIRMED_ERROR
                             : 'Saving failed again. You can retry.');
                     }
                 })
-                .catch(() => setError('Something went wrong. You can retry.'))
+                .catch(() => setError(pendingResolutionKind === 'full_save'
+                    ? SAVE_UNCONFIRMED_ERROR
+                    : 'Something went wrong. You can retry.'))
                 .finally(done);
             return;
         }
