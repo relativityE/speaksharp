@@ -65,10 +65,10 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
         expect(onDiscard).not.toHaveBeenCalled();
     });
 
-    it('3. attribution renders Retry verification and states the transcript IS saved', () => {
+    it('3. attribution renders Retry verification and states the session IS saved', () => {
         setup('attribution');
         expect(screen.getByTestId('session-retry-verification')).toHaveTextContent(/retry verification/i);
-        expect(screen.getByTestId('session-unresolved-message')).toHaveTextContent(/transcript was saved/i);
+        expect(screen.getByTestId('session-unresolved-message')).toHaveTextContent(/session was saved/i);
     });
 
     it('4. attribution renders NEITHER Retry Save NOR Discard (structurally absent from the DOM)', () => {

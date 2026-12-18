@@ -247,14 +247,19 @@ describe('#1403 full-save recovery publishes a receipt where there was none', ()
         expect(runProbe().sessionPersisted, 'the save is not durable, so no receipt').toBeNull();
     });
 
-    it('CASUALTY: completion succeeding but ATTRIBUTION failing publishes nothing', async () => {
-        // `saved` claims both. Publishing after only the completion would report a terminal attribution
-        // the database does not hold.
+    it('CASUALTY: acknowledged completion with missing attribution publishes a saved take but not a qualified receipt', async () => {
         stageFullSaveFailure();
         const storage = await import('@/lib/storage');
-        vi.spyOn(storage, 'completeSession').mockResolvedValue({ success: true } as never);
+        const completion = vi.spyOn(storage, 'completeSession').mockClear().mockResolvedValue({ success: true } as never);
         priv().attestSessionEngine = vi.fn(async () => null);
-        expect(await priv().retryRecordingSave()).toBe(false);
-        expect(runProbe().sessionPersisted).toBeNull();
+        expect(await priv().retryRecordingSave()).toBe(true);
+        expect(runProbe()).toMatchObject({ sessionPersisted: 'true', persistedSessionId: SESSION, persistedStatus: 'saved-attribution-pending' });
+        expect(receipt(runProbe()).verdict).toBe('HOLD');
+        expect(priv().completeProgressForRecording).not.toHaveBeenCalled();
+        expect(priv().markRecordingResolved).not.toHaveBeenCalled();
+        priv().attestSessionEngine = vi.fn(async () => ({ attributed: true }));
+        expect(await priv().retryRecordingSave()).toBe(true);
+        expect(completion).toHaveBeenCalledTimes(1);
+        expect(runProbe()).toMatchObject({ persistedSessionId: SESSION, persistedStatus: 'saved' });
     });
 });

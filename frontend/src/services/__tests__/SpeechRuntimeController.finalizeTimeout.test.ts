@@ -40,10 +40,12 @@ vi.mock('../../lib/storage', () => ({
     completeSession: vi.fn().mockResolvedValue({ success: true, transcriptOutcome: 'retained' }),
 }));
 
+const { attestInvoke } = vi.hoisted(() => ({ attestInvoke: vi.fn() }));
+
 vi.mock('../../lib/supabaseClient', () => ({
     getSupabaseClient: vi.fn(() => ({
         auth: { getSession: vi.fn().mockResolvedValue({ data: { session: { user: { id: 'test-user' } } } }) },
-        functions: { invoke: vi.fn().mockResolvedValue({ data: { attributed: false }, error: null }) },
+        functions: { invoke: attestInvoke },
     })),
 }));
 
@@ -67,6 +69,7 @@ describe('#1089 bounded finalization', () => {
         useSessionStore.getState().updateTranscript('the transcript captured before the hang', '');
 
         vi.clearAllMocks();
+        attestInvoke.mockReset().mockResolvedValue({ data: { attributed: false }, error: null });
         vi.mocked(completeSession).mockResolvedValue({ success: true, transcriptOutcome: 'retained' });
     });
 
@@ -173,6 +176,7 @@ describe('#1089 bounded finalization', () => {
         })));
         (controller as unknown as { service: unknown }).service = slowButWorking;
 
+        attestInvoke.mockImplementationOnce(() => new Promise(() => { /* acknowledged save; verification never responds */ }));
         const stopPromise = controller.stopRecording();
         await vi.advanceTimersByTimeAsync(wait - 1);
         expect(useSessionStore.getState().isTranscriptFinalizing).toBe(true);
@@ -180,6 +184,10 @@ describe('#1089 bounded finalization', () => {
         expect(completeSession).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(1);
+        expect(completeSession).toHaveBeenCalledTimes(1);
+        expect(attestInvoke).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(useSessionStore.getState().isTranscriptFinalizing).toBe(false);
         await expect(stopPromise).resolves.toBe(finalResult);
         expect(completeSession).toHaveBeenCalledTimes(1);
         expect(completeSession).toHaveBeenCalledWith('test-sess', expect.objectContaining({
@@ -188,6 +196,11 @@ describe('#1089 bounded finalization', () => {
         expect(useSessionStore.getState()).toMatchObject({
             isTranscriptFinalizing: false, sessionSaved: true,
         });
+        expect(controller.pendingResolutionKind()).toBe('attribution');
+        await expect(controller.retryRecordingSave()).resolves.toBe(true);
+        expect(completeSession).toHaveBeenCalledTimes(1);
+        expect(attestInvoke).toHaveBeenCalledTimes(2);
+
     });
 
     it('releases a stalled save as unconfirmed; Retry Save confirms the same take even after a late success', async () => {
@@ -236,6 +249,12 @@ describe('#1089 bounded finalization', () => {
         await expect(stalledRetry).resolves.toBe(false);
         expect(useSessionStore.getState().sessionSaved).toBe(false);
 
+        attestInvoke.mockImplementationOnce(() => new Promise(() => { /* verification never responds */ }));
+        const acknowledgedRetry = controller.retryRecordingSave();
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(controller.pendingResolutionKind()).toBe('attribution');
+        await expect(acknowledgedRetry).resolves.toBe(true);
+        expect(useSessionStore.getState().sessionSaved).toBe(true);
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
         expect(completeSession).toHaveBeenCalledTimes(3);
         for (const [id, args] of vi.mocked(completeSession).mock.calls) {

@@ -106,7 +106,7 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
             : isUnsettledDiscard
                 ? 'Your last recording wasn’t saved, but we couldn’t finish clearing it.'
             : isAttributionOnly
-                ? 'Your transcript was saved. We could not verify which transcription method produced it.'
+                ? 'Your session was saved. We could not verify which transcription method produced it.'
                 // #1474 (Sam 6242612760): a full-save failure is an UNCONFIRMED outcome, not a known loss. A lost
                 // response after the server committed (RWT response-lost proved it) reads exactly like a lost request
                 // here, so the banner may only say what the client knows: it could not confirm the save. Retry Save is
@@ -176,7 +176,7 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
                     {isUnsettledDiscard ? 'Try again' : isAttributionOnly ? 'Retry verification' : 'Retry Save'}
                 </Button>
 
-                {/* Attribution-only: the transcript IS saved, so no discard affordance exists at all. */}
+                {/* Attribution-only: the session IS saved, so no discard affordance exists at all. */}
                 {isAttributionOnly || isUnsettledDiscard || isSaveUnconfirmed ? null : confirmDiscard ? (
                     <Button
                         type="button"
