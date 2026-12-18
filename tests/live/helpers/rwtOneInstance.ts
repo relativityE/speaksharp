@@ -411,8 +411,8 @@ export function g0HandoffAdmitted(calls: readonly InstanceCall[], complete: bool
 }
 
 /**
- * What one G0 look reads in the page (Sam, 12-18). `onSession`: the URL is `/session`. `appVisibleReady`: the app's own
- * `data-app-visible-ready="true"`. `sessionControl`: the Open Mic page (`session-page`) shows its mic control (`mic-download`,
+ * What one G0 look reads in the page (Sam, 12-18). `onSession`: the URL is `/session`. `appVisibleReady`: the shared
+ * `waitForAppVisibleReady` barrier passed (app boot, `data-app-visible-ready="true"`, a shell with rendered text). `sessionControl`: the Open Mic page (`session-page`) shows its mic control (`mic-download`,
  * `mic-start` or `mic-retry`, MicCard.tsx). `admission`: the account admission screen is absent, still `checking` (no button
  * yet, AccountAppInstance.tsx), or `terminal` (it offers its button). `tabLock`: this browser's tab-lock wording is shown. The
  * global Products menu is NOT evidence: it is on every page.

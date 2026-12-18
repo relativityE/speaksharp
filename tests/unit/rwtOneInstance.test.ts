@@ -79,6 +79,13 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         expect(classifyG0View({ ...READY, admission: 'terminal' })).toBe('blocked');
         expect(classifyG0View({ ...READY, tabLock: true })).toBe('blocked');
         expect(classifyG0View(null)).toBe('unknown');
+        // AGENTS.md readiness contract: the live look's `appVisibleReady` is the shared `waitForAppVisibleReady` barrier (app boot,
+        // the visible-ready marker, a shell with rendered text), never a private read of the marker alone.
+        const spec = read('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
+        const looks = spec.slice(spec.indexOf('async function readG0Views('), spec.indexOf('async function openOpenMic('));
+        expect(spec).toContain("import { waitForAppVisibleReady } from '../e2e/helpers';");
+        expect(looks).toContain('await waitForAppVisibleReady(page, 15_000).then(() => true, () => false)');
+        expect(looks).not.toContain('data-app-visible-ready');
         expect(g0Verdict(refusedOpen, handoff, true, g0UiReady([classifyG0View({ ...READY, sessionControl: false }), classifyG0View(READY)])))
             .toMatchObject({ status: 'FAIL', admittedBy: null });
         expect(g0RefusalKind(handoff)).toBe('g0-handoff-not-ready');

@@ -25,6 +25,7 @@ import {
 import { flatTabState, isRecording, observeCloudStt, persistedId, tabState } from './helpers/rwtPageState';
 import { markBeforeLeave, waitForLeaveDestinationReady } from './helpers/rwtLeaveDestinationReady';
 import { RECORDER_BAR } from '../helpers/micControls';
+import { waitForAppVisibleReady } from '../e2e/helpers';
 import { type RunOwner, prepareRunOwnedAccount } from './helpers/rwtDisposableAccount';
 import { bindReadbackJourneys } from './helpers/rwtOracles';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
@@ -380,28 +381,30 @@ function requireGate(gate: CaptureConsentGate | null): CaptureConsentGate {
 
 /** `firstVisit` runs on the Practice page before Products → Open Mic: only the account's first visit settles its consent. */
 /**
- * J6 G0 (Sam, 12-18): the stable Open Mic view, two looks 1.5 s apart. Each look reads the page's facts every 250 ms for up to
- * 15 s until they are terminal (`ready` or `blocked`, classifyG0View); a transient `checking` admission shell keeps it reading,
- * and whatever it last saw (`checking` or `unknown`) stands at the bound. Facts are booleans only, never page text.
+ * J6 G0 (Sam, 12-18): the stable Open Mic view, two looks 1.5 s apart. Each look first passes the shared app readiness barrier
+ * (`waitForAppVisibleReady`, AGENTS.md: app boot, the visible-ready marker, a shell with rendered text; bounded by its own 15 s
+ * waits, and a miss is `appVisibleReady: false`, never a throw), then reads the page's facts every 250 ms for up to 15 s until
+ * they are terminal (`ready` or `blocked`, classifyG0View); a transient `checking` admission shell keeps it reading, and whatever
+ * it last saw (`checking` or `unknown`) stands at the bound. Facts are booleans only, never page text.
  */
 async function readG0Views(page: Page): Promise<G0View[]> {
-    const facts = (): Promise<G0ViewFacts | null> => page.evaluate(({ admissionId, sameBrowser }) => {
+    const facts = (appVisibleReady: boolean): Promise<G0ViewFacts | null> => page.evaluate(({ admissionId, sameBrowser }) => {
         const shown = (el: Element | null) => !!el && (el as HTMLElement).getClientRects().length > 0;
         const admission = document.querySelector(`[data-testid="${admissionId}"]`);
         const control = document.querySelector('[data-testid="session-page"] :is([data-testid="mic-download"],[data-testid="mic-start"],[data-testid="mic-retry"])');
         return {
             onSession: location.pathname === '/session',
-            appVisibleReady: document.documentElement.getAttribute('data-app-visible-ready') === 'true',
             sessionControl: shown(control),
             admission: !admission ? 'none' as const : admission.querySelector('button') ? 'terminal' as const : 'checking' as const,
             tabLock: (document.body?.innerText ?? '').includes(sameBrowser),
         };
-    }, { admissionId: ADMISSION_TEST_ID, sameBrowser: SAME_BROWSER_COPY }).catch(() => null);
+    }, { admissionId: ADMISSION_TEST_ID, sameBrowser: SAME_BROWSER_COPY }).then((read) => ({ ...read, appVisibleReady }), () => null);
     const look = async (): Promise<G0View> => {
+        const appVisibleReady = await waitForAppVisibleReady(page, 15_000).then(() => true, () => false);
         const until = Date.now() + 15_000;
         let view: G0View = 'unknown';
         do {
-            view = classifyG0View(await facts());
+            view = classifyG0View(await facts(appVisibleReady));
             if (view === 'ready' || view === 'blocked') return view;
             await page.waitForTimeout(250);
         } while (Date.now() < until);
