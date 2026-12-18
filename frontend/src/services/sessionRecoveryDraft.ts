@@ -56,6 +56,8 @@ export interface SessionRecoveryDraft {
    * a rehydrated take as unknown.
    */
   product?: 'open_mic' | 'focus_points' | null;
+  /** Content-free guard: a completion sent before reload may still arrive. */
+  saveConfirmationUncertain?: true;
   savedAt: string;
 }
 
@@ -149,6 +151,8 @@ export function saveSessionRecoveryDraft(draft: Omit<SessionRecoveryDraft, 'save
     // Validated at the WRITE boundary: a malformed identity is not persisted.
     subject: sanitizeRecordingSubject(draft.subject),
     product: recoveryState === 'finalized_pending_save' ? sanitizeProduct(draft.product) : null,
+    ...(recoveryState === 'finalized_pending_save' && draft.saveConfirmationUncertain === true
+      ? { saveConfirmationUncertain: true as const } : {}),
     savedAt: new Date().toISOString(),
   };
 
@@ -200,6 +204,8 @@ export function getSessionRecoveryDraft(): SessionRecoveryDraft | null {
       // Re-validated at the READ boundary: a tampered or legacy value names no take.
       subject: sanitizeRecordingSubject(parsed.subject),
       product: sanitizeProduct(parsed.product),
+      ...(parsed.recoveryState === 'finalized_pending_save' && parsed.saveConfirmationUncertain === true
+        ? { saveConfirmationUncertain: true as const } : {}),
       savedAt: (parsed.savedAt as string | undefined) ?? new Date(0).toISOString(),
     };
   } catch {

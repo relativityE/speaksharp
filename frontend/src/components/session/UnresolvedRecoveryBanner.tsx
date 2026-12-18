@@ -1,7 +1,8 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 
-export type PendingResolutionKind = 'initial_save' | 'full_save' | 'attribution' | 'discard' | null;
+import type { PendingResolutionKind } from '@/stores/useSessionStore';
+export type { PendingResolutionKind } from '@/stores/useSessionStore';
 
 /**
  * Discard confirmations. Exported so tests assert the real strings.
@@ -77,6 +78,9 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
     if (!pendingResolutionKind) return null;
 
     const isAttributionOnly = pendingResolutionKind === 'attribution';
+    const isSaveUnconfirmed = pendingResolutionKind === 'save_unconfirmed';
+    const isFullSave = pendingResolutionKind === 'full_save' || isSaveUnconfirmed;
+    const discardUnavailable = isSaveUnconfirmed ? ' Discard is unavailable while the save is unconfirmed.' : '';
     // G5 (#1861): a discarded take (too short, or no speech) whose `failed` mark was not confirmed. Nothing was saved
     // and no transcript is kept; Try again re-runs only that mark. There is nothing else to discard, so no Discard.
     const isUnsettledDiscard = pendingResolutionKind === 'discard';
@@ -94,7 +98,7 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
         : DISCARD_CONFIRMATION_COPY_METRICS_ONLY;
 
     // Retry Save may time out after the server accepted the take. Report uncertainty, not loss.
-    const fullSaveUnconfirmed = `We still couldn’t confirm that your recording was saved.${recoverableSuffix} You can retry.`;
+    const fullSaveUnconfirmed = `We still couldn’t confirm that your recording was saved.${recoverableSuffix}${discardUnavailable} You can retry.`;
     const message = busy
         ? 'Working…'
         : error
@@ -107,8 +111,8 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
                 // response after the server committed (RWT response-lost proved it) reads exactly like a lost request
                 // here, so the banner may only say what the client knows: it could not confirm the save. Retry Save is
                 // an idempotent replay either way.
-                : pendingResolutionKind === 'full_save'
-                    ? `We couldn’t confirm that your last recording was fully saved.${recoverableSuffix}`
+                : isFullSave
+                    ? `We couldn’t confirm that your last recording was fully saved.${recoverableSuffix}${discardUnavailable}`
                     : `Your last recording has not been saved yet.${recoverableSuffix}`;
 
     const run = (op: 'retry' | 'discard') => {
@@ -125,12 +129,12 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
                             ? 'Clearing it failed again. You can try again.'
                             : isAttributionOnly
                             ? 'Verification failed again. You can retry.'
-                            : pendingResolutionKind === 'full_save'
+                            : isFullSave
                             ? SAVE_UNCONFIRMED_ERROR
                             : 'Saving failed again. You can retry.');
                     }
                 })
-                .catch(() => setError(pendingResolutionKind === 'full_save'
+                .catch(() => setError(isFullSave
                     ? SAVE_UNCONFIRMED_ERROR
                     : 'Something went wrong. You can retry.'))
                 .finally(done);
@@ -173,7 +177,7 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
                 </Button>
 
                 {/* Attribution-only: the transcript IS saved, so no discard affordance exists at all. */}
-                {isAttributionOnly || isUnsettledDiscard ? null : confirmDiscard ? (
+                {isAttributionOnly || isUnsettledDiscard || isSaveUnconfirmed ? null : confirmDiscard ? (
                     <Button
                         type="button"
                         variant="destructive"

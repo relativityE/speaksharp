@@ -218,6 +218,14 @@ describe('#1089 bounded finalization', () => {
             type: 'warning', message: 'We couldn’t confirm your session was saved.',
         });
 
+        // A delayed save can still reach the server. A discard must not mark the same row failed
+        // or report success while its original completion remains unconfirmed.
+        const discard = controller.discardUnresolvedRecording();
+        expect(completeSession).toHaveBeenCalledTimes(1);
+        await expect(discard).resolves.toMatchObject({ outcome: 'retryable', sessionId });
+        expect(controller.pendingResolutionKind()).toBe('save_unconfirmed');
+        expect(useSessionStore.getState().pendingResolutionKind).toBe('save_unconfirmed');
+
         acknowledgeFirstSave(saved);
         await vi.advanceTimersByTimeAsync(0);
         expect(useSessionStore.getState().sessionSaved).toBe(false);

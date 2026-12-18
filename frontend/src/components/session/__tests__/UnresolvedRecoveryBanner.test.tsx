@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { UnresolvedRecoveryBanner, DISCARD_CONFIRMATION_COPY, DISCARD_CONFIRMATION_COPY_METRICS_ONLY } from '../UnresolvedRecoveryBanner';
+import { UnresolvedRecoveryBanner, DISCARD_CONFIRMATION_COPY, DISCARD_CONFIRMATION_COPY_METRICS_ONLY, type PendingResolutionKind } from '../UnresolvedRecoveryBanner';
 
 // #1033 Part-2b (A3/A4). These assert HANDLER INVOCATION and STATE TRANSITIONS, not just text.
 // Boundary note: "unlocks" is a controller guarantee already proven in
@@ -18,7 +18,7 @@ const deferred = <T,>() => {
 let onRetry: ReturnType<typeof vi.fn>;
 let onDiscard: ReturnType<typeof vi.fn>;
 
-const setup = (kind: 'initial_save' | 'full_save' | 'attribution' | 'discard' | null, hasWords = true) => {
+const setup = (kind: PendingResolutionKind, hasWords = true) => {
     return render(
         <UnresolvedRecoveryBanner
             pendingResolutionKind={kind}
@@ -92,7 +92,7 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
     it('an unconfirmed full-save retry keeps the words and permits another attempt without claiming loss', async () => {
         const user = userEvent.setup();
         onRetry.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-        const { rerender } = setup('full_save');
+        const { rerender } = setup('save_unconfirmed');
         const retry = screen.getByRole('button', { name: /retry save/i });
         await user.click(retry);
         const message = screen.getByTestId('session-unresolved-message');
@@ -101,7 +101,7 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
         expect(message).not.toHaveTextContent(/saving failed|not saved/i);
         rerender(
             <UnresolvedRecoveryBanner
-                pendingResolutionKind="full_save"
+                pendingResolutionKind="save_unconfirmed"
                 hasTranscriptText={false}
                 hasMeasurementsOnly={false}
                 onRetry={onRetry as unknown as () => Promise<boolean>}
@@ -110,7 +110,8 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
         );
         expect(message).not.toHaveTextContent(/your words are still here/i);
         expect(retry).toBeEnabled();
-        expect(screen.getByRole('button', { name: /discard/i })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: /discard/i })).not.toBeInTheDocument();
+        expect(message).toHaveTextContent(/discard is unavailable/i);
         await user.click(retry);
         await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(message).not.toHaveTextContent(/still couldn.t confirm/i));
