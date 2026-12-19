@@ -11,9 +11,12 @@
  * facade (it hears that audio and answers with planted words). The served build in a real browser is NOT exercised here.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { SERVED, judgeRequest, type Boundary, type Judgement, type ObservedRequest, type TakeScope } from '../../../../tests/live/helpers/privateEgressProof';
+import { SERVED, judgeRequest, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -557,4 +560,22 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             page.view.unmount();
         }, 60_000);
     }
+});
+
+describe('R8: the browser network log counts WebTransport or refuses, and never reads 0 from a log it cannot trust', () => {
+    it('counts distinct connections, and names why a log is refused', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'r8-net-'));
+        const read = (log: unknown) => { const file = join(dir, 'n.json'); writeFileSync(file, typeof log === 'string' ? log : JSON.stringify(log)); return webTransportsIn(file); };
+        const constants = { logCaptureMode: 'Default', logSourceType: { URL_REQUEST: 1, WEB_TRANSPORT_CLIENT: 9 } };
+        const event = (type: number, id: number) => ({ source: { type, id } });
+        try {
+            expect(read({ constants, events: [event(1, 1)] })).toBe(0);
+            expect(read({ constants, events: [event(1, 1), event(9, 2), event(9, 2), event(9, 3)] })).toBe(2);
+            expect(() => webTransportsIn(join(dir, 'absent.json'))).toThrow('browser network log: missing');
+            expect(() => read('{"constants":')).toThrow('browser network log: unreadable');
+            expect(() => read({ constants: { ...constants, logCaptureMode: 'Everything' }, events: [event(1, 1)] })).toThrow('browser network log: capture_mode');
+            expect(() => read({ constants, events: [] })).toThrow('browser network log: incomplete');
+            expect(() => read({ constants: { ...constants, logSourceType: { URL_REQUEST: 1 } }, events: [event(1, 1)] })).toThrow('browser network log: incomplete');
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
 });

@@ -9,7 +9,7 @@
  * The search for spoken words and audio is an extra control; it is not what allows a request.
  * Browser side only: this does NOT show what an Edge function sends to a provider.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import type { BrowserContext, CDPSession, Page } from '@playwright/test';
 import { EVENT_ALLOWLIST, isValidForEventField } from '../../../frontend/src/services/telemetryAllowlist';
@@ -621,13 +621,27 @@ export class EgressRecorder {
 }
 
 /**
- * How many WebTransport connections the browser's own network service started, in any page or worker, from its network log
- * (`--log-net-log`, complete once the browser has closed). No launch switch turns WebTransport off and a worker can use it in its
- * first line, so this is the only complete record. Throws when the log is incomplete or does not know the kind: never a silent 0.
+ * Launch arguments for the browser's own network log, kept in a private folder of this run. `Default` is Chrome's metadata-only
+ * mode: addresses, timings and sizes; never request or response bodies, cookies, credentials or socket bytes.
+ */
+export const netLogArgs = (file: string): string[] => [`--log-net-log=${file}`, '--net-log-capture-mode=Default'];
+const NET_LOG_LIMIT = 64 * 1024 * 1024;
+
+/**
+ * How many WebTransport connections the browser's network service started, in any page or worker, from that log (complete once
+ * the browser has closed). No launch switch turns WebTransport off and a worker can use it in its first line, so this is the only
+ * complete record. Returns the count alone. Throws a fixed code, never a silent 0, when the log is missing, too large, in another
+ * mode, incomplete or does not know the kind.
  */
 export function webTransportsIn(netLog: string): number {
-    const log = JSON.parse(readFileSync(netLog, 'utf8')) as { constants: { logSourceType: Record<string, number> }; events: Array<{ source: { type: number; id: number } }> };
-    const kind = log.constants.logSourceType.WEB_TRANSPORT_CLIENT, requests = log.constants.logSourceType.URL_REQUEST;
-    if (kind === undefined || !log.events.some((e) => e.source.type === requests)) throw new Error('the browser network log is incomplete');
-    return new Set(log.events.filter((e) => e.source.type === kind).map((e) => e.source.id)).size;
+    const refuse = (code: 'missing' | 'too_large' | 'unreadable' | 'capture_mode' | 'incomplete'): never => { throw new Error(`browser network log: ${code}`); };
+    const size = statSync(netLog, { throwIfNoEntry: false })?.size ?? refuse('missing');
+    if (size > NET_LOG_LIMIT) refuse('too_large');
+    const log = ((): { constants?: { logSourceType?: Record<string, number>; logCaptureMode?: string }; events?: Array<{ source: { type: number; id: number } }> } => {
+        try { return JSON.parse(readFileSync(netLog, 'utf8')) as object; } catch { return refuse('unreadable'); }
+    })();
+    if (log.constants?.logCaptureMode !== 'Default') refuse('capture_mode');
+    const events = log.events ?? [], kind = log.constants?.logSourceType?.WEB_TRANSPORT_CLIENT, requests = log.constants?.logSourceType?.URL_REQUEST;
+    if (kind === undefined || requests === undefined || !events.some((e) => e.source.type === requests)) refuse('incomplete');
+    return new Set(events.filter((e) => e.source.type === kind).map((e) => e.source.id)).size;
 }

@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
@@ -22,7 +22,7 @@ import {
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
 } from './helpers/proofAuthority';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { EgressRecorder, SERVED, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
+import { EgressRecorder, SERVED, netLogArgs, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { signOutThroughProduct } from './helpers/rwtJourney';
 import { openProductsItem } from './helpers/productsMenu';
@@ -62,8 +62,10 @@ const PROVIDER_RE = /assemblyai|generativelanguage|openai|deepgram|cognitiveserv
 /** The fixture's own words (conv_01), which the browser's microphone plays on a loop. */
 const FIXTURE_WORDS = FILLER_SENTENCES.find((s) => s.id === 'conv_01')!.transcript;
 
-/** The browser's own network log: addresses only, no bodies. Read once for a count, then removed; never uploaded. */
-const NET_LOG = join(tmpdir(), `r8-net-log-${process.pid}.json`);
+/** The browser's own network log: metadata only, in a folder only this run can read, counted once, then removed. Never uploaded or printed. */
+const NET_LOG_DIR = join(tmpdir(), `r8-net-log-${process.pid}`);
+const NET_LOG = join(NET_LOG_DIR, 'net.json');
+const dropNetLog = () => rmSync(NET_LOG_DIR, { recursive: true, force: true });
 
 /** What the Focus take types. None of it is in the recording, so a Focus field can only hold exactly these. */
 const FOCUS_GOAL = 'Weekly garden volunteers';
@@ -91,7 +93,7 @@ test.use({
     video: 'off',
     screenshot: 'off',
     launchOptions: {
-        args: [...AUDIO_ARGS, ...RWT_BROWSER_IDENTITY_ARGS, `--log-net-log=${NET_LOG}`, '--disable-gpu', '--disable-webgpu', `--use-file-for-fake-audio-capture=${FILLER_CONV_01_AUDIO}`],
+        args: [...AUDIO_ARGS, ...RWT_BROWSER_IDENTITY_ARGS, ...netLogArgs(NET_LOG), '--disable-gpu', '--disable-webgpu', `--use-file-for-fake-audio-capture=${FILLER_CONV_01_AUDIO}`],
     },
 });
 
@@ -101,7 +103,8 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
 
     test.beforeAll(() => { assertPreconditions(); }); // fail closed, never skip
 
-    test.afterAll(() => { rmSync(NET_LOG, { force: true }); });
+    test.beforeAll(() => { mkdirSync(NET_LOG_DIR, { mode: 0o700 }); process.once('exit', dropNetLog); });
+    test.afterAll(dropNetLog);
 
     test.afterEach(async () => {
         // P1.3 — UID-scoped, fail-closed cleanup, now the SHARED implementation so this proof and the
@@ -446,7 +449,8 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
 
         await test.step('R8 — no page or worker opened a WebTransport in the whole run', async () => {
             await browser.close(); // the log is complete only then
-            expect(webTransportsIn(NET_LOG), 'WebTransport connections in the browser network log').toBe(0);
+            const opened = ((): number => { try { return webTransportsIn(NET_LOG); } finally { dropNetLog(); } })();
+            expect(opened, 'WebTransport connections in the browser network log').toBe(0);
         });
     });
 });
