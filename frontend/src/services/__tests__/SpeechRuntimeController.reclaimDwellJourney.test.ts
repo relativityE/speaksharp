@@ -53,6 +53,7 @@ vi.mock('@/services/progress/recordProgress', () => ({ wireProgressEvaluationOnS
 import { SpeechRuntimeController } from '@/services/SpeechRuntimeController';
 import { saveSessionRecoveryDraft, getRecoverableDraftForUser } from '@/services/sessionRecoveryDraft';
 import { completeSession, deleteUnsavedSession } from '@/lib/storage';
+import { setCurrentLogin } from '@/services/loginSessionLog';
 import { NEXT_ACTION_TEMPLATE_VERSION } from '@/contracts/nextActionSignal';
 
 const IDLE_RECLAMATION_MS = 5 * 60 * 1000;
@@ -120,6 +121,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         priv.isEngineReady = true;
         priv.service = fakeService as never;
         priv.capturedUserId = USER;
+        setCurrentLogin(USER, 1);
 
         // The server: attestation terminal-attributed, the Progress write accepted. Everything the
         // journey is about — the retry slot surviving a dwell — is real.
@@ -129,6 +131,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
     });
 
     afterEach(() => {
+        setCurrentLogin(null, null);
         controller.reset('manual');
         vi.clearAllTimers();
         vi.useRealTimers();
@@ -171,6 +174,22 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         expect(completeSession).toHaveBeenLastCalledWith(SESSION, expect.objectContaining({ status: 'failed' }));
         expect(controller.pendingResolutionKind()).toBe('full_save');
 
+        // The account changes while the mark is in flight. The delete still runs; as the other account it removes nothing,
+        // and "not found" would prove nothing. Either way no discard is claimed, and the draft waits for its owner.
+        const switchAccount = () => {
+            setCurrentLogin('user-other', 2);
+            controller.retireRehydratedRecoveryFor(USER);
+        };
+        for (const answer of [{ success: true }, { success: false, sessionNotFound: true as const }]) {
+            vi.mocked(deleteUnsavedSession).mockClear().mockResolvedValueOnce(false);
+            vi.mocked(completeSession).mockImplementationOnce(async () => { switchAccount(); return answer; });
+            await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'retryable', sessionId: SESSION });
+            expect(deleteUnsavedSession).toHaveBeenCalledTimes(answer.success ? 1 : 0);
+            expect(getRecoverableDraftForUser(USER)?.sessionId).toBe(SESSION);
+            setCurrentLogin(USER, 1);
+            expect(controller.rehydrateUnresolvedRecording(USER)).toBe(true);
+        }
+
         vi.mocked(completeSession).mockImplementation(async (_id, options) => ({
             // A never-saved row has no existing filler map. The real RPC rejects null, not measured zero.
             success: options?.metrics?.fillerCounts != null,
@@ -196,6 +215,21 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         // Resolve it (the user retried successfully), then let the next window elapse.
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
         expect(controller.isEngineSelectionLocked()).toBe(false);
+
+        // Another take's Discard settles just as the account changes: the next account's own recovery is left alone.
+        writeFinalizedDraft();
+        expect(controller.rehydrateUnresolvedRecording(USER)).toBe(true);
+        const slots = controller as unknown as { pendingFullSaveRetry: { sessionId: string } | null };
+        vi.mocked(deleteUnsavedSession).mockImplementationOnce(async () => {
+            setCurrentLogin('user-other', 2);
+            controller.retireRehydratedRecoveryFor(USER);
+            slots.pendingFullSaveRetry = { sessionId: 'sess-other' };
+            return true;
+        });
+        await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'discarded', sessionId: SESSION });
+        expect(slots.pendingFullSaveRetry?.sessionId).toBe('sess-other');
+        expect(getRecoverableDraftForUser(USER)).toBeNull();
+        slots.pendingFullSaveRetry = null;
 
         await vi.advanceTimersByTimeAsync(IDLE_RECLAMATION_MS + 1000);
         expect(fakeService.destroy, 'reclamation is deferred, never disabled').toHaveBeenCalledTimes(1);

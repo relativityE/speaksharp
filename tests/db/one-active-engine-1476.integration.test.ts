@@ -266,9 +266,35 @@ describe('#1476 — one account, one authorized active engine (server fence)', (
         // while it is unsaved (storage.ts deleteUnsavedSession): the late save then finds nothing, and a saved row is kept.
         const old = async () => (await d.query<{ id: string }>(
             `INSERT INTO public.sessions (user_id, status, duration) VALUES ($1, 'failed', 60) RETURNING id`, [U])).rows[0].id;
-        const deleteUnsaved = async (row: string) =>
-            (await d.query(`DELETE FROM public.sessions WHERE id = $1 AND status <> 'completed' RETURNING id`, [row])).rows.length;
+        // Run as the browser's role, under Production's own read and delete policies for this table.
+        const sql = (file: string, from: string, to: string) => {
+            const text = M(file);
+            const start = text.indexOf(from);
+            expect(start, `${from} is in ${file}`).toBeGreaterThan(-1);
+            return text.slice(start, text.indexOf(to, start) + to.length);
+        };
+        const wall = '20261114170000_payment_wall_product_access_1863.sql';
+        await d.exec(`
+            ${sql(wall, 'CREATE OR REPLACE FUNCTION public.account_has_product_access', '$$;')}
+            ${sql(wall, 'CREATE OR REPLACE FUNCTION public.current_account_has_product_access', '$$;')}
+            ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
+            ${sql(wall, 'CREATE POLICY "Users can read own sessions"', ';')}
+            ${sql('20260812041000_trial_expiry_fail_closed_1282.sql', 'CREATE POLICY "Users can delete own sessions"', ';')}
+            GRANT USAGE ON SCHEMA auth, public TO authenticated;
+            GRANT SELECT, DELETE ON public.sessions TO authenticated;`);
+        const deleteUnsaved = async (row: string, user = U) => {
+            await as(d, user);
+            await d.exec('SET ROLE authenticated');
+            try {
+                return (await d.query(`DELETE FROM public.sessions WHERE id = $1 AND status <> 'completed' RETURNING id`, [row])).rows.length;
+            } finally {
+                await d.exec('RESET ROLE');
+                await as(d, U);
+            }
+        };
         const [discarded, saved] = [await old(), await old()];
+        expect(await deleteUnsaved(discarded, OTHER_USER), 'another account deletes nothing').toBe(0);
+        expect((await statusOf(d, discarded)).status).toBe('failed');
         expect(await deleteUnsaved(discarded)).toBe(1);
         expect((await d.query<{ r: J }>(`SELECT public.complete_session_v2($1::uuid, 'completed', 60) AS r`, [discarded])).rows[0].r)
             .toMatchObject({ success: false, error: 'session_not_found' });

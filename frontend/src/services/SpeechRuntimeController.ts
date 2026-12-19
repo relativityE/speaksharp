@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import { currentLogin, publishConfirmedSave, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
+import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease } from './recordingLease';
 import { analyticsBuffer } from './AnalyticsBuffer';
 import { captureRecordingSubject, sanitizeRecordingSubject, type RecordingSubject } from './telemetry/recordingSubject';
@@ -2064,6 +2064,14 @@ export class SpeechRuntimeController {
         const discardSlot = this.pendingDiscardSettlement;
         const discardAuthority = this.captureStopAuthority(this.lifecycleVersion, this.service, sessionId);
         const discardToken = { cancelled: false, version: discardAuthority.lifecycleVersion };
+        // The account can change while the server answers, and that retires or replaces the slots below. What this take
+        // needs, and whose it is, are therefore fixed here, before the first await.
+        const mayPredateWriteFence = this.pendingFullSaveRetry?.mayPredateWriteFence === true;
+        const epoch = authEpoch();
+        const rehydratedFor = this.rehydratedFor;
+        const ownerUnchanged = () => authEpoch() === epoch && this.rehydratedFor === rehydratedFor;
+        // Under another login the server cannot see this row, so its "not found" would prove nothing.
+        if (mayPredateWriteFence && currentOwnerId() !== rehydratedFor) return { outcome: 'retryable', sessionId };
 
         if (sessionId) {
             let marked = false;
@@ -2075,8 +2083,8 @@ export class SpeechRuntimeController {
                 marked = Boolean(res?.success);
                 // Nothing refuses a late save of a row older than the fence, even after a reload. Deleting the unsaved row
                 // does; a row whose save landed first is kept and stays retryable.
-                if (this.pendingFullSaveRetry?.mayPredateWriteFence) {
-                    marked = res?.sessionNotFound === true || (marked && await deleteUnsavedSession(sessionId));
+                if (mayPredateWriteFence) {
+                    marked = marked ? await deleteUnsavedSession(sessionId) : res?.sessionNotFound === true && ownerUnchanged();
                 }
             } catch (e) {
                 logger.warn({ e, sessionId }, '[controller] discard: marking the session failed threw (#1033 6)');
@@ -2094,9 +2102,13 @@ export class SpeechRuntimeController {
             clearSessionRecoveryDraft();
         }
 
+        if (discardSlot && sessionId === discardSlot.sessionId) clearUnsettledDiscardRecord(discardSlot.ownerId, discardSlot.sessionId);
+        // This take is settled on the server. The shared state now belongs to another account or take: leave it alone.
+        const heldByAnotherTake = [this.pendingFullSaveRetry, this.pendingAttributionRetry, this.pendingDiscardSettlement]
+            .some(slot => slot && slot.sessionId !== sessionId);
+        if (!ownerUnchanged() || heldByAnotherTake) return { outcome: 'discarded', sessionId };
         this.pendingFullSaveRetry = null;
         this.pendingAttributionRetry = null;
-        if (discardSlot && sessionId === discardSlot.sessionId) clearUnsettledDiscardRecord(discardSlot.ownerId, discardSlot.sessionId);
         if (discardSlot && this.pendingDiscardSettlement === discardSlot) this.retireDiscardWarning(discardSlot);
         this.pendingDiscardSettlement = null;
         this.retireObjectiveBriefAfterSettlement(recoveryContext, () => this.stopStillOwnsSharedState(discardAuthority, discardToken));
