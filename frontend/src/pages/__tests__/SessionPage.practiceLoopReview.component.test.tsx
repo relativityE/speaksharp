@@ -17,7 +17,11 @@ import { validateDisplayedTarget } from '@/services/progress/repeatPracticeTarge
 import { grantPracticePrivacy } from '../../../tests/test-utils/practicePrivacy';
 
 // #1835: these suites cover the coaching / transcript path as it runs once the owner has opted in.
-beforeEach(() => { grantPracticePrivacy(); });
+beforeEach(() => {
+    // Each test is a fresh tab; same-tab reloads inside a test keep the pending marker.
+    sessionStorage.clear();
+    grantPracticePrivacy();
+});
 
 /** #1538 Codex P1 r4118176188: every coaching request declares the closed capability. */
 const ACCEPTED_COACHING_VERSIONS = ['gemini_coaching_v1', 'gemini_coaching_focus_v1'];
@@ -43,6 +47,11 @@ type CoachingBody = { sessionId: string; diagnostic_request_id: string; diagnost
 
 vi.mock('@/hooks/useSessionLifecycle', () => ({ useSessionLifecycle: vi.fn() }));
 vi.mock('@/hooks/useUnresolvedRecovery', () => ({ useUnresolvedRecovery: vi.fn() }));
+// These review tests do not run transcription.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/lib/supabaseClient');
 // Readiness is the SERVER's transcript state (#1422 P2), so the saved-session read is part of the
 // journey now — not an incidental dependency. `getSessionById` is the one place it comes from.

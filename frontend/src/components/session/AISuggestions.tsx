@@ -219,40 +219,16 @@ const readClosedFailure = async (err: unknown): Promise<{
  *
  * `unavailable` is the provider/5xx answer, and the edge function consumes a quota slot BEFORE it calls the
  * provider. Re-entering the whole function therefore spends a second slot on one generation action, and if the
- * first attempt took the user's last slot the retry comes back 429 — which this file maps to `rate_limited` and
- * reports as a limit the user never reached, hiding the outage that actually happened. The provider retry now
- * lives inside the edge function, behind that single consumption (`AI_PROVIDER_ATTEMPTS`), so a provider blip is
- * still absorbed and costs nothing; by the time the client sees `unavailable` the provider has already been asked
- * twice and a third ask can only charge again.
- *
- * `network` stays recoverable. It is the one failure with no response at all, so it carries no quota receipt to
- * double, and it is usually the client's own connection rather than anything we did.
- *
- * `invalid_response` is terminal too. The edge function answers 200 only after it has persisted and read back the
- * exact review, so a malformed 200 is a contract violation, not a provider or network blip. Another attempt re-reads
- * the same stored value.
- */
-/**
- * #1258 punch list D3 — the MANUAL Try again policy (PM disposition 6045315752). Separate from TERMINAL_REASONS, which
- * governs only the automatic retry. A press cannot change these answers, so no futile button is offered: service setup,
- * the request rate limit, an account without access, a saved session that was not found (404), and a session without an
- * available transcript (409). `unavailable`, `invalid_response` and `network` keep an explicit Try again.
+ * first attempt took the user's last slot the retry comes back 429, hiding what actually happened.
+ * Provider retry and fallback stay inside one Edge request and one quota admission. An absent browser
+ * response is not evidence that no work was accepted. Only the explicit pre-provider 425 below is
+ * safe to try again automatically.
  */
 const NO_MANUAL_RETRY_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = new Set<PracticeLoopReviewFailureReason>([
   'service_configuration', 'rate_limited', 'access_denied', 'not_found', 'transcript_unavailable',
 ]);
 
-const TERMINAL_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = new Set<PracticeLoopReviewFailureReason>([
-  'service_configuration', 'access_denied', 'rate_limited', 'not_found', 'transcript_unavailable', 'invalid_response',
-  'unavailable',
-]);
-
-/**
- * #1258 — how many times a `425 focus_results_pending` answer is waited out. The server sends it BEFORE quota or any
- * provider call when a Focus Points take's saved point results have not landed yet (a brief read lag after the save),
- * so waiting costs nothing and does not use one of the two lifecycle attempts. Bounded: after these waits the answer
- * is the ordinary terminal "unavailable", with the manual retry.
- */
+/** Focus results and model readiness can return 425 before any quota or provider call. */
 export const FOCUS_RESULTS_PENDING_WAITS = 3;
 
 /** #1473 — the bounded backoff before the single automatic retry of a recoverable failure. */
@@ -317,7 +293,65 @@ const getSafeAiSuggestionError = (
  * why it was not shown. Each request now reports content-free stages under its own diagnostic ids and the ORIGIN
  * journey/boot/recording attempt captured when it started, plus exactly one terminal `ended` with a closed reason.
  */
-const COACHING_LIFECYCLE_TIMEOUT_MS = 60_000; // the Edge provider budget (45 s) plus a transport allowance — not an abort
+const COACHING_LIFECYCLE_TIMEOUT_MS = 60_000; // the Edge provider budget (45 s) plus a transport allowance
+const SAVED_REVIEW_CHECK_TIMEOUT_MS = 8_000;
+// Only the Edge function's structured, terminal decisions may unlock an explicit retry after a 5xx.
+// A gateway error, or a write/authority outcome that the Edge could not confirm, is not one of those decisions.
+const EDGE_TERMINAL_REVIEW_REASONS = new Set([
+  'profile_unavailable', 'focus_context_unavailable', 'entitlement_unavailable', 'service_configuration',
+  'coaching_model_backoff', 'consent_unavailable',
+  'provider_http_4xx', 'provider_http_5xx', 'provider_transport', 'provider_timeout',
+  'provider_malformed_response', 'missing_text', 'invalid_shape', 'over_character_ceiling', 'missing_model_version',
+]);
+const AMBIGUOUS_REVIEW_MESSAGE = "Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.";
+const pendingInMemory = new Map<string, string | null>();
+const pendingKey = (ownerId: string, takeId: string): string => `coaching-pending:${ownerId}:${takeId}`;
+const writeCoachingMarker = (key: string, marker: string | null): void => {
+  try {
+    if (marker === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, marker);
+    pendingInMemory.delete(key);
+  } catch {
+    pendingInMemory.set(key, marker);
+  }
+};
+const RATE_LIMIT_REFUSAL = 'refused:rate_limited';
+const utcQuotaDay = (): string => new Date().toISOString().slice(0, 10);
+const serializeCoachingRefusal = (reason: PracticeLoopReviewFailureReason): string =>
+  reason === 'rate_limited' ? `${RATE_LIMIT_REFUSAL}:${utcQuotaDay()}` : `refused:${reason}`;
+
+const readCoachingMarker = (key: string): string | null => {
+  let marker: string | null = null;
+  if (pendingInMemory.has(key)) marker = pendingInMemory.get(key) ?? null;
+  else { try { marker = sessionStorage.getItem(key); } catch { return null; } }
+
+  const quotaDay = /^refused:rate_limited:(\d{4}-\d{2}-\d{2})$/.exec(marker ?? '')?.[1];
+  if (quotaDay && quotaDay >= utcQuotaDay()) return RATE_LIMIT_REFUSAL;
+  // A stale or undated rate-limit marker is a known refusal, not an unanswered request. Only the server
+  // decides whether the quota is now available. Never expire an unknown outcome or another refusal here.
+  if (quotaDay || marker === RATE_LIMIT_REFUSAL) {
+    writeCoachingMarker(key, null);
+    return null;
+  }
+  return marker;
+};
+const settleCoachingMarker = (key: string, attempt: string, marker: string | null): boolean => {
+  if (readCoachingMarker(key) !== attempt) return false;
+  writeCoachingMarker(key, marker);
+  return true;
+};
+// Store only a closed status code, not raw errors or coaching content, across card remounts.
+const rememberedCoachingRefusal = (marker: string | null): SafeSuggestionError | null => {
+  switch (marker) {
+    case 'refused:rate_limited': return getSafeAiSuggestionError({ context: { status: 429 } });
+    case 'refused:access_denied': return getSafeAiSuggestionError({ context: { status: 403 } });
+    case 'refused:transcript_unavailable': return getSafeAiSuggestionError({ context: { status: 409 } });
+    case 'refused:not_found': return getSafeAiSuggestionError({ context: { status: 404 } });
+    case 'refused:service_configuration': return getSafeAiSuggestionError({ context: { status: 503 } }, SERVICE_CONFIGURATION_CODE);
+    case 'refused:unavailable': return { reason: 'unavailable', message: UNAVAILABLE_MESSAGE };
+    default: return null;
+  }
+};
 interface CoachingLifecycle {
   requestId: string | null;
   attemptId: string | null;
@@ -379,6 +413,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   }));
   /** #1258 D3: the closed reason behind the failure on screen, so a terminal reason renders without Try again. */
   const [failureReasonFor, setFailureReasonFor] = useState<{ sessionId: string; reason: PracticeLoopReviewFailureReason } | null>(null);
+  const [verifySavedFor, setVerifySavedFor] = useState<string | null>(null);
+  const savedCheckRef = useRef<{ take: string; generation: number; source: CoachingLifecycle | null; pending: boolean } | null>(null);
 
   // A route change can reuse this component instance. Render the new session's persisted value
   // immediately and invalidate every request captured for the previous session.
@@ -648,13 +684,93 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     }, 0);
   }, [sessionId]);
 
-  const fetchSuggestions = useCallback(async () => {
+  const showAmbiguousReview = useCallback((takeId: string) => {
+    setView({ sessionId: takeId, suggestions: null, isLoading: false, error: AMBIGUOUS_REVIEW_MESSAGE, retrying: false });
+    setFailureReasonFor({ sessionId: takeId, reason: 'unavailable' });
+    setVerifySavedFor(takeId);
+  }, []);
+
+  const showKnownRefusal = useCallback((take: string, refusal: SafeSuggestionError) => {
+    setVerifySavedFor(null);
+    setFailureReasonFor({ sessionId: take, reason: refusal.reason });
+    setView({ sessionId: take, suggestions: null, isLoading: false, error: refusal.message, retrying: false });
+  }, []);
+
+  const checkSavedReview = useCallback(async () => {
+    if (!reviewReady || !sessionId || (savedCheckRef.current?.pending && savedCheckRef.current.generation === requestGenerationRef.current)) return;
+    const consent = captureCoachingConsent();
+    if (!consent) return;
+    const take = sessionId;
+    const key = pendingKey(consent.ownerId, take);
+    const refusal = rememberedCoachingRefusal(readCoachingMarker(key));
+    if (refusal) { showKnownRefusal(take, refusal); return; }
+    const generation = ++requestGenerationRef.current;
+    const check = { take, generation, source: lifecycleRef.current, pending: true };
+    savedCheckRef.current = check;
+    const current = () => mountedRef.current && activeSessionRef.current === take && requestGenerationRef.current === generation
+      && usePracticePrivacyStore.getState().ownerId === consent.ownerId;
+    setView({ sessionId: take, suggestions: null, isLoading: true, error: null, retrying: false });
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // This authenticated RLS read selects only the bound take id and its saved review. Absence cannot prove
+      // the earlier generation or quota operation did not start; this path never calls the generation endpoint.
+      const read = getSupabaseClient().from('sessions').select('id, ai_suggestions')
+        .eq('id', take).abortSignal(abort.signal).maybeSingle();
+      const deadline = new Promise<null>((resolve) => {
+        timer = setTimeout(() => { resolve(null); abort.abort(); }, SAVED_REVIEW_CHECK_TIMEOUT_MS);
+      });
+      const reply = await Promise.race([read, deadline]);
+      if (!current()) return;
+      if (!coachingConsentStillHolds(consent)) {
+        setView({ sessionId: take, suggestions: null, isLoading: false, error: null, retrying: false });
+        setRevokedFor(take);
+        return;
+      }
+      const saved = reply && !reply.error && reply.data?.id === take ? parseAISuggestions(reply.data.ai_suggestions, product) : null;
+      if (!saved) {
+        const known = rememberedCoachingRefusal(readCoachingMarker(key));
+        if (known) showKnownRefusal(take, known);
+        else showAmbiguousReview(take);
+        return;
+      }
+      writeCoachingMarker(key, null);
+      setView({ sessionId: take, suggestions: saved, isLoading: false, error: null, retrying: false });
+      setVerifySavedFor(null);
+      setFailureReasonFor(null);
+    } catch {
+      if (current()) {
+        if (coachingConsentStillHolds(consent)) {
+          const known = rememberedCoachingRefusal(readCoachingMarker(key));
+          if (known) showKnownRefusal(take, known);
+          else showAmbiguousReview(take);
+        } else {
+          setView({ sessionId: take, suggestions: null, isLoading: false, error: null, retrying: false });
+          setRevokedFor(take);
+        }
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (savedCheckRef.current === check) check.pending = false;
+    }
+  }, [reviewReady, sessionId, product, showAmbiguousReview, showKnownRefusal]);
+
+  const fetchSuggestions = useCallback(async (explicitRetry = false) => {
     if (!reviewReady || !sessionId) return;
     // #1835 — no fresh request unless THIS owner's recorded choice allows coaching now. The token is checked again before
     // every attempt and before a result is shown, so a turn-off while the request runs drops its answer.
     const consent = captureCoachingConsent();
     if (!consent) return;
     const requestSessionId = sessionId;
+    const key = pendingKey(consent.ownerId, requestSessionId);
+    const marker = readCoachingMarker(key);
+    const refusal = rememberedCoachingRefusal(marker);
+    if (refusal && (!explicitRetry || NO_MANUAL_RETRY_REASONS.has(refusal.reason))) {
+      showKnownRefusal(requestSessionId, refusal);
+      return;
+    }
+    if (marker !== null && !refusal) { showAmbiguousReview(requestSessionId); return; }
+    setVerifySavedFor(null);
     setRevokedFor(null);
     const requestGeneration = requestGenerationRef.current + 1;
     requestGenerationRef.current = requestGeneration;
@@ -688,17 +804,13 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     /**
      * #1473 — ONE BOUNDED LIFECYCLE PER REQUEST (the automatic first request, or one manual press).
      *
-     * At most two attempts. A TERMINAL failure (service configuration, access, quota, not found, no transcript, an
-     * invalid response) ends the lifecycle at once: another attempt cannot change it, and a self-retrying request
-     * against it is a loop the user cannot escape. A RECOVERABLE failure (network, provider/5xx) gets exactly one
-     * automatic retry after a bounded backoff; while it waits, the failure stays visible and no attempt is claimed
-     * to be active. Exhaustion is terminal. Exactly one terminal outcome is reported per lifecycle.
-     *
-     * #1422 — A SUPERSEDED REQUEST REPORTS NOTHING AND RENDERS NOTHING: every outcome is checked against the current
-     * request first, so a late answer for session A never counts or shows after the user moved to session B.
+     * The only automatic re-entry is an explicit 425 before any generation or quota admission. An answer
+     * with unknown delivery is not a new generation opportunity. Every visible outcome belongs to this
+     * exact session and request generation.
      */
     let pendingWaits = 0;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
+    for (;;) {
+      const attempt = 1;
       const diagnosticAttemptId = createCoachingDiagnosticId();
       const attemptStartedAt = performance.now();
       lifecycle.attemptId = diagnosticAttemptId;
@@ -717,17 +829,32 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       }
       lifecycle.abort = typeof AbortController === 'undefined' ? null : new AbortController();
       lifecycleStage(lifecycle, 'requested');
-      // Not an abort: if the invoke has not settled within the client allowance the lifecycle ends `timeout`, and a late
-      // answer is still reported as received below.
+      // The browser may reload or leave before learning what the Edge accepted. Keep this take blocked in
+      // this tab until a known response (or an exact persisted review) proves how to proceed.
+      const pendingAttempt = `pending:${diagnosticAttemptId ?? `${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`}`;
+      writeCoachingMarker(key, pendingAttempt);
+      let timedOut = false;
       if (lifecycle.watchdog) clearTimeout(lifecycle.watchdog);
-      lifecycle.watchdog = setTimeout(() => endLifecycle(lifecycle, 'timeout'), COACHING_LIFECYCLE_TIMEOUT_MS);
+      lifecycle.watchdog = setTimeout(() => {
+        timedOut = true;
+        endLifecycle(lifecycle, 'timeout');
+        // Do not abort accepted work just because the user needs an honest, actionable UI deadline.
+        if (!isCurrentRequest()) return;
+        if (coachingConsentStillHolds(consent)) showAmbiguousReview(requestSessionId);
+        else {
+          setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: false });
+          setRevokedFor(requestSessionId);
+        }
+      }, COACHING_LIFECYCLE_TIMEOUT_MS);
       let serverDiagnostic: Record<string, unknown> | null = null;
       setView({ sessionId: requestSessionId, suggestions: null, isLoading: true, error: null, retrying: false });
       setFailureReasonFor(null);
       let failure: SafeSuggestionError;
+      let invoked = false;
       try {
         const supabase = getSupabaseClient();
         if (!supabase) throw new Error("Supabase client not available");
+        invoked = true;
         const { data, error: invokeError } = await supabase.functions.invoke('get-ai-suggestions', {
           ...(lifecycle.abort ? { signal: lifecycle.abort.signal } : {}),
           // The edge function loads transcript and measurements from this authenticated saved session.
@@ -746,7 +873,6 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           },
         });
 
-        if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         lifecycle.abort = null; // settled: nothing is in flight any more, so a later route exit aborts nothing
         // Sam (#1657 review): a response is RECEIVED only when one arrived. An HTTP error response (FunctionsHttpError /
         // FunctionsRelayError) is a received response; a FunctionsFetchError means the browser got no response at all.
@@ -754,17 +880,14 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         const noResponse = Boolean(invokeError) && isTransportFailure(invokeError) && errorStatus(invokeError) === null;
         lifecycleStage(lifecycle, noResponse ? 'transport_failed' : 'response_received');
         serverDiagnostic = await readServerDiagnostic(data);
-
+        if (timedOut && !invokeError) return;
+        if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         if (invokeError) {
           throw invokeError;
         }
 
-        // The function itself might return an error in its body
-        if (data?.error) {
-          throw new Error(data.error);
-        }
-
-        const persistedSuggestions = parseAISuggestions(data?.suggestions, product);
+        const persistedSuggestions = data?.error ? null : parseAISuggestions(data?.suggestions, product);
+        if (persistedSuggestions) settleCoachingMarker(key, pendingAttempt, null);
         lifecycleStage(lifecycle, 'response_parsed', { parseValid: Boolean(persistedSuggestions) });
         // #1835 — a late answer after a turn-off (or a re-recorded choice, or another owner) is dropped, not shown.
         if (persistedSuggestions && !coachingConsentStillHolds(consent)) {
@@ -800,20 +923,81 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         }
         failure = { reason: 'invalid_response', message: UNAVAILABLE_MESSAGE };
       } catch (err: unknown) {
-        if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         lifecycle.abort = null;
-        serverDiagnostic = await readServerDiagnostic(err);
+        const [diagnostic, closedFailure] = await Promise.all([readServerDiagnostic(err), readClosedFailure(err)]);
+        serverDiagnostic = diagnostic;
+        if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
+        const status = errorStatus(err);
+        const knownPreProviderWait = status === 425 && serverDiagnostic?.status === 425
+          && (serverDiagnostic.reason === 'focus_results_pending' || serverDiagnostic.reason === 'coaching_model_pending');
+        const trustedEdgeFailure = status !== null && serverDiagnostic?.status === status
+          && ((typeof serverDiagnostic.reason === 'string' && EDGE_TERMINAL_REVIEW_REASONS.has(serverDiagnostic.reason))
+            || (status === 503 && closedFailure.code === CONSENT_UNAVAILABLE_CODE));
+        // A missing or untrusted response may arrive after the server accepted the request. A proxy status
+        // alone is not an authoritative refusal. A local failure before invocation did not send anything.
+        const noVerdict = invoked && (status === null || status === 408 || status === 504
+          || (err as { name?: unknown } | null)?.name === 'FunctionsRelayError'
+          || (status === 425 && !knownPreProviderWait) || (status >= 500 && !trustedEdgeFailure));
+        const definitiveRefusal = !invoked || status === 401 || status === 403 || status === 404
+          || status === 409 || status === 429 || trustedEdgeFailure || knownPreProviderWait;
+        if (timedOut) {
+          // A relay failure or missing verdict cannot prove what the original invocation did.
+          const check = savedCheckRef.current;
+          // A read-only check cannot supersede the invocation's final decision. A newer invocation,
+          // another take/owner, expired consent, or a completed saved-review read can.
+          const onlyReadIntervened = check?.source === lifecycle && check.take === requestSessionId
+            && check.generation === requestGenerationRef.current;
+          if (!noVerdict && definitiveRefusal) {
+            const finalFailure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
+            // Settle this take's exact request even if its old card unmounted. The next mount
+            // shows the known refusal rather than automatically sending another generation.
+            const settled = settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal(finalFailure.reason));
+            if (settled && (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
+              && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent)) {
+              ++requestGenerationRef.current; // Discard an in-flight read's older 'not found' answer.
+              showKnownRefusal(requestSessionId, finalFailure);
+              if (status === 403 && closedFailure.code === CONSENT_REQUIRED_CODE) void loadPracticePrivacy(consent.ownerId);
+            }
+          }
+          return; // No automatic resend and no second terminal telemetry result.
+        }
+        if (noVerdict) {
+          const reason = status === null ? 'network' : 'unavailable';
+          trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
+            requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
+            outcome: isCurrentRequest() ? (status === null ? 'network_failure' : 'failure') : 'superseded', reason,
+            totalMs: performance.now() - attemptStartedAt, product,
+          }));
+          endLifecycle(lifecycle, isCurrentRequest() ? 'failed' : notCurrentReason());
+          if (isCurrentRequest()) {
+            if (coachingConsentStillHolds(consent)) {
+              trackPracticeLoopReviewFailed(reason);
+              showAmbiguousReview(requestSessionId);
+            } else {
+              setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: false });
+              setRevokedFor(requestSessionId);
+            }
+          }
+          return;
+        }
         // Focus results or model readiness can be briefly pending before any quota or provider call.
-        // Both use the same bounded wait without consuming a lifecycle attempt.
-        if (errorStatus(err) === 425 && pendingWaits < FOCUS_RESULTS_PENDING_WAITS) {
+        // Only the still-current card can continue its bounded wait. For a replaced card, remember
+        // that this attempt never started generation so an explicit retry can be offered.
+        if (knownPreProviderWait && pendingWaits < FOCUS_RESULTS_PENDING_WAITS) {
+          if (!isCurrentRequest()) {
+            settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal('unavailable'));
+            endLifecycle(lifecycle, notCurrentReason());
+            return;
+          }
+          settleCoachingMarker(key, pendingAttempt, null);
           trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
             requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
             outcome: 'retrying', reason: serverDiagnostic?.reason === 'coaching_model_pending' ? 'coaching_model_pending' : 'focus_results_pending',
             totalMs: performance.now() - attemptStartedAt, product,
           }));
           pendingWaits += 1;
-          if (!isCurrentRequest()) { endLifecycle(lifecycle, notCurrentReason()); return; }
           lifecycle.waitingRetry = true;
+          setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: true });
           const proceed = await new Promise<boolean>((resolve) => {
             retryTimerRef.current = setTimeout(() => {
               retryTimerRef.current = null;
@@ -821,12 +1005,16 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
             }, retryBackoffMs);
           });
           if (!proceed) { endLifecycle(lifecycle, notCurrentReason()); return; }
-          attempt -= 1;
           continue;
         }
         logger.error({ err }, "Error fetching AI suggestions:");
-        const closedFailure = await readClosedFailure(err);
         failure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
+        if (isCurrentRequest()) settleCoachingMarker(key, pendingAttempt, null);
+        else if (definitiveRefusal) {
+          // A remounted card cannot see this invocation's state. Carry only its exact refusal
+          // forward so a read-only check can offer an explicit retry without automatically resending.
+          settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal(failure.reason));
+        }
         // Decoding can outlive this request or account. Only the current request's still-current
         // consent may trigger a refresh; loadPracticePrivacy also switches owners for AuthProvider.
         if (closedFailure.code === CONSENT_REQUIRED_CODE && errorStatus(err) === 403
@@ -844,33 +1032,27 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         return;
       }
 
-      const shouldRetry = attempt === 1 && !TERMINAL_REASONS.has(failure.reason);
       trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
         requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
-        outcome: shouldRetry ? 'retrying' : failure.reason === 'network' ? 'network_failure' : 'failure',
-        reason: failure.reason, totalMs: performance.now() - attemptStartedAt, product,
+        outcome: 'failure', reason: failure.reason, totalMs: performance.now() - attemptStartedAt, product,
       }));
-
-      if (shouldRetry) {
-        setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: failure.message, retrying: true });
-        lifecycle.waitingRetry = true;
-        const proceed = await new Promise<boolean>((resolve) => {
-          retryTimerRef.current = setTimeout(() => {
-            retryTimerRef.current = null;
-            resolve(isCurrentRequest());
-          }, retryBackoffMs);
-        });
-        if (!proceed) { endLifecycle(lifecycle, notCurrentReason()); return; }
-        continue;
-      }
 
       trackPracticeLoopReviewFailed(failure.reason);
       endLifecycle(lifecycle, failure.reason === 'invalid_response' ? 'invalid_response' : 'failed');
+      if (failure.reason === 'invalid_response') {
+        // The endpoint may already have persisted a review even though the client cannot decode the reply.
+        if (coachingConsentStillHolds(consent)) showAmbiguousReview(requestSessionId);
+        else {
+          setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: false });
+          setRevokedFor(requestSessionId);
+        }
+        return;
+      }
       setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: failure.message, retrying: false });
       setFailureReasonFor({ sessionId: requestSessionId, reason: failure.reason });
       return;
     }
-  }, [reviewReady, sessionId, retryBackoffMs, product]);
+  }, [reviewReady, sessionId, retryBackoffMs, product, showAmbiguousReview, showKnownRefusal]);
 
   useEffect(() => {
     if (!reviewReady || !sessionId) return;
@@ -1023,7 +1205,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       {!offBand && stillComing && inFlight && (
         <div data-testid="ai-suggestions-still-coming">
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
-            Your review is on its way.
+            {verifySavedFor === sessionId ? 'Checking for your saved review…' : 'Your review is on its way.'}
           </p>
           {reviewReady && (
             <p className="mt-2 text-[14px] font-semibold text-ink-muted" data-testid="ai-suggestions-saved-assurance">
@@ -1053,12 +1235,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           {manualRetryOffered && (
             <button
               type="button"
-              onClick={() => { void fetchSuggestions(); }}
+              onClick={() => { void (verifySavedFor === sessionId ? checkSavedReview() : fetchSuggestions(true)); }}
               disabled={isLoading || retrying || !reviewReady}
               className="mt-3.5 inline-flex h-10 items-center rounded-lg border border-ink-muted px-4 text-[14px] font-extrabold text-ink-text disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signature focus-visible:ring-offset-2 focus-visible:ring-offset-ink"
               data-testid="ai-suggestions-retry"
             >
-              Try again
+              {verifySavedFor === sessionId ? 'Check for review' : 'Try again'}
             </button>
           )}
           <p className="mt-2 text-[12px] font-semibold text-ink-muted" data-testid="ai-suggestions-disclosure">

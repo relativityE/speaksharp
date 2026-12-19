@@ -19,6 +19,11 @@ import {
     type CardLocator, type CoachingFallbackObservation,
 } from '../live/helpers/rwtCoachingFallback';
 
+// These review tests do not run transcription.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/lib/supabaseClient');
 const invoke = vi.fn();
 
@@ -49,8 +54,8 @@ function domCard(root: Element): CardLocator & { reads: string[] } {
 const providerOutage = () => {
     const err = new Error('Edge Function returned a non-2xx status code') as Error & { name: string; context: unknown };
     err.name = 'FunctionsHttpError';
-    err.context = { status: 502, clone: () => ({ json: async () => ({ error: 'AI coaching could not be generated. Please try again.',
-        reason: 'provider_http_5xx', diagnostics: { provider_status: 503 } }) }) };
+    err.context = Response.json({ error: 'AI coaching could not be generated. Please try again.',
+        reason: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx', provider_status: 503 } }, { status: 502 });
     return { data: null, error: err };
 };
 const ok = { data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'State the ask first.' } }, error: null };

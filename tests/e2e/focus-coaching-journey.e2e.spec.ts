@@ -38,7 +38,7 @@ async function enableCoaching(page: Page, pending: number, version: 'gemini_coac
     (window as unknown as { __E2E_COACHING_1258__?: unknown }).__E2E_COACHING_1258__ = cfg;
   }, { pending, suggestions: { ...PAIR, version } });
 }
-type Shown = { stillComing: number; retry: number; pair: number };
+type Shown = { stillComing: number; retry: number; disabledRetry: number; pair: number };
 type Sent = { body: { sessionId?: string | null; product?: string; accepted_coaching_versions?: unknown } | null; shown: Shown };
 const requests = (page: Page): Promise<Sent[]> => page.evaluate(() =>
   ((window as unknown as { __E2E_COACHING_REQUESTS_1258__?: Sent[] }).__E2E_COACHING_REQUESTS_1258__ ?? []));
@@ -96,9 +96,9 @@ test.describe('RWT item 4 — Focus-aware coaching through the rendered review',
     for (const r of sent) expect(r.body?.accepted_coaching_versions).toEqual(['gemini_coaching_v1', 'gemini_coaching_focus_v1']);
 
     // PENDING, as rendered: at each re-ask (i.e. throughout each 425 wait) the card said coaching is still coming —
-    // never an error or a retry offer, and no pair yet.
+    // no enabled manual retry, and no pair yet.
     for (const i of [1, 2]) {
-      expect(sent[i].shown, `what the card showed during 425 wait ${i}`).toEqual({ stillComing: 1, retry: 0, pair: 0 });
+      expect(sent[i].shown, `what the card showed during 425 wait ${i}`).toEqual({ stillComing: 1, retry: 0, disabledRetry: 1, pair: 0 });
     }
   });
 

@@ -702,7 +702,7 @@ export async function setupE2EManifest(
           // function does before a Focus take's point results are saved), then the persisted pair; every request body
           // is recorded so a journey can assert what the client asked for.
           const coachingWin = window as unknown as {
-            __E2E_COACHING_1258__?: { pending?: number; suggestions?: unknown };
+            __E2E_COACHING_1258__?: { pending?: number; terminalProviderFailure?: boolean; suggestions?: unknown };
             __E2E_COACHING_REQUESTS_1258__?: unknown[];
           };
           if (name === 'get-ai-suggestions' && coachingWin.__E2E_COACHING_1258__) {
@@ -712,11 +712,25 @@ export async function setupE2EManifest(
             const shown = (id: string) => document.querySelectorAll(`[data-testid="${id}"]`).length;
             coachingWin.__E2E_COACHING_REQUESTS_1258__ = [...(coachingWin.__E2E_COACHING_REQUESTS_1258__ ?? []), {
               body: options?.body ?? null,
-              shown: { stillComing: shown('ai-suggestions-still-coming'), retry: shown('ai-suggestions-retry'), pair: shown('ai-suggestions-pair') },
+              shown: {
+                stillComing: shown('ai-suggestions-still-coming'),
+                retry: document.querySelectorAll('button[data-testid="ai-suggestions-retry"]:not(:disabled)').length,
+                disabledRetry: document.querySelectorAll('button[data-testid="ai-suggestions-retry"]:disabled').length,
+                pair: shown('ai-suggestions-pair'),
+              },
             }];
             if ((cfg.pending ?? 0) > 0) {
               cfg.pending = (cfg.pending ?? 0) - 1;
-              return { data: null, error: { name: 'FunctionsHttpError', message: 'focus_results_pending', context: { status: 425 } } };
+              const context = new Response(JSON.stringify({ code: 'focus_results_pending', diagnostics: { status: 425, reason: 'focus_results_pending' } }), {
+                status: 425, headers: { 'Content-Type': 'application/json' },
+              });
+              return { data: null, error: { name: 'FunctionsHttpError', message: 'Edge Function returned a non-2xx status code', context } };
+            }
+            if (cfg.terminalProviderFailure) {
+              const context = new Response(JSON.stringify({ reason: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx' } }), {
+                status: 502, headers: { 'Content-Type': 'application/json' },
+              });
+              return { data: null, error: { name: 'FunctionsHttpError', message: 'Edge Function returned a non-2xx status code', context } };
             }
             return { data: { suggestions: cfg.suggestions }, error: null };
           }
