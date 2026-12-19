@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { productFillerCount } from '../live/helpers/rwtFillerOracle';
+import { wordErrorRate } from '../evidence/werMetric';
 import {
     OPEN_MIC_TTS_ANNOTATIONS, OPEN_MIC_TTS_IDENTITY,
     alignFillers, corpusRows, corpusVerdicts, corpusWordVerdict, crossCheckCounts, fillerAnnotationsOf, hesitationTotals, integrityVerdict,
@@ -80,10 +81,22 @@ describe('APP-G1h corpus verdicts: exact per word, substitutions FAIL (PO 2026-1
         for (const word of Object.keys(CORPUS)) expect(verdict(word, SCRIPT).verdict).toBe('PASS');
     });
 
-    it('b. one scripted "uh" recognised as "um" FAILs both words on synthetic audio (a real substitution, no exemption)', () => {
-        const t = SCRIPT.replace('Uh, I propose', 'Um, I propose');
-        expect(verdict('um', t)).toMatchObject({ verdict: 'FAIL', detail: 'a scripted hesitation was recognised as another', evidence: { transcript: 5, substitutedIn: 1 } });
-        expect(verdict('uh', t)).toMatchObject({ verdict: 'FAIL', evidence: { substitutedOut: 1 } });
+    it('b. a scripted uh→um fails both words even when ordinary WER is zero and the filler total agrees', () => {
+        const saved = SCRIPT.replace('Uh, I propose', 'Um, I propose');
+        expect(verdict('um', saved)).toMatchObject({
+            verdict: 'FAIL', detail: 'a scripted hesitation was recognised as another', evidence: { transcript: 5, substitutedIn: 1 },
+        });
+        expect(verdict('uh', saved)).toMatchObject({ verdict: 'FAIL', evidence: { substitutedOut: 1 } });
+        expect(wordErrorRate(SCRIPT, saved, { track: 'track_a' }).wer).toBe(0);
+        expect(wordErrorRate(SCRIPT, saved, { track: 'track_b' }).substitutions).toBe(1);
+        expect(hesitationTotals(saved, CORPUS)).toMatchObject({ expected: 7, transcript: 7 });
+        const rows = corpusRows(CORPUS, saved, ANNOTATIONS, 'synthetic');
+        expect(rows.find(row => row.word === 'uh')).toMatchObject({
+            verdict: 'FAIL', evidence: { expected: 3, matched: 2, substitutedOut: 1 },
+        });
+        expect(rows.find(row => row.word === 'um')).toMatchObject({
+            verdict: 'FAIL', evidence: { expected: 4, matched: 4, substitutedIn: 1 },
+        });
     });
 
     it('the run 43065574631 / L1 shape (um 5, ah 2, uh 0; total conserved) FAILs um, uh and ah: a correct total is not correct classification', () => {
