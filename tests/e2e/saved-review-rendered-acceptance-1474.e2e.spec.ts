@@ -5,8 +5,8 @@
  * `get-ai-suggestions` (localhost only; no provider, persistence or production call):
  *   SAVED REVIEW: the pair renders;
  *   TERMINAL FAILURE: 429 — the lifecycle has ended, so nothing may promise an incoming review and no futile Try again;
- *   SCHEDULED RETRY → TERMINAL: a lost request schedules the ONE automatic retry ("Trying again…", disabled), and a
- *   second loss ends the lifecycle with a real Try again.
+ *   SCHEDULED RETRY → TERMINAL: a pre-provider 425 waits without a manual retry, and a
+ *   definitive provider failure ends the lifecycle with a real Try again.
  * Every state must keep: the review card's TOP EDGE above the fold (that narrow criterion only — not whole-card or CTA
  * containment), fillers/pace/words in THIS RUN only (PM 6045315752 removed counts from every review-band state),
  * Practice again enabled, the microphone, and no playback transport.
@@ -49,7 +49,7 @@ const MAX_PAIR: Pair = {
  * One scripted answer per review request: the persisted pair, an HTTP status, a request that never arrived, or the pair
  * HELD in flight until the spec releases it (`__releaseReview1474__`).
  */
-type Answer = 'pair' | 'held-pair' | 'network' | { status: number };
+type Answer = 'pair' | 'held-pair' | 'network' | { status: number; reason?: string };
 
 /**
  * Wraps the e2e double's `functions.invoke` for `get-ai-suggestions` only. Each request takes the next scripted answer
@@ -76,7 +76,7 @@ async function scriptReview(page: Page, answers: Answer[], pairToServe: Pair = P
             if (answer === 'network') {
                 return Promise.resolve({ data: null, error: { name: 'FunctionsFetchError', message: 'Failed to send a request to the Edge Function' } });
             }
-            const context = new Response(JSON.stringify({ error: 'scripted' }), { status: answer.status, headers: { 'Content-Type': 'application/json' } });
+            const context = new Response(JSON.stringify({ error: 'scripted', diagnostics: answer.reason ? { status: answer.status, reason: answer.reason } : undefined }), { status: answer.status, headers: { 'Content-Type': 'application/json' } });
             return Promise.resolve({ data: null, error: { name: 'FunctionsHttpError', message: 'Edge Function returned a non-2xx status code', context } });
         };
     }, { script: answers, pair: pairToServe });
@@ -298,35 +298,35 @@ async function reviewJourney(page: Page): Promise<Record<ReviewState, Layout>> {
     expectSameColumns(layouts['terminal failure'], reference, 'terminal failure');
     expect(await terminalRequests(), 'terminal: no automatic retry of a 429').toBe(1);
 
-    // ── SCHEDULED RETRY, then TERMINAL: two lost requests ──
+    // ── PRE-PROVIDER WAIT, then TERMINAL: no generation before the safe re-ask ──
     await page.getByTestId('verdict-practice-again').click();
     await expect(page.locator('[data-testid="session-shell"][data-session-state="during"]')).toBeVisible({ timeout: 15_000 });
-    const retryRequests = await scriptReview(page, ['network', 'network']);
+    const retryRequests = await scriptReview(page, [{ status: 425, reason: 'coaching_model_pending' }, { status: 502, reason: 'provider_http_5xx' }]);
     await mockLiveTranscript(page, SPEECH);
     await page.waitForTimeout(TAKE_MS);
     await stopRecording(page);
     await expect(page.locator('[data-testid="session-shell"][data-session-state="after"]')).toBeVisible({ timeout: 20_000 });
-    // The backoff window: the one automatic retry is scheduled and says so, without a usable button.
+    // The pre-provider wait says the review is on its way and offers no manual resend.
     await expect(card, 'scheduled: the automatic retry is scheduled').toHaveAttribute('data-retry-scheduled', 'true', { timeout: 20_000 });
     await expect(card).toHaveAttribute('data-lifecycle', 'pending');
-    await expect(page.getByTestId('ai-suggestions-retrying'), 'scheduled: the RETRYING chip').toBeVisible();
-    await expect(page.getByTestId('ai-suggestions-retry'), 'scheduled: "Trying again…" is not pressable').toBeDisabled();
+    await expect(page.getByTestId('ai-suggestions-still-coming')).toBeVisible();
+    await expect(page.getByTestId('ai-suggestions-retry'), 'no manual resend during a pre-provider wait').toBeDisabled();
     layouts['scheduled retry'] = await assertReviewStateInvariants(page, 'scheduled retry');
     expectSameColumns(layouts['scheduled retry'], reference, 'scheduled retry');
-    // The second loss ends the lifecycle: no promise, a real Try again.
+    // The authoritative terminal result ends the lifecycle: no promise, a real Try again.
     await expect(card).toHaveAttribute('data-lifecycle', 'terminal', { timeout: 20_000 });
     await expect(card).toHaveAttribute('data-retry-scheduled', 'false');
     await expect(page.getByTestId('ai-suggestions-retrying')).toHaveCount(0);
     await expect(card, 'terminal after retry: nothing promises an incoming review').not.toContainText(/on its way|still coming|Trying again/i);
     const tryAgain = page.getByTestId('ai-suggestions-retry');
-    await expect(tryAgain, 'terminal network: a real Try again').toHaveText('Try again');
+    await expect(tryAgain, 'terminal Edge failure: a real Try again').toHaveText('Try again');
     await expect(tryAgain).toBeEnabled();
     layouts['terminal after retry'] = await assertReviewStateInvariants(page, 'terminal after retry');
     expectSameColumns(layouts['terminal after retry'], reference, 'terminal after retry');
-    expect(await retryRequests(), 'exactly one automatic retry').toBe(2);
+    expect(await retryRequests(), 'one pre-provider refusal and one safe re-ask').toBe(2);
 
     expect(consoleGuard.unexpected(), 'no console error other than the review failures\' own diagnostic').toEqual([]);
-    expect(consoleGuard.reviewFailures(), 'one diagnostic per failed attempt: 429, then two lost requests').toBe(3);
+    expect(consoleGuard.reviewFailures(), 'only the two terminal Edge failures log errors').toBe(2);
     await expectIsolated(isolation);
     return layouts;
 }

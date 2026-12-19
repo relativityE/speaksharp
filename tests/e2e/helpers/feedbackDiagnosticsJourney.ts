@@ -90,7 +90,10 @@ export async function installFeedbackDiagnosticsBoundary(page: Page): Promise<vo
                 });
                 if (answer === null) return invoke(name, options);
                 if (answer === 'unavailable') {
-                    return { data: null, error: { name: 'FunctionsHttpError', message: 'provider unavailable', context: { status: 503 } } };
+                    const context = new Response(JSON.stringify({ reason: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx' } }), {
+                        status: 502, headers: { 'Content-Type': 'application/json' },
+                    });
+                    return { data: null, error: { name: 'FunctionsHttpError', message: 'Edge Function returned a non-2xx status code', context } };
                 }
                 if (answer === 'network') throw Object.assign(new Error('Failed to send a request to the Edge Function'), { name: 'FunctionsFetchError' });
                 if (answer.startsWith('delayed:')) await new Promise((r) => setTimeout(r, Number(answer.slice(8))));
