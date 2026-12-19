@@ -3,7 +3,7 @@
  * Nightly take witness, the test's side: the bounded handoff (tests/live/helpers/rwtParentWitness.ts) and the parent-stamped
  * address (newDisposableEmail). Offline; nothing here touches a browser or the network.
  */
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -126,6 +126,25 @@ describe('J7.b/c blocked-phase handoff', () => {
         const c4 = clock(async (elapsed) => { if (elapsed === 250) await writeFile(join(dd, 'blocked-witnessed'), ''); });
         expect(await awaitParentTakeWitness({ dir: dd, now: c4.now, sleep: c4.sleep, phase: 'blocked', leaseDigest: digest })).toBe('witnessed');
         expect(await readFile(join(dd, 'blocked'), 'utf8')).toBe(digest);
+        const published = await lstat(join(dd, 'blocked'));
+        expect([published.size, published.nlink, published.mode & 0o777]).toEqual([64, 1, 0o600]);
+        expect(await readdir(join(dd, '.blocked-claim'))).toEqual([]);
+        await unlink(join(dd, 'blocked')); // parent consumes the digest
+        expect(await awaitParentTakeWitness({ dir: dd, phase: 'blocked', leaseDigest: digest })).toBe('unavailable');
+        expect(await awaitParentTakeWitness({ dir: dd, phase: 'blocked', leaseDigest: null })).toBe('unavailable');
+        expect((await readdir(dd)).sort()).toEqual(['.blocked-claim', 'blocked-witnessed']);
+        const collision = await dirOf();
+        await writeFile(join(collision, 'blocked'), 'already there');
+        expect(await awaitParentTakeWitness({ dir: collision, phase: 'blocked', leaseDigest: digest })).toBe('unavailable');
+        expect(await readFile(join(collision, 'blocked'), 'utf8')).toBe('already there');
+        expect(await readdir(collision)).toEqual(['blocked']); // staging data and the failed claim are gone
+        const race = await dirOf();
+        const requests = [digest, 'a'.repeat(64)];
+        const results = await Promise.all(requests.map((leaseDigest) => awaitParentTakeWitness({
+            dir: race, phase: 'blocked', leaseDigest, waitMs: 0,
+        })));
+        expect(results.toSorted()).toEqual(['timeout', 'unavailable']);
+        expect(await readFile(join(race, 'blocked'), 'utf8')).toBe(requests[results.indexOf('timeout')]);
         // A digest only on the blocked request, and only well formed; nothing is written otherwise.
         const de = await dirOf();
         expect(await awaitParentTakeWitness({ dir: de, phase: 'reconnected', leaseDigest: digest })).toBe('unavailable');

@@ -11,7 +11,7 @@
  * no directory named (every run but the nightly leg that has a reviewed witness) it returns at once and touches nothing.
  */
 import { createHash } from 'node:crypto';
-import { lstat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { RWT_ACCOUNT_PREFIX } from './rwtJourney';
 
@@ -54,8 +54,34 @@ export async function awaitParentTakeWitness(o: {
     const now = o.now ?? Date.now;
     const sleep = o.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     try {
-        // `wx`: one request per run. A second call, or a file already there, is not a new request.
-        await writeFile(join(dir, files.request), o.leaseDigest ?? '', { flag: 'wx', mode: 0o600 });
+        // Empty requests are complete at exclusive creation. The digest needs to be written before publication.
+        const request = join(dir, files.request);
+        if (o.leaseDigest === undefined) {
+            await writeFile(request, '', { flag: 'wx', mode: 0o600 });
+        } else {
+            // One writer in this leg's private directory. Keep the empty claim after success, even after consumption.
+            const claim = join(dir, '.blocked-claim');
+            await mkdir(claim, { mode: 0o700 });
+            const staged = join(claim, 'digest');
+            let published = false;
+            try {
+                await writeFile(staged, o.leaseDigest ?? '', { flag: 'wx', mode: 0o600 });
+                const exists = await lstat(request).then(() => true, (e: NodeJS.ErrnoException) => {
+                    if (e.code !== 'ENOENT') throw e;
+                    return false;
+                });
+                if (exists) return 'unavailable';
+                await rename(staged, request); // same filesystem; the parent only observes or removes this name
+                published = true;
+            } finally {
+                if (!published) {
+                    await unlink(staged).catch((e: NodeJS.ErrnoException) => {
+                        if (e.code !== 'ENOENT') throw e;
+                    });
+                    await rmdir(claim);
+                }
+            }
+        }
         const deadline = now() + (o.waitMs ?? PARENT_WITNESS_POLL_MS);
         while (now() < deadline && (o.alive?.() ?? true)) {
             if (files.refusal && await lstat(join(dir, files.refusal)).then(() => true, () => false)) return 'refused';
