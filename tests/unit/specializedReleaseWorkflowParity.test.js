@@ -15,6 +15,7 @@ describe('specialized release proofs consolidated without running on ordinary CI
         expect(Object.keys(rc.on)).toEqual(['workflow_dispatch']);
         expect(Object.keys(rc.on.workflow_dispatch.inputs).length).toBeLessThanOrEqual(25);
         expect(rc.on.workflow_dispatch.inputs.gate.default).toBe('select-proof');
+        expect(rc.on.workflow_dispatch.inputs.skip_existing_account_smoke).toMatchObject({ type: 'boolean', default: false });
         expect(rc.on.workflow_dispatch.inputs.gate.options).toContain('private-recording-proof');
         expect(rc.on.workflow_dispatch.inputs.gate.options).toContain('live-release-matrix');
         expect(admission.if).toBeUndefined();
@@ -88,14 +89,24 @@ describe('specialized release proofs consolidated without running on ordinary CI
             const original = read('product_release/evidence/retained/workflow-contracts/' + mode + '.yml');
             for (const [id, source] of Object.entries(original.jobs)) {
                 const { if: oldGuard, 'runs-on': oldRunner, permissions: oldPermissions, ...oldJob } = source;
-                const { if: guard, needs, permissions, concurrency, ...activeJob } = rc.jobs[id];
-                expect(activeJob).toEqual({ ...oldJob, 'runs-on': id === 'live-stripe-price-audit' ? oldRunner : 'ubuntu-24.04' });
+                const { if: guard, needs, permissions, concurrency, ...activeJob } = structuredClone(rc.jobs[id]);
+                // R8: the one step a dispatch may leave out is the shared-account smoke, and only when asked.
+                const optional = activeJob.steps.filter((step) => 'FREE_TEST_EMAIL' in (step.env ?? {}) && id === 'private-recording-proof');
+                for (const step of optional) {
+                    expect(step.if).toBe('${{ !inputs.skip_existing_account_smoke }}');
+                    delete step.if;
+                }
+                expect(optional).toHaveLength(id === 'private-recording-proof' ? 1 : 0);
+                expect(activeJob).toEqual({ ...oldJob, 'runs-on': id === 'live-stripe-price-audit' ? oldRunner : 'ubuntu-24.04',
+                    // R8: three takes on one new account, with time left to delete it.
+                    ...(id === 'private-recording-proof' ? { 'timeout-minutes': 40 } : {}) });
                 expect(needs).toBe('specialized-proof-admission');
                 expect(permissions ?? rc.permissions).toEqual(oldPermissions ?? original.permissions);
                 const condition = oldGuard ? " && (" + oldGuard.slice(4, -3) + ")" : '';
                 expect(guard).toBe("${{ inputs.gate == '" + mode + "'" + condition + " }}");
                 const serialization = ['private-recording-proof', 'service-level-evidence'].includes(id) ? original.concurrency : undefined;
-                expect(concurrency).toEqual(serialization);
+                // R8: a second dispatch waits, because cancelling a running proof would leave its temporary account behind.
+                expect(concurrency).toEqual(id === 'private-recording-proof' ? { ...serialization, 'cancel-in-progress': false } : serialization);
             }
         }
     });

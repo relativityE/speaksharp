@@ -54,6 +54,8 @@ export interface MarkerObserverSnapshot {
     pendingSeenAtMs: (number | null)[];
     /** Optional diagnostic only. These are controller arrivals, not accepted store updates or point matches. */
     focusArrivals?: { observedAtMs: number[]; truncated: boolean };
+    /** Optional diagnostic only: one entry per decode asked of the speech worker; `ms` stays null without its own reply. */
+    decodes?: { startedAtMs: number; ms: number | null }[];
 }
 
 interface ObserverState {
@@ -64,6 +66,7 @@ interface ObserverState {
     lastDeliveryAtMs: number;
     heartbeat: ReturnType<typeof setInterval> | null;
     releaseFocusTrace?: () => void;
+    releaseDecodeTiming?: () => void;
 }
 
 /** In-page: arm the observer on the current rail. Refuses a second live observer and a missing rail. */
@@ -205,6 +208,38 @@ export function armMarkerObserverInPage(args: { token: string; count: number; ra
             else delete s.focusArrivals;
         };
     }
+    // How long each live decode takes: the request and its own reply, matched by the id the app already gives them. Reads only
+    // the message type and id; never the audio or the text. The app's call goes through unchanged.
+    if (args.captureFocusArrivals && typeof Worker !== 'undefined') {
+        const decodes: { startedAtMs: number; ms: number | null }[] = [];
+        s.decodes = decodes;
+        type Open = Map<number, { from: number; entry: { startedAtMs: number; ms: number | null } }>;
+        const waiting = new WeakMap<Worker, Open>();
+        const send = Worker.prototype.postMessage;
+        const timed = function (this: Worker, ...call: unknown[]): void {
+            const message = call[0] as { type?: unknown; id?: unknown } | null;
+            if (!s.frozen && message?.type === 'transcribe' && typeof message.id === 'number') {
+                let open = waiting.get(this);
+                if (!open) {
+                    const mine: Open = new Map();
+                    waiting.set(this, open = mine);
+                    this.addEventListener('message', (event) => {
+                        const reply = (event as MessageEvent).data as { type?: unknown; id?: unknown } | null;
+                        const asked = !s.frozen && reply?.type === 'result' && typeof reply.id === 'number' ? mine.get(reply.id) : undefined;
+                        if (!asked) return;
+                        asked.entry.ms = performance.now() - asked.from;
+                        mine.delete(reply!.id as number);
+                    });
+                }
+                const entry = { startedAtMs: Date.now(), ms: null };
+                decodes.push(entry);
+                open.set(message.id, { from: performance.now(), entry });
+            }
+            return Reflect.apply(send, this, call) as void;
+        };
+        Worker.prototype.postMessage = timed as typeof send;
+        state.releaseDecodeTiming = () => { if (Worker.prototype.postMessage === timed) Worker.prototype.postMessage = send; };
+    }
     w['__rwtMarkerObserver__'] = state;
     return { ok: true };
 }
@@ -223,6 +258,8 @@ export function freezeMarkerObserverInPage(token: string): MarkerObserverSnapsho
         state.snapshot.frozen = true;
         state.releaseFocusTrace?.();
         state.releaseFocusTrace = undefined;
+        state.releaseDecodeTiming?.();
+        state.releaseDecodeTiming = undefined;
         state.snapshot.frozenAtMs = Date.now();
         state.observer?.disconnect();
         state.observer = null;
@@ -243,6 +280,7 @@ export function disposeMarkerObserverInPage(token: string): boolean {
     state.observer = null;
     state.snapshot.frozen = true;
     state.releaseFocusTrace?.();
+    state.releaseDecodeTiming?.();
     delete w['__rwtMarkerObserver__'];
     return true;
 }
@@ -413,5 +451,23 @@ export function focusDeliverySignal(snapshot: MarkerObserverSnapshot, originMs: 
         focusControllerArrivalTruncated: focusArrivals.truncated,
         focusPoint3ObservedMs: point3 ? point3.observedAtMs - originMs : null,
         focusPoint3ControllerArrivalsBeforeObservation: point3 ? samples.filter((t) => t <= point3.observedAtMs).length : null,
+    };
+}
+
+/**
+ * How long this take's live decodes took, as numbers only. Evidence for a late marker; it never changes a verdict. A decode
+ * whose own reply never came (failed, or still running when the window closed) is counted, not guessed. A low median does not
+ * rule out one slow decode just before the late marker, so the maximum is published beside it.
+ */
+export function decodeTimingSignal(snapshot: MarkerObserverSnapshot, originMs: number): Record<string, number | null> {
+    if (!snapshot.frozen || !snapshot.decodes || !Number.isFinite(originMs)) return {};
+    const mine = snapshot.decodes.filter((d) => d.startedAtMs >= originMs);
+    const ms = mine.flatMap((d) => (d.ms === null ? [] : [d.ms])).sort((a, b) => a - b);
+    const mid = ms.length >> 1;
+    return {
+        liveDecodesCompleted: ms.length,
+        liveDecodeMedianMs: ms.length ? Math.round(ms.length % 2 ? ms[mid] : (ms[mid - 1] + ms[mid]) / 2) : null,
+        liveDecodeMaxMs: ms.length ? Math.round(ms[ms.length - 1]) : null,
+        liveDecodesUnmatched: mine.length - ms.length,
     };
 }

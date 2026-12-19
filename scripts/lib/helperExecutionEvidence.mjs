@@ -93,6 +93,15 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['countRunAccounts','runInventoryStatus','inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict',
     'runInventoryVerdict','runInventoryReportLine','runInventoryTokenVerdict','spendRunKey'],
 }, {
+  // R8 (#2172): what may leave the browser during a Private take, and the recorder that judges it, through its own unit consumer.
+  helperFile:'tests/live/helpers/privateEgressProof.ts', testFile:'frontend/src/services/__tests__/privacyNetworkBoundary.r8.test.ts',
+  callables:['judgeRequest','reportOf','publicKeysIn','analyticsKeysIn','errorKeysIn','signInOf','webTransportsIn','requiredStages',
+    'EgressRecorder#start','EgressRecorder#settle'],
+}, {
+  // The session surface's one list of mic controls, through the component test that renders each state.
+  helperFile:'tests/helpers/micControls.ts', testFile:'frontend/src/components/session/__tests__/MicCard.renderedState.test.tsx',
+  callables:['micControlFor'],
+}, {
   helperFile:'tests/live/helpers/rwtFillerReference.ts', testFile:'tests/unit/rwtFillerReference1258.test.ts',
   callables:['fillerAnnotationsOf','referenceKeyFor','referenceCount','alignFillers','corpusWordVerdict',
     'corpusVerdicts','corpusRows','hesitationTotals','integrityVerdict','crossCheckCounts'],

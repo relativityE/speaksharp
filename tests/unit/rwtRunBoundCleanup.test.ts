@@ -5,10 +5,12 @@
  * failed cleanup reports the CLOSED step it stopped at (the AHT-01 baseline 42796353079 recorded only "deletion or residue
  * readback failed").
  */
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { lookupProofAccounts } from '../../tools/cloud-test/nightly/private-proof-lookup.cjs';
 import { currentRunBinding, runBindingState, sameRunBinding, type RunBinding } from '../live/helpers/runBinding';
 import { RESIDUE_CHECKS, PRE_DELETE_TABLES, cleanupFailureStep, cleanupRunOwnedAccount } from '../live/helpers/runOwnedCleanup';
-import { runOwnedIdentityFailures, RWT_ACCOUNT_PREFIX } from '../live/helpers/rwtJourney';
+import { newDisposableEmail, runOwnedIdentityFailures, RWT_ACCOUNT_PREFIX } from '../live/helpers/rwtJourney';
 import { OwnedCleanup } from '../live/helpers/rwtWatchdog';
 
 const ENV = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'relativityE/speaksharp', GITHUB_RUN_ID: '42800000001', GITHUB_RUN_ATTEMPT: '1',
@@ -62,6 +64,20 @@ describe('the run binding', () => {
         expect(f.user.app_metadata).toEqual({ provider: 'email', ct_run: B });
         expect(await runOwnedIdentityFailures(f.admin as never, UID, EMAIL)).toEqual([]);   // idempotent: already this run's
         expect(f.updateUserById).toHaveBeenCalledTimes(1);
+
+        // The Private proof's account, made and bound by the same two functions it calls, is what the read-only lookup recognises.
+        const workflow = '.github/workflows/specialized-release-proofs.yml';
+        setEnv({ GITHUB_WORKFLOW_REF: `${ENV.GITHUB_REPOSITORY}/${workflow}@refs/heads/main` });
+        const proof = fake(), target = { runId: ENV.GITHUB_RUN_ID, attempt: 1, sourceSha: 'd'.repeat(40) };
+        proof.user.email = newDisposableEmail('private-proof');
+        const look = () => lookupProofAccounts({ users: [proof.user], complete: true, target }).status;
+        expect(look()).toBe('HOLD_POSSIBLE_ORPHAN');                                          // the job ended before the binding
+        expect(await runOwnedIdentityFailures(proof.admin as never, UID, proof.user.email)).toEqual([]);
+        expect(look()).toBe('ONE_OWNED');
+        const spec = readFileSync('tests/live/private-recording-proof.live.spec.ts', 'utf8');
+        for (const call of ["createdEmail = newDisposableEmail('private-proof');", 'await runOwnedIdentityFailures(admin as never, capturedUid, createdEmail)']) expect(spec).toContain(call);
+        // The job the lookup requires goes by its id on GitHub, since it states no other name.
+        expect(readFileSync(workflow, 'utf8')).toMatch(/\n {2}private-recording-proof:\n(?:(?! {4}name:) {4}.*\n)+? {4}steps:\n/);
     });
 
     it('CASUALTY: another run\'s binding, a failed write or a write that does not read back is a failure; local runs bind nothing', async () => {

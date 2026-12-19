@@ -130,6 +130,7 @@ export interface BindingRequest {
 export interface BindingPage { on(event: 'request', listener: (r: BindingRequest) => void): unknown; off(event: 'request', listener: (r: BindingRequest) => void): unknown }
 
 const RPC_PATH = '/rest/v1/rpc/create_session_and_update_usage';
+const RELEASE_PATH = '/rest/v1/rpc/release_recording_lease';
 
 /**
  * Passive binding of the session each Start created. `arm(phase)` sets the phase every LATER request is bound to; each
@@ -145,6 +146,8 @@ export class SessionCreateBinding {
     private closed = false;
     private readonly terminalBindings = new Map<string, TakeBinding>();
     private readonly knownIdentities = new Set<string>();
+    /** Leases the server itself answered `released: true` for. */
+    private readonly released = new Set<string>();
 
     constructor(private readonly supabaseOrigin: string, private readonly ownerId: () => string) {}
 
@@ -168,13 +171,42 @@ export class SessionCreateBinding {
         for (const [page, listener] of this.attached.splice(0)) { try { page.off('request', listener); } catch { /* closed page */ } }
     }
 
+    /** A take's release comes after its phase is over, so it is recorded in any phase, by the exact lease the request named. */
+    private onRelease(request: BindingRequest): void {
+        const lease = (() => {
+            try { return text((request.postDataJSON() as { p_lease_id?: unknown } | null)?.p_lease_id); } catch { return null; }
+        })();
+        if (!lease) return;
+        this.knownIdentities.add(lease);
+        void Promise.resolve().then(() => request.response()).then(async (response) => {
+            if (!response?.ok()) return;
+            const body = await response.json() as { released?: unknown } | null;
+            if (!this.closed && body?.released === true) this.released.add(lease);
+        }).catch(() => { /* unreadable: never counted as released */ });
+    }
+
+    /**
+     * Wait, at most `boundMs`, for the server to confirm it released this phase's own lease. The app marks a take saved while
+     * it is still stopping and releases the lease right after, so a read taken at the saved marker can still see the lease.
+     */
+    async awaitRelease(phase: string, boundMs: number, stepMs = 100): Promise<boolean> {
+        const deadline = Date.now() + boundMs;
+        for (;;) {
+            const take = this.binding(phase);
+            if (take.state === 'observed' && this.released.has(take.leaseId)) return true;
+            if (Date.now() >= deadline) return false;
+            await new Promise((resolve) => setTimeout(resolve, stepMs));
+        }
+    }
+
     onRequest(request: BindingRequest): void {
         if (this.closed) return;
-        const phase = this.phase;
-        if (phase === null) return;
         let url: URL;
         try { url = new URL(request.url()); } catch { return; }
-        if (request.method() !== 'POST' || url.origin !== this.supabaseOrigin || url.pathname !== RPC_PATH) return;
+        if (request.method() !== 'POST' || url.origin !== this.supabaseOrigin) return;
+        if (url.pathname === RELEASE_PATH) { this.onRelease(request); return; }
+        const phase = this.phase;
+        if (phase === null || url.pathname !== RPC_PATH) return;
         const requestLease = (() => {
             try {
                 const body = request.postDataJSON() as { p_session_data?: { lease_id?: unknown } } | null;
@@ -269,13 +301,16 @@ export type FenceCaptures = {
  * Case 10: assemble the oracle's evidence. Known contradictions — an observed duplicate row identity in ANY read, or a
  * creation exchange contradicting itself — FAIL before any incomplete/unavailable classification (correction 6272635456);
  * otherwise the accepted oracle decides. Only counts and states reach the receipt, never identities.
+ * `successorReleased`: the server confirmed releasing the successor's own lease. The oracle still judges the read taken after
+ * it, so a lease that remains FAILs; a lease that is gone without that answer may only have expired, so it HOLDs, never PASS.
  */
-export function recoveryFenceRow(creations: Pick<SessionCreateBinding, 'binding'>, recovery: FenceCaptures, afterSave: { snapshot: RecoverySnapshot; duplicateIdentity: boolean }, savedSessionId: RecoveryRead<string | null>, runId: string, ownerId: string):
+export function recoveryFenceRow(creations: Pick<SessionCreateBinding, 'binding'>, recovery: FenceCaptures, afterSave: { snapshot: RecoverySnapshot; duplicateIdentity: boolean }, savedSessionId: RecoveryRead<string | null>, runId: string, ownerId: string,
+    successorReleased: boolean):
     { status: 'PASS' | 'FAIL' | 'HOLD'; detail: string; evidence: Record<string, string | number | boolean | null> } {
     const a = creations.binding('A');
     const b = creations.binding('B');
     const evidence = {
-        bindingA: a.state, bindingB: b.state,
+        bindingA: a.state, bindingB: b.state, successorReleased,
         duplicateObserved: Boolean(recovery.beforeFirst?.duplicateIdentity || recovery.beforeSuccessor?.duplicateIdentity
             || recovery.first?.duplicate || recovery.successor?.duplicate || afterSave.duplicateIdentity),
     };
@@ -293,5 +328,8 @@ export function recoveryFenceRow(creations: Pick<SessionCreateBinding, 'binding'
         successor: { ...take(b), recordingObserved: recovery.successor.recording, snapshot: recovery.successor.snapshot },
         afterSave: afterSave.snapshot, savedSessionId,
     } satisfies RecoveryFenceEvidence);
+    if (verdict.status === 'PASS' && !successorReleased) {
+        return { status: 'HOLD', detail: 'the next take\'s recording lease is gone, but the server never confirmed releasing it', evidence };
+    }
     return { ...verdict, evidence };
 }

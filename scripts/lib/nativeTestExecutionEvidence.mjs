@@ -42,7 +42,9 @@ export const SQL_CONTRACTS=Object.freeze([
   // chain (the reviewed repair cases re-run on the typed body). The plpgsql_check RED/GREEN runs in repin-j7c-lint-proof.yml.
   Object.freeze({consumer:'tests/db/run-owned-start-recovery-repin-typed-j7c.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261217180000_repin_j7c_typed_window_constants.sql',
-      'scripts/run-owned-start-recovery-repin-typed-db-postflight.sql'])}),
+      'scripts/run-owned-start-recovery-repin-typed-db-postflight.sql',
+      'backend/supabase/migrations/20261219210000_recover_j1e_completed_take.sql',
+      'scripts/j1e-recovery-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),

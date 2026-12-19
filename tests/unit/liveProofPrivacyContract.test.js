@@ -113,6 +113,42 @@ describe('live-proof privacy contract', () => {
     expect(leaks).toEqual([]);
   });
 
+  // A failing `expect` prints its message AND the value it was given, so both must be a fixed word, a count or a code.
+  const rawInAssertions = (source) => {
+    const leaks = [];
+    for (const [, value, rest] of source.matchAll(/\bexpect(?:\.soft)?\(([^,()]+)(,[^\n]*)?/g)) {
+      if (/^(?:id|persistedId|lastPersistedId|capturedUid|createdEmail|rawUrl|\w*[sS]ha(?:Before|After)?)$/.test(value.trim())) leaks.push(value.trim());
+      for (const [, shown] of (rest ?? '').matchAll(/\$\{([^}]*)\}/g)) {
+        if (/JSON\.stringify|\.join\(|\.message\b|[sS]ha(?:Before|After)?$|^row\b/.test(shown)) leaks.push(shown);
+      }
+    }
+    for (const [, shown] of source.matchAll(/\$\{(\w*[eE]rr(?:or)?)\.message\b/g)) leaks.push(`${shown}.message`);
+    if (/providerHits\.push|providerHits: string/.test(source)) leaks.push('provider address kept');
+    for (const [, stored] of source.matchAll(/\bexpect(?:\.soft)?\((?![^\n]*\.includes\()(?:String\()?((?:row|authority|reread)!\.\w+)[^=\n]*?, '/g)) leaks.push(stored);
+    return leaks;
+  };
+  it('the privacy proof fails with fixed words, counts and codes only: no id, address, digest or stored value', () => {
+    const proof = readFileSync('tests/live/private-recording-proof.live.spec.ts', 'utf8');
+    expect(rawInAssertions(proof)).toEqual([]);
+    // The whole proof and its cleanup run inside the boundary that masks failures and helper lines; a failed cleanup is a step code.
+    expect(proof).toMatch(/async \(\{ page, context, browser \}\) => contentFreeRun\(async \(\) => \{/);
+    expect(proof.match(/ownedPagesClosedRow\(\{ row: \(\) => undefined \}\)/g)).toHaveLength(2);
+    expect(proof).toContain('await contentFreeRun(() => writers.ownedPagesClosedRow(');
+    expect(proof).toMatch(/try \{\s+await contentFreeLogs\(\(\) => cleanupRunOwnedAccount\(\{[\s\S]*?\}\)\);\s+\} catch \(error\) \{ throw new Error\(`cleanup failed \(fail closed\): \$\{cleanupFailureStep\(error\)\}`\); \}/);
+    expect(proof).toMatch(/try \{\s+await expect\(page\)\.toHaveURL\(\(url\) => url\.pathname === `\/progress\/\$\{persistedId\}`, \{ timeout: 45_000 \}\);\s+\} catch \{ throw new Error\("/);
+    for (const [bad, leak] of [
+      ["expect(id, `${label}: a saved session id`).toMatch(/^[0-9a-f-]{36}$/i);", 'id'],
+      ["expect(providerHits, `no requests: ${providerHits.join(',')}`).toEqual([]);", "providerHits.join(','"],
+      ["expect(ok, `device_type, got ${JSON.stringify(row!.device_type)}`).toBe(true);", 'JSON.stringify(row!.device_type)'],
+      ['expect(a === b, `digest: ui=${uiShaBefore}`).toBe(true);', 'uiShaBefore'],
+      ['throw new Error(`query failed: ${aErr.message}`);', 'aErr.message'],
+      ['providerHits.push(rawUrl);', 'provider address kept'],
+      ["expect(row!.status, 'completed session').toBe('completed');", 'row!.status'],
+      ["expect(String(row!.engine).toLowerCase(), 'engine').toContain('private');", 'row!.engine'],
+      ["expect(authority!.engine_class, 'class').toBe('private');", 'authority!.engine_class'],
+    ]) expect({ bad, found: rawInAssertions(bad).some((l) => l.startsWith(leak)) }).toEqual({ bad, found: true });
+  });
+
   it('STRICT_FILES actually exist and were scanned (not a typo that silently checks nothing)', () => {
     const scannedNames = scanned.map((s) => s.file);
     for (const f of STRICT_FILES) expect(scannedNames).toContain(f);

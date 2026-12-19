@@ -383,6 +383,8 @@ const PUBLISHED_FAILURE_KINDS = new Map([
     ...['focus-coaching-differs-between-takes', 'coaching-differs-between-takes'].map(id => [id, new Set(['differs-saved-take-changed',
         'differs-binding-fail', 'differs-artifact-refused', 'differs-identical-coaching'])]),
 ]);
+/** The only kinds a HOLD publishes: J6's G0, and which of its own bounded waits ran out. */
+const PUBLISHED_HOLD_KINDS = new Map([['enforcement-on-for-this-run', new Set(['g0-body-timeout', 'g0-settle-timeout', 'g0-page-read-timeout'])]]);
 const PUBLISHED_FOCUS_ARRIVALS = new Set([
     'focus-arrival-samples-truncated', 'focus-controller-no-arrival-samples', 'focus-controller-arrivals-marker-unobserved',
     'focus-controller-arrival-before-observation', 'focus-controller-arrivals-after-observation',
@@ -423,7 +425,7 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             if (!hit || (hit.leg !== SHARED && !legs.includes(hit.leg))) { out.unlisted += 1; continue; }
             const b = bucket(hit.leg);
             const kind = row?.failureKind;
-            const publishKind = verdict === 'FAIL' && PUBLISHED_FAILURE_KINDS.get(hit.id)?.has(kind);
+            const publishKind = (verdict === 'FAIL' ? PUBLISHED_FAILURE_KINDS : verdict === 'HOLD' ? PUBLISHED_HOLD_KINDS : null)?.get(hit.id)?.has(kind) === true;
             const focusArrival = row?.focusArrival;
             const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
                 (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
