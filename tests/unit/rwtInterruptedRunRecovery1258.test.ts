@@ -82,18 +82,19 @@ describe('ownership (#1580 P1 4237980478): the full synthetic identity at the ex
         const r = await recover({ admin, cleanup });
         expect([r.status, r.deleted, cleanup.mock.calls.map(([p]) => p.capturedUid)]).toEqual(['RECOVERED', 1, [uuid(1)]]);
     });
-    it('every newDisposableEmail label in tests/live is in RWT_JOURNEY_LABELS, and the generators still mint this grammar', () => {
+    it('every newDisposableEmail label in tests/live is in RWT_JOURNEY_LABELS or deliberately outside it, and the generators still mint this grammar', () => {
         const live = resolve(__dirname, '../live');
         const sources = [...readdirSync(live), ...readdirSync(resolve(live, 'helpers')).map((f) => `helpers/${f}`)]
             .filter((f) => f.endsWith('.ts')).map((f) => readFileSync(resolve(live, f), 'utf8')).join('\n');
         const labels = [...sources.matchAll(/newDisposableEmail\('([a-z0-9-]+)'\)/g)].map((m) => m[1]);
         expect(labels.length).toBeGreaterThan(0);
-        for (const label of labels) expect(RWT_JOURNEY_LABELS).toContain(label);
+        // The broad sweep may not delete the privacy proof's accounts (review, 12-18): a killed run needs its own reviewed route.
+        const OUTSIDE = ['private-proof'];
+        expect(labels.filter((label) => !RWT_JOURNEY_LABELS.includes(label as never))).toEqual(OUTSIDE);
         expect(sources).toContain("const unique = `${label}-${Date.now()}-${process.env.GITHUB_RUN_ID ?? 'local'}`;");
         expect(sources).toContain("return `${RWT_ACCOUNT_PREFIX}${unique}@${process.env.LIVE_TEST_EMAIL_DOMAIN || 'example.com'}`;");
-        expect(sources).toContain('createdEmail = `private-proof-${unique}@${TEST_EMAIL_DOMAIN}`;');
         expect(sources).toContain('createdEmail = `${RUN_OWNED_PREFIX}${unique}@${TEST_EMAIL_DOMAIN}`;');
-        expect(sources.match(/const unique = `\$\{Date\.now\(\)\}-\$\{process\.env\.GITHUB_RUN_ID \?\? 'local'\}`;/g)?.length).toBe(2);
+        expect(sources.match(/const unique = `\$\{Date\.now\(\)\}-\$\{process\.env\.GITHUB_RUN_ID \?\? 'local'\}`;/g)?.length).toBe(1);
     });
     it('Browser PM 6100450864 (option B): only an explicit, valid LIVE_TEST_EMAIL_DOMAIN can authorize deletion; no generator fallback', () => {
         expect(runOwnedDomain({})).toBeNull();

@@ -1,7 +1,7 @@
 /**
  * R8 (#2172): what a Private take sends from a real browser on the served build.
  *
- * Every request is judged against a closed list: exact origin, method, path, address fields, body fields and their types.
+ * Every request is judged against a closed list: exact origin, method, path, address fields, headers, body fields and their types.
  * Anything not on the list, or not read in full, is never a pass. Bodies are decoded in memory; what is kept is only stage
  * names, reason codes, field names FROM THIS LIST, and counts. No request text is ever repeated, not even a field name.
  *   - `violation`: content was seen where this take's choices do not allow it. The proof fails.
@@ -43,7 +43,7 @@ type Place = 'app' | 'server' | 'analytics' | 'analytics files' | 'errors' | 'ot
 type Stage = Place | 'recorder' | 'app files' | 'app pages' | 'analytics setup' | 'analytics click positions' | 'error reporting' | 'account' | 'reads' | 'create' | 'complete' | 'heartbeat'
     | 'checkpoint' | 'recovery' | 'progress' | 'privacy choice' | 'focus setup' | 'focus save' | 'lease' | 'app instance' | 'attribution'
     | 'coaching check at start' | 'coaching';
-type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'method_or_body' | 'websocket' | 'nothing_heard' | 'body_unreadable' | 'body_not_decodable'
+type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'header' | 'method_or_body' | 'websocket' | 'nothing_heard' | 'body_unreadable' | 'body_not_decodable'
     | 'wrong_type' | 'missing_field' | 'unknown_field' | 'unknown_event' | 'event_shape' | 'report_shape' | 'error_event' | 'focus_outside_a_focus_take'
     | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
 type RecorderFault = 'another_page_opened' | 'page_crashed' | 'other_channel_opened' | 'service_worker_opened' | 'other_target_opened' | 'worker_not_watched'
@@ -88,6 +88,15 @@ const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
     guidance: (v) => GUIDANCE.has(v),
     point: (v, c) => c.scope.focus && (c.scope.typed ?? []).includes(v),
     transcript: () => true,           // `mismatch` refuses any text here while saving is off
+    issuer: (v, c) => v === 'supabase' || v === `${c.at.supabase}/auth/v1`,
+    project: (v) => /^[a-z]{4,24}$/.test(v),
+    role: (v) => /^(?:anon|authenticated)$/.test(v),
+    email: (v) => /^[\w.+-]{1,80}@[\w.-]{3,80}$/.test(v),
+    empty: (v) => v === '',
+    level: (v) => /^aal[12]$/.test(v),
+    alg: (v) => /^(?:HS256|ES256)$/.test(v),
+    jwt: (v) => v === 'JWT',
+    keyId: (v) => /^[\w+/=-]{1,44}$/.test(v),
     key: (v) => new RegExp(`^${KEY}$`).test(v),
     page: (v, c) => pageOk(v, c.at),
     route: (v) => ROUTE.test(v),
@@ -432,6 +441,71 @@ function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address
     } });
 }
 
+// ── What a request may say outside its address and body ──────────────────────────────────────────────────────────────
+/** A server-signed key or sign-in: its own two readable parts hold only listed claims, and its signature has that kind's fixed length. */
+const CLAIMS: Type = { 'iss?': 'issuer', 'ref?': 'project', 'role?': 'role', 'aud?': 'role', 'sub?': 'uuid', 'session_id?': 'uuid', 'jti?': 'uuid', 'email?': 'email',
+    'phone?': 'empty', 'aal?': 'level', 'amr?': [{ method: 'code', timestamp: 'num' }], 'is_anonymous?': 'bool', ...each('num', 'iat exp nbf'),
+    'app_metadata?': { 'provider?': 'code', 'providers?': ['code'], 'canary?': 'bool', 'ct_run?': each('token', 'repository workflow runId runAttempt role') },
+    'user_metadata?': { 'email?': 'email', 'sub?': 'uuid', ...each('bool', 'email_verified phone_verified') } };
+const signed = (v: string, c: Ctx): boolean => {
+    if (/^sb_publishable_[\w-]{20,60}$/.test(v)) return true;
+    const [head, claims, signature, ...more] = v.split('.');
+    if (!head || !claims || !signature || more.length > 0) return false;
+    try {
+        const read = (part: string): unknown => JSON.parse(utf8(Buffer.from(part, 'base64url')));
+        const kind = read(head);
+        return mismatch(kind, { alg: 'alg', typ: 'jwt', 'kid?': 'keyId' }, c) === null && mismatch(read(claims), CLAIMS, c) === null
+            && new RegExp(`^[\\w-]{${(kind as { alg: string }).alg === 'HS256' ? 43 : 86}}$`).test(signature);
+    } catch { return false; }
+};
+/** The analytics library's own cookie: who, which visit, and the first page. Nothing else may be in a cookie. */
+const cookieOk = (v: string, c: Ctx): boolean => {
+    const own = new RegExp(`^ph_${KEY}_posthog=([^;\\s]{1,2000})$`).exec(v)?.[1];
+    if (!own) return false;
+    try {
+        const { $sesid: visit, ...rest } = JSON.parse(decodeURIComponent(own)) as Record<string, unknown>;
+        return mismatch(rest, { 'distinct_id?': 'uuid', '$epp?': 'bool', '$session_is_sampled?': 'bool?', '$initial_person_info?': { r: 'from', u: 'page' } }, c) === null
+            && (visit === undefined || (Array.isArray(visit) && visit.length === 3 && ['num?', 'uuid?', 'num?'].every((t, i) => mismatch(visit[i], t, c) === null)));
+    } catch { return false; }
+};
+const MEDIA = new Set(('*/* application/json application/vnd.pgrst.object+json application/xhtml+xml application/xml application/signed-exchange text/html text/css '
+    + 'image/avif image/webp image/apng image/svg+xml image/*').split(' '));
+type Says = (v: string, c: Ctx) => boolean;
+const is = (shape: RegExp): Says => (v) => shape.test(v);
+/** Sent by the browser itself, as a real Chromium states them. */
+const BROWSER_HEADERS: Readonly<Record<string, Says>> = {
+    accept: (v) => v.split(',').every((part) => { const [media, ...rest] = part.split(';'); return MEDIA.has(media!) && rest.every((x) => /^(?:q=0\.\d|v=b3)$/.test(x)); }),
+    'accept-language': is(/^[a-z]{2,3}(?:-[A-Z]{2})?(?:,[a-z]{2,3}(?:-[A-Z]{2})?;q=0\.\d){0,5}$/),
+    'accept-encoding': is(/^(?:identity;q=1, \*;q=0|gzip, deflate(?:, br)?(?:, zstd)?)$/),
+    'cache-control': is(/^(?:no-cache|max-age=0)$/), pragma: is(/^no-cache$/), 'upgrade-insecure-requests': is(/^1$/), range: is(/^bytes=\d{1,12}-(?:\d{1,12})?$/),
+    origin: (v, c) => v === c.at.app,
+    referer: (v, c) => pageOk(v, c.at) || (v.startsWith(`${c.at.app}/`) && FILE.test(v.slice(c.at.app.length))),
+    'user-agent': (v, c) => v === c.at.agent,
+    'sec-ch-ua': is(/^"(?:Chromium|Google Chrome|Not[^"\w]{1,2}A[^"\w]{1,2}Brand)";v="\d{1,3}"(?:, "(?:Chromium|Google Chrome|Not[^"\w]{1,2}A[^"\w]{1,2}Brand)";v="\d{1,3}"){0,2}$/),
+    'sec-ch-ua-mobile': is(/^\?0$/), 'sec-ch-ua-platform': is(/^"(?:Linux|macOS|Windows|Chrome OS)"$/),
+    'sec-fetch-mode': is(/^(?:cors|no-cors|navigate|same-origin)$/), 'sec-fetch-site': is(/^(?:none|same-origin|same-site|cross-site)$/),
+    'sec-fetch-dest': is(/^[a-z]{4,14}$/), 'sec-fetch-user': is(/^\?1$/),
+    'content-type': is(/^(?:application\/json|application\/x-www-form-urlencoded|text\/plain)(?:; ?charset=utf-8)?$/i),
+};
+/** Added by the app and its server library, to the app's own server only. */
+const SERVER_HEADERS: Readonly<Record<string, Says>> = {
+    apikey: signed, authorization: (v, c) => v.startsWith('Bearer ') && signed(v.slice(7), c),
+    'x-client-info': is(/^supabase-js-web\/\d{1,2}\.\d{1,3}\.\d{1,3}$/), 'x-supabase-api-version': is(/^\d{4}-\d\d-\d\d$/),
+    'accept-profile': is(/^public$/), 'content-profile': is(/^public$/), prefer: is(/^(?:return=(?:minimal|representation)|count=exact)(?:,(?:return=(?:minimal|representation)|count=exact))?$/),
+    'x-speaksharp-app-instance': is(UUID), 'x-speaksharp-engine-type': is(/^private$/),
+};
+/** Null when every header is on this place's list and has its own shape; else the finding. A name nobody listed is never repeated. */
+function headerProblem(r: ObservedRequest, place: Place, c: Ctx): Judgement | null {
+    const known = (name: string): Says | undefined => (has(BROWSER_HEADERS, name) ? BROWSER_HEADERS[name] : place === 'server' && has(SERVER_HEADERS, name) ? SERVER_HEADERS[name] : undefined);
+    const asked: Readonly<Record<string, Says>> = { 'access-control-request-method': is(/^(?:GET|HEAD|POST)$/), 'access-control-request-headers': (v) => v.split(',').every((name) => known(name) !== undefined) };
+    for (const [sent, value] of Object.entries(r.headers ?? {})) {
+        const name = sent.toLowerCase();
+        const says = known(name) ?? (name === 'cookie' && place === 'app' ? cookieOk : r.method.toUpperCase() === 'OPTIONS' && has(asked, name) ? asked[name] : undefined);
+        if (!says?.(value, c)) return unproven(place, 'header', says ? name : undefined);
+    }
+    return null;
+}
+
 /** Judge one request for this take. Pure. */
 export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary): Judgement {
     let url: URL;
@@ -450,7 +524,7 @@ export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary)
     // The browser's own permission check before a cross-site call: no body, and only for a call that is itself on the list.
     if (method === 'OPTIONS') {
         const asked = ['POST', 'GET', 'HEAD'].map((m) => routeOf(m, url, c)).find((x): x is Route => typeof x === 'object');
-        return r.body === null && place !== 'app' && asked ? ok(place) : unproven(place, r.body === null ? 'address' : 'method_or_body');
+        return r.body !== null || place === 'app' || !asked ? unproven(place, r.body === null ? 'address' : 'method_or_body') : headerProblem(r, place, c) ?? ok(place);
     }
     const route = routeOf(method, url, c), listed = typeof route === 'object' ? route : null;
     let parsed: unknown;
@@ -464,6 +538,8 @@ export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary)
         }
     }
     if (r.body === 'unreadable') return unproven(place, 'body_unreadable');
+    const header = headerProblem(r, place, c);
+    if (header) return header;
     if (!listed) return unproven(place, route as 'address' | 'address_field' | 'method_or_body');
     if (readable ? listed.body === 'never' : listed.body === 'always') return unproven(place, 'method_or_body');
     if (listed.stage === 'focus setup' && !scope.focus) return unproven('focus setup', 'focus_outside_a_focus_take');

@@ -175,10 +175,16 @@ async function recordedFetch(input: RequestInfo | URL, init?: RequestInit): Prom
     return answer(method, url, bodyText(body), headers.accept ?? '');
 }
 
+/** A key or sign-in as the server signs it: readable claims and a signature (here a stand-in of the same length). */
+const signedAs = (claims: object) => `${[{ alg: 'HS256', typ: 'JWT' }, claims].map((x) => Buffer.from(JSON.stringify(x)).toString('base64url')).join('.')}.${'s'.repeat(43)}`;
+const PUBLIC_KEY = signedAs({ iss: 'supabase', ref: 'test', role: 'anon', iat: 1, exp: 2 });
+const SIGN_IN = { iss: 'https://test.supabase.co/auth/v1', sub: '9f0c1a2b-0000-4000-8000-0000000000d1', aud: 'authenticated', role: 'authenticated', email: 'r8@example.test',
+    phone: '', aal: 'aal1', amr: [{ method: 'password', timestamp: 1 }], app_metadata: { provider: 'email', providers: ['email'], canary: true },
+    user_metadata: { email: 'r8@example.test', email_verified: true, phone_verified: false }, iat: 1, exp: 2 };
 /** A real Supabase browser session for the signed-in owner, as supabase-js keeps it. */
 function seedSignedInSession() {
     localStorage.setItem('sb-test-auth-token', JSON.stringify({
-        access_token: 'r8-access-token', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600,
+        access_token: signedAs(SIGN_IN), token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600,
         refresh_token: 'r8-refresh-token', user: { id: 'test-user', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {} },
     }));
 }
@@ -276,6 +282,9 @@ const report = (type: string, item: Record<string, unknown>): ObservedRequest =>
 const REPORT_SESSION = { sid: 'b'.repeat(32), init: true, started: new Date(0).toISOString(), timestamp: new Date(0).toISOString(), status: 'ok', errors: 0, attrs: { release: 'c'.repeat(40) } };
 const judged = (request: ObservedRequest, scope: TakeScope) => judgeRequest(request, scope, AT);
 const problems = (all: Judgement[]) => all.filter((j) => j.verdict !== 'ok').map((j) => `${j.verdict} ${j.stage} ${j.code} ${j.field ?? ''}`);
+/** The headers Chromium 143 itself adds, read from its paused requests. */
+const BROWSER = { Accept: '*/*', 'Accept-Language': 'en-US', Origin: SERVED.app, Referer: `${SERVED.app}/`, 'User-Agent': AT.agent,
+    'sec-ch-ua': '"Chromium";v="143", "Not A(Brand";v="24"', 'sec-ch-ua-mobile': '?0', 'sec-ch-ua-platform': '"Linux"' };
 /** `request` with one thing changed in its JSON body. */
 const altered = (request: ObservedRequest, change: (body: Record<string, unknown>) => void): ObservedRequest => {
     const body = JSON.parse((request.body as Buffer).toString()) as Record<string, unknown>;
@@ -345,7 +354,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         seedSignedInSession();
         // The project the real client talks to (the suite's own test values), and the mic-start readiness check switched on.
         vi.stubEnv('VITE_SUPABASE_URL', 'https://test.supabase.co');
-        vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'test-anon-key');
+        vi.stubEnv('VITE_SUPABASE_ANON_KEY', PUBLIC_KEY);
         vi.stubEnv('VITE_COACHING_MODEL_READINESS_ENABLED', 'true');
         vi.stubGlobal('fetch', vi.fn(recordedFetch));
         vi.stubGlobal('WebSocket', vi.fn(function (this: unknown, url: string) {
@@ -433,7 +442,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         const create = requests.find((r) => r.url.endsWith('/rpc/create_session_and_update_usage'))!;
         const complete = requests.find((r) => r.url.endsWith('/rpc/complete_session_v2'));
         const verdictOf = (r: ObservedRequest, as = scope) => { const j = judged(r, as); return `${j.verdict}: ${j.code}`; };
-        const spoken = WORDS.split(' ').slice(2, 9).join(' ');
+        const spoken = WORDS.split(' ').slice(2, 9).join(' '), coded = Buffer.from(WORDS).toString('base64url');
         const inData = (value: unknown) => altered(create, (b) => { (b.p_session_data as Record<string, unknown>).title = value; });
         const get = (url: string): ObservedRequest => ({ method: 'GET', url, body: null });
         const to = (url: string, request = create): ObservedRequest => ({ ...request, url });
@@ -447,6 +456,18 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['words in a header', { ...create, headers: { 'x-note': spoken } }, 'violation: spoken_words_in_address_or_header'],
             ['words in a header name', { ...create, headers: { [`x-${spoken.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`]: '1' } }, 'violation: spoken_words_in_address_or_header'],
             ['words split over header names and values', { ...create, headers: Object.fromEntries(spoken.split(' ').map((w, i, all) => [w, all[i + 1] ?? '']).filter((_, i) => i % 2 === 0)) }, 'violation: spoken_words_in_address_or_header'],
+            // Encoded, or too few to look like speech: only a listed header with its own shape is ever sent.
+            ...([['x-debug-transcript', coded], ['x-debug-transcript', 'plan moves to tuesday'], ['X-Marmalade', '1'], ['accept', `${coded}/json`], ['referer', `${SERVED.app}/${coded}`], ['cookie', `note=${coded}`],
+                ['cookie', `ph_phc_test_posthog=${encodeURIComponent(JSON.stringify({ distinct_id: OWNER, note: coded }))}`], ['user-agent', coded], ['authorization', `Bearer ${coded}`],
+                ['authorization', `Bearer ${signedAs({ ...SIGN_IN, note: coded })}`], ['authorization', `Bearer ${signedAs(SIGN_IN).slice(0, -43)}${coded}`], ['apikey', coded]] as const)
+                .map(([name, value]): [string, ObservedRequest, string] => [`unlisted content in ${name}`, name === 'cookie' ? { ...get(`${SERVED.app}/favicon.ico`), headers: { [name]: value } } : { ...create, headers: { ...create.headers, [name]: value } }, 'unproven: header']),
+            ['the app\'s server headers, at another place', { ...analyticsRequest('account_identified', '{}'), headers: { apikey: PUBLIC_KEY } }, 'unproven: header'],
+            ['a permission check asking for an unlisted header', { method: 'OPTIONS', url: create.url, body: null, headers: { 'Access-Control-Request-Headers': 'apikey,x-debug-transcript' } }, 'unproven: header'],
+            // What a real Chromium states for a call to the server, a page file with the analytics cookie, and a permission check.
+            ['the browser\'s own headers on a call', { ...create, headers: { ...create.headers, ...BROWSER } }, 'ok: ok'],
+            ['the browser\'s own headers on a page', { ...get(`${SERVED.app}/session`), headers: { ...BROWSER, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+                'Upgrade-Insecure-Requests': '1', Cookie: `ph_phc_test_posthog=${encodeURIComponent(JSON.stringify({ distinct_id: OWNER, $sesid: [1797703459376, OWNER, 1797703459375], $initial_person_info: { r: '$direct', u: `${SERVED.app}/session?review=${OWNER}` } }))}` } }, 'ok: ok'],
+            ['the browser\'s own headers on a permission check', { method: 'OPTIONS', url: create.url, body: null, headers: { ...BROWSER, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'apikey,authorization,content-profile,content-type,x-client-info,x-speaksharp-app-instance', 'Sec-Fetch-Mode': 'cors' } }, 'ok: ok'],
             ['audio in a header', { ...create, headers: { 'x-note': `data:audio/wav;base64,${'A'.repeat(5_000)}` } }, 'violation: audio'],
             ['audio in the address', to(`${create.url}?note=${'A'.repeat(5_000)}`), 'violation: audio'],
             ['words in analytics', analyticsRequest('account_identified', '{}', { $current_url: spoken }), 'violation: spoken_words'],
