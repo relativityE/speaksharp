@@ -97,7 +97,7 @@ import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
     LIVE_MARKER_MAX_AFTER_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    markerTimingStatus, markerFallbackNote, focusDeliverySignal, type FocusDetectCounters, type MarkerObserverSnapshot,
+    lateMarkerBands, markerTimingStatus, markerFallbackNote, focusDeliverySignal, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
 import { JourneyFeedbackFence } from './feedbackFence';
@@ -775,15 +775,16 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             } else {
                 // The proof interval is widened by the render-clock bound, never shifted later to rescue a late marker.
                 const origin = playback?.lo ?? binding.invokedAtMs;
-                const verdicts = classifyMarkerTiming({ windows, observations: sealed.observations, invokedAtMs: origin,
+                const timing = { windows, observations: sealed.observations, invokedAtMs: origin,
                     ...(playback ? { audioStartLatestMs: playback.hi } : {}),
-                    expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs });
+                    expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs };
+                const verdicts = classifyMarkerTiming(timing);
                 const status = markerTimingStatus(verdicts);
                 receipt.row('marker timing vs audio', status,
                     status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 5 s after, with no definite reversal'
                         : status === 'HOLD' ? 'a marker interval does not establish its timing'
                             : 'a marker changed before its point was spoken, more than 5 s after it, out of speaking order, or for an unspoken point',
-                    { perPoint: verdicts.join(','), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
+                    { perPoint: verdicts.join(','), lateMarkers: lateMarkerBands(timing), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
                         ...(playback ? { micOpenToCueMs: Math.round(playback.cueAtMs - binding.invokedAtMs),
                             playbackWindowMs: Math.ceil(playback.hi - playback.lo) } : {}),
                         invokedAtMs: binding.invokedAtMs, armedAtMs: sealed.armedAtMs, frozenAtMs: sealed.frozenAtMs ?? 'none',

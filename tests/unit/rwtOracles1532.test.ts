@@ -185,7 +185,10 @@ describe('r4127572206 — the expected-partial point must visibly change during 
         expect(src).toContain('const notLive = liveChangeFailures(expectedFinal, firstChange);');
         expect(src).toMatch(/receipt\.row\('live marker changes', notLive\.length === 0 \? 'PASS' : 'FAIL'/);
         // #1593 case 3: the timing verdict moved to the take-bound observer helper; the journey feeds it the shared predicate.
-        expect(src).toContain('expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs });');
+        expect(src).toContain('expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs };');
+        // The verdict and the published late bands are judged from that one input.
+        expect(src).toContain('const verdicts = classifyMarkerTiming(timing);');
+        expect(src).toContain('lateMarkers: lateMarkerBands(timing)');
         // Marker order belongs to the sealed timing verdict, not the rounded live-count row.
         expect(src).toContain('const status = markerTimingStatus(verdicts);');
         expect(src).toContain("receipt.row('marker timing vs audio', status,");

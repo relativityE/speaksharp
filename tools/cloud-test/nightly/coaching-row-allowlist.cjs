@@ -388,6 +388,15 @@ const PUBLISHED_FOCUS_ARRIVALS = new Set([
     'focus-controller-arrival-before-observation', 'focus-controller-arrivals-after-observation',
 ]);
 
+const LATE_BANDS = new Set(['under-1s', '1-to-3s', '3-to-10s', 'over-10s']);
+/** Proven late Focus Points as fixed {point, band} pairs, rebuilt from scratch; anything malformed publishes nothing. */
+function latePoints(value) {
+    if (!Array.isArray(value) || value.length < 1 || value.length > 4) return null;
+    const ok = value.every((p, i) => Number.isSafeInteger(p?.point) && p.point >= 1 && p.point <= 4 &&
+        (i === 0 || p.point > value[i - 1].point) && LATE_BANDS.has(p.band));
+    return ok ? value.map(({ point, band }) => ({ point, band })) : null;
+}
+
 /**
  * Content-free diagnostics for mapped suites: per owner (leg or `shared`), the fixed ids of non-passing rows with a fixed
  * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list.
@@ -419,11 +428,13 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
                 (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
                 PUBLISHED_FOCUS_ARRIVALS.has(focusArrival);
+            const late = publishKind && hit.id === 'marker-timing-vs-audio' && ['marker-late', 'marker-multiple-violations'].includes(kind)
+                ? latePoints(row?.latePoints) : null;
             // J6 G0 (Sam, 12-18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
             const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
                 ? instanceTimeline(row?.timeline) : null;
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
-                ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}) });
+                ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}) });
             else b.truncated += 1;
         }
     }
@@ -440,4 +451,4 @@ const HARNESS_STEPS = Object.freeze({
     focus: Object.freeze(FOCUS_HARNESS.map(([step]) => step)),
 });
 
-module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, rowDiagnostics, hasDiagnostics };
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, rowDiagnostics, hasDiagnostics };

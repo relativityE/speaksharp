@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     armMarkerObserverInPage, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, disposeMarkerObserverInPage,
-    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
+    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, lateMarkerBands, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
 } from '../live/helpers/rwtMarkerObserver';
 
 const w = window as unknown as Record<string, unknown>;
@@ -99,6 +99,20 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
         expect(v[0]).toBe('late@11.210..11.300');
         expect(markerTimingStatus(v)).toBe('FAIL');
+        // The published late class pairs each PROVEN late point with a band of (exact lower bound - its limit); nothing else is named.
+        const wide: ([number, number] | null)[] = [[2, 6], [8, 10], null, [12, 15]]; // limits 11, 15, none, 20
+        const change = (point: number, after: number, seen = after + 0.5) => ({ point, status: 'covered', afterMs: INVOKED + after * 1000,
+            observedAtMs: INVOKED + seen * 1000, seq: point, railGeneration: 1 });
+        const bands = (observations: ReturnType<typeof change>[], extra: Partial<Parameters<typeof lateMarkerBands>[0]> = {}) =>
+            lateMarkerBands({ windows: wide, observations, invokedAtMs: INVOKED, expectsLive: [true, true, false, true], ...extra });
+        const edges = [[11, 'under-1s'], [11.9996, 'under-1s'], [12, '1-to-3s'], [13.9996, '1-to-3s'], [14, '3-to-10s'], [21, '3-to-10s'], [21.0004, 'over-10s']] as const;
+        expect(edges.map(([after]) => [after, bands([change(0, after)])])).toEqual(edges.map(([after, band]) => [after, `1:${band}`]));
+        expect(bands([change(0, 11.2), change(1, 9), change(3, 31)])).toBe('1:under-1s,4:over-10s');
+        // The last still-pending heartbeat and the latest possible audio start each move the bound, as they do in the verdict.
+        expect(bands([change(0, 11.2, 15)], { pendingSeenAtMs: [INVOKED + 14_500, null, null, null] })).toBe('1:3-to-10s');
+        expect(bands([change(0, 12.5)], { audioStartLatestMs: INVOKED + 1000 })).toBe('1:under-1s');
+        // Uncertain, early, missing and unspoken points are never banded.
+        expect(bands([change(0, 10, 12), change(1, 0.2, 0.6), change(2, 30)])).toBe('none');
     });
 
     it('a change observed exactly AT the deadline is still on time (the upper bound is inclusive)', async () => {

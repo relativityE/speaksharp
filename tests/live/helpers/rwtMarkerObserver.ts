@@ -297,14 +297,7 @@ export function bindTakeAcquisition(log: readonly { id: number; outcome: string 
 export const MARKER_ALIGNMENT_SLACK_SECONDS = 1;
 export const LIVE_MARKER_MAX_AFTER_SECONDS = 5;
 
-/**
- * Per-point timing verdict (Option A): a spoken point's first non-pending change must land no earlier
- * than 1 s before its window opens or later than 5 s after it ends; a never-spoken point must
- * never be marked (a transient counts). Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
- * known to lie in (afterMs, observedAtMs]: PASS needs the WHOLE interval inside the bounds, an interval wholly outside is a
- * FAIL, and an interval that crosses a boundary is `uncertain-*` (non-PASS). Verdicts carry exact ms bounds as seconds.
- */
-export function classifyMarkerTiming(input: {
+export interface MarkerTimingInput {
     windows: readonly ([number, number] | null)[];
     observations: readonly MarkerObservation[];
     invokedAtMs: number;
@@ -313,7 +306,20 @@ export function classifyMarkerTiming(input: {
     expectsLive: readonly boolean[];
     /** The heartbeat's last observed-pending time per point (snapshot.pendingSeenAtMs); absent = the delivery bound only. */
     pendingSeenAtMs?: readonly (number | null)[];
-}): string[] {
+}
+
+/** The LATER of the previous delivery and the last heartbeat that read this row still pending: the change happened after it. */
+const changeLowerBoundMs = (change: MarkerObservation, seen: number | null): number =>
+    seen !== null && Number.isFinite(seen) ? Math.max(change.afterMs, seen) : change.afterMs;
+
+/**
+ * Per-point timing verdict (Option A): a spoken point's first non-pending change must land no earlier
+ * than 1 s before its window opens or later than 5 s after it ends; a never-spoken point must
+ * never be marked (a transient counts). Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
+ * known to lie in (afterMs, observedAtMs]: PASS needs the WHOLE interval inside the bounds, an interval wholly outside is a
+ * FAIL, and an interval that crosses a boundary is `uncertain-*` (non-PASS). Verdicts carry exact ms bounds as seconds.
+ */
+export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
     const latest = input.audioStartLatestMs ?? input.invokedAtMs;
     if (!Number.isFinite(latest) || latest < input.invokedAtMs) return input.expectsLive.map(() => 'uncertain-audio-origin');
     const first = (i: number) => input.observations.find((o) => o.point === i && o.status !== 'pending') ?? null;
@@ -321,9 +327,8 @@ export function classifyMarkerTiming(input: {
     return input.expectsLive.map((expectsLive, i) => {
         const window = input.windows[i] ?? null;
         const change = first(i);
-        // The lower bound is the LATER of the previous delivery and the last heartbeat that read this row still pending.
         const seen = input.pendingSeenAtMs?.[i] ?? null;
-        const loMs = change ? (seen !== null && Number.isFinite(seen) ? Math.max(change.afterMs, seen) : change.afterMs) : 0;
+        const loMs = change ? changeLowerBoundMs(change, seen) : 0;
         const lo = change ? (loMs - latest) / 1000 : 0;
         const hi = change ? (change.observedAtMs - input.invokedAtMs) / 1000 : 0;
         const bounds = `${lo.toFixed(3)}..${hi.toFixed(3)}`;
@@ -359,6 +364,24 @@ export function markerTimingStatus(verdicts: readonly string[]): 'PASS' | 'FAIL'
     if (verdicts.some((v) => !v.startsWith('ok') && !v.startsWith('uncertain-'))) return 'FAIL';
     if (verdicts.some((v) => v.startsWith('uncertain-'))) return 'HOLD';
     return 'PASS';
+}
+
+/**
+ * Which points were PROVEN late, and roughly by how much: `point:band` pairs, or `none`. Diagnostic only; it never changes a verdict.
+ * The excess is the exact lower bound, measured from the latest possible audio start, minus the point's own limit: the least the
+ * marker can have been late. A bound exactly AT the limit is already late (the interval is open below), so it is `under-1s`.
+ */
+export function lateMarkerBands(input: MarkerTimingInput): string {
+    const latest = input.audioStartLatestMs ?? input.invokedAtMs;
+    const pairs = classifyMarkerTiming(input).flatMap((verdict, i) => {
+        const change = input.observations.find((o) => o.point === i && o.status !== 'pending');
+        const window = input.windows[i] ?? null;
+        if (!verdict.startsWith('late@') || !change || window === null) return [];
+        const overMs = changeLowerBoundMs(change, input.pendingSeenAtMs?.[i] ?? null) - latest - (window[1] + LIVE_MARKER_MAX_AFTER_SECONDS) * 1000;
+        if (!Number.isFinite(overMs)) return [];
+        return [`${i + 1}:${overMs < 1000 ? 'under-1s' : overMs < 3000 ? '1-to-3s' : overMs <= 10_000 ? '3-to-10s' : 'over-10s'}`];
+    });
+    return pairs.length > 0 ? pairs.join(',') : 'none';
 }
 
 /** J3.b overlap marker pass counters from the page (numbers only). */

@@ -180,11 +180,24 @@ test('publishes only fixed telemetry and marker failure kinds from observed rows
         evidence: { ...focusEvidence, focusPoint3ControllerArrivalsBeforeObservation: 0 } }]);
     assert.deepEqual(inconsistent.diagnostics.byOwner['J3.a'].notPassing,
         [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    // Each proven late point keeps its own band through the same path; no second value is ever published beside it.
+    const late = (evidence, verdict = 'FAIL') => run([{ step: 'marker timing vs audio', verdict, evidence }])
+        .then(d => d.diagnostics.byOwner['J3.a'].notPassing[0]);
+    const twoLate = { perPoint: 'late@11.500..12.000,ok@9.000..9.500,ok-unspoken,late@40.000..41.000', lateMarkers: '1:under-1s,4:over-10s' };
+    assert.deepEqual(await late(twoLate), { id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late',
+        latePoints: [{ point: 1, band: 'under-1s' }, { point: 4, band: 'over-10s' }] });
+    assert.deepEqual((await late({ perPoint: 'late@11.500..12.000,no-live-change', lateMarkers: '1:1-to-3s' })).latePoints, [{ point: 1, band: '1-to-3s' }]);
+    // Missing, contradictory or planted pairs publish no band, and never disturb the verdict or its kind.
+    for (const lateMarkers of [undefined, 'none', '1:under-1s', '2:under-1s,4:over-10s', '4:over-10s,1:under-1s', '1:under-1s,1:over-10s',
+        '1:11.500,4:over-10s', `1:${PLANTED[0]},4:over-10s`, '1:under-1s,4:over-10s,', 7])
+        assert.deepEqual(await late({ ...twoLate, lateMarkers }), { id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }, String(lateMarkers));
+    assert.equal('latePoints' in await late({ perPoint: 'uncertain-late@8.500..11.600', lateMarkers: '1:under-1s' }, 'HOLD'), false);
     const many = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds + ',no-live-change' } }]);
     assert.equal(many.diagnostics.byOwner['J3.a'].notPassing[0].kind, 'marker-multiple-violations');
     const forged = rowDiagnostics([{ suite: bind[0], assertions: [
-        { assertion: 'marker timing vs audio', verdict: 'FAIL', failureKind: 'telemetry-no-events', focusArrival: PLANTED[2] },
-        { assertion: 'telemetry decodable', verdict: 'FAIL', failureKind: PLANTED[0] },
+        { assertion: 'marker timing vs audio', verdict: 'FAIL', failureKind: 'telemetry-no-events', focusArrival: PLANTED[2],
+            latePoints: [{ point: 1, band: PLANTED[0] }] },
+        { assertion: 'telemetry decodable', verdict: 'FAIL', failureKind: PLANTED[0], latePoints: [{ point: 1, band: 'under-1s' }] },
     ] }], { dispatchSuites: { [bind[0]]: [bind[1]] } });
     assert.deepEqual(forged.byOwner[bind[1]].notPassing, [
         { id: 'marker-timing-vs-audio', verdict: 'FAIL' }, { id: 'telemetry-decodable', verdict: 'FAIL' },
