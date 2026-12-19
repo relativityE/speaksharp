@@ -274,21 +274,22 @@ function runsOf(texts: readonly string[]): Set<string> {
 const said = (text: string, runs: Set<string>): boolean => { for (const run of runsOf([text])) if (runs.has(run)) return true; return false; };
 const AUDIO = /RIFF....WAVE|data:audio|audio\/(?:wav|wave|x-wav|webm|ogg|mpeg|mp4|pcm|l16)|[A-Za-z0-9+/]{4000,}/s;
 /**
- * Every string in a value, keys included. The one exception is by position: a string the matched endpoint's own shape calls the
- * transcript (while saving is on) or a typed Focus point. The same field name anywhere else is searched.
+ * Every string in a value, keys included, and whether spoken words may be in it. They may only by position: a string the matched
+ * endpoint's own shape calls the transcript (while saving is on) or a typed Focus point. The same field name anywhere else may
+ * not hold them, and no string anywhere may hold audio.
  */
-function* strings(value: unknown, type: Type | null, c: Ctx): Generator<string> {
+function* strings(value: unknown, type: Type | null, c: Ctx): Generator<{ text: string; words: boolean }> {
     if (typeof value === 'string') {
-        const allowed = (type === 'transcript?' && c.scope.saving) || ((type === 'point' || type === 'point?') && TEXT.point!(value, c));
-        if (!allowed) yield value;
+        const words = (type === 'transcript?' && c.scope.saving) || ((type === 'point' || type === 'point?') && TEXT.point!(value, c));
+        yield { text: value, words };
         return;
     }
     if (Array.isArray(value)) {
-        if (value.length >= 32 && value.every((v) => typeof v === 'number')) yield 'data:audio'; // a long run of samples
+        if (value.length >= 32 && value.every((v) => typeof v === 'number')) yield { text: 'data:audio', words: false }; // a long run of samples
         for (const v of value) yield* strings(v, Array.isArray(type) ? (type as readonly [Type])[0] : null, c);
         return;
     }
-    if (record(value)) for (const [k, v] of Object.entries(value)) { yield k; yield* strings(v, typeAt(type, k), c); }
+    if (record(value)) for (const [k, v] of Object.entries(value)) { yield { text: k, words: false }; yield* strings(v, typeAt(type, k), c); }
 }
 
 const ok = (stage: Stage, code: Code = 'ok'): Judgement => ({ stage, verdict: 'ok', code });
@@ -454,9 +455,9 @@ export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary)
         const bytes = r.body as Buffer;
         if (bytes.subarray(0, 4).toString('latin1') === 'RIFF') return violation(place, 'audio');
         try { parsed = place === 'errors' ? linesOf(bytes) : jsonOf(bytes); } catch { return unproven(place, 'body_not_decodable'); }
-        for (const text of strings(parsed, listed?.type ?? null, c)) {
+        for (const { text, words } of strings(parsed, listed?.type ?? null, c)) {
             if (AUDIO.test(text)) return violation(place, 'audio');
-            if (said(text, runs)) return violation(place, 'spoken_words');
+            if (!words && said(text, runs)) return violation(place, 'spoken_words');
         }
     }
     if (r.body === 'unreadable') return unproven(place, 'body_unreadable');

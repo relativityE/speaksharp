@@ -482,6 +482,11 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         for (const [name, request, expected] of controls) expect(verdictOf(request), `${label}: ${name}`).toBe(expected);
         expect(verdictOf(create, { ...scope, heard: [] }), `${label}: no known words, no pass`).toBe('unproven: nothing_heard');
         if (typedIn) expect(verdictOf(typedIn, { ...scope, saving: false, coaching: false }), `${label}: any text while saving is off`).toBe('violation: transcript_while_saving_off');
+        // Where words are allowed, sound still is not: the saved transcript, and a Focus point.
+        const sound = `data:audio/wav;base64,${'A'.repeat(5_000)}`;
+        if (complete) expect(verdictOf(altered(complete, (b) => { b.p_final_transcript = sound; })), `${label}: audio in the transcript field`).toBe('violation: audio');
+        const point = { method: 'POST', url: `${AT.supabase}/rest/v1/rpc/issue_objective_project_v1`, body: Buffer.from(JSON.stringify({ p_title: sound })) };
+        expect(verdictOf(point, { ...scope, focus: true, typed: [sound] }), `${label}: audio in a Focus point`).toBe('violation: audio');
     }
     function expectBoundary(consent: Consent, label: string) {
         expect(hardware.heardSignature, `${label}: the planted audio reached the recognizer through the real capture path`).toBe(true);
