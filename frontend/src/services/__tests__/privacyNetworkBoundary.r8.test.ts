@@ -445,6 +445,8 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['the transcript field name, at another server', { method: 'POST', url: 'https://example.test/rest/v1/rpc/complete_session_v2', body: Buffer.from(JSON.stringify({ p_final_transcript: spoken })) }, 'violation: spoken_words'],
             ['words in the address', to(`${create.url}?note=${encodeURIComponent(spoken)}`), 'violation: spoken_words_in_address_or_header'],
             ['words in a header', { ...create, headers: { 'x-note': spoken } }, 'violation: spoken_words_in_address_or_header'],
+            ['words in a header name', { ...create, headers: { [`x-${spoken.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`]: '1' } }, 'violation: spoken_words_in_address_or_header'],
+            ['words split over header names and values', { ...create, headers: Object.fromEntries(spoken.split(' ').map((w, i, all) => [w, all[i + 1] ?? '']).filter((_, i) => i % 2 === 0)) }, 'violation: spoken_words_in_address_or_header'],
             ['audio in a header', { ...create, headers: { 'x-note': `data:audio/wav;base64,${'A'.repeat(5_000)}` } }, 'violation: audio'],
             ['audio in the address', to(`${create.url}?note=${'A'.repeat(5_000)}`), 'violation: audio'],
             ['words in analytics', analyticsRequest('account_identified', '{}', { $current_url: spoken }), 'violation: spoken_words'],
