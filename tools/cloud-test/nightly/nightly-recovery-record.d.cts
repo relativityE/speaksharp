@@ -5,6 +5,8 @@ export interface NightlyLegRecoveryTarget {
     readonly manual?: boolean;
 }
 export const NIGHTLY_LEG_RECOVERY_TARGET: NightlyLegRecoveryTarget;
+export const J1E_RECOVERY_TARGET: NightlyLegRecoveryTarget;
+export const J1E_RECOVERY_SPEC: string;
 export function targetKey(target?: NightlyLegRecoveryTarget): string | null;
 export function claimIsTarget(claim: unknown, target?: NightlyLegRecoveryTarget): boolean;
 export function legAccountDigest(accountId: unknown, target?: NightlyLegRecoveryTarget): string | null;

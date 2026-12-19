@@ -38,6 +38,14 @@ const NIGHTLY_LEG_RECOVERY_TARGET = Object.freeze({
     manual: true,
 });
 
+const J1E_RECOVERY_TARGET = Object.freeze({
+    slot: '2026-12-19T03:00:00Z', runId: '50509789181', attempt: 1, leg: 'J1.e',
+    sourceSha: '98c9b9b445161b0cda58b941b005316c763054f2',
+    servedSha: 'f5512d53b45feba10e74b6f8bff158c26719cafe',
+    accountLabel: 'trial-crossing', manual: true,
+});
+const J1E_RECOVERY_SPEC = 'tests/live/nightly-j1e-recovery.live.spec.ts';
+
 /** The one state-ref key the target may be bound under: a manual target's own run key, a scheduled target's date key. */
 const targetKey = (target = NIGHTLY_LEG_RECOVERY_TARGET) =>
     occurrenceKey({ slot: target?.slot, runId: target?.runId, manual: target?.manual === true });
@@ -159,4 +167,4 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
     }
 }
 
-module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord, clearsLeg, readJsonBlob };
+module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, J1E_RECOVERY_TARGET, J1E_RECOVERY_SPEC, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord, clearsLeg, readJsonBlob };
