@@ -137,7 +137,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             sent += count;
             expect(mocks.transcribe).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(poll);
-            if (sent < PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES) expect(mocks.transcribe).not.toHaveBeenCalled();
+            expect(mocks.transcribe).toHaveBeenCalledTimes(sent < PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES ? 0 : 1);
         }
         expect(mocks.transcribe).toHaveBeenCalledTimes(1);
         expect((mocks.transcribe.mock.calls[0][0] as Float32Array).length).toBe(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES);

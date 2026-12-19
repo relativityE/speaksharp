@@ -158,8 +158,8 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         await recordAndStopPrivateTake(page, 'private-cache-warm');
       } finally {
         await warmNetwork.stop();
-        expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
       }
+      expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
       const zeroHfResult = zeroHfAudit
         ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
         : null;
