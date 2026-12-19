@@ -24,6 +24,12 @@ import { mergeFinalTranscriptUpdate, selectStopTranscript } from '../../Transcri
 // Global mocks to prevent resolution errors
 vi.mock('@xenova/transformers', () => ({}));
 
+// Decoder assets are not used by these tests; keep Vite from resolving WASM in the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Mock the PrivateSTT facade
 // We hoist the mocks so we can access them in the test body if needed
 const mocks = vi.hoisted(() => ({
