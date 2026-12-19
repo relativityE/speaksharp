@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { EgressRecorder, SERVED, judgeRequest, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
+import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, judgeRequest, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -265,7 +265,7 @@ function transcriptEgress(): string[] {
  * The live browser proof's own judge, run over what this app code really sends. It keeps that proof's closed list honest
  * (a new field or call fails here, not in the one live run), and the same requests with something added are its controls.
  */
-const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', key: PUBLIC_KEY, sessions: new Set([signedAs(SIGN_IN)]) };
+const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', key: PUBLIC_KEY, analyticsKey: 'phc_test', errorsKey: 'a'.repeat(32), sessions: new Set([signedAs(SIGN_IN)]) };
 const OWNER = '9f0c1a2b-0000-4000-8000-0000000000d1'; // the suite's short owner name, as the account id it stands for
 const asOwner = (text: string) => text.split('test-user').join(OWNER);
 const observed = (request: Sent): ObservedRequest => ({ method: request.method, url: asOwner(request.url), headers: request.headers,
@@ -513,6 +513,18 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         // Where words are allowed, sound still is not: the saved transcript, and a Focus point.
         const sound = `data:audio/wav;base64,${'A'.repeat(5_000)}`;
         if (complete) expect(verdictOf(altered(complete, (b) => { b.p_final_transcript = sound; })), `${label}: audio in the transcript field`).toBe('violation: audio');
+        // Audio as text, cut into pieces of any size, and hidden among words that were said; or simply more text than a take.
+        const bytes = Buffer.from(Array.from({ length: 9_000 }, (_, i) => (i * 197) % 251)).toString('base64');
+        const pieces = (size: number) => bytes.match(new RegExp(`.{1,${size}}`, 'g'))!.join(' ');
+        if (complete && scope.saving) for (const text of [pieces(3_000), pieces(30), pieces(4).slice(0, 2_900), `${WORDS} ${bytes.slice(0, 2_000)}`, `${WORDS} `.repeat(60)]) {
+            expect(verdictOf(altered(complete, (b) => { b.p_final_transcript = text; })), `${label}: text that is not this take's words`).toBe('unproven: wrong_type');
+        }
+        // Words carried in a key's place: only the release's own keys are listed.
+        const hex = Buffer.from(WORDS).toString('hex');
+        expect([get(`${SERVED.analyticsFiles}/array/phc_test/config.js`), get(`${SERVED.analyticsFiles}/array/phc_${hex.slice(0, 60)}/config.js`)].map((r) => verdictOf(r))).toEqual(['ok: ok', 'unproven: address']);
+        const errorReport = report('session', REPORT_SESSION);
+        expect([verdictOf(errorReport), verdictOf({ ...errorReport, url: errorReport.url.replace('a'.repeat(32), hex.slice(0, 32)) })]).toEqual(['ok: ok', 'unproven: address_field']);
+        expect(verdictOf(analyticsRequest('account_identified', '{}', { token: `phc_${hex.slice(0, 60)}` }))).toBe('unproven: wrong_type');
         const point = { method: 'POST', url: `${AT.supabase}/rest/v1/rpc/issue_objective_project_v1`, body: Buffer.from(JSON.stringify({ p_title: sound })) };
         expect(verdictOf(point, { ...scope, focus: true, typed: [sound] }), `${label}: audio in a Focus point`).toBe('violation: audio');
     }
@@ -659,6 +671,7 @@ describe('R8: the browser records refuse rather than claim what they cannot show
         const published = `sb_publishable_${'k'.repeat(31)}`, stored = (claims: object, key = 'sb-test-auth-token') => [{ key, value: JSON.stringify({ access_token: signedAs(claims) }) }];
         expect(publicKeysIn([`a="${published}"`, `b="${published}";c="${PUBLIC_KEY}"`])).toEqual([published, PUBLIC_KEY]);
         expect(publicKeysIn([`c="${signedAs({ role: 'service_role' })}"`, 'sb_secret_abcdefghijklmnopqrstuvwxyz'])).toEqual([]);
+        expect([analyticsKeysIn(['a="phc_one"', 'b="phc_one"']), errorKeysIn([`c="https://${'a'.repeat(32)}@o1.ingest.us.sentry.io/2"`])]).toEqual([['phc_one'], ['a'.repeat(32)]]);
         expect(signInOf(stored(SIGN_IN), OWNER)).toBe(signedAs(SIGN_IN));
         for (const [entries, uid] of [[stored({ ...SIGN_IN, sub: 'x' }), OWNER], [stored(SIGN_IN, 'other-token'), OWNER], [stored(SIGN_IN), ''], [[], OWNER], [[{ key: 'sb-test-auth-token', value: '{' }], OWNER]] as const) expect(signInOf(entries, uid)).toBeNull();
         const dir = mkdtempSync(join(tmpdir(), 'r8-net-'));

@@ -30,8 +30,8 @@ export interface TakeScope {
 /** The exact places the served build may talk to, and the browser's own user agent. */
 export interface Boundary {
     app: string; supabase: string; analytics: string; analyticsFiles: string; errors: string; errorsPath: string; agent: string;
-    /** The one public key written in the served release's own scripts, and every sign-in this run's account was given. Memory only. */
-    key: string; sessions: ReadonlySet<string>;
+    /** The public keys written in the served release's own scripts, and every sign-in this run's account was given. Memory only. */
+    key: string; analyticsKey: string; errorsKey: string; sessions: ReadonlySet<string>;
 }
 export const SERVED = {
     app: 'https://speaksharp-public.vercel.app', analytics: 'https://us.i.posthog.com', analyticsFiles: 'https://us-assets.i.posthog.com',
@@ -63,7 +63,6 @@ const TIME = /^\d{4}-\d\d-\d\dT[\d:.]{5,15}(?:Z|[+-]\d\d:?\d\d)$/;
 /** One token: an id, code, version or model name. Holds no spaces, so no sentence. */
 const TOKEN = /^[\w.:/@+=-]{1,96}$/;
 const VERSION = /^\d{1,5}(?:\.\d{1,6}){0,3}$/;
-const KEY = 'phc_\\w{3,64}';
 const ROUTE = /^\/(?:|pricing|account|terms|privacy|practice|session|progress|analytics|design|admin\/ops-status|signup|auth(?:\/(?:signup|signin|reset|continue))?|(?:progress|analytics)\/[0-9a-f-]{36})$/i;
 const FILE = /^\/(?:favicon\.ico|og-image\.webp|index\.html|(?:assets|audio|models)\/(?:[\w.@-]{1,80}\/){0,5}[\w.@-]{1,120})$/;
 /** The app's own next-step wording, all of it. */
@@ -92,7 +91,7 @@ const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
     secret: (v) => v.length <= 400,   // the sign-in form's own fields; allowed only on the account stage
     guidance: (v) => GUIDANCE.has(v),
     point: (v, c) => c.scope.focus && (c.scope.typed ?? []).includes(v),
-    transcript: () => true,           // `mismatch` refuses any text here while saving is off
+    transcript: (v, c) => v === '' || spoken(v, c), // `mismatch` refuses any text here while saving is off
     issuer: (v, c) => v === 'supabase' || v === `${c.at.supabase}/auth/v1`,
     project: (v) => /^[a-z]{4,24}$/.test(v),
     role: (v) => /^(?:anon|authenticated)$/.test(v),
@@ -102,7 +101,7 @@ const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
     alg: (v) => /^(?:HS256|ES256)$/.test(v),
     jwt: (v) => v === 'JWT',
     keyId: (v) => /^[\w+/=-]{1,44}$/.test(v),
-    key: (v) => new RegExp(`^${KEY}$`).test(v),
+    key: (v, c) => v !== '' && v === c.at.analyticsKey,
     page: (v, c) => pageOk(v, c.at),
     route: (v) => ROUTE.test(v),
     host: (v, c) => v === new URL(c.at.app).host,
@@ -286,6 +285,14 @@ function runsOf(texts: readonly string[]): Set<string> {
     return runs;
 }
 const said = (text: string, runs: Set<string>): boolean => { for (const run of runsOf([text])) if (runs.has(run)) return true; return false; };
+/**
+ * Text that can be this take's words: short, in pieces no longer than a word, and mostly words the person said or the page showed.
+ * Audio encoded as text, whole or in pieces, fails this: what is left of 3,000 characters holds less than a tenth of a second.
+ */
+const spoken = (text: string, c: Ctx): boolean => {
+    const heard = new Set(c.scope.heard.flatMap(wordsOf)), words = wordsOf(text);
+    return text.length <= 3_000 && text.split(/\s+/).every((piece) => piece.length <= 40) && words.filter((w) => heard.has(w)).length * 2 >= words.length;
+};
 const AUDIO = /RIFF....WAVE|data:audio|audio\/(?:wav|wave|x-wav|webm|ogg|mpeg|mp4|pcm|l16)|[A-Za-z0-9+/]{4000,}/s;
 /**
  * Every string in a value, keys included, and whether spoken words may be in it. They may only by position: a string the matched
@@ -416,10 +423,10 @@ function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address
     if (place === 'analytics files') {
         const route: Route = { stage: 'analytics setup', body: 'never' };
         if (/^\/static\/(?:web-vitals|surveys|dead-clicks-autocapture)\.js$/.test(path)) return listed(method === 'GET', { v: VERSION }, route);
-        return new RegExp(`^/array/${KEY}/config(?:\\.js)?$`).test(path) ? listed(method === 'GET', SDK_FIELDS, route) : 'address';
+        return new RegExp(`^/array/${c.at.analyticsKey}/config(?:\\.js)?$`).test(path) ? listed(method === 'GET', SDK_FIELDS, route) : 'address';
     }
     if (place === 'errors') {
-        return path === c.at.errorsPath ? listed(post, { sentry_version: /^7$/, sentry_key: /^[0-9a-f]{32}$/, sentry_client: /^sentry\.javascript\.react\/\d+\.\d+\.\d+$/ },
+        return path === c.at.errorsPath ? listed(post, { sentry_version: /^7$/, sentry_key: new RegExp(`^${c.at.errorsKey}$`), sentry_client: /^sentry\.javascript\.react\/\d+\.\d+\.\d+$/ },
             { stage: 'error reporting', body: 'always', rule: (parsed) => judgeReport(parsed as unknown[], c) }) : 'address';
     }
     if (place !== 'server') return 'address';
@@ -465,7 +472,10 @@ const signed = (v: string, c: Ctx): boolean => {
 /** Only the release's own key and this run's own sign-ins. One that merely looks right, or belongs to someone else, is refused. */
 const ownKey = (v: string, c: Ctx): boolean => v !== '' && v === c.at.key;
 const ownSignIn = (v: string, c: Ctx): boolean => c.at.sessions.has(v) && signed(v, c);
-/** Every public key written in these scripts: the new kind, or an old one whose own role is the anonymous one. */
+/** Every analytics and error-report key written in these scripts. */
+export const analyticsKeysIn = (scripts: readonly string[]): string[] => [...new Set(scripts.flatMap((text) => text.match(/\bphc_\w{3,64}\b/g) ?? []))];
+export const errorKeysIn = (scripts: readonly string[]): string[] => [...new Set(scripts.flatMap((text) => [...text.matchAll(/https:\/\/([0-9a-f]{32})@/g)].map((m) => m[1]!)))];
+/** Every public app key written in these scripts: the new kind, or an old one whose own role is the anonymous one. */
 export const publicKeysIn = (scripts: readonly string[]): string[] => [...new Set(scripts.flatMap((text) =>
     [...text.matchAll(/\bsb_publishable_[\w-]{20,60}|\beyJ[\w-]+\.(eyJ[\w-]+)\.[\w-]{43}(?![\w-])/g)].filter(([, claims]) => {
         if (!claims) return true;
@@ -483,7 +493,7 @@ export function signInOf(entries: ReadonlyArray<{ key: string; value: string }>,
 }
 /** The analytics library's own cookie: who, which visit, and the first page. Nothing else may be in a cookie. */
 const cookieOk = (v: string, c: Ctx): boolean => {
-    const own = new RegExp(`^ph_${KEY}_posthog=([^;\\s]{1,2000})$`).exec(v)?.[1];
+    const own = new RegExp(`^ph_${c.at.analyticsKey}_posthog=([^;\\s]{1,2000})$`).exec(v)?.[1];
     if (!own) return false;
     try {
         const { $sesid: visit, ...rest } = JSON.parse(decodeURIComponent(own)) as Record<string, unknown>;

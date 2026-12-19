@@ -23,7 +23,7 @@ import {
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
 } from './helpers/proofAuthority';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { EgressRecorder, SERVED, netLogArgs, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
+import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, netLogArgs, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signOutThroughProduct } from './helpers/rwtJourney';
 import { HarnessParityTap } from './helpers/rwtHarnessParity';
@@ -134,9 +134,9 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         // send, and there would be nothing to judge.
         const identity = await rwtIdentityFor(browser);
         await applyRwtIdentity(context, page, identity);
-        // The key comes from the served release's own scripts and the sign-ins from the app's own storage, both below. Memory only.
+        // The keys come from the served release's own scripts and the sign-ins from the app's own storage, both below. Memory only.
         const signIns = new Set<string>();
-        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent, key: '', sessions: signIns };
+        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent, key: '', analyticsKey: '', errorsKey: '', sessions: signIns };
         const keepSignIn = async (): Promise<void> => {
             const entries = await page.evaluate(() => Object.keys(localStorage).map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })));
             const token = signInOf(entries, capturedUid);
@@ -245,9 +245,10 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             expect(surface.injected, 'no test/mock injection surfaces on production').toBe(false);
             expect(surface.testMode, 'runtime config must not be test-mode').toBe(false);
             const scripts = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => r.name).filter((n) => n.startsWith(`${location.origin}/assets/`) && n.endsWith('.js')));
-            const keys = publicKeysIn(await Promise.all(scripts.map(async (url) => (await fetch(url)).text())));
-            expect(keys.length, "the served release's scripts hold exactly one public key").toBe(1);
-            boundary.key = keys[0]!;
+            const texts = await Promise.all(scripts.map(async (url) => (await fetch(url)).text()));
+            const keys = [publicKeysIn(texts), analyticsKeysIn(texts), errorKeysIn(texts)];
+            expect(keys.map((k) => k.length), "the served release's scripts hold exactly one app, analytics and error-report key").toEqual([1, 1, 1]);
+            [boundary.key, boundary.analyticsKey, boundary.errorsKey] = keys.map((k) => k[0]!) as [string, string, string];
             const signals = await botSignals(page);
             expect(signals.webdriver || /headless/i.test([signals.userAgent, ...signals.brands].join(' ')), 'analytics treats this as a real browser').toBe(false);
         });
