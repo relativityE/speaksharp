@@ -276,6 +276,7 @@ const SDK_ADDS = { token: 'phc_test', distinct_id: OWNER, $current_url: `${SERVE
     $timezone: 'America/New_York', $active_feature_flags: ['a_flag'], '$feature/a_flag': true, $feature_flag_payloads: {} };
 const analyticsRequest = (event: string, properties: string, sdk: object = {}): ObservedRequest => ({ method: 'POST', url: `${SERVED.analytics}/e/?ip=0&_=1797696658802&ver=1.298.1&compression=gzip-js`,
     body: Buffer.from(JSON.stringify([{ uuid: OWNER, event, properties: { ...SDK_ADDS, ...sdk, ...JSON.parse(properties) }, timestamp: new Date(0).toISOString() }])) });
+const batchOf = (all: ObservedRequest[]): ObservedRequest => ({ ...all[0]!, body: Buffer.from(JSON.stringify(all.flatMap((r) => JSON.parse(r.body!.toString()) as unknown[]))) });
 const report = (type: string, item: Record<string, unknown>): ObservedRequest => ({ method: 'POST',
     url: `${SERVED.errors}${SERVED.errorsPath}?sentry_version=7&sentry_key=${'a'.repeat(32)}&sentry_client=sentry.javascript.react%2F10.27.0`,
     body: Buffer.from([{ sent_at: new Date(0).toISOString() }, { type }, item].map((line) => JSON.stringify(line)).join('\n')) });
@@ -486,6 +487,9 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['a lookalike analytics host', to('https://eu.posthog.com/e/', analyticsRequest('account_identified', '{}')), 'unproven: address'],
             ['an unlisted analytics path', get(`${SERVED.analyticsFiles}/static/recorder.js?v=1.298.1`), 'unproven: address'],
             ['an analytics field of the wrong kind', analyticsRequest('account_identified', '{}', { $os: 'free text' }), 'unproven: wrong_type'],
+            // Speech cut into pieces, each in a field a code or model name may fill, is no code: not whole, and not across a batch.
+            ...([['speech', coded.match(/.{1,96}/g)!], ['audio', Buffer.from(Array.from({ length: 12_000 }, (_, i) => (i * 197 + (i >> 3)) % 251)).toString('base64').match(/.{1,60}/g)!]] as const)
+                .map(([what, pieces]): [string, ObservedRequest, string] => [`${what} in pieces, as model names`, batchOf(pieces.map((model) => analyticsRequest('private_stt_model_load', JSON.stringify({ model })))), 'unproven: wrong_type']),
             ['an analytics field nobody listed', analyticsRequest('account_identified', '{}', { $note: 1 }), 'unproven: unknown_field'],
             ['analytics setup', { method: 'POST', url: `${SERVED.analytics}/flags/?v=2&config=true&ip=0&_=1797696611339&ver=1.298.1&compression=base64`,
                 body: Buffer.from(`data=${encodeURIComponent(Buffer.from(JSON.stringify({ token: 'phc_test', distinct_id: OWNER, groups: {}, person_properties: {} })).toString('base64'))}`) }, 'ok: ok'],

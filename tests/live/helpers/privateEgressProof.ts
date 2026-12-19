@@ -60,8 +60,13 @@ type Type = string | { readonly [field: string]: Type } | readonly [Type];
 interface Ctx { scope: TakeScope; at: Boundary }
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const TIME = /^\d{4}-\d\d-\d\dT[\d:.]{5,15}(?:Z|[+-]\d\d:?\d\d)$/;
-/** One token: an id, code, version or model name. Holds no spaces, so no sentence. */
-const TOKEN = /^[\w.:/@+=-]{1,96}$/;
+/**
+ * One token: an id, code, version or model name. No spaces, so no sentence, and no unbroken part longer than 24 characters unless
+ * it is an id or a release, so no speech or audio cut into encoded pieces. It guards against the app leaking speech by mistake;
+ * an app that set out to hide it in ever smaller pieces is beyond what a check of shapes can rule out.
+ */
+const TOKEN_PART = 24;
+const TOKEN = { test: (v: string): boolean => /^[\w.:/@+=-]{1,96}$/.test(v) && (UUID.test(v) || /^(?:[0-9a-f]{32}|[0-9a-f]{40})$/.test(v) || v.split(/[^A-Za-z0-9]+/).every((part) => part.length <= TOKEN_PART)) };
 const VERSION = /^\d{1,5}(?:\.\d{1,6}){0,3}$/;
 const ROUTE = /^\/(?:|pricing|account|terms|privacy|practice|session|progress|analytics|design|admin\/ops-status|signup|auth(?:\/(?:signup|signin|reset|continue))?|(?:progress|analytics)\/[0-9a-f-]{36})$/i;
 const FILE = /^\/(?:favicon\.ico|og-image\.webp|index\.html|(?:assets|audio|models)\/(?:[\w.@-]{1,80}\/){0,5}[\w.@-]{1,120})$/;
