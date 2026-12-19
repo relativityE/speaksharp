@@ -205,6 +205,33 @@ test('a target pinned to a manual run reads exactly that run\'s own claim, once;
     // A run-keyed file holding another run's claim is a mismatch, never borrowed.
     assert.deepEqual(await readInventoryClaim({ fetchImpl: fetchOf(answer(200, fileOf({ ...CLAIM, runId: '1' }))), token: 't', target: manualTarget }),
         { ok: false, reason: 'claim_mismatch' });
+
+    // The live preflight has a separate, exact diagnostic pin. The historic reader and writer stay pinned independently.
+    const target = claimModule.NIGHTLY_RUN_INVENTORY_DIAGNOSTIC_TARGET;
+    const expected = {
+        slot: '2026-12-19T03:00:00Z', runId: '50509789181', attempt: 1, manual: true,
+        sourceSha: '98c9b9b445161b0cda58b941b005316c763054f2',
+        servedSha: 'f5512d53b45feba10e74b6f8bff158c26719cafe',
+    };
+    assert.deepEqual(target, expected);
+    assert.ok(Object.isFrozen(target));
+    const diagnosticClaim = { schema: 'speaksharp-nightly-claim/v1', ...expected };
+    delete diagnosticClaim.manual;
+    const received = [], fs = disk();
+    const invoke = (c) => claimModule.runClaimPreflight({
+        execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fetchImpl: fetchOf(answer(200, fileOf(c)), received), fs,
+    });
+    for (const wrong of [CLAIM, { ...diagnosticClaim, attempt: 2 }, { ...diagnosticClaim, sourceSha: diagnosticClaim.servedSha }]) {
+        assert.deepEqual(await invoke(wrong), { ok: false, reason: 'claim_mismatch' });
+        assert.equal(fs.files.size, 0);
+    }
+    assert.deepEqual(await invoke(diagnosticClaim), { ok: true, reason: 'claim_verified' });
+    assert.ok(received.every(({ url }) => url.endsWith('/occurrence/2026-12-19-run-50509789181.json?ref=nightly-regression-state')));
+    const receipt = fs.files.get('/t/claim.json');
+    assert.deepEqual(claimModule.verifyClaimReceipt(receipt, RUN, target), { ok: true, claim: diagnosticClaim });
+    assert.deepEqual(claimModule.verifyClaimReceipt(receipt, RUN), { ok: false, reason: 'claim_mismatch' });
+    const historical = require('../nightly-run-inventory-record.cjs');
+    assert.equal(historical.claimIsInventoryTarget(diagnosticClaim), false);
 });
 
 // The Private proof account lookup shares this claim step and entry point. Offline, with injected targets: the reviewed pin is null.

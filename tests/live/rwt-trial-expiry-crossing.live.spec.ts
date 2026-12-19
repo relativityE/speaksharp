@@ -27,6 +27,7 @@ import { admittedInstance, observeOwnedExpiryRefusals } from './helpers/rwtTrial
 
 const require = createRequire(import.meta.url);
 // The CJS driver owns ordering and the shared single-account expiry and result oracles.
+const { trialObservedStatus } = require('../../tools/cloud-test/nightly/leg-proof.cjs');
 const { exerciseTrialCrossing } = require('../../tools/cloud-test/nightly/trial-crossing-step.cjs');
 const { supabaseTrialEndPorts } = require('../../tools/cloud-test/nightly/oracles/canary-trial-end.cjs');
 const { approvedAdminOrigin } = require('../../tools/cloud-test/nightly/j4a-nightly-entry.cjs');
@@ -311,8 +312,10 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 return !!owner.email && (await cleanup.settle(FINALIZE_CLEANUP_MS)) === 'deleted';
             },
         });
-        receipt.row('J1.e: same take saved after expiry', result.crossing.outcome, result.crossing.reason);
-        receipt.row('J1.e: payment wall after fresh sign-in', result.nextSignIn.outcome, result.nextSignIn.reason);
+        receipt.row('J1.e: same take saved after expiry', result.crossing.outcome, result.crossing.reason,
+            { observedStatus: trialObservedStatus(result.observed?.crossing?.outcome) });
+        receipt.row('J1.e: payment wall after fresh sign-in', result.nextSignIn.outcome, result.nextSignIn.reason,
+            { observedStatus: trialObservedStatus(result.observed?.nextSignIn?.outcome) });
         if (!refusalRowsWritten) {
             receipt.row('J1.e: server refuses new start', 'HOLD', 'exact owned session or server observation unavailable');
             receipt.row('J1.e: server refuses new save', 'HOLD', 'exact owned session or server observation unavailable');

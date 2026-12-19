@@ -7,7 +7,7 @@ const {buildHostedNightlyReport}=require('./hosted-nightly-report.cjs');
 const {collectHostedBrowserDispositions}=require('./collect-hosted-browser-dispositions.cjs');
 const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
-const {cleanupProven}=require('./leg-proof.cjs');
+const {cleanupProven,cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
@@ -108,7 +108,11 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
                     'Your free trial has ended',
                     'We could not confirm your access',
                 ].includes(report.observedCopy)?report.observedCopy:null;
-                trialBrowser={...assertions,cleanupVerified:cleanupProven.trial(report),observedCopy:copy};
+                trialBrowser={...assertions,cleanupVerified:cleanupProven.trial(report),observedCopy:copy,
+                    attempted:report.executed===true,
+                    observedProduct:{crossing:trialObservedStatus(report.observedProduct?.crossing),
+                        freshSignIn:trialObservedStatus(report.observedProduct?.freshSignIn)},
+                    cleanupFailurePhase:assertions.cleanup==='FAIL'?cleanupPhase(report.cleanupFailurePhase):null};
                 const product=keys.filter(k=>k!=='cleanup').map(k=>assertions[k]);
                 if(report.executed===true&&assertions.crossing!=='NOT RUN'){
                     rows.push({binding,id:'J1.e',scope:'deployed-product',executed:true,

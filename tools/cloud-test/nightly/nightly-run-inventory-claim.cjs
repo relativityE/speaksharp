@@ -15,6 +15,16 @@
 const { NIGHTLY_RUN_INVENTORY_TARGET, claimIsInventoryTarget } = require('./nightly-run-inventory-record.cjs');
 const { occurrenceKey } = require('./occurrence-key.cjs');
 
+// Read-only diagnostic only. Its cleanup record already exists; this pin does not authorize a writer or clear admission.
+const NIGHTLY_RUN_INVENTORY_DIAGNOSTIC_TARGET = Object.freeze({
+    slot: '2026-12-19T03:00:00Z',
+    runId: '50509789181',
+    attempt: 1,
+    sourceSha: '98c9b9b445161b0cda58b941b005316c763054f2',
+    servedSha: 'f5512d53b45feba10e74b6f8bff158c26719cafe',
+    manual: true,
+});
+
 const REPO = 'relativityE/speaksharp';
 const STATE_REF = 'nightly-regression-state';
 const RECEIPT = 'speaksharp-nightly-run-inventory-claim/v1';
@@ -111,9 +121,9 @@ function verifyClaimReceipt(text, run, target = NIGHTLY_RUN_INVENTORY_TARGET) {
 }
 
 /** Read, verify and write the receipt once. `wx`: an existing file is never replaced. Returns the fixed reason. */
-// `target` exists for the historical Dec 12 assertions only; the workflow step never passes it (the reviewed constant).
+// The CLI uses only the reviewed diagnostic pin; injected targets keep historical checks bound to their old occurrences.
 async function runClaimPreflight({ env = process.env, argv = process.argv.slice(2), fetchImpl = fetch, fs = require('node:fs'), execFileSync,
-    target = NIGHTLY_RUN_INVENTORY_TARGET } = {}) {
+    target = NIGHTLY_RUN_INVENTORY_DIAGNOSTIC_TARGET } = {}) {
     const [file, ...rest] = argv;
     if (typeof file !== 'string' || file === '' || rest.length !== 0) return no('claim_usage');
     const run = { runId: env.GITHUB_RUN_ID ?? '', attempt: env.GITHUB_RUN_ATTEMPT ?? '', sha: env.GITHUB_SHA ?? '' };
@@ -133,7 +143,7 @@ async function runClaimPreflight({ env = process.env, argv = process.argv.slice(
     return { ok: true, reason: 'claim_verified' };
 }
 
-module.exports = { INVENTORY_FORBIDDEN_TOKEN_ENV, RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA: RECEIPT, buildClaimReceipt, gitCredentialVerdict, inventoryTokenVerdict, claimReadReason, readInventoryClaim, runClaimPreflight, verifyClaimReceipt };
+module.exports = { NIGHTLY_RUN_INVENTORY_DIAGNOSTIC_TARGET, INVENTORY_FORBIDDEN_TOKEN_ENV, RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA: RECEIPT, buildClaimReceipt, gitCredentialVerdict, inventoryTokenVerdict, claimReadReason, readInventoryClaim, runClaimPreflight, verifyClaimReceipt };
 
 /* c8 ignore start */
 if (require.main === module) {
