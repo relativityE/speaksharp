@@ -6,9 +6,8 @@ import {
 import { RECORDER_STOP } from '../helpers/micControls';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CANDIDATES, candidateForRuntime } from '../../frontend/src/services/transcription/candidateRegistry';
+import { CANDIDATES, candidateForRuntime, type Candidate } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
-import { modelResponsePins } from '../../frontend/src/services/transcription/candidateAssetRequests';
 import { blockPrivateModelNetwork } from './helpers/zeroHuggingFaceAudit.mjs';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
@@ -50,6 +49,24 @@ type CacheSnapshot = {
 // whatever the checked-in config actually names, through a surface every engine publishes.
 const CONFIGURED_CANDIDATE = CANDIDATES[privateSttConfig.candidate as keyof typeof CANDIDATES];
 const CONFIGURED_IS_V2 = CONFIGURED_CANDIDATE?.engine === 'transformers-js';
+
+// Playwright collects this spec in Node, not Vite. Read the same pin inventory without
+// loading candidateAssetRequests and its browser-only WASM URL imports.
+function pinnedModelUrls(candidate: Candidate, pageUrl: string): string[] {
+  const { files, servedFrom, pinKeys, pinKeyPrefix } = candidate.assets;
+  if (files?.length) return files.map((file) => new URL(file.url ?? `${servedFrom}/${file.path}`, pageUrl).href);
+  if (!pinKeys && !pinKeyPrefix) return [];
+
+  const { assets } = JSON.parse(readFileSync(new URL('../fixtures/hf-asset-pins.json', import.meta.url), 'utf8')) as {
+    assets: Record<string, string | { sha256: string }>;
+  };
+  const keys = pinKeys ?? Object.keys(assets).filter((key) => key.startsWith(pinKeyPrefix ?? ''));
+  return keys.map((key) => {
+    const pin = assets[key];
+    if (!(typeof pin === 'string' ? pin : pin?.sha256)) throw new Error('MODEL_RESPONSE_PIN_MISSING');
+    return 'https://huggingface.co/' + key;
+  });
+}
 
 /**
  * The candidate the ENGINE actually initialised, as a full id.
@@ -139,7 +156,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
 
       // Start blocking before a new document and its worker can initialize. The app and save API
       // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
-      const pinnedUrls = modelResponsePins(CONFIGURED_CANDIDATE).map((pin) => new URL(pin.url, page.url()).href);
+      const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
       const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
       let secondReady: CacheSnapshot;
       try {
