@@ -720,6 +720,35 @@ test('sign-in release wiring rejects disconnected release, landing and artifact 
 });
 
 test('#1811 browser drivers select source-only contracts, detect verdict and binding faults, and never claim live execution',()=>{
+  // Existing Private sources use the same static consumer, not a browser launch.
+  const privateSources = [
+    "tests/helpers/longformCredentials.ts",
+    "tests/live/private-cache.live.spec.ts",
+    "tests/live/private-longform-timing.live.spec.ts",
+    "tests/live/helpers/zeroHuggingFaceAudit.mjs",
+    "tests/live/helpers/zeroHuggingFaceAudit.d.mts",
+    "tests/fixtures/stt-isomorphic/washington-speeches.ts"
+];
+  for(const [file,required] of [
+    ["tests/helpers/longformCredentials.ts","await parity.ownedPagesClosedRow("],
+    ["tests/live/private-cache.live.spec.ts", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
+    ["tests/live/private-longform-timing.live.spec.ts", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
+    ["tests/live/helpers/zeroHuggingFaceAudit.mjs", "stop: () => context.unroute(isModelAsset, block)"],
+    ["tests/live/helpers/zeroHuggingFaceAudit.d.mts", "stop: () => Promise<void>"],
+    ["tests/fixtures/stt-isomorphic/washington-speeches.ts", "opening.length === 1 && middle.length === 1 && tail.length === 1"],
+  ]) {
+    const source=fs.readFileSync(path.join(root,file),'utf8');
+    assert.equal(executionRoute(file,root).runner,'vitest-source-contract');
+    assert.equal(executionRoute(file,root).applicable,true);
+    const proof=inspectSourceContract(root,file,source);
+    assert.equal(proof.liveExecution,'NOT RUN');
+    assert.ok(source.includes(required));
+    assert.throws(()=>inspectSourceContract(root,file,source.replace(required,'BROKEN_WIRE')),/Source wiring contract failed/);
+  }
+  const bound=sourceContractBinding(root,[privateSources[0]]).map(entry=>entry.file);
+  assert.ok([...privateSources,'tests/evidence/werMetric.ts','tests/release/longform-credential-pairing.test.ts']
+    .every(file=>bound.includes(file)));
+
   const cases=[
     ['tests/live/rwt-abandon-and-two-tabs.live.spec.ts','oldOwnerFence.status',"'PASS'"],
     ['tests/live/rwt-adverse-mic-denied.live.spec.ts',"'mic-denied'","'download-fails'"],
