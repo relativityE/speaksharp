@@ -165,3 +165,24 @@ test('Sam #2225 review 2: an existing recovery file never stands in for the clai
     assert.equal(missing.writes() + changed.writes(), 0);
 });
 
+
+// J1.e's original cleanup record already exists. Only the exact leg receipt may be added.
+test('Dec 19 J1.e recovery needs existing cleanup bytes and writes only its own leg receipt', async () => {
+    const { J1E_RECOVERY_TARGET: target } = require('../nightly-recovery-record.cjs');
+    const { DEC19_CLEANUP_BASE } = require('../nightly-recovery-converge.cjs');
+    const key = '2026-12-19-run-50509789181';
+    const claim = {schema:'speaksharp-nightly-claim/v1',slot:target.slot,runId:target.runId,attempt:1,
+        sourceSha:target.sourceSha,servedSha:target.servedSha,policyDigest:'a'.repeat(64)};
+    const report = {...cleared,runId:target.runId,leg:target.leg};
+    const record = buildRecoveryRecord({claim,report,target,recovery:dispatch(7)});
+    const occurrence = {[ `occurrence/${key}.json` ]: JSON.stringify(claim)+'\n'};
+    const missing = gitStore(occurrence);
+    assert.equal((await convergeRecoveryState({claim,record,target,api:missing.api})).reason,'nightly-recovery-base-missing');
+    assert.equal(missing.writes(),0);
+    const path = `cleanup/${key}.json`;
+    const saved = JSON.stringify(DEC19_CLEANUP_BASE)+'\n';
+    const exact = gitStore({...occurrence,[path]:saved});
+    assert.deepEqual((await convergeRecoveryState({claim,record,target,api:exact.api})).paths,[`recovery/${key}/J1.e.json`]);
+    assert.equal(exact.text(path),saved);
+    assert.equal((await convergeRecoveryState({claim,record,target,api:exact.api})).written,'existing');
+});

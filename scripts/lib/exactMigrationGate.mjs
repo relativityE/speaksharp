@@ -211,6 +211,12 @@ export const CANARY_READINESS_REFRESH_MIGRATION = Object.freeze({
     afterRuntimeReadinessContract: true,
 });
 
+// Exact, owner-pinned J1.e recovery. Installing the function and target never performs the deletion.
+export const J1E_COMPLETED_TAKE_RECOVERY_MIGRATION = Object.freeze({
+    version: '20261219210000', file: '20261219210000_recover_j1e_completed_take.sql', sha256: '9ececcf794217003265bf1391567c3fe97ed42a31eb107351ebc8c16971abacb',
+    classification: 'staged', afterRuntimeReadinessContract: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -554,6 +560,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     // Its lint forward fix: after the repair, on the same terms.
     RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
     CANARY_READINESS_REFRESH_MIGRATION,
+    J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -642,7 +649,8 @@ export function resolveExactMigrationConfig(env = process.env) {
         // and the privacy entries as they are.
         const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION
             || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION || target === RUN_OWNED_START_RECOVERY_MIGRATION
-            || target === RUN_OWNED_START_RECOVERY_REPIN_MIGRATION || target === RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION;
+            || target === RUN_OWNED_START_RECOVERY_REPIN_MIGRATION || target === RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION
+            || target === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -690,7 +698,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== RUN_OWNED_START_RECOVERY_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION.version
-                            && version !== CANARY_READINESS_REFRESH_MIGRATION.version)
+                            && version !== CANARY_READINESS_REFRESH_MIGRATION.version
+                            && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -710,7 +719,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
-                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION]
+                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -1127,6 +1136,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     // Its lint forward fix: the function exact with the typed window literals, service-role-only, the target unchanged.
     Object.freeze({ id: 'postflight_20261217180000', targetFile: '20261217180000_repin_j7c_typed_window_constants' }),
     Object.freeze({ id: 'postflight_20261219020000', targetFile: '20261219020000_refresh_canary_runtime_readiness' }),
+    Object.freeze({ id: 'postflight_20261219210000', targetFile: '20261219210000_recover_j1e_completed_take' }),
 ]);
 
 /**

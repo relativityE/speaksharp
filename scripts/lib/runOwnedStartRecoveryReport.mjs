@@ -16,6 +16,7 @@ const RUN = /^[1-9][0-9]{0,19}$/;
 
 /** legAccountDigest v1, the same string the migration recomputes in SQL. */
 /** The only target the one-time pin repair (20261217140000) accepts. */
+const J1E_COMPLETED_TAKE_KEY = '2026-12-19-run-50509789181/J1.e';
 export const J7C_REPIN_TARGET = '2026-12-16-run-49809044924/J7.c';
 
 export function runOwnedAccountDigest({ runId, attempt, leg, userId }) {
@@ -124,7 +125,9 @@ export async function collectRunOwnedStartRecovery({ target, pin, repinFrom, rpc
         }
         if (pinned?.pinned !== true) return no('pin-unconfirmed');
         try {
-            receipt = await rpc('recover_run_owned_interrupted_start_v1', { p_target: target.key, p_owner_digest: pin });
+            receipt = target.key === J1E_COMPLETED_TAKE_KEY && target.runId === '50509789181' && target.attempt === 1 && target.leg === 'J1.e'
+                ? await rpc('recover_run_owned_j1e_completed_take_v1', { p_owner_digest: pin })
+                : await rpc('recover_run_owned_interrupted_start_v1', { p_target: target.key, p_owner_digest: pin });
         } catch {
             try {
                 receipt = await read();
