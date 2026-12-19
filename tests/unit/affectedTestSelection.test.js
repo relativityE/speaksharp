@@ -308,7 +308,10 @@ describe('proof traces place every path by the fd or cwd it was relative to (str
         expect(receiptRefusal(receipt, { ...now, producer: '1-2' })).toBe('the receipt was not made by the run that supplied it');
         expect(receiptRefusal({ ...receipt, names: [] }, { ...now, names: [] })).toBe('different tests in the file');
         files['tests/fx/A/fixture.json'] = 'changed';
-        expect(receiptRefusal(receipt, now)).toMatch(/an input changed/);
+        expect(receiptRefusal(receipt, now)).toBe('an input changed');
+        // An unusable trace says what it could not read, so a log alone shows the cause.
+        expect(receiptRefusal({ ...receipt, unresolved: ['untraced call x in 7', 'another'] }, now)).toBe('the trace is incomplete (2, first: untraced call x in 7)');
+        expect(receiptRefusal({ ...receipt, exitCode: 1 }, now)).toBe('not a passing trace in the current format');
     });
 
     it('a traced connection is named, apart from the steps of a localhost lookup that no service can answer', () => {

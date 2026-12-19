@@ -423,7 +423,9 @@ export function receiptRefusal(receipt, { test, identity, names, io, producer })
     for (const key of Object.keys(identity)) if (!identity[key] || receipt.identity?.[key] !== identity[key]) return `different ${key}`;
     if (!names?.length || JSON.stringify(receipt.names) !== JSON.stringify(names)) return 'different tests in the file';
     if (!Array.isArray(receipt.connections) || receipt.connections.length) return `the run used a connection (${receipt.connections?.join(', ') || 'not recorded'})`;
-    if (staleTraces([receipt], io).length) return 'an input changed, or the receipt is not a complete passing trace';
+    if (receipt.unresolved?.length) return `the trace is incomplete (${receipt.unresolved.length}, first: ${receipt.unresolved[0]})`;
+    if (receipt.exitCode !== 0 || receipt.parser !== TRACE_PARSER || !Array.isArray(receipt.unresolved)) return 'not a passing trace in the current format';
+    if (staleTraces([receipt], io).length) return 'an input changed';
     return null;
 }
 
