@@ -209,6 +209,12 @@ export async function answerPracticePrivacyPrompt(page: Page, choice: PracticeCh
     return true;
 }
 
+/** Why the prompt is missing, from the page's own fixed status attribute (never its text); a build without it is `absent`. */
+async function missingPromptReason(page: Page): Promise<'prompt_unavailable' | 'prompt_still_loading' | 'prompt_absent'> {
+    const status = await page.getByTestId('practice-root').getAttribute('data-privacy-status', { timeout: 2_000 }).catch(() => null);
+    return status === 'unavailable' ? 'prompt_unavailable' : status === 'loading' ? 'prompt_still_loading' : 'prompt_absent';
+}
+
 export interface SavedSessionRead {
     id?: unknown; user_id?: unknown; status?: unknown; duration?: unknown; transcript?: unknown; transcript_state?: unknown;
 }
@@ -301,7 +307,7 @@ export async function settlePracticeConsent(input: {
     const before = await readPracticeChoice(input.client, input.ownerId);
     if (before.state !== 'read') throw new Error(`HOLD practice consent: choice_${before.state}`);
     if (before.row !== null && before.row !== undefined) throw new Error('HOLD practice consent: choice_already_recorded');
-    if (!(await answerPracticePrivacyPrompt(input.page, choice))) throw new Error('HOLD practice consent: prompt_not_shown');
+    if (!(await answerPracticePrivacyPrompt(input.page, choice))) throw new Error(`HOLD practice consent: ${await missingPromptReason(input.page)}`);
     const recorded = privacyChoiceVerdict(await readPracticeChoice(input.client, input.ownerId), input.ownerId, choice);
     if (recorded.verdict !== 'PASS') throw new Error(`HOLD practice consent: choice_${recorded.reason}`);
     return { build, choice, mode: input.mode };
