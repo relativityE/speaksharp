@@ -668,7 +668,7 @@ export function portalCaptionDiagnostic(body: Element | null, product: string) {
  *  - `level` and `order`: that heading's element, and whether it comes before or after the line.
  *  - `card`: the nearest container of the line. `control`: whether the line is inside a link or button.
  *  - `product`: the closest of the heading, the line, the container and the page whose visible text holds the product name.
- * Null when no visible $10.00 has a monthly line.
+ * Null when no visible $10.00 has a monthly line, or when two different ones are equally near.
  */
 export const PORTAL_PRICE_LAYOUT = {
   heading: ['subscription', 'subscriptions', 'current_subscription', 'current_subscriptions', 'active_subscription', 'active_subscriptions',
@@ -705,16 +705,20 @@ export function portalPriceLayout(elements: Element[], args: SectionArgs): Porta
   const price = new RegExp(args.price[0], args.price[1]);
   const cadence = new RegExp(args.cadence[0], args.cadence[1]);
   // The $10.00 closest to its own cadence, so an invoice row is never read through an ancestor that also holds the plan.
+  // Two different monthly lines equally near their prices are ambiguous: neither is described.
   let line: Element | null = null;
+  let tied = false;
   let nearest = Infinity;
   for (const el of elements.filter(shown).slice(0, 10)) {
     if (!price.test(text(el))) continue;
     let at: Element | null = el;
     let steps = 0;
     while (at && !cadence.test(text(at))) { at = at.parentElement; steps++; }
-    if (at && text(at).length <= args.lineMax && steps < nearest) { line = at; nearest = steps; }
+    if (!at || text(at).length > args.lineMax) continue;
+    if (steps < nearest) { line = at; nearest = steps; tied = false; }
+    else if (steps === nearest && line && !line.contains(at) && !at.contains(line)) tied = true;
   }
-  if (!line) return null;
+  if (!line || tied) return null;
   const found: Element = line;
   const headingSelector = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
   let heading: Element | null = null;
@@ -742,6 +746,23 @@ export function portalPriceLayout(elements: Element[], args: SectionArgs): Porta
     control: found.closest('a, button, [role="button"], [role="link"]') ? 'yes' : 'no',
     product: holds(heading) ? 'heading' : holds(found) ? 'line' : holds(card) ? 'card' : holds(found.ownerDocument.body) ? 'page' : 'absent',
   };
+}
+
+/**
+ * One diagnostic page read with a real deadline. A rejection, a throw and a page that never answers all give null, so a read taken
+ * after a miss can neither replace that miss nor hold up teardown. (Playwright's own timeout covers finding the element only.)
+ */
+export const DIAGNOSTIC_READ_MS = 2000;
+export async function boundedRead<T>(read: () => Promise<T>, ms: number = DIAGNOSTIC_READ_MS): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  try {
+    return await Promise.race([read(), late]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The layout as checkpoint names. Every word is checked again outside the page; one unlisted word discards the whole read. */

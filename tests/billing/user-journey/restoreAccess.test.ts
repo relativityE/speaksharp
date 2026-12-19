@@ -6,10 +6,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Window } from 'happy-dom';
+import ts from 'typescript';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
   portalShowsPlan, portalPlanMiss, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanChains, PLAN_LINE_MAX, PLAN_BLOCK_MAX,
   visiblePlanSample, planSampleChains, portalPlanObserver, portalPlanVerdict, assertPortalSubscription, PLAN_PROBE_HEADINGS, PLAN_PROBE_ARGS,
-  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, portalPriceLayout, portalPriceLayoutCheckpoints,
+  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, portalPriceLayout, portalPriceLayoutCheckpoints, boundedRead,
   type PlanSample, type PlanCardRead } from './restoreAccess';
 import { REQUIRED_STEPS, FULL_MODE_JOURNEYS, fixtureCustomerFields, progressLine, receipt, safeFailureReason, selectRunnerJourneys } from './contract';
 import { PHASES, STRIPE_WRITE_ALLOWLIST, workflowDispatch, readRepoFile } from './runnerPlan.mjs';
@@ -878,7 +879,7 @@ describe('the J9 observer reads the heading of the price card from the same samp
   });
 
   it('discriminates fixed captions and verified product presence without leaking page content or changing the section verdict', () => {
-    const window = new Window();
+    const window = new Window({ url: 'https://billing.stripe.com/p/session/test_x' });
     const doc = window.document as unknown as Document;
     const check = (caption: string) => {
       doc.body.innerHTML = `<main>${caption}<p>Fixture product</p><span>$10.00 per month</span><p>never-log-this</p></main>`;
@@ -894,12 +895,7 @@ describe('the J9 observer reads the heading of the price card from the same samp
     expect(portalCaptionDiagnostic(null, 'Fixture product')).toEqual({ caption: 'unreadable', product: 'unreadable' });
     doc.body.innerHTML = '<main><span>$10.00 per month</span><p>never-log-this</p></main>';
     expect(portalCaptionDiagnostic(doc.body, 'Fixture product')).toEqual({ caption: 'absent', product: 'absent' });
-    void window.happyDOM.close();
-  });
-
-  it('names the heading, its place, the price container and where the product is named, in fixed words only', () => {
-    const window = new Window({ url: 'https://billing.stripe.com/p/session/test_x' });
-    const doc = window.document as unknown as Document;
+    // The price layout: the heading, its place, the price container and where the product is named, in fixed words only.
     const layout = (html: string): string => {
       doc.body.innerHTML = html;
       const prices = Array.from(doc.querySelectorAll('.price'));
@@ -935,6 +931,9 @@ describe('the J9 observer reads the heading of the price card from the same samp
     expect(layout('<p>never-log-this</p>')).toBe(none);
     expect(layout(`<section><h2>Invoices</h2><p class="price">$10.00 Paid</p></section><section><h2>Subscription</h2>${price}</section>`))
       .toBe(read('subscription', 'h2', 'before', 'section', 'no', 'absent'));
+    // Two different monthly lines equally near their prices: neither is described. The same line matched twice is still one line.
+    expect(layout(`<section><h2>Plan</h2>${price}</section><section><h2>Subscription</h2>${price}</section>`)).toBe(none);
+    expect(layout(`<section><h2>Plan</h2><p class="price">${price}</p></section>`)).toBe(read('plan', 'h2', 'before', 'section', 'no', 'absent'));
     // What the page returns is checked again outside it: one unlisted word discards the whole read.
     const good = { heading: 'subscription', level: 'h2', order: 'before', card: 'section', control: 'no', product: 'card' };
     expect(portalPriceLayoutCheckpoints(good)).toHaveLength(6);
@@ -996,7 +995,7 @@ describe('option 1: at the portal step, Stripe\'s own test-mode record must stil
     expect(code({ ...sub, items: { data: [{ price: { ...price, livemode: true } }] } })).toBe('price_not_active_test');
   });
 
-  it('the spec reads the subscription once the portal shows the plan, in J9.a and J9.b alike, and loosens nothing', () => {
+  it('the spec reads the subscription once the portal shows the plan, in J9.a and J9.b alike, and loosens nothing', async () => {
     const spec = readFileSync(new URL('./journey.billing.spec.ts', import.meta.url), 'utf8');
     const body = spec.slice(spec.indexOf('async awaitPortalPlan('), spec.indexOf('async planSample('));
     const check = body.indexOf('assertPortalSubscription(await this.stripe(`subscriptions/${this.subscription}`),');
@@ -1010,9 +1009,38 @@ describe('option 1: at the portal step, Stripe\'s own test-mode record must stil
     expect(failure).not.toContain('this.stripe(');
     expect(failure).toContain('evaluate(portalCaptionDiagnostic, product, { timeout: 2000 })');
     // The price layout is read after the miss, without the subscription id, and a failed read cannot replace the failure.
-    expect(failure).toContain('evaluateAll(portalPriceLayout, sectionArgs(product)).catch(() => null)');
+    expect(failure).toContain('boundedRead(() => page.getByText(/\\$\\s?10\\.00/).evaluateAll(portalPriceLayout, sectionArgs(product)))');
     expect(failure).toContain('for (const name of portalPriceLayoutCheckpoints(layout)) this.checkpoint(name);');
     expect(failure.indexOf('portalPriceLayout,')).toBeGreaterThan(failure.indexOf("'portal_plan_not_shown').catch("));
+    // The spec's own method, run: a diagnostic that never answers, rejects or throws is dropped at its deadline, and the failure
+    // stays the original no_plan_block with the Stripe binding still reported.
+    const method = spec.slice(spec.indexOf('async awaitPortalPlan('), spec.indexOf('  /** The name of this run\'s own test product'));
+    const js = ts.transpileModule(`module.exports = { ${method} };`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const good = { heading: 'plan', level: 'h2', order: 'before', card: 'section', control: 'no', product: 'card' };
+    const diagnostics: Array<[string, () => unknown, string]> = [
+      ['answers', () => Promise.resolve(good), 'portal_layout_heading_plan'],
+      ['never answers', () => new Promise(() => undefined), 'portal_layout_unreadable'],
+      ['rejects', () => Promise.reject(new Error('never-log-this')), 'portal_layout_unreadable'],
+      ['throws', () => { throw new Error('never-log-this'); }, 'portal_layout_unreadable'],
+    ];
+    for (const [name, diagnostic, expected] of diagnostics) {
+      const holder = { exports: {} as { awaitPortalPlan(page: unknown): Promise<void> } };
+      const deps = { module: holder, useLocalStack: true, env: {}, currentSubscriptionSection, portalPriceLayout, sectionArgs, portalPlanVerdict, portalCaptionDiagnostic,
+        portalPlanSplitCheckpoint, portalPlanSplit, planSampleChains, portalPriceLayoutCheckpoints, assertPortalSubscription,
+        boundedRead: (r: () => Promise<unknown>) => boundedRead(r, 20) };
+      new Function(...Object.keys(deps), js)(...Object.values(deps));
+      const checkpoints: string[] = [];
+      const self = { journey: 'paid_account_kept', checkpoint: (c: string) => checkpoints.push(c), portalPlanProbe: () => undefined,
+        planProduct: () => Promise.resolve({ product: 'Fixture product', subscription: {} }),
+        planSample: () => Promise.resolve({ chains: [['$10.00 per month']], cards: [] }),
+        poll: async (r: () => Promise<unknown>) => { await r(); throw new Error('BILLING_JOURNEY:portal_plan_not_shown'); } };
+      const page = { getByText: () => ({ evaluateAll: (fn: unknown) => fn === portalPriceLayout ? diagnostic() : Promise.resolve({ pass: false, miss: 'no_caption', text: null }) }),
+        locator: () => ({ evaluate: diagnostic }) };
+      const outcome = await holder.exports.awaitPortalPlan.call(self, page).then(() => 'resolved', (e: unknown) => (e as Error).message);
+      expect({ name, outcome, read: checkpoints.includes(expected), binding: checkpoints.includes('portal_layout_stripe_binding_fail'),
+        leaked: checkpoints.join(' ').includes('never-log-this') })
+        .toEqual({ name, outcome: 'BILLING_JOURNEY:portal_plan_not_shown_no_plan_block', read: true, binding: true, leaked: false });
+    }
     expect(spec.match(/await this\.awaitPortalPlan\(/g)).toHaveLength(2);
     // The checkout-time subscription assertions are untouched.
     expect(spec).toContain("requireFact(sub.items?.data?.length === 1 && sub.items.data[0].price.id === env.BILLING_SANDBOX_PRICE_ID, 'subscription_price_identity');");
