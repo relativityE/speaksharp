@@ -3,7 +3,7 @@ const {isDeepStrictEqual} = require('node:util');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
 const {cleanupProven} = require('./leg-proof.cjs');
-const {BLOCKED_PHASE_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
+const {BLOCKED_CLAIMS, BLOCKED_PHASE_LEGS, RECONNECT_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
 const {REQUIRED_PRODUCT_IDS} = require('./coaching-row-allowlist.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
@@ -52,13 +52,16 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
             || isDeepStrictEqual(parsed.takeWitness, {scope:'evidence-only', witness:'verified', reason:'one_saved_take'});
         // J7.b/c: and the blocked-phase zero, verified before recovery started.
         const blockedZero = !BLOCKED_PHASE_LEGS.includes(id)
-            || isDeepStrictEqual(parsed.blockedWitness, {scope:'evidence-only', witness:'verified', reason:'no_take_while_blocked'});
+            || isDeepStrictEqual(parsed.blockedWitness, {scope:'evidence-only', witness:'verified', reason:BLOCKED_CLAIMS[id]});
+        // J7.c (Sam, 12-18): offline it holds exactly its pre-download lease, and after reconnect, before Retry, that lease cleared.
+        const reconnectCleared = !RECONNECT_LEGS.includes(id)
+            || isDeepStrictEqual(parsed.reconnectWitness, {scope:'evidence-only', witness:'verified', reason:'lease_cleared_online'});
         const pass = cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'PASS'}) && parsed.reason === 'scored-settled-receipts'
-            && witnessed && blockedZero;
+            && witnessed && blockedZero && reconnectCleared;
         // Sam 12-17: the two verdicts beside the strict one. Product: an observed FAIL, or PASS on this leg's own product
         // PASS with verified cleanup and the same witnesses; telemetry: the job's own closed state, anything else unverified.
         const productFail = fail || isDeepStrictEqual(parsed.product, {[id]:'FAIL'});
-        const productPass = cleanup === 'verified' && isDeepStrictEqual(parsed.product, {[id]:'PASS'}) && witnessed && blockedZero;
+        const productPass = cleanup === 'verified' && isDeepStrictEqual(parsed.product, {[id]:'PASS'}) && witnessed && blockedZero && reconnectCleared;
         const telemetry = TELEMETRY.includes(parsed.telemetry) ? parsed.telemetry : 'unverified';
         // Sam 12-17 19:52: J7.b's five review-reopen booleans, exactly those keys, evidence only.
         const reopen = id === 'J7.b' && parsed.reopen !== null && typeof parsed.reopen === 'object' &&
