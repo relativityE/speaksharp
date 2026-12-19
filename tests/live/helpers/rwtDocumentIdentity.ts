@@ -55,6 +55,43 @@ interface CdpPausedRequest {
     request: CdpRequestWillBeSent['request'];
 }
 
+/** The largest hidden body the tap will decode: PostHog batches are far smaller, and a larger one stays unread. */
+export const STATED_BODY_MAX_BYTES = 1024 * 1024;
+/** The most hidden bytes one page may have waiting to be read; a body that does not fit is not kept and stays unread. */
+export const STATED_PAGE_MAX_BYTES = 4 * STATED_BODY_MAX_BYTES;
+
+/** A PostHog control POST (feature flags): it never carries events. */
+export const isPosthogControl = (pathname: string): boolean => /^\/(flags|decide)\/?$/i.test(pathname);
+
+/**
+ * The browser's own id for each request Playwright reports: the same `requestId` the page's CDP session sees, and the only
+ * exact join between the two. Playwright (1.57) has no public accessor for it, and forgets it once the request ends, which can
+ * be before the test hears of the request (a beacon sent while leaving the page). So it is noted as Playwright starts each one.
+ * Reads only, until `stop`. Anything unexpected (another engine, a changed internal, two ids for one request) yields null, and that
+ * request then stays unknown.
+ */
+function browserRequestIds(page: unknown): { idOf: (request: unknown) => string | null; stop: () => void } {
+    const ids = new WeakMap<object, string>();
+    try {
+        const toImpl = (page as { _connection: { toImpl: (x: unknown) => unknown } })._connection.toImpl;
+        const server = toImpl(page) as {
+            browserContext: Record<'on' | 'off', (event: 'request', listener: (request: object) => void) => void>;
+            delegate: { _networkManager: { _requestIdToRequest: Map<string, { request: unknown }> } };
+        };
+        const note = (started: object) => {
+            try {
+                const found = [...server.delegate._networkManager._requestIdToRequest].filter(([, known]) => known.request === started);
+                if (found.length === 1 && typeof found[0]![0] === 'string') ids.set(started, found[0]![0]);
+            } catch { /* not noted: stays unknown */ }
+        };
+        server.browserContext.on('request', note);
+        return {
+            idOf: (request) => { try { return ids.get(toImpl(request) as object) ?? null; } catch { return null; } },
+            stop: () => { try { server.browserContext.off('request', note); } catch { /* the context is gone */ } },
+        };
+    } catch { return { idOf: () => null, stop: () => undefined }; }
+}
+
 const POSTHOG_HOST = /posthog\.com$/i;
 
 export const isPosthogPost = (url: string, method: string): boolean => {
@@ -140,6 +177,57 @@ export class DocumentProvenance {
         return ref;
     }
 
+    /** Hidden bodies by the browser's request id, until they are read. `recorded`: the browser's Network record agreed. Memory-only. */
+    private readonly held = new Map<string, { body: Buffer; recorded: boolean }>();
+    /** Who waits for a hidden body, by the browser's request id. Null once settled, so one id is never read for two requests. */
+    private readonly readers = new Map<string, { request: object; read: ((body: Buffer) => void)[] } | null>();
+    browserIds: ReturnType<typeof browserRequestIds> = { idOf: () => null, stop: () => undefined };
+    private get sourceGone(): boolean { return this.lost || this.ended || this.detachPending; }
+
+    /**
+     * Nightly 50440189383: Playwright exposes no body for a Blob POST, while this session already holds its exact bytes.
+     * `read` gets them only for the browser's own id of THIS request (`browserRequestIds`); no URL, order or time is matched,
+     * so a request whose counterpart never arrives stays unknown. It runs after the current event, once every listener is in.
+     */
+    onHidden(request: object, read: (body: Buffer) => void): void {
+        const id = this.browserIds.idOf(request);
+        if (id === null) return;
+        const waiting = this.readers.get(id);
+        if (waiting === undefined) this.readers.set(id, { request, read: [read] });
+        else if (waiting?.request === request) waiting.read.push(read);
+        else { this.readers.set(id, null); this.drop(id); }
+        this.settleHidden(id);
+    }
+
+    /** Keeps a complete body until it is read, within the per-body and per-page bounds. */
+    hold(id: string, body: Buffer): void {
+        let waiting = 0;
+        for (const other of this.held.values()) waiting += other.body.length;
+        if (this.sourceGone || body.length > STATED_BODY_MAX_BYTES || waiting + body.length > STATED_PAGE_MAX_BYTES) return;
+        this.held.set(id, { body, recorded: false });
+    }
+    drop(id: string): void { this.held.delete(id); }
+
+    /** The browser's Network record and its paused request agree on this id. */
+    onHiddenRecorded(id: string): void {
+        const held = this.held.get(id);
+        if (held) held.recorded = true;
+        this.settleHidden(id);
+    }
+
+    /** The source ended or was lost: nothing held is read any more, so nothing is kept and no request is watched. */
+    private releaseHidden(): void { this.held.clear(); this.readers.clear(); this.browserIds.stop(); }
+
+    private settleHidden(id: string): void {
+        queueMicrotask(() => {
+            const held = this.held.get(id), waiting = this.readers.get(id);
+            if (this.sourceGone || !held?.recorded || !waiting) return;
+            this.drop(id);
+            this.readers.set(id, null);
+            for (const read of waiting.read) read(held.body);
+        });
+    }
+
     setMainFrame(frameId: string): void {
         this.mainFrameId = frameId;
     }
@@ -183,9 +271,11 @@ export class DocumentProvenance {
     }
 
     /** The browser's record of a PostHog request, classified when the browser reported it. */
-    onRecord(url: string, body: Buffer, record: BrowserRecord): void {
+    onRecord(url: string, body: Buffer, record: BrowserRecord): void { this.onKeyedRecord(keyOf(url, body), record); }
+
+    /** The same, for a paused body already reduced to its key: the bytes themselves are not kept for this join. */
+    onKeyedRecord(key: string, record: BrowserRecord): void {
         if (this.lost || this.detachPending) return;
-        const key = keyOf(url, body);
         this.records.set(key, [...(this.records.get(key) ?? []), record]);
         this.join(key);
     }
@@ -194,6 +284,7 @@ export class DocumentProvenance {
     onSourceGone(pageClosed: boolean): void {
         if (pageClosed) { this.ended = true; this.detachPending = false; if (this.pendingContinuations > 0) this.lost = true; }
         else this.lost = true;
+        this.releaseHidden();
         for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
     }
 
@@ -202,6 +293,7 @@ export class DocumentProvenance {
         if (pageClosed) { this.onSourceGone(true); return; }
         if (!this.closePlanned) { this.onSourceGone(false); return; }
         this.detachPending = true;
+        this.releaseHidden();
         for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
     }
 
@@ -246,6 +338,7 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
     const provenance = documentTrackerOf(page);
     if (provenance.attached) return;
     provenance.attached = true;
+    provenance.browserIds = browserRequestIds(page);
     const closed = () => { try { return page.isClosed(); } catch { return false; } };
     cdp.on('Page.frameNavigated', ((e: CdpFrameNavigated) => { if (!e.frame.parentId) provenance.onCommitted(e.frame.loaderId, e.frame.id); }) as never);
     cdp.on('Page.lifecycleEvent', ((e: CdpLifecycleEvent) => { if (e.name === 'init') provenance.onInit(e.loaderId, e.frameId, e.timestamp); }) as never);
@@ -253,7 +346,7 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
     // Fetch exposes exact postDataEntries bytes and a browser-native networkId.
     // Freeze the loader/clock on Network's event, never when a paused body arrives.
     const networkPosts = new Map<string, { url: string; record: BrowserRecord; inlineKey?: string }>();
-    const pausedPosts = new Map<string, { url: string; body: Buffer }>();
+    const pausedPosts = new Map<string, { url: string; key: string }>();
     const seenNetwork = new Set<string>(), seenPaused = new Set<string>();
     const pair = (id: string) => {
         const network = networkPosts.get(id), paused = pausedPosts.get(id);
@@ -261,8 +354,12 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
         networkPosts.delete(id); pausedPosts.delete(id);
         if (network.url !== paused.url) { provenance.onSourceGone(false); return; }
         if (network.inlineKey) {
-            if (network.inlineKey !== keyOf(paused.url, paused.body)) provenance.onSourceGone(false);
-        } else provenance.onRecord(network.url, paused.body, network.record);
+            provenance.drop(id); // Playwright exposes this body itself.
+            if (network.inlineKey !== paused.key) provenance.onSourceGone(false);
+        } else {
+            provenance.onKeyedRecord(paused.key, network.record);
+            provenance.onHiddenRecorded(id);
+        }
     };
     cdp.on('Network.requestWillBeSent', ((e: CdpRequestWillBeSent) => {
         provenance.onClock(e.timestamp, e.wallTime);
@@ -276,22 +373,23 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
     }) as never);
     cdp.on('Fetch.requestPaused', ((e: CdpPausedRequest) => {
         provenance.beginContinuation();
+        // The request continues FIRST: nothing below (copying, hashing, decoding) may hold up what the page sent.
+        // Do not fulfill, rewrite headers/body or retry. Cooperates with Playwright's own route handler.
         try {
-            if (!isPosthogPost(e.request.url, e.request.method) || !e.networkId) return;
-            if (seenPaused.has(e.networkId)) { provenance.onSourceGone(false); return; }
-            seenPaused.add(e.networkId);
-            const body = bodyOf(e.request.postDataEntries);
-            if (!body.length) return; // No exact bytes: remains unattributed, never a guessed body.
-            pausedPosts.set(e.networkId, { url: e.request.url, body });
-            pair(e.networkId);
-        } finally {
-            // Do not fulfill, rewrite headers/body or retry. Cooperates with Playwright's own route handler.
-            try {
-                void cdp.send('Fetch.continueRequest', { requestId: e.requestId }).then(
-                    () => provenance.settleContinuation(true), () => provenance.settleContinuation(false),
-                );
-            } catch { provenance.settleContinuation(false); }
-        }
+            void cdp.send('Fetch.continueRequest', { requestId: e.requestId }).then(
+                () => provenance.settleContinuation(true), () => provenance.settleContinuation(false),
+            );
+        } catch { provenance.settleContinuation(false); }
+        if (!isPosthogPost(e.request.url, e.request.method) || !e.networkId) return;
+        if (seenPaused.has(e.networkId)) { provenance.onSourceGone(false); return; }
+        seenPaused.add(e.networkId);
+        const entries = e.request.postDataEntries ?? [], body = bodyOf(entries);
+        if (!body.length) return; // No exact bytes: remains unattributed, never a guessed body.
+        pausedPosts.set(e.networkId, { url: e.request.url, key: keyOf(e.request.url, body) });
+        // An entry without bytes means the browser stated only part of the body: joined as before, never read as events.
+        if (entries.every((entry) => Boolean(entry.bytes)) && !networkPosts.get(e.networkId)?.inlineKey
+            && !isPosthogControl(new URL(e.request.url).pathname)) provenance.hold(e.networkId, body);
+        pair(e.networkId);
     }) as never);
     cdp.on('Inspector.detached', (() => provenance.onDetached(closed())) as never);
     cdp.on('Inspector.targetCrashed', (() => provenance.onSourceGone(false)) as never);

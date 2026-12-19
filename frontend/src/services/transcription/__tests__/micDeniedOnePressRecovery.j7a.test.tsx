@@ -20,6 +20,7 @@ import { Result } from '../modes/types';
 import { createMicStream } from '../utils/audioUtils';
 import type { MicStream } from '../utils/types';
 import { MicCard } from '@/components/session/MicCard';
+import { useSessionStore } from '@/stores/useSessionStore';
 import { publishPageModelStatus, resetPageModelStatusForTests } from '../pageModelStatus';
 
 vi.mock('../STTStrategyFactory');
@@ -105,8 +106,13 @@ describe('J7.a: a refused microphone, once allowed, records in one press on the 
         await page.startTranscription().catch(() => undefined);
         expect(published()).toBe('download-required');
         expect(offeredControl()).toBe('mic-download');
+        // The controller states the blocked microphone before it tears the refused service down.
+        const blocked = { type: 'error' as const, message: 'Microphone access is blocked.' };
+        useSessionStore.getState().setSTTStatus(blocked);
         // The refused service is torn down; its teardown must not replace the disclosed download with a plain Start.
         await page.destroy();
+        // ...nor the blocked-microphone message with "Ready" (nightly J7.a: it was erased before anyone could read it).
+        expect(useSessionStore.getState().sttStatus).toMatchObject(blocked);
         expect(published()).toBe('download-required');
         expect(offeredControl()).toBe('mic-download');
     });
