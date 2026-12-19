@@ -12,9 +12,12 @@
 import { readFileSync, statSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import type { BrowserContext, CDPSession, Page } from '@playwright/test';
-import { EVENT_ALLOWLIST, isValidForEventField } from '../../../frontend/src/services/telemetryAllowlist';
+import deployed from '../../../frontend/src/config/private-stt.config.json' with { type: 'json' };
+import { EVENT_ALLOWLIST, EVENT_SCHEMAS, isValidForEventField } from '../../../frontend/src/services/telemetryAllowlist';
 import { sanitizePrivateTelemetryProps } from '../../../frontend/src/services/transcription/privateTelemetrySanitizer';
-import { sanitizeV4TelemetryProps } from '../../../frontend/src/services/transcription/privateV4TelemetrySanitizer';
+import { CANDIDATES, type CandidateId } from '../../../frontend/src/services/transcription/candidateRegistry';
+import { CONVERSION_SOURCES } from '../../../frontend/src/services/conversionVocabulary';
+import { TRAFFIC_TYPES } from '../../../frontend/src/services/telemetry/trafficType';
 import { PACE_PRACTICE } from '../../../frontend/src/contracts/pacePractice';
 
 export interface TakeScope {
@@ -32,6 +35,8 @@ export interface Boundary {
     app: string; supabase: string; analytics: string; analyticsFiles: string; errors: string; errorsPath: string; agent: string;
     /** The public keys written in the served release's own scripts, and every sign-in this run's account was given. Memory only. */
     key: string; analyticsKey: string; errorsKey: string; sessions: ReadonlySet<string>;
+    /** The served release, and every id this run's own page created. Memory only. */
+    release: string; ids: Set<string>;
 }
 export const SERVED = {
     app: 'https://speaksharp-public.vercel.app', analytics: 'https://us.i.posthog.com', analyticsFiles: 'https://us-assets.i.posthog.com',
@@ -48,7 +53,7 @@ type Stage = Place | 'recorder' | 'app files' | 'app pages' | 'analytics setup' 
     | 'checkpoint' | 'recovery' | 'progress' | 'privacy choice' | 'focus setup' | 'focus save' | 'lease' | 'app instance' | 'attribution'
     | 'coaching check at start' | 'coaching';
 type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'header' | 'method_or_body' | 'websocket' | 'nothing_heard' | 'body_unreadable' | 'body_not_decodable'
-    | 'wrong_type' | 'missing_field' | 'unknown_field' | 'unknown_event' | 'event_shape' | 'report_shape' | 'error_event' | 'focus_outside_a_focus_take'
+    | 'wrong_type' | 'not_this_apps_value' | 'missing_field' | 'unknown_field' | 'unknown_event' | 'event_shape' | 'report_shape' | 'error_event' | 'focus_outside_a_focus_take'
     | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
 type RecorderFault = 'another_page_opened' | 'page_crashed' | 'other_channel_opened' | 'service_worker_opened' | 'other_target_opened' | 'worker_not_watched'
     | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread' | 'repeated_request'
@@ -200,6 +205,44 @@ const AUTH: Type = { 'email?': 'secret', 'password?': 'secret', 'refresh_token?'
 
 // ── Analytics and error reporting ────────────────────────────────────────────────────────────────────────────────────
 const ENVELOPE = new Set('release_sha traffic_type candidate_id engine runtime_version asset_digest journey_id boot_id attempt_id attempt_seq'.split(' '));
+/**
+ * The exact values the app writes in an analytics field that would otherwise take any short code: the served release, the model
+ * this build deploys, codes from the app's own lists, and ids this run's page created. Any other text there is unproven.
+ */
+const MODEL = CANDIDATES[deployed.candidate as CandidateId];
+const oneOf = (names: string) => new Set(names.split(' '));
+const ERROR_NAMES = 'Error TypeError AbortError TimeoutError NotAllowedError NotReadableError NotFoundError FinalizationTimeoutError';
+const CODES: Readonly<Record<string, ReadonlySet<unknown>>> = {
+    traffic_type: new Set(TRAFFIC_TYPES), engine: new Set([MODEL.engine]), runtime_version: new Set([MODEL.runtime.version]),
+    ...Object.fromEntries('candidate_id acquired_candidate_id expected_candidate_id candidate_id_observed'.split(' ').map((f) => [f, new Set([MODEL.id])])),
+    ...Object.fromEntries('asset_digest asset_pin_digest'.split(' ').map((f) => [f, new Set([MODEL.assets.pinDigest])])),
+    model_identity: new Set([`${MODEL.model.id}@${MODEL.model.revision ?? 'no-revision'}`]), model: new Set([MODEL.execution.localModelId]),
+    engine_variant: oneOf('private_v2'), assignment_source: oneOf('default posthog_flag allowlist deterministic_override'),
+    posthog_flag_key: oneOf('private_stt_v4_enabled'), browser: oneOf('chrome'), trigger: oneOf('warmup explicit-setup'),
+    error_code: oneOf('network integrity unsupported aborted storage timeout release_uncertain unknown SetupError RuntimeCandidateIdentityMismatch'),
+    fallback_reason: oneOf('requested_mismatch observed_missing observed_mismatch'), cache_result: oneOf('hit miss partial unobservable'),
+    measurement_completeness: oneOf('complete partial unobservable'), outcome: oneOf('success failure cancelled'),
+    measurement_reason_code: oneOf('timing_unavailable no_scope_declared no_entries_recorded scope_matched_nothing sizes_opaque requests_outside_scope '
+        + 'requests_redirected component_shortfall coverage_unprovable'),
+    previous_teardown_cause: oneOf(`IDLE TERMINATED ${ERROR_NAMES}`), transition_cause: oneOf(ERROR_NAMES), error_name: oneOf(ERROR_NAMES), start_leaf_name: oneOf(ERROR_NAMES),
+    model_asset_source: oneOf('network_observed http_cache_observed cache_storage_observed mixed_cache_observed mixed_observed unknown'),
+    model_fetch_failure: oneOf('access_denied not_found host_error http_error no_http_response'),
+    model_setup_result: oneOf('model_ready failed_before_assets_retrieved failed_after_assets_retrieved'),
+    cta_id: oneOf('mic_card_setup mic_card_primary objective_setup_primary'), evaluator_version: oneOf('keyword-ratio-v1'),
+    policy_version: oneOf('newest-two'), copy_version: oneOf('newest-one'), instrumentation_version: oneOf('1259.1'),
+    session_coaching_experiment: oneOf('session_live_coaching_score'), source_event: new Set(Object.keys(EVENT_ALLOWLIST)),
+    source: new Set([...CONVERSION_SOURCES, 'auth_provider']),
+};
+const RELEASES = oneOf('release_sha release_id running_release deployed_release client_release_id');
+const IDS = oneOf('journey_id boot_id attempt_id subject_boot_id subject_journey_id subject_attempt_id origin_journey_id origin_boot_id origin_attempt_id '
+    + 'render_target_attempt_id diagnostic_request_id diagnostic_attempt_id control_nonce');
+const exact = (field: string, value: string, at: Boundary): boolean => (RELEASES.has(field) ? value === at.release
+    : IDS.has(field) ? at.ids.has(field === 'control_nonce' ? value.replace(/^pc-/, '') : value) : /(?:^|_)route$/.test(field) ? ROUTE.test(value) : has(CODES, field) && CODES[field]!.has(value));
+/** Rules in the app's own schema that take any value of a shape, not only listed ones. */
+const OPEN_RULES = oneOf('slug uuid sha256 route');
+/** The Private events the deployed model's app sends. The other model family's are not among them. */
+const PRIVATE_EVENTS = oneOf('private_setup_started private_setup_succeeded private_setup_failed private_error '
+    + 'private_model_acquisition_start private_model_acquisition_success private_model_acquisition_failure private_model_acquisition_cancelled');
 const CAMPAIGN = ('utm_source utm_medium utm_campaign utm_content utm_term gad_source mc_cid gclid gclsrc dclid gbraid wbraid fbclid msclkid twclid li_fat_id '
     + 'igshid ttclid rdt_cid epik qclid sccid irclid _kx');
 /** What posthog-js 1.298.1 states about the browser, read from what the library itself sends with this app's settings. */
@@ -347,9 +390,10 @@ function judgeAnalytics(parsed: unknown, c: Ctx): Judgement {
         const { event, properties } = e as { event: string; properties: unknown };
         if (!record(properties)) return unproven(stage, 'event_shape');
         const isPrivate = event.startsWith('private_');
-        if (!isPrivate && !has(EVENT_ALLOWLIST, event) && !SDK_EVENTS.has(event)) return unproven(stage, 'unknown_event');
+        if (isPrivate ? !PRIVATE_EVENTS.has(event) : !has(EVENT_ALLOWLIST, event) && !SDK_EVENTS.has(event)) return unproven(stage, 'unknown_event');
         // The product's own projection must leave a Private event exactly as it was sent.
-        const own: Record<string, unknown> = !isPrivate ? {} : event.startsWith('private_stt_v4_') ? sanitizeV4TelemetryProps(properties) : sanitizePrivateTelemetryProps(properties);
+        const own: Record<string, unknown> = isPrivate ? sanitizePrivateTelemetryProps(properties) : {};
+        const rules = (EVENT_SCHEMAS as Record<string, Record<string, { kind: string }>>)[event] ?? {};
         // Where the pointer clicked or moved, by page address: positions only, and counted apart so it is never unnoticed.
         const clicks = event === '$$heatmap' && record(properties.$heatmap_data) ? Object.entries(properties.$heatmap_data) : [];
         for (const [page, points] of clicks) {
@@ -365,11 +409,11 @@ function judgeAnalytics(parsed: unknown, c: Ctx): Judgement {
                 if (wrong) return unproven(stage, wrong.code, wrong.field ?? (has(SDK, `${key}?`) ? key : undefined));
                 continue;
             }
-            const scalar = value === null || typeof value === 'number' || typeof value === 'boolean' || (typeof value === 'string' && TOKEN.test(value));
-            if (ENVELOPE.has(key) || has(own, key)) {
-                if (!scalar || (has(own, key) && own[key] !== value)) return unproven(stage, 'wrong_type', ENVELOPE.has(key) ? key : undefined);
-            } else if (!(key === 'source' && event === 'account_identified' && value === 'auth_provider') && !isValidForEventField(event, key, value)) {
-                return unproven(stage, 'unknown_field');
+            const listed = ENVELOPE.has(key) || has(own, key);
+            if (listed ? has(own, key) && own[key] !== value : !isValidForEventField(event, key, value)) return unproven(stage, listed ? 'wrong_type' : 'unknown_field');
+            const open = listed || (has(rules, key) && OPEN_RULES.has(rules[key]!.kind));
+            if (open && value !== null && typeof value !== 'number' && typeof value !== 'boolean' && !(typeof value === 'string' && exact(key, value, c.at))) {
+                return unproven(stage, 'not_this_apps_value', has(CODES, key) || RELEASES.has(key) || IDS.has(key) ? key : undefined);
             }
         }
     }
@@ -654,8 +698,12 @@ export class EgressRecorder {
         this.page.on('crash', () => { this.faults.add('page_crashed'); });
         // Channels neither record describes. Counted only; nothing about them is read. WebTransport: see `webTransportsIn`.
         await this.page.exposeFunction('__r8OtherChannel', () => { this.faults.add('other_channel_opened'); });
+        // Every id the page creates, so an event's ids are known to be this run's own. The ids themselves are unchanged.
+        await this.page.exposeFunction('__r8Id', (id: string) => { this.at.ids.add(id); });
         await this.page.addInitScript(() => {
-            const w = window as unknown as Record<string, unknown> & { __r8OtherChannel: () => void };
+            const w = window as unknown as Record<string, unknown> & { __r8OtherChannel: () => void; __r8Id: (id: string) => void };
+            const create = crypto.randomUUID?.bind(crypto);
+            if (create) crypto.randomUUID = () => { const id = create(); w.__r8Id(id); return id; };
             for (const name of ['RTCPeerConnection', 'SharedWorker']) {
                 const Real = w[name] as (new (...a: unknown[]) => object) | undefined;
                 if (Real) w[name] = new Proxy(Real, { construct(target, args) { w.__r8OtherChannel(); return new target(...args); } });

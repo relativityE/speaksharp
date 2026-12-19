@@ -265,7 +265,13 @@ function transcriptEgress(): string[] {
  * The live browser proof's own judge, run over what this app code really sends. It keeps that proof's closed list honest
  * (a new field or call fails here, not in the one live run), and the same requests with something added are its controls.
  */
-const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', key: PUBLIC_KEY, analyticsKey: 'phc_test', errorsKey: 'a'.repeat(32), sessions: new Set([signedAs(SIGN_IN)]) };
+/** Every id this app code creates, kept as the live recorder keeps them; and the page says it is Chromium, as the live one does. */
+const ids = new Set<string>();
+const createId = crypto.randomUUID.bind(crypto);
+crypto.randomUUID = () => { const id = createId(); ids.add(id); return id; };
+Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0' });
+const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', key: PUBLIC_KEY, analyticsKey: 'phc_test', errorsKey: 'a'.repeat(32), sessions: new Set([signedAs(SIGN_IN)]),
+    release: 'c'.repeat(40), ids };
 const OWNER = '9f0c1a2b-0000-4000-8000-0000000000d1'; // the suite's short owner name, as the account id it stands for
 const asOwner = (text: string) => text.split('test-user').join(OWNER);
 const observed = (request: Sent): ObservedRequest => ({ method: request.method, url: asOwner(request.url), headers: request.headers,
@@ -489,7 +495,12 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['an analytics field of the wrong kind', analyticsRequest('account_identified', '{}', { $os: 'free text' }), 'unproven: wrong_type'],
             // Speech cut into pieces, each in a field a code or model name may fill, is no code: not whole, and not across a batch.
             ...([['speech', coded.match(/.{1,96}/g)!], ['audio', Buffer.from(Array.from({ length: 12_000 }, (_, i) => (i * 197 + (i >> 3)) % 251)).toString('base64').match(/.{1,60}/g)!]] as const)
-                .map(([what, pieces]): [string, ObservedRequest, string] => [`${what} in pieces, as model names`, batchOf(pieces.map((model) => analyticsRequest('private_stt_model_load', JSON.stringify({ model })))), 'unproven: wrong_type']),
+                .map(([what, pieces]): [string, ObservedRequest, string] => [`${what} in pieces, as model names`, batchOf(pieces.map((model) => analyticsRequest('private_setup_succeeded', JSON.stringify({ model })))), 'unproven: not_this_apps_value']),
+            // Short, well formed, and not what this app or this run put there.
+            ...([['private_setup_succeeded', 'model', 'plan-moves'], ['private_error', 'error_code', 'tuesday'], ['private_setup_succeeded', 'release_sha', 'd'.repeat(40)], ['account_identified', 'journey_id', OWNER],
+                ['account_identified', 'candidate_id', 'v2:tiny.en'], ['recording_start_failed', 'error_name', 'plan-moves'], ['session_saved', 'comparison_nonce', 'plan-moves'], ['journey_step', 'from_route', '/plan/moves']] as const)
+                .map(([event, field, value]): [string, ObservedRequest, string] => [`${field} of another app or run`, analyticsRequest(event, JSON.stringify({ [field]: value })), 'unproven: not_this_apps_value']),
+            ['a Private event this build does not send', analyticsRequest('private_stt_v4_ready', '{}'), 'unproven: unknown_event'],
             ['an analytics field nobody listed', analyticsRequest('account_identified', '{}', { $note: 1 }), 'unproven: unknown_field'],
             ['analytics setup', { method: 'POST', url: `${SERVED.analytics}/flags/?v=2&config=true&ip=0&_=1797696611339&ver=1.298.1&compression=base64`,
                 body: Buffer.from(`data=${encodeURIComponent(Buffer.from(JSON.stringify({ token: 'phc_test', distinct_id: OWNER, groups: {}, person_properties: {} })).toString('base64'))}`) }, 'ok: ok'],
@@ -509,6 +520,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
                 scope.focus ? 'unproven: wrong_type' : 'unproven: focus_outside_a_focus_take'],
         ];
         // Nothing from a request is ever repeated in a finding, not even an unknown field's or event's name.
+        expect(verdictOf(analyticsRequest('conversion_cta_viewed', JSON.stringify({ source: 'nav_upgrade', route: '/session' }))), `${label}: the app's own page path`).toBe('ok: ok');
         const told = [...controls.map(([, r]) => judged(r, scope)), judged(analyticsRequest('Marmalade_Event', '{}'), scope), judged(analyticsRequest('account_identified', '{"Marmalade_Field":1}'), scope)];
         expect(JSON.stringify(told), `${label}: findings hold only this list's own names`).not.toMatch(/marmalade|p_note|not_listed|example|hello/i);
         for (const [name, request, expected] of controls) expect(verdictOf(request), `${label}: ${name}`).toBe(expected);

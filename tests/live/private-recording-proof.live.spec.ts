@@ -136,7 +136,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         await applyRwtIdentity(context, page, identity);
         // The keys come from the served release's own scripts and the sign-ins from the app's own storage, both below. Memory only.
         const signIns = new Set<string>();
-        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent, key: '', analyticsKey: '', errorsKey: '', sessions: signIns };
+        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent, key: '', analyticsKey: '', errorsKey: '', sessions: signIns, release: EXPECT_RELEASE_SHA, ids: new Set() };
         const keepSignIn = async (): Promise<void> => {
             const entries = await page.evaluate(() => Object.keys(localStorage).map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })));
             const token = signInOf(entries, capturedUid);
