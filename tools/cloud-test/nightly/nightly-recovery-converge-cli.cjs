@@ -12,8 +12,8 @@
  * base and a J7.c record that clears it, before the UNCHANGED prior-cleanup gate may report success. Prints codes only.
  */
 const { isDeepStrictEqual } = require('node:util');
-const { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, buildRecoveryRecord, clearsLeg } = require('./nightly-recovery-record.cjs');
-const { convergeRecoveryState, DEC16_CLEANUP_BASE } = require('./nightly-recovery-converge.cjs');
+const { NIGHTLY_LEG_RECOVERY_TARGET, J1E_RECOVERY_TARGET, J1E_RECOVERY_SPEC, targetKey, claimIsTarget, buildRecoveryRecord, clearsLeg } = require('./nightly-recovery-record.cjs');
+const { convergeRecoveryState, DEC16_CLEANUP_BASE, DEC19_CLEANUP_BASE } = require('./nightly-recovery-converge.cjs');
 const { readPriorCleanupFiles } = require('./prior-cleanup-read.cjs');
 const { priorCleanupAdmission } = require('./prior-cleanup-gate.cjs');
 
@@ -28,21 +28,23 @@ function parse(text) { try { return JSON.parse(text ?? ''); } catch { return und
 function snapshotHasRecovery(files, { claim, target }) {
     const key = targetKey(target);
     return isDeepStrictEqual(files[`occurrence/${key}.json`], claim) &&
-        isDeepStrictEqual(files[`cleanup/${key}.json`], DEC16_CLEANUP_BASE) &&
+        isDeepStrictEqual(files[`cleanup/${key}.json`], target.leg === J1E_RECOVERY_TARGET.leg ? DEC19_CLEANUP_BASE : DEC16_CLEANUP_BASE) &&
         clearsLeg(files[`recovery/${key}/${target.leg}.json`], claim, target);
 }
 
-async function run(env = process.env, { api, target = NIGHTLY_LEG_RECOVERY_TARGET } = {}) {
+async function run(env = process.env, { api, target = env.NIGHTLY_RECOVERY_SPEC === J1E_RECOVERY_SPEC ? J1E_RECOVERY_TARGET : NIGHTLY_LEG_RECOVERY_TARGET } = {}) {
     const no = (reason) => ({ written: false, reason });
     if (env.GITHUB_RUN_ATTEMPT !== '1' || !RUN.test(env.GITHUB_RUN_ID ?? '') || !SHA.test(env.GITHUB_SHA ?? ''))
         return no('nightly-recovery-writer-attempt-invalid');
     // The producer's authority, mirrored: main only, the delete acknowledgement bound to this exact commit, the exact spec.
     if (env.GITHUB_REF !== 'refs/heads/main' || env.NIGHTLY_RECOVERY_ACK !== `RWT-INTERRUPTED-RUN-RECOVERY-DELETE@${env.GITHUB_SHA}` ||
-        env.NIGHTLY_RECOVERY_SPEC !== SPEC) return no('nightly-recovery-writer-unauthorized');
+        env.NIGHTLY_RECOVERY_SPEC !== (target.leg === J1E_RECOVERY_TARGET.leg ? J1E_RECOVERY_SPEC : SPEC)) return no('nightly-recovery-writer-unauthorized');
     if (typeof api !== 'function') return no('nightly-recovery-writer-unbound');
     // The report is data from the successful producer job of THIS run, attempt and commit; never another run's report.
     const producer = parse(env.NIGHTLY_RECOVERY_PRODUCER);
-    if (!isDeepStrictEqual(producer, { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA, conclusion: 'success' }))
+    const j1e = target.leg === J1E_RECOVERY_TARGET.leg;
+    if ((j1e && env.NIGHTLY_RECOVERY_PUBLISH_OUTCOME !== 'success') ||
+        !isDeepStrictEqual(producer, { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA, conclusion: j1e ? 'failure' : 'success' }))
         return no('nightly-recovery-report-not-this-run');
     const report = parse(env.NIGHTLY_RECOVERY_REPORT);
     if (report === undefined) return no('nightly-recovery-report-unreadable');
@@ -96,7 +98,8 @@ if (require.main === module && process.argv[2] === 'publish') {
     // Producer side (gate 3, credential-free step): report file -> job outputs bound to this run, attempt and commit.
     const fs = require('node:fs');
     let line = null;
-    try { line = publishableReport(fs.readFileSync(process.argv[3], 'utf8')); } catch { line = null; }
+    try { line = publishableReport(fs.readFileSync(process.argv[3], 'utf8'),
+        process.env.NIGHTLY_RECOVERY_SPEC === J1E_RECOVERY_SPEC ? J1E_RECOVERY_TARGET : NIGHTLY_LEG_RECOVERY_TARGET); } catch { line = null; }
     if (!line || !process.env.GITHUB_OUTPUT) {
         process.stdout.write('nightly-recovery-report-unpublishable\n');
         process.exitCode = 78;

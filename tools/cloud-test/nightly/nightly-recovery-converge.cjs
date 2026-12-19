@@ -18,7 +18,7 @@
  */
 const { createHash } = require('node:crypto');
 const { REQUIRED } = require('./schedule-node-contract.cjs');
-const { NIGHTLY_LEG_RECOVERY_TARGET, targetKey, claimIsTarget, clearsLeg, readJsonBlob } = require('./nightly-recovery-record.cjs');
+const { NIGHTLY_LEG_RECOVERY_TARGET, J1E_RECOVERY_TARGET, targetKey, claimIsTarget, clearsLeg, readJsonBlob } = require('./nightly-recovery-record.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const GIT = '/repos/relativityE/speaksharp/git';
@@ -32,6 +32,10 @@ const STATE_REF = 'refs/heads/nightly-regression-state';
 const DEC16_CLEANUP_BASE_BYTES = '{"schema":"speaksharp-nightly-cleanup/v1","slot":"2026-12-16T03:00:00Z","runId":"49809044924","attempt":1,"sourceSha":"1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0","servedSha":"1bfc0c4c5d794974c28d45bb3d009d4d33dbd7e0","legs":{"J1.a":{"mayHaveLaunched":true,"cleanup":"complete"},"J1.b":{"mayHaveLaunched":true,"cleanup":"complete"},"J1.c":{"mayHaveLaunched":true,"cleanup":"complete"},"J1.d":{"mayHaveLaunched":true,"cleanup":"complete"},"J1.e":{"mayHaveLaunched":true,"cleanup":"complete"},"J1.f":{"mayHaveLaunched":true,"cleanup":"complete"},"J2":{"mayHaveLaunched":true,"cleanup":"complete"},"J3.a":{"mayHaveLaunched":true,"cleanup":"complete"},"J3.b":{"mayHaveLaunched":true,"cleanup":"complete"},"J4.a":{"mayHaveLaunched":true,"cleanup":"complete"},"J4.b":{"mayHaveLaunched":true,"cleanup":"complete"},"J5.a":{"mayHaveLaunched":true,"cleanup":"complete"},"J5.b":{"mayHaveLaunched":true,"cleanup":"complete"},"J5.c":{"mayHaveLaunched":true,"cleanup":"complete"},"J6":{"mayHaveLaunched":true,"cleanup":"complete"},"J7.a":{"mayHaveLaunched":true,"cleanup":"complete"},"J7.b":{"mayHaveLaunched":true,"cleanup":"complete"},"J7.c":{"mayHaveLaunched":true,"cleanup":"unproven"},"J7.d":{"mayHaveLaunched":true,"cleanup":"complete"},"J8.a":{"mayHaveLaunched":true,"cleanup":"no-effects"},"J8.b":{"mayHaveLaunched":true,"cleanup":"no-effects"},"J8.c":{"mayHaveLaunched":true,"cleanup":"no-effects"},"J9.a":{"mayHaveLaunched":true,"cleanup":"no-effects"}}}\n';
 const DEC16_CLEANUP_BASE_SHA256 = '5b946825160f334c796e628b436b84a20b8e9e519f3cb1f89944c10bd03f41ef';
 const DEC16_CLEANUP_BASE = Object.freeze(JSON.parse(DEC16_CLEANUP_BASE_BYTES));
+
+const DEC19_CLEANUP_BASE_BYTES = "{\"schema\":\"speaksharp-nightly-cleanup/v1\",\"slot\":\"2026-12-19T03:00:00Z\",\"runId\":\"50509789181\",\"attempt\":1,\"sourceSha\":\"98c9b9b445161b0cda58b941b005316c763054f2\",\"servedSha\":\"f5512d53b45feba10e74b6f8bff158c26719cafe\",\"legs\":{\"J1.a\":{\"mayHaveLaunched\":true,\"cleanup\":\"complete\"},\"J1.b\":{\"mayHaveLaunched\":true,\"cleanup\":\"complete\"},\"J1.c\":{\"mayHaveLaunched\":true,\"cleanup\":\"complete\"},\"J1.d\":{\"mayHaveLaunched\":true,\"cleanup\":\"complete\"},\"J1.e\":{\"mayHaveLaunched\":true,\"cleanup\":\"unproven\"},\"J1.f\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J2\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J3.a\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J3.b\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J4.a\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J4.b\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J5.a\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J5.b\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J5.c\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J6\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J7.a\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J7.b\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J7.c\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J7.d\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J8.a\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J8.b\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J8.c\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"},\"J9.a\":{\"mayHaveLaunched\":true,\"cleanup\":\"no-effects\"}}}\n";
+const DEC19_CLEANUP_BASE_SHA256 = '6860e282894028708014ec6b68849d93305791c2b8d0bd5a9581d6e34c8ff91a';
+const DEC19_CLEANUP_BASE = Object.freeze(JSON.parse(DEC19_CLEANUP_BASE_BYTES));
 
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -48,11 +52,13 @@ async function convergeRecoveryState(input = {}) {
     // pin (a modified outcome plus its own matching hash would otherwise pass).
     if (['base', 'baseBytes', 'baseSha256'].some(k => Object.prototype.hasOwnProperty.call(input, k))) return no('nightly-recovery-base-override');
     const { claim, record, api, target = NIGHTLY_LEG_RECOVERY_TARGET } = input;
-    const bytes = DEC16_CLEANUP_BASE_BYTES;
+    const j1e = targetKey(target) === targetKey(J1E_RECOVERY_TARGET) && target.leg === J1E_RECOVERY_TARGET.leg;
+    if (j1e && !claimIsTarget(claim, J1E_RECOVERY_TARGET)) return no('nightly-recovery-claim-unbound');
+    const bytes = j1e ? DEC19_CLEANUP_BASE_BYTES : DEC16_CLEANUP_BASE_BYTES;
     let base;
     try { base = JSON.parse(bytes); } catch { return no('nightly-recovery-base-unpinned'); }
     if (typeof api !== 'function' || !claimIsTarget(claim, target)) return no('nightly-recovery-claim-unbound');
-    if (sha256(bytes) !== DEC16_CLEANUP_BASE_SHA256 || base.slot !== claim.slot || base.runId !== claim.runId || base.attempt !== claim.attempt ||
+    if (sha256(bytes) !== (j1e ? DEC19_CLEANUP_BASE_SHA256 : DEC16_CLEANUP_BASE_SHA256) || base.slot !== claim.slot || base.runId !== claim.runId || base.attempt !== claim.attempt ||
         base.sourceSha !== claim.sourceSha || base.servedSha !== claim.servedSha || base.legs?.[target.leg]?.cleanup !== 'unproven' ||
         base.legs === null || typeof base.legs !== 'object' || Object.keys(base.legs).sort().join('\n') !== [...REQUIRED].sort().join('\n'))
         return no('nightly-recovery-base-unpinned');
@@ -79,7 +85,8 @@ async function convergeRecoveryState(input = {}) {
         const cleanupPath = `cleanup/${key}.json`;
         if (at(cleanupPath)) {
             if (await readBlobText(api, at(cleanupPath)) !== bytes) return no('nightly-recovery-base-differs');
-        } else writes.push({ path: cleanupPath, mode: '100644', type: 'blob', content: bytes });
+        } else if (j1e) return no('nightly-recovery-base-missing');
+        else writes.push({ path: cleanupPath, mode: '100644', type: 'blob', content: bytes });
         const recoveryPath = `recovery/${key}/${target.leg}.json`;
         if (at(recoveryPath)) {
             if (!clearsLeg(await readJsonBlob(api, at(recoveryPath)).catch(() => null), claim, target))
@@ -104,4 +111,4 @@ async function convergeRecoveryState(input = {}) {
     }
 }
 
-module.exports = { DEC16_CLEANUP_BASE, DEC16_CLEANUP_BASE_BYTES, DEC16_CLEANUP_BASE_SHA256, convergeRecoveryState };
+module.exports = { DEC16_CLEANUP_BASE, DEC16_CLEANUP_BASE_BYTES, DEC16_CLEANUP_BASE_SHA256, DEC19_CLEANUP_BASE, convergeRecoveryState };

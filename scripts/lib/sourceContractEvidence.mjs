@@ -159,6 +159,7 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/auth.live.spec.ts',
   // Single-target nightly leg recovery: entry-point wiring only. Never executed here; no account is read or removed.
   'tests/live/nightly-leg-recovery.live.spec.ts',
+  'tests/live/nightly-j1e-recovery.live.spec.ts',
   // Read-only run-wide nightly inventory: entry-point wiring only. Never executed here; nothing is read from Production.
   'tests/live/nightly-run-inventory.live.spec.ts',
   // #2187 (R3): the Practice Loop journey's 1+1 count reads the AI step under "Coach’s note" first. Wiring only; never run here.
@@ -296,6 +297,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
+  'tests/live/nightly-j1e-recovery.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['runInventoryTokenVerdict']},
   'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['j7cRepairInput','legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
   'tests/live/nightly-run-inventory.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict','runInventoryReportLine','runInventoryTokenVerdict','runInventoryVerdict']},
   'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
@@ -568,6 +570,14 @@ const wiring={
   // Offline entry-point wiring only: the authority and claim checks, the credential check that fails an acknowledged delete
   // run, the protected account pin passed to the route and never printed, and the verdict that fails a delete-mode run short
   // of a proven clear. Nothing is dispatched or deleted.
+  'tests/live/nightly-j1e-recovery.live.spec.ts':[
+    "const pin = process.env.NIGHTLY_J1E_ACCOUNT_DIGEST ?? '';",
+    "if (!authority.ok || !authority.deleteAuthorized || !/^[a-f0-9]{64}$/.test(pin) || !reportFile) throw new Error('HOLD: J1.e recovery authority or protected audit pin missing');",
+    "if (!runInventoryTokenVerdict(process.env).ok) throw new Error('HOLD: recovery process holds a GitHub token');",
+    "if (!occurrenceKey || !verifyClaimReceipt(receipt, dispatch, J1E_RECOVERY_TARGET).ok) throw new Error('HOLD: J1.e recovery claim mismatch');",
+    "const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin, target: J1E_RECOVERY_TARGET, occurrenceKey });",
+    "expect(recovered.cleared, line).toBe(true);",
+  ],
   'tests/live/nightly-leg-recovery.live.spec.ts':[
     "const ACK = process.env.RWT_WRITES_ACK ?? '';",
     "const ACCOUNT_DIGEST = process.env.NIGHTLY_LEG_ACCOUNT_DIGEST ?? '';",

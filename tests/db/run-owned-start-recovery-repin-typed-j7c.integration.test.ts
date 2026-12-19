@@ -340,6 +340,18 @@ describe('J7.c recovery pin repair (20261217140000), as replaced by its typed fo
             completed_at = clock_timestamp(), recovered_user_id = $2 WHERE target_key = $1`, [KEY, randomUUID()]);
         await assert.rejects(db.exec(postflight), /not exactly the pinned, unrecovered J7.c target/);
         await db.exec('ROLLBACK');
+
+        // The later J1.e operation uses its own dormant target. Run its exact install and read-only postflight
+        // on this disposable clone, preserve the historical target, and prove an unpinned request cannot delete.
+        const historical = await row();
+        const usersBefore = await one<number>('SELECT count(*)::integer AS r FROM auth.users');
+        await consume('backend/supabase/migrations/20261219210000_recover_j1e_completed_take.sql', (text) => db.exec(text));
+        await consume('scripts/j1e-recovery-db-postflight.sql', (text) => db.exec(text));
+        assert.deepEqual(await asService(() => one<Record<string, unknown>>(
+            'SELECT public.recover_run_owned_j1e_completed_take_v1($1) AS r', ['b'.repeat(64)])),
+        { status: 'HOLD_IDENTITY_UNPINNED' });
+        assert.deepEqual(await row(), historical);
+        assert.equal(await one<number>('SELECT count(*)::integer AS r FROM auth.users'), usersBefore);
     }, 60_000);
 
     it('is callable by service_role only', async () => {
