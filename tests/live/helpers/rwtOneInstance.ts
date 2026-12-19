@@ -492,6 +492,38 @@ export function newestOpen(answered: ReadonlyArray<{ at: number; instance: strin
 export type G0Wait = 'g0-body-timeout' | 'g0-settle-timeout' | 'g0-page-read-timeout';
 export const bodyTimedOut = (read: RpcRead): boolean => read.state === 'unobserved' && read.reason === BODY_LATE;
 
+/** One look's own time, and the pause between its reads and between the two looks. */
+const LOOK_MS = 15_000, LOOK_PAUSE_MS = 250, LOOKS_APART_MS = 1_500;
+/**
+ * The two looks at the Open Mic view. A look reads until the view is terminal or its own time ends, and every read gets only what
+ * is left of that time. The last ANSWER stands: a page that answered without the view and then hung is a page without the view
+ * (FAIL). Null when a look never got one answer: unread (HOLD).
+ */
+export async function g0Looks(page: {
+    appReady: () => Promise<boolean>; read: (appVisibleReady: boolean) => Promise<G0ViewFacts | null>; pause: (ms: number) => Promise<unknown>;
+}, waits: Set<G0Wait>, lookMs = LOOK_MS): Promise<G0View[] | null> {
+    const look = async (): Promise<G0View | null> => {
+        const appVisibleReady = await page.appReady(), until = Date.now() + lookMs;
+        let last: G0View | null = null;
+        do {
+            const facts = await within(page.read(appVisibleReady), Math.max(0, until - Date.now()));
+            if (facts === LATE) {
+                if (last === null) waits.add('g0-page-read-timeout');
+                return last;
+            }
+            if (facts !== null) last = classifyG0View(facts);
+            if (last === 'ready' || last === 'blocked') return last;
+            await page.pause(LOOK_PAUSE_MS);
+        } while (Date.now() < until);
+        return last;
+    };
+    const first = await look();
+    if (first === null) return null;
+    await page.pause(LOOKS_APART_MS);
+    const second = await look();
+    return second === null ? null : [first, second];
+}
+
 type G0Capture = { latestOpen: RpcRead | null; calls: readonly InstanceCall[]; complete: boolean };
 
 /** Decide from one final snapshot; an intervening open invalidates the earlier readiness observation. */

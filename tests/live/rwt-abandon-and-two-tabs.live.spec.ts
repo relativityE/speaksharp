@@ -56,7 +56,7 @@ import {
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
     REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
-    type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, classifyG0View, INSTANCE_TRACE_CAP, RELEASE_RPC, LATE, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleWithin, within, requestHandoffTarget, requestLogin,
+    type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleWithin, requestHandoffTarget, requestLogin,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
@@ -385,7 +385,7 @@ function requireGate(gate: CaptureConsentGate | null): CaptureConsentGate {
  * (`waitForAppVisibleReady`, AGENTS.md: app boot, the visible-ready marker, a shell with rendered text; bounded by its own 15 s
  * waits, and a miss is `appVisibleReady: false`, never a throw), then reads the page's facts every 250 ms for up to 15 s until
  * they are terminal (`ready` or `blocked`, classifyG0View); a transient `checking` admission shell keeps it reading, and whatever
- * it last saw (`checking` or `unknown`) stands at the bound. Facts are booleans only, never page text.
+ * it last saw (`checking` or `unknown`) stands at the bound, also when the page then stops answering (`g0Looks`). Facts are booleans only, never page text.
  */
 async function readG0Views(page: Page, waits: Set<G0Wait>): Promise<G0View[] | null> {
     const read = (appVisibleReady: boolean): Promise<G0ViewFacts | null> => page.evaluate(({ admissionId, sameBrowser }) => {
@@ -399,27 +399,10 @@ async function readG0Views(page: Page, waits: Set<G0Wait>): Promise<G0View[] | n
             tabLock: (document.body?.innerText ?? '').includes(sameBrowser),
         };
     }, { admissionId: ADMISSION_TEST_ID, sameBrowser: SAME_BROWSER_COPY }).then((read) => ({ ...read, appVisibleReady }), () => null);
-    // A look in which the page never answered is unread (HOLD), not an endless wait. An answering page without the view stays FAIL.
-    let unread = false;
-    const look = async (): Promise<G0View> => {
-        const appVisibleReady = await waitForAppVisibleReady(page, 15_000).then(() => true, () => false);
-        const until = Date.now() + 15_000;
-        let view: G0View = 'unknown', answered = false;
-        do {
-            const facts = await within(read(appVisibleReady), 15_000);
-            if (facts === LATE) { unread = true; waits.add('g0-page-read-timeout'); return 'unknown'; }
-            answered ||= facts !== null;
-            view = classifyG0View(facts);
-            if (view === 'ready' || view === 'blocked') return view;
-            await page.waitForTimeout(250);
-        } while (Date.now() < until);
-        unread ||= !answered;
-        return view;
-    };
-    const first = await look();
-    if (!unread) await page.waitForTimeout(1_500);
-    const views = unread ? [first] : [first, await look()];
-    return unread ? null : views;
+    return g0Looks({
+        appReady: async () => await waitForAppVisibleReady(page, 15_000).then(() => true, () => false),
+        read, pause: (ms) => page.waitForTimeout(ms),
+    }, waits);
 }
 
 async function openOpenMic(page: Page, firstVisit?: () => Promise<void>): Promise<void> {
