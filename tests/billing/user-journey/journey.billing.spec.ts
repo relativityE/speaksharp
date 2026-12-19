@@ -30,7 +30,7 @@ const test = withStripeTeardown(base);
 import { SESSION_FACT_COLUMNS, sessionFactsFromRows, type SessionRowFacts } from '../../live/helpers/rwtNavigationRows';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
   portalPlanVerdict, assertPortalSubscription, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanSample, planSampleChains, portalPlanObserver, PLAN_PROBE_ARGS, type PortalPlanMiss,
-  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, type SectionRead,
+  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, portalPriceLayout, portalPriceLayoutCheckpoints, type SectionRead,
   type PlanSample } from './restoreAccess';
 import { selectBenchmarkMode, preparePrivateModelIfPrompted, startBenchmarkRecording,
   expectBenchmarkRecordingStarted, expectBenchmarkTranscriptOutput } from '../../live/helpers/benchmark-utils';
@@ -263,6 +263,9 @@ class SandboxJourney {
         const productStates = ['visible', 'absent'];
         this.checkpoint(`portal_layout_caption_${diagnostic && captions.includes(diagnostic.caption) ? diagnostic.caption : 'unreadable'}`);
         this.checkpoint(`portal_layout_product_${diagnostic && productStates.includes(diagnostic.product) ? diagnostic.product : 'unreadable'}`);
+        // Which heading and container hold the $10.00 monthly line now, as fixed words (nightly 50440189383: neither known caption).
+        const layout = await page.getByText(/\$\s?10\.00/).evaluateAll(portalPriceLayout, sectionArgs(product)).catch(() => null);
+        for (const name of portalPriceLayoutCheckpoints(layout)) this.checkpoint(name);
         // Reuse the independently fetched Stripe subscription. No additional request on timeout.
         let binding = 'fail';
         try {

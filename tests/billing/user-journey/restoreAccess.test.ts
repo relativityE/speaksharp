@@ -9,7 +9,7 @@ import { Window } from 'happy-dom';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
   portalShowsPlan, portalPlanMiss, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanChains, PLAN_LINE_MAX, PLAN_BLOCK_MAX,
   visiblePlanSample, planSampleChains, portalPlanObserver, portalPlanVerdict, assertPortalSubscription, PLAN_PROBE_HEADINGS, PLAN_PROBE_ARGS,
-  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic,
+  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, portalPriceLayout, portalPriceLayoutCheckpoints,
   type PlanSample, type PlanCardRead } from './restoreAccess';
 import { REQUIRED_STEPS, FULL_MODE_JOURNEYS, fixtureCustomerFields, progressLine, receipt, safeFailureReason, selectRunnerJourneys } from './contract';
 import { PHASES, STRIPE_WRITE_ALLOWLIST, workflowDispatch, readRepoFile } from './runnerPlan.mjs';
@@ -367,8 +367,9 @@ describe('the spec runs the checks in the order that proves the story', () => {
     expect(kept).not.toMatch(/innerText|textContent|querySelectorAll/);
     // Only visible $10.00 elements, read as visible text (visiblePlanSample's chains), never innerText (which includes hidden content).
     expect(spec).toMatch(/return page\.getByText\(\/\\\$\\s\?10\\\.00\/\)\.evaluateAll\(visiblePlanSample, PLAN_PROBE_ARGS\);/);
-    // Two reads of the same locator: the sample, and the section rule (Stripe's real "Current subscription" layout).
-    expect(spec.match(/evaluateAll\(/g)).toHaveLength(2);
+    // Each poll reads the same locator twice: the sample, and the section rule (Stripe's real "Current subscription" layout).
+    // The third read is the price layout, only after the miss.
+    expect(spec.match(/evaluateAll\(\w+/g)).toEqual(['evaluateAll(currentSubscriptionSection', 'evaluateAll(portalPriceLayout', 'evaluateAll(visiblePlanSample']);
     expect(spec).toContain('section = await page.getByText(/\\$\\s?10\\.00/).evaluateAll(currentSubscriptionSection, sectionArgs(product, false,');
     const ancestries = spec.slice(spec.indexOf('  async planSample(page: Page): Promise<PlanSample> {'));
     expect(ancestries.slice(0, ancestries.indexOf('\n  }\n'))).not.toMatch(/innerText|textContent/);
@@ -731,6 +732,10 @@ describe('the J9 observer reads the heading of the price card from the same samp
       .filter((e) => Array.from(e.childNodes).some((n) => n.nodeType === 3 && /\$\s?10\.00/.test(n.nodeValue ?? '')));
     expect(currentSubscriptionSection(prices, sectionArgs('SpeakSharp Pro', true))).toEqual({ pass: true, miss: null,
       text: { caption: 'Current subscription', product: 'SpeakSharp Pro', line: '$10.00 per month' } });
+    // This saved page draws its caption as styled text, so no heading is found; its container and product are.
+    expect(portalPriceLayoutCheckpoints(portalPriceLayout(prices, sectionArgs('SpeakSharp Pro')))).toEqual(['portal_layout_heading_none',
+      'portal_layout_heading_level_none', 'portal_layout_heading_order_none', 'portal_layout_price_card_content_section',
+      'portal_layout_price_control_no', 'portal_layout_product_at_card']);
     void window.happyDOM.close();
 
     const variants: Record<string, [(doc: Document) => void, string]> = {
@@ -892,6 +897,54 @@ describe('the J9 observer reads the heading of the price card from the same samp
     void window.happyDOM.close();
   });
 
+  it('names the heading, its place, the price container and where the product is named, in fixed words only', () => {
+    const window = new Window({ url: 'https://billing.stripe.com/p/session/test_x' });
+    const doc = window.document as unknown as Document;
+    const layout = (html: string): string => {
+      doc.body.innerHTML = html;
+      const prices = Array.from(doc.querySelectorAll('.price'));
+      const read = portalPriceLayout(prices, sectionArgs('Fixture product'));
+      expect(JSON.stringify(read)).not.toMatch(/never-log-this|fixture product|test_x/i);
+      const names = portalPriceLayoutCheckpoints(read);
+      for (const name of names) expect(progressLine('checkpoint', name, 0)).not.toContain('=invalid');
+      return names.map((n) => n.replace('portal_layout_', '')).join(' ');
+    };
+    const price = '<span class="price">$10.00 per month</span>';
+    const read = (heading: string, level: string, order: string, card: string, control: string, product: string) =>
+      `heading_${heading} heading_level_${level} heading_order_${order} price_card_${card} price_control_${control} product_at_${product}`;
+    // The exact heading, its level, and the nearest container; the last heading before the price wins over an earlier one.
+    expect(layout(`<h1>never-log-this</h1><section><h2>Active  Subscriptions</h2><p>Fixture product</p>${price}</section>`))
+      .toBe(read('active_subscriptions', 'h2', 'before', 'section', 'no', 'card'));
+    expect(layout(`<div data-testid="content-section"><h3>Subscription</h3><h3>Plan details</h3><p>Fixture product <span class="price">$10.00</span> per month</p></div>`))
+      .toBe(read('plan_details', 'h3', 'before', 'content_section', 'no', 'line'));
+    // A heading that is, or contains, the product; a price inside a link; a heading only after the price.
+    expect(layout(`<ul><li><a href="/never-log-this"><div role="heading">Fixture Product</div>${price}</a></li></ul>`))
+      .toBe(read('product', 'role', 'before', 'list_item', 'yes', 'heading'));
+    expect(layout(`<div>${price}<h4>Fixture product subscription</h4></div>`))
+      .toBe(read('names_product', 'h4', 'after', 'none', 'no', 'heading'));
+    // Wording outside the closed list keeps only its kind; hidden text counts for nothing.
+    expect(layout(`<article><h2>never-log-this plan</h2>${price}</article><p>Fixture product</p>`))
+      .toBe(read('plan_or_subscription_word', 'h2', 'before', 'article', 'no', 'page'));
+    expect(layout(`<section><h2 hidden>Subscription</h2>${price}<p hidden>Fixture product</p></section>`))
+      .toBe(read('none', 'none', 'none', 'section', 'no', 'absent'));
+    expect(layout(`<section><h2>never-log-this</h2>${price}</section>`)).toBe(read('other_text', 'h2', 'before', 'section', 'no', 'absent'));
+    // Only a visible $10.00 with its monthly line is read: an invoice row, a hidden price and an empty page give nothing.
+    const none = 'unreadable';
+    expect(layout('<h2>Invoices</h2><p class="price">$10.00 Paid</p>')).toBe(none);
+    expect(layout(`<section hidden><h2>Subscription</h2>${price}</section>`)).toBe(none);
+    expect(layout('<p>never-log-this</p>')).toBe(none);
+    expect(layout(`<section><h2>Invoices</h2><p class="price">$10.00 Paid</p></section><section><h2>Subscription</h2>${price}</section>`))
+      .toBe(read('subscription', 'h2', 'before', 'section', 'no', 'absent'));
+    // What the page returns is checked again outside it: one unlisted word discards the whole read.
+    const good = { heading: 'subscription', level: 'h2', order: 'before', card: 'section', control: 'no', product: 'card' };
+    expect(portalPriceLayoutCheckpoints(good)).toHaveLength(6);
+    for (const key of Object.keys(good)) {
+      for (const bad of ['never-log-this', undefined, 3]) expect(portalPriceLayoutCheckpoints({ ...good, [key]: bad })).toEqual(['portal_layout_unreadable']);
+    }
+    for (const bad of [null, undefined, 'x', {}, []]) expect(portalPriceLayoutCheckpoints(bad)).toEqual(['portal_layout_unreadable']);
+    void window.happyDOM.close();
+  });
+
   it('the spec reads the sample and the section each poll, and runs the observer on that same sample after the miss', () => {
     const spec = readFileSync(new URL('./journey.billing.spec.ts', import.meta.url), 'utf8');
     const body = spec.slice(spec.indexOf('async awaitPortalPlan('), spec.indexOf('async planProduct('));
@@ -956,6 +1009,10 @@ describe('option 1: at the portal step, Stripe\'s own test-mode record must stil
     expect(failure).toContain('assertPortalSubscription(subscription,');
     expect(failure).not.toContain('this.stripe(');
     expect(failure).toContain('evaluate(portalCaptionDiagnostic, product, { timeout: 2000 })');
+    // The price layout is read after the miss, without the subscription id, and a failed read cannot replace the failure.
+    expect(failure).toContain('evaluateAll(portalPriceLayout, sectionArgs(product)).catch(() => null)');
+    expect(failure).toContain('for (const name of portalPriceLayoutCheckpoints(layout)) this.checkpoint(name);');
+    expect(failure.indexOf('portalPriceLayout,')).toBeGreaterThan(failure.indexOf("'portal_plan_not_shown').catch("));
     expect(spec.match(/await this\.awaitPortalPlan\(/g)).toHaveLength(2);
     // The checkout-time subscription assertions are untouched.
     expect(spec).toContain("requireFact(sub.items?.data?.length === 1 && sub.items.data[0].price.id === env.BILLING_SANDBOX_PRICE_ID, 'subscription_price_identity');");
