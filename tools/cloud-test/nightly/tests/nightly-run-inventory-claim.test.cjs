@@ -212,7 +212,16 @@ const proof = require('../private-proof-lookup.cjs');
 const P = Object.freeze({ runId: '50600000001', attempt: 1, sourceSha: 'd'.repeat(40) });
 const proofRun = (over = {}) => ({ id: Number(P.runId), run_attempt: 1, repository: { full_name: 'relativityE/speaksharp' }, head_repository: { full_name: 'relativityE/speaksharp' },
     path: '.github/workflows/specialized-release-proofs.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: P.sourceSha, status: 'completed', conclusion: 'cancelled', ...over });
-const proofPreflight = (o = {}) => proof.runLookupPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fs: disk(), fetchImpl: fetchOf(answer(200, proofRun())), target: P, ...o });
+const job = (name, over = {}) => ({ name, run_id: Number(P.runId), run_attempt: 1, head_sha: P.sourceSha, status: 'completed', conclusion: 'cancelled', runner_id: 1000197365, steps: [{ name: 'Set up job' }], ...over });
+const unused = (name) => job(name, { conclusion: 'skipped', runner_id: null, steps: [] });
+const jobsOf = (...jobs) => ({ total_count: jobs.length, jobs });
+const proofJobs = (over = {}) => jobsOf(job('specialized-proof-admission', { conclusion: 'success' }), job('private-recording-proof', over), unused('stripe-checkout-readiness'));
+/** The run's own record for the first two reads, then its job list. */
+const github = (run = proofRun(), jobs = proofJobs(), calls = []) => async (url, init) => {
+    const body = url.includes('/jobs?') ? jobs : run;
+    return fetchOf(body instanceof Error ? body : answer(200, body), calls)(url, init);
+};
+const proofPreflight = (o = {}) => proof.runLookupPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fs: disk(), fetchImpl: github(), target: P, ...o });
 
 test('private proof lookup: no pinned run refuses at every step, before a read', async () => {
     assert.equal(proof.PRIVATE_PROOF_LOOKUP_TARGET, null);
@@ -229,8 +238,8 @@ test('private proof lookup: no pinned run refuses at every step, before a read',
 
 test('private proof lookup: the exact workflow, commit and ended attempt are checked on GitHub, twice, before a receipt exists', async () => {
     const calls = [], fs = disk();
-    assert.deepEqual(await proofPreflight({ fs, fetchImpl: fetchOf(answer(200, proofRun()), calls) }), { ok: true, reason: 'lookup_verified' });
-    assert.deepEqual(calls.map((c) => c.url), [`/attempts/1`, ''].map((s) => `https://api.github.com/repos/relativityE/speaksharp/actions/runs/${P.runId}${s}`));
+    assert.deepEqual(await proofPreflight({ fs, fetchImpl: github(proofRun(), proofJobs(), calls) }), { ok: true, reason: 'lookup_verified' });
+    assert.deepEqual(calls.map((c) => c.url), [`/attempts/1`, '', '/attempts/1/jobs?per_page=100'].map((s) => `https://api.github.com/repos/relativityE/speaksharp/actions/runs/${P.runId}${s}`));
     const text = fs.files.get('/t/claim.json');
     assert.ok(!text.includes('read-only-token'));
     assert.deepEqual(proof.verifyLookupReceipt(text, RUN, P), { ok: true });
@@ -243,6 +252,21 @@ test('private proof lookup: the exact workflow, commit and ended attempt are che
     for (const [response, reason] of refused) {
         const none = disk();
         assert.deepEqual(await proofPreflight({ fs: none, fetchImpl: fetchOf(response) }), { ok: false, reason });
+        assert.equal(none.files.size, 0);
+    }
+    // The same workflow has other modes: only a run whose proof job really ran and ended can have left the account.
+    const admitted = job('specialized-proof-admission', { conclusion: 'success' });
+    for (const [jobs, reason] of [
+        [jobsOf(admitted, unused('private-recording-proof'), job('stripe-checkout-readiness', { conclusion: 'success' })), 'lookup_job_not_run'],
+        [jobsOf(admitted, job('stripe-checkout-readiness', { conclusion: 'success' })), 'lookup_job_missing'], [jobsOf(), 'lookup_job_missing'],
+        [jobsOf(job('private-recording-proof'), job('private-recording-proof')), 'lookup_job_ambiguous'],
+        [jobsOf(job('private-recording-proof'), unused('private-recording-proof')), 'lookup_job_ambiguous'],
+        [proofJobs({ status: 'in_progress', conclusion: null }), 'lookup_job_not_run'], [proofJobs({ runner_id: 0 }), 'lookup_job_not_run'], [proofJobs({ steps: [] }), 'lookup_job_not_run'],
+        [proofJobs({ run_attempt: 2 }), 'lookup_job_mismatch'], [proofJobs({ run_id: 1 }), 'lookup_job_mismatch'], [proofJobs({ head_sha: 'e'.repeat(40) }), 'lookup_job_mismatch'],
+        [{ ...proofJobs(), total_count: 101 }, 'lookup_job_unreadable'], [{ jobs: null }, 'lookup_job_unreadable'], [new Error('socket'), 'lookup_job_unreadable'],
+    ]) {
+        const none = disk();
+        assert.deepEqual(await proofPreflight({ fs: none, fetchImpl: github(proofRun(), jobs) }), { ok: false, reason });
         assert.equal(none.files.size, 0);
     }
     // A later attempt exists: the pinned attempt reads fine, the latest one does not match.

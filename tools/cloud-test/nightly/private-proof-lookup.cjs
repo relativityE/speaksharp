@@ -14,7 +14,8 @@
  *
  * Two steps, so the process that holds the Production credential never holds a GitHub token:
  *   1. the workflow's claim step checks on GitHub that the pinned run is that workflow, on main, at the pinned commit, that the
- *      pinned attempt is also the latest one, and that it has ended; it leaves one receipt bound to this run and commit;
+ *      pinned attempt is also the latest one, that it has ended, and that the proof job itself ran in it (the workflow has
+ *      other modes, which make no such account); it leaves one receipt bound to this run and commit;
  *   2. the entry point rechecks the receipt before it creates a client, reads the complete account listing and counts.
  *
  * An account is OWNED only when its address AND its server-written binding both name the pinned run. A match by address
@@ -27,12 +28,14 @@ const PRIVATE_PROOF_LOOKUP_TARGET = null;
 
 const REPO = 'relativityE/speaksharp';
 const WORKFLOW_PATH = '.github/workflows/specialized-release-proofs.yml';
+const PROOF_JOB = 'private-recording-proof';
 const LABEL = 'private-proof';
 const RECEIPT = 'speaksharp-private-proof-lookup/v1';
 const MAX_RECEIPT_BYTES = 4096;
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
 const ENDED = new Set(['success', 'failure', 'cancelled', 'timed_out', 'startup_failure']);
+const JOB_ENDED = new Set(['success', 'failure', 'cancelled', 'timed_out']);
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const keys = (v) => Object.keys(v).sort().join();
 const no = (reason) => ({ ok: false, reason });
@@ -47,26 +50,39 @@ function proofBinding(target) {
         runAttempt: String(target.attempt), role: 'rwt-journey' } : null;
 }
 
-/** GitHub's own record of the pinned attempt AND of the run's latest attempt: the exact workflow, commit and an ended state. */
+/** The pinned attempt's complete job list holds the proof job exactly once, and that job got a runner, started a step and ended. */
+function proofJobVerdict(list, target) {
+    if (!plain(list) || !Array.isArray(list.jobs) || !list.jobs.every(plain) || list.total_count !== list.jobs.length) return no('lookup_job_unreadable');
+    const named = list.jobs.filter((job) => job.name === PROOF_JOB);
+    if (named.length !== 1) return no(named.length === 0 ? 'lookup_job_missing' : 'lookup_job_ambiguous');
+    const [job] = named;
+    if (String(job.run_id) !== target.runId || job.run_attempt !== target.attempt || job.head_sha !== target.sourceSha) return no('lookup_job_mismatch');
+    const ran = Number.isSafeInteger(job.runner_id) && job.runner_id > 0 && Array.isArray(job.steps) && job.steps.length > 0;
+    return job.status === 'completed' && JOB_ENDED.has(job.conclusion) && ran ? { ok: true } : no('lookup_job_not_run');
+}
+
+/**
+ * GitHub's own record of the pinned attempt AND of the run's latest attempt: the exact workflow, commit and an ended state.
+ * Then the pinned attempt's jobs: the same workflow has other modes, and only the proof job makes the account.
+ */
 async function verifyProofRun({ fetchImpl = fetch, token, target = PRIVATE_PROOF_LOOKUP_TARGET } = {}) {
     if (!targetOk(target)) return no('lookup_no_target');
     if (typeof token !== 'string' || token === '') return no('lookup_token_missing');
+    const read = async (suffix) => {
+        const response = await fetchImpl(`https://api.github.com/repos/${REPO}/actions/runs/${target.runId}${suffix}`,
+            { redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}` } });
+        if (response?.status !== 200) throw new Error('unreadable');
+        return response.json();
+    };
     for (const suffix of [`/attempts/${target.attempt}`, '']) {
         let run;
-        try {
-            const response = await fetchImpl(`https://api.github.com/repos/${REPO}/actions/runs/${target.runId}${suffix}`,
-                { redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}` } });
-            if (response?.status !== 200) return no('lookup_run_unreadable');
-            run = await response.json();
-        } catch {
-            return no('lookup_run_unreadable');
-        }
+        try { run = await read(suffix); } catch { return no('lookup_run_unreadable'); }
         if (!plain(run) || String(run.id) !== target.runId || run.run_attempt !== target.attempt || run.repository?.full_name !== REPO ||
             run.head_repository?.full_name !== REPO || run.path !== WORKFLOW_PATH || run.event !== 'workflow_dispatch' ||
             run.head_branch !== 'main' || run.head_sha !== target.sourceSha) return no('lookup_run_mismatch');
         if (run.status !== 'completed' || !ENDED.has(run.conclusion)) return no('lookup_run_not_ended');
     }
-    return { ok: true };
+    try { return proofJobVerdict(await read(`/attempts/${target.attempt}/jobs?per_page=100`), target); } catch { return no('lookup_job_unreadable'); }
 }
 
 /** The claim step: no persisted git credential, then the GitHub check, then one receipt. Anything short of that writes nothing. */
