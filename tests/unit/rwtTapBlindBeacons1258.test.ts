@@ -7,9 +7,12 @@
  * were blind is missing evidence (HOLD — settled only by a qualifying received stage), never an observed failure.
  */
 import { describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { gzipSync } from 'node:zlib';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { AnalyticsTap, RwtReceipt, exactCountVerdict, sentDetail, sentVerdict, telemetryClassRows } from '../live/helpers/rwtJourney';
+import { STATED_BODY_MAX_BYTES, documentTrackerOf, trackDocuments } from '../live/helpers/rwtDocumentIdentity';
 
 type Handler = (request: unknown) => void;
 const fakePage = () => {
@@ -27,7 +30,7 @@ const request = (url: string, method: string, body: string | null) => ({
 const batch = (...events: string[]) => JSON.stringify(events.map((event) => ({ event, properties: { traffic_type: 'canary' } })));
 
 describe('AnalyticsTap — a PostHog body the browser hides is counted, never silently dropped', () => {
-    it('CASUALTY: a Blob beacon (POST, no exposed body) is a blind beacon; readable batches still decode', () => {
+    it('CASUALTY: a Blob beacon (POST, no exposed body) is blind unless the browser states that one request\'s exact bytes; readable batches still decode', async () => {
         const { page, fire } = fakePage();
         const tap = new AnalyticsTap();
         tap.attach(page as never);
@@ -36,6 +39,67 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         fire(request('https://us.i.posthog.com/e/?ip=0&beacon=1', 'POST', ''));
         expect({ events: tap.events.map((e) => e.event), blind: tap.blindBeacons, undecodable: tap.undecodable })
             .toEqual({ events: ['session_saved'], blind: 2, undecodable: 0 });
+        // Nightly 50440189383: every body was a Blob, so the tap decoded nothing while the page's own CDP session held the bytes.
+        // A hidden body is read from the browser's own record of that one request; without one exact match it stays blind.
+        const url = 'https://us.i.posthog.com/e/?ip=0&_=1';
+        const gz = gzipSync(Buffer.from(batch('session_saved', 'feedback_submit')));
+        type Act = { pw: (u?: string, body?: string | null) => void; net: (id?: string, u?: string) => void;
+            paused: (id?: string, u?: string, entries?: { bytes?: string }[]) => void; cdp: EventEmitter; page: EventEmitter; commit: (loaderId: string) => void };
+        const run = async (act: (a: Act) => void) => {
+            const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => null });
+            const cdp = Object.assign(new EventEmitter(), { send: async (method: string) =>
+                (method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', loaderId: 'L1' } } } : {}) });
+            await trackDocuments(page as never, cdp as never);
+            const tap = new AnalyticsTap();
+            tap.attach(page as never);
+            const commit = (loaderId: string) => {
+                cdp.emit('Page.lifecycleEvent', { frameId: 'main', loaderId, name: 'init', timestamp: 1 });
+                cdp.emit('Page.frameNavigated', { frame: { id: 'main', loaderId } });
+            };
+            act({
+                page, cdp, commit,
+                pw: (u = url, body = null) => { page.emit('request', { ...request(u, 'POST', body), isNavigationRequest: () => false }); },
+                net: (id = 'n1', u = url) => { cdp.emit('Network.requestWillBeSent', { requestId: id, loaderId: 'L1', timestamp: 1, wallTime: 2, request: { url: u, method: 'POST', hasPostData: true } }); },
+                paused: (id = 'n1', u = url, entries = [{ bytes: gz.toString('base64') }]) => {
+                    cdp.emit('Fetch.requestPaused', { requestId: `f-${id}`, networkId: id, request: { url: u, method: 'POST', postDataEntries: entries } });
+                },
+            });
+            const result = { events: tap.events.map((e) => e.event), blind: tap.blindBeacons, stamps: [tap.blindAt.length, tap.blindSent.length],
+                undecodable: tap.undecodable, opaque: tap.transports.filter((t) => t.blind).length };
+            page.emit('close');
+            expect([...(documentTrackerOf(page as never) as unknown as { hidden: Map<string, { body: Buffer | null }> }).hidden.values()]
+                .filter((entry) => entry.body !== null), 'no body outlives its page').toEqual([]);
+            return result;
+        };
+        const read = { events: ['session_saved', 'feedback_submit'], blind: 0, stamps: [0, 0], undecodable: 0, opaque: 0 };
+        const blind = (n = 1, events: string[] = []) => ({ events, blind: n, stamps: [n, n], undecodable: 0, opaque: n });
+        // The browser may state the request before or after Playwright reports it.
+        expect(await run((a) => { a.pw(); a.net(); a.paused(); })).toEqual(read);
+        expect(await run((a) => { a.net(); a.paused(); a.pw(); })).toEqual(read);
+        expect(await run((a) => { a.paused(); a.pw(); a.net(); })).toEqual(read);
+        // Missing, partial, empty or oversized bytes.
+        expect(await run((a) => { a.pw(); a.net(); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, []); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, [{ bytes: gz.toString('base64') }, {}]); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, [{ bytes: Buffer.alloc(STATED_BODY_MAX_BYTES + 1, 32).toString('base64') }]); })).toEqual(blind());
+        // Another request's bytes, by URL or by network id.
+        expect(await run((a) => { a.pw(); a.net('n1', `${url}2`); a.paused('n1', `${url}2`); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.net('n1'); a.paused('n2'); })).toEqual(blind());
+        // Two candidates on either side: never a first-come pairing.
+        expect(await run((a) => { a.pw(); a.net('n1'); a.net('n2'); a.paused('n2'); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.pw(); a.net('n1'); a.paused('n1'); })).toEqual(blind(2));
+        expect(await run((a) => { a.pw(url, batch('session_saved')); a.pw(); a.net('n1'); a.paused('n1'); })).toEqual(blind(1, ['session_saved']));
+        // A document change while the bytes are awaited does not move them to another request; a redirect is never read.
+        expect(await run((a) => { a.pw(); a.net(); a.commit('L2'); a.paused(); })).toEqual(read);
+        expect(await run((a) => { a.pw(); a.net('n1'); a.commit('L2'); a.net('n2'); a.paused('n2'); a.paused('n1'); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.net('n1'); a.net('n1', `${url}redirected`); a.paused('n1', `${url}redirected`); })).toEqual(blind());
+        // A closed page or a lost source proves nothing, and whatever was held is released.
+        expect(await run((a) => { a.net(); a.paused(); a.page.emit('close'); a.pw(); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.net(); a.cdp.emit('Inspector.detached', {}); a.paused(); })).toEqual(blind());
+        expect(await run((a) => { a.page.emit('crash'); a.pw(); a.net(); a.paused(); })).toEqual(blind());
+        // Exact bytes that do not decode count as undecodable, exactly like any exposed body.
+        expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, [{ bytes: Buffer.from('opaque').toString('base64') }]); }))
+            .toEqual({ events: [], blind: 0, stamps: [0, 0], undecodable: 1, opaque: 0 });
     });
     it('does not confuse SDK flag POSTs or lookalike domains with event payloads', () => {
         const { page, fire } = fakePage();

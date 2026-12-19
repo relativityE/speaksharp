@@ -55,6 +55,9 @@ interface CdpPausedRequest {
     request: CdpRequestWillBeSent['request'];
 }
 
+/** The largest hidden body the tap will decode: PostHog batches are far smaller, and a larger one stays unread. */
+export const STATED_BODY_MAX_BYTES = 1024 * 1024;
+
 const POSTHOG_HOST = /posthog\.com$/i;
 
 export const isPosthogPost = (url: string, method: string): boolean => {
@@ -140,6 +143,53 @@ export class DocumentProvenance {
         return ref;
     }
 
+    /** Per exact URL: the POSTs Playwright reported, the POSTs the browser recorded, and one hidden body. Memory-only. */
+    private readonly hidden = new Map<string, { seen: Set<object>; records: number; body: Buffer | null; readers: ((body: Buffer) => void)[] }>();
+    private hiddenAt(url: string) {
+        let entry = this.hidden.get(url);
+        if (!entry) { entry = { seen: new Set(), records: 0, body: null, readers: [] }; this.hidden.set(url, entry); }
+        return entry;
+    }
+
+    /**
+     * Nightly 50440189383: Playwright exposes no body for a Blob POST, while this session already holds its exact bytes.
+     * Called for EVERY PostHog event POST the tap accepts, with `read` only when its body is hidden. `read` runs at most
+     * once, and only while this URL has exactly one reported request and exactly one browser record on a live source.
+     */
+    onReported(request: object, url: string, read?: (body: Buffer) => void): void {
+        const entry = this.hiddenAt(url);
+        entry.seen.add(request);
+        if (read) entry.readers.push(read);
+        this.settleHidden(url);
+    }
+
+    /** The browser recorded a POST to this URL, whether or not its bytes are ever stated. */
+    onHiddenRecord(url: string): void { this.hiddenAt(url).records += 1; }
+
+    /** The complete bytes of a recorded POST. An oversized body is never kept, so its request stays unread. */
+    onHiddenBody(url: string, body: Buffer): void {
+        if (body.length > STATED_BODY_MAX_BYTES) return;
+        this.hiddenAt(url).body = body;
+        this.settleHidden(url);
+    }
+
+    /** The source ended or was lost: nothing held is read any more, so nothing is kept. */
+    private releaseHidden(): void {
+        for (const entry of this.hidden.values()) { entry.body = null; entry.readers = []; }
+    }
+
+    private settleHidden(url: string): void {
+        const entry = this.hiddenAt(url);
+        if (entry.seen.size > 1 || entry.records > 1 || this.lost || this.ended || this.detachPending) {
+            entry.body = null; entry.readers = [];
+            return;
+        }
+        if (entry.seen.size !== 1 || entry.records !== 1 || !entry.body) return;
+        const { body, readers } = entry;
+        entry.body = null; entry.readers = [];
+        for (const read of readers) read(body);
+    }
+
     setMainFrame(frameId: string): void {
         this.mainFrameId = frameId;
     }
@@ -194,6 +244,7 @@ export class DocumentProvenance {
     onSourceGone(pageClosed: boolean): void {
         if (pageClosed) { this.ended = true; this.detachPending = false; if (this.pendingContinuations > 0) this.lost = true; }
         else this.lost = true;
+        this.releaseHidden();
         for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
     }
 
@@ -202,6 +253,7 @@ export class DocumentProvenance {
         if (pageClosed) { this.onSourceGone(true); return; }
         if (!this.closePlanned) { this.onSourceGone(false); return; }
         this.detachPending = true;
+        this.releaseHidden();
         for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
     }
 
@@ -253,7 +305,7 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
     // Fetch exposes exact postDataEntries bytes and a browser-native networkId.
     // Freeze the loader/clock on Network's event, never when a paused body arrives.
     const networkPosts = new Map<string, { url: string; record: BrowserRecord; inlineKey?: string }>();
-    const pausedPosts = new Map<string, { url: string; body: Buffer }>();
+    const pausedPosts = new Map<string, { url: string; body: Buffer; complete: boolean }>();
     const seenNetwork = new Set<string>(), seenPaused = new Set<string>();
     const pair = (id: string) => {
         const network = networkPosts.get(id), paused = pausedPosts.get(id);
@@ -262,7 +314,10 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
         if (network.url !== paused.url) { provenance.onSourceGone(false); return; }
         if (network.inlineKey) {
             if (network.inlineKey !== keyOf(paused.url, paused.body)) provenance.onSourceGone(false);
-        } else provenance.onRecord(network.url, paused.body, network.record);
+        } else {
+            provenance.onRecord(network.url, paused.body, network.record);
+            if (paused.complete) provenance.onHiddenBody(network.url, paused.body);
+        }
     };
     cdp.on('Network.requestWillBeSent', ((e: CdpRequestWillBeSent) => {
         provenance.onClock(e.timestamp, e.wallTime);
@@ -271,6 +326,7 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
         if (inline.length) provenance.onRecord(e.request.url, inline, record);
         if (seenNetwork.has(e.requestId)) { if (!inline.length) provenance.onSourceGone(false); return; }
         seenNetwork.add(e.requestId);
+        provenance.onHiddenRecord(e.request.url);
         networkPosts.set(e.requestId, { url: e.request.url, record, ...(inline.length ? { inlineKey: keyOf(e.request.url, inline) } : {}) });
         pair(e.requestId);
     }) as never);
@@ -282,7 +338,9 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
             seenPaused.add(e.networkId);
             const body = bodyOf(e.request.postDataEntries);
             if (!body.length) return; // No exact bytes: remains unattributed, never a guessed body.
-            pausedPosts.set(e.networkId, { url: e.request.url, body });
+            // An entry without bytes means the browser stated only part of the body: joined as before, never read as events.
+            const complete = (e.request.postDataEntries ?? []).every((entry) => Boolean(entry.bytes));
+            pausedPosts.set(e.networkId, { url: e.request.url, body, complete });
             pair(e.networkId);
         } finally {
             // Do not fulfill, rewrite headers/body or retry. Cooperates with Playwright's own route handler.
