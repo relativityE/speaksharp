@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, CLAUDE_PROVIDER_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_READINESS_MIGRATION, EXACT_MIGRATION_ALLOWLIST, FOCUS_PARTIAL_MIGRATION, resolveExactMigrationConfig, REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION } from './exactMigrationGate.mjs';
 import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
-  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION } from './exactMigrationGate.mjs';
+  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -587,6 +587,8 @@ const OBSERVER_SUCCESSORS = [
   [RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, {
     'function:public.repin_run_owned_start_recovery_j7c_v1(text)': 'e24e9a139eda0ccb84108464d6d537cd',
   }],
+  // The observer projection is proved by its own exact postflight, outside the T2 inventory.
+  [CANARY_READINESS_REFRESH_MIGRATION, {}],
 ];
 
 export function t2ReleaseContract(root, installed, options = {}) {

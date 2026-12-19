@@ -3,11 +3,14 @@
  * Nightly take witness, the test's side: the bounded handoff (tests/live/helpers/rwtParentWitness.ts) and the parent-stamped
  * address (newDisposableEmail). Offline; nothing here touches a browser or the network.
  */
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PARENT_WITNESS_POLL_MS, awaitParentTakeWitness, parentReservedEmail, recoveryMayStart } from '../live/helpers/rwtParentWitness';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { APP_UNSETTLED_LEASE_RECORD_PREFIX, PARENT_WITNESS_POLL_MS, awaitParentTakeWitness, parentReservedEmail, recoveryMayStart, requestLeaseId,
+    startLeaseDigest } from '../live/helpers/rwtParentWitness';
 import { newDisposableEmail } from '../live/helpers/rwtJourney';
 
 const made: string[] = [];
@@ -98,6 +101,55 @@ describe('J7.b/c blocked-phase handoff', () => {
         expect(c.elapsed()).toBe(1000);
         expect(await readFile(join(dir, 'blocked'), 'utf8')).toBe('');
         expect((await readdir(dir)).sort()).toEqual(['blocked', 'blocked-witnessed', 'witnessed']);
+        // J7.c (Sam, 12-18): the reconnect look has its own pair; neither earlier answer releases it, its refusal stops Retry.
+        const c2 = clock(async (elapsed) => { if (elapsed === 500) await writeFile(join(dir, 'reconnected-witnessed'), ''); });
+        expect(await awaitParentTakeWitness({ dir, now: c2.now, sleep: c2.sleep, phase: 'reconnected' })).toBe('witnessed');
+        expect(c2.elapsed()).toBe(500);
+        const refusedDir = await dirOf();
+        await writeFile(join(refusedDir, 'reconnected-refused'), '');
+        await writeFile(join(refusedDir, 'blocked-witnessed'), '');
+        const c3 = clock();
+        expect(await awaitParentTakeWitness({ dir: refusedDir, now: c3.now, sleep: c3.sleep, phase: 'reconnected' })).toBe('refused');
+        // The app's own unreached-release record prefix, as the live helper waits on it.
+        expect(readFileSync(join(__dirname, '../../frontend/src/services/recordingLease.ts'), 'utf8'))
+            .toContain(`export const UNSETTLED_STARTS_KEY_PREFIX = '${APP_UNSETTLED_LEASE_RECORD_PREFIX}';`);
+        // J7.c (PO/Sam, 12-18): this Start's one acquire id, digested with run and attempt, is the blocked request's only content.
+        const ID = '3f6c1d2e-4b5a-4c6d-8e7f-9a0b1c2d3e4f';
+        const env = { GITHUB_RUN_ID: '50298575125', GITHUB_RUN_ATTEMPT: '1' };
+        expect(requestLeaseId(JSON.stringify({ p_lease_id: ID.toUpperCase(), p_force: false }))).toBe(ID);
+        for (const bad of [null, '', 'x', JSON.stringify({ p_lease_id: 'nope' }), JSON.stringify({ lease_id: ID })]) expect(requestLeaseId(bad)).toBeNull();
+        const digest = startLeaseDigest([ID], env);
+        expect(digest).toBe(createHash('sha256').update(`50298575125:1:${ID}`).digest('hex'));
+        for (const [acquired, e] of [[[], env], [[ID, ID], env], [[null], env], [[ID], { GITHUB_RUN_ID: 'x', GITHUB_RUN_ATTEMPT: '1' }],
+            [[ID], { GITHUB_RUN_ID: '1' }]] as const) expect(startLeaseDigest(acquired, e)).toBeNull();
+        const dd = await dirOf();
+        const c4 = clock(async (elapsed) => { if (elapsed === 250) await writeFile(join(dd, 'blocked-witnessed'), ''); });
+        expect(await awaitParentTakeWitness({ dir: dd, now: c4.now, sleep: c4.sleep, phase: 'blocked', leaseDigest: digest })).toBe('witnessed');
+        expect(await readFile(join(dd, 'blocked'), 'utf8')).toBe(digest);
+        const published = await lstat(join(dd, 'blocked'));
+        expect([published.size, published.nlink, published.mode & 0o777]).toEqual([64, 1, 0o600]);
+        expect(await readdir(join(dd, '.blocked-claim'))).toEqual([]);
+        await unlink(join(dd, 'blocked')); // parent consumes the digest
+        expect(await awaitParentTakeWitness({ dir: dd, phase: 'blocked', leaseDigest: digest })).toBe('unavailable');
+        expect(await awaitParentTakeWitness({ dir: dd, phase: 'blocked', leaseDigest: null })).toBe('unavailable');
+        expect((await readdir(dd)).sort()).toEqual(['.blocked-claim', 'blocked-witnessed']);
+        const collision = await dirOf();
+        await writeFile(join(collision, 'blocked'), 'already there');
+        expect(await awaitParentTakeWitness({ dir: collision, phase: 'blocked', leaseDigest: digest })).toBe('unavailable');
+        expect(await readFile(join(collision, 'blocked'), 'utf8')).toBe('already there');
+        expect(await readdir(collision)).toEqual(['blocked']); // staging data and the failed claim are gone
+        const race = await dirOf();
+        const requests = [digest, 'a'.repeat(64)];
+        const results = await Promise.all(requests.map((leaseDigest) => awaitParentTakeWitness({
+            dir: race, phase: 'blocked', leaseDigest, waitMs: 0,
+        })));
+        expect(results.toSorted()).toEqual(['timeout', 'unavailable']);
+        expect(await readFile(join(race, 'blocked'), 'utf8')).toBe(requests[results.indexOf('timeout')]);
+        // A digest only on the blocked request, and only well formed; nothing is written otherwise.
+        const de = await dirOf();
+        expect(await awaitParentTakeWitness({ dir: de, phase: 'reconnected', leaseDigest: digest })).toBe('unavailable');
+        expect(await awaitParentTakeWitness({ dir: de, phase: 'blocked', leaseDigest: digest.toUpperCase() })).toBe('unavailable');
+        expect(await readdir(de)).toEqual([]);
     });
 
     it('the blocked request leaves the final request free, so both phases happen once each', async () => {

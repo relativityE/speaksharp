@@ -1254,6 +1254,8 @@ const RUN_OWNED_START_RECOVERY_REPIN=Object.freeze({name:'20261217140000_repin_r
 // Its lint forward fix (the two window constants typed): digest-pinned inventory only, like the repair.
 const RUN_OWNED_START_RECOVERY_REPIN_TYPED=Object.freeze({name:'20261217180000_repin_j7c_typed_window_constants.sql',
   version:'20261217180000',sha256:'045c63ca154b66a0197e46b9a4007286a1ac8283f50e0cb2707d8ef211ffb360'});
+// Operations-only refresh: pin the bytes, but historical replays do not provision the Supabase ledger.
+const CANARY_READINESS_REFRESH=Object.freeze({name:'20261219020000_refresh_canary_runtime_readiness.sql',version:'20261219020000',sha256:'c3fa6352e66aa6927677ec8a19ae488c85fc338ef4830c828af9cbb6dc4aabb0'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
@@ -1311,7 +1313,7 @@ export function buildMainU1ReplayPlan(rows, profile = 'main-120') {
     :profile===AT_CAP_FIRST_COMPLETION_PROFILE?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION]
     :FROM_SAVE_JOURNAL.includes(profile)?[MAIN_COMPLETION_BILLING_MIGRATION,...REVIEWED_UNRELATED_MIGRATIONS,COMPLETION_QUALIFICATION_MIGRATION,TERMINAL_EMAIL_MINIMIZATION,TAKE_CROSSES_EXPIRY_MIGRATION,AT_CAP_LEASE_MIGRATION,AT_CAP_FIRST_COMPLETION_MIGRATION]
     :REVIEWED_WITHHELD_MIGRATIONS;
-  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE,FEEDBACK_FENCE_OPEN_LOCK,RUN_OWNED_START_RECOVERY,RUN_OWNED_START_RECOVERY_REPIN,RUN_OWNED_START_RECOVERY_REPIN_TYPED];
+  const withheldPins=[...historicalWithheldPins,STRICT_APP_INSTANCE,CLOSED_TAB_CHECKPOINT_MIGRATION,CANARY_READINESS_OBSERVER,J6_RELOAD_GRACE,FEEDBACK_FENCE_OPEN_LOCK,RUN_OWNED_START_RECOVERY,RUN_OWNED_START_RECOVERY_REPIN,RUN_OWNED_START_RECOVERY_REPIN_TYPED,CANARY_READINESS_REFRESH];
   const withheld=actual.filter(row=>withheldPins.some(pin=>pin.name===row.name));
   for(const row of withheld) assert.equal(row.sha256,withheldPins.find(pin=>pin.name===row.name).sha256,
     'reviewed withheld migration digest changed: '+row.name);
