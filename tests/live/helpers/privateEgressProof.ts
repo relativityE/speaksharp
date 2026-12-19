@@ -493,13 +493,17 @@ export function reportOf(judgements: readonly Judgement[], scope: TakeScope, ext
 // ── The browser's own record ─────────────────────────────────────────────────────────────────────────────────────────
 interface Sent { url: string; method: string; headers: Record<string, string>; hasPostData?: boolean; postDataEntries?: { bytes?: string }[] }
 type Send = (method: string, params?: object) => Promise<unknown>;
-type Message = { method?: string; params?: Record<string, unknown> };
+type Message = { id?: number; error?: unknown; method?: string; params?: Record<string, unknown> };
+
+/** How long a worker has to answer before the take is unproven. */
+const CHILD_REPLY_MS = 10_000;
 
 /**
  * Two records from the browser itself, joined on the browser's own request id:
  *   - Fetch: every request the page and its workers (nested and blob workers too) make, paused, with its exact bytes;
  *   - Network: the same requests as announced by the page and by each worker.
- * A request announced but never paused is judged as unread if it had a body. Nothing is matched by address or count.
+ * A request announced but never paused is judged as unread if it had a body. A worker runs only after it has itself confirmed
+ * it is being watched; no confirmation, no proof.
  * Coaching and the coaching check at Start are read, then stopped BEFORE the network, so no provider is asked.
  */
 export class EgressRecorder {
@@ -536,7 +540,7 @@ export class EgressRecorder {
         raw.on('close', lost);
         raw.on('Fetch.requestPaused', (params) => { this.onPaused(raw.send.bind(cdp), params); });
         const onMessage = this.watch(raw.send.bind(cdp));
-        for (const method of ['Network.requestWillBeSent', 'Target.attachedToTarget', 'Target.receivedMessageFromTarget']) raw.on(method, (params) => onMessage({ method, params }));
+        for (const method of ['Network.requestWillBeSent', 'Network.webSocketCreated', 'Target.attachedToTarget', 'Target.receivedMessageFromTarget']) raw.on(method, (params) => onMessage({ method, params }));
         await raw.send('Network.enable');
         await raw.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
         await raw.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
@@ -549,17 +553,27 @@ export class EgressRecorder {
             if (method === 'Network.requestWillBeSent') {
                 const { requestId, request } = params as { requestId: string; request: Sent };
                 if (!/^(?:data|blob|about):/.test(request.url)) this.announced.push({ id: requestId, request });
+            } else if (method === 'Network.webSocketCreated') {
+                this.sockets.push(String(params.url));
             } else if (method === 'Target.receivedMessageFromTarget') {
                 const { sessionId, message } = params as { sessionId: string; message: string };
                 children.get(sessionId)?.(JSON.parse(message) as Message);
             } else if (method === 'Target.attachedToTarget') {
                 const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
                 let id = 0;
-                const sendChild: Send = (m, p = {}) => send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: id += 1, method: m, params: p }) });
+                const waiting = new Map<number, (reply: Message) => void>();
+                // Settles on the worker's OWN reply, not on the browser having passed the message along.
+                const sendChild: Send = (m, p = {}) => new Promise((resolve, reject) => {
+                    const mine = id += 1;
+                    const timer = setTimeout(() => { waiting.delete(mine); reject(new Error('no reply')); }, CHILD_REPLY_MS);
+                    waiting.set(mine, (reply) => { waiting.delete(mine); clearTimeout(timer); if (reply.error) reject(new Error('refused')); else resolve(undefined); });
+                    send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: mine, method: m, params: p }) }).catch(reject);
+                });
                 const worker = targetInfo.type === 'worker';
                 // An audio worklet has no network of its own; any other kind of target is outside this record.
                 if (!worker && !/worklet/.test(targetInfo.type)) this.faults.add('other_target_opened');
-                if (worker) children.set(sessionId, this.watch(sendChild));
+                const onChild = worker ? this.watch(sendChild) : null;
+                children.set(sessionId, (message) => { if (message.id === undefined) onChild?.(message); else waiting.get(message.id)?.(message); });
                 void (async () => {
                     if (worker) {
                         await sendChild('Network.enable');
@@ -590,11 +604,12 @@ export class EgressRecorder {
         return this.paused.some((x) => { try { return new URL(x.url).pathname === path; } catch { return false; } });
     }
 
-    /** Announced more often than paused, by the browser's own id (a redirect keeps its id). */
+    /** Announced but never paused: the same id, method AND address, so one hop of a redirect (which keeps its id) never stands for another. */
     private unpaused(): Sent[] {
+        const hop = (id: string, r: { method: string; url: string }) => `${id} ${r.method} ${r.url}`;
         const left = new Map<string, number>();
-        for (const { id } of this.paused) left.set(id, (left.get(id) ?? 0) + 1);
-        return this.announced.filter(({ id }) => { const n = left.get(id) ?? 0; if (n > 0) left.set(id, n - 1); return n === 0; }).map((x) => x.request);
+        for (const x of this.paused) left.set(hop(x.id, x), (left.get(hop(x.id, x)) ?? 0) + 1);
+        return this.announced.filter(({ id, request }) => { const key = hop(id, request), n = left.get(key) ?? 0; if (n > 0) left.set(key, n - 1); return n === 0; }).map((x) => x.request);
     }
 
     /** Everything seen since the last call, judged for this take. Bodies are dropped when it returns. */
