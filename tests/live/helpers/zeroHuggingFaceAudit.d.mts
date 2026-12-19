@@ -28,3 +28,8 @@ export function trackPrivateModelRequests(page: Page): {
 
 /** Evaluated INSIDE the page to audit cached private-model artifacts. */
 export const inPageCacheAuditFn: () => Promise<unknown>;
+
+export function blockPrivateModelNetwork(context: import('playwright').BrowserContext, pinnedAssetUrls?: readonly string[]): Promise<{
+  attemptedPaths: string[];
+  stop: () => Promise<void>;
+}>;

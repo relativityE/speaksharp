@@ -1,52 +1,106 @@
-/**
- * #1500 — THE PRIVATE LONG-FORM PROOF USES ITS CONFIGURED IDENTITY, OR IT FAILS.
- *
- * `private-longform-timing.live.spec.ts` resolved its reusable account as a checked-in email plus
- * `PRIVATE_LONGFORM_REUSE_PASSWORD ?? <checked-in password>`. The repository is public, so that pair was a
- * public credential: the spec signs UP before it signs in, so any environment it ran against gained an
- * account anyone could sign into. The fallback also hid misconfiguration — a missing secret never failed,
- * it silently selected the public credential (the #1492 defect class).
- *
- * Same shape as `resolveCheckoutCredentials()`: one atomic pair from configuration (email from a
- * repository Variable, password from a Secret, per the #1294 sourcing split), no fallback list, and a
- * missing member is a FAILURE naming the variable — never a skip, never a substitute, never the value.
- */
+import { readdirSync } from 'node:fs';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { Page } from '@playwright/test';
+import { APPROVED_ORIGIN, RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signUpDisposableAccount } from '../live/helpers/rwtJourney';
+import { cleanupRunOwnedAccount } from '../live/helpers/runOwnedCleanup';
+import { trialGrantRow } from '../live/helpers/rwtTrialGrant';
+import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
-export type LongformCredentialVariable = 'PRIVATE_LONGFORM_REUSE_EMAIL' | 'PRIVATE_LONGFORM_REUSE_PASSWORD';
+type PrivateBenchmarkProof = 'cache' | 'longform';
+const SHA = /^[a-f0-9]{40}$/;
+const SAFE_DOMAIN = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$/;
 
-export type LongformCredentialEnv = Partial<Record<LongformCredentialVariable, string>>;
-
-export type LongformCredentialResolution =
-    | { ok: true; email: string; password: string }
-    | { ok: false; reason: string; missing: readonly LongformCredentialVariable[] };
-
-const present = (value: unknown): value is string =>
-    typeof value === 'string' && value.trim().length > 0;
-
-/** The ONLY accepted source for this proof's identity. There is no fallback list to extend. */
-export const resolveLongformCredentials = (
-    env: LongformCredentialEnv = process.env as LongformCredentialEnv,
-): LongformCredentialResolution => {
-    const missing: LongformCredentialVariable[] = [];
-    if (!present(env.PRIVATE_LONGFORM_REUSE_EMAIL)) missing.push('PRIVATE_LONGFORM_REUSE_EMAIL');
-    if (!present(env.PRIVATE_LONGFORM_REUSE_PASSWORD)) missing.push('PRIVATE_LONGFORM_REUSE_PASSWORD');
-
-    if (missing.length > 0) {
-        return {
-            ok: false,
-            missing,
-            reason:
-                `configuration defect: the Private long-form proof requires its credential pair and has no fallback: ${missing.join(' and ')} `
-                + 'absent. Set the email as a repository Variable and the password as a Secret.',
-        };
+/** No standing account and no default activation: only a reviewed, exact-SHA dispatch can supply this acknowledgment. */
+export function privateBenchmarkRelease(env: NodeJS.ProcessEnv = process.env): string {
+    const release = env.EXPECT_RELEASE_SHA;
+    if (!release || !SHA.test(release) || env.GITHUB_SHA !== release
+        || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_RUN_ATTEMPT !== '1'
+        || env.GITHUB_ACTIONS !== 'true' || env.GITHUB_EVENT_NAME !== 'workflow_dispatch'
+        || env.GITHUB_WORKFLOW_REF !== 'relativityE/speaksharp/.github/workflows/specialized-release-proofs.yml@refs/heads/main'
+        || env.PRIVATE_BENCHMARK_WRITES_ACK !== 'PRIVATE-BENCHMARK-RUN-OWNED@' + release
+        || env.BASE_URL?.replace(/\/$/, '') !== APPROVED_ORIGIN
+        || !SAFE_DOMAIN.test(env.LIVE_TEST_EMAIL_DOMAIN ?? '')
+        || !env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+        throw new Error('HOLD private benchmark: exact authorized run capability required');
     }
+    return release;
+}
 
-    return {
-        ok: true,
-        // The email is an identifier, so surrounding whitespace is configuration noise.
-        email: env.PRIVATE_LONGFORM_REUSE_EMAIL!.trim(),
-        // The password is returned exactly as configured (see #1492): trimming would authenticate with a
-        // different string than the one set on the account.
-        password: env.PRIVATE_LONGFORM_REUSE_PASSWORD!,
-    };
-};
+async function requirePrivateBenchmarkSurface(page: Page, release: string): Promise<void> {
+    const valid = await page.evaluate(({ expected, origin }) => {
+        const w = window as typeof window & { __APP_RELEASE__?: string; __APP_RUNTIME_CONFIG__?: { testMode?: boolean } };
+        return location.origin === origin && w.__APP_RELEASE__ === expected && w.__APP_RUNTIME_CONFIG__?.testMode !== true
+            && !Object.keys(w).some(key => /^(?:__E2E|__MOCK|__MSW|__FORCE_TRANSFORMERS_JS__|TEST_MODE)/i.test(key));
+    }, { expected: release, origin: APPROVED_ORIGIN });
+    if (!valid) throw new Error('HOLD private benchmark: exact production surface not proven');
+}
+
+export interface PrivateBenchmarkAccount {
+    admin: SupabaseClient;
+    uid: string;
+    release: string;
+    assertSurface(): Promise<void>;
+    beforeCapture(): Promise<void>;
+    recordCapture(): void;
+}
+
+/** Invoke the receipt producer only after browser shutdown and the vetted zero-residue readback. */
+export async function withPrivateBenchmarkAccount<T>(page: Page, proof: PrivateBenchmarkProof,
+    body: (account: PrivateBenchmarkAccount) => Promise<T>): Promise<T> {
+    const release = privateBenchmarkRelease();
+    const admin = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!,
+        { auth: { autoRefreshToken: false, persistSession: false } });
+    const assertSurface = () => requirePrivateBenchmarkSurface(page, release);
+    let email = '';
+    let uid = '';
+    let stage = 'release';
+    let failure: string | null = null;
+    let cleanupFailure: string | null = null;
+    let result!: T;
+    try {
+        await page.goto('/auth/signup');
+        await assertSurface();
+        stage = 'signup';
+        email = newDisposableEmail('private-' + proof);
+        const signupAt = Date.now();
+        uid = (await signUpDisposableAccount(page, email)).uid;
+        if ((await runOwnedIdentityFailures(admin as never, uid, email)).length !== 0) throw new Error('identity');
+        stage = 'trial';
+        const trial = await trialGrantRow({ row: () => undefined }, admin as never, uid, signupAt);
+        if (trial.status !== 'PASS') throw new Error('trial');
+        stage = 'consent';
+        await page.goto('/practice');
+        await assertSurface();
+        const mode = 'save_on' as const; // The owner opts in to saved takes, not AI coaching.
+        const choice = { client: admin as unknown as ChoiceClient, ownerId: uid, mode, record: () => undefined };
+        const consent = await settleFixedConsentOnPractice({ page, ...choice, migrationFiles: readdirSync('backend/supabase/migrations') });
+        const gate = captureConsentGate({ consent, ...choice });
+        stage = proof;
+        result = await body({ admin, uid, release, assertSurface, beforeCapture: async () => {
+            await assertSurface();
+            await gate.confirm();
+        }, recordCapture: () => gate.recordPass() });
+        stage = 'final-release';
+        await assertSurface();
+    } catch {
+        failure = (stage === proof ? 'FAIL' : 'HOLD') + ' private benchmark: ' + stage;
+    } finally {
+        try {
+            await page.context().close();
+        } catch {
+            cleanupFailure = 'browser-close-unproven';
+        }
+        if (!cleanupFailure && email) {
+            try {
+                if (!(await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: uid, createdEmail: email, runOwnedPrefix: RWT_ACCOUNT_PREFIX }))) {
+                    cleanupFailure = 'zero-residue-unproven';
+                }
+            } catch {
+                cleanupFailure = 'zero-residue-unproven';
+            }
+        }
+    }
+    if (cleanupFailure) throw new Error(`${failure ?? 'HOLD private benchmark'}; ${cleanupFailure}`);
+    if (failure) throw new Error(failure); // Never surface provider, browser or credential-bearing exceptions.
+    return result;
+}

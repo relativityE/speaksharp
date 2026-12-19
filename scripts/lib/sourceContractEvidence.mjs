@@ -86,6 +86,15 @@ function inspectTestingGuide(root,file,source) {
     detectedFaults:faults.length,liveExecution:'NOT RUN',scope:'documented testing guidance and authorities only; no browser or live journey credit'};
 }
 
+const PRIVATE_BENCHMARK_SOURCES=Object.freeze([
+  "tests/helpers/longformCredentials.ts",
+  "tests/live/private-cache.live.spec.ts",
+  "tests/live/private-longform-timing.live.spec.ts",
+  "tests/live/helpers/zeroHuggingFaceAudit.mjs",
+  "tests/live/helpers/zeroHuggingFaceAudit.d.mts",
+  "tests/fixtures/stt-isomorphic/washington-speeches.ts"
+]);
+
 export const SOURCE_CONTRACTS=Object.freeze([
   'tests/canary/smoke.canary.spec.ts',
   'tests/live/rwt-open-mic-first-session.live.spec.ts',
@@ -159,6 +168,7 @@ export const SOURCE_CONTRACTS=Object.freeze([
   TRIAL_REFUSAL_BROWSER,
   'tests/e2e/helpers/feedbackDiagnosticsJourney.ts',
   ...WORKFLOW_CONSOLIDATION_INPUTS,
+  ...PRIVATE_BENCHMARK_SOURCES,
 ]);
 const MODEL_ADAPTER='./scripts/model-evaluator/adapters/candidate-browser.ts';
 const arm=(candidateId,engine,modelId,assetDigest,runtime,backend)=>Object.freeze({kind:'json',pins:[
@@ -270,6 +280,9 @@ const CASE07_SQL=Object.freeze({
 });
 // Real (non-type, unrenamed) imports a wiring contract requires; route contracts require none.
 const REQUIRED_IMPORTS=Object.freeze({
+  "tests/live/private-cache.live.spec.ts":{module:"./helpers/zeroHuggingFaceAudit.mjs",names:["blockPrivateModelNetwork"]},
+  "tests/live/private-longform-timing.live.spec.ts":{module:"../fixtures/stt-isomorphic/washington-speeches",names:["washingtonLongformEvidence"]},
+  "tests/fixtures/stt-isomorphic/washington-speeches.ts":{module:"../../evidence/werMetric",names:["wordErrorRate"]},
 'tests/billing/user-journey/account-deletion.billing.spec.ts':{module:'./accountDeletionJourney',names:['ENTRY_ROUTE','classifyRetainedData','combinedDeletionReceipt','deletionLink','deletionLoopStep','legReceipt','scorerAccount','signInOutcome','terminalMessage']},
 "tests/billing/user-journey/closed-tab-retention.billing.spec.ts":{module:"./closedTabRetention",names:["ENFORCE_SQL","chargeSql","keepBoundaryOf","keepBoundarySql","retentionReceipt"]},
 "tests/billing/user-journey/paid-value-loop.billing.spec.ts":{module:"./paidValueLoop",names:["paidValueLoopReceipt", "assertSavedTake", "assertEligibleEvaluation", "savedCoaching", "coachingShownAsSaved", "assertRecommendation", "comparisonExpectation", "assertComparisonShown"]},
@@ -468,6 +481,13 @@ const MODEL_WIRING=Object.freeze({
   ],
 });
 const wiring={
+  "tests/helpers/longformCredentials.ts":["const release = privateBenchmarkRelease()", "await signUpDisposableAccount(page, email)", "await gate.confirm()", "await page.context().close()", "await cleanupRunOwnedAccount("],
+  "tests/live/private-cache.live.spec.ts":["serviceWorkers: 'block'", "const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls)", "await page.reload({ waitUntil: 'domcontentloaded' })", "await recordAndStopPrivateTake(page, 'private-cache-warm', account)", "await warmNetwork.stop()", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
+  "tests/live/private-longform-timing.live.spec.ts":["const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave)", "if (scored.wer === null)", "expect(coverage.verdict,", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
+  "tests/live/helpers/zeroHuggingFaceAudit.mjs":["pinnedPaths.has(url.origin + url.pathname)", "await route.abort('blockedbyclient')", "await context.route(isModelAsset, block)", "stop: () => context.unroute(isModelAsset, block)"],
+  "tests/live/helpers/zeroHuggingFaceAudit.d.mts":["blockPrivateModelNetwork(context: import('playwright').BrowserContext, pinnedAssetUrls?: readonly string[])", "attemptedPaths: string[]", "stop: () => Promise<void>"],
+  "tests/fixtures/stt-isomorphic/washington-speeches.ts":["const words = normalizeOfficialTrackA(text)", "score: wordErrorRate(WASHINGTON_01.transcript, text, { track: 'track_a' })", "opening[0] < middle[0] && middle[0] < tail[0]", "opening.length === 1 && middle.length === 1 && tail.length === 1"],
+
   [TRIAL_EXPIRY_SPEC]:[
     'raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 && [0, 1].includes(raw.maxSaveRefusalProbes)',
     'saveAuthorized: raw.maxSaveRefusalProbes === 1',
@@ -928,6 +948,11 @@ export function sourceContractBinding(root,files) {
   const dependencies=[...files,SOURCE_CONSUMER,'scripts/lib/sourceContractEvidence.mjs'];
   if(files.includes(SOURCE_CONTRACTS[2])||files.includes(FIXTURE_GENERATOR)) dependencies.push(SOURCE_CONTRACTS[2],FIXTURE_GENERATOR,FILLER_REFERENCE);
   if(files.includes(BILLING_README)) dependencies.push(NIGHTLY_JOURNEY_PLAN);
+  if(files.some(file=>PRIVATE_BENCHMARK_SOURCES.includes(file))) dependencies.push(...PRIVATE_BENCHMARK_SOURCES,
+    "tests/evidence/werMetric.ts","tests/evidence/normalization/officialNormalizer.ts",
+    "tests/live/helpers/benchmark-utils.ts","frontend/src/services/transcription/candidateRegistry.ts",
+    "frontend/src/config/private-stt.config.json","tests/fixtures/hf-asset-pins.json",
+    "tests/release/longform-credential-pairing.test.ts","tests/evidence/__tests__/werMetric.test.ts","frontend/src/components/session/__tests__/benchmarkHarnessSurface.test.tsx");
   for(const file of files) {
     if(GUIDE_AUTHORITIES[file]) dependencies.push(...Object.keys(GUIDE_AUTHORITIES[file]));
     dependencies.push(...workflowConsolidationInputs(file));

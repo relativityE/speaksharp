@@ -1,66 +1,48 @@
+// @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { resolveLongformCredentials } from '../helpers/longformCredentials';
+import { privateBenchmarkRelease } from '../helpers/longformCredentials';
 
-/**
- * #1500 — THE PRIVATE LONG-FORM PROOF'S IDENTITY IS ONE CONFIGURED PAIR, NEVER A CHECKED-IN LITERAL.
- *
- * The spec used `PRIVATE_LONGFORM_REUSE_PASSWORD ?? <literal>` beside a literal email, in a public
- * repository, in a spec that signs UP first. These cases run in CI without any secret. The behavioural ones
- * exercise the resolver; the static ones guard the wiring, because the defect lived in how the spec
- * sourced its credential, which no function call can reach. This file deliberately does NOT contain the
- * former literal: repeating it here would re-publish it.
- */
-describe('#1500 — Private long-form credentials are one atomic configured pair', () => {
-    const SPEC = 'tests/live/private-longform-timing.live.spec.ts';
-    const HELPER = 'tests/helpers/longformCredentials.ts';
-    const spec = readFileSync(SPEC, 'utf8');
-    const helper = readFileSync(HELPER, 'utf8');
-    const code = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-
-    it('CASUALTY: a missing password fails closed and names only the variable', () => {
-        const result = resolveLongformCredentials({ PRIVATE_LONGFORM_REUSE_EMAIL: 'reuse@example.test' });
-        expect(result.ok).toBe(false);
-        expect(result.ok ? [] : result.missing).toEqual(['PRIVATE_LONGFORM_REUSE_PASSWORD']);
-        expect(result.ok ? '' : result.reason).toMatch(/configuration defect/);
-        expect(result.ok ? '' : result.reason).not.toContain('reuse@example.test');
+describe('Private benchmarks admit only a reviewed exact-release disposable proof', () => {
+    const sha = 'a'.repeat(40);
+    const env = {
+        EXPECT_RELEASE_SHA: sha, GITHUB_SHA: sha, GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch',
+        GITHUB_WORKFLOW_REF: 'relativityE/speaksharp/.github/workflows/specialized-release-proofs.yml@refs/heads/main',
+        PRIVATE_BENCHMARK_WRITES_ACK: 'PRIVATE-BENCHMARK-RUN-OWNED@' + sha,
+        BASE_URL: 'https://speaksharp-public.vercel.app', LIVE_TEST_EMAIL_DOMAIN: 'example.test',
+        SUPABASE_URL: 'https://fixture.example.test', SUPABASE_SERVICE_ROLE_KEY: 'synthetic-only',
+    };
+    it('requires exact write authority', () => {
+        expect(() => privateBenchmarkRelease({ ...env, PRIVATE_BENCHMARK_WRITES_ACK: '' })).toThrow(/exact authorized/);
     });
-
-    it('CASUALTY: a missing email fails closed and never echoes the password', () => {
-        const result = resolveLongformCredentials({ PRIVATE_LONGFORM_REUSE_PASSWORD: 'configured-secret' });
-        expect(result.ok).toBe(false);
-        expect(result.ok ? [] : result.missing).toEqual(['PRIVATE_LONGFORM_REUSE_EMAIL']);
-        expect(result.ok ? '' : result.reason).not.toContain('configured-secret');
-    });
-
-    it('CASUALTY: blank or whitespace members count as absent — no half-configured pair is accepted', () => {
-        const blanks = [{}, { PRIVATE_LONGFORM_REUSE_EMAIL: ' ', PRIVATE_LONGFORM_REUSE_PASSWORD: 'x' },
-            { PRIVATE_LONGFORM_REUSE_EMAIL: 'a@example.test', PRIVATE_LONGFORM_REUSE_PASSWORD: '\t' }];
-        expect(blanks.filter((env) => resolveLongformCredentials(env).ok)).toEqual([]);
-    });
-
-    it('POSITIVE CONTROL: a configured pair resolves; the password is returned exactly as configured', () => {
-        const result = resolveLongformCredentials({
-            PRIVATE_LONGFORM_REUSE_EMAIL: '  reuse@example.test ',
-            PRIVATE_LONGFORM_REUSE_PASSWORD: ' pw with spaces ',
-        });
-        expect(result).toEqual({ ok: true, email: 'reuse@example.test', password: ' pw with spaces ' });
-    });
-
-    it('the spec sources its account ONLY through the resolver and fails (never skips) when it is absent', () => {
-        expect(spec).toContain("import { resolveLongformCredentials } from '../helpers/longformCredentials';");
-        expect(code(spec)).toMatch(/const credentials = resolveLongformCredentials\(\);\s*if \(!credentials\.ok\) throw new Error\(credentials\.reason\);/);
-        expect(code(spec)).not.toMatch(/skip\([^)]*credential/i);
-    });
-
-    it('CASUALTY: no fallback operator and no string literal can supply this identity again', () => {
-        for (const [name, source] of [[SPEC, code(spec)], [HELPER, code(helper)]] as const) {
-            // No `??` / `||` default anywhere on a PRIVATE_LONGFORM variable.
-            expect(source, `${name}: fallback on a credential variable`).not.toMatch(/PRIVATE_LONGFORM_[A-Z_]+\s*(\?\?|\|\|)/);
-            // No quoted literal assigned to an email or password field.
-            expect(source, `${name}: literal credential field`).not.toMatch(/\b(email|password)\s*:\s*['"`]/i);
+    it('refuses another source, branch, run attempt or workflow', () => {
+        for (const change of [{ GITHUB_SHA: 'b'.repeat(40) }, { GITHUB_REF: 'refs/heads/draft' },
+            { GITHUB_RUN_ATTEMPT: '2' }, { GITHUB_WORKFLOW_REF: 'wrong' }]) {
+            expect(() => privateBenchmarkRelease({ ...env, ...change })).toThrow(/exact authorized/);
         }
-        // No email address literal remains in the spec.
-        expect(code(spec)).not.toMatch(/['"`][^'"`\s]+@[^'"`\s]+\.[a-z]{2,}['"`]/i);
+    });
+    it('refuses missing cleanup capability and another origin', () => {
+        for (const change of [{ SUPABASE_SERVICE_ROLE_KEY: '' }, { LIVE_TEST_EMAIL_DOMAIN: '' },
+            { BASE_URL: 'https://speaksharp-public.vercel.app.invalid' }]) {
+            expect(() => privateBenchmarkRelease({ ...env, ...change })).toThrow(/exact authorized/);
+        }
+    });
+    it('returns only the exact SHA on admitted input', () => {
+        expect(privateBenchmarkRelease(env)).toBe(sha);
+    });
+    it('uses run-owned identities and no browser or credential artifacts for both specs', () => {
+        for (const proof of ['cache', 'longform-timing']) {
+            const spec = readFileSync(`tests/live/private-${proof}.live.spec.ts`, 'utf8');
+            for (const wire of ['await withPrivateBenchmarkAccount(page,', "trace: 'off'", "screenshot: 'off'", "video: 'off'"]) {
+                expect(spec).toContain(wire);
+            }
+            expect(spec).not.toMatch(/(?:_REUSE_|PRO_TEST_|E2E_PRO_|__E2E|__FORCE_TRANSFORMERS|fetchUsageLimit|accountEmail|testInfo\.attach)/);
+        }
+    });
+    it('observes the real trial, confirms consent and requires cleanup readback', () => {
+        const helper = readFileSync('tests/helpers/longformCredentials.ts', 'utf8');
+        for (const wire of ['await runOwnedIdentityFailures(', 'await trialGrantRow(', 'await gate.confirm()',
+            'await page.context().close()', 'await cleanupRunOwnedAccount(']) expect(helper).toContain(wire);
     });
 });

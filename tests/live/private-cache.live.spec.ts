@@ -1,17 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
-  AUDIO_ARGS, collectBenchmarkPreconditionSnapshot, selectBenchmarkMode,
+  AUDIO_ARGS, preparePrivateModelIfPrompted, selectBenchmarkMode,
   startBenchmarkRecording, stopBenchmarkRecording,
 } from './helpers/benchmark-utils';
-// The MODEL-STATE CONTROL MAP. This spec clicked `session-start-stop-button`, the combined toggle the
-// session overhaul retired — it renders on no viewport, so the download click and both recording
-// clicks had no target. `live-release-matrix` still invokes this spec, so it is migrated rather than
-// left in a known-broken ledger.
-import { MIC_CONTROL_BY_STATUS } from '../helpers/micControls';
+import { RECORDER_STOP } from '../helpers/micControls';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CANDIDATES, candidateForRuntime } from '../../frontend/src/services/transcription/candidateRegistry';
+import { CANDIDATES, candidateForRuntime, type Candidate } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
+import { blockPrivateModelNetwork } from './helpers/zeroHuggingFaceAudit.mjs';
+import { withPrivateBenchmarkAccount, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
 const privateSttConfig = JSON.parse(readFileSync(
@@ -19,8 +17,6 @@ const privateSttConfig = JSON.parse(readFileSync(
 )) as { candidate: string };
 
 const BASE_URL = process.env.BASE_URL;
-const E2E_PRO_EMAIL = process.env.PRO_TEST_EMAIL ?? process.env.E2E_PRO_EMAIL;
-const E2E_PRO_PASSWORD = process.env.PRO_TEST_PASSWORD ?? process.env.E2E_PRO_PASSWORD;
 const ZERO_HF_AUDIT_REQUIRED = process.env.ZERO_HF_AUDIT_REQUIRED === 'true';
 
 type CacheSnapshot = {
@@ -53,6 +49,24 @@ type CacheSnapshot = {
 const CONFIGURED_CANDIDATE = CANDIDATES[privateSttConfig.candidate as keyof typeof CANDIDATES];
 const CONFIGURED_IS_V2 = CONFIGURED_CANDIDATE?.engine === 'transformers-js';
 
+// Playwright collects this spec in Node, not Vite. Read the same pin inventory without
+// loading candidateAssetRequests and its browser-only WASM URL imports.
+function pinnedModelUrls(candidate: Candidate, pageUrl: string): string[] {
+  const { files, servedFrom, pinKeys, pinKeyPrefix } = candidate.assets;
+  if (files?.length) return files.map((file) => new URL(file.url ?? `${servedFrom}/${file.path}`, pageUrl).href);
+  if (!pinKeys && !pinKeyPrefix) return [];
+
+  const { assets } = JSON.parse(readFileSync(new URL('../fixtures/hf-asset-pins.json', import.meta.url), 'utf8')) as {
+    assets: Record<string, string | { sha256: string }>;
+  };
+  const keys = pinKeys ?? Object.keys(assets).filter((key) => key.startsWith(pinKeyPrefix ?? ''));
+  return keys.map((key) => {
+    const pin = assets[key];
+    if (!(typeof pin === 'string' ? pin : pin?.sha256)) throw new Error('MODEL_RESPONSE_PIN_MISSING');
+    return 'https://huggingface.co/' + key;
+  });
+}
+
 /**
  * The candidate the ENGINE actually initialised, as a full id.
  *
@@ -71,7 +85,6 @@ function observedCandidateId(snapshot: { runtimeProvider: string | null; runtime
 const PRIVATE_MODEL_CASES = [
   {
     label: `configured-${privateSttConfig.candidate}`,
-    sessionPath: '/session',
     expectedCandidateId: privateSttConfig.candidate,
     /** v2-only surface; asserted only when the configured engine actually publishes it. */
     expectedV2ModelKey: CONFIGURED_IS_V2 ? 'whisper-base.en' : null,
@@ -80,6 +93,10 @@ const PRIVATE_MODEL_CASES = [
 
 test.use({
   permissions: ['microphone'],
+  trace: 'off',
+  screenshot: 'off',
+  video: 'off',
+  serviceWorkers: 'block',
   baseURL: BASE_URL,
   launchOptions: {
     args: [
@@ -92,100 +109,90 @@ test.use({
 });
 
 test.describe.serial('Private first-start and second-start cache proof @live', () => {
-  test('Private base default plus tiny fallback load from selfhosted cache', async ({ page }) => {
-    test.skip(!BASE_URL || !E2E_PRO_EMAIL || !E2E_PRO_PASSWORD, 'BASE_URL and Pro test credentials are required.');
-    test.setTimeout(300_000);
+  test('Configured Private model records after reload without a model network request', async ({ page }) => {
+    test.setTimeout(420_000);
+    const evidence = await withPrivateBenchmarkAccount(page, 'cache', async (account) => {
+      const modelEvidence = [];
+      for (const modelCase of PRIVATE_MODEL_CASES) {
+        await clearPrivateModelStorage(page);
+        await page.getByTestId('practice-card-freeform').click();
+        await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
+        await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
 
-    await page.addInitScript(() => {
-      window.__E2E_CONTEXT__ = true;
-      window.REAL_WHISPER_TEST = true;
-      window.__FORCE_TRANSFORMERS_JS__ = true;
-      window.__STT_LOAD_TIMEOUT__ = 180000;
+        await account.assertSurface();
+        await selectBenchmarkMode(page, 'private');
+        const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
+        const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture });
+        await waitForPrivateReady(page);
+        const firstReady = await getCacheSnapshot(page);
+
+        expect(isPrivateReadySnapshot(firstReady), JSON.stringify({ modelCase, firstReady })).toBe(true);
+        expect(firstReady.transformerCacheKeyCount, JSON.stringify({ modelCase, firstReady })).toBeGreaterThan(0);
+        // FULL CANDIDATE ID, both sides. Expected comes from the config; observed is reconstructed from
+        // what the ENGINE published (provider + variant) through the registry's own reverse mapping. A
+        // provider-only comparison would accept base_q4 for a distil configuration.
+        expect(observedCandidateId(firstReady), JSON.stringify({ modelCase, firstReady }))
+          .toBe(modelCase.expectedCandidateId);
+        if (modelCase.expectedV2ModelKey) {
+          expect(firstReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, firstReady })).toBe(modelCase.expectedV2ModelKey);
+          expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
+        }
+
+        await recordAndStopPrivateTake(page, 'private-cache-cold', account, coldStarted);
+
+        // Start blocking before a new document and its worker can initialize. The app and save API
+        // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
+        const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
+        const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
+        let secondReady: CacheSnapshot;
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
+          await account.assertSurface();
+          await selectBenchmarkMode(page, 'private');
+          await waitForPrivateReady(page);
+
+          secondReady = await getCacheSnapshot(page);
+          expect(observedCandidateId(secondReady), JSON.stringify({ modelCase, secondReady }))
+            .toBe(modelCase.expectedCandidateId);
+          if (modelCase.expectedV2ModelKey) {
+            expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
+              .toBe(modelCase.expectedV2ModelKey);
+          }
+          await recordAndStopPrivateTake(page, 'private-cache-warm', account);
+        } finally {
+          await warmNetwork.stop();
+        }
+        expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
+        const zeroHfResult = zeroHfAudit
+          ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
+          : null;
+        zeroHfAudit?.stop();
+
+        const evidence = {
+          model: modelCase.label,
+          expectedCandidateId: modelCase.expectedCandidateId,
+          firstCacheKeys: firstReady.transformerCacheKeyCount,
+          secondCacheKeys: secondReady.transformerCacheKeyCount,
+          cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
+          secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
+          warmModelRequests: warmNetwork.attemptedPaths.length,
+          coldRecordAndStopConfirmed: true,
+          warmRecordAndStopConfirmed: true,
+          zeroHfAudit: zeroHfResult,
+        };
+
+        expect(evidence.cachePersisted, JSON.stringify(evidence)).toBe(true);
+        expect(evidence.secondStartReadyWithoutDownloadPrompt, JSON.stringify(evidence)).toBe(true);
+        modelEvidence.push(evidence);
+      }
+
+      return { release: account.release, models: modelEvidence };
     });
-
-    page.on('console', (message) => {
-      const text = message.text();
-      if (/ModelManager|TransformersJS|PrivateWhisper|Downloading private model|Private model cached|SpeechRuntime/i.test(text)) {
-        console.log(`[browser:${message.type()}] ${text}`);
-      }
-    });
-
-    await signInAsPro(page);
-
-    const modelEvidence = [];
-    for (const modelCase of PRIVATE_MODEL_CASES) {
-      await clearPrivateModelStorage(page);
-      await page.goto(modelCase.sessionPath);
-      await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
-
-      await selectBenchmarkMode(page, 'private');
-      const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
-      await preparePrivateModelIfPrompted(page);
-      const firstReady = await getCacheSnapshot(page);
-
-      expect(isPrivateReadySnapshot(firstReady), JSON.stringify({ modelCase, firstReady })).toBe(true);
-      expect(firstReady.transformerCacheKeyCount, JSON.stringify({ modelCase, firstReady })).toBeGreaterThan(0);
-      // FULL CANDIDATE ID, both sides. Expected comes from the config; observed is reconstructed from
-      // what the ENGINE published (provider + variant) through the registry's own reverse mapping. A
-      // provider-only comparison would accept base_q4 for a distil configuration.
-      expect(observedCandidateId(firstReady), JSON.stringify({ modelCase, firstReady }))
-        .toBe(modelCase.expectedCandidateId);
-      if (modelCase.expectedV2ModelKey) {
-        expect(firstReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, firstReady })).toBe(modelCase.expectedV2ModelKey);
-        expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
-      }
-
-      await startAndStopPrivateRecording(page);
-
-      await page.goto(modelCase.sessionPath);
-      await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
-      await selectBenchmarkMode(page, 'private');
-      await waitForPrivateReady(page);
-
-      const secondReady = await getCacheSnapshot(page);
-      expect(observedCandidateId(secondReady), JSON.stringify({ modelCase, secondReady }))
-        .toBe(modelCase.expectedCandidateId);
-      if (modelCase.expectedV2ModelKey) {
-        expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady })).toBe(modelCase.expectedV2ModelKey);
-      }
-      await startAndStopPrivateRecording(page);
-      const zeroHfResult = zeroHfAudit
-        ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
-        : null;
-      zeroHfAudit?.stop();
-
-      const evidence = {
-        model: modelCase.label,
-        expectedCandidateId: modelCase.expectedCandidateId,
-        firstStart: firstReady,
-        secondStart: secondReady,
-        cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
-        secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
-        zeroHfAudit: zeroHfResult,
-      };
-
-      expect(evidence.cachePersisted, JSON.stringify(evidence)).toBe(true);
-      expect(evidence.secondStartReadyWithoutDownloadPrompt, JSON.stringify(evidence)).toBe(true);
-      modelEvidence.push(evidence);
-    }
-
-    const evidence = {
-      models: modelEvidence,
-    };
 
     console.log(`LIVE_PRIVATE_CACHE_EVIDENCE ${JSON.stringify(evidence)}`);
   });
 });
-
-async function signInAsPro(page: Page) {
-  await page.goto('/auth/signin');
-  await expect(page.getByTestId('auth-form')).toBeVisible({ timeout: 20_000 });
-  await page.getByTestId('email-input').fill(E2E_PRO_EMAIL!);
-  await page.getByTestId('password-input').fill(E2E_PRO_PASSWORD!);
-  await page.getByTestId('sign-in-submit').click();
-  await expect(page).toHaveURL(/\/session/, { timeout: 30_000 });
-  await expect(page.getByTestId('pro-badge')).toBeVisible({ timeout: 20_000 });
-}
 
 async function startZeroHuggingFaceAudit(page: Page): Promise<{
   stop: () => void
@@ -233,28 +240,6 @@ async function clearPrivateModelStorage(page: Page) {
   });
 }
 
-async function preparePrivateModelIfPrompted(page: Page) {
-  // First-run Private downloads via the MIC (the separate "Set up" button was removed). Trigger it
-  // only when setup is required (durable data-model-status / first-run note), so a warm cache
-  // auto-loads and the mic is never clicked into a recording start.
-  const setupNeeded = (await page.evaluate(() => document.documentElement.getAttribute('data-model-status')).catch(() => null)) === 'download-required'
-    || await page.locator('[data-testid="private-first-run-note"]').isVisible({ timeout: 10_000 }).catch(() => false);
-  if (setupNeeded) {
-    if (process.env.PRIVATE_SETUP_USER_CONSENT_REQUIRED === 'true') {
-      const snapshot = await collectBenchmarkPreconditionSnapshot(page, 'private-setup-user-consent-required');
-      throw new Error(
-        `INVALID_SETUP setup.model_provider USER_CONSENT_REQUIRED private-setup-download-visible\n` +
-        `Private model setup requires an explicit user click; this proof must not auto-download.\n` +
-        `${JSON.stringify(snapshot, null, 2)}`
-      );
-    }
-    // The DOWNLOAD control, which is what `download-required` actually renders.
-    await page.getByTestId(MIC_CONTROL_BY_STATUS['download-required']).first().click();
-  }
-
-  await waitForPrivateReady(page);
-}
-
 async function waitForPrivateReady(page: Page) {
   await page.waitForFunction(() => {
     const root = document.documentElement;
@@ -267,16 +252,23 @@ async function waitForPrivateReady(page: Page) {
       runtimeState === 'RECORDING' ||
       modelStatus === 'ready'
     );
-  }, { timeout: 180_000 });
+  }, undefined, { timeout: 180_000 });
 }
 
-async function startAndStopPrivateRecording(page: Page) {
-  // RecorderBar REPLACES MicCard while recording rather than toggling it, so start and stop are
-  // DIFFERENT controls. The retired toggle's `data-recording` attribute belonged to an element that no
-  // longer exists, so polling it reported "not recording" unconditionally.
-  await startBenchmarkRecording(page, 'private-cache');
+async function recordAndStopPrivateTake(page: Page, label: string, account: PrivateBenchmarkAccount, started = false) {
+  // A cold Download & start press already owns its recording. Do not add a second Start.
+  if (started) {
+    await expect(page.getByTestId(RECORDER_STOP), label + ': cold press starts recording')
+      .toBeVisible({ timeout: 120_000 });
+  } else {
+    await startBenchmarkRecording(page, label, 30_000, { beforeClick: account.beforeCapture });
+  }
+  account.recordCapture();
+  // The existing looping 120-second fixture covers both short takes.
   await page.waitForTimeout(2_000);
-  await stopBenchmarkRecording(page, 'private-cache');
+  await stopBenchmarkRecording(page, label);
+  await expect(page.locator('html'), label + ': Stop settles the recorder')
+    .toHaveAttribute('data-runtime-state', /^(IDLE|READY)$/, { timeout: 90_000 });
 }
 
 async function getCacheSnapshot(page: Page): Promise<CacheSnapshot> {
