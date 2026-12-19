@@ -10,9 +10,10 @@ const TEST_MODE_IDS=new Set(['J1.f','J2','J7.d','J9.a']);
 const expectedScope=id=>TEST_MODE_IDS.has(id)?'stripe-test-mode-sandbox':'deployed-product';
 const SAFE_REASON=/^[a-z][a-z0-9-]{0,79}$/;
 const TELEMETRY=new Set(['verified','not-declared','unverified']);
-// Sam 12-17: only legs of the reviewed no-readback-stage specs may be credited on the product verdict with telemetry
-// `not-declared`, and only in a SUBSET plan; J4.a and every other leg still need verified readback.
-const {NO_READBACK_STAGE_LEGS}=require('./no-readback-stage.cjs');
+// Only legs of the reviewed no-readback-stage specs may be credited on the product verdict with telemetry `not-declared`:
+// in a SUBSET plan (Sam 12-17), and in a FULL plan through the stricter per-leg contract (PO 12-19). J4.a and every other leg
+// still need verified readback.
+const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract}=require('./no-readback-stage.cjs');
 const {selectionCatalog,uncoveredDesignRows}=require('./receipt-subtests.cjs');
 
 /** Project rows from the trusted same-attempt receipt reader. A fixture/sandbox verdict never proves a deployed run. */
@@ -25,8 +26,9 @@ const {selectionCatalog,uncoveredDesignRows}=require('./receipt-subtests.cjs');
  * - run: any parent FAIL → FAIL; every parent PASS with nothing anomalous and every launched leg's cleanup cleared → PASS;
  *   otherwise NOT_SET. Unselected tests are out of scope (a receipt from a job the plan never launched is an anomaly).
  * Execution, telemetry and cleanup stay separate states; admission/cleanup safety and release gating are unchanged.
- * A leg's evaluated PASS needs its scored assertions with verified cleanup (the strict verdict), or, in a SUBSET only and
- * only for a reviewed no-readback-stage leg, its product PASS with telemetry `not-declared` (Sam 12-17: two verdicts).
+ * A leg's evaluated PASS needs its scored assertions with verified cleanup (the strict verdict), or, only for a reviewed
+ * no-readback-stage leg, its product PASS with telemetry `not-declared`: in a SUBSET (Sam 12-17: two verdicts), or in a FULL
+ * plan when its receipt meets the leg's whole evidence contract (PO 12-19, no-readback-stage.cjs).
  * A whole requested leg's rows take its PASS (one test asserts every row); an individually requested subtest needs its
  * own receipt. `jobResults`: GitHub's result per job (toJSON(needs)).
  */
@@ -37,14 +39,19 @@ const rowsValid=rows=>rows!==null&&typeof rows==='object'&&!Array.isArray(rows)&
 const REOPEN_FIELDS=Object.freeze(['listed','detailShown','reloadShown','reopenedMatchesSaved','reloadedMatchesSaved']);
 const reopenValid=row=>row.id==='J7.b'&&row.reopen!==null&&typeof row.reopen==='object'&&
     Object.keys(row.reopen).length===REOPEN_FIELDS.length&&REOPEN_FIELDS.every(k=>typeof row.reopen[k]==='boolean');
-function selectionVerdict({plan,pins,plannedFor,jobResults}){
-    if(plan===null||plan===undefined)return {verdict:NOT_SET,reason:'nightly-plan-missing'};
+/** Why `plan` is not this exact run's reviewed plan, or null when it is. The one check behind the verdict and the contract. */
+function planProblem(plan,pins){
+    if(plan===null||plan===undefined)return 'nightly-plan-missing';
     if(!verifyPlan(plan)||plan.run?.runId!==pins.runId||plan.run.attempt!==1||plan.run.sourceSha!==pins.orchestrationSha||
-        plan.run.servedSha!==pins.servedSha)return {verdict:NOT_SET,reason:'nightly-plan-unverified'};
+        plan.run.servedSha!==pins.servedSha)return 'nightly-plan-unverified';
     // Sam 12-17 20:03: the expected subtests are the reviewed, versioned ids the plan bound (its catalog digest), never ids
     // discovered from a run; a plan built from any other catalog is not judged.
     const cat=selectionCatalog();
-    if(!cat.ok||plan.catalogDigest!==cat.catalog.digest)return {verdict:NOT_SET,reason:'nightly-plan-catalog-unverified'};
+    return !cat.ok||plan.catalogDigest!==cat.catalog.digest?'nightly-plan-catalog-unverified':null;
+}
+function selectionVerdict({plan,pins,plannedFor,jobResults}){
+    const problem=planProblem(plan,pins);
+    if(problem)return {verdict:NOT_SET,reason:problem};
     const jobOf=leg=>plan.runs.find(r=>r.legs.includes(leg))?.job;
     const subset=plan.scope==='subset';
     const results=[];
@@ -142,6 +149,10 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
         if(rowsById.has(row.id))rowsById.set(row.id,null); // Duplicate claims never add credit.
         else rowsById.set(row.id,row);
     }
+    // Only this exact run's reviewed full plan applies the contract; otherwise the strict verdict stands. A duplicate claim is
+    // already null.
+    if(planProblem(plan,pins)===null&&plan.scope==='full')for(const [id,row] of rowsById)
+        if(meetsNoReadbackContract(row))rowsById.set(id,{...row,outcome:'PASS',reason:CONTRACT_REASON});
     const legs=ALL_LEGS.map(({id,journey})=>{
         if(!REQUIRED.includes(id))return {id,journey,required:false,executed:false,outcome:'NOT RUN',reason:'post-mvp-live-paid-excluded'};
         const proof=rowsById.get(id);
@@ -203,11 +214,12 @@ function renderHostedNightlySummary(report){
     const sel=report.selection;
     const verdictLine=sel?`**Nightly verdict: ${sel.verdict}**${sel.scope?` (${sel.scope} plan: ${sel.legs.join(', ')})`:''}`+
         `${sel.failed?.length?` — FAIL: ${sel.failed.join(', ')}`:''}${sel.reason?` — ${sel.reason}`:''}`:'**Nightly verdict: NOT_SET**';
-    const TELEMETRY_LABEL={verified:'verified','not-declared':'not declared',unverified:'not proven'};
+    // `not applicable` is only for the reviewed no-readback legs; anywhere else a readback was required and is not proven.
+    const telemetryLabel=(id,v)=>v==='verified'?'verified':v==='not-declared'&&NO_READBACK_STAGE_LEGS.includes(id)?'not applicable':'not proven';
     const launchedLabel=v=>v===true?'yes':v===false?'no':'unknown';
     const legLines=sel?.parents?['','| Selected test | Status | Reason | Launched | Product | Telemetry |','| --- | --- | --- | --- | --- | --- |',
         ...Object.entries(sel.parents).map(([id,x])=>`| ${id} | ${x.status} | ${x.reason} | ${launchedLabel(x.launched)} | ${
-            sel.product?.[id]??'—'} | ${sel.telemetry?.[id]?TELEMETRY_LABEL[sel.telemetry[id]]:'—'} |`),
+            sel.product?.[id]??'—'} | ${sel.telemetry?.[id]?telemetryLabel(id,sel.telemetry[id]):'—'} |`),
         ...Object.entries(sel.uncovered??{}).map(([id,rows])=>`\n${id}: ${rows.length} design rows have no reviewed receipt row (uncovered, not passes).`),
         ...(sel.rowFilters?.length?[`\nRow filter: ${sel.rowFilters.join(', ')} launched as whole legs; only the named rows are judged.`]:[]),
         ...Object.entries(sel.evidence??{}).filter(([,e])=>e.reopen).map(([id,e])=>`\n${id} review reopen: ${

@@ -124,7 +124,7 @@ test('collector: carries product and telemetry without changing the strict outco
     assert.equal(collect('J6', { product: { J6: 'FAIL' } }).product, 'FAIL');
 });
 
-test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J4.a needs readback; full stays strict', () => {
+test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J4.a needs readback; full needs the whole contract', () => {
     assert.deepEqual([...NO_READBACK_STAGE_LEGS], ['J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
     const { NO_READBACK_STAGE_SUITES } = require('../no-readback-stage.cjs');
     assert.equal(NO_READBACK_STAGE_SUITES.includes('save-retry-recovery-request-lost'), false, 'J4.a is never configured as no-stage');
@@ -149,7 +149,7 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     assert.equal(ok.fullPass, false);
     assert.deepEqual(ok.telemetry, { 'J4.a': 'verified', J6: 'not-declared', 'J7.b': 'not-declared', 'J7.c': 'not-declared' });
     const summary = renderHostedNightlySummary(buildHostedNightlyReport({ binding: identity, receipts: good, plan: subset }));
-    assert.match(summary, /\| J6 \| PASS \| every-required-subtest-passed \| yes \| PASS \| not declared \|/);
+    assert.match(summary, /\| J6 \| PASS \| every-required-subtest-passed \| yes \| PASS \| not applicable \|/);
     assert.match(summary, /Subset run: not full-nightly or release evidence\./);
     // J4.a cannot use the not-declared path: without its own verified readback it is HOLD.
     assert.equal(v([row('J4.a'), row('J6'), row('J7.b'), row('J7.c')]).verdict, 'NOT_SET');
@@ -158,7 +158,7 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     // The product result stays visible when the combined result is inconclusive.
     assert.equal(noReadback.product['J4.a'], 'PASS');
     assert.match(renderHostedNightlySummary(buildHostedNightlyReport({ binding: identity, receipts: [row('J4.a'), row('J6'), row('J7.b'),
-        row('J7.c')], plan: subset })), /\| J4\.a \| NOT_SET \| telemetry-unverified \| yes \| PASS \| not declared \|/);
+        row('J7.c')], plan: subset })), /\| J4\.a \| NOT_SET \| telemetry-unverified \| yes \| PASS \| not proven \|/);
     // A no-stage leg with telemetry not proven (not "not declared"), no product PASS, or unverified cleanup is HOLD.
     for (const edit of [{ telemetry: 'unverified' }, { product: 'HOLD' }, { cleanupVerified: false }, { product: undefined }]) {
         const r = v([good[0], row('J6', edit), good[2], good[3]]);
@@ -167,13 +167,60 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     }
     // An observed product FAIL is FAIL even though the strict verdict was HOLD.
     assert.equal(v([good[0], row('J6', { product: 'FAIL' }), good[2], good[3]]).verdict, 'FAIL');
-    // A full plan keeps the strict verdict: the same product passes never make it green or full-pass.
+    // PO 12-19, a full plan: exactly the seven contract legs pass on their whole product evidence, with telemetry not applicable.
+    // The same receipts give J4.a, J1.a and every other leg nothing, so the run is not green.
+    const { NO_READBACK_CONTRACT, meetsNoReadbackContract } = require('../no-readback-stage.cjs');
+    assert.deepEqual(Object.keys(NO_READBACK_CONTRACT).sort(), [...NO_READBACK_STAGE_LEGS]);
+    for (const [id, rows] of Object.entries(NO_READBACK_CONTRACT))
+        assert.deepEqual(rows, [...receiptRowsForLeg(id)].sort(), `${id}: the contract names every reviewed row`);
     const full = planFor();
     const fullReceipts = full.legs.map(id => row(id));
-    const strict = v(fullReceipts, full);
+    const fullReport = buildHostedNightlyReport({ binding: identity, receipts: fullReceipts, plan: full });
+    const strict = fullReport.selection;
     assert.equal(strict.qualification, 'nightly-full');
-    assert.equal(strict.parents.J6.status, 'NOT_SET');
-    assert.notEqual(strict.verdict, 'PASS');
+    assert.deepEqual(Object.keys(strict.parents).filter(id => strict.parents[id].status === 'PASS').sort(), [...NO_READBACK_STAGE_LEGS]);
+    assert.equal(strict.telemetry.J6, 'not-declared', 'never verified');
+    assert.deepEqual([strict.verdict, strict.fullPass], ['NOT_SET', false]);
+    const j6Row = fullReport.journeys.find(j => j.journey === 'J6').subtests[0];
+    assert.deepEqual([j6Row.outcome, j6Row.reason], ['PASS', 'product-proven-telemetry-not-applicable']);
+    assert.match(renderHostedNightlySummary(fullReport), /\| J6 \| PASS \| evaluated-pass \| yes \| PASS \| not applicable \|/);
+    // Any one gap keeps each leg out: a failed, missing or extra row, a HOLD product, a readback that did not qualify, unproven
+    // cleanup, another hold reason or no product verdict. An observed FAIL stays FAIL. A duplicate claim earns nothing.
+    const fullLeg = (id, edit) => v(full.legs.map(x => row(x, x === id ? edit : {})), full).parents[id].status;
+    for (const id of NO_READBACK_STAGE_LEGS) {
+        const rows = allPass(id).rows; const [first, ...rest] = Object.keys(rows);
+        for (const edit of [{ rows: { ...rows, [first]: 'FAIL' } }, { rows: Object.fromEntries(rest.map(r => [r, 'PASS'])) }, { rows: undefined },
+            { rows: { ...rows, 'not-a-reviewed-row': 'PASS' } }, { product: 'HOLD' }, { product: undefined }, { telemetry: 'unverified' },
+            { telemetry: undefined }, { cleanupVerified: false }, { reason: 'saved-take-witness-not-verified' }])
+            assert.equal(fullLeg(id, edit), 'NOT_SET', `${id} ${JSON.stringify(edit)}`);
+        // The contract refuses these by itself, without relying on the report's own later checks.
+        assert.equal(meetsNoReadbackContract(row(id)), true);
+        for (const edit of [{ cleanupVerified: false }, { executed: false }, { scope: 'stripe-test-mode-sandbox' }, { id: 'J4.a' }])
+            assert.equal(meetsNoReadbackContract(row(id, edit)), false, `${id} ${JSON.stringify(edit)}`);
+        assert.equal(fullLeg(id, { outcome: 'FAIL' }), 'FAIL');
+        assert.equal(fullLeg(id, { product: 'FAIL' }), 'FAIL');
+        assert.equal(v([...fullReceipts, row(id)], full).parents[id].status, 'NOT_SET', `${id}: duplicate`);
+    }
+    // No plan, a plan that does not verify, or a validly digested full plan of another run, SHA pair or catalog: the strict
+    // verdict stands in the journey table too.
+    const { createHash } = require('node:crypto');
+    const { verifyPlan } = require('../test-selection.cjs');
+    const canonical = (x) => Array.isArray(x) ? `[${x.map(canonical).join(',')}]` : x && typeof x === 'object'
+        ? `{${Object.keys(x).sort().map(k => `${JSON.stringify(k)}:${canonical(x[k])}`).join(',')}}` : JSON.stringify(x);
+    const foreign = (edit) => {
+        const { digest, ...body } = { ...full, ...edit };
+        const plan = { ...body, digest: createHash('sha256').update(canonical(body)).digest('hex') };
+        assert.equal(digest, full.digest);
+        assert.equal(verifyPlan(plan), true, 'the foreign plan itself verifies');
+        return plan;
+    };
+    for (const plan of [undefined, { ...full, digest: 'f'.repeat(64) }, foreign({ run: { ...full.run, runId: '902' } }),
+        foreign({ run: { ...full.run, servedSha: sha('9') } }), foreign({ run: { ...full.run, sourceSha: sha('9') } }),
+        foreign({ run: { ...full.run, attempt: 2 } }), foreign({ catalogDigest: 'f'.repeat(64) })]) {
+        const report = buildHostedNightlyReport({ binding: identity, receipts: fullReceipts, plan });
+        const j6 = report.journeys.find(j => j.journey === 'J6');
+        assert.deepEqual([j6.outcome, j6.plannedOutcome, report.selection.verdict], ['HOLD', 'HOLD', 'NOT_SET']);
+    }
     // Full qualification is unchanged: strict leg PASSes make it green even though catalog-row legs have no evaluated rows.
     const sandbox = new Set(['J1.f', 'J2', 'J7.d', 'J9.a']); // the report's Stripe test-mode legs
     const strictPass = v(full.legs.map(id => row(id, { outcome: 'PASS', telemetry: 'verified',
