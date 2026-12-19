@@ -126,6 +126,8 @@ test('registers explicit canary and reader callable consumers without a generic 
     ['tests/live/helpers/repeatMetricWording.ts','tests/unit/repeatMetricWording1548.test.ts'],
     ['tests/db/c1CatalogStages.js','tests/unit/exactMigrationGate.test.js'],
     ['tests/live/helpers/rwtDocumentIdentity.ts','tests/unit/rwtWatchdog1593.test.ts'],
+    ['tests/live/helpers/privateEgressProof.ts','frontend/src/services/__tests__/privacyNetworkBoundary.r8.test.ts'],
+    ['tests/helpers/micControls.ts','frontend/src/components/session/__tests__/MicCard.renderedState.test.tsx'],
     ['tests/evidence/sttReliabilityScore.ts','tests/evidence/__tests__/sttReliabilityScore.test.ts'],
   ]) {
     const found=HELPER_CONTRACTS.find(item=>item.helperFile===helperFile);
