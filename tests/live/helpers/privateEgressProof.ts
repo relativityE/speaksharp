@@ -9,7 +9,8 @@
  * The search for spoken words and audio is an extra control; it is not what allows a request.
  * Browser side only: this does NOT show what an Edge function sends to a provider.
  */
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import type { BrowserContext, CDPSession, Page } from '@playwright/test';
@@ -990,38 +991,49 @@ export function webTransportsIn(netLog: string): number {
     return new Set(events.filter((e) => e.source.type === kind).map((e) => e.source.id)).size;
 }
 
+/** What went wrong, as one of these fixed words. First match wins; anything unrecognised is `failed`. */
+const FAILURE_CODES: ReadonlyArray<readonly [string, RegExp]> = [
+    ['test_timeout', /Test timeout of \d+ms exceeded/], ['check_failed', /\bexpect\([\w.]*\)\.(?:not\.)?to[A-Z]/], ['check_failed', /\bexpect\.poll|while waiting on the predicate/],
+    ['step_timeout', /Timeout \d+ms exceeded/], ['navigation_failed', /net::ERR_|Navigation failed/], ['browser_closed', /(?:page|context|browser) has been closed/i],
+    ['browser_log_refused', /^browser network log: /], ['consent_hold', /^HOLD practice consent: /], ['fail_closed', /\(fail closed\)/],
+];
 /**
- * A failure as a public log may show it. The browser driver's own errors carry the text typed into a field, the address of a
- * saved take and the page it was on, so everything from its call log on is dropped and any id, address, sign-in or quoted text
- * left in the message is masked. The step and the source lines stay, so the failure can still be found. No `cause` is kept.
+ * A failure as a public log may show it: a fixed code and where in the proof it happened. The original message is never repeated,
+ * because the browser driver's errors carry typed text and the address of a saved take, and a helper's may carry the database's
+ * own words. Only lines of this repository's live proof files are kept, rebuilt from their path and line. No `cause`.
  */
 export function contentFreeError(error: unknown): Error {
-    const raw = error instanceof Error ? error : new Error('not an error');
-    const said = (stripVTControlCharacters(raw.message).split(/\n?\s*Call log:/)[0] ?? '')
-        .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`)]+/gi, '[address]')
-        .replace(/[^\s"'`<>]+@[^\s"'`<>]+/g, '[email]')
-        .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[sign-in]')
-        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '[id]')
-        .replace(/\bfill\([^\n]*/g, 'fill([text])')
-        .replace(/"[^"\n]*"/g, '"[text]"')
-        // A compared value is shown line by line: only its shape, numbers and yes/no values stay.
-        .split('\n').map((line) => (/^\s*[+-] /.test(line) && !/^\s*[+-]\s+(?:(?:Expected|Received)\s+[+-] \d+|Array \[|Object \{|[[\]{}\d.,-]+|(?:true|false|null),?)$/.test(line)
-            ? `${line.trimStart()[0]} [value]` : line)).join('\n');
-    const safe = new Error(said.trim());
-    const at = (raw.stack ?? '').split('\n').filter((line) => /^\s+at .*\.(?:ts|js|mjs|cjs):\d+:\d+\)?$/.test(line));
-    safe.stack = [`Error: ${safe.message}`, ...at].join('\n');
+    const message = error instanceof Error ? stripVTControlCharacters(error.message) : '';
+    const code = FAILURE_CODES.find(([, seen]) => seen.test(message))?.[0] ?? 'failed';
+    const trace = error instanceof Error ? (error.stack ?? '').replace(error.message, '') : '';
+    const at = [...trace.matchAll(/^\s+at .*?\/(tests\/live\/(?:[\w-]+\/)*[\w.-]+\.ts):(\d{1,5}):(\d{1,4})\)?$/gm)]
+        .filter(([, file]) => existsSync(resolve(file!)) && !file!.endsWith('/privateEgressProof.ts')).map(([, file, line, column]) => ({ file: file!, line: line!, column: column! }));
+    const safe = new Error(`private proof: ${code} at ${at[0] ? `${at[0].file}:${at[0].line}` : 'an unknown line'}`);
+    safe.stack = [`Error: ${safe.message}`, ...at.map(({ file, line, column }) => `    at ${resolve(file)}:${line}:${column}`)].join('\n');
     return safe;
 }
+const receipts = new Set<string>();
+/** The proof's own receipt line. Only a line made here is printed whole; text that merely looks like one is not. */
+export function proofReceipt(name: 'PRIVATE_EGRESS_PROOF' | 'PRIVATE_RECORDING_PROOF_EVIDENCE', value: object): string {
+    const line = `${name} ${JSON.stringify(value)}`;
+    receipts.add(line);
+    return line;
+}
+/** The cleanup's counted lines, word for word as runOwnedCleanup.ts writes them. */
+const CLEANUP_LINES = [
+    /^RUN_OWNED_CLEANUP (?:cleanup_verified|cleanup_not_required) residue=0 tables_verified=\d{1,3}$/,
+    /^RUN_TAKE_SETTLEMENT closed=\d{1,4} not_stopped=\d{1,4} unsettleable=\d{1,4} lease_only=\d{1,4}(?: refused=(?:pages_open|saves_unobserved|save_unnamed|close_moved|writer_after_close))?$/,
+    /^RUN_SAVE_JOURNAL_RESUME claim=(?:resumed|none)$/,
+];
 /**
- * The log lines this proof may print: its own two content-free receipts and the cleanup's counted lines as they are, and a shared
- * helper's phase line as its phase name alone (the rest is a snapshot of the page). Anything else is withheld: null.
+ * The log lines this proof may print: its own receipts, the cleanup's counted lines, and a shared helper's phase line as its phase
+ * name alone (the rest is a snapshot of the page). Anything else is withheld: null.
  */
 export function contentFreeLogLine(args: readonly unknown[]): string | null {
     const line = args.length === 1 && typeof args[0] === 'string' ? args[0] : '';
-    const phase = /^\[STT_BENCHMARK_PHASE\] \{"label":"([A-Z0-9_-]{1,80})"/.exec(line)?.[1];
+    const phase = /^\[STT_BENCHMARK_PHASE\] \{"label":"([A-Z][A-Z0-9_-]{1,80})",/.exec(line)?.[1];
     if (phase) return `[STT_BENCHMARK_PHASE] ${phase}`;
-    if (/^(?:PRIVATE_EGRESS_PROOF|PRIVATE_RECORDING_PROOF_EVIDENCE) \{/.test(line)) return line;
-    return /^RUN_[A-Z_]+ (?:cleanup_verified |cleanup_not_required )?(?:[a-z_]+=[a-z0-9_]{1,40}(?: |$))+$/.test(line) ? line : null;
+    return receipts.has(line) || CLEANUP_LINES.some((form) => form.test(line)) ? line : null;
 }
 /** Run `body` with every console line held to `contentFreeLogLine`. Withheld lines are counted, never shown. */
 export async function contentFreeLogs<T>(body: () => Promise<T>): Promise<T> {

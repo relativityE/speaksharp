@@ -23,7 +23,7 @@ import {
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
 } from './helpers/proofAuthority';
 import { cleanupFailureStep, cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { EgressRecorder, SERVED, analyticsKeysIn, contentFreeLogs, contentFreeRun, errorKeysIn, netLogArgs, ownedIdsOf, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
+import { EgressRecorder, SERVED, analyticsKeysIn, contentFreeLogs, contentFreeRun, errorKeysIn, netLogArgs, ownedIdsOf, proofReceipt, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signOutThroughProduct } from './helpers/rwtJourney';
 import { HarnessParityTap } from './helpers/rwtHarnessParity';
@@ -209,8 +209,8 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             // Which take, lease and save key these requests must name: read from the server's own rows, not from the requests.
             if (!lastPersistedId) throw new Error(`${label}: no saved take to bind the requests to (fail closed)`);
             const report = await recorder.settle({ ...scope, heard, owned: await ownedIdsOf(admin as never, capturedUid, lastPersistedId) });
-            console.log(`PRIVATE_EGRESS_PROOF ${JSON.stringify({ take: label, release: EXPECT_RELEASE_SHA, ...report, coachingStopped: { ...recorder.stopped },
-                limit: 'browser side only: not what an Edge function sends to a provider' })}`);
+            console.log(proofReceipt('PRIVATE_EGRESS_PROOF', { take: label, release: EXPECT_RELEASE_SHA, ...report, coachingStopped: { ...recorder.stopped },
+                limit: 'browser side only: not what an Edge function sends to a provider' }));
             expect.soft(report.verdict, `${label}: what left the browser`).toBe('proven');
             return report;
         };
@@ -398,12 +398,12 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             persistedTranscriptSha = sha256Hex(row!.transcript);   // digest for the customer-UI equality proof below
             // Content-free evidence: NO identifiers. Booleans + release SHA + engine identity + authority verdict +
             // provider-call count only.
-            console.log(`PRIVATE_RECORDING_PROOF_EVIDENCE ${JSON.stringify({
+            console.log(proofReceipt('PRIVATE_RECORDING_PROOF_EVIDENCE', {
                 release: EXPECT_RELEASE_SHA, engine: row!.engine, engineVersion: row!.engine_version,
                 deviceType: row!.device_type, arm: armVerdict.arm, expectedEngineVersion: armVerdict.expectedEngineVersion,
                 authorityVersion: authority!.authority_version, engineClass: authority!.engine_class,
                 transcriptPersisted: (row!.transcript ?? '').trim().length > 0, providerRequests: providerHits,
-            })}`);
+            }));
         });
 
         await test.step('fix 2 (RETURN) — customer-UI REOPEN: RENDERED transcript digest == saved, before + after HARD RELOAD', async () => {
