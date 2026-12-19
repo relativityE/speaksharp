@@ -16,6 +16,11 @@ import { act, render } from '@testing-library/react';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
+// Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@xenova/transformers', () => ({}));
 
 /** The planted audio: four sample values no speech meter, count or id would produce, repeated. */
@@ -363,7 +368,12 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
 
     async function setConsent(consent: Consent) {
         const privacy = await import('../../../tests/test-utils/practicePrivacy');
-        if (consent === 'unset') { privacy.resetPracticePrivacyForTests(); return; }
+        if (consent === 'unset') {
+            // The server has answered "no recorded choice". An unread choice is a different state, and refuses the Start.
+            privacy.resetPracticePrivacyForTests();
+            (await import('../practicePrivacy')).usePracticePrivacyStore.setState({ ownerId: 'test-user', status: 'unknown' });
+            return;
+        }
         const transcriptSave = consent !== 'off';
         const aiCoaching = consent === 'save and coaching';
         privacy.grantPracticePrivacy({ transcriptSave, aiCoaching, ownerId: 'test-user', revision: 4 });

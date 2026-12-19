@@ -11,9 +11,14 @@ import { getSupabaseClient } from '@/lib/supabaseClient';
 import { usePracticePrivacyStore } from '@/services/practicePrivacy';
 import { PracticePrivacyPrompt } from '../PracticePrivacyPrompt';
 import { PrivacySettingsCard } from '../PrivacySettingsCard';
-import { PRIVACY_PROMPT_COPY, PRIVACY_SETTINGS_COPY } from '../privacyCopy';
+import { PRIVACY_PROMPT_COPY, PRIVACY_SETTINGS_COPY, PRIVACY_UNAVAILABLE_COPY } from '../privacyCopy';
 import { grantPracticePrivacy, resetPracticePrivacyForTests, TEST_PRIVACY_OWNER } from '../../../../tests/test-utils/practicePrivacy';
 
+// Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/lib/supabaseClient');
 
 const client = { rpc: vi.fn(), from: vi.fn() };
@@ -167,7 +172,7 @@ describe('PrivacySettingsCard', () => {
 
     it.each([
         ['loading', PRIVACY_SETTINGS_COPY.loading],
-        ['unavailable', PRIVACY_SETTINGS_COPY.unavailable],
+        ['unavailable', PRIVACY_UNAVAILABLE_COPY.notice],
     ] as const)('%s: both switches off and disabled', (status, copy) => {
         resetPracticePrivacyForTests();
         usePracticePrivacyStore.setState({ ownerId: TEST_PRIVACY_OWNER, status });

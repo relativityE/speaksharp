@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { savePracticePrivacy, transcriptSaveAllowed, coachingAllowed, usePracticePrivacyStore,
   type PracticePrivacyState } from '@/services/practicePrivacy';
+import { PrivacyUnavailableNotice } from './PrivacyUnavailableNotice';
 import { PRIVACY_SETTINGS_COPY } from './privacyCopy';
 
 
@@ -48,7 +49,7 @@ export const PrivacySettingsCard: React.FC = () => {
       </CardHeader>
       <CardContent className="space-y-0">
         {loading && <p role="status" className="pb-4 text-sm text-muted-foreground">{PRIVACY_SETTINGS_COPY.loading}</p>}
-        {privacy.status === 'unavailable' && <p role="alert" className="pb-4 text-sm">{PRIVACY_SETTINGS_COPY.unavailable}</p>}
+        <PrivacyUnavailableNotice className="mb-4" />
         {privacy.status === 'unknown' && <p className="pb-4 text-sm text-muted-foreground" data-testid="privacy-settings-unknown">{PRIVACY_SETTINGS_COPY.unknown}</p>}
 
         <div className="flex items-start justify-between gap-4 border-b border-neutral-border-soft py-4">

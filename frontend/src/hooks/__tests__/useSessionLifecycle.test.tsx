@@ -1,6 +1,7 @@
 import { act, render, renderHook, waitFor, fireEvent, screen } from '@testing-library/react';
 import { useSessionLifecycle } from '../useSessionLifecycle';
 import { describe, it, expect, vi, beforeEach, afterEach, Mock } from 'vitest';
+import { grantPracticePrivacy } from '../../../tests/test-utils/practicePrivacy';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useSpeechRecognition } from '../useSpeechRecognition';
 import { useUsageLimit } from '../useUsageLimit';
@@ -38,6 +39,11 @@ const leaseMock = vi.hoisted(() => ({
 // #1476: the server's per-session Progress obligations, loaded at Start. Answers "nothing owed" by default.
 const obligationsMock = vi.hoisted(() => ({
     hydrate: vi.fn(async (_userId: string, _nowIso: string, _opts?: { isLive?: () => boolean }): Promise<{ ok: boolean; queued: number; authority: 'server' | 'unavailable'; failure?: 'unpersisted' | 'cancelled' }> => ({ ok: true, queued: 0, authority: 'server' })),
+}));
+// Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
 }));
 vi.mock('@/services/progress/serverProgressObligations', () => ({
     hydrateServerProgressObligations: (userId: string, nowIso: string, _rpc?: unknown, opts?: { isLive?: () => boolean }) => obligationsMock.hydrate(userId, nowIso, opts),
@@ -252,6 +258,9 @@ vi.mock('@/services/transcription/TranscriptionPolicy', () => ({
 vi.mock('@/config/env', () => ({
     MIN_SESSION_DURATION_SECONDS: 5
 }));
+
+// The signed-in user's recorded privacy choice: without an answer from the server, no Start is accepted.
+beforeEach(() => grantPracticePrivacy({ ownerId: 'test-user' }));
 
 describe('useSessionLifecycle - Auto-Stop Logic', () => {
     beforeEach(() => {

@@ -26,6 +26,11 @@ let useSessionStore: Store;
 type IntentApi = typeof import('../recordingIntent');
 let intentApi: IntentApi;
 
+// Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn(), trace: vi.fn() },
 }));
@@ -189,7 +194,7 @@ describe('AHT-04 — leaving a cold Start mid-download, then returning, still re
         vi.resetModules();
         // #1835: these takes save their transcript, which needs the owner's recorded yes. Granted on the fresh module
         // instance that storage.ts will read after the reset.
-        (await import('../../../tests/test-utils/practicePrivacy')).grantPracticePrivacy();
+        (await import('../../../tests/test-utils/practicePrivacy')).grantPracticePrivacy({ ownerId: 'test-user' });
         const { sttRegistry } = await import('../transcription/STTRegistry');
         sttRegistry.register('transformers-js', () => engine as never);
         sttRegistry.register('private', () => engine as never);

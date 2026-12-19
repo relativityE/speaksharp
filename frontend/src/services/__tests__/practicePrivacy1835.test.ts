@@ -2,12 +2,13 @@
  * #1835 — the client's view of the owner's practice privacy choices. Fail closed: only THIS owner's own valid row turns
  * anything on; an owner change, a stale read, a malformed row and a write failure all leave it off.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import {
     loadPracticePrivacy, savePracticePrivacy, transcriptSaveAllowed, coachingAllowed, captureCoachingConsent,
-    coachingConsentStillHolds, resetPracticePrivacyForTests, usePracticePrivacyStore,
+    coachingConsentStillHolds, resetPracticePrivacyForTests, usePracticePrivacyStore, practicePrivacyAnswered,
+    PRIVACY_READ_RETRY_DELAYS_MS, PRIVACY_READ_TIMEOUT_MS,
 } from '../practicePrivacy';
 
 vi.mock('@/lib/supabaseClient');
@@ -37,6 +38,11 @@ beforeEach(() => {
     }));
     vi.mocked(getSupabaseClient).mockReturnValue(client as unknown as SupabaseClient);
 });
+
+afterEach(() => vi.useRealTimers());
+
+const READS_PER_LOAD = PRIVACY_READ_RETRY_DELAYS_MS.length + 1;
+const failedRead = () => Promise.resolve({ data: row(), error: { message: 'boom' } });
 
 function deferred<T>() {
     let resolve: (value: T) => void = () => {};
@@ -84,10 +90,52 @@ describe('loadPracticePrivacy', () => {
         expect([transcriptSaveAllowed(), coachingAllowed()]).toEqual([false, false]);
     });
 
-    it('a read error → unavailable (off), never consent', async () => {
-        reads.push(Promise.resolve({ data: row(), error: { message: 'boom' } }));
-        await loadPracticePrivacy(OWNER_A);
+    it.each([
+        ['answers with an error', failedRead],
+        ['never answers', () => new Promise<never>(() => {})],
+    ])('a read that %s is tried a fixed number of times, then → unavailable (off), never consent; asking again recovers', async (_label, bad) => {
+        vi.useFakeTimers();
+        const wait = READS_PER_LOAD * PRIVACY_READ_TIMEOUT_MS + PRIVACY_READ_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
+        for (let i = 0; i < READS_PER_LOAD; i += 1) reads.push(bad());
+        void loadPracticePrivacy(OWNER_A);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(usePracticePrivacyStore.getState().status, 'one failure is not the answer').toBe('loading');
+        const refused = practicePrivacyAnswered(OWNER_A);
+        await vi.advanceTimersByTimeAsync(wait);
+        await expect(refused).resolves.toBe(false);
+        expect(client.from).toHaveBeenCalledTimes(READS_PER_LOAD);
         expect(usePracticePrivacyStore.getState()).toMatchObject({ status: 'unavailable', transcriptSave: false, aiCoaching: false });
+
+        reads.push(Promise.resolve({ data: row(), error: null }));
+        await expect(practicePrivacyAnswered(OWNER_A)).resolves.toBe(true);
+        expect(usePracticePrivacyStore.getState()).toMatchObject({ status: 'chosen', transcriptSave: true, aiCoaching: true });
+    });
+
+    it.each([
+        ['a recorded choice', row(), 'chosen'],
+        ['no recorded choice', null, 'unknown'],
+    ])('one failed read, then %s → that answer, with no action from the person', async (_label, data, status) => {
+        vi.useFakeTimers();
+        reads.push(failedRead(), Promise.resolve({ data, error: null }));
+        const loading = loadPracticePrivacy(OWNER_A);
+        const answered = practicePrivacyAnswered(OWNER_A);
+        await vi.advanceTimersByTimeAsync(PRIVACY_READ_RETRY_DELAYS_MS[0]);
+        await loading;
+        expect(usePracticePrivacyStore.getState().status).toBe(status);
+        await expect(answered).resolves.toBe(true);
+        await expect(practicePrivacyAnswered(OWNER_B), 'never answers for another account').resolves.toBe(false);
+    });
+
+    it('a failed re-read drops a settled choice to off while it is tried again', async () => {
+        vi.useFakeTimers();
+        reads.push(Promise.resolve({ data: row(), error: null }));
+        await loadPracticePrivacy(OWNER_A);
+        reads.push(failedRead(), Promise.resolve({ data: row({ choice_revision: 2 }), error: null }));
+        void loadPracticePrivacy(OWNER_A);
+        await vi.advanceTimersByTimeAsync(0);
+        expect([transcriptSaveAllowed(), coachingAllowed()]).toEqual([false, false]);
+        await vi.advanceTimersByTimeAsync(PRIVACY_READ_RETRY_DELAYS_MS[0]);
+        expect(usePracticePrivacyStore.getState()).toMatchObject({ status: 'chosen', revision: 2 });
     });
 
     it('an owner change drops the previous owner\'s choice synchronously, before the new read answers', async () => {
@@ -113,6 +161,7 @@ describe('loadPracticePrivacy', () => {
         slowA.resolve({ data: row(), error: null });
         await loadingA;
         expect(usePracticePrivacyStore.getState()).toMatchObject({ ownerId: OWNER_B, status: 'unknown', aiCoaching: false });
+        expect(client.from, 'the previous owner is not read again').toHaveBeenCalledTimes(2);
     });
 
     it('a re-read for the SAME owner keeps the settled choice while it runs (no flicker to off)', async () => {
@@ -236,6 +285,13 @@ describe('savePracticePrivacy', () => {
         await savePracticePrivacy(true, false);
         await vi.waitFor(() => expect(usePracticePrivacyStore.getState().status).toBe('unavailable'));
         expect([transcriptSaveAllowed(), coachingAllowed()]).toEqual([false, false]);
+        // "Try again" cannot restore it either; only a newer revision can.
+        reads.push(Promise.resolve({ data: row(), error: null }));
+        await loadPracticePrivacy(OWNER_A);
+        expect(usePracticePrivacyStore.getState().status).toBe('unavailable');
+        reads.push(Promise.resolve({ data: row({ choice_revision: 2 }), error: null }));
+        await loadPracticePrivacy(OWNER_A);
+        expect(usePracticePrivacyStore.getState()).toMatchObject({ status: 'chosen', revision: 2 });
     });
 
     it('a control rendered before a refresh cannot use the refreshed revision to restore saving', async () => {

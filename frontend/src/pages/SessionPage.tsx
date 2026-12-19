@@ -9,6 +9,7 @@ import { useAuthProvider } from '@/contexts/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { closedTabSavedNotice } from '@/lib/closedTabSavedNotice';
 import { SessionPageSkeleton } from '@/components/session/SessionPageSkeleton';
+import { PrivacyUnavailableNotice } from '@/components/privacy/PrivacyUnavailableNotice';
 import { UnresolvedRecoveryBanner } from '@/components/session/UnresolvedRecoveryBanner';
 import { MobileActionBar } from '@/components/session/MobileActionBar';
 import { StatusNotificationBar } from '@/components/session/StatusNotificationBar';
@@ -892,6 +893,8 @@ export const SessionPage: React.FC = () => {
                         } : undefined}
                     />
                 )}
+                {/* A take in progress or under review is never interrupted: this only concerns the next Start. */}
+                {!isListening && !restoreId && !trialEnded && <PrivacyUnavailableNotice className="mb-3" />}
                 {/* #1033 Part-2b (A3/A4): unresolved-recording recovery. Driven by the controller's
                     pendingResolutionKind — NOT by local UI guesses — so what we offer always matches what
                     the runtime will actually do. Discard is two-step confirmed and reports honestly when
