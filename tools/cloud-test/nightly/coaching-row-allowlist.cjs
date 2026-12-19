@@ -428,7 +428,7 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
                 (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
                 PUBLISHED_FOCUS_ARRIVALS.has(focusArrival);
-            const late = publishKind && hit.id === 'marker-timing-vs-audio' && ['marker-late', 'marker-multiple-violations'].includes(kind)
+            const late = publishKind && hit.leg === 'J3.a' && hit.id === 'marker-timing-vs-audio' && ['marker-late', 'marker-multiple-violations'].includes(kind)
                 ? latePoints(row?.latePoints) : null;
             // J6 G0 (Sam, 12-18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
             const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
