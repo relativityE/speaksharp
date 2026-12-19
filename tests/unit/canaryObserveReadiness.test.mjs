@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { observeReadiness, readinessContractDigest, READINESS_CONTRACT_SHA256 } from '../../scripts/canary-observe-readiness.mjs';
 
@@ -9,11 +10,16 @@ const now = Date.parse('2026-12-09T05:00:00Z');
 const db = 'https://yxlapjuovrsvjswkwnrk.supabase.co';
 const auth = 'sb_publishable_test_synthetic_only';
 const args = { releaseSha: 'a'.repeat(40), supabaseUrl: db, anonKey: auth, clock: () => now };
-const row = { contract_sha256: READINESS_CONTRACT_SHA256, observed_at: new Date(now).toISOString(), ready: true };
+const observerSql = readFileSync(new URL('../../backend/supabase/migrations/20261219020000_refresh_canary_runtime_readiness.sql', import.meta.url), 'utf8');
+const sqlDigest = observerSql.match(/select '([0-9a-f]{64})'::text as contract_sha256/)?.[1];
+const sqlSet = [...(observerSql.match(/unnest\(array\[([^\]]+)\]/)?.[1] ?? '').matchAll(/'(\d{14})'/g)].map((match) => match[1]);
+const row = { contract_sha256: sqlDigest, observed_at: new Date(now).toISOString(), ready: true };
 const reply = (value, status = 200) => new globalThis.Response(JSON.stringify(value), { status });
 
 test('readiness digest is order-independent and an added prerequisite invalidates an older view', () => {
     const current = [...REQUIRED_APPLIED_MIGRATIONS];
+    assert.deepEqual([...sqlSet].sort(), [...current].sort());
+    assert.equal(sqlDigest, readinessContractDigest(sqlSet));
     assert.equal(READINESS_CONTRACT_SHA256, readinessContractDigest(current));
     assert.equal(readinessContractDigest(current.toReversed()), READINESS_CONTRACT_SHA256);
     const extra = '99999999999999';

@@ -15,7 +15,7 @@ import { AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CLAUDE_PROVI
   CANARY_READINESS_OBSERVER_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
   REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
   FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
-  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const MINE = CLOSED_TAB_CHECKPOINT_MIGRATION.version;
 const FIRST = AT_CAP_FIRST_COMPLETION_MIGRATION.version;
@@ -75,6 +75,13 @@ it('admits only the pinned canary observer directly after the installed J5.c mig
     expect(release.ledger).toEqual(advanced);
     expect(release.pins).toEqual([...contract.pins, ...suffix]);
   }
+  const fullLedger = [...ledger, ...POST_OBSERVER.map(({ version }) => version)];
+  const refresh = CANARY_READINESS_REFRESH_MIGRATION;
+  const refreshed = t2EdgeReleaseContract(process.cwd(), [...fullLedger, refresh.version]);
+  const beforeRefresh = t2EdgeReleaseContract(process.cwd(), fullLedger);
+  expect(refreshed.pins).toEqual([...beforeRefresh.pins, { version: refresh.version, sha256: refresh.sha256 }]);
+  expect(refreshed.expected).toEqual(beforeRefresh.expected);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...fullLedger.slice(0, -1), refresh.version])).toThrow(/T2 /);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, POST_OBSERVER[1].version])).toThrow(/T2 /);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...WITH, ...POST_OBSERVER.map(({ version }) => version)])).toThrow(/T2 /);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, ...POST_OBSERVER.map(({ version }) => version), '20261217180001'])).toThrow(/T2 /);
