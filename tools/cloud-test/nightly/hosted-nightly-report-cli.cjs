@@ -12,6 +12,15 @@ const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
+/** J5.c: every fact of a passing receipt (rwtAbandonTakeover.ts lateRetrySaveVerdict, neverReturnVerdict). */
+const RETENTION_FACTS=Object.freeze({
+    late_retry_save:{enforcement:'ON',checkpointKeptBeforeKeep:true,checkpointGoneAfterKeep:true,rowOtherwiseUnchanged:true,
+        completedRows:1,transcriptKept:true,recovered:false,historyInterruptedItems:0,closedTabNoticeShown:false,
+        chargeUnchanged:true,rowsAfterReplay:1},
+    never_return:{enforcement:'ON',checkpointKeptBeforeKeep:true,checkpointGoneAfterKeep:true,onlyCheckpointChanged:true,
+        recovered:false,transcript:false,completedRows:0,chargeUnchanged:true,laterNoticeShown:false,
+        laterHistoryInterruptedItems:0,savingOffCheckpoints:0},
+});
 async function exactFile(root,artifact,file){
     const target=path.join(root,artifact);
     try{
@@ -132,6 +141,24 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
             'billing-local-stack-combined/v4');
         if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??''))addSandbox(id,r,r.result);
     }
+    // J5.c's two isolated checks ran on J2's disposable stack. Shown beside the rows, never as one: they prove that stack,
+    // so they can't turn a live J5.c row into a pass. Judged here from the facts, not from the receipt's own word.
+    const closedTabRetention=[];
+    const conversion=await readSandbox('billing-local-stack-conversion-'+binding.runId,'billing-local-stack-combined.json',
+        'billing-local-stack-combined/v4');
+    for(const [kase,expected] of Object.entries(RETENTION_FACTS)){
+        const bytes=await exactFile(root,'billing-local-stack-closed-tab-retention-'+binding.runId,kase+'.json');
+        let r=null;
+        try{r=bytes?JSON.parse(bytes.toString('utf8')):null;}catch{/* Unreadable is not run. */}
+        const bound=r?.schema==='closed-tab-retention/v1'&&r.case===kase&&r.release===binding.orchestrationSha&&
+            r.stackRun==='billing-local-stack-'+suffix&&r.run===String(binding.runId)&&r.attempt===String(binding.attempt);
+        if(!bound){closedTabRetention.push({check:kase,outcome:'NOT RUN',scope:'disposable-stack'});continue;}
+        const cleanupVerified=conversion?.journey==='conversion'&&cleanupProven.sandbox(conversion);
+        const complete=r.stage==='finished'&&r.facts&&isDeepStrictEqual(Object.keys(r.facts).sort(),Object.keys(expected).sort());
+        const outcome=!complete||!cleanupVerified?'HOLD':isDeepStrictEqual(r.facts,expected)?'PASS':'FAIL';
+        closedTabRetention.push({check:kase,outcome,scope:'disposable-stack',enforcement:r.facts?.enforcement==='ON'?'ON':null,
+            enforcementOff:'NOT_EXERCISED',schedule:'NOT_EXERCISED',cleanupVerified});
+    }
     const deleted=await readSandbox('account-deletion-local-stack-'+binding.runId,'account-deletion-combined.json',
         'account-deletion-combined/v1');
     const unboundDeletionRun=new Set(['receipt_shape','receipt_schema','stripe_mode','release_mismatch',
@@ -148,7 +175,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         }
     }
     const plan=await readPlan(root,binding.runId,planDigest);
-    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows}};
+    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows,closedTabRetention}};
 }
 if(require.main===module){
     const root=process.env.NIGHTLY_DISPOSITIONS_DIRECTORY;

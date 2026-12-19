@@ -23,6 +23,7 @@ test('J1.e source evidence refuses changes to admission, probe limits, and obser
       ["start.body.error !== 'trial_expired'","start.body.error !== 'access_denied'"],
       ['const save = saveAuthorized === true ?','const save = true ?'],
       ['coachingAuthorized === true && plan.coaching.requiresBoundProviderProbeGrant','coachingAuthorized === true'],
+      ['if (!appInstance) return','if (false) return'],
     ]],
   ];
   for(const [file,mutants] of contracts) {
@@ -761,6 +762,7 @@ for(const helper of ["tests/billing/user-journey/accountDeletionJourney.ts","tes
   assert.equal(executionRoute(helper,root).runner,'vitest-helper');assert.equal(executionRoute(helper,root).applicable,true);}
 {const file="tests/billing/user-journey/account-deletion.billing.spec.ts";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
 {const file="tests/billing/user-journey/paid-value-loop.billing.spec.ts";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
+{const file="tests/billing/user-journey/closed-tab-retention.billing.spec.ts";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
 {const file="tests/billing/user-journey/journeySteps.mjs";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
 {const file="tests/billing/user-journey/paidLoopSteps.mjs";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}
 {const file="tests/billing/user-journey/sandbox-target.local.json";const proof=inspectSourceContract(root,file);assert.equal(proof.liveExecution,'NOT RUN');assert.ok(proof.detectedFaults>0);}

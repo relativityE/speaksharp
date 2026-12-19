@@ -39,6 +39,22 @@ function manualView(job, archived) {
     expect(nextSafe.if).toBe("${{ !cancelled() && inputs.nightly_sandbox_scope != '' }}");
     expect(nextSafe.run).toMatch(/^node tools\/cloud-test\/nightly\/next-safe-cli\.cjs sandbox-(billing|deletion) "\$GITHUB_WORKSPACE\/[a-z-]+-combined\.json" "\$\{\{ steps\.stack_start\.outcome \}\}"$/);
     view.steps = view.steps.slice(0, -1);
+    // J5.c's isolated checks: nightly J2 scope only, after J2's receipt and before its residue check and teardown. They hold
+    // no Stripe or provider credential, are bounded, and can't fail the job.
+    const isolated = view.steps.filter(s => /closed-tab retention/.test(s.name ?? ''));
+    if (isolated.length) {
+        const [run, keep] = isolated;
+        const at = view.steps.indexOf(run);
+        expect(isolated).toHaveLength(2);
+        expect([view.steps[at - 1].name, view.steps[at + 1], view.steps[at + 2].id])
+            .toEqual(['Extract the content-free receipt only', keep, 'stripe_residue']);
+        expect(run.if).toBe("${{ !cancelled() && inputs.nightly_sandbox_scope == 'conversion' && steps.stripe_account.outcome == 'success' }}");
+        expect(keep.if).toBe("${{ !cancelled() && inputs.nightly_sandbox_scope == 'conversion' }}");
+        expect([run['continue-on-error'], keep['continue-on-error'], run['timeout-minutes']]).toEqual([true, true, 25]);
+        expect(JSON.stringify(run)).not.toMatch(/secrets\.|STRIPE_|GEMINI|ANTHROPIC/);
+        expect(keep.with.name).toBe('billing-local-stack-closed-tab-retention-${{ github.run_id }}');
+        view.steps = view.steps.filter(s => !isolated.includes(s));
+    }
     for (const [index, step] of view.steps.entries()) {
         const previous = archived.steps[index];
         if ('continue-on-error' in step) {

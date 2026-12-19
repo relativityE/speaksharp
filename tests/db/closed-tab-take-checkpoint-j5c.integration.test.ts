@@ -46,6 +46,7 @@ import { resolve } from 'node:path';
 import { buildTakeCheckpoint, type TakeCheckpoint } from '@/utils/takeCheckpoint';
 import { deriveNextActionSignal } from '@/utils/nextAction';
 import { executableText } from '../deps/lib/source-text';
+import { ENFORCE_SQL, chargeSql, keepBoundaryOf, keepBoundarySql } from '../billing/user-journey/closedTabRetention';
 
 const DIR = resolve(process.cwd(), 'backend/supabase/migrations');
 const CANDIDATE_FILE = '20261208010000_closed_tab_take_checkpoint_j5c.sql';
@@ -766,6 +767,26 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             await open(a.uid, b);
             expect(await settle(a.uid, b)).toEqual({ success: true, saved: [], pending: [], unsaved: [] });
             expect(await row(a.take)).toMatchObject({ status: 'active', released: true, has_checkpoint: true });
+
+            // The nightly's isolated checks (closed-tab-retention.billing.spec.ts) move exactly this take to its keep with
+            // these statements, on a stack this suite can't start: run here against the same migrations.
+            const psql = async (statement: string) => (await db.exec(statement)).flatMap((r) => r.rows).map((r) => String(Object.values(r as object)[0])).join('\n');
+            const other = await recording('released-other');
+            await speaks(other);
+            expect(keepBoundaryOf(await psql(keepBoundarySql(other.uid, a.take, false))), 'another account\'s take is never moved').toBeNull();
+            const charged = await psql(chargeSql(a.uid));
+            const late = keepBoundarySql(a.uid, a.take, false).replace("now() - interval '1 second' AS by", 'now() AS by');
+            expect(keepBoundaryOf(await psql(keepBoundarySql(a.uid, a.take, true))))
+                .toEqual({ keptBefore: true, goneAt: true, onlyCheckpointChanged: true });
+            expect(await row(a.take)).toMatchObject({ status: 'active', released: true, has_checkpoint: false });
+            expect((await row(other.take)).has_checkpoint, 'a live take keeps its checkpoint').toBe(true);
+            expect(await psql(chargeSql(a.uid))).toBe(charged);
+            // Moved to the keep itself, not 1 s before it: the first read must say the checkpoint was already gone.
+            const b2 = await recording('released-at-keep');
+            await speaks(b2);
+            expect(keepBoundaryOf(await psql(late.replaceAll(a.take, b2.take).replaceAll(a.uid, b2.uid))))
+                .toMatchObject({ keptBefore: false });
+            expect(await psql(ENFORCE_SQL.split('\n')[1])).toBe(`enforced|${enforced}`);
         });
 
         it('J4.a/J4.b: Stop\'s save lost (lease released, take unsaved): the job only deletes its checkpoint at the keep; the late Retry Save and its replay save it once, uncharged', async () => {
