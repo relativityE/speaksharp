@@ -126,7 +126,8 @@ export const SQL_CONTRACTS=Object.freeze([
     files:Object.freeze(['backend/supabase/migrations/20261208010000_closed_tab_take_checkpoint_j5c.sql'])}),
   Object.freeze({consumer:'tests/db/canaryReadinessPostflight.integration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261209023000_canary_runtime_readiness_v1.sql',
-      'scripts/canary-readiness-db-postflight.sql'])}),
+      'scripts/canary-readiness-db-postflight.sql', 'backend/supabase/migrations/20261219020000_refresh_canary_runtime_readiness.sql',
+      'scripts/canary-readiness-refresh-db-postflight.sql'])}),
 ]);
 export const sqlContract=file=>SQL_CONTRACTS.find(item=>item.files.includes(file));
 export const NATIVE_HELPERS=Object.freeze([

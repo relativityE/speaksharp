@@ -201,6 +201,16 @@ export const RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION = Object.freeze({
     afterRuntimeReadinessContract: true,
 });
 
+// Observer refresh after the five product migrations. The observer is not a product prerequisite.
+export const CANARY_READINESS_REFRESH_MIGRATION = Object.freeze({
+    version: '20261219020000',
+    file: '20261219020000_refresh_canary_runtime_readiness.sql',
+    sha256: 'c3fa6352e66aa6927677ec8a19ae488c85fc338ef4830c828af9cbb6dc4aabb0',
+    classification: 'staged',
+    runtimeReadinessObserver: true,
+    afterRuntimeReadinessContract: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -543,6 +553,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
     // Its lint forward fix: after the repair, on the same terms.
     RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
+    CANARY_READINESS_REFRESH_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -620,6 +631,7 @@ export function resolveExactMigrationConfig(env = process.env) {
         const target = EXACT_MIGRATION_ALLOWLIST[targetIndex];
         // A coaching-chain target requires exactly the chain members before it; every other target requires none of them.
         const isCanaryObserver = target === CANARY_READINESS_OBSERVER_MIGRATION;
+        const isCanaryRefresh = target === CANARY_READINESS_REFRESH_MIGRATION;
         const chainIndex = COACHING_CHAIN.indexOf(target);
         const inChain = chainIndex >= 0;
         const privacyVersions = new Set([ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
@@ -661,6 +673,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ? [APPLIED_WEBHOOK_PREREQUISITE, ...EXACT_MIGRATION_ALLOWLIST
                     .filter(m => m.classification === 'staged' && !m.runtimeReadinessObserver && !m.afterRuntimeReadinessContract)
                     .map(m => m.version)]
+                : isCanaryRefresh ? [APPLIED_WEBHOOK_PREREQUISITE, ...EXACT_MIGRATION_ALLOWLIST
+                    .slice(0, targetIndex).filter(m => m.classification === 'staged').map(m => m.version)]
                 : [
                 APPLIED_WEBHOOK_PREREQUISITE,
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
@@ -675,13 +689,14 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version && version !== FEEDBACK_FENCE_OPEN_LOCK_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_MIGRATION.version
-                            && version !== RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION.version)
+                            && version !== RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION.version
+                            && version !== CANARY_READINESS_REFRESH_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
                 ...EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1)
                     .map(({ version, file }) => ({ version, file })),
-                ...(isCanaryObserver ? [ABANDONMENT_WITHHELD_REFUND] : []),
+                ...((isCanaryObserver || isCanaryRefresh) ? [ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(target.version === '20261110173548' ? [RETIREMENT_WITHHELD_BILLING] : []),
                 ...(['20261112133000', '20261114100000', '20261114170000', '20261117105700', '20261119120000', '20261119200000'].includes(target.version) ? [RETIREMENT_WITHHELD_BILLING, ABANDONMENT_WITHHELD_REFUND] : []),
                 ...(target.version === RETIREMENT_WITHHELD_BILLING.version ? [ABANDONMENT_WITHHELD_REFUND] : []),
@@ -695,7 +710,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
-                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION]
+                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
@@ -1111,6 +1126,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261217140000', targetFile: '20261217140000_repin_run_owned_start_recovery_j7c' }),
     // Its lint forward fix: the function exact with the typed window literals, service-role-only, the target unchanged.
     Object.freeze({ id: 'postflight_20261217180000', targetFile: '20261217180000_repin_j7c_typed_window_constants' }),
+    Object.freeze({ id: 'postflight_20261219020000', targetFile: '20261219020000_refresh_canary_runtime_readiness' }),
 ]);
 
 /**
