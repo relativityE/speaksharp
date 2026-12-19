@@ -5,8 +5,10 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parseTrace } from '../../scripts/ci-build-trace.mjs';
 import {
     ALWAYS_RUN, buildTestIndex, namedScripts, referenceTokens, rejoinPathPieces, selectAffectedTests, stringLiterals,
+    REUSE_PILOT, TRACE_PARSER, receiptRefusal, staleTraces, summariseTrace, traceCoverage, traceFingerprint,
 } from '../../scripts/lib/affectedTestSelection.mjs';
 
 const ROOT = resolve(__dirname, '../..');
@@ -158,7 +160,7 @@ describe('proof traces are only reused while their sources are unchanged', () =>
         readBytes: (path) => (path in files ? Buffer.from(files[path]) : null),
         listDir: (dir) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`)).map((f) => f.slice(dir.length + 1)).sort(),
     };
-    const summary = { test: 'tests/a.test.js', reads: ['src/dep.ts', 'tests/a.test.js'], execs: [], probes: ['fixtures/data.json', 'fixtures/missing.json'], lists: ['fixtures'] };
+    const summary = { test: 'tests/a.test.js', exitCode: 0, parser: TRACE_PARSER, unresolved: [], reads: ['src/dep.ts', 'tests/a.test.js'], execs: [], probes: ['fixtures/data.json', 'fixtures/missing.json'], lists: ['fixtures'] };
     const load = () => import('../../scripts/lib/affectedTestSelection.mjs');
 
     it('flags a trace whose test, read dependency, probed path existence or listed directory changed, or that has no fingerprint', async () => {
@@ -179,5 +181,219 @@ describe('proof traces are only reused while their sources are unchanged', () =>
         files['fixtures/data.json'] = '{"changed":true}';
         expect(staleTraces([recorded], io)).toEqual([]);
         files['fixtures/data.json'] = '{}';
+    });
+});
+
+// #8: a file opened relative to a directory handle belongs to that directory, not to the repository root.
+describe('proof traces place every path by the fd or cwd it was relative to (strace -y)', () => {
+    const ROOT_DIR = '/repo';
+    const T = 'tests/unit/handle.test.js';
+    // The folder-handle control: the process sits in B, opens a handle on A, and reads fixture.json through it.
+    // A, B and the root each have their own fixture.json; only A's was read.
+    const HANDLE_TRACE = [
+        '100 openat(AT_FDCWD</repo/tests/fx/B>, "../A", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 3</repo/tests/fx/A>',
+        '100 openat(3</repo/tests/fx/A>, "fixture.json", O_RDONLY|O_CLOEXEC) = 4</repo/tests/fx/A/fixture.json>',
+        '100 newfstatat(4</repo/tests/fx/A/fixture.json>, "", {st_mode=S_IFREG|0644, st_size=2, ...}, AT_EMPTY_PATH) = 0',
+        '100 +++ exited with 0 +++',
+    ].join('\n');
+    const fileSet = () => ({ [T]: 'test', 'tests/fx/A/fixture.json': 'A1', 'tests/fx/B/fixture.json': 'B1', 'fixture.json': 'root1' });
+    const ioFor = (files) => ({
+        readBytes: (path) => (path in files ? Buffer.from(files[path]) : null),
+        listDir: (dir) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`)).map((f) => f.slice(dir.length + 1)).sort(),
+    });
+    const record = (traceText, files) => {
+        const traced = { ...summariseTrace(traceText, { root: ROOT_DIR, test: T }), exitCode: 0 };
+        return { ...traced, fingerprint: traceFingerprint(traced, ioFor(files)) };
+    };
+
+    it('records the read under the handle\'s directory, not the cwd or the repository root', () => {
+        const traced = summariseTrace(HANDLE_TRACE, { root: ROOT_DIR, test: T });
+        expect(traced.unresolved).toEqual([]);
+        expect(traced.parser).toBe(TRACE_PARSER);
+        expect(traced.reads).toEqual(['tests/fx/A/fixture.json']);
+        expect(traced.lists).toEqual(['tests/fx/A']);
+        expect(traced.reads).not.toContain('fixture.json');
+        expect(traced.reads).not.toContain('tests/fx/B/fixture.json');
+    });
+
+    it('a change to A/fixture.json alone makes the trace stale', () => {
+        const files = fileSet();
+        const recorded = record(HANDLE_TRACE, files);
+        expect(staleTraces([recorded], ioFor(files))).toEqual([]);
+        files['tests/fx/A/fixture.json'] = 'A2';
+        expect(staleTraces([recorded], ioFor(files))).toEqual([T]);
+    });
+
+    it('negative control: changing B/fixture.json or the root fixture.json, which were not read, leaves it current', () => {
+        const files = fileSet();
+        const recorded = record(HANDLE_TRACE, files);
+        files['tests/fx/B/fixture.json'] = 'B2';
+        files['fixture.json'] = 'root2';
+        expect(staleTraces([recorded], ioFor(files))).toEqual([]);
+    });
+
+    it('refuses reuse when a relative path names an fd the trace did not decorate', () => {
+        const undecorated = '100 openat(3, "fixture.json", O_RDONLY|O_CLOEXEC) = 4';
+        const files = fileSet();
+        const recorded = record(undecorated, files);
+        expect(recorded.unresolved).toHaveLength(1);
+        expect(recorded.reads).toEqual([]);
+        // Even with a fingerprint that still matches, an unplaced path is never reused.
+        expect(recorded.fingerprint).toBe(traceFingerprint(recorded, ioFor(files)));
+        expect(staleTraces([recorded], ioFor(files))).toEqual([T]);
+    });
+
+    it('refuses a getdents64 on an undecorated fd and a decoration with escaped bytes', () => {
+        expect(summariseTrace('100 getdents64(3, 0x55 /* 4 entries */, 32768) = 112', { root: ROOT_DIR, test: T }).unresolved).toHaveLength(1);
+        expect(summariseTrace('100 openat(3</repo/caf\\303\\251>, "x.json", O_RDONLY) = 4', { root: ROOT_DIR, test: T }).unresolved).toHaveLength(1);
+    });
+
+    it('refuses a saved trace from the earlier root-joining parser, even with a matching fingerprint', () => {
+        const files = fileSet();
+        const legacy = { test: T, exitCode: 0, reads: ['fixture.json'], probes: [], lists: [], execs: [] };
+        const saved = { ...legacy, fingerprint: traceFingerprint(legacy, ioFor(files)) };
+        expect(staleTraces([saved], ioFor(files))).toEqual([T]);
+    });
+
+    it('resolves a call with no dirfd against the process\'s own cwd, and fails closed when that cwd is unknown', () => {
+        const traced = summariseTrace([
+            '200 openat(AT_FDCWD</repo/tests/fx/B>, "fixture.json", O_RDONLY) = 3</repo/tests/fx/B/fixture.json>',
+            '200 access("../A/fixture.json", R_OK) = 0',
+            '200 chdir("/repo") = 0',
+            '200 access("fixture.json", R_OK) = 0',
+            '201 access("fixture.json", R_OK) = 0',
+        ].join('\n'), { root: ROOT_DIR, test: T });
+        expect(traced.reads).toEqual(['tests/fx/B/fixture.json']);
+        // '../A/fixture.json' from B also looked up B, which the `..` steps back out of.
+        expect(traced.probes).toEqual(['tests/fx/A/fixture.json', 'tests/fx/B']);
+        // After the chdir nothing names pid 200's new cwd, and pid 201 never named one: both fail closed.
+        expect(traced.unresolved).toHaveLength(2);
+    });
+
+    it('rejoins a call strace split around another process\'s line', () => {
+        const traced = summariseTrace([
+            '300 openat(5</repo/tests/fx/A>, "fixture.json", O_RDONLY|O_CLOEXEC <unfinished ...>',
+            '301 openat(AT_FDCWD</repo>, "fixture.json", O_RDONLY) = -1 ENOENT (No such file or directory)',
+            '300 <... openat resumed>) = 6</repo/tests/fx/A/fixture.json>',
+        ].join('\n'), { root: ROOT_DIR, test: T });
+        expect(traced.unresolved).toEqual([]);
+        expect(traced.reads).toEqual(['tests/fx/A/fixture.json']);
+        expect(traced.probes).toEqual(['fixture.json']);
+    });
+
+    it('refuses a trace whose run did not pass, even when it placed every path', () => {
+        const files = fileSet();
+        const recorded = record(HANDLE_TRACE, files);
+        expect(staleTraces([recorded], ioFor(files))).toEqual([]);
+        expect(staleTraces([{ ...recorded, exitCode: 1 }], ioFor(files))).toEqual([T]);
+        expect(staleTraces([{ ...recorded, exitCode: undefined }], ioFor(files))).toEqual([T]);
+    });
+
+    it('a saved pass stands in for a run only when its identity, tests, source run and every traced input still match', () => {
+        const files = fileSet();
+        const identity = { image: 'ubuntu24-1', node: 'v22-x64', lockfile: 'l', setup: 's', environment: 'e' };
+        const now = { test: T, identity, names: ['a'], io: ioFor(files), producer: '1-1' };
+        const receipt = { ...record(HANDLE_TRACE, files), identity, names: ['a'], source: { run: '1-1', head: 'a'.repeat(40) } };
+        expect(receiptRefusal(receipt, now)).toBeNull();
+        for (const key of Object.keys(identity)) {
+            expect(receiptRefusal(receipt, { ...now, identity: { ...identity, [key]: 'other' } })).toBe(`different ${key}`);
+            expect(receiptRefusal({ ...receipt, identity: { ...identity, [key]: '' } }, { ...now, identity: { ...identity, [key]: '' } })).toBe(`different ${key}`);
+        }
+        const refused = [null, { ...receipt, test: 'tests/other.test.js' }, { ...receipt, source: undefined }, { ...receipt, names: ['b'] },
+            { ...receipt, network: true }, { ...receipt, network: undefined }, { ...receipt, exitCode: 1 }, { ...receipt, unresolved: ['x'] },
+            { ...receipt, parser: 'dirfd-v2' }];
+        expect(refused.filter((value) => receiptRefusal(value, now) === null)).toEqual([]);
+        // A reused result that a later run passes on is not that run's own.
+        expect(receiptRefusal(receipt, { ...now, producer: '2-1' })).toBe('the receipt was not made by the run that supplied it');
+        expect(receiptRefusal(receipt, { ...now, producer: '1-2' })).toBe('the receipt was not made by the run that supplied it');
+        expect(receiptRefusal({ ...receipt, names: [] }, { ...now, names: [] })).toBe('different tests in the file');
+        files['tests/fx/A/fixture.json'] = 'changed';
+        expect(receiptRefusal(receipt, now)).toMatch(/an input changed/);
+    });
+
+    it('a traced connection is recorded, apart from the name-service cache lookup every process makes', () => {
+        const trace = (address) => `${HANDLE_TRACE}\n400 connect(20<socket:[7]>, ${address}, 110) = -1 ENOENT (No such file or directory)`;
+        expect(summariseTrace(trace('{sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}'), { root: '/repo', test: T }).network).toBe(false);
+        expect(summariseTrace(trace('{sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("127.0.0.1")}'), { root: '/repo', test: T }).network).toBe(true);
+        expect(summariseTrace(trace('{sa_family=AF_UNIX, sun_path="/tmp/other.sock"}'), { root: '/repo', test: T }).network).toBe(true);
+    });
+
+    it('every pilot test exists and names no clock, random, environment or process input', () => {
+        for (const test of REUSE_PILOT) expect(readFileSync(resolve(ROOT, test), 'utf8')).not.toMatch(/\bDate\b|Math\.random|process\.env|child_process|\bfetch\(|setTimeout|performance\./);
+    });
+
+    // A directory listed only through an fd, and an absent higher-priority input probed through the handle.
+    const CONTROLS_TRACE = [
+        '400 openat(AT_FDCWD</repo/tests/fx/B>, "../A", O_RDONLY|O_DIRECTORY) = 3</repo/tests/fx/A>',
+        '400 getdents64(3</repo/tests/fx/A>, 0x55 /* 3 entries */, 32768) = 80',
+        '400 openat(3</repo/tests/fx/A>, "../fixture.override.json", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)',
+        '400 openat(3</repo/tests/fx/A>, "fixture.json", O_RDONLY|O_CLOEXEC) = 4</repo/tests/fx/A/fixture.json>',
+    ].join('\n');
+
+    it('a new entry in a directory listed only through a handle makes the trace stale', () => {
+        const files = fileSet();
+        const recorded = record(CONTROLS_TRACE, files);
+        expect(recorded.lists).toEqual(['tests/fx/A']);
+        files['tests/fx/A/new.json'] = '{}';
+        expect(staleTraces([recorded], ioFor(files))).toEqual([T]);
+    });
+
+    it('an absent higher-priority input probed through the handle makes the trace stale when it appears', () => {
+        const files = fileSet();
+        const recorded = record(CONTROLS_TRACE, files);
+        expect(recorded.probes).toEqual(['tests/fx/A', 'tests/fx/B', 'tests/fx/fixture.override.json']);
+        files['tests/fx/fixture.override.json'] = '{"dir":"override"}';
+        expect(staleTraces([recorded], ioFor(files))).toEqual([T]);
+    });
+
+    it('places paths exactly as the build tracer decodes the same -y trace (decoding cross-check)', () => {
+        const traced = summariseTrace(CONTROLS_TRACE, { root: ROOT_DIR, test: T });
+        const build = parseTrace(CONTROLS_TRACE, { scratchRoots: [] });
+        expect(build.problems).toEqual([]);
+        const asRepo = (set) => [...set].map((path) => path.slice('/repo/'.length)).sort();
+        expect(asRepo(build.observed)).toEqual([...new Set([...traced.reads, ...traced.probes, ...traced.lists])].sort());
+        expect(asRepo(build.listed)).toEqual(traced.lists);
+    });
+});
+
+// #8: the whole-selector check counts every change a pull request can make to a path a run depended on.
+describe('the whole-selector check excuses nothing', () => {
+    const tracked = ['a.test.js', 'b.test.js', 'data/one.json', 'only/last.json', 'setup.ts'];
+    const trace = (test, over = {}) => ({ test, reads: [test], execs: [], probes: [], lists: [], index: false, ...over });
+    const missesOf = (traces, picked = {}, ignored) => traceCoverage({
+        traces, tracked, ignored, select: (path) => (path === 'setup.ts' ? 'a whole-suite trigger' : new Set([path, ...(picked[path] || [])])),
+    });
+    const paths = (result) => result.misses.map(({ path, missed }) => `${path}: ${missed.join(',')}`);
+
+    it('reports each kind of dependency the selector would skip, however many tests share it', () => {
+        const other = trace('b.test.js');
+        expect(paths(missesOf([trace('a.test.js'), other]))).toEqual([]);
+        expect(paths(missesOf([trace('a.test.js', { reads: ['data/one.json'] }), other]))).toEqual(['data/one.json: a.test.js']);
+        // Listed: an entry deleted from it, a file added to it, and a directory added to it.
+        expect(paths(missesOf([trace('a.test.js', { lists: ['data'] }), other]))).toEqual(
+            ['data/one.json: a.test.js', 'data/zz-new-entry.txt: a.test.js', 'data/zz-new-dir/zz-new-entry.txt: a.test.js']);
+        // The last file in a directory takes the directory with it, so the listing above it changes too.
+        expect(paths(missesOf([trace('a.test.js', { lists: ['.'] }), other]))).toContain('only/last.json: a.test.js');
+        // Looked for and not found: it matters when it is added, as a file or as a directory. Every test probing it is no excuse.
+        const both = ['a.test.js', 'b.test.js'].map((test) => trace(test, { probes: ['override.json', 'setup.ts'] }));
+        const shared = missesOf(both);
+        expect(paths(shared)).toEqual(['override.json: a.test.js,b.test.js', 'override.json/zz-new-entry.txt: a.test.js,b.test.js']);
+        expect(shared.shared).toEqual({ byWholeSuite: 1, bySelection: 0, missed: 2 });
+        // Asked git for the tracked files: any edit, delete or add.
+        expect(paths(missesOf([trace('a.test.js', { index: true }), other]))).toContain('data/one.json: a.test.js');
+    });
+
+    it('is satisfied by selection, by a whole-suite trigger, or by git ignoring the path', () => {
+        const probing = [trace('a.test.js', { probes: ['override.json', 'setup.ts'] }), trace('b.test.js')];
+        expect(paths(missesOf(probing, { 'override.json': ['a.test.js'], 'override.json/zz-new-entry.txt': ['a.test.js'] }))).toEqual([]);
+        expect(paths(missesOf(probing, {}, new Set(['override.json'])))).toEqual([]);
+    });
+
+    it('the trace records the root listing and a read of git\'s index', () => {
+        const traced = summariseTrace([
+            '100 getdents64(3</repo>, 0x55 /* 9 entries */, 32768) = 200',
+            '101 openat(AT_FDCWD</repo>, ".git/index", O_RDONLY) = 3</repo/.git/index>',
+        ].join('\n'), { root: '/repo', test: 'a.test.js' });
+        expect(traced).toMatchObject({ lists: ['.'], index: true, reads: [], unresolved: [] });
     });
 });

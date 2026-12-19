@@ -230,6 +230,9 @@ jobs:
     name: draft-checks
     needs: scope
     if: needs.scope.outputs.full_required != 'true' && needs.scope.outputs.docs_lane != 'true'
+    permissions:
+      actions: read # earlier runs' per-test receipts (Affected Unit Tests)
+      contents: read
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -287,22 +290,39 @@ jobs:
       # that read changed files at run time (workflow, doc, migration and cloud-test contracts, repository scans,
       # scripts run with spawn) were skipped. scripts/ci-draft-affected-tests.mjs also selects those, for every
       # draft, and writes FULL (whole suite) when a file every test loads changes or when it cannot decide.
+      #
+      # #8 pilot: a few named tests may be covered by their own pass in an earlier successful draft run of this pull
+      # request, only while nothing they depend on changed (receiptRefusal). Everything else runs as before.
       - name: Affected Unit Tests
         shell: bash
         env:
           VITEST_MAX_FORKS: '2'
+          GH_TOKEN: ${{ github.token }}
+          PILOT_PR: ${{ github.event.pull_request.number }}
+          PILOT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          token="$GH_TOKEN"; unset GH_TOKEN # for the receipt lookup only, never the tests
           git diff --no-renames --name-only ${{ github.event.pull_request.base.sha }}...HEAD > "$RUNNER_TEMP/changed-all.txt"
           node scripts/ci-draft-affected-tests.mjs "$RUNNER_TEMP/changed-all.txt" "$RUNNER_TEMP/affected-tests.txt"
           if [[ "$(head -n 1 "$RUNNER_TEMP/affected-tests.txt")" == "FULL" ]]; then
             pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false
           elif [[ -s "$RUNNER_TEMP/affected-tests.txt" ]]; then
+            GH_TOKEN="$token" bash scripts/ci/draft-test-reuse.sh ci.yml "$RUNNER_TEMP/affected-tests.txt"
+            [[ -s "$RUNNER_TEMP/affected-tests.txt" ]] || { echo "Every affected test was handled above."; exit 0; }
             mapfile -t files < "$RUNNER_TEMP/affected-tests.txt"
             pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false --passWithNoTests "${files[@]}"
           else
             echo "No unit test can be affected by this change."
           fi
+
+      - name: Keep this run's per-test receipts
+        uses: actions/upload-artifact@v6
+        with:
+          name: draft-test-receipts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/draft-receipts-fresh/*.json
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Build (frontend/e2e-affecting changes only)
         if: needs.scope.outputs.frontend_changed == 'true' || needs.scope.outputs.e2e_required == 'true'
