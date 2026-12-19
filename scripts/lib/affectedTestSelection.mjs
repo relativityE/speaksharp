@@ -408,6 +408,17 @@ export const REUSE_PILOT = Object.freeze([
     'tests/unit/retentionPolicyScan.test.js',
 ]);
 
+/** What kind of trace line could not be used: a traced call's name or fixed words, never text from the line itself. */
+function unresolvedClass(line) {
+    const traced = new Set(PROOF_TRACE_FILTER.slice('trace='.length).split(','));
+    for (const pattern of [/^([a-z][a-z0-9_]*) relative to an fd or cwd that cannot be placed in \d+\b/, /^unreadable path in ([a-z][a-z0-9_]*) in \d+\b/,
+        /^(getdents64) on an undecorated fd in \d+\b/, /^unparsed call: ([a-z][a-z0-9_]*)\(/]) {
+        const name = pattern.exec(line)?.[1];
+        if (traced.has(name)) return name;
+    }
+    return ['unparsed call', 'untraced call', 'unparsed line', 'nested unfinished call', 'orphan resume'].find((kind) => String(line).startsWith(kind)) ?? 'unclassified';
+}
+
 /**
  * Why a saved receipt cannot stand in for running its test now, or null when it can. A receipt is a passing trace plus
  * the identity it ran under (repository, pull request, verifier version, runner image, Node, lockfile, resolved Vitest
@@ -423,7 +434,11 @@ export function receiptRefusal(receipt, { test, identity, names, io, producer })
     for (const key of Object.keys(identity)) if (!identity[key] || receipt.identity?.[key] !== identity[key]) return `different ${key}`;
     if (!names?.length || JSON.stringify(receipt.names) !== JSON.stringify(names)) return 'different tests in the file';
     if (!Array.isArray(receipt.connections) || receipt.connections.length) return `the run used a connection (${receipt.connections?.join(', ') || 'not recorded'})`;
-    if (receipt.unresolved?.length) return `the trace is incomplete (${receipt.unresolved.length}, first: ${receipt.unresolved[0]})`;
+    if (Array.isArray(receipt.unresolved) && receipt.unresolved.length) {
+        const counts = new Map();
+        for (const line of receipt.unresolved) counts.set(unresolvedClass(line), (counts.get(unresolvedClass(line)) ?? 0) + 1);
+        return `the trace is incomplete (${receipt.unresolved.length}: ${[...counts].map(([kind, count]) => `${kind} ${count}`).join(', ')})`;
+    }
     if (receipt.exitCode !== 0 || receipt.parser !== TRACE_PARSER || !Array.isArray(receipt.unresolved)) return 'not a passing trace in the current format';
     if (staleTraces([receipt], io).length) return 'an input changed';
     return null;

@@ -309,8 +309,13 @@ describe('proof traces place every path by the fd or cwd it was relative to (str
         expect(receiptRefusal({ ...receipt, names: [] }, { ...now, names: [] })).toBe('different tests in the file');
         files['tests/fx/A/fixture.json'] = 'changed';
         expect(receiptRefusal(receipt, now)).toBe('an input changed');
-        // An unusable trace says what it could not read, so a log alone shows the cause.
-        expect(receiptRefusal({ ...receipt, unresolved: ['untraced call x in 7', 'another'] }, now)).toBe('the trace is incomplete (2, first: untraced call x in 7)');
+        // An unusable trace names only fixed kinds and counts: no path, argument or text from the trace reaches a log.
+        const secret = '/home/PRIVATE';
+        const unresolved = [`openat relative to an fd or cwd that cannot be placed in 7: AT_FDCWD, "${secret}"`, `unreadable path in statx in 7: ${secret}`,
+            `getdents64 on an undecorated fd in 7: ${secret}`, `unparsed call: openat(${secret}`, `unparsed call: ${secret}(`, `untraced call ${secret} in 7`,
+            `unparsed line: ${secret}`, 'nested unfinished call in 7', 'orphan resume in 7', secret];
+        expect(receiptRefusal({ ...receipt, unresolved }, now)).toBe('the trace is incomplete (10: openat 2, statx 1, getdents64 1, unparsed call 1, '
+            + 'untraced call 1, unparsed line 1, nested unfinished call 1, orphan resume 1, unclassified 1)');
         expect(receiptRefusal({ ...receipt, exitCode: 1 }, now)).toBe('not a passing trace in the current format');
     });
 
