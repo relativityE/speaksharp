@@ -30,7 +30,7 @@ const test = withStripeTeardown(base);
 import { SESSION_FACT_COLUMNS, sessionFactsFromRows, type SessionRowFacts } from '../../live/helpers/rwtNavigationRows';
 import { assertTakeReadable, assertMemberIsRunAccount, assertHistoryWalled, assertHistoryRestored, assertSingleCharge, firstInvoiceCharge,
   portalPlanVerdict, assertPortalSubscription, portalPlanSplit, portalPlanSplitCheckpoint, visiblePlanSample, planSampleChains, portalPlanObserver, PLAN_PROBE_ARGS, type PortalPlanMiss,
-  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, type SectionRead,
+  currentSubscriptionSection, sectionArgs, portalCaptionDiagnostic, portalPriceLayout, portalPriceLayoutCheckpoints, boundedRead, type SectionRead,
   type PlanSample } from './restoreAccess';
 import { selectBenchmarkMode, preparePrivateModelIfPrompted, startBenchmarkRecording,
   expectBenchmarkRecordingStarted, expectBenchmarkTranscriptOutput } from '../../live/helpers/benchmark-utils';
@@ -258,11 +258,14 @@ class SandboxJourney {
       if (miss === 'no_plan_block') this.portalPlanProbe(sample);
       if (miss === 'no_plan_block') this.checkpoint(`portal_plan_section_${(section as SectionRead | null)?.miss ?? 'unreadable'}`);
       if (this.journey === 'paid_account_kept' && miss === 'no_plan_block') {
-        const diagnostic = await page.locator('body').evaluate(portalCaptionDiagnostic, product, { timeout: 2000 }).catch(() => null);
+        const diagnostic = await boundedRead(() => page.locator('body').evaluate(portalCaptionDiagnostic, product, { timeout: 2000 }));
         const captions = ['canonical', 'alternate', 'split', 'control', 'hidden', 'absent'];
         const productStates = ['visible', 'absent'];
         this.checkpoint(`portal_layout_caption_${diagnostic && captions.includes(diagnostic.caption) ? diagnostic.caption : 'unreadable'}`);
         this.checkpoint(`portal_layout_product_${diagnostic && productStates.includes(diagnostic.product) ? diagnostic.product : 'unreadable'}`);
+        // Which heading and container hold the $10.00 monthly line now, as fixed words (nightly 50440189383: neither known caption).
+        const layout = await boundedRead(() => page.getByText(/\$\s?10\.00/).evaluateAll(portalPriceLayout, sectionArgs(product)));
+        for (const name of portalPriceLayoutCheckpoints(layout)) this.checkpoint(name);
         // Reuse the independently fetched Stripe subscription. No additional request on timeout.
         let binding = 'fail';
         try {

@@ -56,7 +56,7 @@ import {
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
     REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
-    type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, classifyG0View, INSTANCE_TRACE_CAP, RELEASE_RPC, g0Evidence, g0UiReady, g0Verdict, requestHandoffTarget, requestLogin,
+    type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, classifyG0View, INSTANCE_TRACE_CAP, RELEASE_RPC, captureG0Decision, requestHandoffTarget, requestLogin,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
@@ -1315,16 +1315,13 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             // G0: the answer that admitted THIS page decides — the latest open A received before its take. Only an exact true
             // proves enforcement ON; the meta is written from this verdict alone.
             // Sam, 12-18: a refused open admits only through the strict same-login handoff plus the stable ready view.
-            await rpcA.settle();
-            const latestA = rpcA.latestOpen();
-            const uiReady = latestA && enforcementOf(latestA) === 'REFUSED' ? g0UiReady(await readG0Views(tabA)) : null;
-            await rpcA.settle();
-            const completeA = rpcA.traceComplete();
-            const g0 = g0Verdict(latestA, rpcA.calls(), completeA, uiReady);
+            const { verdict: g0, evidence: proof } = await captureG0Decision(rpcA.settle, () => ({
+                latestOpen: rpcA.latestOpen(), calls: rpcA.calls(), complete: rpcA.traceComplete(),
+            }), () => readG0Views(tabA));
             receipt.meta[ONE_INSTANCE_META_KEY] = g0.mode;
             // On a non-passing G0 only, the capped content-free trace of A's calls, and on FAIL its one fixed class.
             receipt.row('one-instance enforcement is on for this run', g0.status, g0.detail, { mode: g0.mode, opensSeenA: rpcA.opens.length,
-                admittedBy: g0.admittedBy, ...g0Evidence(g0.status, rpcA.calls(), completeA) });
+                admittedBy: g0.admittedBy, ...proof });
             rpcA.endTrace();
             if (g0.mode !== 'STRICT_ENFORCED') return; // OFF or unverified: the strict rule cannot be judged; the runner HOLDs J6.
 

@@ -464,6 +464,40 @@ jobs:
             sha256sum billing-local-stack-receipt.json | tee billing-local-stack-receipt.sha256
           fi
 
+      # J5.c's two isolated checks (a Retry Save after the one-hour keep; a take nobody comes back to) reuse J2's stack, after
+      # J2's receipt is written. No Stripe or provider credential is passed. Bounded, and never able to change J2's result or
+      # to stop the cleanup below; its own receipts are evidence of this stack only, not of the live J5.c rows.
+      - name: Run J5.c's closed-tab retention checks on the same stack
+        id: closed_tab_retention
+        if: ${{ !cancelled() && inputs.nightly_sandbox_scope == 'conversion' && steps.stripe_account.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 25
+        env:
+          BILLING_SANDBOX_TARGET: local-disposable-stack
+          BILLING_JOURNEY_APPROVAL: ISOLATED-TEST-MODE-ONLY
+          BILLING_SANDBOX_APP_URL: ${{ env.LOCAL_APP_URL }}
+          BILLING_SANDBOX_SUPABASE_URL: ${{ env.LOCAL_API_URL }}
+          BILLING_SANDBOX_RELEASE_SHA: ${{ inputs.commit_sha }}
+          CLOSED_TAB_RETENTION_DIR: closed-tab-retention
+        run: |
+          set -euo pipefail
+          db="$(supabase status --workdir "$SUPABASE_WORKDIR" -o json | jq -er '.DB_URL')"
+          echo "::add-mask::$db"
+          LOCAL_DB_URL="$db" BILLING_SANDBOX_SERVICE_ROLE_KEY="$LOCAL_SERVICE_ROLE_KEY" \
+            pnpm exec playwright test -c playwright.paid-value-loop.config.ts --reporter=list \
+            --output=test-results/closed-tab-retention closed-tab-retention.billing.spec.ts
+
+      - name: Keep the closed-tab retention receipts
+        if: ${{ !cancelled() && inputs.nightly_sandbox_scope == 'conversion' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: billing-local-stack-closed-tab-retention-${{ github.run_id }}
+          path: |
+            closed-tab-retention/late_retry_save.json
+            closed-tab-retention/never_return.json
+          if-no-files-found: warn
+
       - name: Verify no Stripe test fixture remains
         id: stripe_residue
         # Only after the dispatch check AND the approved test-account check succeeded: a rejected ACK, SHA or

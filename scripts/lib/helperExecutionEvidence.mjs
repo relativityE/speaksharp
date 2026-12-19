@@ -133,6 +133,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/billing/user-journey/restoreAccess.ts',testFile:'tests/billing/user-journey/restoreAccess.test.ts',
   callables:['assertTakeReadable','assertHistoryWalled','assertHistoryRestored','assertSingleCharge','portalShowsPlan','portalPlanMiss','visiblePlanChains'],
 }, {
+  // J5.c's isolated checks: the keep-boundary and charge statements on the real migration chain, and the receipt. The browser
+  // cases run only in the protected local-stack workflow.
+  helperFile:'tests/billing/user-journey/closedTabRetention.ts',testFile:'tests/db/closed-tab-take-checkpoint-j5c.integration.test.ts',
+  callables:['keepBoundarySql','keepBoundaryOf','chargeSql','retentionReceipt'],
+}, {
   // #2051 rehearsals (webhook_redelivery, enrollment_stop): the stripe listen / webhook log reads, the ledger, subscription and
   // refusal checks and the payments-switch failure names. The browser legs run only in the protected local-stack workflow.
   helperFile:'tests/billing/user-journey/rollbackRehearsal.ts',testFile:'tests/billing/user-journey/rollbackRehearsal.test.ts',

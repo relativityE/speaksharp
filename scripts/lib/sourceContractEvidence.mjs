@@ -104,6 +104,7 @@ export const SOURCE_CONTRACTS=Object.freeze([
   E2E_GUIDE,
   TESTING_GUIDE,
   "tests/billing/user-journey/paid-value-loop.billing.spec.ts",
+  "tests/billing/user-journey/closed-tab-retention.billing.spec.ts",
   // J1.f / J7.d (#1953): the disposable-stack deletion journeys, as wiring only; the browser legs run in their protected workflow.
   'tests/billing/user-journey/account-deletion.billing.spec.ts',
   "tests/billing/user-journey/journeySteps.mjs",
@@ -270,6 +271,7 @@ const CASE07_SQL=Object.freeze({
 // Real (non-type, unrenamed) imports a wiring contract requires; route contracts require none.
 const REQUIRED_IMPORTS=Object.freeze({
 'tests/billing/user-journey/account-deletion.billing.spec.ts':{module:'./accountDeletionJourney',names:['ENTRY_ROUTE','classifyRetainedData','combinedDeletionReceipt','deletionLink','deletionLoopStep','legReceipt','scorerAccount','signInOutcome','terminalMessage']},
+"tests/billing/user-journey/closed-tab-retention.billing.spec.ts":{module:"./closedTabRetention",names:["ENFORCE_SQL","chargeSql","keepBoundaryOf","keepBoundarySql","retentionReceipt"]},
 "tests/billing/user-journey/paid-value-loop.billing.spec.ts":{module:"./paidValueLoop",names:["paidValueLoopReceipt", "assertSavedTake", "assertEligibleEvaluation", "savedCoaching", "coachingShownAsSaved", "assertRecommendation", "comparisonExpectation", "assertComparisonShown"]},
 
   'tests/live/rwt-abandon-and-two-tabs.live.spec.ts':{module:'./helpers/rwtTwoPlaces',names:['displacedFenceVerdict','sameBrowserRefusedVerdict']},
@@ -284,7 +286,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['j7cRepairInput','legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
   'tests/live/nightly-run-inventory.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict','runInventoryReportLine','runInventoryTokenVerdict','runInventoryVerdict']},
   'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
-  [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['observeOwnedExpiryRefusals']},
+  [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['admittedInstance','observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
   [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','crossCheckCounts','fillerAnnotationsOf','hesitationTotals']},
   [BILLING_SPEC]:{module:'./contract',names:['BILLING_JOURNEYS','receipt','requireFact','assertSandboxConfiguration',
@@ -470,7 +472,7 @@ const wiring={
     'raw.maxOwnedAccounts === 1 && raw.maxExpiryWrites === 1 && [0, 1].includes(raw.maxSaveRefusalProbes)',
     'saveAuthorized: raw.maxSaveRefusalProbes === 1',
     'coachingAuthorized: raw.maxCoachingProbes === 1',
-    'const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, saveAuthorized: admission.saveAuthorized, coachingAuthorized: admission.coachingAuthorized });',
+    'const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, appInstance: await admittedInstance(freshPage), saveAuthorized: admission.saveAuthorized, coachingAuthorized: admission.coachingAuthorized });',
     'const ownedTakeCountBefore = await countOwnedTakes();',
     'const ownedTakeCountAfter = await countOwnedTakes();',
     'save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter }',
@@ -480,10 +482,12 @@ const wiring={
   [TRIAL_REFUSAL_BROWSER]:[
     "if (auth?.user?.id !== plan.owner || typeof auth.access_token !== 'string' || !auth.access_token) return empty;",
     "if (start?.status !== 200 || start.body.can_start !== false || start.body.error !== 'trial_expired') return { ...empty, start };",
+    'if (!appInstance) return { ...empty, start };',
+    "headers['x-speaksharp-app-instance'] = appInstance;",
     "const save = saveAuthorized === true ? await call(plan.save.path, plan.save.body, ['new_session', 'usage_exceeded', 'error']) : null;",
     'const coaching = coachingAuthorized === true && plan.coaching.requiresBoundProviderProbeGrant',
     "redirect: 'error'",
-    '}, { plan, anonKey, saveAuthorized, coachingAuthorized });',
+    '}, { plan, anonKey, appInstance, saveAuthorized, coachingAuthorized });',
   ],
 'tests/billing/user-journey/account-deletion.billing.spec.ts':[
   "expect(process.env.BILLING_SANDBOX_TARGET, 'the disposable local stack only').toBe('local-disposable-stack');",
@@ -496,6 +500,15 @@ const wiring={
   "facts.retainedData = readRetainedData(account.uid, account.email);",
   "facts.signInAfterDeletion = await signInAfterDeletion(account.email, account.password);",
   "const accounts = combineLegScorerFiles(files, { release: RELEASE, stackRun: STACK_RUN });",
+],
+'tests/billing/user-journey/closed-tab-retention.billing.spec.ts':[
+  "requireFact(env.BILLING_SANDBOX_TARGET === 'local-disposable-stack' && env.BILLING_JOURNEY_APPROVAL === 'ISOLATED-TEST-MODE-ONLY' && env.BILLING_SANDBOX_APP_URL === localStackTarget.appOrigin && env.BILLING_SANDBOX_SUPABASE_URL === localStackTarget.apiOrigin, 'local_stack_only');",
+  "requireFact(sql(ENFORCE_SQL).split('\\n').includes('enforced|true'), 'enforcement_not_on');",
+  "const read = keepBoundaryOf(sql(keepBoundarySql(uid, take, offline)));",
+  "requireFact(read, 'keep_boundary_unread');",
+  "requireFact((await settled).ok(), 'settlement_not_answered');",
+  "requireFact(replay.ok(), 'replay_not_answered');",
+  "const receipt = retentionReceipt(which, stage, reason, facts, judge(facts).status, env);",
 ],
 "tests/billing/user-journey/paid-value-loop.billing.spec.ts":["readonly targets = assertSandboxConfiguration(env, committedTarget);", "if (useLocalStack) await runnerPreflight(env);", "requireFact(balance.livemode === false, 'stripe_account_not_test');", "assertEligibleEvaluation(evaluation, sessionId, this.uid);", "const result = paidValueLoopReceipt(run?.steps ?? new Set());", "result: status.result,", "requireFact(!stripeFailed && !accountFailed && stripeClean && !this.uncertainStripeCreate, 'cleanup_unproven');"],
 

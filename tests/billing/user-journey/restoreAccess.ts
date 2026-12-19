@@ -658,6 +658,122 @@ export function portalCaptionDiagnostic(body: Element | null, product: string) {
   return { caption, product: productVisible ? 'visible' : 'absent' };
 }
 
+/**
+ * J9.a observer only, after the verdict is already a miss: the structure around the $10.00 monthly line on a portal page whose
+ * layout this file does not know. Self-contained, like `currentSubscriptionSection`, and it reads the same elements with the same
+ * price, cadence and line limit. No page text leaves: every field is one word of `PORTAL_PRICE_LAYOUT`.
+ *  - `heading`: the visible heading (h1 to h6, or role=heading) nearest the line: in the closest ancestor that holds one, the last
+ *    before the line, else the first after it. An exact listed wording is named; `product` is the run's own product name and
+ *    `names_product` holds it; any other wording keeps only its kind.
+ *  - `level` and `order`: that heading's element, and whether it comes before or after the line.
+ *  - `card`: the nearest container of the line. `control`: whether the line is inside a link or button.
+ *  - `product`: the closest of the heading, the line, the container and the page whose visible text holds the product name.
+ * Null when no visible $10.00 has a monthly line, or when two different ones are equally near.
+ */
+export const PORTAL_PRICE_LAYOUT = {
+  heading: ['subscription', 'subscriptions', 'current_subscription', 'current_subscriptions', 'active_subscription', 'active_subscriptions',
+    'your_subscription', 'your_subscriptions', 'manage_subscription', 'manage_subscriptions', 'subscription_details', 'plan', 'plans',
+    'current_plan', 'current_plans', 'active_plan', 'active_plans', 'your_plan', 'your_plans', 'manage_plan', 'manage_plans', 'plan_details',
+    'product', 'names_product', 'plan_or_subscription_word', 'other_text', 'none'],
+  level: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'role', 'none'],
+  order: ['before', 'after', 'none'],
+  card: ['content_section', 'section', 'article', 'list_item', 'fieldset', 'region', 'group', 'labelled', 'none'],
+  control: ['yes', 'no'],
+  product: ['heading', 'line', 'card', 'page', 'absent'],
+} as const;
+export type PortalPriceLayout = { [K in keyof typeof PORTAL_PRICE_LAYOUT]: string };
+
+export function portalPriceLayout(elements: Element[], args: SectionArgs): PortalPriceLayout | null {
+  const rendered = (el: Element): boolean => {
+    const style = el.ownerDocument?.defaultView?.getComputedStyle(el);
+    return !!style && !(el as HTMLElement).hidden && style.display !== 'none' && style.visibility !== 'hidden'
+      && style.visibility !== 'collapse' && style.opacity !== '0';
+  };
+  const shown = (el: Element): boolean => { for (let e: Element | null = el; e; e = e.parentElement) if (!rendered(e)) return false; return true; };
+  const text = (el: Element): string => {
+    const parts: string[] = [];
+    const walk = (node: Node): void => {
+      for (const child of Array.from(node.childNodes)) {
+        if (child.nodeType === 3) parts.push(child.nodeValue ?? '');
+        else if (child.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT'].includes((child as Element).tagName)
+          && rendered(child as Element)) walk(child);
+      }
+    };
+    walk(el);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+  const price = new RegExp(args.price[0], args.price[1]);
+  const cadence = new RegExp(args.cadence[0], args.cadence[1]);
+  // The $10.00 closest to its own cadence, so an invoice row is never read through an ancestor that also holds the plan.
+  // Two different monthly lines equally near their prices are ambiguous: neither is described.
+  let line: Element | null = null;
+  let tied = false;
+  let nearest = Infinity;
+  for (const el of elements.filter(shown).slice(0, 10)) {
+    if (!price.test(text(el))) continue;
+    let at: Element | null = el;
+    let steps = 0;
+    while (at && !cadence.test(text(at))) { at = at.parentElement; steps++; }
+    if (!at || text(at).length > args.lineMax) continue;
+    if (steps < nearest) { line = at; nearest = steps; tied = false; }
+    else if (steps === nearest && line && !line.contains(at) && !at.contains(line)) tied = true;
+  }
+  if (!line || tied) return null;
+  const found: Element = line;
+  const headingSelector = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+  let heading: Element | null = null;
+  let order = 'none';
+  for (let e: Element | null = found; e && !heading; e = e.parentElement) {
+    const heads = Array.from(e.querySelectorAll(headingSelector)).filter((h) => shown(h) && text(h) !== '');
+    const before = heads.filter((h) => (h.compareDocumentPosition(found) & 4) !== 0);
+    heading = before.length > 0 ? before[before.length - 1] : heads[0] ?? null;
+    if (heading) order = before.length > 0 ? 'before' : 'after';
+  }
+  const product = args.product.replace(/\s+/g, ' ').trim().toLowerCase();
+  const holds = (el: Element | null): boolean => !!el && product !== '' && text(el).toLowerCase().includes(product);
+  const wording = heading ? text(heading).toLowerCase() : '';
+  const listed = /^(?:(?:current|active|your|manage) )?(?:subscription|plan)s?$|^(?:subscription|plan) details$/;
+  const name = !heading ? 'none' : listed.test(wording) ? wording.replace(' ', '_') : wording === product ? 'product'
+    : holds(heading) ? 'names_product' : /\b(?:plan|subscription)s?\b/.test(wording) ? 'plan_or_subscription_word' : 'other_text';
+  const kinds: Array<[string, string]> = [['content_section', '[data-testid="content-section"]'], ['section', 'section'], ['article', 'article, [role="article"]'],
+    ['list_item', 'li, [role="listitem"]'], ['fieldset', 'fieldset'], ['region', '[role="region"]'], ['group', '[role="group"]'], ['labelled', '[aria-labelledby]']];
+  const card = found.closest(kinds.map(([, selector]) => selector).join(', '));
+  return {
+    heading: name,
+    level: !heading ? 'none' : /^H[1-6]$/.test(heading.tagName) ? heading.tagName.toLowerCase() : 'role',
+    order,
+    card: card ? kinds.find(([, selector]) => card.matches(selector))![0] : 'none',
+    control: found.closest('a, button, [role="button"], [role="link"]') ? 'yes' : 'no',
+    product: holds(heading) ? 'heading' : holds(found) ? 'line' : holds(card) ? 'card' : holds(found.ownerDocument.body) ? 'page' : 'absent',
+  };
+}
+
+/**
+ * One diagnostic page read with a real deadline. A rejection, a throw and a page that never answers all give null, so a read taken
+ * after a miss can neither replace that miss nor hold up teardown. (Playwright's own timeout covers finding the element only.)
+ */
+export const DIAGNOSTIC_READ_MS = 2000;
+export async function boundedRead<T>(read: () => Promise<T>, ms: number = DIAGNOSTIC_READ_MS): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  try {
+    return await Promise.race([read(), late]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The layout as checkpoint names. Every word is checked again outside the page; one unlisted word discards the whole read. */
+export function portalPriceLayoutCheckpoints(read: unknown): string[] {
+  const r = (read ?? {}) as Record<string, unknown>;
+  const label = { heading: 'heading', level: 'heading_level', order: 'heading_order', card: 'price_card', control: 'price_control', product: 'product_at' };
+  const keys = Object.keys(PORTAL_PRICE_LAYOUT) as Array<keyof typeof PORTAL_PRICE_LAYOUT>;
+  return keys.every((k) => (PORTAL_PRICE_LAYOUT[k] as readonly unknown[]).includes(r[k]))
+    ? keys.map((k) => `portal_layout_${label[k]}_${r[k]}`) : ['portal_layout_unreadable'];
+}
+
 /** The other Stripe portal section captions seen on the real page (Akin's screenshot, 2026-11-25). */
 export const PORTAL_OTHER_CAPTIONS = ['payment method', 'payment methods', 'billing information', 'invoice history'];
 /** Words that mean the subscription shown is ending or behind; "Cancel subscription" (the link) does not match. */

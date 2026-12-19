@@ -379,7 +379,7 @@ export function g0Evidence(status: Status, calls: readonly InstanceCall[], compl
 /** The fixed classes a G0 refusal is published as (coaching-row-allowlist.cjs `enforcement-on-for-this-run`). */
 export const G0_REFUSAL_KINDS = Object.freeze([
     'g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document', 'g0-refused-held-prior-login',
-    'g0-refused-held-unseen', 'g0-refused-unclassified',
+    'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch',
 ] as const);
 export type G0RefusalKind = typeof G0_REFUSAL_KINDS[number];
 
@@ -391,23 +391,29 @@ export type G0RefusalKind = typeof G0_REFUSAL_KINDS[number];
  * handoff, any later refusal or other answer, or an incomplete capture does not count.
  */
 export function g0HandoffAdmitted(calls: readonly InstanceCall[], complete: boolean): boolean {
-    if (!complete) return false;
+    return g0HandoffProblem(calls, complete) === null;
+}
+
+function g0HandoffProblem(calls: readonly InstanceCall[], complete: boolean): G0RefusalKind | 'no-candidate' | null {
+    if (!complete) return 'g0-trace-incomplete';
     const trace = ordinalTrace(calls);
     let r = -1;
     trace.forEach((e, i) => { if (e.op === 'open') r = i; });
-    if (r < 0) return false;
+    if (r < 0) return 'no-candidate';
     const refused = trace[r];
     const current = Math.max(-1, ...trace.map((e) => e.loginN ?? -1));
     if (refused.status !== 200 || refused.result !== 'false' || refused.docN === null || refused.loginN === null
-        || refused.loginN !== current) return false;
+        || refused.loginN !== current) return 'no-candidate';
     const after = trace.slice(r + 1);
-    if (after.some((e) => e.loginN !== refused.loginN)) return false;
+    if (after.some((e) => e.loginN !== refused.loginN)) return 'no-candidate';
     const h = after.findIndex((e) => e.op === 'handoff');
-    if (h < 0) return false;
+    if (h < 0) return 'no-candidate';
     const ok = (e: OrdinalEntry) => e.status === 200 && e.result === 'true';
-    if (!after.slice(0, h).every((e) => e.op === 'release' && ok(e) && e.docN !== null && e.docN !== refused.docN)) return false;
-    if (!ok(after[h]) || after[h].docN !== refused.docN) return false;
-    return after.slice(h + 1).every((e) => e.op === 'renew' && ok(e) && e.docN === refused.docN);
+    if (!after.slice(0, h).every((e) => e.op === 'release' && ok(e) && e.docN !== null && e.docN !== refused.docN)) return 'g0-pre-handoff-mismatch';
+    if (!ok(after[h])) return 'no-candidate';
+    if (after[h].docN !== refused.docN) return 'g0-handoff-target-mismatch';
+    return after.slice(h + 1).every((e) => e.op === 'renew' && ok(e) && e.docN === refused.docN)
+        ? null : 'g0-post-handoff-mismatch';
 }
 
 /**
@@ -451,6 +457,21 @@ export function g0Verdict(latestOpen: RpcRead | null, calls: readonly InstanceCa
         detail: 'the first browser\'s own handoff was answered true, but the stable ready Open Mic view was not shown' };
 }
 
+type G0Capture = { latestOpen: RpcRead | null; calls: readonly InstanceCall[]; complete: boolean };
+
+/** Decide from one final snapshot; an intervening open invalidates the earlier readiness observation. */
+export async function captureG0Decision(
+    settle: () => Promise<void>, snapshot: () => G0Capture, readViews: () => Promise<readonly G0View[]>,
+) {
+    await settle();
+    const initial = snapshot().latestOpen;
+    const ready = initial && enforcementOf(initial) === 'REFUSED' ? g0UiReady(await readViews()) : null;
+    await settle();
+    const final = snapshot();
+    const verdict = g0Verdict(final.latestOpen, final.calls, final.complete, final.latestOpen === initial ? ready : null);
+    return { verdict, evidence: g0Evidence(verdict.status, final.calls, final.complete) };
+}
+
 /**
  * Why the page's LAST refused open (200 `false`) was refused, from its own earlier calls only. First: the strict sign-in handoff
  * above completed (so the only failure left is the view, `g0-handoff-not-ready`). Otherwise:
@@ -467,7 +488,11 @@ export function g0RefusalKind(calls: readonly InstanceCall[], complete = true): 
     trace.forEach((e, i) => { if (e.op === 'open' && e.status === 200 && e.result === 'false') r = i; });
     if (r < 0) return null;
     const refused = trace[r];
-    if (g0HandoffAdmitted(calls, complete)) return 'g0-handoff-not-ready';
+    const problem = g0HandoffProblem(calls, complete);
+    if (problem === null) return 'g0-handoff-not-ready';
+    if (problem !== 'no-candidate' && trace.slice(r + 1).some(e => e.op === 'handoff' && e.status === 200 && e.result === 'true')) {
+        return problem;
+    }
     if (refused.login === 'stale') return 'g0-refused-stale-login';
     const before = trace.slice(0, r);
     const heldOpen = (pred: (e: OrdinalEntry) => boolean) => before.some((e, i) => (e.op === 'open' || e.op === 'renew')

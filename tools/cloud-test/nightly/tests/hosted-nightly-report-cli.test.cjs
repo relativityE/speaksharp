@@ -69,6 +69,30 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     assert.deepEqual(v.supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true},
         {id:'J1.f',outcome:'HOLD',cleanupVerified:false},{id:'J7.d',outcome:'HOLD',cleanupVerified:false}]);
     assert.equal(v.journeys.find(j=>j.journey==='J2').subtests[0].sandboxOutcome,'PASS');
+    // J5.c's two isolated checks: same stack, same run, judged from their facts, and never a J5.c row.
+    const {renderHostedNightlySummary}=require('../hosted-nightly-report.cjs');
+    const outcomes=r=>r.supplemental.closedTabRetention.map(c=>c.outcome);
+    assert.deepEqual(outcomes(v),['NOT RUN','NOT RUN']);
+    const keep={enforcement:'ON',checkpointKeptBeforeKeep:true,checkpointGoneAfterKeep:true,chargeUnchanged:true,recovered:false};
+    const late={...keep,rowOtherwiseUnchanged:true,completedRows:1,transcriptKept:true,historyInterruptedItems:0,closedTabNoticeShown:false,rowsAfterReplay:1};
+    const never={...keep,onlyCheckpointChanged:true,transcript:false,completedRows:0,laterNoticeShown:false,laterHistoryInterruptedItems:0,savingOffCheckpoints:0};
+    const put=(kase,facts,over={})=>f.write('billing-local-stack-closed-tab-retention-126',kase+'.json',{schema:'closed-tab-retention/v1',
+        case:kase,status:'PASS',stage:'finished',facts,release:proof.release,stackRun:proof.stackRun,run:'126',attempt:'1',...over});
+    const judged=async(a,b)=>{await put('late_retry_save',...a);await put('never_return',...b);
+        return reportFromHostedArtifacts({root:f.root,binding});};
+    const good=await judged([late],[never]);
+    assert.deepEqual(outcomes(good),['PASS','PASS']);
+    assert.deepEqual(good.journeys,v.journeys,'the isolated checks change no journey row');
+    assert.deepEqual(good.plannedExecution,v.plannedExecution);
+    assert.match(renderHostedNightlySummary(good),/Retry Save after the one-hour keep saves the take once: PASS/);
+    // A receipt that says PASS over a failing fact is FAIL; unread or foreign evidence is never a pass.
+    assert.deepEqual(outcomes(await judged([{...late,rowsAfterReplay:2}],[{...never,savingOffCheckpoints:1}])),['FAIL','FAIL']);
+    const {completedRows:_,...unread}=never;
+    assert.deepEqual(outcomes(await judged([null,{stage:'replay'}],[unread])),['HOLD','HOLD']);
+    assert.deepEqual(outcomes(await judged([late,{stackRun:'billing-local-stack-125-1'}],[never,{attempt:'2'}])),['NOT RUN','NOT RUN']);
+    await f.write('billing-local-stack-conversion-126','billing-local-stack-combined.json',{
+        ...proof,schema:'billing-local-stack-combined/v4',journey:'conversion',result:'NOT_PROVEN',stackDestroyed:'FAILED',rawReceiptSha256:'d'.repeat(64)});
+    assert.deepEqual(outcomes(await judged([late],[never])),['HOLD','HOLD']);
 });
 
 test('a deletion finalizer with no browser receipt contributes no execution credit',async t=>{

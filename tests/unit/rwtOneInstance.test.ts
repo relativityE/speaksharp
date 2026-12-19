@@ -1,18 +1,22 @@
 // J6 strict one-instance (PO 2026-12-06: strict refusal for MVP; a login is valid until it is closed). Pure verdicts with their
 // failing controls, plus pins of the product strings and RPC names the live spec matches against.
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, SAME_BROWSER_COPY, OPEN_RPC, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, STRICT_ENFORCED,
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
-    g0Verdict, instanceTrace, requestLogin,
+    captureG0Decision, g0Verdict, instanceTrace, requestLogin,
 } from '../live/helpers/rwtOneInstance';
+import { admittedInstance, observeOwnedExpiryRefusals } from '../live/helpers/rwtTrialRefusalBrowser';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
 
+const { makeTrialRefusalPlan } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/trial-refusal-call-plan.cjs');
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(path.resolve(here, '../..', rel), 'utf8');
 
@@ -27,7 +31,7 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
     it('null is the server saying OFF: HOLD, never PASS', () => {
         expect(enforcementVerdict(ok(null))).toMatchObject({ mode: 'OFF', status: 'HOLD' });
     });
-    it('false on a fresh account is FAIL, and its trace names one fixed refusal class with no ids (Sam, 12-18)', () => {
+    it('false on a fresh account is FAIL, and its trace names one fixed refusal class with no ids (Sam, 12-18)', async () => {
         expect(enforcementVerdict(ok(false))).toMatchObject({ mode: 'REFUSED', status: 'FAIL' });
         const I1 = '11111111-1111-4111-8111-111111111111';
         const I2 = '22222222-2222-4222-8222-222222222222';
@@ -125,7 +129,24 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         // The plain path is unchanged: an exact true admits without the view; null stays OFF/HOLD whatever the trace says.
         expect(g0Verdict(ok(true), [], false, null)).toMatchObject({ mode: STRICT_ENFORCED, status: 'PASS', admittedBy: 'open' });
         expect(g0Verdict(ok(null), handoff, true, true)).toMatchObject({ mode: 'OFF', status: 'HOLD', admittedBy: null });
-        expect(G0_REFUSAL_KINDS).toHaveLength(6);
+        expect(g0RefusalKind(handoff, false)).toBe('g0-trace-incomplete');
+        expect(g0RefusalKind([...handoff.slice(0, 2), call('release', true, I2, 'L2'), handoff[3]])).toBe('g0-pre-handoff-mismatch');
+        expect(g0RefusalKind([...handoff.slice(0, 3), call('handoff', true, I3, 'L2')])).toBe('g0-handoff-target-mismatch');
+        expect(g0RefusalKind([...handoff, call('renew', false, I2, 'L2')])).toBe('g0-post-handoff-mismatch');
+        expect(G0_REFUSAL_KINDS).toHaveLength(10);
+        let current = { latestOpen: refusedOpen, calls: handoff, complete: true };
+        const snapshot = () => current;
+        const settle = async () => {};
+        expect((await captureG0Decision(settle, snapshot, async () => ['ready', 'ready'])).verdict.status).toBe('PASS');
+        const late = call('open', false, I3, 'L2');
+        const newHandoff = [...handoff, late, call('release', true, I2, 'L2'), call('handoff', true, I3, 'L2')];
+        expect(g0HandoffAdmitted(newHandoff, true)).toBe(true);
+        const shifted = await captureG0Decision(settle, snapshot, async () => {
+            current = { latestOpen: late.read, calls: newHandoff, complete: true };
+            return ['ready', 'ready'];
+        });
+        expect(shifted.verdict).toMatchObject({ status: 'FAIL', admittedBy: null });
+        expect(shifted.evidence.g0RefusalKind).toBe('g0-handoff-not-ready');
         // Bounds and omission (Sam, 12-18): nothing on PASS; the last 12 calls otherwise; the class on FAIL only.
         const many = Array.from({ length: 20 }, (_, i) => call(i % 2 ? 'renew' : 'open', true, I1, 'L1')).concat(race[1]);
         expect(g0Evidence('PASS', many)).toEqual({});
@@ -303,7 +324,7 @@ describe('G4c A\'s login revoked on the server, scoped to it alone', () => {
 });
 
 describe('requestInstance', () => {
-    it('reads only a UUID-shaped p_instance_id; requestLogin reads only the bearer session_id claim (Sam, 12-18)', () => {
+    it('reads only a UUID-shaped p_instance_id; requestLogin reads only the bearer session_id claim; J1.e names the page\'s own admitted instance', async () => {
         const jwt = (claims: object) => `Bearer h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
         expect(requestLogin(jwt({ session_id: 'abc', sub: 'u' }))).toBe('abc');
         for (const bad of [undefined, '', 'Bearer x', jwt({ sub: 'u' }), jwt({ session_id: 7 }), 'Bearer a.!!!.c']) expect(requestLogin(bad)).toBeNull();
@@ -311,6 +332,36 @@ describe('requestInstance', () => {
         expect(requestInstance(JSON.stringify({ p_instance_id: 'x' }))).toBe(null);
         expect(requestInstance(null)).toBe(null);
         expect(requestInstance('not json')).toBe(null);
+        const OTHER = '22222222-2222-4222-8222-222222222222';
+        // J1.e: the page's own instance comes from a renewal the server answered true, never a refused one or an open.
+        const answer = (rpc: string, instance: string, body: unknown, status = 200) => ({ url: () => `https://p.example/rest/v1/rpc/${rpc}`,
+            status: () => status, json: async () => body, request: () => ({ postData: () => JSON.stringify({ p_instance_id: instance }) }) });
+        const pageOf = (answers: ReturnType<typeof answer>[]) => ({ waitForResponse: async (matches: (r: never) => Promise<boolean>) => {
+            for (const a of answers) if (await matches(a as never)) return a;
+            throw new Error('timeout');
+        } }) as never;
+        const refused = [answer('open_app_instance', OTHER, true), answer('renew_app_instance', OTHER, false), answer('renew_app_instance', OTHER, true, 403)];
+        expect(await admittedInstance(pageOf(refused))).toBeNull();
+        expect(await admittedInstance(pageOf([...refused, answer('renew_app_instance', A, true)]))).toBe(A);
+        // The save and coaching calls carry it; the start check does not need it; with none, neither call is sent.
+        const plan = makeTrialRefusalPlan({ origin: 'https://yxlapjuovrsvjswkwnrk.supabase.co', expectedRelease: 'a'.repeat(40), ownedAccount: A,
+            saveRequestId: randomUUID(), coachingRequestId: randomUUID(), ownedSavedTake: randomUUID() });
+        const sent: [string, string | undefined][] = [];
+        vi.stubGlobal('location', { origin: 'https://speaksharp-public.vercel.app' });
+        vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ access_token: 't', user: { id: A } }) });
+        vi.stubGlobal('fetch', async (url: string, init: { headers: Record<string, string> }) => {
+            sent.push([url.split('/').pop()!, init.headers['x-speaksharp-app-instance']]);
+            return { status: 200, json: async () => ({ can_start: false, error: 'trial_expired' }) };
+        });
+        const page = { evaluate: (run: (arg: unknown) => unknown, arg: unknown) => run(arg) } as never;
+        const observe = (appInstance: string | null) => observeOwnedExpiryRefusals({ page, plan, anonKey: 'k', appInstance,
+            saveAuthorized: true, coachingAuthorized: true });
+        try {
+            expect(await observe(null)).toMatchObject({ start: { status: 200 }, save: null, coaching: null });
+            expect(await observe(OTHER)).toMatchObject({ save: { status: 200 }, coaching: { status: 200 } });
+        } finally { vi.unstubAllGlobals(); }
+        expect(sent).toEqual([['check_usage_limit', undefined], ['check_usage_limit', undefined],
+            ['create_session_and_update_usage', OTHER], ['get-ai-suggestions', OTHER]]);
     });
 });
 

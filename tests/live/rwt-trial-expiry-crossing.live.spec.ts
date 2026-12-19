@@ -23,7 +23,7 @@ import { sessionUid } from '../smoke/smokePage';
 import { FINALIZE_CLEANUP_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup, armWatchdog, finalizeOwnedCleanup } from './helpers/rwtWatchdog';
 import { applyRwtIdentity, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { applyHumanReflex, resolveHumanReflexMs } from './helpers/rwtHumanReflex';
-import { observeOwnedExpiryRefusals } from './helpers/rwtTrialRefusalBrowser';
+import { admittedInstance, observeOwnedExpiryRefusals } from './helpers/rwtTrialRefusalBrowser';
 
 const require = createRequire(import.meta.url);
 // The CJS driver owns ordering and the shared single-account expiry and result oracles.
@@ -272,7 +272,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                     const ownedTakeCountBefore = await countOwnedTakes();
                     if (ownedTakeCountBefore !== null) {
                         // Only the exact expired, run-owned account and its completed take are eligible.
-                        const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey,
+                        const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, appInstance: await admittedInstance(freshPage),
                             saveAuthorized: admission.saveAuthorized, coachingAuthorized: admission.coachingAuthorized });
                         const ownedTakeCountAfter = await countOwnedTakes();
                         const afterRelease = await servedSha().catch(() => null);

@@ -187,6 +187,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
         cleanupComplete:legs.filter(l=>l.required).every(l=>l.cleanupVerified===true),journeys,plannedExecution,
         selection:selectionVerdict({plan,pins,plannedFor,jobResults})};
 }
+const RETENTION_LABEL={late_retry_save:'Retry Save after the one-hour keep saves the take once',
+    never_return:'A take nobody comes back to keeps nothing past its keep'};
 function renderHostedNightlySummary(report){
     const {plannedExecution:p,journeys}=report;
     const header=`**${p.executed}/${p.required} checks executed** (${p.deployed.executed}/${p.deployed.required} deployed, ${p.testMode.executed}/${p.testMode.required} Stripe TEST). Cleanup: ${p.cleanupComplete?'verified':'not fully verified'}.`;
@@ -215,6 +217,9 @@ function renderHostedNightlySummary(report){
         ...journeys.map(j=>`| ${j.journey} | ${j.plannedOutcome} | ${j.plannedExecuted}/${j.required} |`),
         '', '### J1.e — trial expires during a take',
         ...details.map(([key,label])=>`- ${label}: ${['PASS','FAIL'].includes(trial?.[key])?trial[key]:'NOT RUN'}`),
-        ...(trial?.observedCopy&&trial.subscribeBeforeWall==='FAIL'?[`- Observed copy: “${trial.observedCopy}”`]:[])].join('\n');
+        ...(trial?.observedCopy&&trial.subscribeBeforeWall==='FAIL'?[`- Observed copy: “${trial.observedCopy}”`]:[]),
+        ...(report.supplemental?.closedTabRetention?['','### J5.c — isolated checks on the disposable stack (separate evidence; the J5.c row is not changed)',
+            ...report.supplemental.closedTabRetention.map(c=>`- ${RETENTION_LABEL[c.check]??'Unknown check'}: ${c.outcome}`),
+            '- Not exercised: one-instance enforcement off, and the expiry schedule itself (the job was run directly).']:[])].join('\n');
 }
 module.exports={NO_READBACK_STAGE_LEGS,buildHostedNightlyReport,renderHostedNightlySummary,selectionVerdict};

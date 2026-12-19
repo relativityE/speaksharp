@@ -153,7 +153,7 @@ test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 res
     const clean=steps.slice(-12);
     const run=async(verdict,evidence)=>publishOrdinary(await executed(t,'J6',[{step:g0,verdict,detail:PLANTED[0],evidence}],
         {meta:{oneInstance:'STRICT_ENFORCED'}}),'J6');
-    for(const [kind,published] of [['g0-handoff-not-ready',true],['g0-refused-held-same-login-other-document',true],['g0-refused-stale-login',true],[PLANTED[2],false]]){
+    for(const [kind,published] of [['g0-handoff-not-ready',true],['g0-refused-held-same-login-other-document',true],['g0-refused-stale-login',true],['g0-trace-incomplete',true],['g0-pre-handoff-mismatch',true],['g0-handoff-target-mismatch',true],['g0-post-handoff-mismatch',true],[PLANTED[2],false]]){
         const out=await run('FAIL',{mode:'REFUSED',traceA:trace,g0RefusalKind:kind});
         // Bounded (last 12), redacted (only the five fixed words), and the class only from the closed set.
         assert.deepEqual(out.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL',...(published?{kind}:{}),timeline:clean}]);

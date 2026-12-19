@@ -111,6 +111,7 @@ const DIFFERS_SENTENCE_KINDS = new Map([
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
 const G0_ROW = 'one-instance enforcement is on for this run';
 const { instanceTimeline } = require('./instance-timeline.cjs');
+const { latePoints } = require('./coaching-row-allowlist.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
 function observedInstanceTimeline(row, raw) {
     if (row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
@@ -120,7 +121,7 @@ function observedInstanceTimeline(row, raw) {
     return typeof encoded === 'string' ? instanceTimeline(encoded) : null;
 }
 const G0_REFUSAL_KINDS = new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document', 'g0-refused-held-prior-login',
-    'g0-refused-held-unseen', 'g0-refused-unclassified']);
+    'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch']);
 // Each binding FAIL path is keyed on the exact sentence its producer (rwtCoachingCollector.ts) authors for it, never on a
 // free value alone: a planted `refusal` or `reason` under any other sentence names no cause (Sam, 16 Dec).
 const BINDING_SENTENCES = Object.freeze({
@@ -169,6 +170,18 @@ function observedFailureKind(row, raw) {
         return [];
     }));
     return kinds.size > 1 ? 'marker-multiple-violations' : kinds.values().next().value ?? null;
+}
+
+// J3.a late markers: the helper's fixed point/band pairs, copied only when they name exactly the points its own verdicts prove late.
+function observedLatePoints(row, raw, suite) {
+    if (suite !== 'focus-points-session' || row.step !== 'marker timing vs audio' || row.verdict !== 'FAIL') return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    if (typeof e?.perPoint !== 'string' || e.perPoint.length > 512 || typeof e.lateMarkers !== 'string' || e.lateMarkers.length > 64) return null;
+    const proven = e.perPoint.split(',').flatMap((v, i) => /^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(v) ? [i + 1] : []);
+    const pairs = latePoints(e.lateMarkers.split(',').map(v => ({ point: /^[1-4]:/.test(v) ? Number(v[0]) : null, band: v.slice(2) })));
+    return pairs && pairs.map(p => p.point).join() === proven.join() ? pairs : null;
 }
 
 // Focus only: publish a closed observation class, not receipt times, counts or text. An arrival is not a point match.
@@ -224,8 +237,9 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const failureKind = observedFailureKind(r, raw);
             const focusArrival = observedFocusArrival(r, raw, suite);
             const timeline = observedInstanceTimeline(r, raw);
+            const late = observedLatePoints(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }
