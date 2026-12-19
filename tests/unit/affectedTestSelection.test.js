@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { parseTrace } from '../../scripts/ci-build-trace.mjs';
 import {
     ALWAYS_RUN, buildTestIndex, namedScripts, referenceTokens, rejoinPathPieces, selectAffectedTests, stringLiterals,
-    REUSE_PILOT, TRACE_PARSER, receiptRefusal, staleTraces, summariseTrace, traceCoverage, traceFingerprint,
+    REUSE_PILOT, TRACE_PARSER, receiptRefusal, setupOf, staleTraces, summariseTrace, traceCoverage, traceFingerprint,
 } from '../../scripts/lib/affectedTestSelection.mjs';
 
 const ROOT = resolve(__dirname, '../..');
@@ -324,6 +324,14 @@ describe('proof traces place every path by the fd or cwd it was relative to (str
         expect(reached('{sa_family=AF_INET, sin_addr=inet_addr("127.0.0.1")}')).toEqual(['AF_INET port unreadable']);
         expect(reached('{sa_family=AF_UNIX, sun_path="/tmp/other.sock"}')).toEqual(['AF_UNIX']);
         expect(reached('0x7ffd')).toEqual(['unreadable address']);
+    });
+
+    it('a setup ignores how results are printed, and nothing that can change them', () => {
+        const project = (config) => ({ config: { api: { token: 'a' }, reporters: [['default', {}]], setupFiles: ['setup.ts'], ...config },
+            vite: { config: { resolve: { alias: [] }, define: {}, plugins: [{ name: 'react' }] } } });
+        expect(setupOf(project({ reporters: [{}], config: '/other/path', api: { token: 'b' } }))).toBe(setupOf(project({})));
+        expect(setupOf(project({ setupFiles: [] }))).not.toBe(setupOf(project({})));
+        expect(setupOf(project({ environment: 'node' }))).not.toBe(setupOf(project({})));
     });
 
     it('every pilot test exists and names no clock, random, environment or process input', () => {

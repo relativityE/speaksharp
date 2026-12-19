@@ -33,13 +33,9 @@ import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { classifyChanges } from './ci-change-scope.mjs';
-import { PROOF_TRACE_FILTER, REUSE_PILOT, buildTestIndex, receiptRefusal, selectAffectedTests, staleTraces, summariseTrace, traceCoverage, traceFingerprint } from './lib/affectedTestSelection.mjs';
+import { PROOF_TRACE_FILTER, REUSE_PILOT, buildTestIndex, receiptRefusal, selectAffectedTests, setupOf, staleTraces, summariseTrace, traceCoverage, traceFingerprint } from './lib/affectedTestSelection.mjs';
 
 const root = process.cwd();
-/** Everything Vitest resolved for a project (setup files, environment, pool, aliases, plugins), bar the config file's own path and a random token. */
-const setupOf = (project) => JSON.stringify([{ ...project.config, config: '', api: { ...project.config.api, token: '' } },
-    project.vite.config.resolve.alias, project.vite.config.define, project.vite.config.plugins.map((plugin) => plugin.name)],
-(_key, value) => (typeof value === 'function' || value instanceof RegExp ? String(value) : value));
 /** Every test name in a file, in order, as Vitest reports it. */
 const namesIn = (module) => [...module.children.allTests()].map((test) => test.fullName);
 // Runs exactly one test file and records the setup and tests it ran with. Exit 0 only when that file ran, passed and left no unhandled error.
@@ -158,14 +154,15 @@ async function pilot() {
     const count = { reused: 0, run: 0, failed: 0, ordinary: 0 };
     for (const test of mine) {
         const name = `${sha1(test).slice(0, 16)}.json`;
-        let refusal = 'no receipt from an earlier run', held = null;
+        let newest = null, held = null;
         for (const producer of producers) {
             let receipt = null;
             try { receipt = JSON.parse(readFileSync(join(dir, producer, name), 'utf8')); } catch { continue; }
             const why = receiptRefusal(receipt, { test, identity, names: names.get(test), io, producer });
             if (why === null) { held = receipt; break; }
-            refusal = why;
+            newest ??= why;
         }
+        const refusal = newest ?? 'no receipt from an earlier run';
         if (held) { count.reused++; console.log(`REUSED ${test}: ran and passed in run ${held.source.run} at ${held.source.head}; nothing it depends on changed`); continue; }
         let ran = null;
         try { ran = await traceOne(test, env); } catch { /* the tracer could not start */ }

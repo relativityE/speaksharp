@@ -390,6 +390,15 @@ export function staleTraces(traces, io) {
 }
 
 /**
+ * Everything Vitest resolved for a project (setup files, environment, pool, aliases, plugins), bar the config file's own
+ * path, a random token and the reporters: those only print, and a traced run uses a silent one. Self-contained: the
+ * traced runner gets this function as source text.
+ */
+export const setupOf = (project) => JSON.stringify([{ ...project.config, config: '', reporters: [], api: { ...project.config.api, token: '' } },
+    project.vite.config.resolve.alias, project.vite.config.define, project.vite.config.plugins.map((plugin) => plugin.name)],
+(_key, value) => (typeof value === 'function' || value instanceof RegExp ? String(value) : value));
+
+/**
  * Draft-lane pilot (#8): tests whose earlier pass may stand in for a new run. Named by hand, because a trace cannot see
  * a test read the clock or draw a random number: each one only reads repository files and computes.
  */
