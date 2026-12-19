@@ -22,7 +22,7 @@ import { expect, type Locator, type Page, type Request, type TestInfo } from '@p
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { COACHING_DEPENDENT_ANALYTICS_ROWS, guardReceiptOutput, humanWorksheet, receiptAcceptance, rowAfterHalt, runScopeMeta, runScopeVerdict, scopedAcceptance, type ReadbackActionBinding, type ReadbackActionStage, type ReceiptRow, type Verdict } from './rwtAcceptance';
 import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
-import { documentTrackerOf } from './rwtDocumentIdentity';
+import { documentTrackerOf, isPosthogControl } from './rwtDocumentIdentity';
 import {
     coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
@@ -814,6 +814,9 @@ function transportIdentityOf(e: SentEvent): { journeyId: string; attemptId: stri
 // #1593 (Sam, #1662 RETURN on 2cab5b0c): document identity is proven by the browser — see rwtDocumentIdentity.ts.
 export { DocumentProvenance, trackDocuments, type DocumentRef } from './rwtDocumentIdentity';
 
+/** The most one analytics body may expand to. A larger one does not decode, so it counts as undecodable. */
+const DECODE_BOUND = { maxOutputLength: 8 * 1024 * 1024 } as const;
+
 export class AnalyticsTap {
     /** #1258 smoke item 2: every event-carrying PostHog request and its outcome, in send order (retries are new entries). */
     readonly transports: BatchTransport[] = [];
@@ -894,89 +897,105 @@ export class AnalyticsTap {
             if (!/(^|\.)posthog\.com$/i.test(url.hostname)) return;
             // The SDK POSTs to /flags/ on the analytics host too. A control response is never a telemetry flush,
             // even when the browser hides the body. Keep all actual event payloads subject to decoding.
-            if (/^\/(flags|decide)\/?$/i.test(url.pathname)) return;
+            if (isPosthogControl(url.pathname)) return;
             const body = request.postDataBuffer();
             if (!body || body.length === 0) {
-                this.blindBeacons += 1; this.blindAt.push(Date.now()); this.blindSent.push({ at: Date.now(), page }); this.notePosthogRequest(Date.now(), page);
-                this.track(request, { batches: [], names: [], blind: true, body: 'opaque', outcome: 'pending' });
+                const sent = { at: Date.now(), page };
+                this.blindBeacons += 1; this.blindAt.push(sent.at); this.blindSent.push(sent); this.notePosthogRequest(sent.at, page);
+                const opaque = this.track(request, { batches: [], names: [], blind: true, body: 'opaque', outcome: 'pending' });
+                // Unknown unless the browser states the bytes of exactly this request, joined by the browser's own id for it.
+                documents.onHidden(request, (exact) => {
+                    this.blindBeacons -= 1;
+                    this.blindAt.splice(this.blindAt.indexOf(sent.at), 1);
+                    this.blindSent.splice(this.blindSent.indexOf(sent), 1);
+                    if (opaque) { opaque.record.blind = false; opaque.record.body = 'eventless'; }
+                    this.readEvents(request, page, documents, exact, opaque, sent.at);
+                });
                 return;
             }
             // Sam, 15 Dec (#9): track the recognized request BEFORE decoding, so a malformed, empty or unrecognized body
             // still gets its own same-request outcome; its body state is filled in once decoding has run.
-            const tracked = this.track(request, { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' });
-            const before = this.events.length;
-            const undecodableBefore = this.undecodable;
-            const batch = ++this.batchSeq;
-            let batchIndex = 0;
-            for (const entry of this.decode(body)) {
-                const record = entry as { event?: unknown; properties?: Record<string, unknown>; timestamp?: unknown; uuid?: unknown };
-                if (typeof record?.event !== 'string') continue;
-                const props = record.properties ?? {};
-                const text = (key: string) => (typeof props[key] === 'string' ? props[key] as string : undefined);
-                const capturedAt = typeof record.timestamp === 'string' && Number.isFinite(Date.parse(record.timestamp)) ? Date.parse(record.timestamp)
-                    : typeof props.$time === 'number' && Number.isFinite(props.$time) ? Math.round(props.$time * 1000) : undefined;
-                this.events.push({
-                    event: record.event,
-                    at: Date.now(),
-                    batch,
-                    batchIndex: batchIndex++,
-                    ...(capturedAt === undefined ? {} : { capturedAt }),
-                    ...(record.event === 'ai_coaching_diagnostic' ? { diagnosticRequestId: text('diagnostic_request_id'), diagnosticOutcome: text('outcome') } : {}),
-                    ...(record.event === 'model_attribution_receipt'
-                        ? { subjectJourneyId: text('subject_journey_id'), subjectAttemptId: text('subject_attempt_id') } : {}),
-                    journeyId: text('journey_id'),
-                    attemptId: text('attempt_id'),
-                    bootId: text('boot_id'),
-                    releaseSha: text('release_sha'),
-                    trafficType: text('traffic_type'),
-                    reason: text('reason'),
-                    stage: text('stage'),
-                    journeyStep: text('step'),
-                    toRoute: text('to_route'),
-                    ...(OUTCOME_FIELDS[record.event] ? { fields: outcomeFields(record.event, props) } : {}),
-                    ...(WATCHED_FIELDS[record.event] ? { watch: watchedFields(record.event, props) } : {}),
-                    ...(record.event === 'private_model_acquisition_success' ? { acquisition: {
-                        cacheResult: text('cache_result'), completeness: text('measurement_completeness'),
-                        downloadMs: typeof props.download_ms === 'number' ? props.download_ms : null,
-                        initMs: typeof props.init_ms === 'number' ? props.init_ms : null,
-                        totalMs: typeof props.total_ms === 'number' ? props.total_ms : null,
-                    } } : {}),
-                });
-                // PostHog repeats the same top-level UUID and event body when it retries a failed POST. Keep identity
-                // only as a non-enumerable in-memory field, and digest the complete event, not just its watched enums.
-                if (record.event === 'recording_state' && typeof record.uuid === 'string'
-                    && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record.uuid)) {
-                    Object.defineProperty(this.events[this.events.length - 1], 'recordingDelivery', {
-                        value: Object.freeze({ uuid: record.uuid, digest: sha256Hex(JSON.stringify(entry)) }), enumerable: false,
-                    });
-                }
-            }
-            // #1593 (Sam, #1662 RETURN): which page SENT each event, so a watchdog can refuse evidence from pages it does not
-            // watch. Non-enumerable and memory-only: it never reaches a receipt, a log or JSON.
-            // Sam, #1662 RETURNs on b0dd763a / 65dd8b8f: the document is the loader the BROWSER says sent this request,
-            // read through a reference that settles when that record is joined (never the harness's clock or arrival order).
-            // Every bodied PostHog POST joins its record (flag and other non-event posts too, so none is left waiting).
-            const ref = body && body.length > 0 && request.method() === 'POST' ? documents.refFor(request.url(), body) : null;
-            for (let i = before; i < this.events.length; i += 1) {
-                Object.defineProperty(this.events[i], 'sourcePage', { value: page, enumerable: false });
-                if (!ref) continue;
-                Object.defineProperty(this.events[i], 'sourceDocumentRef', { value: ref, enumerable: false });
-                Object.defineProperty(this.events[i], 'sourceDocument', { get: () => (ref.resolved ? ref.generation : undefined), enumerable: false });
-                Object.defineProperty(this.events[i], 'sourceDocumentAt', { get: () => (ref.resolved ? ref.committedAt : undefined), enumerable: false });
-            }
-            const decodedEvents = this.events.length > before;
-            const state: TransportBody = decodedEvents ? 'events' : this.undecodable > undecodableBefore ? 'undecodable' : 'eventless';
-            if (state === 'eventless') this.eventlessBodies += 1;
-            if (tracked) {
-                // A request that ever decoded events stays `events` (a repeated attach can't downgrade it).
-                if (tracked.record.body !== 'events') tracked.record.body = state;
-                if (decodedEvents) {
-                    tracked.record.batches.push(batch);
-                    if (tracked.fresh) tracked.record.names.push(...this.events.slice(before).map((e) => e.event));
-                }
-            }
-            if (decodedEvents) this.notePosthogRequest(Date.now(), page);
+            this.readEvents(request, page, documents, body, this.track(request, { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' }), Date.now());
         });
+    }
+
+    /** Decodes one PostHog request's exact body into events, with the request's own transport record and document. */
+    private readEvents(
+        request: Request, page: Page, documents: ReturnType<typeof documentTrackerOf>, body: Buffer,
+        tracked: { record: BatchTransport; fresh: boolean } | null, at: number,
+    ): void {
+        const before = this.events.length;
+        const undecodableBefore = this.undecodable;
+        const batch = ++this.batchSeq;
+        let batchIndex = 0;
+        for (const entry of this.decode(body)) {
+            const record = entry as { event?: unknown; properties?: Record<string, unknown>; timestamp?: unknown; uuid?: unknown };
+            if (typeof record?.event !== 'string') continue;
+            const props = record.properties ?? {};
+            const text = (key: string) => (typeof props[key] === 'string' ? props[key] as string : undefined);
+            const capturedAt = typeof record.timestamp === 'string' && Number.isFinite(Date.parse(record.timestamp)) ? Date.parse(record.timestamp)
+                : typeof props.$time === 'number' && Number.isFinite(props.$time) ? Math.round(props.$time * 1000) : undefined;
+            this.events.push({
+                event: record.event,
+                at,
+                batch,
+                batchIndex: batchIndex++,
+                ...(capturedAt === undefined ? {} : { capturedAt }),
+                ...(record.event === 'ai_coaching_diagnostic' ? { diagnosticRequestId: text('diagnostic_request_id'), diagnosticOutcome: text('outcome') } : {}),
+                ...(record.event === 'model_attribution_receipt'
+                    ? { subjectJourneyId: text('subject_journey_id'), subjectAttemptId: text('subject_attempt_id') } : {}),
+                journeyId: text('journey_id'),
+                attemptId: text('attempt_id'),
+                bootId: text('boot_id'),
+                releaseSha: text('release_sha'),
+                trafficType: text('traffic_type'),
+                reason: text('reason'),
+                stage: text('stage'),
+                journeyStep: text('step'),
+                toRoute: text('to_route'),
+                ...(OUTCOME_FIELDS[record.event] ? { fields: outcomeFields(record.event, props) } : {}),
+                ...(WATCHED_FIELDS[record.event] ? { watch: watchedFields(record.event, props) } : {}),
+                ...(record.event === 'private_model_acquisition_success' ? { acquisition: {
+                    cacheResult: text('cache_result'), completeness: text('measurement_completeness'),
+                    downloadMs: typeof props.download_ms === 'number' ? props.download_ms : null,
+                    initMs: typeof props.init_ms === 'number' ? props.init_ms : null,
+                    totalMs: typeof props.total_ms === 'number' ? props.total_ms : null,
+                } } : {}),
+            });
+            // PostHog repeats the same top-level UUID and event body when it retries a failed POST. Keep identity
+            // only as a non-enumerable in-memory field, and digest the complete event, not just its watched enums.
+            if (record.event === 'recording_state' && typeof record.uuid === 'string'
+                && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record.uuid)) {
+                Object.defineProperty(this.events[this.events.length - 1], 'recordingDelivery', {
+                    value: Object.freeze({ uuid: record.uuid, digest: sha256Hex(JSON.stringify(entry)) }), enumerable: false,
+                });
+            }
+        }
+        // #1593 (Sam, #1662 RETURN): which page SENT each event, so a watchdog can refuse evidence from pages it does not
+        // watch. Non-enumerable and memory-only: it never reaches a receipt, a log or JSON.
+        // Sam, #1662 RETURNs on b0dd763a / 65dd8b8f: the document is the loader the BROWSER says sent this request,
+        // read through a reference that settles when that record is joined (never the harness's clock or arrival order).
+        // Every bodied PostHog POST joins its record (flag and other non-event posts too, so none is left waiting).
+        const ref = body && body.length > 0 && request.method() === 'POST' ? documents.refFor(request.url(), body) : null;
+        for (let i = before; i < this.events.length; i += 1) {
+            Object.defineProperty(this.events[i], 'sourcePage', { value: page, enumerable: false });
+            if (!ref) continue;
+            Object.defineProperty(this.events[i], 'sourceDocumentRef', { value: ref, enumerable: false });
+            Object.defineProperty(this.events[i], 'sourceDocument', { get: () => (ref.resolved ? ref.generation : undefined), enumerable: false });
+            Object.defineProperty(this.events[i], 'sourceDocumentAt', { get: () => (ref.resolved ? ref.committedAt : undefined), enumerable: false });
+        }
+        const decodedEvents = this.events.length > before;
+        const state: TransportBody = decodedEvents ? 'events' : this.undecodable > undecodableBefore ? 'undecodable' : 'eventless';
+        if (state === 'eventless') this.eventlessBodies += 1;
+        if (tracked) {
+            // A request that ever decoded events stays `events` (a repeated attach can't downgrade it).
+            if (tracked.record.body !== 'events') tracked.record.body = state;
+            if (decodedEvents) {
+                tracked.record.batches.push(batch);
+                if (tracked.fresh) tracked.record.names.push(...this.events.slice(before).map((e) => e.event));
+            }
+        }
+        if (decodedEvents) this.notePosthogRequest(Date.now(), page);
     }
 
     /** The request's transport record (`fresh` when this call created it), or null once capture has closed. */
@@ -1061,11 +1080,11 @@ export class AnalyticsTap {
                 const data = new URLSearchParams(raw.toString('utf8')).get('data');
                 if (!data) throw new Error('no data field');
                 const decoded = Buffer.from(data, 'base64');
-                try { return JSON.parse(gunzipSync(decoded).toString('utf8')); } catch { /* not gzipped */ }
+                try { return JSON.parse(gunzipSync(decoded, DECODE_BOUND).toString('utf8')); } catch { /* not gzipped */ }
                 return JSON.parse(decoded.toString('utf8'));
             },
-            () => JSON.parse(gunzipSync(raw).toString('utf8')),
-            () => JSON.parse(inflateSync(raw).toString('utf8')),
+            () => JSON.parse(gunzipSync(raw, DECODE_BOUND).toString('utf8')),
+            () => JSON.parse(inflateSync(raw, DECODE_BOUND).toString('utf8')),
             () => JSON.parse(Buffer.from(raw.toString('utf8'), 'base64').toString('utf8')),
         ];
         for (const attempt of attempts) {
