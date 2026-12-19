@@ -481,9 +481,9 @@ const MODEL_WIRING=Object.freeze({
   ],
 });
 const wiring={
-  "tests/helpers/longformCredentials.ts":["const release = privateBenchmarkRelease()", "await signUpDisposableAccount(page, email)", "await gate.confirm()", "await page.context().close()", "await cleanupRunOwnedAccount(", "{ timeout: 150_000 }"],
+  "tests/helpers/longformCredentials.ts":["const release = privateBenchmarkRelease()", "await signUpDisposableAccount(page, email)", "await gate.confirm()", "await parity.attach(page.context())", "await parity.ownedPagesClosedRow(", "await context.close()", "cleanupRunOwnedAccount({", "{ timeout: 150_000 }"],
   "tests/live/private-cache.live.spec.ts":["serviceWorkers: 'block'", "const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls)", "await page.reload({ waitUntil: 'domcontentloaded' })", "await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId)", "await warmNetwork.stop()", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
-  "tests/live/private-longform-timing.live.spec.ts":["const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave)", "if (scored.wer === null)", "expect(coverage.verdict,", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
+  "tests/live/private-longform-timing.live.spec.ts":["serviceWorkers: 'block'", "const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave)", "if (scored.wer === null)", "expect(coverage.verdict,", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
   "tests/live/helpers/zeroHuggingFaceAudit.mjs":["pinnedPaths.has(url.origin + url.pathname)", "await route.abort('blockedbyclient')", "await context.route(isModelAsset, block)", "stop: () => context.unroute(isModelAsset, block)"],
   "tests/live/helpers/zeroHuggingFaceAudit.d.mts":["blockPrivateModelNetwork(context: import('playwright').BrowserContext, pinnedAssetUrls?: readonly string[])", "attemptedPaths: string[]", "stop: () => Promise<void>"],
   "tests/fixtures/stt-isomorphic/washington-speeches.ts":["const words = normalizeOfficialTrackA(text)", "score: wordErrorRate(WASHINGTON_01.transcript, text, { track: 'track_a' })", "opening[0] < middle[0] && middle[0] < tail[0]", "opening.length === 1 && middle.length === 1 && tail.length === 1"],

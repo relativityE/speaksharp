@@ -730,7 +730,7 @@ test('#1811 browser drivers select source-only contracts, detect verdict and bin
     "tests/fixtures/stt-isomorphic/washington-speeches.ts"
 ];
   for(const [file,required] of [
-    ["tests/helpers/longformCredentials.ts","await page.context().close()"],
+    ["tests/helpers/longformCredentials.ts","await parity.ownedPagesClosedRow("],
     ["tests/live/private-cache.live.spec.ts", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
     ["tests/live/private-longform-timing.live.spec.ts", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
     ["tests/live/helpers/zeroHuggingFaceAudit.mjs", "stop: () => context.unroute(isModelAsset, block)"],

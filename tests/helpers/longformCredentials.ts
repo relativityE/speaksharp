@@ -1,8 +1,9 @@
 import { readdirSync } from 'node:fs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { APPROVED_ORIGIN, RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signUpDisposableAccount } from '../live/helpers/rwtJourney';
-import { cleanupRunOwnedAccount } from '../live/helpers/runOwnedCleanup';
+import { HarnessParityTap } from '../live/helpers/rwtHarnessParity';
+import { cleanupRunOwnedAccount, type StoppedTakeProof } from '../live/helpers/runOwnedCleanup';
 import { trialGrantRow } from '../live/helpers/rwtTrialGrant';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
@@ -54,6 +55,7 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
         let admin: SupabaseClient | undefined;
         let email = '';
         let uid = '';
+        const parity = new HarnessParityTap();
         let receipt: { proof: PrivateBenchmarkProof; data: Record<string, unknown> } | undefined;
         try {
             await use(async (activePage, proof, body) => {
@@ -64,6 +66,7 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                 const assertSurface = () => requirePrivateBenchmarkSurface(page, release);
                 let stage = 'release';
                 try {
+                    await parity.attach(page.context());
                     await page.goto('/auth/signup');
                     await assertSurface();
                     stage = 'signup';
@@ -94,7 +97,12 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                 }
             });
         } finally {
-            if (email && admin) await closeAndCleanPrivateBenchmark(page, admin, uid, email);
+            if (email && admin) {
+                const cleanupAdmin = admin;
+                await closeAndCleanPrivateBenchmark(page.context(), parity, async stoppedTakes => Boolean(await cleanupRunOwnedAccount({
+                    admin: cleanupAdmin as never, capturedUid: uid, createdEmail: email, runOwnedPrefix: RWT_ACCOUNT_PREFIX, stoppedTakes,
+                })));
+            }
         }
         if (testInfo.status === 'passed') {
             if (!receipt || !email) throw new Error('HOLD private benchmark: receipt-unavailable');
@@ -103,14 +111,18 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
     }, { timeout: 150_000 }],
 });
 
-async function closeAndCleanPrivateBenchmark(page: Page, admin: SupabaseClient, uid: string, email: string): Promise<void> {
+export async function closeAndCleanPrivateBenchmark(context: Pick<BrowserContext, 'close'>,
+    parity: Pick<HarnessParityTap, 'ownedPagesClosedRow' | 'ownedPagesClosedAt' | 'unsettledSaves'>,
+    cleanup: (stopped: StoppedTakeProof) => Promise<boolean>): Promise<void> {
     try {
-        await page.context().close();
+        await parity.ownedPagesClosedRow({ row: () => undefined });
+        await context.close();
+        if (parity.ownedPagesClosedAt === null) throw new Error('unverified close');
     } catch {
         throw new Error('HOLD private benchmark: browser-close-unproven');
     }
     try {
-        if (!(await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: uid, createdEmail: email, runOwnedPrefix: RWT_ACCOUNT_PREFIX }))) {
+        if (!(await cleanup({ writersClosedAt: () => parity.ownedPagesClosedAt, unsettledSaves: () => parity.unsettledSaves }))) {
             throw new Error('cleanup-readback');
         }
     } catch {

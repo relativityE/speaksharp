@@ -14,6 +14,7 @@ test.use({
   trace: 'off',
   screenshot: 'off',
   video: 'off',
+  serviceWorkers: 'block',
   baseURL: BASE_URL,
   launchOptions: {
     args: [
