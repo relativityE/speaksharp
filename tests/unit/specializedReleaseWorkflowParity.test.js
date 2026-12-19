@@ -39,7 +39,7 @@ describe('specialized release proofs consolidated without running on ordinary CI
                 results:[{status:'passed', retry:0, stdout:[{text:'RUN_OWNED_CLEANUP cleanup_verified residue=0 tables_verified=12\n'}, {text:line}]}],
             }] });
             const cache = 'LIVE_PRIVATE_CACHE_EVIDENCE ' + JSON.stringify({release:sha,models:[{cachePersisted:true,
-                secondStartReadyWithoutDownloadPrompt:true,warmModelRequests:0,coldRecordAndStopConfirmed:true,warmRecordAndStopConfirmed:true}],
+                secondStartReadyWithoutDownloadPrompt:true,warmModelRequests:0,coldPersistedPrivateTakeWithWords:true,warmPersistedPrivateTakeWithWords:true}],
                 redactionProbe:'MUST_NOT_PRINT'});
             const longform = 'PRIVATE_LONGFORM_TIMING_EVIDENCE ' + JSON.stringify({release:sha,fixture:'washington_01',fixtureSeconds:65.81,
                 scoringTrack:'track_a',coverage:{verdict:'PASS',ordered:true,openingMatches:1,middleMatches:1,tailMatches:1},finalizeDecodeMs:5,wer:0});
@@ -49,16 +49,26 @@ describe('specialized release proofs consolidated without running on ordinary CI
                     fromReceipt('live/private-longform-timing.live.spec.ts','captures __PRIVATE_TIMING__ on washington_01 65.8s speech',longform),
                 ] }],
             };
-            const execute = data => {
+            const execute = (data, browserExit = '0') => {
                 writeFileSync(report, JSON.stringify(data));
-                return spawnSync(process.execPath, ['--input-type=module','-',report,sha], {input:source,encoding:'utf8'});
+                return spawnSync(process.execPath, ['--input-type=module','-',report,sha,browserExit], {input:source,encoding:'utf8'});
             };
             const good = execute(fixtures);
             expect(good.status).toBe(0);
             expect(good.stdout).toContain('PRIVATE_BENCHMARK_QUALIFIED ');
             expect(good.stdout + good.stderr).not.toContain('MUST_NOT_PRINT');
+            const timeout = structuredClone(fixtures);
+            timeout.suites[0].specs[0].tests[0].results[0].status = 'timedOut';
+            expect(execute(timeout, '1').stderr).toContain('failed: timeout');
+            timeout.suites[0].specs[0].tests[0].results[0].stdout.shift();
+            expect(execute(timeout, '1').stderr).toContain('failed: timeout-and-cleanup-unproven');
+            const residue = structuredClone(fixtures);
+            residue.suites[0].specs[0].tests[0].results[0].stdout.shift();
+            expect(execute(residue, '1').stderr).toContain('failed: cleanup-unproven');
+            expect(execute(fixtures, '1').stderr).toContain('failed: execution-failed');
             for (const mutate of [
-                x => { x.stats.skipped = 1; }, x => { x.suites[0].specs.pop(); },
+                x => { x.stats.skipped = 1; },
+                x => { x.suites[0].specs[0].tests[0].results[0].stdout[1].text = cache.replace('"warmPersistedPrivateTakeWithWords":true','"warmPersistedPrivateTakeWithWords":false'); }, x => { x.suites[0].specs.pop(); },
                 x => { x.suites[0].specs[0].tests[0].results[0].retry = 1; },
                 x => { x.suites[0].specs[0].tests[0].results[0].stdout.shift(); },
                 x => { x.suites[0].specs[0].tests[0].results[0].stdout.push({text:cache}); },

@@ -43,6 +43,6 @@ describe('Private benchmarks admit only a reviewed exact-release disposable proo
     it('observes the real trial, confirms consent and requires cleanup readback', () => {
         const helper = readFileSync('tests/helpers/longformCredentials.ts', 'utf8');
         for (const wire of ['await runOwnedIdentityFailures(', 'await trialGrantRow(', 'await gate.confirm()',
-            'await page.context().close()', 'await cleanupRunOwnedAccount(']) expect(helper).toContain(wire);
+            'await page.context().close()', 'await cleanupRunOwnedAccount(', '{ timeout: 150_000 }', ".eq('id', takeId).eq('user_id', account.uid)"]) expect(helper).toContain(wire);
     });
 });

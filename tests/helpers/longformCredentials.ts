@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { APPROVED_ORIGIN, RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signUpDisposableAccount } from '../live/helpers/rwtJourney';
 import { cleanupRunOwnedAccount } from '../live/helpers/runOwnedCleanup';
 import { trialGrantRow } from '../live/helpers/rwtTrialGrant';
@@ -44,63 +44,98 @@ export interface PrivateBenchmarkAccount {
     recordCapture(): void;
 }
 
-/** Invoke the receipt producer only after browser shutdown and the vetted zero-residue readback. */
-export async function withPrivateBenchmarkAccount<T>(page: Page, proof: PrivateBenchmarkProof,
-    body: (account: PrivateBenchmarkAccount) => Promise<T>): Promise<T> {
-    const release = privateBenchmarkRelease();
-    const admin = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!,
-        { auth: { autoRefreshToken: false, persistSession: false } });
-    const assertSurface = () => requirePrivateBenchmarkSurface(page, release);
-    let email = '';
-    let uid = '';
-    let stage = 'release';
-    let failure: string | null = null;
-    let cleanupFailure: string | null = null;
-    let result!: T;
-    try {
-        await page.goto('/auth/signup');
-        await assertSurface();
-        stage = 'signup';
-        email = newDisposableEmail('private-' + proof);
-        const signupAt = Date.now();
-        uid = (await signUpDisposableAccount(page, email)).uid;
-        if ((await runOwnedIdentityFailures(admin as never, uid, email)).length !== 0) throw new Error('identity');
-        stage = 'trial';
-        const trial = await trialGrantRow({ row: () => undefined }, admin as never, uid, signupAt);
-        if (trial.status !== 'PASS') throw new Error('trial');
-        stage = 'consent';
-        await page.goto('/practice');
-        await assertSurface();
-        const mode = 'save_on' as const; // The owner opts in to saved takes, not AI coaching.
-        const choice = { client: admin as unknown as ChoiceClient, ownerId: uid, mode, record: () => undefined };
-        const consent = await settleFixedConsentOnPractice({ page, ...choice, migrationFiles: readdirSync('backend/supabase/migrations') });
-        const gate = captureConsentGate({ consent, ...choice });
-        stage = proof;
-        result = await body({ admin, uid, release, assertSurface, beforeCapture: async () => {
-            await assertSurface();
-            await gate.confirm();
-        }, recordCapture: () => gate.recordPass() });
-        stage = 'final-release';
-        await assertSurface();
-    } catch {
-        failure = (stage === proof ? 'FAIL' : 'HOLD') + ' private benchmark: ' + stage;
-    } finally {
+type PrivateBenchmarkBody = (account: PrivateBenchmarkAccount) => Promise<Record<string, unknown>>;
+type WithPrivateBenchmarkAccount = (page: Page, proof: PrivateBenchmarkProof, body: PrivateBenchmarkBody) => Promise<void>;
+const RECEIPTS = { cache: 'LIVE_PRIVATE_CACHE_EVIDENCE ', longform: 'PRIVATE_LONGFORM_TIMING_EVIDENCE ' } as const;
+
+/** Playwright gives this teardown its own bounded timeout even when the test body has timed out. */
+export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: WithPrivateBenchmarkAccount }>({
+    withPrivateBenchmarkAccount: [async ({ page }, use, testInfo) => {
+        let admin: SupabaseClient | undefined;
+        let email = '';
+        let uid = '';
+        let receipt: { proof: PrivateBenchmarkProof; data: Record<string, unknown> } | undefined;
         try {
-            await page.context().close();
-        } catch {
-            cleanupFailure = 'browser-close-unproven';
-        }
-        if (!cleanupFailure && email) {
-            try {
-                if (!(await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: uid, createdEmail: email, runOwnedPrefix: RWT_ACCOUNT_PREFIX }))) {
-                    cleanupFailure = 'zero-residue-unproven';
+            await use(async (activePage, proof, body) => {
+                if (activePage !== page || admin) throw new Error('HOLD private benchmark: account branch already used');
+                const release = privateBenchmarkRelease();
+                admin = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!,
+                    { auth: { autoRefreshToken: false, persistSession: false } });
+                const assertSurface = () => requirePrivateBenchmarkSurface(page, release);
+                let stage = 'release';
+                try {
+                    await page.goto('/auth/signup');
+                    await assertSurface();
+                    stage = 'signup';
+                    email = newDisposableEmail('private-' + proof);
+                    const signupAt = Date.now();
+                    uid = (await signUpDisposableAccount(page, email)).uid;
+                    if ((await runOwnedIdentityFailures(admin as never, uid, email)).length !== 0) throw new Error('identity');
+                    stage = 'trial';
+                    const trial = await trialGrantRow({ row: () => undefined }, admin as never, uid, signupAt);
+                    if (trial.status !== 'PASS') throw new Error('trial');
+                    stage = 'consent';
+                    await page.goto('/practice');
+                    await assertSurface();
+                    const mode = 'save_on' as const;
+                    const choice = { client: admin as unknown as ChoiceClient, ownerId: uid, mode, record: () => undefined };
+                    const consent = await settleFixedConsentOnPractice({ page, ...choice, migrationFiles: readdirSync('backend/supabase/migrations') });
+                    const gate = captureConsentGate({ consent, ...choice });
+                    stage = proof;
+                    const data = await body({ admin, uid, release, assertSurface, beforeCapture: async () => {
+                        await assertSurface();
+                        await gate.confirm();
+                    }, recordCapture: () => gate.recordPass() });
+                    stage = 'final-release';
+                    await assertSurface();
+                    receipt = { proof, data };
+                } catch {
+                    throw new Error((stage === proof ? 'FAIL' : 'HOLD') + ' private benchmark: ' + stage);
                 }
-            } catch {
-                cleanupFailure = 'zero-residue-unproven';
-            }
+            });
+        } finally {
+            if (email && admin) await closeAndCleanPrivateBenchmark(page, admin, uid, email);
         }
+        if (testInfo.status === 'passed') {
+            if (!receipt || !email) throw new Error('HOLD private benchmark: receipt-unavailable');
+            console.log(RECEIPTS[receipt.proof] + JSON.stringify(receipt.data));
+        }
+    }, { timeout: 150_000 }],
+});
+
+async function closeAndCleanPrivateBenchmark(page: Page, admin: SupabaseClient, uid: string, email: string): Promise<void> {
+    try {
+        await page.context().close();
+    } catch {
+        throw new Error('HOLD private benchmark: browser-close-unproven');
     }
-    if (cleanupFailure) throw new Error(`${failure ?? 'HOLD private benchmark'}; ${cleanupFailure}`);
-    if (failure) throw new Error(failure); // Never surface provider, browser or credential-bearing exceptions.
-    return result;
+    try {
+        if (!(await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: uid, createdEmail: email, runOwnedPrefix: RWT_ACCOUNT_PREFIX }))) {
+            throw new Error('cleanup-readback');
+        }
+    } catch {
+        throw new Error('HOLD private benchmark: zero-residue-unproven');
+    }
+}
+
+/** Require the new completed Private row identified by this browser's own persisted marker. */
+export async function readPrivateBenchmarkTake(page: Page, account: PrivateBenchmarkAccount, previousTakeId: string | null = null) {
+    let takeId: string | null = null;
+    await expect.poll(async () => {
+        const candidate = await page.evaluate(() => {
+            const html = document.documentElement;
+            return html.getAttribute('data-session-persisted') === 'true' ? html.getAttribute('data-session-persisted-id') : null;
+        });
+        takeId = candidate;
+        return candidate !== null && candidate !== previousTakeId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(candidate);
+    }, { timeout: 120_000, message: 'new persisted take marker' }).toBe(true);
+    if (!takeId) throw new Error('persisted take identity missing');
+    const saved = await account.admin.from('sessions').select('id, user_id, transcript, status, engine')
+        .eq('id', takeId).eq('user_id', account.uid).single();
+    const row = saved.data;
+    if (saved.error || !row || row.id !== takeId || row.user_id !== account.uid || row.status !== 'completed'
+        || row.engine !== 'private' || typeof row.transcript !== 'string' || !/\p{L}/u.test(row.transcript)) {
+        throw new Error('completed Private transcript unavailable');
+    }
+    return { takeId, transcript: row.transcript as string };
 }

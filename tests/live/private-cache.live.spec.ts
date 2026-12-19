@@ -1,7 +1,7 @@
-import { test, expect, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import {
   AUDIO_ARGS, preparePrivateModelIfPrompted, selectBenchmarkMode,
-  startBenchmarkRecording, stopBenchmarkRecording,
+  startBenchmarkRecording,
 } from './helpers/benchmark-utils';
 import { RECORDER_STOP } from '../helpers/micControls';
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { CANDIDATES, candidateForRuntime, type Candidate } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
 import { blockPrivateModelNetwork } from './helpers/zeroHuggingFaceAudit.mjs';
-import { withPrivateBenchmarkAccount, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
+import { privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
+import { holdThenStop } from './helpers/rwtSaveHold';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
 const privateSttConfig = JSON.parse(readFileSync(
@@ -109,9 +110,9 @@ test.use({
 });
 
 test.describe.serial('Private first-start and second-start cache proof @live', () => {
-  test('Configured Private model records after reload without a model network request', async ({ page }) => {
+  test('Configured Private model records after reload without a model network request', async ({ page, withPrivateBenchmarkAccount }) => {
     test.setTimeout(420_000);
-    const evidence = await withPrivateBenchmarkAccount(page, 'cache', async (account) => {
+    await withPrivateBenchmarkAccount(page, 'cache', async (account) => {
       const modelEvidence = [];
       for (const modelCase of PRIVATE_MODEL_CASES) {
         await clearPrivateModelStorage(page);
@@ -138,7 +139,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
         }
 
-        await recordAndStopPrivateTake(page, 'private-cache-cold', account, coldStarted);
+        const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, coldStarted);
 
         // Start blocking before a new document and its worker can initialize. The app and save API
         // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
@@ -159,7 +160,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
             expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
               .toBe(modelCase.expectedV2ModelKey);
           }
-          await recordAndStopPrivateTake(page, 'private-cache-warm', account);
+          await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId);
         } finally {
           await warmNetwork.stop();
         }
@@ -177,8 +178,8 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
           secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
           warmModelRequests: warmNetwork.attemptedPaths.length,
-          coldRecordAndStopConfirmed: true,
-          warmRecordAndStopConfirmed: true,
+          coldPersistedPrivateTakeWithWords: true,
+          warmPersistedPrivateTakeWithWords: true,
           zeroHfAudit: zeroHfResult,
         };
 
@@ -189,8 +190,6 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
 
       return { release: account.release, models: modelEvidence };
     });
-
-    console.log(`LIVE_PRIVATE_CACHE_EVIDENCE ${JSON.stringify(evidence)}`);
   });
 });
 
@@ -255,7 +254,7 @@ async function waitForPrivateReady(page: Page) {
   }, undefined, { timeout: 180_000 });
 }
 
-async function recordAndStopPrivateTake(page: Page, label: string, account: PrivateBenchmarkAccount, started = false) {
+async function recordAndStopPrivateTake(page: Page, label: string, account: PrivateBenchmarkAccount, previousTakeId: string | null, started = false) {
   // A cold Download & start press already owns its recording. Do not add a second Start.
   if (started) {
     await expect(page.getByTestId(RECORDER_STOP), label + ': cold press starts recording')
@@ -264,11 +263,10 @@ async function recordAndStopPrivateTake(page: Page, label: string, account: Priv
     await startBenchmarkRecording(page, label, 30_000, { beforeClick: account.beforeCapture });
   }
   account.recordCapture();
-  // The existing looping 120-second fixture covers both short takes.
-  await page.waitForTimeout(2_000);
-  await stopBenchmarkRecording(page, label);
-  await expect(page.locator('html'), label + ': Stop settles the recorder')
-    .toHaveAttribute('data-runtime-state', /^(IDLE|READY)$/, { timeout: 90_000 });
+  const stop = await holdThenStop(page, Date.now());
+  if (!stop.hold.ok || !stop.clicked) throw new Error('recording did not survive the save hold');
+  const take = await readPrivateBenchmarkTake(page, account, previousTakeId);
+  return take.takeId;
 }
 
 async function getCacheSnapshot(page: Page): Promise<CacheSnapshot> {

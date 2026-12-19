@@ -1,8 +1,8 @@
-import { test, expect, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { fileURLToPath } from 'url';
 import { AUDIO_ARGS, preparePrivateModelIfPrompted, selectBenchmarkMode, readBenchmarkTranscript, startBenchmarkRecording, stopBenchmarkRecording } from './helpers/benchmark-utils';
 import { RECORDER_BAR } from '../helpers/micControls';
-import { withPrivateBenchmarkAccount } from '../helpers/longformCredentials';
+import { privateBenchmarkTest as test, readPrivateBenchmarkTake } from '../helpers/longformCredentials';
 import { WASHINGTON_01, washingtonLongformEvidence } from '../fixtures/stt-isomorphic/washington-speeches';
 
 const BASE_URL = process.env.BASE_URL;
@@ -26,10 +26,10 @@ test.use({
 });
 
 test.describe('Private long-form timing branch proof @live', () => {
-  test('captures __PRIVATE_TIMING__ on washington_01 65.8s speech', async ({ page }) => {
+  test('captures __PRIVATE_TIMING__ on washington_01 65.8s speech', async ({ page, withPrivateBenchmarkAccount }) => {
     test.setTimeout(420_000);
 
-    const evidence = await withPrivateBenchmarkAccount(page, 'longform', async (account) => {
+    await withPrivateBenchmarkAccount(page, 'longform', async (account) => {
       await page.getByTestId('practice-card-freeform').click();
       await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
       await account.assertSurface();
@@ -51,16 +51,7 @@ test.describe('Private long-form timing branch proof @live', () => {
 
       await stopBenchmarkRecording(page, 'private-longform-washington', 90_000);
 
-      // Production diagnostics expose lengths only. Score the exact completed row in memory.
-      const html = page.locator('html');
-      await expect(html).toHaveAttribute('data-session-persisted', 'true', { timeout: 120_000 });
-      const takeId = await html.getAttribute('data-session-persisted-id');
-      if (!takeId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(takeId)) throw new Error('saved identity unavailable');
-      const saved = await account.admin.from('sessions').select('transcript, status, engine')
-        .eq('id', takeId).eq('user_id', account.uid).single();
-      const selectedForSave = saved.data?.transcript;
-      if (saved.error || saved.data?.status !== 'completed' || saved.data?.engine !== 'private'
-        || typeof selectedForSave !== 'string' || selectedForSave.trim().length === 0) throw new Error('completed Private transcript unavailable');
+      const { transcript: selectedForSave } = await readPrivateBenchmarkTake(page, account);
       const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave);
       if (coverage.verdict === 'NOT_SET') {
         throw new Error('Run INVALID (no_scored_saved_words) for private-longform-washington. No WER artifact is written.');
@@ -89,7 +80,6 @@ test.describe('Private long-form timing branch proof @live', () => {
         normalizationVersion: scored.normalizationVersion, coverage,
       };
     });
-    console.log(`PRIVATE_LONGFORM_TIMING_EVIDENCE ${JSON.stringify(evidence)}`);
   });
 });
 

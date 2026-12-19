@@ -481,8 +481,8 @@ const MODEL_WIRING=Object.freeze({
   ],
 });
 const wiring={
-  "tests/helpers/longformCredentials.ts":["const release = privateBenchmarkRelease()", "await signUpDisposableAccount(page, email)", "await gate.confirm()", "await page.context().close()", "await cleanupRunOwnedAccount("],
-  "tests/live/private-cache.live.spec.ts":["serviceWorkers: 'block'", "const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls)", "await page.reload({ waitUntil: 'domcontentloaded' })", "await recordAndStopPrivateTake(page, 'private-cache-warm', account)", "await warmNetwork.stop()", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
+  "tests/helpers/longformCredentials.ts":["const release = privateBenchmarkRelease()", "await signUpDisposableAccount(page, email)", "await gate.confirm()", "await page.context().close()", "await cleanupRunOwnedAccount(", "{ timeout: 150_000 }"],
+  "tests/live/private-cache.live.spec.ts":["serviceWorkers: 'block'", "const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls)", "await page.reload({ waitUntil: 'domcontentloaded' })", "await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId)", "await warmNetwork.stop()", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
   "tests/live/private-longform-timing.live.spec.ts":["const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave)", "if (scored.wer === null)", "expect(coverage.verdict,", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
   "tests/live/helpers/zeroHuggingFaceAudit.mjs":["pinnedPaths.has(url.origin + url.pathname)", "await route.abort('blockedbyclient')", "await context.route(isModelAsset, block)", "stop: () => context.unroute(isModelAsset, block)"],
   "tests/live/helpers/zeroHuggingFaceAudit.d.mts":["blockPrivateModelNetwork(context: import('playwright').BrowserContext, pinnedAssetUrls?: readonly string[])", "attemptedPaths: string[]", "stop: () => Promise<void>"],
@@ -950,7 +950,7 @@ export function sourceContractBinding(root,files) {
   if(files.includes(BILLING_README)) dependencies.push(NIGHTLY_JOURNEY_PLAN);
   if(files.some(file=>PRIVATE_BENCHMARK_SOURCES.includes(file))) dependencies.push(...PRIVATE_BENCHMARK_SOURCES,
     "tests/evidence/werMetric.ts","tests/evidence/normalization/officialNormalizer.ts",
-    "tests/live/helpers/benchmark-utils.ts","frontend/src/services/transcription/candidateRegistry.ts",
+    "tests/live/helpers/benchmark-utils.ts","tests/live/helpers/rwtSaveHold.ts","frontend/src/services/transcription/candidateRegistry.ts",
     "frontend/src/config/private-stt.config.json","tests/fixtures/hf-asset-pins.json",
     "tests/release/longform-credential-pairing.test.ts","tests/evidence/__tests__/werMetric.test.ts","frontend/src/components/session/__tests__/benchmarkHarnessSurface.test.tsx");
   for(const file of files) {
