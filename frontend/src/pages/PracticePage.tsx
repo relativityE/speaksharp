@@ -43,6 +43,7 @@ import { useBrowserSupport } from '@/hooks/useBrowserSupport';
 import { LandingPricingSection } from '@/components/landing/LandingPricingSection';
 import { ClosingCTASection } from '@/components/landing/ClosingCTASection';
 import { PracticePrivacyPrompt } from '@/components/privacy/PracticePrivacyPrompt';
+import { PrivacyUnavailableNotice } from '@/components/privacy/PrivacyUnavailableNotice';
 import { usePracticePrivacyStore } from '@/services/practicePrivacy';
 
 export default function PracticePage() {
@@ -150,7 +151,11 @@ export default function PracticePage() {
       // App.tsx owns the single <main id="main-content"> landmark; this is a plain content container.
       <div className="practice-root ss-landing-canvas min-h-screen font-sans antialiased" data-testid="practice-root">
         <div className="practice-content">
-          {askPrivacy && <PracticePrivacyPrompt returning={Boolean(lastSession)} />}
+          {/* Clears the fixed header and lines up with the content below; takes no space while there is nothing to say. */}
+          <div className="ss-home-notices mx-auto max-w-[1100px] px-5 sm:px-8">
+            <PrivacyUnavailableNotice />
+            {askPrivacy && <PracticePrivacyPrompt returning={Boolean(lastSession)} />}
+          </div>
           <AuthenticatedHome
             lastSession={lastSession}
             recentLoading={recentLoading}

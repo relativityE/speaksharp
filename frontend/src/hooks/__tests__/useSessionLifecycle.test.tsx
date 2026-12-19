@@ -1,6 +1,7 @@
 import { act, render, renderHook, waitFor, fireEvent, screen } from '@testing-library/react';
 import { useSessionLifecycle } from '../useSessionLifecycle';
 import { describe, it, expect, vi, beforeEach, afterEach, Mock } from 'vitest';
+import { grantPracticePrivacy } from '../../../tests/test-utils/practicePrivacy';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useSpeechRecognition } from '../useSpeechRecognition';
 import { useUsageLimit } from '../useUsageLimit';
@@ -252,6 +253,9 @@ vi.mock('@/services/transcription/TranscriptionPolicy', () => ({
 vi.mock('@/config/env', () => ({
     MIN_SESSION_DURATION_SECONDS: 5
 }));
+
+// The signed-in user's recorded privacy choice: without an answer from the server, no Start is accepted.
+beforeEach(() => grantPracticePrivacy({ ownerId: 'test-user' }));
 
 describe('useSessionLifecycle - Auto-Stop Logic', () => {
     beforeEach(() => {

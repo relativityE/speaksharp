@@ -53,7 +53,10 @@ import { toast } from '@/lib/toast';
 import { hydrateServerProgressObligations } from '@/services/progress/serverProgressObligations';
 import { reconstructGateFromQueue } from '@/services/progress/progressStartGate';
 import { getSessionCoachingExperimentProperties } from '@/services/sessionCoachingExperiment';
-import { captureCoachingConsent, coachingConsentStillHolds } from '@/services/practicePrivacy';
+import {
+    captureCoachingConsent, coachingConsentStillHolds, practicePrivacyAnswered, usePracticePrivacyStore,
+} from '@/services/practicePrivacy';
+import { PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
 import { startMicCoachingCheck } from '@/services/micStartCoachingCheck';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { accessRefusalCopy, accessRefusalFor } from '@/services/accessRefusal';
@@ -806,6 +809,16 @@ export const useSessionLifecycle = ({
                     return;
                 }
 
+                // No take begins under a privacy choice nobody has seen. Checked before the lease and any model download,
+                // and only for a Start: a take already running is never interrupted by a failed read.
+                if (user?.id && !(await practicePrivacyAnswered(user.id))) {
+                    if (startCancelled()) return;
+                    setSTTStatus({ type: 'error', message: PRIVACY_UNAVAILABLE_COPY.startRefused });
+                    reportIntent('blocked_privacy_unread');
+                    return;
+                }
+                if (startCancelled()) return;
+
                 // #1476 — ONE ACCOUNT, ONE AUTHORIZED ENGINE. Acquire the account-wide lease BEFORE any engine
                 // preparation (a cold Start downloads first, and the controller resumes the held take afterwards).
                 // A blocked Start never arms takeover. An unanswerable authority fails closed.
@@ -1235,6 +1248,14 @@ export const useSessionLifecycle = ({
 
     // ✅ Keep the stable ref up to date with the latest callback
     handleStartStopRef.current = handleStartStop;
+
+    // The refusal above is true only until the choices load. Once they have, take down our own message and no other.
+    const privacyAnswered = usePracticePrivacyStore((state) => state.status === 'chosen' || state.status === 'unknown');
+    useEffect(() => {
+        if (!privacyAnswered) return;
+        if (useSessionStore.getState().sttStatus?.message !== PRIVACY_UNAVAILABLE_COPY.startRefused) return;
+        setSTTStatus({ type: 'idle', message: 'Ready to record' });
+    }, [privacyAnswered, setSTTStatus]);
     const settleReviewLatency = useCallback((outcome: SessionReviewOutcome) => {
         reviewLatencyRef.current?.settle(outcome);
         reviewLatencyRef.current = null;

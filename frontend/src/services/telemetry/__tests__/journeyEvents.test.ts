@@ -70,13 +70,13 @@ describe('F01 — the four outcomes must be distinguishable', () => {
 
     it('every refusal reason is carried, not collapsed into one "blocked"', () => {
         for (const outcome of ['suppressed_in_flight', 'suppressed_finalizing', 'blocked_usage_limit',
-            'blocked_stale_client', 'blocked_lock_held', 'failed'] as const) {
+            'blocked_stale_client', 'blocked_lock_held', 'blocked_privacy_unread', 'failed'] as const) {
             emitRecordingIntent({ kind: 'start', outcome, runtimeState: 'READY', modelReady: true });
         }
         drain();
         expect(captured('recording_intent').map((i) => i.intent_outcome)).toEqual([
             'suppressed_in_flight', 'suppressed_finalizing', 'blocked_usage_limit',
-            'blocked_stale_client', 'blocked_lock_held', 'failed',
+            'blocked_stale_client', 'blocked_lock_held', 'blocked_privacy_unread', 'failed',
         ]);
     });
 
@@ -184,7 +184,7 @@ describe('#1421 P1 `3979074328` — only the accepted Start anchors intent laten
 
     it('CASUALTY: no refused Start outcome moves the anchor', () => {
         for (const outcome of ['suppressed_in_flight', 'suppressed_finalizing', 'blocked_usage_limit',
-            'blocked_lock_held', 'blocked_stale_client', 'failed'] as const) {
+            'blocked_lock_held', 'blocked_stale_client', 'blocked_privacy_unread', 'failed'] as const) {
             vi.useFakeTimers();
             __resetJourneyEventsForTests();
             emitRecordingIntent({ kind: 'start', outcome: 'accepted', runtimeState: 'READY', modelReady: true });

@@ -363,7 +363,12 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
 
     async function setConsent(consent: Consent) {
         const privacy = await import('../../../tests/test-utils/practicePrivacy');
-        if (consent === 'unset') { privacy.resetPracticePrivacyForTests(); return; }
+        if (consent === 'unset') {
+            // The server has answered "no recorded choice". An unread choice is a different state, and refuses the Start.
+            privacy.resetPracticePrivacyForTests();
+            (await import('../practicePrivacy')).usePracticePrivacyStore.setState({ ownerId: 'test-user', status: 'unknown' });
+            return;
+        }
         const transcriptSave = consent !== 'off';
         const aiCoaching = consent === 'save and coaching';
         privacy.grantPracticePrivacy({ transcriptSave, aiCoaching, ownerId: 'test-user', revision: 4 });

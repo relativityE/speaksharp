@@ -52,6 +52,13 @@ export const usePracticePrivacyStore = create<PracticePrivacyState>(() => ({ own
 let operation = 0;
 let pendingSave: { ownerId: string; operation: number } | null = null;
 let pendingWriteRefresh: { ownerId: string; operation: number } | null = null;
+/** The revision the server rejected for this owner. Until a newer one is read, no later read may restore it. */
+let rejectedRevision: { ownerId: string; revision: number } | null = null;
+
+/** One failed read is not an answer: wait this long before each further try, then report `unavailable`. */
+export const PRIVACY_READ_RETRY_DELAYS_MS = [500, 1_500] as const;
+/** A read that never answers counts as failed after this long, so `loading` always ends. */
+export const PRIVACY_READ_TIMEOUT_MS = 5_000;
 
 type ChoiceRow = { transcript_save: unknown; ai_coaching: unknown; consent_version: unknown; choice_revision: unknown };
 
@@ -68,10 +75,35 @@ function parseChoiceRow(row: ChoiceRow | null | undefined): {
   return { transcriptSave: save, aiCoaching: ai, revision };
 }
 
+/** One bounded read of this owner's row. Throws when the server gave no answer; null data is the server's "no row". */
+async function readChoiceRow(ownerId: string): Promise<ChoiceRow | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('read timed out')), PRIVACY_READ_TIMEOUT_MS);
+  });
+  try {
+    const { data, error } = await Promise.race([
+      getSupabaseClient().from('practice_privacy_choices')
+        .select('transcript_save,ai_coaching,consent_version,choice_revision')
+        .eq('user_id', ownerId)
+        .maybeSingle(),
+      timeout,
+    ]);
+    if (error) throw new Error('read failed');
+    return data as ChoiceRow | null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Points the store at `ownerId` (null when signed out) and reads that owner's row. Calling it again for the SAME owner
  * re-reads without first dropping to off, so a settled choice does not flicker; a DIFFERENT owner is set to `loading`
  * synchronously, before anything else can read the previous owner's choice.
+ *
+ * A failed read is tried again a fixed number of times before the state becomes `unavailable`. While it is being tried a
+ * settled choice is no longer current authority, so it drops to off. Calling this from `unavailable` starts over: that
+ * is the person's "Try again".
  */
 export async function loadPracticePrivacy(ownerId: string | null, newerThan?: number): Promise<void> {
   // A same-owner auth refresh must not adopt an older read while the choice write is unsettled.
@@ -83,30 +115,57 @@ export async function loadPracticePrivacy(ownerId: string | null, newerThan?: nu
     usePracticePrivacyStore.setState({ ownerId: null, status: 'signed_out', ...OFF });
     return;
   }
-  if (current.ownerId !== ownerId) {
+  if (current.ownerId !== ownerId || current.status === 'unavailable') {
     usePracticePrivacyStore.setState({ ownerId, status: 'loading', ...OFF });
   }
-  let next: PracticePrivacyState;
-  try {
-    const supabase = getSupabaseClient();
-    const { data, error } = await supabase.from('practice_privacy_choices')
-      .select('transcript_save,ai_coaching,consent_version,choice_revision')
-      .eq('user_id', ownerId)
-      .maybeSingle();
-    if (error) throw new Error('read failed');
-    const parsed = parseChoiceRow(data as ChoiceRow | null);
-    if (parsed && (newerThan === undefined || parsed.revision > newerThan)) {
-      next = { ownerId, status: 'chosen', ...parsed };
-    } else {
-      next = { ownerId, status: !data && newerThan === undefined ? 'unknown' : 'unavailable', ...OFF };
+  if (newerThan !== undefined) rejectedRevision = { ownerId, revision: newerThan };
+  else if (rejectedRevision?.ownerId !== ownerId) rejectedRevision = null;
+  const floor = rejectedRevision?.revision;
+  const superseded = () => op !== operation || usePracticePrivacyStore.getState().ownerId !== ownerId;
+  let next: PracticePrivacyState = { ownerId, status: 'unavailable', ...OFF };
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const row = await readChoiceRow(ownerId);
+      const parsed = parseChoiceRow(row);
+      if (parsed && (floor === undefined || parsed.revision > floor)) next = { ownerId, status: 'chosen', ...parsed };
+      else if (!row && floor === undefined) next = { ownerId, status: 'unknown', ...OFF };
+      break;
+    } catch {
+      // Content-free: a read failure is not consent, and nothing about the row is logged.
+      logger.warn('[practicePrivacy] could not read the practice privacy choices; treating them as off');
+      if (superseded() || attempt >= PRIVACY_READ_RETRY_DELAYS_MS.length) break;
+      if (usePracticePrivacyStore.getState().status === 'chosen') {
+        usePracticePrivacyStore.setState({ ownerId, status: 'loading', ...OFF });
+      }
+      await new Promise((resolve) => { setTimeout(resolve, PRIVACY_READ_RETRY_DELAYS_MS[attempt]); });
+      if (superseded()) return;
     }
-  } catch {
-    // Content-free: a read failure is not consent, and nothing about the row is logged.
-    logger.warn('[practicePrivacy] could not read the practice privacy choices; treating them as off');
-    next = { ownerId, status: 'unavailable', ...OFF };
   }
-  if (op !== operation || usePracticePrivacyStore.getState().ownerId !== ownerId) return;
+  if (superseded()) return;
+  if (next.status === 'chosen') rejectedRevision = null;
   usePracticePrivacyStore.setState(next);
+}
+
+/**
+ * Waits until the server has answered for `ownerId`: a recorded choice, or confirmation that there is none. False when
+ * it could not be read, or when the store belongs to another owner. A Start asks this first, so a take never begins
+ * under a choice nobody has seen. Asking from `unavailable` tries the read again.
+ */
+export async function practicePrivacyAnswered(ownerId: string | null | undefined): Promise<boolean> {
+  if (!ownerId || usePracticePrivacyStore.getState().ownerId !== ownerId) return false;
+  if (usePracticePrivacyStore.getState().status === 'unavailable') void loadPracticePrivacy(ownerId);
+  const pending = (state: PracticePrivacyState) => state.ownerId === ownerId && state.status === 'loading';
+  if (pending(usePracticePrivacyStore.getState())) {
+    await new Promise<void>((resolve) => {
+      const stop = usePracticePrivacyStore.subscribe((state) => {
+        if (pending(state)) return;
+        stop();
+        resolve();
+      });
+    });
+  }
+  const settled = usePracticePrivacyStore.getState();
+  return settled.ownerId === ownerId && (settled.status === 'chosen' || settled.status === 'unknown');
 }
 
 /**
@@ -209,5 +268,6 @@ export function resetPracticePrivacyForTests(): void {
   operation += 1;
   pendingSave = null;
   pendingWriteRefresh = null;
+  rejectedRevision = null;
   usePracticePrivacyStore.setState({ ownerId: null, status: 'signed_out', ...OFF });
 }

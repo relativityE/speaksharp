@@ -7,6 +7,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { useSessionLifecycle, resetLeaseRecordingHistoryForTests } from '../useSessionLifecycle';
 import { describe, it, expect, vi, beforeEach, Mock } from 'vitest';
+import { grantPracticePrivacy } from '../../../tests/test-utils/practicePrivacy';
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { TranscriptStats } from '../useSpeechRecognition/types';
@@ -256,6 +257,9 @@ vi.mock('@/services/transcription/TranscriptionPolicy', () => ({
 vi.mock('@/config/env', () => ({
     MIN_SESSION_DURATION_SECONDS: 5
 }));
+
+// The signed-in user's recorded privacy choice: without an answer from the server, no Start is accepted.
+beforeEach(() => grantPracticePrivacy({ ownerId: 'test-user' }));
 
 describe('useSessionLifecycle — a Start that never recorded settles its exact lease as abandoned (#1643)', () => {
     const readyStore = () => {

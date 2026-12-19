@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '../../../tests/support/test-utils';
+import { render, screen, fireEvent, within, act } from '../../../tests/support/test-utils';
 import PracticePage from '../PracticePage';
 import { PresenceContext } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
 import { PracticeSurfaceProvider, usePracticeSurface } from '@/components/practice/PracticeSurfaceContext';
 import { PRODUCT_NAMES } from '@/constants/productNames';
 import { resetPracticePrivacyForTests, usePracticePrivacyStore } from '@/services/practicePrivacy';
+import { PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
+import { getSupabaseClient } from '@/lib/supabaseClient';
 
 const navigateSpy = vi.fn();
 vi.mock('react-router-dom', async (orig) => {
@@ -335,10 +337,30 @@ describe('PracticePage — #1835 privacy prompt', () => {
     expect(screen.queryByTestId('practice-privacy-prompt')).toBeNull();
   });
 
-  it.each(['loading', 'chosen', 'unavailable'] as const)('%s → no prompt', (status) => {
+  it.each(['loading', 'chosen', 'unavailable'] as const)('%s → no prompt; only an unreadable choice says so', (status) => {
     setStatus(status);
     render(<PracticePage />);
     expect(screen.queryByTestId('practice-privacy-prompt')).toBeNull();
+    expect(Boolean(screen.queryByTestId('privacy-unavailable'))).toBe(status === 'unavailable');
+  });
+
+  it('unreadable: "Try again" re-reads, stays in place while it does, and shows the prompt only once the server says there is no choice', async () => {
+    let answer: (value: { data: unknown; error: unknown }) => void = () => {};
+    const from = vi.spyOn(getSupabaseClient(), 'from').mockReturnValue({ select: () => ({ eq: () => ({
+      maybeSingle: () => new Promise((resolve) => { answer = resolve; }) }) }) } as never);
+    setStatus('unavailable');
+    render(<PracticePage />);
+    expect(screen.getByRole('alert')).toHaveTextContent(PRIVACY_UNAVAILABLE_COPY.notice);
+    const retry = screen.getByRole('button', { name: PRIVACY_UNAVAILABLE_COPY.retry });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(retry).toHaveTextContent(PRIVACY_UNAVAILABLE_COPY.retrying);
+    expect(from).toHaveBeenCalledExactlyOnceWith('practice_privacy_choices');
+    expect(screen.queryByTestId('practice-privacy-prompt')).toBeNull();
+    await act(async () => { answer({ data: null, error: null }); });
+    expect(screen.queryByTestId('privacy-unavailable')).toBeNull();
+    expect(screen.getByTestId('practice-privacy-prompt')).toBeInTheDocument();
+    from.mockRestore();
   });
 
   it('another owner\'s "unknown" is not this owner\'s → no prompt', () => {
