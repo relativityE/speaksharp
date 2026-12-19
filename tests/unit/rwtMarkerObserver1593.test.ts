@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     armMarkerObserverInPage, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, disposeMarkerObserverInPage,
-    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, lateMarkerBands, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
+    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, decodeTimingSignal, lateMarkerBands, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
 } from '../live/helpers/rwtMarkerObserver';
 
 const w = window as unknown as Record<string, unknown>;
@@ -605,5 +605,68 @@ describe('content-free Focus delivery signal', () => {
         expect(armSignal().ok).toBe(true);
         expect(focusDeliverySignal(freezeMarkerObserverInPage('mo-1')!, INVOKED)).toEqual({});
         expect(w.__NATIVE_BROWSER_TRACE__).toBe(previous);
+    });
+});
+
+describe('content-free live decode timing', () => {
+    class FakeWorker extends EventTarget {
+        sent: unknown[][] = [];
+        postMessage(...call: unknown[]): void { this.sent.push(call); }
+    }
+    const original = FakeWorker.prototype.postMessage;
+    let mono = 0;
+    const ask = (worker: FakeWorker, id: number, atMs: number, type = 'transcribe') => { mono = atMs; worker.postMessage({ id, type, audio: 'private-audio' }, ['transfer']); };
+    const reply = (worker: FakeWorker, id: number, atMs: number, type = 'result') => {
+        mono = atMs; worker.dispatchEvent(new MessageEvent('message', { data: { id, type, transcript: 'private-transcript' } }));
+    };
+    const armTiming = (from = armMarkerObserverInPage, captureFocusArrivals = true) => from({ token: 'mo-1', count: 2,
+        railTestId: MARKER_RAIL_TEST_ID, rowPrefix: MARKER_ROW_PREFIX, captureFocusArrivals });
+    beforeEach(() => {
+        mono = 0;
+        vi.stubGlobal('Worker', FakeWorker);
+        vi.spyOn(performance, 'now').mockImplementation(() => mono);
+        rail(['pending', 'pending']);
+    });
+    afterEach(() => { FakeWorker.prototype.postMessage = original; vi.unstubAllGlobals(); });
+
+    it.each([['as imported', armMarkerObserverInPage], ['from its source text', new Function(`return (${armMarkerObserverInPage.toString()});`)() as typeof armMarkerObserverInPage]])(
+        'pairs each decode with its own reply, by worker and id, on the steady clock (%s)', (_name, from) => {
+            const first = new FakeWorker(), second = new FakeWorker();
+            expect(armTiming(from).ok).toBe(true);
+            ask(first, 1, 0);                                    // before the audio origin: not this take's
+            reply(first, 1, 9_000);
+            now = at(2);
+            ask(first, 2, 10_000); ask(second, 2, 10_100); ask(first, 3, 10_200);
+            now = at(1);                                         // the wall clock stepping back cannot change a duration
+            reply(second, 2, 10_400);                            // 300 ms, though the other worker's id 2 was asked first
+            reply(first, 3, 14_200);                             // 4000 ms
+            reply(first, 2, 10_500 + 4_000);                     // 4500 ms
+            now = at(5);
+            ask(first, 4, 20_000); reply(first, 4, 21_000, 'error');    // failed
+            ask(first, 5, 22_000); reply(first, 99, 22_500);            // another id's reply is not its own
+            ask(first, 6, 23_000, 'init'); reply(first, 6, 23_001);     // not a decode
+            const snap = freezeMarkerObserverInPage('mo-1')!;
+            reply(first, 5, 24_000);                             // after the window closed
+            expect(freezeMarkerObserverInPage('mo-1')).toEqual(snap);
+            expect(decodeTimingSignal(snap, at(1.5))).toEqual({ liveDecodesCompleted: 3, liveDecodeMedianMs: 4000, liveDecodeMaxMs: 4500, liveDecodesUnmatched: 2 });
+            expect(JSON.stringify(snap)).not.toMatch(/private-/);
+            expect(first.sent).toHaveLength(6);
+            expect(first.sent[1]).toEqual([{ id: 2, type: 'transcribe', audio: 'private-audio' }, ['transfer']]);
+            expect(FakeWorker.prototype.postMessage).toBe(original);
+        });
+    it('reports no decode as none, not as fast, and reports nothing when it was not asked to time', () => {
+        armTiming();
+        expect(decodeTimingSignal(freezeMarkerObserverInPage('mo-1')!, INVOKED)).toEqual({ liveDecodesCompleted: 0, liveDecodeMedianMs: null, liveDecodeMaxMs: null, liveDecodesUnmatched: 0 });
+        armTiming(armMarkerObserverInPage, false);
+        expect(FakeWorker.prototype.postMessage).toBe(original);
+        expect(decodeTimingSignal(freezeMarkerObserverInPage('mo-1')!, INVOKED)).toEqual({});
+        armTiming();
+        expect(disposeMarkerObserverInPage('mo-1')).toBe(true);
+        expect(FakeWorker.prototype.postMessage).toBe(original);
+    });
+    it('is evidence on the timing row only: the verdict is settled without it', () => {
+        const src = readFileSync(`${__dirname}/../live/helpers/rwtFocusPointsJourney.ts`, 'utf8');
+        expect(src.match(/decodeTimingSignal\(/g)).toHaveLength(1);
+        expect(src).toMatch(/const status = markerTimingStatus\(verdicts\);[\s\S]{0,1800}\.\.\.decodeTimingSignal\(sealed, origin\)/);
     });
 });

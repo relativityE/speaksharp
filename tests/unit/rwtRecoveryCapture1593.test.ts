@@ -581,7 +581,7 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
     const bound = (a: ReturnType<SessionCreateBinding['binding']>, b: ReturnType<SessionCreateBinding['binding']>) => ({ binding: (p: string) => (p === 'A' ? a : b) });
     const A = { state: 'observed', sessionId: 'left', leaseId: L1 } as const;
     const B = { state: 'observed', sessionId: 'next', leaseId: L2 } as const;
-    const run = (c = captures(), creations = bound(A, B), after = afterSave()) => recoveryFenceRow(creations, c, after, observed('next'), 'run', U);
+    const run = (c = captures(), creations = bound(A, B), after = afterSave(), released = true) => recoveryFenceRow(creations, c, after, observed('next'), 'run', U, released);
 
     it('passes the bound permanently displaced take through the accepted oracle', () => {
         expect(run()).toMatchObject({ status: 'PASS', evidence: { bindingA: 'observed', bindingB: 'observed', duplicateObserved: false } });
@@ -661,6 +661,47 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
         // the same reader with the fields PRESENT passes, so the HOLD is the missing observation, not the fixture
         const { db: whole } = fakeDb(() => ({ data: [fenced, next], error: null, count: 2 }), () => ({ data: null, error: null }));
         expect(run(captures(), bound(A, B), await readSnapshot(whole, 'run', U)).status).toBe('PASS');
+    });
+
+    it('the next take passes only once the server confirmed releasing its own lease; a lease that remains still FAILs', () => {
+        expect(run(captures(), bound(A, B), afterSave(), false)).toMatchObject({ status: 'HOLD', evidence: { successorReleased: false } });
+        for (const released of [true, false]) {
+            const held = afterSave(); held.snapshot.authority = observed({ user_id: U, lease_id: L2, state: 'recording' });
+            expect(run(captures(), bound(A, B), held, released)).toMatchObject({ status: 'FAIL', detail: 'recording authority remains after save' });
+            const unread = afterSave(); unread.snapshot.authority = { state: 'unavailable' };
+            expect(run(captures(), bound(A, B), unread, released).status).toBe('HOLD');
+        }
+    });
+
+    it('counts a release only from the server\'s own yes for the exact lease of that take, however late', async () => {
+        const release = (lease: string | null, answer: unknown, ok = true, url = `${ORIGIN}/rest/v1/rpc/release_recording_lease`): BindingRequest => ({
+            url: () => url, method: () => 'POST', postDataJSON: () => (lease === null ? null : { p_lease_id: lease }),
+            response: async () => { if (answer instanceof Error) throw answer; return { ok: () => ok, json: async () => answer }; },
+        });
+        const listening = async () => {
+            const page = fakePage(); const b = new SessionCreateBinding(ORIGIN, () => U); b.attach(page); b.arm('B');
+            const n = rpc(L2); page.emit(n.request); await n.created(created('next', L2)); b.arm(null);
+            return { page, b };
+        };
+        const refused: [string, BindingRequest][] = [
+            ['another lease', release(L1, { released: true })], ['a no', release(L2, { released: false })],
+            ['no body', release(L2, null)], ['a failed status', release(L2, { released: true }, false)],
+            ['a lost answer', release(L2, new Error('closed'))], ['an unnamed lease', release(null, { released: true })],
+            ['another origin', release(L2, { released: true }, true, 'https://elsewhere.example/rest/v1/rpc/release_recording_lease')],
+        ];
+        const counted: string[] = [];
+        for (const [name, request] of refused) {
+            const { page, b } = await listening(); page.emit(request); await flushExchange();
+            if (await b.awaitRelease('B', 20, 5)) counted.push(name);
+        }
+        expect(counted).toEqual([]);
+        // The answer arrives after the saved marker, with no phase armed: the wait sees it and stops at once.
+        const { page, b } = await listening();
+        const waited = b.awaitRelease('B', 5_000, 5);
+        setTimeout(() => page.emit(release(L2, { released: true })), 30);
+        expect(await waited).toBe(true);
+        // A take whose creation was never bound has no lease to confirm.
+        expect(await b.awaitRelease('A', 20, 5)).toBe(false);
     });
 
     it('carries only states and counts to the receipt, never an identity', () => {

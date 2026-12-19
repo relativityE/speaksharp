@@ -147,7 +147,10 @@ module.exports = { NIGHTLY_RUN_INVENTORY_DIAGNOSTIC_TARGET, INVENTORY_FORBIDDEN_
 
 /* c8 ignore start */
 if (require.main === module) {
-    runClaimPreflight().then((result) => {
+    // Only a reviewed pin turns this step into the Private proof account lookup; with none, the nightly claim is read as always.
+    const lookup = require('./private-proof-lookup.cjs');
+    const preflight = lookup.PRIVATE_PROOF_LOOKUP_TARGET === null ? runClaimPreflight : lookup.runLookupPreflight;
+    preflight().then((result) => {
         console.log(`NIGHTLY_RUN_INVENTORY_CLAIM ${result.reason}`);
         process.exit(result.ok ? 0 : 1);
     }, () => {

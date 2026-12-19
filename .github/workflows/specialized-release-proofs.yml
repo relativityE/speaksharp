@@ -29,6 +29,11 @@ on:
         type: choice
         default: all
         options: [all, custom-words, stripe-webhook-readiness, stripe-checkout-readiness, stripe-billing-portal-readiness, stripe-paid-soft-launch-runtime, stripe-price-audit]
+      skip_existing_account_smoke:
+        description: 'private-recording-proof only: leave out the shared existing-account sign-in smoke, so the run uses its own temporary account alone'
+        required: false
+        default: false
+        type: boolean
       zero_hf_audit:
         description: 'Require same-origin model requests in the explicitly selected live matrix'
         required: false
@@ -95,10 +100,11 @@ jobs:
       contents: read
     concurrency:
       group: private-recording-proof-${{ github.ref }}
-      cancel-in-progress: true
+      # A second dispatch waits: cancelling a running proof would end it before it deletes its own temporary account.
+      cancel-in-progress: false
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       # #1151 P1.5(new): default-branch authority — a selectable feature-branch workflow must NEVER become
       # production-proof authority. Fail closed (exit 1, not a silent skip) unless dispatched from main.
@@ -141,6 +147,7 @@ jobs:
       # Post-release existing-account sign-in smoke, bound to the SAME release under test (expect_sha): the ordinary
       # /practice landing, the rendered account, and the page's own release must equal expect_sha (fail closed).
       - name: Run existing-account sign-in smoke (bound to expect_sha)
+        if: ${{ !inputs.skip_existing_account_smoke }}
         env:
           VITE_USE_LIVE_DB: 'true'
           VITE_SKIP_MSW: 'true'

@@ -140,7 +140,14 @@ function bindingFailureKind(e, detail) {
     return kinds.size > 1 ? 'binding-multiple-violations' : kinds.values().next().value;
 }
 
+// J6 (run 50514741032): which of G0's own bounded waits ran out, on its HOLD only (rwtOneInstance.ts G0Wait).
+const G0_WAITS = new Set(['g0-body-timeout', 'g0-settle-timeout', 'g0-page-read-timeout']);
+
 function observedFailureKind(row, raw) {
+    if (row.verdict === 'HOLD' && row.step === G0_ROW) {
+        const held = raw.filter(x => x?.step === row.step);
+        return held.length === 1 && held[0].verdict === 'HOLD' && G0_WAITS.has(held[0].evidence?.g0Wait) ? held[0].evidence.g0Wait : null;
+    }
     if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', G0_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;

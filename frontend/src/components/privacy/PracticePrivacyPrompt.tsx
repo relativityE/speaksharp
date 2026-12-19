@@ -50,8 +50,8 @@ const Option: React.FC<OptionProps> = ({ testId, title, consequence, selected, u
 );
 
 interface PracticePrivacyPromptProps {
-  /** The owner already has saved practice (S2 copy): their past data is left as it is. */
-  returning: boolean;
+  /** The owner already has saved practice (S2 copy): their past data is left as it is. Null while that is not known: neutral words. */
+  returning: boolean | null;
 }
 
 export const PracticePrivacyPrompt: React.FC<PracticePrivacyPromptProps> = ({ returning }) => {
@@ -95,10 +95,10 @@ export const PracticePrivacyPrompt: React.FC<PracticePrivacyPromptProps> = ({ re
   };
 
   return (
-    <Card className="mb-6" data-testid="practice-privacy-prompt" data-variant={returning ? 'returning' : 'new'}>
+    <Card className="mb-6" data-testid="practice-privacy-prompt" data-variant={returning === null ? 'neutral' : returning ? 'returning' : 'new'}>
       <CardHeader>
         <CardTitle className="text-[21px] font-extrabold">
-          {returning ? PRIVACY_PROMPT_COPY.returningTitle : PRIVACY_PROMPT_COPY.newTitle}
+          {returning === false ? PRIVACY_PROMPT_COPY.newTitle : PRIVACY_PROMPT_COPY.returningTitle}
         </CardTitle>
         <CardDescription className="text-[15px]">
           {returning ? PRIVACY_PROMPT_COPY.returningIntro : PRIVACY_PROMPT_COPY.newIntro}

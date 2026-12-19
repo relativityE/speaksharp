@@ -46,6 +46,9 @@ import { PracticePrivacyPrompt } from '@/components/privacy/PracticePrivacyPromp
 import { PrivacyUnavailableNotice } from '@/components/privacy/PrivacyUnavailableNotice';
 import { usePracticePrivacyStore } from '@/services/practicePrivacy';
 
+/** How long the privacy prompt waits for recent practice, which only picks its wording, before it asks in neutral words. */
+const PRIVACY_PROMPT_WAIT_MS = 3_000;
+
 export default function PracticePage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -60,7 +63,18 @@ export default function PracticePage() {
   // #1835: an owner with no recorded privacy choice is asked here, on their next Practice visit. Until they answer, saving
   // and coaching stay off. Existing users (with saved practice) get the S2 copy; past data is left as it is.
   const privacyStatus = usePracticePrivacyStore((state) => (state.ownerId === user?.id ? state.status : 'loading'));
-  const askPrivacy = isAuthed && privacyStatus === 'unknown' && !recentLoading;
+  const ownerId = user?.id ?? null;
+  const needsChoice = ownerId !== null && privacyStatus === 'unknown';
+  // Once this owner may be asked, they stay asked: a later read of recent practice neither hides the prompt nor clears an answer.
+  const [askReadyFor, setAskReadyFor] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!needsChoice) return undefined;
+    if (!recentLoading) { setAskReadyFor(ownerId); return undefined; }
+    const timer = setTimeout(() => setAskReadyFor(ownerId), PRIVACY_PROMPT_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [needsChoice, ownerId, recentLoading]);
+  const askPrivacy = needsChoice && (!recentLoading || askReadyFor === ownerId);
+  const hasPractice = lastSession ? true : recentLoading || recentError ? null : false;
   // #1093: the streak is now server-authoritative (get_practice_streak, #1098) — NOT the dead
   // check-usage-limit.streak_count and NOT a localStorage guess. Keyed by user id with stale-response
   // protection; the chip is always visible (loading → skeleton, else a settled label).
@@ -149,12 +163,12 @@ export default function PracticePage() {
        so there is no hero, no tagline and no marketing copy: a question, and two answers. */
     return (
       // App.tsx owns the single <main id="main-content"> landmark; this is a plain content container.
-      <div className="practice-root ss-landing-canvas min-h-screen font-sans antialiased" data-testid="practice-root">
+      <div className="practice-root ss-landing-canvas min-h-screen font-sans antialiased" data-testid="practice-root" data-privacy-status={privacyStatus}>
         <div className="practice-content">
           {/* Clears the fixed header and lines up with the content below; takes no space while there is nothing to say. */}
           <div className="ss-home-notices mx-auto max-w-[1100px] px-5 sm:px-8">
             <PrivacyUnavailableNotice />
-            {askPrivacy && <PracticePrivacyPrompt returning={Boolean(lastSession)} />}
+            {askPrivacy && <PracticePrivacyPrompt key={ownerId} returning={hasPractice} />}
           </div>
           <AuthenticatedHome
             lastSession={lastSession}

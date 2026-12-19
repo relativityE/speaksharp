@@ -232,8 +232,12 @@ describe('#1882 consent — settled on the Practice page before any take', () =>
         const existing = { rows: [{ user_id: OWNER, transcript_save: true, ai_coaching: false, consent_version: 1 }] };
         await expect(settlePracticeConsent({ page: noop, client: clientOf(existing), ownerId: OWNER, migrationFiles: listing, mode: 'save_off' }))
             .rejects.toThrow(/choice_already_recorded/);
-        await expect(settlePracticeConsent({ page: promptPage(() => undefined, false).page, client: clientOf({ rows: [] }), ownerId: OWNER, migrationFiles: listing, mode: 'save_on' }))
-            .rejects.toThrow(/prompt_not_shown/);
+        for (const [status, reason] of [['unavailable', 'prompt_unavailable'], ['loading', 'prompt_still_loading'], ['unknown', 'prompt_absent'], [null, 'prompt_absent']] as const) {
+            const hidden = promptPage(() => undefined, false).page;
+            const page = { ...hidden, getByTestId: (id: string) => (id === 'practice-root' ? { getAttribute: async () => status } : hidden.getByTestId(id)) } as unknown as typeof hidden;
+            await expect(settlePracticeConsent({ page, client: clientOf({ rows: [] }), ownerId: OWNER, migrationFiles: listing, mode: 'save_on' }))
+                .rejects.toThrow(`HOLD practice consent: ${reason}`);
+        }
         await expect(settlePracticeConsent({ page: noop, client: clientOf({ rows: [] }), ownerId: OWNER, migrationFiles: listing, mode: 'save_on' }))
             .rejects.toThrow(/choice_missing/);
         const wrong = { rows: [] as Array<Record<string, unknown>> };

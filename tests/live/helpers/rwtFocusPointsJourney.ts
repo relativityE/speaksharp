@@ -97,7 +97,7 @@ import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
     LIVE_MARKER_MAX_AFTER_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    lateMarkerBands, markerTimingStatus, markerFallbackNote, focusDeliverySignal, type FocusDetectCounters, type MarkerObserverSnapshot,
+    lateMarkerBands, markerTimingStatus, markerFallbackNote, focusDeliverySignal, decodeTimingSignal, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
 import { JourneyFeedbackFence } from './feedbackFence';
@@ -790,7 +790,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         invokedAtMs: binding.invokedAtMs, armedAtMs: sealed.armedAtMs, frozenAtMs: sealed.frozenAtMs ?? 'none',
                         boundsMs: sealed.observations.map((o) => `${o.point}:${o.status}:${o.afterMs - origin}..${o.observedAtMs - origin}`).join(','),
                         observations: sealed.observations.length, railGenerations: sealed.railGenerations, rejected: sealed.rejected.length, polledFirstSec,
-                        ...focusDetectEvidence, ...focusDeliverySignal(sealed, origin), markerFallback: markerFallbackNote(focusDetect, status === 'PASS'),
+                        ...focusDetectEvidence, ...focusDeliverySignal(sealed, origin), ...decodeTimingSignal(sealed, origin), markerFallback: markerFallbackNote(focusDetect, status === 'PASS'),
                         pendingSeenMs: (sealed.pendingSeenAtMs ?? []).map((t) => (t === null ? 'none' : String(t - origin))).join(',') });
             }
             // Runbook v12: red "Not detected" is a FINAL, after-Stop verdict only — never during speech.
