@@ -1,3 +1,5 @@
+import type { NightlyRunInventoryTarget } from './nightly-run-inventory-record.cjs';
+export const NIGHTLY_RUN_INVENTORY_DIAGNOSTIC_TARGET: NightlyRunInventoryTarget;
 export type ClaimRun = { runId: string; attempt: string; sha: string };
 export type ClaimVerdict = { ok: true; claim: Record<string, unknown> } | { ok: false; reason: string };
 export const RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA: 'speaksharp-nightly-run-inventory-claim/v1';

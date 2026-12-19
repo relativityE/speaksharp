@@ -3,6 +3,7 @@ const {isDeepStrictEqual}=require('node:util');
 const {ALL_LEGS,JOURNEY_IDS}=require('./journey-plan.cjs');
 const {REQUIRED}=require('./schedule-node-contract.cjs');
 const {verifyPlan,reconcile}=require('./test-selection.cjs');
+const {cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const VERDICTS=new Set(['PASS','FAIL','HOLD']);
 const SCOPES=new Set(['deployed-product','stripe-test-mode-sandbox']);
@@ -229,6 +230,12 @@ function renderHostedNightlySummary(report){
         ...journeys.map(j=>`| ${j.journey} | ${j.plannedOutcome} | ${j.plannedExecuted}/${j.required} |`),
         '', '### J1.e — trial expires during a take',
         ...details.map(([key,label])=>`- ${label}: ${['PASS','FAIL'].includes(trial?.[key])?trial[key]:'NOT RUN'}`),
+        ...[['crossing','Expiry crossing'],['freshSignIn','Fresh sign-in']].flatMap(([key,label])=>{
+            const status=trialObservedStatus(trial?.observedProduct?.[key]);
+            return status?['- '+label+' observation (diagnostic only): '+status]:[];
+        }),
+        ...(trial?.attempted&&trial.crossing==='NOT RUN'?['- Browser run attempted; expiry crossing did not qualify.']:[]),
+        ...(trial?.cleanup==='FAIL'?[`- Cleanup failure phase: ${cleanupPhase(trial.cleanupFailurePhase)}`]:[]),
         ...(trial?.observedCopy&&trial.subscribeBeforeWall==='FAIL'?[`- Observed copy: “${trial.observedCopy}”`]:[]),
         ...(report.supplemental?.closedTabRetention?['','### J5.c — isolated checks on the disposable stack (separate evidence; the J5.c row is not changed)',
             ...report.supplemental.closedTabRetention.map(c=>`- ${RETENTION_LABEL[c.check]??'Unknown check'}: ${c.outcome}`),

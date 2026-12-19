@@ -163,6 +163,32 @@ test('J1.e records generic copy as FAIL and unreached assertions as NOT RUN',asy
     const {renderHostedNightlySummary}=require('../hosted-nightly-report.cjs');
     assert.match(renderHostedNightlySummary(v),/Subscribe message before payment wall: FAIL/);
     assert.match(renderHostedNightlySummary(v),/Payment wall after sign-in: NOT RUN/);
+    const {cleanupReceiptPhase}=require('../leg-proof.cjs');
+    const {trialExitCode}=require('../hosted-trial-browser-cli.cjs');
+    const secret='provider error token=secret-shaped@example.test';
+    assert.equal(cleanupReceiptPhase({verdict:'FAIL',evidence:{failureStep:'residue_query:sessions'}}),'residue_query');
+    assert.equal(cleanupReceiptPhase({verdict:'FAIL',detail:secret,evidence:{failureStep:secret}}),'unknown');
+    assert.equal(cleanupReceiptPhase({verdict:'PASS',evidence:{failureStep:'delete_user'}}),null);
+    for(const [phase,expected] of [['delete_user','delete_user'],[secret,'unknown']]){
+        const disposition={binding,admitted:true,executed:true,stop:true,cleanupVerified:false,cleanupFailurePhase:phase,
+            observedProduct:{crossing:'PASS',freshSignIn:secret},
+            rows:{crossing:'NOT RUN',openSession:'NOT RUN',freshSignIn:'NOT RUN',cleanup:'FAIL'}};
+        await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',disposition);
+        const out=await reportFromHostedArtifacts({root:f.root,binding});
+        assert.equal(out.supplemental.trialBrowser.attempted,true);
+        assert.equal(out.supplemental.trialBrowser.cleanupFailurePhase,expected);
+        assert.equal(out.supplemental.trialBrowser.cleanupVerified,false);
+        assert.deepEqual(out.supplemental.trialBrowser.observedProduct,{crossing:'PASS',freshSignIn:null});
+        assert.equal(out.supplemental.trialBrowser.crossing,'NOT RUN');
+        assert.equal(out.plannedExecution.deployed.executed,0);
+        assert.equal(trialExitCode(disposition),78);
+        const summary=renderHostedNightlySummary(out);
+        assert.match(summary,/Browser run attempted; expiry crossing did not qualify/);
+        assert.ok(summary.includes('Cleanup failure phase: '+expected));
+        assert.match(summary,/Expiry crossing observation \(diagnostic only\): PASS/);
+        assert.doesNotMatch(summary,/Fresh sign-in observation/);
+        assert.ok(!summary.includes(secret)&&!JSON.stringify(out).includes(secret));
+    }
 });
 test('#10: a non-PASS J8 leg names its first fixed reason label; free text and unknown labels never reach the report',async t=>{
     const {J8_REASON_CODES}=require('../j8-receipt-mapping.cjs');

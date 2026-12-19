@@ -11,6 +11,7 @@ const out=reason=>({admitted:false,executed:false,stop:true,reason});
 const SUITE='nightly-trial-expiry-crossing';
 const SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
 const SELECTOR='J1[.]e: an owned take spans expiry and a fresh login sees the wall$';
+const {cleanupReceiptPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const runQuiet=spawnRunner({stderr:'ignore'});
 
 /** Starts the reviewed UI, expiry and new-start/new-save checks. No provider calls. */
@@ -59,7 +60,18 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         if(raw.suite!==SUITE||raw.release!==auth.binding.servedSha||!Array.isArray(raw.rows)||
             !raw.rows.some(row=>row.step==='receipt content-free'&&row.verdict==='PASS'))return out('trial-receipt-binding-unverified');
         const get=label=>raw.rows.find(row=>row.step===label)?.verdict;
-        const cleanupVerified=get('run-owned cleanup')==='PASS';
+        const observe=label=>{
+            const matches=raw.rows.filter(row=>row.step===label);
+            return matches.length===1?trialObservedStatus(matches[0].evidence?.observedStatus):null;
+        };
+        const observedProduct={
+            crossing:observe('J1.e: same take saved after expiry'),
+            freshSignIn:observe('J1.e: payment wall after fresh sign-in'),
+        };
+        const cleanupRows=raw.rows.filter(row=>row.step==='run-owned cleanup');
+        const cleanupRow=cleanupRows.length===1?cleanupRows[0]:null;
+        const cleanupVerified=cleanupRow?.verdict==='PASS';
+        const failurePhase=cleanupReceiptPhase(cleanupRow);
         const browser={
             crossing:get('J1.e: same take saved after expiry'),
             openSession:get('J1.e: payment wall in the open session'),
@@ -70,7 +82,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
             coachingRefusal:get('J1.e: server refuses coaching'),
             subscribeBeforeWall:get('J1.e: subscribe message before wall'),
             accountActions:get('J1.e: billing deletion and sign-out available'),
-            cleanup:get('run-owned cleanup'),
+            cleanup:cleanupRow?.verdict,
         };
         const knownCopy=[
             'Your account cannot request a new review right now. Your saved session is unchanged.',
@@ -83,7 +95,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'NOT RUN']));
         const executed=Object.values(rows).some(v=>v!=='NOT RUN');
         return {admitted:true,executed,browserObserved:executed,binding:auth.binding,
-            stop:!cleanupVerified,cleanupVerified,rows,observedCopy,
+            stop:!cleanupVerified,cleanupVerified,rows,observedCopy,observedProduct,cleanupFailurePhase:failurePhase,
             reason:cleanupVerified?'trial-browser-and-new-work-checks':'trial-run-owned-cleanup-unproven'};
     }catch{return out('trial-browser-runtime-unreadable');}
 }

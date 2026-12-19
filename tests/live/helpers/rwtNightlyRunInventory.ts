@@ -377,14 +377,14 @@ export const runInventoryTokenVerdict = (env: Record<string, string | undefined>
  * GitHub token reaches the step that holds the Production credential). The receipt must be exactly this run's — same run,
  * first attempt, same commit — and its claim exactly the pinned occurrence. Never throws: anything else is a fixed reason.
  */
-export function readRunInventoryClaim(file: string, run: { runId: string; attempt: string; sha: string }): ClaimVerdict {
+export function readRunInventoryClaim(file: string, run: { runId: string; attempt: string; sha: string }, target?: RunInventoryTarget): ClaimVerdict {
     let text = '';
     try {
         if (file !== '') text = fs.readFileSync(file, 'utf8');
     } catch {
         text = '';
     }
-    return verifyClaimReceipt(text, run);
+    return verifyClaimReceipt(text, run, target);
 }
 
 /** An inventory with no credentials read nothing, so it FAILS: a skip could be mistaken for a run that found nothing. */

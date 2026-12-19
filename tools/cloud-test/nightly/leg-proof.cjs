@@ -17,6 +17,18 @@ const RUN=/^[1-9]\d{0,15}$/;
 const KINDS=Object.freeze(['ordinary','coaching','trial','sandbox-billing','sandbox-deletion']);
 const SANDBOX_SCHEMA=Object.freeze({'sandbox-billing':'billing-local-stack-combined/v4','sandbox-deletion':'account-deletion-combined/v1'});
 
+// Only literal phases can leave the receipt reader. Never publish a table suffix or error text.
+const CLEANUP_PHASES=new Set(['get_user','recovery_list_users','uid_email_disagreement','non_run_owned',
+    'run_binding_mismatch','no_admin','settle_takes','delete_user_unsettled_take','delete_user','post_delete_verify',
+    'pre_delete','save_journal_claim','save_journal_resume','save_journal_delete','save_journal_sweep',
+    'residue_query','residue_found','residue_unproven','unknown']);
+const TABLE_PHASE=/^(pre_delete|save_journal_claim|save_journal_resume|save_journal_delete|save_journal_sweep|residue_query|residue_found|residue_unproven):[a-z_]{1,64}$/;
+const cleanupPhase=(v,{receipt=false}={})=>CLEANUP_PHASES.has(v)?v:
+    receipt&&typeof v==='string'?(TABLE_PHASE.exec(v)?.[1]??'unknown'):'unknown';
+// Diagnostic observation, not a qualified verdict or evidence of cleanup.
+const trialObservedStatus=v=>['PASS','FAIL','HOLD'].includes(v)?v:null;
+const cleanupReceiptPhase=row=>row?.verdict==='FAIL'?cleanupPhase(row.evidence?.failureStep,{receipt:true}):null;
+
 /** Per-kind cleanup predicates over an already parsed disposition. The report CLI uses these too. */
 const cleanupProven=Object.freeze({
     ordinary:d=>d?.cleanup==='verified',
@@ -103,4 +115,4 @@ function legProof({kind,binding,testStep,bytes}={}){
     }
 }
 
-module.exports={legProof,cleanupProven,KINDS};
+module.exports={legProof,cleanupProven,KINDS,cleanupPhase,cleanupReceiptPhase,trialObservedStatus};
