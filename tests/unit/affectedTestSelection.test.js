@@ -158,6 +158,7 @@ describe('proof traces are only reused while their sources are unchanged', () =>
     const files = { 'tests/a.test.js': 'test body', 'src/dep.ts': 'v1', 'fixtures/data.json': '{}', 'fixtures/one.json': '1' };
     const io = {
         readBytes: (path) => (path in files ? Buffer.from(files[path]) : null),
+        kindOf: (path) => (path in files ? 'file' : Object.keys(files).some((f) => f.startsWith(`${path}/`)) ? 'directory' : null),
         listDir: (dir) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`)).map((f) => f.slice(dir.length + 1)).sort(),
     };
     const summary = { test: 'tests/a.test.js', exitCode: 0, parser: TRACE_PARSER, unresolved: [], reads: ['src/dep.ts', 'tests/a.test.js'], execs: [], probes: ['fixtures/data.json', 'fixtures/missing.json'], lists: ['fixtures'] };
@@ -198,7 +199,9 @@ describe('proof traces place every path by the fd or cwd it was relative to (str
     ].join('\n');
     const fileSet = () => ({ [T]: 'test', 'tests/fx/A/fixture.json': 'A1', 'tests/fx/B/fixture.json': 'B1', 'fixture.json': 'root1' });
     const ioFor = (files) => ({
-        readBytes: (path) => (path in files ? Buffer.from(files[path]) : null),
+        // As the real reader does: a directory is present, with a fixed marker for bytes.
+        readBytes: (path) => (path in files ? Buffer.from(files[path]) : ioFor(files).kindOf(path) ? Buffer.from('<directory>') : null),
+        kindOf: (path) => (path in files ? 'file' : Object.keys(files).some((f) => f.startsWith(`${path}/`)) ? 'directory' : null),
         listDir: (dir) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`)).map((f) => f.slice(dir.length + 1)).sort(),
     });
     const record = (traceText, files) => {
@@ -230,6 +233,19 @@ describe('proof traces place every path by the fd or cwd it was relative to (str
         files['tests/fx/B/fixture.json'] = 'B2';
         files['fixture.json'] = 'root2';
         expect(staleTraces([recorded], ioFor(files))).toEqual([]);
+    });
+
+    it('a probed file replaced by a directory of the same name makes the trace stale; an edit to it does not', () => {
+        // retentionPolicyScan asks isDirectory() of every entry: a new directory is one it would have walked into.
+        const probe = '100 statx(AT_FDCWD</repo>, "/repo/tests/fx/notes.txt", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL, stx_mode=S_IFREG|0644, ...}) = 0';
+        const files = { ...fileSet(), 'tests/fx/notes.txt': 'notes' };
+        const recorded = record(probe, files);
+        expect([recorded.unresolved, recorded.probes]).toEqual([[], ['tests/fx/notes.txt']]);
+        files['tests/fx/notes.txt'] = 'edited';
+        expect(staleTraces([recorded], ioFor(files))).toEqual([]);
+        delete files['tests/fx/notes.txt'];
+        files['tests/fx/notes.txt/source.sql'] = 'never read by the recorded run';
+        expect(staleTraces([recorded], ioFor(files))).toEqual([T]);
     });
 
     it('refuses reuse when a relative path names an fd the trace did not decorate', () => {

@@ -365,15 +365,16 @@ export function summariseTrace(traceText, { root, test }) {
 
 /**
  * Identity of the sources one proof trace observed, so a saved trace is reused only while they are unchanged.
- * Read and executed files count by content (the test file always does), probed paths by existence (a probe that
- * starts to find its file can add a read), and listed directories by their entry names (a new file can join a glob).
- * `io.readBytes(path)` returns a Buffer or null; `io.listDir(dir)` returns entry names or null.
+ * Read and executed files count by content (the test file always does), probed paths by being absent, a file or
+ * a directory (a probe that starts to find its path, or finds a directory where a file was, can add a read), and listed
+ * directories by their entry names (a new file can join a glob). `io.readBytes(path)` returns a Buffer or null;
+ * `io.kindOf(path)` returns 'file', 'directory', 'other' or null; `io.listDir(dir)` returns entry names or null.
  */
 export function traceFingerprint(summary, io) {
     const hash = createHash('sha256');
     const add = (tag, path, value) => hash.update(`${tag}\0${path}\0`).update(value ?? '\u0000missing').update('\0');
     for (const path of [...new Set([summary.test, ...(summary.reads || []), ...(summary.execs || [])])].sort()) add('content', path, io.readBytes(path));
-    for (const path of [...(summary.probes || [])].sort()) add('exists', path, io.readBytes(path) === null ? '0' : '1');
+    for (const path of [...(summary.probes || [])].sort()) add('kind', path, io.kindOf(path));
     for (const dir of [...(summary.lists || [])].sort()) add('entries', dir, JSON.stringify(io.listDir(dir)));
     if (summary.index) add('entries', '.git/index', JSON.stringify(io.tracked?.() ?? null));
     return hash.digest('hex');

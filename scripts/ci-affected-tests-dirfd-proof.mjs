@@ -69,6 +69,7 @@ const traceText = readFileSync(raw, 'utf8');
 
 const io = {
     readBytes: (path) => { try { return statSync(join(root, path)).isFile() ? readFileSync(join(root, path)) : Buffer.from('<directory>'); } catch { return null; } },
+    kindOf: (path) => { try { const s = statSync(join(root, path)); return s.isFile() ? 'file' : s.isDirectory() ? 'directory' : 'other'; } catch { return null; } },
     listDir: (path) => { try { return readdirSync(join(root, path)).sort(); } catch { return null; } },
 };
 const traced = { ...summariseTrace(traceText, { root, test }), exitCode: run.status };
