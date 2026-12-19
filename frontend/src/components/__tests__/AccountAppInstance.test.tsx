@@ -155,8 +155,9 @@ describe('account-wide app admission', () => {
         ['handoff RPC missing after a successful release', 'handoff', { code: 'PGRST202', message: 'not found' }, false],
         ['release refused (stale predecessor)', 'release', null, false],
         ['handoff refused (late or wrong predecessor)', 'handoff', null, false],
-        ['handoff transport error', 'handoff', { code: 'PGRST301', message: 'timeout' }, false],
-    ] as const)('successor with a %s', async (_label, step, failure, legacy) => {
+        // Not an answer: still refused and nothing is closed, but the page says it could not confirm, and asks again.
+        ['handoff transport error', 'handoff', { code: 'PGRST301', message: 'timeout' }, false, /couldn’t confirm this is your only open instance/],
+    ] as const)('successor with a %s', async (_label, step, failure, legacy, refusal: string | RegExp = APP_INSTANCE_OCCUPIED_MESSAGE) => {
         const key = 'speaksharp:abandoned-signin-open';
         const server = serverModel();
         let oldDocumentGone = false;
@@ -179,7 +180,7 @@ describe('account-wide app admission', () => {
                 : base(operation, args as { p_instance_id: string })));
             vi.mocked(getSupabaseClient).mockReturnValue(documentClient(newRpc));
             render(<AccountAppInstance><span>reloaded document</span></AccountAppInstance>);
-            await screen.findByText(legacy ? 'reloaded document' : APP_INSTANCE_OCCUPIED_MESSAGE);
+            await screen.findByText(legacy ? 'reloaded document' : refusal);
             const operations = newRpc.mock.calls.map(([operation]) => operation);
             // Legacy: #2207's close then one retry of this open, and this document holds the slot. Otherwise: nothing is
             // closed, the old instance still holds the slot, and this document stays refused.
@@ -237,7 +238,7 @@ describe('account-wide app admission', () => {
         }
     });
 
-    it.each(['copied note while another document holds', 'expired note', 'refused close (fresh recording)'] as const)(
+    it.each(['copied note while another document holds', 'expired note', 'note whose first attempts ran out', 'refused close (fresh recording)'] as const)(
         'leaves the current holder untouched with a %s',
         async (kind) => {
             const key = 'speaksharp:abandoned-signin-open';
@@ -253,21 +254,31 @@ describe('account-wide app admission', () => {
             const refuseClose = kind === 'refused close (fresh recording)';
             const base = server.rpc(() => false);
             // A fresh recording refuses every server step that could free or move the slot.
-            const rpc = vi.fn(async (operation: string, args: { p_instance_id: string }) =>
-                refuseClose && ['close_app_instance', 'release_app_instance', 'handoff_app_instance'].includes(operation)
-                    ? { data: false, error: null } : base(operation, args));
+            // The note is for the first attempts only: an open that fails, then is refused 13 s later, no longer uses it.
+            const ranOut = kind === 'note whose first attempts ran out';
+            const startedAt = Date.now();
+            const clock = vi.spyOn(Date, 'now');
+            const rpc = vi.fn(async (operation: string, args: { p_instance_id: string }) => {
+                if (ranOut && rpc.mock.calls.length === 1) {
+                    clock.mockReturnValue(startedAt + 13_000);
+                    return { data: null, error: { code: 'PGRST301' } };
+                }
+                return refuseClose && ['close_app_instance', 'release_app_instance', 'handoff_app_instance'].includes(operation)
+                    ? { data: false, error: null } : base(operation, args);
+            });
             try {
                 vi.mocked(getSupabaseClient).mockReturnValue(documentClient(rpc));
                 render(<AccountAppInstance><span>reloaded document</span></AccountAppInstance>);
-                await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE);
+                await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE, {}, { timeout: 2_500 });
                 expect(screen.queryByText('reloaded document')).toBeNull();
                 expect(server.holder()).toBe(holderBefore);
                 // J6: on the new schema nothing is ever closed; the note's instance is only asked to release, and a
                 // refusal there leaves the holder exactly as it was (no handoff, no close, no second open).
                 const steps = ids(rpc).filter(([operation]) => operation !== 'open_app_instance' && operation !== 'renew_app_instance');
-                expect(steps).toEqual(kind === 'expired note' ? [] : [['release_app_instance', departed]]);
+                expect(steps).toEqual(kind === 'expired note' || ranOut ? [] : [['release_app_instance', departed]]);
                 expect(sessionStorage.getItem(key)).toBeNull();
             } finally {
+                clock.mockRestore();
                 sessionStorage.removeItem(key);
             }
         },

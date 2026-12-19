@@ -82,12 +82,16 @@ describe('J1.e: sign-in document -> full /practice navigation (offline reproduct
     );
 
     it.each([
-        ['lands before B opens', 'answered'], ['lands after B opens', 'answered'],
-        // A first open the server has not answered within its budget is not a refusal: the retry still uses the note.
-        ['lands before B opens', 'unanswered'],
+        ['lands before B opens', 'none', ['open', 'release', 'handoff']],
+        ['lands after B opens', 'none', ['open']],
+        // One 2 s budget covers B's whole first attempt. Whichever step runs past it, the attempt settled nothing: the
+        // retry still uses the note. A handoff that lands late has already moved the slot, so the retry is simply admitted.
+        ['lands before B opens', 'open', ['open', 'open', 'release', 'handoff']],
+        ['lands before B opens', 'release', ['open', 'release', 'open', 'release', 'handoff']],
+        ['lands before B opens', 'handoff', ['open', 'release', 'handoff', 'open']],
     ] as const)(
-        'sign-in document still opening at pagehide, its open %s, B\'s first open %s: B is admitted and the late open never displaces it',
-        async (ordering, firstOpen) => {
+        'sign-in document still opening at pagehide, its open %s, B\'s slow step %s: B is admitted and the late open never displaces it',
+        async (ordering, slowStep, steps) => {
             const s = server();
             const perf = enteredAt('/auth/signin');
             let landA: (() => void) | undefined;
@@ -108,24 +112,21 @@ describe('J1.e: sign-in document -> full /practice navigation (offline reproduct
             // The retired document's late answer admits nothing and leaves the note for its successor.
             expect(JSON.parse(sessionStorage.getItem(NOTE) ?? 'null')).toMatchObject({ owner: USER, instance: aId });
             enteredAt('/practice');
-            let silent = firstOpen === 'unanswered';
+            let slow: string | null = `${slowStep}_app_instance`;
             const bRpc = vi.fn((op: string, args: Args) => {
-                // Answered (refused) at 2.5 s: after this page gave up on the request, before it asks again.
-                if (silent) {
-                    silent = false;
+                // Answered at 2.5 s: after this page gave up on the attempt, before it asks again.
+                if (op === slow) {
+                    slow = null;
                     return new Promise<{ data: boolean; error: null }>((r) => { setTimeout(() => r({ data: s.apply(op, args), error: null }), 2_500); });
                 }
                 return Promise.resolve({ data: s.apply(op, args), error: null });
             });
             vi.mocked(getSupabaseClient).mockReturnValue(client(bRpc));
             render(<AccountAppInstance><span>practice</span></AccountAppInstance>);
-            // Unanswered: the 2 s budget and the 1 s retry, never the predecessor's 90 s slot.
+            // A slow step costs the 2 s budget and the 1 s retry, never the predecessor's 90 s slot.
             await screen.findByText('practice', {}, { timeout: 4_500 });
-            // One takeover, only after an answered refusal; then the note is spent.
-            expect(bRpc.mock.calls.map(([op]) => op)).toEqual([
-                ...(firstOpen === 'unanswered' ? ['open_app_instance'] : []), 'open_app_instance',
-                ...(ordering === 'lands before B opens' ? ['release_app_instance', 'handoff_app_instance'] : []),
-            ]);
+            // The note is spent only once an attempt has settled.
+            expect(bRpc.mock.calls.map(([op]) => op)).toEqual(steps.map((step) => `${step}_app_instance`));
             expect(sessionStorage.getItem(NOTE)).toBeNull();
             const bId = (bRpc.mock.calls[0] as [string, Args])[1].p_instance_id!;
             if (ordering === 'lands after B opens') landA!();
