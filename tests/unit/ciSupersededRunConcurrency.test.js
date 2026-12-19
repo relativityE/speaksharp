@@ -45,6 +45,10 @@ describe.each(WORKFLOWS)('%s cancels superseded pull request runs and never main
         expect(groupKey(concurrency.group, pr('aaaa'))).toBe(groupKey(concurrency.group, pr('bbbb')));
     });
 
+    it('keeps two pull requests apart, so a push to one never cancels the other', () => {
+        expect(groupKey(concurrency.group, { ...pr('aaaa'), pr: 2083 })).not.toBe(groupKey(concurrency.group, pr('aaaa')));
+    });
+
     it('gives each push to main its own group, so a later merge cannot cancel or replace it', () => {
         expect(groupKey(concurrency.group, main('aaaa'))).not.toBe(groupKey(concurrency.group, main('bbbb')));
         expect(groupKey(concurrency.group, main('aaaa'))).not.toBe(groupKey(concurrency.group, pr('aaaa')));
