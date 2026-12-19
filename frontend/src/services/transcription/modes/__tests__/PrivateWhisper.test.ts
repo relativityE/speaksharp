@@ -110,39 +110,81 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         expect(mocks.init).not.toHaveBeenCalled();
     });
 
-    it('buffers audio and transcribes periodically', async () => {
+    it('paints first words on a short warm take and preserves the opening on cold replay', async () => {
         vi.useFakeTimers();
+        let resolveFirst!: (value: Result<string>) => void;
+        mocks.transcribe.mockReturnValueOnce(new Promise<Result<string>>((resolve) => { resolveFirst = resolve; }));
         await privateWhisper.init();
 
-        let frameCallback: ((frame: Float32Array) => void) | undefined;
-        // Mock the mic stream to capture the callback
-        const mockMic: MicStream = {
-            state: 'ready',
-            sampleRate: PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ,
-            onFrame: vi.fn((cb: (frame: Float32Array) => void) => {
-                frameCallback = cb;
+        let frame: ((audio: Float32Array) => void) | undefined;
+        const sampleRate = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
+        const poll = PRIV_STT.PROCESSING_INTERVAL_MS;
+        const samplesPerPoll = sampleRate * poll / 1000;
+        await privateWhisper.start({
+            state: 'ready', sampleRate, onFrame: vi.fn((cb: (audio: Float32Array) => void) => { frame = cb; return () => { }; }),
+            offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream(),
+        });
+        expect(frame).toBeDefined();
+        // Feed audio at real-time cadence, not a full utterance at t=0. Neither no audio nor a
+        // sub-minimum buffer earns a decode; exactly enough speech reaches the next existing poll.
+        await vi.advanceTimersByTimeAsync(poll);
+        expect(mocks.transcribe).not.toHaveBeenCalled();
+
+        let sent = 0;
+        while (sent < PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES) {
+            const count = Math.min(samplesPerPoll, PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES - sent);
+            frame?.(new Float32Array(count).fill(0.5));
+            sent += count;
+            expect(mocks.transcribe).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(poll);
+            if (sent < PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES) expect(mocks.transcribe).not.toHaveBeenCalled();
+        }
+        expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+        expect((mocks.transcribe.mock.calls[0][0] as Float32Array).length).toBe(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES);
+
+        // A slow result stays private until it exists. The next poll sees enough new speech, but
+        // may not launch a competing decode while the first one still owns the model.
+        frame?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.4));
+        await vi.advanceTimersByTimeAsync(2 * poll);
+        expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+        expect(mockCallbacks.onTranscriptUpdate).not.toHaveBeenCalled();
+
+        resolveFirst(Result.ok('Hello world'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+        expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledExactlyOnceWith({
+            transcript: { partial: 'Hello world' },
+        });
+        await privateWhisper.stop();
+
+        // New cold take: the mic replays the speech gathered while the model was loading.
+        mocks.transcribe.mockClear();
+        vi.mocked(mockCallbacks.onTranscriptUpdate).mockClear();
+        const oldest = new Float32Array(sampleRate).fill(0.2);
+        // More than the warm catch-up cap, but within the mic's 15s replay limit.
+        const newest = new Float32Array(PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES).fill(0.4);
+        mocks.transcribe.mockImplementationOnce(async (audio: Float32Array) =>
+            Result.ok(audio[0] === oldest[0] ? 'Keep the opening words' : 'These are later words'));
+        await privateWhisper.start({
+            state: 'ready', sampleRate, onFrame: vi.fn((cb: (audio: Float32Array) => void) => {
+                cb(oldest);
+                cb(newest);
                 return () => { };
             }),
-            offFrame: vi.fn(),
-            stop: vi.fn(),
-            close: vi.fn(),
-            _mediaStream: new MediaStream(),
-        };
+            offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream(),
+        });
 
-        await privateWhisper.start(mockMic);
-
-        // Verify delegation
-        expect(mockMic.onFrame).toHaveBeenCalled();
-        expect(frameCallback).toBeDefined();
-
-        // Simulate enough audio for the production batching threshold.
-        if (frameCallback) {
-            frameCallback(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5));
-        }
-
-        await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
-
-        expect(mocks.transcribe).toHaveBeenCalled();
+        expect(mocks.transcribe).not.toHaveBeenCalled();
+        expect(mockCallbacks.onTranscriptUpdate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(poll);
+        expect(mocks.transcribe).toHaveBeenCalledTimes(1);
+        const audio = mocks.transcribe.mock.calls[0][0] as Float32Array;
+        expect(audio).toHaveLength(oldest.length + newest.length);
+        expect(audio[0]).toBe(oldest[0]);
+        expect(audio[oldest.length]).toBe(newest[0]);
+        expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledExactlyOnceWith({
+            transcript: { partial: 'Keep the opening words' },
+        });
 
         await privateWhisper.stop();
         vi.useRealTimers();

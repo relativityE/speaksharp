@@ -1,17 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
-  AUDIO_ARGS, collectBenchmarkPreconditionSnapshot, selectBenchmarkMode,
+  AUDIO_ARGS, preparePrivateModelIfPrompted, selectBenchmarkMode,
   startBenchmarkRecording, stopBenchmarkRecording,
 } from './helpers/benchmark-utils';
-// The MODEL-STATE CONTROL MAP. This spec clicked `session-start-stop-button`, the combined toggle the
-// session overhaul retired — it renders on no viewport, so the download click and both recording
-// clicks had no target. `live-release-matrix` still invokes this spec, so it is migrated rather than
-// left in a known-broken ledger.
-import { MIC_CONTROL_BY_STATUS } from '../helpers/micControls';
+import { RECORDER_STOP } from '../helpers/micControls';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CANDIDATES, candidateForRuntime } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
+import { modelResponsePins } from '../../frontend/src/services/transcription/candidateAssetRequests';
+import { blockPrivateModelNetwork } from './helpers/zeroHuggingFaceAudit.mjs';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
 const privateSttConfig = JSON.parse(readFileSync(
@@ -80,6 +78,7 @@ const PRIVATE_MODEL_CASES = [
 
 test.use({
   permissions: ['microphone'],
+  serviceWorkers: 'block',
   baseURL: BASE_URL,
   launchOptions: {
     args: [
@@ -92,7 +91,7 @@ test.use({
 });
 
 test.describe.serial('Private first-start and second-start cache proof @live', () => {
-  test('Private base default plus tiny fallback load from selfhosted cache', async ({ page }) => {
+  test('Configured Private model records after reload without a model network request', async ({ page }) => {
     test.skip(!BASE_URL || !E2E_PRO_EMAIL || !E2E_PRO_PASSWORD, 'BASE_URL and Pro test credentials are required.');
     test.setTimeout(300_000);
 
@@ -120,7 +119,8 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
 
       await selectBenchmarkMode(page, 'private');
       const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
-      await preparePrivateModelIfPrompted(page);
+      const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000);
+      await waitForPrivateReady(page);
       const firstReady = await getCacheSnapshot(page);
 
       expect(isPrivateReadySnapshot(firstReady), JSON.stringify({ modelCase, firstReady })).toBe(true);
@@ -135,20 +135,31 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
       }
 
-      await startAndStopPrivateRecording(page);
+      await recordAndStopPrivateTake(page, 'private-cache-cold', coldStarted);
 
-      await page.goto(modelCase.sessionPath);
-      await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
-      await selectBenchmarkMode(page, 'private');
-      await waitForPrivateReady(page);
+      // Start blocking before a new document and its worker can initialize. The app and save API
+      // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
+      const pinnedUrls = modelResponsePins(CONFIGURED_CANDIDATE).map((pin) => new URL(pin.url, page.url()).href);
+      const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
+      let secondReady: CacheSnapshot;
+      try {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
+        await selectBenchmarkMode(page, 'private');
+        await waitForPrivateReady(page);
 
-      const secondReady = await getCacheSnapshot(page);
-      expect(observedCandidateId(secondReady), JSON.stringify({ modelCase, secondReady }))
-        .toBe(modelCase.expectedCandidateId);
-      if (modelCase.expectedV2ModelKey) {
-        expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady })).toBe(modelCase.expectedV2ModelKey);
+        secondReady = await getCacheSnapshot(page);
+        expect(observedCandidateId(secondReady), JSON.stringify({ modelCase, secondReady }))
+          .toBe(modelCase.expectedCandidateId);
+        if (modelCase.expectedV2ModelKey) {
+          expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
+            .toBe(modelCase.expectedV2ModelKey);
+        }
+        await recordAndStopPrivateTake(page, 'private-cache-warm');
+      } finally {
+        await warmNetwork.stop();
+        expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
       }
-      await startAndStopPrivateRecording(page);
       const zeroHfResult = zeroHfAudit
         ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
         : null;
@@ -161,6 +172,9 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         secondStart: secondReady,
         cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
         secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
+        warmModelRequests: warmNetwork.attemptedPaths.length,
+        coldRecordAndStopConfirmed: true,
+        warmRecordAndStopConfirmed: true,
         zeroHfAudit: zeroHfResult,
       };
 
@@ -233,28 +247,6 @@ async function clearPrivateModelStorage(page: Page) {
   });
 }
 
-async function preparePrivateModelIfPrompted(page: Page) {
-  // First-run Private downloads via the MIC (the separate "Set up" button was removed). Trigger it
-  // only when setup is required (durable data-model-status / first-run note), so a warm cache
-  // auto-loads and the mic is never clicked into a recording start.
-  const setupNeeded = (await page.evaluate(() => document.documentElement.getAttribute('data-model-status')).catch(() => null)) === 'download-required'
-    || await page.locator('[data-testid="private-first-run-note"]').isVisible({ timeout: 10_000 }).catch(() => false);
-  if (setupNeeded) {
-    if (process.env.PRIVATE_SETUP_USER_CONSENT_REQUIRED === 'true') {
-      const snapshot = await collectBenchmarkPreconditionSnapshot(page, 'private-setup-user-consent-required');
-      throw new Error(
-        `INVALID_SETUP setup.model_provider USER_CONSENT_REQUIRED private-setup-download-visible\n` +
-        `Private model setup requires an explicit user click; this proof must not auto-download.\n` +
-        `${JSON.stringify(snapshot, null, 2)}`
-      );
-    }
-    // The DOWNLOAD control, which is what `download-required` actually renders.
-    await page.getByTestId(MIC_CONTROL_BY_STATUS['download-required']).first().click();
-  }
-
-  await waitForPrivateReady(page);
-}
-
 async function waitForPrivateReady(page: Page) {
   await page.waitForFunction(() => {
     const root = document.documentElement;
@@ -267,16 +259,23 @@ async function waitForPrivateReady(page: Page) {
       runtimeState === 'RECORDING' ||
       modelStatus === 'ready'
     );
-  }, { timeout: 180_000 });
+  }, undefined, { timeout: 180_000 });
 }
 
-async function startAndStopPrivateRecording(page: Page) {
-  // RecorderBar REPLACES MicCard while recording rather than toggling it, so start and stop are
-  // DIFFERENT controls. The retired toggle's `data-recording` attribute belonged to an element that no
-  // longer exists, so polling it reported "not recording" unconditionally.
-  await startBenchmarkRecording(page, 'private-cache');
+async function recordAndStopPrivateTake(page: Page, label: string, started = false) {
+  // A cold Download & start press already owns its recording. Do not add a second Start.
+  if (started) {
+    await expect(page.getByTestId(RECORDER_STOP), label + ': cold press starts recording')
+      .toBeVisible({ timeout: 120_000 });
+  } else {
+    await startBenchmarkRecording(page, label);
+  }
+  // Preserve the existing short disposable recording; this standing-account spec must not add
+  // a durable-save requirement. The existing looping 120-second fixture covers both short takes.
   await page.waitForTimeout(2_000);
-  await stopBenchmarkRecording(page, 'private-cache');
+  await stopBenchmarkRecording(page, label);
+  await expect(page.locator('html'), label + ': Stop settles the recorder')
+    .toHaveAttribute('data-runtime-state', /^(IDLE|READY)$/, { timeout: 90_000 });
 }
 
 async function getCacheSnapshot(page: Page): Promise<CacheSnapshot> {
