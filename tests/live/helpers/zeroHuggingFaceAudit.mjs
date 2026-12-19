@@ -106,33 +106,3 @@ export const inPageCacheAuditFn = async () => {
   const modelsFromOrigin = all.filter((u) => MODELS.test(u));
   return { ok: huggingFace.length === 0 && modelsFromOrigin.length > 0, huggingFace, modelsFromOrigin };
 };
-
-/**
- * Block model requests after a cold take has populated Cache Storage. Context routing observes
- * dedicated-worker fetches and disables HTTP memory/disk cache, not the Cache Storage API.
- * Callers must configure serviceWorkers: 'block' so a service worker cannot bypass interception.
- * @param {import('playwright').BrowserContext} context
- * @param {readonly string[]} [pinnedAssetUrls]
- */
-export async function blockPrivateModelNetwork(context, pinnedAssetUrls = []) {
-  const pinnedPaths = new Set(pinnedAssetUrls.map((href) => {
-    const url = new globalThis.URL(href);
-    return url.origin + url.pathname;
-  }));
-  /** @param {URL} url */
-  const isModelAsset = (url) => url.pathname.startsWith('/models/')
-    || pinnedPaths.has(url.origin + url.pathname)
-    || (/^(?:www\.)?(?:huggingface\.co|hf\.co)$/i.test(url.hostname) && url.pathname.includes('/resolve/'))
-    || /^(?:cdn-lfs[^.]*\.huggingface\.co|cas-bridge\.xethub\.hf\.co)$/i.test(url.hostname);
-  const attemptedPaths = [];
-  /** @param {import('playwright').Route} route */
-  const block = async (route) => {
-    attemptedPaths.push(new globalThis.URL(route.request().url()).pathname);
-    await route.abort('blockedbyclient');
-  };
-  await context.route(isModelAsset, block);
-  return {
-    attemptedPaths,
-    stop: () => context.unroute(isModelAsset, block),
-  };
-}

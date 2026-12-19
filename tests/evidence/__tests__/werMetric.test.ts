@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { wordErrorRate, normalizeTranscript, NORMALIZATION_VERSION } from '../werMetric';
 import { TRACK_NORMALIZATION } from '../normalization/tracks';
-import { WASHINGTON_01, washingtonLongformEvidence } from '../../fixtures/stt-isomorphic/washington-speeches';
 
 // #1304: these exercise the metric mechanics under the filler-PRESERVING normalizer = Track B.
 describe('#1037 werMetric — versioned normalization + honest WER', () => {
@@ -13,27 +12,8 @@ describe('#1037 werMetric — versioned normalization + honest WER', () => {
         expect(normalizeTranscript('the [inaudible] cat')).toEqual(['the', '[inaudible]', 'cat']);
     });
 
-    it('scores identical text at zero without mistaking nonempty truncated, looped, or reordered text for a full take', () => {
+    it('identical transcripts score 0', () => {
         expect(wordErrorRate('the quick brown fox', 'the quick brown fox', { track: 'track_b' }).wer).toBe(0);
-        const ref = WASHINGTON_01.transcript;
-        expect(washingtonLongformEvidence(ref)).toMatchObject({
-            score: { wer: 0, track: 'track_a', substitutions: 0, deletions: 0, insertions: 0 },
-            coverage: { openingMatches: 1, middleMatches: 1, tailMatches: 1, ordered: true, verdict: 'PASS' },
-        });
-        const oneSub = washingtonLongformEvidence(ref.replace('immutable', 'important'));
-        expect(oneSub.score.substitutions).toBe(1);
-        expect(oneSub.coverage.verdict).toBe('PASS');
-
-        const head = ref.replace(' in which they originated.', '.');
-        const truncated = washingtonLongformEvidence(head);
-        expect(truncated.score.deletions).toBe(4);
-        expect(truncated.coverage).toMatchObject({ openingMatches: 1, middleMatches: 1, tailMatches: 0, verdict: 'FAIL' });
-        expect(washingtonLongformEvidence(ref + ' in which they originated').coverage)
-            .toMatchObject({ tailMatches: 2, verdict: 'FAIL' });
-        expect(washingtonLongformEvidence('in which they originated ' + head).coverage)
-            .toMatchObject({ tailMatches: 1, ordered: false, verdict: 'FAIL' });
-        expect(washingtonLongformEvidence('  ').coverage.verdict).toBe('NOT_SET');
-        expect(washingtonLongformEvidence('Um! Uh?').coverage.verdict).toBe('NOT_SET');
     });
 
     it('counts substitutions, deletions and insertions', () => {

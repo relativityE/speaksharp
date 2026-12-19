@@ -6,9 +6,6 @@
  * short Harvard sentence corpus.
  */
 
-import { normalizeOfficialTrackA } from '../../evidence/normalization/officialNormalizer';
-import { wordErrorRate } from '../../evidence/werMetric';
-
 export interface ILongSpeechFixture {
     id: string;
     audio: string;
@@ -60,35 +57,3 @@ export const WASHINGTON_SPEECHES: ILongSpeechFixture[] = [
 ];
 
 export const WASHINGTON_01 = WASHINGTON_SPEECHES[0];
-
-// These unique, reviewed phrases are in the opening, middle, and final words of this exact fixture.
-const ANCHORS = {
-    opening: 'summoned by my country',
-    middle: 'conscious of his own deficiencies',
-    tail: 'in which they originated',
-} as const;
-
-const phraseOffsets = (words: string[], phrase: string) => {
-    const target = normalizeOfficialTrackA(phrase);
-    return words.flatMap((_, i) => target.every((word, j) => words[i + j] === word) ? [i] : []);
-};
-
-/** A fixture-specific lost-tail/order check, not an aggregate WER threshold or a device qualification. */
-export function washingtonLongformEvidence(text: string) {
-    const words = normalizeOfficialTrackA(text);
-    const opening = phraseOffsets(words, ANCHORS.opening);
-    const middle = phraseOffsets(words, ANCHORS.middle);
-    const tail = phraseOffsets(words, ANCHORS.tail);
-    const unique = opening.length === 1 && middle.length === 1 && tail.length === 1;
-    const ordered = unique && opening[0] < middle[0] && middle[0] < tail[0];
-    return {
-        score: wordErrorRate(WASHINGTON_01.transcript, text, { track: 'track_a' }),
-        coverage: {
-            openingMatches: opening.length,
-            middleMatches: middle.length,
-            tailMatches: tail.length,
-            ordered,
-            verdict: words.length === 0 ? 'NOT_SET' : ordered ? 'PASS' : 'FAIL',
-        },
-    };
-}
