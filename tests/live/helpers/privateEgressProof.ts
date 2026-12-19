@@ -68,8 +68,8 @@ export interface Boundary {
     key: string; analyticsKey: string; errorsKey: string; sessions: ReadonlySet<string>;
     /** The mark of the record's own check in the take being judged. Set by `settle` alone. */
     probe?: string;
-    /** The served release, and every id this run's own page created. Memory only. */
-    release: string; ids: Set<string>;
+    /** The served release, every file it has (listed by `filesOf` before the first word), and every id this run's own page created. */
+    release: string; files: ReadonlySet<string>; ids: Set<string>;
 }
 export const SERVED = {
     app: 'https://speaksharp-public.vercel.app', analytics: 'https://us.i.posthog.com', analyticsFiles: 'https://us-assets.i.posthog.com',
@@ -284,10 +284,6 @@ const EDGE: Readonly<Record<string, { stage: Stage; bodies: readonly Type[]; bod
             'resolved_device?': 'place?', fallback_occurred: 'bool', cloud_used: 'bool' } }] },
     'objective-register-source': { stage: 'focus save', bodies: [{ sessionId: 'takeId' }] },
 };
-/** Tables the signed-in pages only READ. A write to any of them is not recognized. */
-const READ_TABLES = new Set(('sessions user_profiles user_goals user_filler_words practice_privacy_choices session_progress_evaluations '
-    + 'progress_recommendations progress_recommendation_attempts objective_brief objective_brief_point objective_evidence objective_session '
-    + 'objective_source_recording').split(' '));
 const AUTH: Type = { 'email?': 'secret', 'password?': 'secret', 'refresh_token?': 'secret', 'data?': {}, 'gotrue_meta_security?': {},
     'code_challenge?': 'none', 'code_challenge_method?': 'none' };
 
@@ -523,19 +519,70 @@ function judgeReport(lines: readonly unknown[], c: Ctx): Judgement {
 }
 
 // ── Where a request may go ───────────────────────────────────────────────────────────────────────────────────────────
-const COLUMNS = new Set(('accepted_at brief_id created_at evaluated_at formula_version id interrupted_metrics lifecycle practice_session_id recommendation_id '
-    + 'session_id sort_order source_session_id status user_id').split(' '));
-const VALUE = (v: string): boolean => /^(?:null|true|false|-?\d{1,12}(?:\.\d{1,6})?|[a-z][a-z0-9_]{0,30})$/.test(v) || UUID.test(v) || TIME.test(v);
-const FILTER = /^(?:not\.)?(?:eq|neq|is|lt|lte|gt|gte)\.(.+)$/, LIST = /^(?:not\.)?in\.\(([^()]*)\)$/;
-const filterOk = (v: string): boolean => { const one = FILTER.exec(v), list = LIST.exec(v);
-    return one ? VALUE(one[1]!) : list ? list[1]!.split(',').every((x) => VALUE(x.replace(/^"|"$/g, ''))) : false; };
-/** A read's address: columns, order, size, and filters on known columns whose values are ids, times, numbers or short codes. */
-const readOk = (url: URL): boolean => [...url.searchParams].every(([k, v]) => k === 'select' ? /^[a-z0-9_,:()!*.]{1,2500}$/.test(v)
-    : k === 'order' ? /^[a-z_]+\.(?:asc|desc)(?:\.nulls(?:first|last))?(?:,[a-z_]+\.(?:asc|desc)(?:\.nulls(?:first|last))?)*$/.test(v)
-        : k === 'limit' || k === 'offset' ? /^\d{1,6}$/.test(v)
-            : k === 'or' || k === 'and' ? /^\(.*\)$/.test(v) && v.slice(1, -1).split(/[(),]/).filter((p) => p !== '' && p !== 'and' && p !== 'or')
-                .every((p) => { const at = p.indexOf('.'); return COLUMNS.has(p.slice(0, at)) && filterOk(p.slice(at + 1)); })
-                : COLUMNS.has(k) && filterOk(v));
+/**
+ * Every read the app sends, whole: table, columns, filters, order and size, as the app writes them. Only the named slots vary, and
+ * each holds an id, a time or a page size, so no part of a read's address can carry words. The R8 test compares this list with the
+ * app's own source.
+ */
+const SLOT: Readonly<Record<string, string>> = {
+    id: UUID.source.slice(1, -1), time: TIME.source.slice(1, -1), size: '(?:20|50)',
+    // The comparison group the server gives a take: engine, its version, its model, the formula and the mode. All but the mode are fixed.
+    group: `private\\|private_v2:${MODEL.execution.localModelId}\\|${MODEL.execution.localModelId}\\|clarity_v1\\|(?:freeform|objective)`,
+};
+const ROW = 'id,user_id,title,duration,total_words,wpm,clarity_score,filler_counts,pause_metrics,next_action_signal,created_at,engine,engine_version,model_name,device_type,status,attribution_status,transcript_state,product';
+const OLDER = (columns: string): string => columns.replace(',transcript_state', '');
+const SAVED = 'or=(status.is.null,status.eq.completed)', FORMULA = 'formula_version=eq.clarity_v1';
+const GRADES = 'session_id,eligible,exclusion_reasons,clarity_raw,filler_count,error_marker_count,wpm,word_count,cohort_key,baseline_session_id,previous_comparable_session_id';
+const TIP = 'target_metric,target_direction,target_value,target_units,shown_text,source_metric_value';
+const ATTEMPT = 'id,user_id,recommendation_id,lifecycle,outcome,practice_session_id,next_comparable_session_id';
+export const READS: Readonly<Record<string, readonly string[]>> = {
+    sessions: [
+        ...[ROW, OLDER(ROW)].flatMap((c) => [`select=${c}&user_id=eq.<id>&${SAVED}&order=created_at.desc&offset=0&limit=<size>`, `select=${c},transcript&id=eq.<id>`]),
+        'select=*&user_id=eq.<id>&order=created_at.desc&limit=<size>', 'select=*&id=eq.<id>', `select=*&user_id=eq.<id>&${SAVED}`,
+        'select=id,ai_suggestions&id=eq.<id>', 'select=id,created_at&id=eq.<id>', 'select=id,created_at&id=in.(<ids>)', 'select=product&id=eq.<id>',
+        'select=id,created_at,interrupted_metrics&user_id=eq.<id>&status=in.(active,failed)&interrupted_metrics=not.is.null&order=created_at.desc&limit=2',
+        `select=created_at&user_id=eq.<id>&${SAVED}&order=created_at.asc&limit=1`,
+        `select=id,created_at,duration,status,ai_suggestions&user_id=eq.<id>&${SAVED}&order=created_at.desc&limit=1`,
+        'select=id,session_progress_evaluations!session_id!inner(cohort_key)&or=(created_at.lt.<time>,and(created_at.eq.<time>,id.lt.<id>))'
+            + `&session_progress_evaluations.${FORMULA}&session_progress_evaluations.eligible=eq.true&session_progress_evaluations.cohort_key=neq.<group>&limit=1`,
+        'select=product,next_action_signal&id=eq.<id>&user_id=eq.<id>', 'select=id,user_id,created_at,status,product,pause_metrics&user_id=eq.<id>&id=in.(<ids>)',
+        'select=id,created_at,user_id,status,product,pause_metrics,next_action_signal&user_id=eq.<id>&id=in.(<ids>)', 'select=id,user_id,product&user_id=eq.<id>&id=in.(<ids>)',
+        ...['', ',product'].map((more) => `select=id,ai_suggestions,transcript_state,next_action_signal,duration${more}&id=eq.<id>`),
+    ],
+    user_profiles: ['select=*&id=eq.<id>'],
+    user_goals: ['select=*&user_id=eq.<id>'],
+    user_filler_words: ['select=*&user_id=eq.<id>', 'select=*&user_id=eq.<id>&order=created_at.desc'],
+    practice_privacy_choices: ['select=transcript_save,ai_coaching,consent_version,choice_revision&user_id=eq.<id>'],
+    session_progress_evaluations: [
+        `select=${GRADES}&session_id=eq.<id>&${FORMULA}`, `select=${GRADES}&${FORMULA}&session_id=in.(<ids>)`, 'select=id&session_id=eq.<id>',
+        'select=eligible,exclusion_reasons&session_id=eq.<id>&order=evaluated_at.desc&limit=1',
+        'select=session_id,user_id,eligible,cohort_key,duration_seconds,word_count,clarity_raw,filler_count,error_marker_count,wpm,previous_comparable_session_id,baseline_session_id'
+            + `&user_id=eq.<id>&session_id=eq.<id>&${FORMULA}`,
+        `select=session_id,user_id,eligible,exclusion_reasons,duration_seconds,wpm,cohort_key&${FORMULA}&user_id=eq.<id>&session_id=in.(<ids>)`,
+        `select=session_id,user_id,eligible,clarity_raw,duration_seconds,filler_count,error_marker_count,wpm,word_count,cohort_key&${FORMULA}&user_id=eq.<id>&session_id=in.(<ids>)`,
+        'select=eligible,word_count,filler_count,error_marker_count,wpm,clarity_raw,cohort_key,engine,engine_version,model_name,attribution_status,sessions!session_id(next_action_signal)'
+            + `&session_id=eq.<id>&${FORMULA}`,
+    ],
+    progress_recommendations: [`select=id,${TIP}&source_session_id=eq.<id>&${FORMULA}`, `select=id,user_id,source_session_id,${TIP}&id=eq.<id>&${FORMULA}`, `select=id&source_session_id=eq.<id>&${FORMULA}`],
+    progress_recommendation_attempts: [
+        'select=id,lifecycle,outcome,next_comparable_session_id&recommendation_id=eq.<id>&order=accepted_at.desc&limit=1',
+        ...['', ',practised_tip'].map((more) => `select=${ATTEMPT}${more}&practice_session_id=eq.<id>&user_id=eq.<id>&lifecycle=in.(completed,not_comparable)`),
+        'select=registered_session_id,registration_required&id=eq.<id>', 'select=id,recommendation_id,lifecycle&recommendation_id=eq.<id>&lifecycle=eq.pending&limit=2',
+        'select=id,lifecycle,outcome,practice_session_id,next_comparable_session_id&id=eq.<id>',
+    ],
+    objective_brief: ['select=project_id,event_goal&id=eq.<id>'],
+    objective_brief_point: ['select=id,label,cue,sort_order&brief_id=eq.<id>&order=sort_order.asc', 'select=id,label,sort_order&brief_id=eq.<id>&order=sort_order.asc'],
+    objective_evidence: ['select=brief_point_id,verdict,detected_at_seconds,coverage&session_id=eq.<id>', 'select=brief_point_id,verdict,detected_at_seconds&session_id=eq.<id>'],
+    objective_session: ['select=id,brief_id&source_session_id=eq.<id>&order=created_at.desc&limit=1'],
+    objective_source_recording: ['select=session_id&session_id=eq.<id>'],
+};
+const READ_SHAPES = new Map(Object.entries(READS).map(([table, reads]) => [table, reads.map((read) => new RegExp(`^${read.split(/<(\w+)>/)
+    .map((part, i) => (i % 2 === 0 ? part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : part === 'ids' ? `${SLOT.id}(?:,${SLOT.id}){0,9}` : SLOT[part]!)).join('')}$`))]));
+/** The read in full, and written the one way the app's library writes it: spelling a letter as a code would be a way to say more. */
+const readOk = (table: string, url: URL): boolean => {
+    const asked = [...url.searchParams].map(([k, v]) => `${k}=${v}`).join('&');
+    return READ_SHAPES.get(table)!.some((shape) => shape.test(asked)) && url.search === `?${new URLSearchParams([...url.searchParams]).toString()}`;
+};
 
 /** A listed place for one method: its stage, whether it carries a body, and that body's shape (`type`) or own rule (`rule`). */
 interface Route { stage: Stage; body: 'never' | 'always' | 'either'; type?: Type; rule?: (parsed: unknown, c: Ctx) => Judgement }
@@ -573,7 +620,8 @@ function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address
     const rpc = /^\/rest\/v1\/rpc\/([a-z0-9_]+)$/.exec(path)?.[1];
     if (rpc) return has(RPC, rpc) ? listed(post, {}, { stage: RPC[rpc]!.stage, body: 'always', type: RPC[rpc]!.body }) : 'address';
     const table = /^\/rest\/v1\/([a-z0-9_]+)$/.exec(path)?.[1];
-    if (table) return !READ_TABLES.has(table) ? 'address' : !read ? 'method_or_body' : !readOk(url) || !addressKnown(url, c) ? 'address_field' : { stage: 'reads', body: 'never' };
+    // Tables the signed-in pages only READ. A write to any of them is not recognized.
+    if (table) return !READ_SHAPES.has(table) ? 'address' : !read ? 'method_or_body' : !readOk(table, url) || !addressKnown(url, c) ? 'address_field' : { stage: 'reads', body: 'never' };
     const edge = /^\/functions\/v1\/([a-z0-9-]+)$/.exec(path)?.[1];
     if (edge === 'get-ai-suggestions') return listed(post, {}, { stage: 'coaching', body: 'always', rule: (parsed) => {
         const atStart = record(parsed) && parsed.operation === 'mic_start_readiness';
@@ -607,6 +655,32 @@ const signed = (v: string, c: Ctx): boolean => {
 /** Only the release's own key and this run's own sign-ins. One that merely looks right, or belongs to someone else, is refused. */
 const ownKey = (v: string, c: Ctx): boolean => v !== '' && v === c.at.key;
 const ownSignIn = (v: string, c: Ctx): boolean => c.at.sessions.has(v) && signed(v, c);
+/**
+ * Every file the served release has: the built ones its own page and scripts name, and the fixed ones its commit tracks (`tracked`).
+ * Read before this run's account exists, so no request made here can repeat anything a person said. A redirect is not followed.
+ */
+export async function filesOf(app: string, tracked: readonly string[]): Promise<Set<string>> {
+    const files = new Set<string>(), tried = new Set<string>();
+    const named = (text: string) => [...text.matchAll(/["'`(=](?:\/?assets\/|\.\/)((?:[\w.@-]{1,80}\/){0,5}[\w.@-]{1,120}\.[a-z0-9]{2,5})(?=["'`)])/g)].map((m) => `/assets/${m[1]!}`);
+    const page = await fetch(`${app}/`, { redirect: 'error' });
+    if (!page.ok) throw new Error('the served page could not be read (fail closed)');
+    for (let next = named(await page.text()); next.length > 0;) {
+        const batch = [...new Set(next)].filter((path) => !tried.has(path));
+        next = (await Promise.all(batch.map(async (path) => {
+            tried.add(path);
+            const answer = await fetch(`${app}${path}`, { redirect: 'error' });
+            // A name in a script that the release does not have gets an error or the app's own page.
+            if (!answer.ok || /^text\/html/i.test(answer.headers.get('content-type') ?? 'text/html')) return [];
+            files.add(path);
+            if (/\.(?:m?js|css)$/.test(path)) return named(await answer.text());
+            await answer.body?.cancel();
+            return [];
+        }))).flat();
+    }
+    const fixed = tracked.map((path) => path.replace(/^frontend\/public\//, '/')).filter((path) => FILE.test(path));
+    if (![...files].some((f) => f.endsWith('.js')) || !fixed.some((f) => f.startsWith('/models/'))) throw new Error("the release's own file list is incomplete (fail closed)");
+    return new Set([...files, ...fixed, '/index.html']);
+}
 /** Every analytics and error-report key written in these scripts. */
 export const analyticsKeysIn = (scripts: readonly string[]): string[] => [...new Set(scripts.flatMap((text) => text.match(/\bphc_\w{3,64}\b/g) ?? []))];
 export const errorKeysIn = (scripts: readonly string[]): string[] => [...new Set(scripts.flatMap((text) => [...text.matchAll(/https:\/\/([0-9a-f]{32})@/g)].map((m) => m[1]!)))];
@@ -961,21 +1035,11 @@ export class EgressRecorder {
         for (const fault of faults) this.faults.add(fault);
         this.paused.length = 0; this.announced.length = 0; this.wire.length = 0; this.cached.clear();
         const sockets = this.sockets.splice(0);
-        // A made-up file name could carry words a few letters at a time, so every file asked for must be one the release has.
-        const files = [...new Set(all.map((r) => new URL(r.url)).filter((u) => u.origin === this.at.app && FILE.test(u.pathname)).map((u) => u.pathname))];
-        if ((await Promise.all(files.map((path) => this.isServed(path)))).includes(false)) this.faults.add('file_not_in_release');
+        // A made-up file name could carry words, so each must be on the list taken before the first word. Nothing is asked of the site
+        // here: repeating an unknown name would send those words a second time.
+        if (all.map((r) => new URL(r.url)).some((u) => u.origin === this.at.app && FILE.test(u.pathname) && !this.at.files.has(u.pathname))) this.faults.add('file_not_in_release');
         return reportOf(all.map((r) => judgeRequest(r, scope, { ...this.at, probe: mark })), scope,
             [...[...this.faults].map((code) => unproven('recorder', code)), ...sockets.map(() => unproven('recorder', 'websocket'))]);
-    }
-
-    private readonly served = new Map<string, boolean>();
-    /** Whether the live site has this file. For a name it does not have, it answers with an error or with the app's own page. */
-    private async isServed(path: string): Promise<boolean> {
-        for (let tries = 0; tries < 2 && !this.served.get(path); tries += 1) {
-            const answer = await fetch(`${this.at.app}${path}`, { method: 'HEAD' }).catch(() => null);
-            this.served.set(path, Boolean(answer?.ok) && (path === '/index.html' || !/^text\/html/i.test(answer!.headers.get('content-type') ?? 'text/html')));
-        }
-        return this.served.get(path)!;
     }
 
     async stop(): Promise<void> { this.stopping = true; await this.cdp?.detach().catch(() => undefined); this.cdp = null; }

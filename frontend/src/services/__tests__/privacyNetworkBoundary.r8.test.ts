@@ -11,12 +11,14 @@
  * facade (it hears that audio and answers with planted words). The served build in a real browser is NOT exercised here.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { EgressRecorder, FLAGS_READ, SERVED, analyticsKeysIn, contentFreeRun, errorKeysIn, judgeRequest, ownedIdsOf, proofReceipt, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type OwnedIds, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
+import deployed from '@/config/private-stt.config.json';
+import { CANDIDATES, type CandidateId } from '../transcription/candidateRegistry';
+import { EgressRecorder, FLAGS_READ, READS, SERVED, analyticsKeysIn, contentFreeRun, errorKeysIn, filesOf, judgeRequest, ownedIdsOf, proofReceipt, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type OwnedIds, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -278,7 +280,10 @@ const libraryId = (): string => {
     return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 };
 const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', key: PUBLIC_KEY, analyticsKey: 'phc_test', errorsKey: 'a'.repeat(32), sessions: new Set([signedAs(SIGN_IN)]),
-    release: 'c'.repeat(40), ids };
+    release: 'c'.repeat(40), files: new Set(['/favicon.ico', '/assets/main-a1b2c3d4.js']), ids };
+const AT_TIME = '2026-12-19T20:00:00.123456+00:00';
+/** The comparison group the server gives an Open Mic take. */
+const GROUP = ((id) => `private|private_v2:${id}|${id}|clarity_v1|freeform`)(CANDIDATES[deployed.candidate as CandidateId].execution.localModelId);
 const OWNER = '9f0c1a2b-0000-4000-8000-0000000000d1'; // the suite's short owner name, as the account id it stands for
 const asOwner = (text: string) => text.split('test-user').join(OWNER);
 const observed = (request: Sent): ObservedRequest => ({ method: request.method, url: asOwner(request.url), headers: request.headers,
@@ -546,8 +551,17 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['a page of the app', get(`${SERVED.app}/session?review=${TAKE}`), 'ok: ok'],
             ['an unlisted page field', get(`${SERVED.app}/session?note=hello`), 'unproven: address_field'],
             ['an unlisted page', get(`${SERVED.app}/hello-there`), 'unproven: address'],
-            ['a read with a listed filter', get(`${AT.supabase}/rest/v1/sessions?select=id%2Ccreated_at&user_id=eq.${OWNER}&or=(status.is.null,status.eq.completed)&order=created_at.desc&limit=20`), 'ok: ok'],
-            ['a read filtered by free text', get(`${AT.supabase}/rest/v1/sessions?select=id&status=eq.Hello%20there`), 'unproven: address_field'],
+            ...([
+                ['a read the app sends', `select=created_at&user_id=eq.${OWNER}&or=(status.is.null,status.eq.completed)&order=created_at.asc&limit=1`, 'ok: ok'],
+                ['its check for an earlier comparison group', `select=id,session_progress_evaluations!session_id!inner(cohort_key)&or=(created_at.lt.${AT_TIME},and(created_at.eq.${AT_TIME},id.lt.${TAKE}))`
+                    + `&session_progress_evaluations.formula_version=eq.clarity_v1&session_progress_evaluations.eligible=eq.true&session_progress_evaluations.cohort_key=neq.${GROUP}&limit=1`, 'ok: ok'],
+                ['free text in a filter', `select=id&status=eq.Hello there`, 'unproven: address_field'],
+                ['words as column names', `select=dghlihbsyw4gaxm,id&id=eq.${OWNER}`, 'unproven: address_field'],
+                ['known columns in an order of its own', `select=created_at,id&id=eq.${OWNER}`, 'unproven: address_field'],
+                ['another page size', `select=*&user_id=eq.${OWNER}&order=created_at.desc&limit=73`, 'unproven: address_field'],
+                ['a read of another table', `select=brief_id,id&id=eq.${OWNER}`, 'unproven: address_field'],
+            ] as const).map(([name, query, wanted]): [string, ObservedRequest, string] => [name, get(`${AT.supabase}/rest/v1/sessions?${new URLSearchParams([...new URL(`x:?${query.replace(/\+/g, '%2B')}`).searchParams])}`), wanted]),
+            ['a letter of a read spelled as a code', get(`${AT.supabase}/rest/v1/sessions?select=product&id=%65q.${OWNER}`), 'unproven: address_field'],
             ['a write to a read table', { method: 'PATCH', url: `${AT.supabase}/rest/v1/sessions?id=eq.${OWNER}`, body: Buffer.from('{}') }, 'unproven: method_or_body'],
             ['a permission check for a listed call', { method: 'OPTIONS', url: create.url, body: null }, 'ok: ok'],
             ['a permission check for anything else', { method: 'OPTIONS', url: `${AT.supabase}/rest/v1/rpc/not_listed`, body: null }, 'unproven: address'],
@@ -673,7 +687,6 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
 
 /** The recorder against a scripted browser: what it claims when a stop is confirmed, refused or never answered, and when a hop repeats. */
 const claimsOf = ({ before, stopped, faults }: { before: number; stopped: number; faults: string[] }) => ({ before, stopped, faults });
-const REAL_FILES = new Set(['/favicon.ico', '/assets/main-a1b2c3d4.js']);
 /** The sent headers an HTTP/2 connection reports: the request's own method and address as well as its host. */
 const h2 = (url: string, over = {}) => ({ ':authority': new URL(url).host, ':method': 'GET', ':path': new URL(url).pathname + new URL(url).search, ':scheme': 'https', ...over });
 async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent', hops: readonly string[] = [], report: (id: string, url: string, say: (id: string, headers: Record<string, string>) => void,
@@ -697,9 +710,7 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
     };
     const context = { on: () => undefined, newCDPSession: async () => ({ send, on: (name: string, handler: (params: unknown) => void) => on.set(name, handler), detach: async () => undefined }) };
     const recorder = new EgressRecorder(context as never, page as never, AT);
-    // The live site: a missing asset is refused, and a missing name elsewhere gets the app's own page.
-    const site = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => { const { pathname } = new URL(String(input));
-        return new Response(null, REAL_FILES.has(pathname) ? { headers: { 'content-type': 'application/javascript' } } : { status: pathname.startsWith('/assets/') ? 404 : 200, headers: { 'content-type': 'text/html' } }); });
+    const site = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('the recorder asks nothing of the site'));
     try {
         await recorder.start();
         request('ai', 'POST', `${AT.supabase}/functions/v1/get-ai-suggestions`);
@@ -708,11 +719,34 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
         for (const url of otherSession) on.get('Target.receivedMessageFromTarget')!({ sessionId: 'w', message: JSON.stringify({ method: 'Network.requestWillBeSent', params: { requestId: 'hop', request: { url, method: 'GET', headers: {} } } }) });
         const before = recorder.stopped.coaching;
         const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS], owned: NONE });
+        expect(site, 'no address the page asked for is ever asked for again by the recorder').not.toHaveBeenCalled();
         return { before, stopped: recorder.stopped.coaching, findings: Object.keys(findings), faults: Object.keys(findings).filter((f) => f.includes('recorder') || f.includes('header')) };
     } finally { now.mockRestore(); site.mockRestore(); }
 }
 
 describe('R8: the browser records refuse rather than claim what they cannot show', () => {
+    it('lists every set of columns the app reads, from its own source', () => {
+        const root = join(__dirname, '../..'), listed = new Set(Object.values(READS).flat().map((read) => /^select=([^&]+)/.exec(read)![1]!));
+        const source = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f) && !/__tests__|\.test\.|mock/i.test(f)).map((f) => readFileSync(join(root, f), 'utf8')).join('\n');
+        const asked = [...source.matchAll(/(?:\.select\(|readRow\(|_FIELDS = )['"`]([^'"`$]+)['"`]/g)].map((m) => m[1]!.replace(/\s/g, ''));
+        expect(asked.length).toBeGreaterThan(35);
+        expect([...new Set(asked)].filter((columns) => !listed.has(columns))).toEqual([]);
+    });
+
+    it('takes the list of files from the release itself, and refuses an incomplete one', async () => {
+        const site: Record<string, string> = { '/': '<script src="/assets/main-a1.js"></script>', '/assets/main-a1.js': 'import("./page-b2.js");f(["assets/page-c3.css"]);x("./gone-d4.js");y("/assets/engine/run.wasm")', '/assets/page-b2.js': '', '/assets/engine/run.wasm': '', '/assets/page-c3.css': '' };
+        const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => { const { pathname } = new URL(String(input));
+            return new Response(site[pathname] ?? '<html>', { headers: { 'content-type': pathname === '/' || !(pathname in site) ? 'text/html' : 'text/javascript' } }); });
+        try {
+            const tracked = ['frontend/public/models/a/config.json', 'frontend/public/robots.txt', ''];
+            expect([...await filesOf(SERVED.app, tracked)].sort()).toEqual(['/assets/engine/run.wasm', '/assets/main-a1.js', '/assets/page-b2.js', '/assets/page-c3.css', '/index.html', '/models/a/config.json']);
+            expect(read.mock.calls.every(([, init]) => init?.redirect === 'error')).toBe(true);
+            await expect(filesOf(SERVED.app, [])).rejects.toThrow('incomplete');
+            site['/'] = '';
+            await expect(filesOf(SERVED.app, tracked)).rejects.toThrow('incomplete');
+        } finally { read.mockRestore(); }
+    });
+
     it('lists exactly the feature flags the app asks for', async () => {
         const { V4_FLAG_KEYS } = await import('../transcription/privateV4Flags'), { SAFETY_KILL_FLAG } = await import('../transcription/safetyKill');
         expect([...FLAGS_READ].sort()).toEqual([...Object.values(V4_FLAG_KEYS), SAFETY_KILL_FLAG].sort());

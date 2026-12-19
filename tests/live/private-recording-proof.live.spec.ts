@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,7 +24,7 @@ import {
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
 } from './helpers/proofAuthority';
 import { cleanupFailureStep, cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { EgressRecorder, SERVED, analyticsKeysIn, contentFreeLogs, contentFreeRun, errorKeysIn, netLogArgs, ownedIdsOf, proofReceipt, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
+import { EgressRecorder, SERVED, analyticsKeysIn, contentFreeLogs, contentFreeRun, errorKeysIn, filesOf, netLogArgs, ownedIdsOf, proofReceipt, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signOutThroughProduct } from './helpers/rwtJourney';
 import { HarnessParityTap } from './helpers/rwtHarnessParity';
@@ -139,7 +140,8 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         await applyRwtIdentity(context, page, identity);
         // The keys come from the served release's own scripts and the sign-ins from the app's own storage, both below. Memory only.
         const signIns = new Set<string>();
-        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent, key: '', analyticsKey: '', errorsKey: '', sessions: signIns, release: EXPECT_RELEASE_SHA, ids: new Set() };
+        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent, key: '', analyticsKey: '', errorsKey: '', sessions: signIns, release: EXPECT_RELEASE_SHA,
+            files: await filesOf(APPROVED_ORIGIN, execFileSync('git', ['ls-tree', '-r', '--name-only', EXPECT_RELEASE_SHA, 'frontend/public'], { encoding: 'utf8' }).split('\n')), ids: new Set() };
         const keepSignIn = async (): Promise<void> => {
             const entries = await page.evaluate(() => Object.keys(localStorage).map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })));
             const token = signInOf(entries, capturedUid);
