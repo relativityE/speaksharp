@@ -43,7 +43,7 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         // A hidden body is read only by the browser's own id for that one request; without that exact join it stays unknown.
         const url = 'https://us.i.posthog.com/e/?ip=0&_=1';
         const gz = gzipSync(Buffer.from(batch('session_saved', 'feedback_submit')));
-        type Act = { calls: string[]; tap: AnalyticsTap; pw: (id?: string | null, status?: number) => object; net: (id?: string, u?: string) => void;
+        type Act = { calls: string[]; tap: AnalyticsTap; pw: (id?: string | null, status?: number, alsoKnownAs?: string) => object; net: (id?: string, u?: string) => void;
             paused: (id?: string, u?: string, entries?: { bytes?: string }[]) => void; cdp: EventEmitter; page: EventEmitter; commit: (loaderId: string) => void };
         const run = async (act: (a: Act) => void) => {
             // Playwright's own side of the join: it holds a request under the browser's id only until that request ends.
@@ -65,9 +65,10 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
             };
             act({
                 page, cdp, commit, calls, tap,
-                pw: (id = 'n1', status = 200) => {
+                pw: (id = 'n1', status = 200, alsoKnownAs) => {
                     const sent = { ...request(url, 'POST', null), isNavigationRequest: () => false, response: () => Promise.resolve({ status: () => status }) };
                     if (id !== null) known.set(id, { request: sent });
+                    if (alsoKnownAs) known.set(alsoKnownAs, { request: sent });
                     server.browserContext.emit('request', sent);
                     known.clear();
                     page.emit('request', sent);
@@ -83,7 +84,9 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
             const result = { events: tap.events.map((e) => e.event), blind: tap.blindBeacons, stamps: [tap.blindAt.length, tap.blindSent.length],
                 undecodable: tap.undecodable, opaque: tap.transports.filter((t) => t.blind).length };
             page.emit('close');
+            cdp.emit('Fetch.requestPaused', { requestId: 'f-late', networkId: 'late', request: { url, method: 'POST', postDataEntries: [{ bytes: gz.toString('base64') }] } });
             expect((documentTrackerOf(page as never) as unknown as { held: Map<string, unknown> }).held.size, 'no body outlives its page').toBe(0);
+            expect(server.browserContext.listenerCount('request'), 'nothing watches the context after its page').toBe(0);
             return result;
         };
         const read = { events: ['session_saved', 'feedback_submit'], blind: 0, stamps: [0, 0], undecodable: 0, opaque: 0 };
@@ -104,6 +107,7 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         expect(await run((a) => { a.net(); a.paused(); a.pw(null); })).toEqual(blind());
         expect(await run((a) => { a.pw(); a.paused(); })).toEqual(blind()); // never recorded by the browser's Network events
         expect(await run((a) => { a.pw(); a.pw(); a.net(); a.paused(); })).toEqual(blind(2));
+        expect(await run((a) => { a.net(); a.paused(); a.pw('n2', 200, 'n1'); })).toEqual(blind()); // two ids for one request
         // #2242 review: the browser's session sees only A and Playwright reports only B, at one URL. B stays unknown for good, and
         // A is never read in its place. When both streams carry both, each keeps its own bytes and its own outcome.
         const tapOf = async (act: (a: Act) => void) => { let tap!: AnalyticsTap; const result = await run((a) => { tap = a.tap; act(a); }); return { result, states: tap.transports.map((t) => [t.names.join(), t.outcome]) }; };

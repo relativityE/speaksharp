@@ -67,23 +67,29 @@ export const isPosthogControl = (pathname: string): boolean => /^\/(flags|decide
  * The browser's own id for each request Playwright reports: the same `requestId` the page's CDP session sees, and the only
  * exact join between the two. Playwright (1.57) has no public accessor for it, and forgets it once the request ends, which can
  * be before the test hears of the request (a beacon sent while leaving the page). So it is noted as Playwright starts each one.
- * Reads only. Anything unexpected (another engine, a changed internal) yields null, and that request then stays unknown.
+ * Reads only, until `stop`. Anything unexpected (another engine, a changed internal, two ids for one request) yields null, and that
+ * request then stays unknown.
  */
-function browserRequestIds(page: unknown): (request: unknown) => string | null {
+function browserRequestIds(page: unknown): { idOf: (request: unknown) => string | null; stop: () => void } {
     const ids = new WeakMap<object, string>();
     try {
         const toImpl = (page as { _connection: { toImpl: (x: unknown) => unknown } })._connection.toImpl;
         const server = toImpl(page) as {
-            browserContext: { on: (event: 'request', listener: (request: object) => void) => void };
+            browserContext: Record<'on' | 'off', (event: 'request', listener: (request: object) => void) => void>;
             delegate: { _networkManager: { _requestIdToRequest: Map<string, { request: unknown }> } };
         };
-        server.browserContext.on('request', (started) => {
+        const note = (started: object) => {
             try {
-                for (const [id, known] of server.delegate._networkManager._requestIdToRequest) if (known.request === started) ids.set(started, id);
+                const found = [...server.delegate._networkManager._requestIdToRequest].filter(([, known]) => known.request === started);
+                if (found.length === 1 && typeof found[0]![0] === 'string') ids.set(started, found[0]![0]);
             } catch { /* not noted: stays unknown */ }
-        });
-        return (request) => { try { return ids.get(toImpl(request) as object) ?? null; } catch { return null; } };
-    } catch { return () => null; }
+        };
+        server.browserContext.on('request', note);
+        return {
+            idOf: (request) => { try { return ids.get(toImpl(request) as object) ?? null; } catch { return null; } },
+            stop: () => { try { server.browserContext.off('request', note); } catch { /* the context is gone */ } },
+        };
+    } catch { return { idOf: () => null, stop: () => undefined }; }
 }
 
 const POSTHOG_HOST = /posthog\.com$/i;
@@ -175,7 +181,7 @@ export class DocumentProvenance {
     private readonly held = new Map<string, { body: Buffer; recorded: boolean }>();
     /** Who waits for a hidden body, by the browser's request id. Null once settled, so one id is never read for two requests. */
     private readonly readers = new Map<string, { request: object; read: ((body: Buffer) => void)[] } | null>();
-    browserIdOf: (request: unknown) => string | null = () => null;
+    browserIds: ReturnType<typeof browserRequestIds> = { idOf: () => null, stop: () => undefined };
     private get sourceGone(): boolean { return this.lost || this.ended || this.detachPending; }
 
     /**
@@ -184,7 +190,7 @@ export class DocumentProvenance {
      * so a request whose counterpart never arrives stays unknown. It runs after the current event, once every listener is in.
      */
     onHidden(request: object, read: (body: Buffer) => void): void {
-        const id = this.browserIdOf(request);
+        const id = this.browserIds.idOf(request);
         if (id === null) return;
         const waiting = this.readers.get(id);
         if (waiting === undefined) this.readers.set(id, { request, read: [read] });
@@ -209,8 +215,8 @@ export class DocumentProvenance {
         this.settleHidden(id);
     }
 
-    /** The source ended or was lost: nothing held is read any more, so nothing is kept. */
-    private releaseHidden(): void { this.held.clear(); this.readers.clear(); }
+    /** The source ended or was lost: nothing held is read any more, so nothing is kept and no request is watched. */
+    private releaseHidden(): void { this.held.clear(); this.readers.clear(); this.browserIds.stop(); }
 
     private settleHidden(id: string): void {
         queueMicrotask(() => {
@@ -332,7 +338,7 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
     const provenance = documentTrackerOf(page);
     if (provenance.attached) return;
     provenance.attached = true;
-    provenance.browserIdOf = browserRequestIds(page);
+    provenance.browserIds = browserRequestIds(page);
     const closed = () => { try { return page.isClosed(); } catch { return false; } };
     cdp.on('Page.frameNavigated', ((e: CdpFrameNavigated) => { if (!e.frame.parentId) provenance.onCommitted(e.frame.loaderId, e.frame.id); }) as never);
     cdp.on('Page.lifecycleEvent', ((e: CdpLifecycleEvent) => { if (e.name === 'init') provenance.onInit(e.loaderId, e.frameId, e.timestamp); }) as never);

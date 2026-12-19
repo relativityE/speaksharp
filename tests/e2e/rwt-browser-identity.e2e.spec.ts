@@ -63,9 +63,10 @@ const postHogThinksBot = async (page: Page): Promise<{ bot: boolean; signals: Aw
 // Worker-scoped, so file-level: the identity arguments every RWT spec's launch options carry. Every PostHog address also
 // resolves to this file's own server, so nothing leaves the machine; a page.route would expose the Blob bodies instead.
 test.use({
-    launchOptions: async ({ headless }, use) => {
+    launchOptions: async ({ browserName }, use) => {
+        expect(browserName, 'CDP, and so this whole file, is Chromium only').toBe('chromium');
         await serve();
-        await use({ headless, args: [...RWT_BROWSER_IDENTITY_ARGS, `--host-resolver-rules=MAP *.posthog.com ${new URL(url).host}`] });
+        await use({ args: [...RWT_BROWSER_IDENTITY_ARGS, `--host-resolver-rules=MAP *.posthog.com ${new URL(url).host}`] });
         await stop();
     },
 });
@@ -107,7 +108,7 @@ test.describe('RWT fixture — PostHog does not discard the run as a bot', () =>
             cdp.on('Network.requestWillBeSent', (e) => { if (e.request.method === 'POST' && isBatch(e.request.url)) ids.push(e.requestId); });
             await cdp.send('Network.enable');
             p.on('request', (r) => {
-                if (r.method() === 'POST' && isBatch(r.url())) reported.push({ request: r, id: documentTrackerOf(p).browserIdOf(r), hidden: !r.postDataBuffer()?.length });
+                if (r.method() === 'POST' && isBatch(r.url())) reported.push({ request: r, id: documentTrackerOf(p).browserIds.idOf(r), hidden: !r.postDataBuffer()?.length });
             });
             return { ids, reported };
         };
@@ -145,7 +146,7 @@ test.describe('RWT fixture — PostHog does not discard the run as a bot', () =>
         await expect.poll(() => [other.ids.length, other.reported.length]).toEqual([1, 1]);
         expect(other.reported[0]!.id).toBe(other.ids[0]);
         expect(main.ids).not.toContain(other.ids[0]);
-        expect(documentTrackerOf(page).browserIdOf(other.reported[0]!.request)).toBeNull();
+        expect(documentTrackerOf(page).browserIds.idOf(other.reported[0]!.request)).toBeNull();
         // A worker's POST is reported on the page, but the page's own session never records it: it stays unknown.
         await page.evaluate(([to, source]) => { new Worker(URL.createObjectURL(new Blob([`(${source})(['${to}','from_worker'])`]))); }, ['http://us.i.posthog.com/e/?same', post.toString()]);
         await expect.poll(() => tap.blindBeacons).toBe(1);
