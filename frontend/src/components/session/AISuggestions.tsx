@@ -938,17 +938,16 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         const noVerdict = invoked && (status === null || status === 408 || status === 504
           || (err as { name?: unknown } | null)?.name === 'FunctionsRelayError'
           || (status === 425 && !knownPreProviderWait) || (status >= 500 && !trustedEdgeFailure));
+        const definitiveRefusal = !invoked || status === 401 || status === 403 || status === 404
+          || status === 409 || status === 429 || trustedEdgeFailure || knownPreProviderWait;
         if (timedOut) {
-          // These are the same definitive refusals surfaced before the deadline; a relay
-          // failure or missing verdict still cannot prove what the original invocation did.
-          const definitiveRefusal = status === 401 || status === 403 || status === 404
-            || status === 409 || status === 429;
+          // A relay failure or missing verdict cannot prove what the original invocation did.
           const check = savedCheckRef.current;
           // A read-only check cannot supersede the invocation's final decision. A newer invocation,
           // another take/owner, expired consent, or a completed saved-review read can.
           const onlyReadIntervened = check?.source === lifecycle && check.take === requestSessionId
             && check.generation === requestGenerationRef.current;
-          if (!noVerdict && (definitiveRefusal || trustedEdgeFailure || knownPreProviderWait)) {
+          if (!noVerdict && definitiveRefusal) {
             const finalFailure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
             // Settle this take's exact request even if its old card unmounted. The next mount
             // shows the known refusal rather than automatically sending another generation.
@@ -981,17 +980,22 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           }
           return;
         }
-        settleCoachingMarker(key, pendingAttempt, null);
         // Focus results or model readiness can be briefly pending before any quota or provider call.
-        // Both use the same bounded wait without consuming a lifecycle attempt.
+        // Only the still-current card can continue its bounded wait. For a replaced card, remember
+        // that this attempt never started generation so an explicit retry can be offered.
         if (knownPreProviderWait && pendingWaits < FOCUS_RESULTS_PENDING_WAITS) {
+          if (!isCurrentRequest()) {
+            settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal('unavailable'));
+            endLifecycle(lifecycle, notCurrentReason());
+            return;
+          }
+          settleCoachingMarker(key, pendingAttempt, null);
           trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
             requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
             outcome: 'retrying', reason: serverDiagnostic?.reason === 'coaching_model_pending' ? 'coaching_model_pending' : 'focus_results_pending',
             totalMs: performance.now() - attemptStartedAt, product,
           }));
           pendingWaits += 1;
-          if (!isCurrentRequest()) { endLifecycle(lifecycle, notCurrentReason()); return; }
           lifecycle.waitingRetry = true;
           setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: true });
           const proceed = await new Promise<boolean>((resolve) => {
@@ -1005,6 +1009,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         }
         logger.error({ err }, "Error fetching AI suggestions:");
         failure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
+        if (isCurrentRequest()) settleCoachingMarker(key, pendingAttempt, null);
+        else if (definitiveRefusal) {
+          // A remounted card cannot see this invocation's state. Carry only its exact refusal
+          // forward so a read-only check can offer an explicit retry without automatically resending.
+          settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal(failure.reason));
+        }
         // Decoding can outlive this request or account. Only the current request's still-current
         // consent may trigger a refresh; loadPracticePrivacy also switches owners for AuthProvider.
         if (closedFailure.code === CONSENT_REQUIRED_CODE && errorStatus(err) === 403

@@ -203,23 +203,33 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         await screen.findByText('Take A next.');
         afterReset.unmount();
 
-        const unmountedReply = deferred<unknown>();
-        invoke.mockImplementationOnce(() => unmountedReply.promise);
-        const sameTake = () => render(<AISuggestions transcript="hello" canReview sessionId="s-hang-remount" />);
-        const original = sameTake();
-        await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
-        await act(async () => { vi.advanceTimersByTime(61_000); });
-        expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
-        original.unmount(); // Same route; a temporarily absent card does not cancel accepted work.
-        await act(async () => {
-            unmountedReply.resolve({ data: null, error: { name: 'FunctionsHttpError', context: Response.json({
-                code: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx' },
-            }, { status: 502 }) } });
-        });
-        sameTake();
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled());
-        expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
-        expect(invoke).toHaveBeenCalledTimes(3); // An explicit button, never an automatic resend.
+        // The replacement card mounts before the old response. Both before and after the deadline it must be able
+        // to distinguish a confirmed refusal (including a pre-provider wait the old card cannot continue) from loss.
+        const providerRefusal = () => ({ data: null, error: { name: 'FunctionsHttpError', context: Response.json({
+            code: 'provider_http_5xx', diagnostics: { status: 502, reason: 'provider_http_5xx' },
+        }, { status: 502 }) } });
+        for (const [index, scenario] of [
+            { name: 'before', waitMs: 10, answer: providerRefusal },
+            { name: 'after', waitMs: 61_000, answer: providerRefusal },
+            { name: 'safe-pending', waitMs: 10, answer: safePending },
+        ].entries()) {
+            const unmountedReply = deferred<unknown>();
+            invoke.mockImplementationOnce(() => unmountedReply.promise);
+            const sameTake = () => render(<AISuggestions transcript="hello" canReview sessionId={`s-hang-remount-${scenario.name}`} />);
+            const original = sameTake();
+            await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3 + index));
+            await act(async () => { vi.advanceTimersByTime(scenario.waitMs); });
+            expect(screen.queryAllByRole('button', { name: 'Check for review' })).toHaveLength(Number(scenario.waitMs > 60_000));
+            original.unmount(); // Same route: do not cancel accepted work.
+            const replacement = sameTake();
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled());
+            await act(async () => { unmountedReply.resolve(scenario.answer()); });
+            await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled());
+            expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
+            expect(invoke).toHaveBeenCalledTimes(3 + index); // Existing action unlocks; nothing automatically resends.
+            replacement.unmount();
+        }
     });
 
     it('a MALFORMED response is received, parsed invalid and ends `invalid_response` — no ready or rendered claim', async () => {
