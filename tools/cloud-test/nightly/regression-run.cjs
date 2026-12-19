@@ -121,7 +121,7 @@ function observedInstanceTimeline(row, raw) {
     return typeof encoded === 'string' ? instanceTimeline(encoded) : null;
 }
 const G0_REFUSAL_KINDS = new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document', 'g0-refused-held-prior-login',
-    'g0-refused-held-unseen', 'g0-refused-unclassified']);
+    'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch']);
 // Each binding FAIL path is keyed on the exact sentence its producer (rwtCoachingCollector.ts) authors for it, never on a
 // free value alone: a planted `refusal` or `reason` under any other sentence names no cause (Sam, 16 Dec).
 const BINDING_SENTENCES = Object.freeze({

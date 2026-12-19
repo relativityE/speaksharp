@@ -9,7 +9,7 @@ import {
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
-    g0Verdict, instanceTrace, requestLogin,
+    captureG0Decision, g0Verdict, instanceTrace, requestLogin,
 } from '../live/helpers/rwtOneInstance';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
 
@@ -27,7 +27,7 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
     it('null is the server saying OFF: HOLD, never PASS', () => {
         expect(enforcementVerdict(ok(null))).toMatchObject({ mode: 'OFF', status: 'HOLD' });
     });
-    it('false on a fresh account is FAIL, and its trace names one fixed refusal class with no ids (Sam, 12-18)', () => {
+    it('false on a fresh account is FAIL, and its trace names one fixed refusal class with no ids (Sam, 12-18)', async () => {
         expect(enforcementVerdict(ok(false))).toMatchObject({ mode: 'REFUSED', status: 'FAIL' });
         const I1 = '11111111-1111-4111-8111-111111111111';
         const I2 = '22222222-2222-4222-8222-222222222222';
@@ -125,7 +125,24 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         // The plain path is unchanged: an exact true admits without the view; null stays OFF/HOLD whatever the trace says.
         expect(g0Verdict(ok(true), [], false, null)).toMatchObject({ mode: STRICT_ENFORCED, status: 'PASS', admittedBy: 'open' });
         expect(g0Verdict(ok(null), handoff, true, true)).toMatchObject({ mode: 'OFF', status: 'HOLD', admittedBy: null });
-        expect(G0_REFUSAL_KINDS).toHaveLength(6);
+        expect(g0RefusalKind(handoff, false)).toBe('g0-trace-incomplete');
+        expect(g0RefusalKind([...handoff.slice(0, 2), call('release', true, I2, 'L2'), handoff[3]])).toBe('g0-pre-handoff-mismatch');
+        expect(g0RefusalKind([...handoff.slice(0, 3), call('handoff', true, I3, 'L2')])).toBe('g0-handoff-target-mismatch');
+        expect(g0RefusalKind([...handoff, call('renew', false, I2, 'L2')])).toBe('g0-post-handoff-mismatch');
+        expect(G0_REFUSAL_KINDS).toHaveLength(10);
+        let current = { latestOpen: refusedOpen, calls: handoff, complete: true };
+        const snapshot = () => current;
+        const settle = async () => {};
+        expect((await captureG0Decision(settle, snapshot, async () => ['ready', 'ready'])).verdict.status).toBe('PASS');
+        const late = call('open', false, I3, 'L2');
+        const newHandoff = [...handoff, late, call('release', true, I2, 'L2'), call('handoff', true, I3, 'L2')];
+        expect(g0HandoffAdmitted(newHandoff, true)).toBe(true);
+        const shifted = await captureG0Decision(settle, snapshot, async () => {
+            current = { latestOpen: late.read, calls: newHandoff, complete: true };
+            return ['ready', 'ready'];
+        });
+        expect(shifted.verdict).toMatchObject({ status: 'FAIL', admittedBy: null });
+        expect(shifted.evidence.g0RefusalKind).toBe('g0-handoff-not-ready');
         // Bounds and omission (Sam, 12-18): nothing on PASS; the last 12 calls otherwise; the class on FAIL only.
         const many = Array.from({ length: 20 }, (_, i) => call(i % 2 ? 'renew' : 'open', true, I1, 'L1')).concat(race[1]);
         expect(g0Evidence('PASS', many)).toEqual({});

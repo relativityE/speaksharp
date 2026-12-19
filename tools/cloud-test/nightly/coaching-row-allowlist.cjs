@@ -379,7 +379,7 @@ const PUBLISHED_FAILURE_KINDS = new Map([
     ['coaching-prompt-binding', new Set(['binding-generation-mismatch', 'binding-prompt-digest-mismatch', 'binding-multiple-violations',
         'binding-saved-take-changed', 'binding-artifact-refused'])],
     ['enforcement-on-for-this-run', new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document',
-        'g0-refused-held-prior-login', 'g0-refused-held-unseen', 'g0-refused-unclassified'])],
+        'g0-refused-held-prior-login', 'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch'])],
     ...['focus-coaching-differs-between-takes', 'coaching-differs-between-takes'].map(id => [id, new Set(['differs-saved-take-changed',
         'differs-binding-fail', 'differs-artifact-refused', 'differs-identical-coaching'])]),
 ]);
