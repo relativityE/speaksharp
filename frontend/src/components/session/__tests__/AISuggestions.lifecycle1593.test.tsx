@@ -145,6 +145,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
 
     it('a never-settling coaching request stops showing progress at the client deadline and keeps the take saved and retryable', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
+        vi.setSystemTime(new Date('2026-12-18T23:40:00Z'));
         const lateReply = deferred<unknown>();
         invoke.mockImplementationOnce(() => lateReply.promise);
         const view = render(<AISuggestions transcript="hello" canReview sessionId="s-hang" />);
@@ -188,11 +189,25 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toEqual(['ended:timeout']);
         view.unmount();
 
+        // The confirmed rate limit is restored for this same UTC day, but must not strand the take after reset.
+        const sameLimitedTake = () => render(<AISuggestions transcript="hello" canReview sessionId="s-hang" />);
+        const beforeReset = sameLimitedTake();
+        await waitFor(() => expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/temporarily limited/i));
+        expect(invoke).toHaveBeenCalledTimes(1);
+        beforeReset.unmount();
+
+        vi.setSystemTime(new Date('2026-12-19T00:00:01Z'));
+        invoke.mockResolvedValueOnce({ data: { suggestions: VALID_A }, error: null });
+        const afterReset = sameLimitedTake();
+        await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+        await screen.findByText('Take A next.');
+        afterReset.unmount();
+
         const unmountedReply = deferred<unknown>();
         invoke.mockImplementationOnce(() => unmountedReply.promise);
         const sameTake = () => render(<AISuggestions transcript="hello" canReview sessionId="s-hang-remount" />);
         const original = sameTake();
-        await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
         await act(async () => { vi.advanceTimersByTime(61_000); });
         expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
         original.unmount(); // Same route; a temporarily absent card does not cancel accepted work.
@@ -204,7 +219,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         sameTake();
         await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled());
         expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
-        expect(invoke).toHaveBeenCalledTimes(2); // An explicit button, never an automatic resend.
+        expect(invoke).toHaveBeenCalledTimes(3); // An explicit button, never an automatic resend.
     });
 
     it('a MALFORMED response is received, parsed invalid and ends `invalid_response` — no ready or rendered claim', async () => {

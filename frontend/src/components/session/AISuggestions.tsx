@@ -306,10 +306,6 @@ const EDGE_TERMINAL_REVIEW_REASONS = new Set([
 const AMBIGUOUS_REVIEW_MESSAGE = "Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.";
 const pendingInMemory = new Map<string, string | null>();
 const pendingKey = (ownerId: string, takeId: string): string => `coaching-pending:${ownerId}:${takeId}`;
-const readCoachingMarker = (key: string): string | null => {
-  if (pendingInMemory.has(key)) return pendingInMemory.get(key) ?? null;
-  try { return sessionStorage.getItem(key); } catch { return null; }
-};
 const writeCoachingMarker = (key: string, marker: string | null): void => {
   try {
     if (marker === null) sessionStorage.removeItem(key);
@@ -318,6 +314,26 @@ const writeCoachingMarker = (key: string, marker: string | null): void => {
   } catch {
     pendingInMemory.set(key, marker);
   }
+};
+const RATE_LIMIT_REFUSAL = 'refused:rate_limited';
+const utcQuotaDay = (): string => new Date().toISOString().slice(0, 10);
+const serializeCoachingRefusal = (reason: PracticeLoopReviewFailureReason): string =>
+  reason === 'rate_limited' ? `${RATE_LIMIT_REFUSAL}:${utcQuotaDay()}` : `refused:${reason}`;
+
+const readCoachingMarker = (key: string): string | null => {
+  let marker: string | null = null;
+  if (pendingInMemory.has(key)) marker = pendingInMemory.get(key) ?? null;
+  else { try { marker = sessionStorage.getItem(key); } catch { return null; } }
+
+  const quotaDay = /^refused:rate_limited:(\d{4}-\d{2}-\d{2})$/.exec(marker ?? '')?.[1];
+  if (quotaDay && quotaDay >= utcQuotaDay()) return RATE_LIMIT_REFUSAL;
+  // A stale or undated rate-limit marker is a known refusal, not an unanswered request. Only the server
+  // decides whether the quota is now available. Never expire an unknown outcome or another refusal here.
+  if (quotaDay || marker === RATE_LIMIT_REFUSAL) {
+    writeCoachingMarker(key, null);
+    return null;
+  }
+  return marker;
 };
 const settleCoachingMarker = (key: string, attempt: string, marker: string | null): boolean => {
   if (readCoachingMarker(key) !== attempt) return false;
@@ -936,7 +952,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
             const finalFailure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
             // Settle this take's exact request even if its old card unmounted. The next mount
             // shows the known refusal rather than automatically sending another generation.
-            const settled = settleCoachingMarker(key, pendingAttempt, `refused:${finalFailure.reason}`);
+            const settled = settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal(finalFailure.reason));
             if (settled && (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
               && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent)) {
               ++requestGenerationRef.current; // Discard an in-flight read's older 'not found' answer.
