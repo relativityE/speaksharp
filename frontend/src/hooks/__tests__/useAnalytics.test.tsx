@@ -119,11 +119,30 @@ describe('useAnalytics', () => {
 
         (useParams as Mock).mockReturnValue({ sessionId: 's1' });
 
-        const { result } = renderHook(() => useAnalytics(), { wrapper });
+        const { result, rerender } = renderHook(() => useAnalytics(), { wrapper });
 
         expect(result.current.sessionHistory).toHaveLength(1);
         expect(result.current.sessionHistory[0].id).toBe('s1');
         // #1472: the session-detail view never fetches the count, so it never claims an all-time aggregate.
+        expect(result.current.allTime.status).not.toBe('complete');
+
+        // A paged history can omit a real saved take. Only its own lookup can settle the deep link.
+        const saved = { id: 'recovered-take', status: 'completed', transcript: 'Recovered words', duration: 60 };
+        (useParams as Mock).mockReturnValue({ sessionId: saved.id });
+        (useSession as Mock).mockReturnValue({ data: undefined, isLoading: true });
+        rerender();
+        expect(result.current.loading).toBe(true);
+        expect(result.current.sessionHistory).toEqual([]);
+
+        (useSession as Mock).mockReturnValue({ data: saved, isLoading: false });
+        rerender();
+        expect(result.current.loading).toBe(false);
+        expect(result.current.sessionHistory).toEqual([saved]);
+
+        (useSession as Mock).mockReturnValue({ data: null, isLoading: false });
+        rerender();
+        expect(result.current.loading).toBe(false);
+        expect(result.current.sessionHistory).toEqual([]);
         expect(result.current.allTime.status).not.toBe('complete');
     });
 
