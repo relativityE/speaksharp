@@ -14,6 +14,11 @@ import { PrivacySettingsCard } from '../PrivacySettingsCard';
 import { PRIVACY_PROMPT_COPY, PRIVACY_SETTINGS_COPY, PRIVACY_UNAVAILABLE_COPY } from '../privacyCopy';
 import { grantPracticePrivacy, resetPracticePrivacyForTests, TEST_PRIVACY_OWNER } from '../../../../tests/test-utils/practicePrivacy';
 
+// Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/lib/supabaseClient');
 
 const client = { rpc: vi.fn(), from: vi.fn() };

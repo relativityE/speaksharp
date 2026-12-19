@@ -10,6 +10,11 @@ import { PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 
 const navigateSpy = vi.fn();
+// Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('react-router-dom', async (orig) => {
   const actual = await orig<typeof import('react-router-dom')>();
   return { ...actual, useNavigate: () => navigateSpy };
