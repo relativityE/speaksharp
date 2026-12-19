@@ -167,6 +167,26 @@ function snapshot(root) {
   return { entries, digest: hash(JSON.stringify(entries)) };
 }
 
+// A file that fails before collecting a test has no assertion outcome to name. Its message may hold anything, so only
+// the fixed labels below are published, never any of its text.
+const FILE_FAILURE_LABELS = [
+  ...['fetch', 'resolveId', 'transform', 'onCollected', 'onQueued', 'onTaskUpdate', 'snapshotSaved']
+    .map(call => [`worker-rpc-timeout:${call}`, new RegExp(`Timeout calling "?${call}\\b`)]),
+  ['worker-rpc-timeout', /Timeout calling /],
+  ['hook-timeout', /Hook timed out/],
+  ['mock-export-missing', /export is defined on the .* mock/],
+  ['module-not-found', /Failed to (?:resolve import|load)|Cannot find (?:module|package)|Does the file exist/i],
+  ['worker-exit', /Worker (?:exited|terminated)|Channel closed|out of memory/i],
+  ['no-tests', /No test suite found/],
+  ['syntax', /SyntaxError|Transform failed|Unexpected token/],
+  ['runtime-error', /\b(?:Type|Reference|Range)Error\b|is not (?:a function|defined)|Cannot (?:read|access)/],
+];
+export function uncollectedFileFailures(report) {
+  if (!report) return ['no-report'];
+  return (report.testResults || []).filter(file => file.status === 'failed' && !file.assertionResults?.length).slice(0, 3)
+    .map(file => FILE_FAILURE_LABELS.find(([, pattern]) => pattern.test(String(file.message || '')))?.[0] || 'other');
+}
+
 // Execution-only proof never grants mutation-efficacy credit. One file per phase keeps
 // collection unambiguous; the bounded budget fails closed instead of truncating selection.
 export function runVitestExecution(options = {}) {
@@ -356,7 +376,7 @@ export function runTestEfficacy({ root = process.cwd(), base = process.env.TEST_
         error.testOutcomes=[...outcomes.filter(test=>test.status!=='passed'),...outcomes.filter(test=>test.status==='passed')]
           .map(test=>`${test.fullName} | ${test.status} | ${(test.failureMessages || []).join('; ').slice(0,1000)}`).slice(0,20);
         error.processExit=diagnostics?{status:diagnostics.status,signal:diagnostics.signal,error:diagnostics.error,
-          outcomes:outcomes.length,stderrTail:(diagnostics.stderr || '').slice(-2000),
+          outcomes:outcomes.length,...(outcomes.length?{}:{fileFailures:uncollectedFileFailures(diagnostics.report)}),stderrTail:(diagnostics.stderr || '').slice(-2000),
           lifecycleErrors:[...(diagnostics.envelope?.finished?.errors || []),...(diagnostics.envelope?.ended?.errors || [])]
             .slice(0,5).map(item=>String(item?.message ?? item).slice(0,500)),endReason:diagnostics.envelope?.ended?.reason ?? null}:null;
         error.phase = phase; error.completedPhases = [...completedPhases]; throw error;
