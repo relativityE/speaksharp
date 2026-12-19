@@ -33,7 +33,7 @@ import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { classifyChanges } from './ci-change-scope.mjs';
-import { PROOF_TRACE_FILTER, REUSE_PILOT, buildTestIndex, receiptRefusal, selectAffectedTests, setupOf, staleTraces, summariseTrace, traceCoverage, traceFingerprint } from './lib/affectedTestSelection.mjs';
+import { PROOF_TRACE_FILTER, REUSE_PILOT, buildTestIndex, incompleteTrace, receiptRefusal, selectAffectedTests, setupOf, staleTraces, summariseTrace, traceCoverage, traceFingerprint } from './lib/affectedTestSelection.mjs';
 
 const root = process.cwd();
 /** Every test name in a file, in order, as Vitest reports it. */
@@ -151,6 +151,7 @@ async function pilot() {
     const source = { run: `${GITHUB_RUN_ID ?? ''}-${GITHUB_RUN_ATTEMPT ?? ''}`, head: PILOT_HEAD_SHA ?? '' };
     // <dir>/<run id>-<attempt>/ holds what that run supplied, newest run first.
     const producers = readdirSync(dir).filter((name) => /^\d+-\d+$/.test(name)).sort((a, b) => Number(b.split('-')[0]) - Number(a.split('-')[0]));
+    const captures = process.env.PILOT_PROOF_CAPTURES === '3' ? 3 : 1;
     const count = { reused: 0, run: 0, failed: 0, ordinary: 0 };
     for (const test of mine) {
         const name = `${sha1(test).slice(0, 16)}.json`;
@@ -164,8 +165,14 @@ async function pilot() {
         }
         const refusal = newest ?? 'no receipt from an earlier run';
         if (held) { count.reused++; console.log(`REUSED ${test}: ran and passed in run ${held.source.run} at ${held.source.head}; nothing it depends on changed`); continue; }
+        // strace now and then cannot read one call of a thread that is exiting. That trace never gives a receipt: a draft
+        // runs the test once and the next run repeats it. Only the Linux proof may capture a passing test again.
         let ran = null;
-        try { ran = await traceOne(test, env); } catch { /* the tracer could not start */ }
+        for (let capture = 1; ; capture++) {
+            try { ran = await traceOne(test, env); } catch { ran = null; /* the tracer could not start */ }
+            if (capture >= captures || ran?.exitCode !== 0 || !ran.unresolved.length) break;
+            console.log(`TRACED AGAIN ${test}: capture ${capture} of ${captures} passed, but ${incompleteTrace(ran)}`);
+        }
         // No recorded tests: the tracer or its runner stopped before the test did. The ordinary run decides.
         if (!ran?.names.length) { ordinary.push(test); count.ordinary++; console.log(`NOT TRACED ${test}: the ordinary run takes it (${refusal})`); continue; }
         count.run++;

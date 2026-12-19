@@ -416,7 +416,15 @@ function unresolvedClass(line) {
         const name = pattern.exec(line)?.[1];
         if (traced.has(name)) return name;
     }
+    if (/^unparsed call: (?:<\.\.\. )?\?{4}/.test(line)) return 'unnamed call';
     return ['unparsed call', 'untraced call', 'unparsed line', 'nested unfinished call', 'orphan resume'].find((kind) => String(line).startsWith(kind)) ?? 'unclassified';
+}
+
+/** Why a trace with unusable lines is refused, as fixed kinds and counts. */
+export function incompleteTrace({ unresolved }) {
+    const counts = new Map();
+    for (const line of unresolved) counts.set(unresolvedClass(line), (counts.get(unresolvedClass(line)) ?? 0) + 1);
+    return `the trace is incomplete (${unresolved.length}: ${[...counts].map(([kind, count]) => `${kind} ${count}`).join(', ')})`;
 }
 
 /**
@@ -434,11 +442,7 @@ export function receiptRefusal(receipt, { test, identity, names, io, producer })
     for (const key of Object.keys(identity)) if (!identity[key] || receipt.identity?.[key] !== identity[key]) return `different ${key}`;
     if (!names?.length || JSON.stringify(receipt.names) !== JSON.stringify(names)) return 'different tests in the file';
     if (!Array.isArray(receipt.connections) || receipt.connections.length) return `the run used a connection (${receipt.connections?.join(', ') || 'not recorded'})`;
-    if (Array.isArray(receipt.unresolved) && receipt.unresolved.length) {
-        const counts = new Map();
-        for (const line of receipt.unresolved) counts.set(unresolvedClass(line), (counts.get(unresolvedClass(line)) ?? 0) + 1);
-        return `the trace is incomplete (${receipt.unresolved.length}: ${[...counts].map(([kind, count]) => `${kind} ${count}`).join(', ')})`;
-    }
+    if (Array.isArray(receipt.unresolved) && receipt.unresolved.length) return incompleteTrace(receipt);
     if (receipt.exitCode !== 0 || receipt.parser !== TRACE_PARSER || !Array.isArray(receipt.unresolved)) return 'not a passing trace in the current format';
     if (staleTraces([receipt], io).length) return 'an input changed';
     return null;

@@ -520,21 +520,26 @@ export function portalPlanObserver(sample: unknown): string[] {
  *    cadence, names no amount but $10.00, and holds exactly one visible element reading exactly `product`;
  *  - nothing in the section says the subscription is ending or behind (`ending`: canceled, cancels, ends on, past due, unpaid,
  *    or a Renew subscription offer; the "Cancel subscription" link itself is not one of these).
+ * Stripe's newer layout (run 50552469140) has no such caption. There, and only there, a $10.00 element passes when:
+ *  - exactly one visible heading reads `activePlans`, it is the last heading before the line, and no `otherCaptions` lie between;
+ *  - the line is in a list item of at most `sectionMax`, and no other list item under that heading shows a recurring price;
+ *  - that item names the product once (`SpeakSharp Pro`, never `SpeakSharp Pro Max`), shows one amount, $10.00, and one cadence,
+ *    monthly, and says nothing ending or behind.
  * Otherwise the furthest condition reached is one fixed word (`SectionMiss`). Page text leaves only when `showText` is set (the
  * console check); the spec never sets it.
  */
 export type SectionMiss = 'no_price' | 'no_caption' | 'caption_not_unique' | 'no_line' | 'line_too_long' | 'line_before_caption'
   | 'section_too_long' | 'other_section_inside' | 'cadence_not_unique' | 'other_amount' | 'product_not_unique' | 'product_out_of_order'
-  | 'not_current';
+  | 'not_list_item' | 'not_current';
 export interface SectionArgs {
   price: [string, string]; cadence: [string, string]; money: [string, string]; ending: [string, string]; caption: string;
-  product: string; otherCaptions: string[]; lineMax: number; sectionMax: number; showText: boolean; testSubscription?: string;
+  product: string; activePlans: string; otherCaptions: string[]; lineMax: number; sectionMax: number; showText: boolean; testSubscription?: string;
 }
 export interface SectionRead { pass: boolean; miss: SectionMiss | null; text: { caption: string; product: string; line: string } | null }
 
 export function currentSubscriptionSection(elements: Element[], args: SectionArgs): SectionRead {
   const order: SectionMiss[] = ['no_price', 'no_caption', 'caption_not_unique', 'no_line', 'line_too_long', 'line_before_caption',
-    'section_too_long', 'other_section_inside', 'cadence_not_unique', 'other_amount', 'product_not_unique', 'product_out_of_order', 'not_current'];
+    'not_list_item', 'section_too_long', 'other_section_inside', 'cadence_not_unique', 'other_amount', 'product_not_unique', 'product_out_of_order', 'not_current'];
   let furthest: SectionMiss = 'no_price';
   const reach = (m: SectionMiss): void => { if (order.indexOf(m) > order.indexOf(furthest)) furthest = m; };
   const rendered = (el: Element): boolean => {
@@ -568,6 +573,38 @@ export function currentSubscriptionSection(elements: Element[], args: SectionArg
   const price = re(args.price);
   const cadence = re(args.cadence);
   const body = elements[0]?.ownerDocument?.body;
+  // The "Active plans" layout: null when this $10.00 is the one active plan, else the condition that stopped it.
+  const activePlan = (el: Element, page: Element): SectionMiss | null => {
+    const recurring = /\b(?:per|every|each)\s+(?:day|week|month|quarter|year)|\/\s?(?:day|week|wk|month|mo|quarter|year|yr)\b|\b(?:daily|weekly|monthly|quarterly|yearly|annual(?:ly)?)\b/i;
+    const headings = Array.from(page.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')).filter((h) => shown(h) && text(h) !== '');
+    const named = headings.filter((h) => norm(text(h)) === norm(args.activePlans));
+    if (named.length === 0) return 'no_caption';
+    if (named.length > 1) return 'caption_not_unique';
+    const under = (e: Element): boolean => headings.filter((h) => before(h, e)).pop() === named[0];
+    let line: Element | null = el;
+    while (line && !cadence.test(text(line))) line = line.parentElement;
+    if (!line) return 'no_line';
+    const found: Element = line;
+    if (text(found).length > args.lineMax) return 'line_too_long';
+    if (found.contains(named[0]) || !under(found)) return 'line_before_caption';
+    const item = found.closest('li, [role="listitem"]');
+    if (!item || item.contains(named[0])) return 'not_list_item';
+    const own = text(item);
+    if (own.length > args.sectionMax) return 'section_too_long';
+    if (args.otherCaptions.some((c) => exactly(page, norm(c)).some((e) => before(named[0], e) && before(e, found)))) return 'other_section_inside';
+    const others = Array.from(page.querySelectorAll('li, [role="listitem"]')).filter((e) => e !== item && !e.contains(item) && shown(e) && under(e));
+    if (others.some((e) => recurring.test(text(e))) || recurring.test(own.replace(re(args.cadence, true), ' '))) return 'cadence_not_unique';
+    if ((own.match(re(args.cadence, true)) ?? []).length !== 1) return 'cadence_not_unique';
+    const amounts = own.match(re(args.money, true)) ?? [];
+    if (amounts.length !== 1 || !/^\$\s?10\.00$/.test(amounts[0])) return 'other_amount';
+    const product = norm(args.product);
+    const names = (e: Element): boolean => shown(e) && Array.from(e.childNodes).some((n) => {
+      const own = n.nodeType === 3 ? norm(n.nodeValue ?? '') : '';
+      return product !== '' && own.startsWith(product) && /^(?:$|\s*[×(·•,:|–—-]|\s+x\s?\d)/.test(own.slice(product.length));
+    });
+    if ([item, ...Array.from(item.querySelectorAll('*'))].filter(names).length !== 1) return 'product_not_unique';
+    return re(args.ending).test(own) ? 'not_current' : null;
+  };
   for (const el of elements.filter(shown).slice(0, 10)) {
     if (!body || !price.test(text(el))) continue;
     const captions = exactly(body, norm(args.caption));
@@ -589,7 +626,12 @@ export function currentSubscriptionSection(elements: Element[], args: SectionArg
       return matching.length === 1 && matching[0].closest('[data-testid="content-section"]') === inCard
         ? { control: matching[0], card: inCard } : null;
     })();
-    if (captions.length === 0 && !anchor) { reach('no_caption'); continue; }
+    if (captions.length === 0 && !anchor) {
+      const stopped = activePlan(el, body);
+      if (stopped === null) return { pass: true, miss: null, text: null };
+      reach(stopped);
+      continue;
+    }
     if (captions.length > 1) { reach('caption_not_unique'); continue; }
     const caption = captions[0];
     let line: Element | null = el;
@@ -776,11 +818,14 @@ export function portalPriceLayoutCheckpoints(read: unknown): string[] {
 
 /** The other Stripe portal section captions seen on the real page (Akin's screenshot, 2026-11-25). */
 export const PORTAL_OTHER_CAPTIONS = ['payment method', 'payment methods', 'billing information', 'invoice history'];
+/** The heading over the current plans in Stripe's newer portal layout (run 50552469140). */
+export const PORTAL_ACTIVE_PLANS = 'active plans';
 /** Words that mean the subscription shown is ending or behind; "Cancel subscription" (the link) does not match. */
 export const PLAN_ENDING = /\bcancel(?:s|ed|led|ing|ling)\b|\bends on\b|\brenew subscription\b|\bpast due\b|\bunpaid\b/i;
 /** The section rule's arguments: the verdict's own price, cadence and money patterns and limits; `product` is the run's own. */
 export const sectionArgs = (product: string, showText = false, testSubscription?: string): SectionArgs => ({
   price: [PLAN_PRICE.source, PLAN_PRICE.flags], cadence: [PLAN_CADENCE.source, PLAN_CADENCE.flags], money: [MONEY.source, MONEY.flags],
-  ending: [PLAN_ENDING.source, PLAN_ENDING.flags], caption: PLAN_SUBSCRIPTION_LABEL, product, otherCaptions: PORTAL_OTHER_CAPTIONS,
+  ending: [PLAN_ENDING.source, PLAN_ENDING.flags], caption: PLAN_SUBSCRIPTION_LABEL, product, activePlans: PORTAL_ACTIVE_PLANS,
+  otherCaptions: PORTAL_OTHER_CAPTIONS,
   lineMax: PLAN_LINE_MAX, sectionMax: PLAN_BLOCK_MAX, showText, testSubscription,
 });
