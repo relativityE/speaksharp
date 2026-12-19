@@ -54,7 +54,8 @@ import { hydrateServerProgressObligations } from '@/services/progress/serverProg
 import { reconstructGateFromQueue } from '@/services/progress/progressStartGate';
 import { getSessionCoachingExperimentProperties } from '@/services/sessionCoachingExperiment';
 import {
-    captureCoachingConsent, coachingConsentStillHolds, practicePrivacyAnswered, usePracticePrivacyStore,
+    captureCoachingConsent, coachingConsentStillHolds, practicePrivacyAnswered, practicePrivacyKnown,
+    usePracticePrivacyStore,
 } from '@/services/practicePrivacy';
 import { PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
 import { startMicCoachingCheck } from '@/services/micStartCoachingCheck';
@@ -369,7 +370,10 @@ export const useSessionLifecycle = ({
         // The person LEFT when the URL is no longer the page the Start was pressed on — checked directly, because the leaving
         // page stays mounted through its exit transition, and a late server answer in that window must not start the mic.
         const startPath = typeof window !== 'undefined' ? window.location.pathname : null;
+        // An account change cancels it too: what this Start was allowed under belongs to the login that pressed it.
+        const startLoginEpoch = authEpoch();
         const startCancelled = () => startGenerationRef.current !== startGeneration
+            || authEpoch() !== startLoginEpoch
             || (startPath !== null && window.location.pathname !== startPath);
         const latestSessionState = useSessionStore.getState();
         const latestRuntimeState = latestSessionState.runtimeState;
@@ -964,6 +968,14 @@ export const useSessionLifecycle = ({
                     void releaseTakeLease(acquiredLeaseId !== null ? { startFailed: acquiredLeaseId } : {});
                     setSTTStatus({ type: 'error', message: LEASE_UNCONFIRMED_MESSAGE });
                     reportIntent('blocked_lock_held');
+                    return;
+                }
+                // The choice was known when this Start was accepted, but the checks above took time. Asked again here, with
+                // nothing awaited between this and startRecording(), so the engine never starts under an older answer.
+                if (user?.id && !practicePrivacyKnown(user.id)) {
+                    abandonStart();
+                    setSTTStatus({ type: 'error', message: PRIVACY_UNAVAILABLE_COPY.startRefused });
+                    reportIntent('blocked_privacy_unread');
                     return;
                 }
                 engineStarting = true;

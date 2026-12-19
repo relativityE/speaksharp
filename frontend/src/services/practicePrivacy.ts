@@ -146,6 +146,12 @@ export async function loadPracticePrivacy(ownerId: string | null, newerThan?: nu
   usePracticePrivacyStore.setState(next);
 }
 
+/** True while the server's answer for `ownerId` is in hand: a recorded choice, or confirmation that there is none. */
+export function practicePrivacyKnown(ownerId: string): boolean {
+  const { ownerId: current, status } = usePracticePrivacyStore.getState();
+  return current === ownerId && (status === 'chosen' || status === 'unknown');
+}
+
 /**
  * Waits until the server has answered for `ownerId`: a recorded choice, or confirmation that there is none. False when
  * it could not be read, or when the store belongs to another owner. A Start asks this first, so a take never begins
@@ -164,8 +170,7 @@ export async function practicePrivacyAnswered(ownerId: string | null | undefined
       });
     });
   }
-  const settled = usePracticePrivacyStore.getState();
-  return settled.ownerId === ownerId && (settled.status === 'chosen' || settled.status === 'unknown');
+  return practicePrivacyKnown(ownerId);
 }
 
 /**
