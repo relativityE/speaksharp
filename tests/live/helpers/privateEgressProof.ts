@@ -440,6 +440,7 @@ export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary)
     const runs = runsOf(scope.heard);
     if (runs.size === 0) return unproven(place, 'nothing_heard'); // without the take's words the extra control is empty
     const outside = [decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25')), ...[...url.searchParams].flat(), ...Object.values(r.headers ?? {})];
+    if (outside.some((text) => AUDIO.test(text))) return violation(place, 'audio');
     if (outside.some((text) => said(text, runs))) return violation(place, 'spoken_words_in_address_or_header');
     if (url.protocol === 'ws:' || url.protocol === 'wss:') return unproven(place, 'websocket');
     const readable = Buffer.isBuffer(r.body) && r.body.length > 0;

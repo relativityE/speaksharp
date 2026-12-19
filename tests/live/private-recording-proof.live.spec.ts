@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +25,8 @@ import {
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { EgressRecorder, SERVED, netLogArgs, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
-import { signOutThroughProduct } from './helpers/rwtJourney';
+import { RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signOutThroughProduct } from './helpers/rwtJourney';
+import { HarnessParityTap } from './helpers/rwtHarnessParity';
 import { openProductsItem } from './helpers/productsMenu';
 import {
     CONSENT_MODES, answerPracticePrivacyPrompt, consentReadbackVerdict, privacyChoiceVerdict, readPracticeChoice,
@@ -55,7 +57,6 @@ const BASE_URL = process.env.BASE_URL || '';
 const EXPECT_RELEASE_SHA = (process.env.EXPECT_RELEASE_SHA || '').trim();
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-const TEST_EMAIL_DOMAIN = process.env.LIVE_TEST_EMAIL_DOMAIN || 'example.com';
 // Cloud/provider hosts that must NEVER be contacted during a Private recording.
 const PROVIDER_RE = /assemblyai|generativelanguage|openai|deepgram|cognitiveservices|speech\.googleapis|api\.anthropic/i;
 
@@ -100,6 +101,7 @@ test.use({
 test.describe('#1089 exact-SHA Private recording proof @live', () => {
     let createdEmail = '';
     let capturedUid = '';
+    let writers = new HarnessParityTap();
 
     test.beforeAll(() => { assertPreconditions(); }); // fail closed, never skip
 
@@ -109,10 +111,16 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
     test.afterEach(async () => {
         // P1.3 — UID-scoped, fail-closed cleanup, now the SHARED implementation so this proof and the
         // #1306 three-session retention proof cannot drift apart on the residue guarantee.
+        // A failure mid-recording leaves a take open, and the account cannot be deleted while it is. Close every page first, so the
+        // cleanup may close that take: only this run's own account, and never a take whose save was sent and not answered.
+        await writers.ownedPagesClosedRow({ row: () => undefined });
         await cleanupRunOwnedAccount({
-            admin: admin as never, capturedUid, createdEmail, runOwnedPrefix: 'private-proof-',
+            admin: admin as never, capturedUid, createdEmail, runOwnedPrefix: RWT_ACCOUNT_PREFIX,
+            stoppedTakes: { writersClosedAt: () => writers.ownedPagesClosedAt, unsettledSaves: () => writers.unsettledSaves },
         });
         capturedUid = '';
+        createdEmail = '';
+        writers = new HarnessParityTap();
     });
 
     test('signup → /practice → visible entry → Private (no Cloud) → durable verified persisted row', async ({ page, context, browser }) => {
@@ -126,6 +134,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         expect(boundary.app, 'the judged app is the approved one').toBe(APPROVED_ORIGIN);
         const recorder = new EgressRecorder(context, page, boundary);
         await recorder.start();
+        await writers.attach(context);
         // What the person is known to say and what the page showed them, for every take. Never printed.
         const heard: string[] = [`${FIXTURE_WORDS} ${FIXTURE_WORDS}`];
         let lastPersistedId: string | null = null;
@@ -227,10 +236,9 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         });
 
         await test.step('Fresh signup — capture cleanup UID from the session BEFORE any nav/list assertion', async () => {
-            const unique = `${Date.now()}-${process.env.GITHUB_RUN_ID ?? 'local'}`;
-            createdEmail = `private-proof-${unique}@${TEST_EMAIL_DOMAIN}`;
+            createdEmail = newDisposableEmail('private-proof');
             await page.getByTestId('email-input').fill(createdEmail);
-            const password = `SpeakSharpProof-${unique}!`;
+            const password = `Proof-${randomBytes(18).toString('base64url')}-9a!`;
             await page.getByTestId('password-input').fill(password);
             await page.getByTestId('sign-up-submit').click();
             // P1.2(new): the instant the session exists, capture cleanup authority from auth storage — before
@@ -243,10 +251,8 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             const entries = await page.evaluate(() => Object.keys(localStorage).map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })));
             capturedUid = extractUidFromAuthStorage(entries) ?? '';
             expect(capturedUid, 'cleanup UID captured from session').toBeTruthy();
-            // Cross-check UID/email agreement via admin (fail closed).
-            const { data: got, error } = await admin!.auth.admin.getUserById(capturedUid);
-            if (error) throw new Error(`UID/email cross-check failed (fail closed): ${error.code ?? 'unknown'}`);
-            if ((got?.user?.email ?? '').toLowerCase() !== createdEmail.toLowerCase()) throw new Error('captured UID does not match the created email (fail closed)');
+            // The account is this run's own, and is tagged to this run before anything is recorded (fail closed).
+            expect(await runOwnedIdentityFailures(admin as never, capturedUid, createdEmail), 'the account belongs to this run').toEqual([]);
             await expect(page).toHaveURL(/\/practice/, { timeout: 45_000 });
             await expect(page.getByTestId('practice-root')).toBeVisible({ timeout: 20_000 });
             // A fresh owner is asked on this first visit; the prompt's own controls are checked as it is answered.

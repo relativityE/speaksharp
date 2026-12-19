@@ -445,6 +445,8 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['the transcript field name, at another server', { method: 'POST', url: 'https://example.test/rest/v1/rpc/complete_session_v2', body: Buffer.from(JSON.stringify({ p_final_transcript: spoken })) }, 'violation: spoken_words'],
             ['words in the address', to(`${create.url}?note=${encodeURIComponent(spoken)}`), 'violation: spoken_words_in_address_or_header'],
             ['words in a header', { ...create, headers: { 'x-note': spoken } }, 'violation: spoken_words_in_address_or_header'],
+            ['audio in a header', { ...create, headers: { 'x-note': `data:audio/wav;base64,${'A'.repeat(5_000)}` } }, 'violation: audio'],
+            ['audio in the address', to(`${create.url}?note=${'A'.repeat(5_000)}`), 'violation: audio'],
             ['words in analytics', analyticsRequest('account_identified', '{}', { $current_url: spoken }), 'violation: spoken_words'],
             ['a sample run', altered(create, (b) => { b.frame = [...signatureFrame(64)]; }), 'violation: audio'],
             ['a sound file', { ...create, body: Buffer.from('RIFF0000WAVEfmt ') }, 'violation: audio'],
