@@ -8,6 +8,13 @@ import { OnDeviceCountsContext } from '@/components/session/onDeviceCounts';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 
 // Mock dependencies
+
+// The coaching UI does not initialize a speech decoder in these isolated tests.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/lib/supabaseClient');
 // The failure counter is the subject of one casualty below, so it is observed rather than stubbed away.
 vi.mock('@/services/practiceLoopTelemetry', async (orig) => {
@@ -23,8 +30,23 @@ import { coachingDiagnosticForSession } from '@/services/coachingDiagnosticLink'
 import { grantPracticePrivacy } from '../../../../tests/test-utils/practicePrivacy';
 
 // #1835: these suites cover the coaching / transcript path as it runs once the owner has opted in.
-beforeEach(() => { grantPracticePrivacy(); });
+beforeEach(() => { sessionStorage.clear(); grantPracticePrivacy(); });
 
+
+const edgeFailureBody = (status: number, body: unknown) => {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+    const value = body as Record<string, unknown>;
+    const reason = value.reason ?? value.code;
+    if (typeof reason !== 'string') return body;
+    return { ...value, diagnostics: { ...(value.diagnostics as Record<string, unknown> | undefined),
+        status, reason } };
+};
+const edgeFailure = (status: number, body: unknown) => ({
+    data: null, error: Object.assign(new Error('Flow returned a non-2xx status'), {
+        name: 'FunctionsHttpError', context: Response.json(edgeFailureBody(status, body), { status }),
+    }),
+});
+const ambiguousCopy = /couldn’t confirm whether the review finished/i;
 
 const mockSupabaseClient = {
     functions: {
@@ -118,6 +140,7 @@ describe('AISuggestions Integration', () => {
         // upstream and every outcome silently reclassifies, so the user is told the wrong thing about their
         // own session. The status is what the server actually decided.
         const httpError = (status: number) => {
+            if (status === 425) return edgeFailure(425, { code: 'focus_results_pending' });
             const err = new Error('server said something') as Error & { name: string; context: { status: number } };
             err.name = 'FunctionsHttpError';
             err.context = { status };
@@ -144,7 +167,7 @@ describe('AISuggestions Integration', () => {
         it('waits for the model and renders coaching for the same saved take', async () => {
             const pending = Object.assign(new Error('readiness pending'), {
                 name: 'FunctionsHttpError',
-                context: Response.json({ code: 'coaching_model_pending', diagnostics: { reason: 'coaching_model_pending' } }, { status: 425 }),
+                context: Response.json({ code: 'coaching_model_pending', diagnostics: { status: 425, reason: 'coaching_model_pending' } }, { status: 425 }),
             });
             mockSupabaseClient.functions.invoke
                 .mockResolvedValueOnce({ data: null, error: pending })
@@ -178,8 +201,8 @@ describe('AISuggestions Integration', () => {
             // #1538: a product refusal (422) is "unavailable" — never the transcript-missing claim.
             [422, /the review didn't load/i],
             [404, /could not be found/i],
-            [500, /the review didn't load/i],
-            [502, /the review didn't load/i],
+            [500, ambiguousCopy],
+            [502, ambiguousCopy],
             [400, /the review didn't load/i],
         ])('status %i produces the matching copy', async (status, expected) => {
             mockSupabaseClient.functions.invoke.mockResolvedValue(httpError(status as number));
@@ -198,10 +221,9 @@ describe('AISuggestions Integration', () => {
 
             // The server-classified copy occupies the headline slot; the raw provider prose never reaches
             // the user.
-            // A network failure is RECOVERABLE, so it first shows "still coming" while its single retry is
-            // scheduled; the classified copy takes the headline once the lifecycle has ENDED.
+            // The missing response is ambiguous: do not claim a missing transcript or retry generation.
             await waitFor(() => expect(card()).toHaveAttribute('data-lifecycle', 'terminal'), { timeout: 3000 });
-            expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/could not connect/i);
+            expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/couldn’t confirm whether the review finished/i);
             expect(screen.queryByText(/does not have a transcript available/i)).toBeNull();
             expect(screen.getByTestId('ai-suggestions-headline').textContent).not.toMatch(/failed to fetch/i);
         });
@@ -214,7 +236,7 @@ describe('AISuggestions Integration', () => {
             mockSupabaseClient.functions.invoke.mockResolvedValue({ data: null, error: err });
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-503" />);
 
-            expect(await screen.findByText(/the review didn't load/i)).toBeInTheDocument();
+            expect(await screen.findByText(ambiguousCopy)).toBeInTheDocument();
             expect(screen.queryByText(/cannot request a new review/i)).toBeNull();
         });
 
@@ -225,7 +247,7 @@ describe('AISuggestions Integration', () => {
             mockSupabaseClient.functions.invoke.mockResolvedValue({ data: null, error: err });
             const { container } = render(<AISuggestions transcript="Hello world" canReview sessionId="s-prose" />);
 
-            expect(await screen.findByText(/the review didn't load/i)).toBeInTheDocument();
+            expect(await screen.findByText(ambiguousCopy)).toBeInTheDocument();
             expect(container.textContent).not.toContain('PGRST116');
             expect(container.textContent).not.toContain('relation');
         });
@@ -277,19 +299,13 @@ describe('AISuggestions Integration', () => {
         const httpErrorWithBody = (status: number, body: () => Promise<unknown>) => {
             const err = new Error('Edge Function returned a non-2xx status code') as Error & { name: string; context: unknown };
             err.name = 'FunctionsHttpError';
-            err.context = { status, clone: () => ({ json: body }) };
+            const context = new Response(null, { status });
+            context.clone = () => ({ json: async () => edgeFailureBody(status, await body()) } as Response);
+            err.context = context;
             return { data: null, error: err };
         };
-        /**
-         * #1486 — the ONLY failure that still earns an automatic retry: a transport error, with no status,
-         * so the request reached no verdict and therefore carries no quota receipt to charge twice. The
-         * provider/5xx class (`unavailable`) is terminal now, and is driven by `httpErrorWithBody` below.
-         */
-        const transportFailure = () => {
-            const err = new Error('network down') as Error & { name: string };
-            err.name = 'FunctionsFetchError';
-            return { data: null, error: err };
-        };
+        // An explicit 425 promises it is safe to retry after the saved precondition arrives.
+        const safePending = () => httpErrorWithBody(425, async () => ({ reason: 'focus_results_pending' }));
         const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
         // `vi.clearAllMocks()` keeps queued `mockResolvedValueOnce` answers. A case that queues an answer the component
         // under test never consumes would otherwise hand it to the NEXT case's first request.
@@ -353,8 +369,9 @@ describe('AISuggestions Integration', () => {
             expect(trackPracticeLoopReviewFailed).toHaveBeenCalledWith('access_denied');
         });
 
-        it('CASUALTY: a recoverable failure shows the failure, waits, retries ONCE, then settles as one terminal failure', async () => {
-            mockSupabaseClient.functions.invoke.mockResolvedValue(transportFailure());
+        it('CASUALTY: a pre-provider pending response waits, retries ONCE before a terminal 502, then settles', async () => {
+            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(safePending())
+                .mockResolvedValue(httpErrorWithBody(502, async () => ({ reason: 'provider_http_5xx' })));
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-recoverable" retryBackoffMs={40} />);
 
             await waitFor(() => expect(card()).toHaveAttribute('data-retry-scheduled', 'true'));
@@ -372,12 +389,12 @@ describe('AISuggestions Integration', () => {
             expect(card(), 'nothing is scheduled once it has settled').toHaveAttribute('data-retry-scheduled', 'false');
             expect(card()).toHaveAttribute('data-lifecycle', 'terminal');
             expect(trackPracticeLoopReviewFailed).toHaveBeenCalledTimes(1);
-            expect(trackPracticeLoopReviewFailed).toHaveBeenCalledWith('network');
+            expect(trackPracticeLoopReviewFailed).toHaveBeenCalledWith('unavailable');
         });
 
-        it('CASUALTY: a recoverable failure that succeeds on its retry renders the review and reports no failure', async () => {
+        it('CASUALTY: one safe retry after a pre-provider 425 renders the review and reports no failure', async () => {
             mockSupabaseClient.functions.invoke
-                .mockResolvedValueOnce(transportFailure())
+                .mockResolvedValueOnce(safePending())
                 .mockResolvedValueOnce(okResponse);
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-recovers" retryBackoffMs={10} />);
 
@@ -411,7 +428,7 @@ describe('AISuggestions Integration', () => {
             // Attempt 1 is the provider outage. Attempt 2, if it ever happened, would be the exhausted-quota 429
             // — the exact false claim this casualty exists to forbid.
             mockSupabaseClient.functions.invoke
-                .mockResolvedValueOnce(httpErrorWithBody(502, async () => ({ error: 'AI coaching could not be generated. Please try again.' })))
+                .mockResolvedValueOnce(httpErrorWithBody(502, async () => ({ error: 'AI coaching could not be generated. Please try again.', reason: 'provider_http_5xx' })))
                 .mockResolvedValue(httpErrorWithBody(429, async () => ({ error: 'Daily AI coaching limit reached. Try again tomorrow.' })));
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-502-once" retryBackoffMs={10} />);
 
@@ -483,7 +500,7 @@ describe('AISuggestions Integration', () => {
         });
 
         it('CASUALTY: leaving during the backoff cancels the automatic retry', async () => {
-            mockSupabaseClient.functions.invoke.mockResolvedValue(transportFailure());
+            mockSupabaseClient.functions.invoke.mockResolvedValue(safePending());
             const { unmount } = render(<AISuggestions transcript="Hello world" canReview sessionId="s-leave" retryBackoffMs={40} />);
 
             await waitFor(() => expect(card()).toHaveAttribute('data-retry-scheduled', 'true'));
@@ -498,7 +515,7 @@ describe('AISuggestions Integration', () => {
             err.name = 'FunctionsHttpError';
             err.context = { status: 429 };
             mockSupabaseClient.functions.invoke
-                .mockResolvedValueOnce(transportFailure())
+                .mockResolvedValueOnce(safePending())
                 .mockResolvedValue({ data: null, error: err });
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-manual" retryBackoffMs={40} />);
 
@@ -634,19 +651,15 @@ describe('AISuggestions Integration', () => {
             expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(1);
         });
 
-        // #1473 (PM 5682363888) replaces "never auto-retry": a RECOVERABLE failure gets exactly ONE automatic retry after
-        // a bounded backoff, and never more — a self-retrying request against a failing provider stays impossible.
-        it('a recoverable failure is retried automatically at most once, never looped', async () => {
-            // #1486 — a transport failure is the recoverable class now: no response, so no quota slot to charge
-            // twice. A provider/5xx answer is terminal here and is covered by its own casualty.
-            const transport = new Error('boom') as Error & { name: string };
-            transport.name = 'FunctionsFetchError';
+        it('an ambiguous transport failure is never automatically retried', async () => {
+            const transport = Object.assign(new Error('boom'), { name: 'FunctionsFetchError' });
             mockSupabaseClient.functions.invoke.mockResolvedValue({ data: null, error: transport });
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-fail" retryBackoffMs={10} />);
 
-            await waitFor(() => expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(2));
+            await waitFor(() => expect(card()).toHaveAttribute('data-lifecycle', 'terminal'));
+            expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
             await new Promise((r) => setTimeout(r, 80));
-            expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(2);
+            expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(1);
         });
 
         it('does not re-request a session that already carries a stored review', async () => {
@@ -834,7 +847,7 @@ describe('AISuggestions Integration', () => {
             await waitFor(() => expect(card()).toHaveAttribute('data-lifecycle', 'terminal'));
             expect(screen.getByTestId('ai-suggestions-headline').textContent ?? '').not.toMatch(/review unavailable/i);
             expect(screen.queryByText('A strength.')).not.toBeInTheDocument();
-            expect(screen.getByRole('button', { name: /^try again$/i })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Check for review' })).toBeInTheDocument();
         });
     });
 
@@ -851,13 +864,11 @@ describe('AISuggestions Integration', () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-test" />);
 
 
-            // Recoverable ⇒ one scheduled retry first, so wait for the lifecycle to reach TERMINAL before
-            // asserting the classified headline (leaving `pending` is not enough: an inverted branch would
-            // still pass).
+            // A missing transport response is ambiguous and must settle honestly rather than re-enter generation.
             await waitFor(() => expect(card()).toHaveAttribute('data-lifecycle', 'terminal'), { timeout: 3000 });
             await waitFor(() => {
-                // The server-classified copy IS the headline, verbatim; the raw provider prose never shows.
-                expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/review could not connect/i);
+                // The resolved UI is honest about uncertainty; raw transport prose never shows.
+                expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/couldn’t confirm whether the review finished/i);
                 expect(screen.queryByText(/network error/i)).not.toBeInTheDocument();
             });
         });
@@ -877,7 +888,7 @@ describe('AISuggestions Integration', () => {
                 // can trust. This used to read "temporarily limited" purely because the prose contained
                 // "Rate limit" — the substring guess this PR removes. Unknown means "not now", which makes
                 // no claim about the account or the saved data.
-                expect(screen.getByText(/the review didn't load/i)).toBeInTheDocument();
+                expect(screen.getByText(ambiguousCopy)).toBeInTheDocument();
                 // The part that always mattered and still holds: the raw server prose never reaches them.
                 expect(screen.queryByText(/rate limit exceeded/i)).not.toBeInTheDocument();
             });
@@ -1146,10 +1157,7 @@ describe('AISuggestions Integration', () => {
             // #1486: a 500 is the provider class, which is TERMINAL here — the edge function has already retried the
             // provider behind its single quota consumption, so this lifecycle settles on one answer. The manual
             // action belongs to the lifecycle once it has settled as a failure, which is now immediately.
-            const failure = {
-                data: null,
-                error: { message: 'Edge Function returned a non-2xx status code', context: { status: 500 } },
-            };
+            const failure = edgeFailure(502, { reason: 'provider_http_5xx' });
             mockSupabaseClient.functions.invoke.mockReset();
             mockSupabaseClient.functions.invoke.mockResolvedValueOnce(failure);
 
@@ -1370,7 +1378,7 @@ describe('#1422 P1 — the Open Mic review receipt belongs to the rendered revie
     ] as const)('#1538 CASUALTY: a %s take given a %s pair shows the unavailable state and emits NO qualifying receipt', async (product, version) => {
         mockSupabaseClient.functions.invoke.mockResolvedValue({ data: { suggestions: { ...VALID, version } }, error: null });
         render(<AISuggestions transcript="hello" sessionId={`session-mismatch-${product}`} product={product} retryBackoffMs={1} />);
-        expect(await screen.findByText(/the review didn't load/i)).toBeInTheDocument();
+        expect(await screen.findByText(ambiguousCopy)).toBeInTheDocument();
         expect(screen.queryByText('Clear opening.')).not.toBeInTheDocument();
         expect(receipts().filter((r) => r?.review_surface === 'coaching_verdict' && r?.phase === 'rendered')).toEqual([]);
     });
@@ -1397,10 +1405,7 @@ describe('#1422 P1 — the Open Mic review receipt belongs to the rendered revie
     });
 
     it('CASUALTY: a refused review emits no receipt and marks neither stage', async () => {
-        const err = new Error('server said something') as Error & { name: string; context: { status: number } };
-        err.name = 'FunctionsHttpError';
-        err.context = { status: 500 };
-        mockSupabaseClient.functions.invoke.mockResolvedValue({ data: null, error: err });
+        mockSupabaseClient.functions.invoke.mockResolvedValue(edgeFailure(502, { reason: 'provider_http_5xx' }));
 
         render(<AISuggestions transcript="hello" sessionId="session-failed" />);
         await screen.findByText(/the review didn't load/i);
@@ -1494,7 +1499,7 @@ describe('#1258 punch list D3 — manual Try again policy by failure reason (PM 
     const httpErrorStatus = (status: number, body: unknown = {}) => {
         const err = new Error('Edge Function returned a non-2xx status code') as Error & { name: string; context: unknown };
         err.name = 'FunctionsHttpError';
-        err.context = { status, clone: () => ({ json: async () => body }) };
+        err.context = Response.json(edgeFailureBody(status, body), { status });
         return { data: null, error: err };
     };
     beforeEach(() => {
@@ -1518,12 +1523,12 @@ describe('#1258 punch list D3 — manual Try again policy by failure reason (PM 
     });
 
     it.each([
-        ['unavailable', httpErrorStatus(502, { reason: 'provider_http_5xx' })],
-        ['invalid_response', { data: { suggestions: { what_worked: 'only one half' } }, error: null }],
-    ])('%s: an explicit Try again is offered', async (_reason, answer) => {
+        ['unavailable', httpErrorStatus(502, { reason: 'provider_http_5xx' }), 'Try again'],
+        ['invalid_response', { data: { suggestions: { what_worked: 'only one half' } }, error: null }, 'Check for review'],
+    ])('%s: offers only the action justified by the response', async (_reason, answer, action) => {
         mockSupabaseClient.functions.invoke.mockResolvedValue(answer);
         render(<AISuggestions transcript="Hello world" canReview sessionId={`s-yes-${_reason}`} />);
-        expect(await screen.findByRole('button', { name: /^try again$/i })).toBeEnabled();
+        expect(await screen.findByRole('button', { name: action })).toBeEnabled();
     });
 
     it('Focus Points keeps its own disclosure in a terminal failure', async () => {
@@ -1548,7 +1553,7 @@ describe('#1258 punch list D3 (Rev 2 §2) — the failed review band', () => {
     const httpError = (status: number, body: unknown) => {
         const err = new Error('Edge Function returned a non-2xx status code') as Error & { name: string; context: unknown };
         err.name = 'FunctionsHttpError';
-        err.context = { status, clone: () => ({ json: async () => body }) };
+        err.context = Response.json(edgeFailureBody(status, body), { status });
         return { data: null, error: err };
     };
     beforeEach(() => {

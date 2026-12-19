@@ -102,7 +102,12 @@ test.describe('#1258 PR 4 — Back returns to the completed session', () => {
         await mockLiveTranscript(page, MOCK_TRANSCRIPTS as unknown as string[]);
         await expect(page.getByTestId(TEST_IDS.LIVE_TRANSCRIPT)).toBeVisible({ timeout: 15_000 });
         await page.waitForTimeout(5_200);
+        // Reopen after a definitive server refusal, not an unknown outcome that must stay read-only.
+        await page.evaluate(() => {
+            (window as unknown as { __E2E_COACHING_1258__?: unknown }).__E2E_COACHING_1258__ = { terminalProviderFailure: true };
+        });
         await stopRecording(page);
+        await expect(page.getByTestId('ai-suggestions-retry')).toHaveText('Try again', { timeout: 15_000 });
         await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 15_000 });
         const savedId = (await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'))) ?? '';
         expect(savedId).toMatch(SESSION_ID);

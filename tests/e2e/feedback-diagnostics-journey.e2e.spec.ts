@@ -16,7 +16,7 @@ import { validateFeedbackDiagnostics } from '../live/helpers/feedbackDiagnosticC
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SAVED_COPY = "The review didn't load. Your session is saved.";
-const NETWORK_COPY = 'The review could not connect. Check your connection and try again.';
+const UNKNOWN_REVIEW_COPY = 'Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.';
 
 /** One saved Open Mic take whose automatic coaching request gets `coaching`. Returns the saved session id. */
 async function saveTake(page: Page, coaching: CoachingAnswer[]): Promise<string> {
@@ -98,22 +98,25 @@ test.describe('#1258 MOCKED — coaching failure → Share Feedback journey', ()
         await expect(card).toHaveAttribute('data-lifecycle', 'terminal', { timeout: 15_000 });
         await expect(page.getByTestId('ai-suggestions-headline')).toHaveText(SAVED_COPY);
         await expect(card).toHaveAttribute('data-retry-scheduled', 'false');
-        await page.waitForTimeout(3_500); // longer than the automatic-retry backoff: 503 must not be retried by itself
-        expect((await boundaryRecord(page)).coachingRequests, 'unavailable consumes no automatic retry (#1486)').toHaveLength(1);
+        await page.waitForTimeout(3_500); // longer than the backoff: a terminal Edge failure must not be retried automatically
+        expect((await boundaryRecord(page)).coachingRequests, 'a terminal Edge failure consumes no automatic retry (#1486)').toHaveLength(1);
         await scriptBoundary(page, { coaching: ['success'] });
         await page.getByTestId('ai-suggestions-retry').click();
         await expect(page.getByTestId('ai-suggestions-pair')).toBeVisible({ timeout: 15_000 });
         expect((await boundaryRecord(page)).coachingRequests).toEqual([{ sessionId: saved }, { sessionId: saved }]);
     });
 
-    test('a transport failure gets exactly one automatic retry, then honest copy and a manual Try again', async ({ page }) => {
-        await saveTake(page, ['network', 'network']);
+    test('a lost coaching response offers a read-only check without starting another request', async ({ page }) => {
+        const saved = await saveTake(page, ['network', 'success']);
         const card = page.getByTestId('ai-suggestions-card');
         await expect(card).toHaveAttribute('data-lifecycle', 'terminal', { timeout: 20_000 });
-        await expect(page.getByTestId('ai-suggestions-headline')).toHaveText(NETWORK_COPY);
-        await expect(page.getByTestId('ai-suggestions-retry')).toBeVisible();
+        await expect(page.getByTestId('ai-suggestions-headline')).toHaveText(UNKNOWN_REVIEW_COPY);
+        const check = page.getByTestId('ai-suggestions-retry');
+        await expect(check).toHaveText('Check for review');
+        await check.click();
+        await expect(check).toBeEnabled({ timeout: 12_000 });
         await page.waitForTimeout(3_500);
-        expect((await boundaryRecord(page)).coachingRequests, 'bounded: the first try plus one automatic retry').toHaveLength(2);
+        expect((await boundaryRecord(page)).coachingRequests, 'neither the timer nor the read-only check sends a new generation').toEqual([{ sessionId: saved }]);
     });
 
     test('a delayed answer shows "on its way", then the pair, from a single request', async ({ page }) => {
