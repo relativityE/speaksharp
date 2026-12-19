@@ -1788,7 +1788,7 @@ export default class TranscriptionService {
       state.setModelLoadingProgress(null);
       // #1593 (Browser PM counterexample 2): a reset is not a recovery. An unresolved setup failure keeps its status
       // (and the page its Retry).
-      if (!this.unresolvedSetupFailure) {
+      if (!this.unresolvedSetupFailure && !this.micRefusalShown) {
         state.setSTTStatus({ type: 'idle', message: 'Ready' });
       }
     }
