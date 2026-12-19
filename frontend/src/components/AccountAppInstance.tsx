@@ -31,18 +31,27 @@ function sameRequestSession(requested: Session | null, current: Session | null):
         && requested.access_token === current.access_token);
 }
 
-/** A departure note names a previous document to close, never the successor's ID or login token. */
-function consumeAbandonedSignInOpen(owner: string, currentInstance: string): string | null {
+/** How long after first asking a page may still use its note: the first attempt and its quick retries, not later heartbeats. */
+const FIRST_ADMISSION_MS = 12_000;
+
+/**
+ * A departure note names a previous document to close, never the successor's ID or login token. Its age is judged when this
+ * document first asks; it stays stored until the server answers, so a document replaced before then still leaves it behind.
+ */
+function readAbandonedSignInOpen(owner: string, currentInstance: string): string | null {
     try {
         const raw = sessionStorage.getItem(ABANDONED_SIGN_IN_OPEN);
         if (!raw) return null;
-        sessionStorage.removeItem(ABANDONED_SIGN_IN_OPEN);
         const note = JSON.parse(raw);
         const now = Date.now();
         return note?.owner === owner && typeof note.instance === 'string' && INSTANCE_ID.test(note.instance)
             && note.instance !== currentInstance && typeof note.expires === 'number'
             && note.expires > now && note.expires <= now + ABANDONED_SIGN_IN_TTL_MS ? note.instance : null;
     } catch { return null; }
+}
+
+function forgetAbandonedSignInOpen(): void {
+    try { sessionStorage.removeItem(ABANDONED_SIGN_IN_OPEN); } catch { /* storage unavailable: nothing was read either */ }
 }
 
 export function AccountAppInstance({ children }: { children: ReactNode }) {
@@ -62,7 +71,11 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             const instanceId = crypto.randomUUID();
             let current: Session | null = null;
             let admitted: Session | null = null;
+            // The first admission lasts until the server has ANSWERED the whole attempt (open, then any takeover of this tab's
+            // predecessor). One that timed out or failed is not an answer: the retry must still be able to use the departure
+            // note, or this tab waits out its own predecessor's 90 s slot.
             let firstOpen = true;
+            let departed: { owner: string; instance: string | null; until: number } | undefined;
             let pendingSignInOwner: string | undefined;
             // Reload/reopen (12-14): the owner this document was last admitted for. A full document load in the same tab
             // (reload, typed URL) must not wait out this document's 90 s slot when its keepalive close never lands, so an
@@ -103,8 +116,11 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 const requestAuth = current;
                 const firstAdmission = operation === 'open_app_instance' && firstOpen;
                 if (firstAdmission) {
-                    firstOpen = false;
                     if (signInDocument) pendingSignInOwner = requestAuth?.user.id;
+                    const owner = requestAuth?.user.id;
+                    if (owner && departed?.owner !== owner) {
+                        departed = { owner, instance: readAbandonedSignInOpen(owner, instance), until: Date.now() + FIRST_ADMISSION_MS };
+                    }
                 }
                 const send = async (op: string, args: Record<string, string>) => {
                     const request = client.rpc(op, args);
@@ -115,9 +131,10 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 };
                 const call = (op: typeof operation, id: string) => send(op, { p_instance_id: id });
                 let { data, error } = await call(operation, instance);
-                if (firstAdmission) pendingSignInOwner = undefined;
-                if (firstAdmission && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
-                    const abandoned = consumeAbandonedSignInOpen(requestAuth.user.id, instance);
+                // Nothing is settled by an answer that came after this document gave up on the attempt, was left, or changed login.
+                const live = () => sameRequestSession(requestAuth, current) && !retired && !signal?.aborted;
+                if (firstAdmission && live()) {
+                    const abandoned = departed?.owner === requestAuth?.user.id && Date.now() < (departed?.until ?? 0) ? departed?.instance : null;
                     if (!error && data === false && abandoned) {
                         // J6: the slot is never freed. This document first releases exactly its own tab's predecessor (the
                         // same checks close used: same login session, exact instance, no live recording; an already landed
@@ -126,23 +143,29 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                         // holder) leaves everything as it was: this document stays refused and nothing is deleted.
                         const missing = (result: { error: unknown }) => (result.error as { code?: unknown } | null)?.code === 'PGRST202';
                         const released = await send('release_app_instance', { p_instance_id: abandoned });
-                        const moved = !released.error && released.data === true && sameRequestSession(requestAuth, current)
-                            && !retired && !signal?.aborted
+                        const moved = !released.error && released.data === true && live()
                             ? await send('handoff_app_instance', { p_from_instance_id: abandoned, p_to_instance_id: instance })
                             : null;
                         if (moved && !moved.error && moved.data === true) {
                             ({ data, error } = moved);
-                        } else if (missing(released)
-                            && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
+                        } else if (missing(released) && live()) {
                             // Old schema only (the release RPC itself does not exist): the #2207 close-then-open handoff. A
                             // successful release proves the new schema, so nothing after it ever closes. The server checks
                             // the old instance AND Auth session; never replace a live holder. Retry this new instance once.
                             const closed = await call('close_app_instance', abandoned);
-                            if (!closed.error && typeof closed.data === 'boolean'
-                                && sameRequestSession(requestAuth, current) && !retired && !signal?.aborted) {
-                                ({ data, error } = await call(operation, instance));
-                            }
+                            if (closed.error) error = closed.error;
+                            else if (typeof closed.data === 'boolean' && live()) ({ data, error } = await call(operation, instance));
+                        } else {
+                            // A step that failed is not a refusal: report it, so the attempt is made again with the note. (A
+                            // handoff RPC that does not exist is a definite answer: the open's own refusal stands.)
+                            error = released.error ?? (moved && !missing(moved) ? moved.error : null);
                         }
+                    }
+                    // Settled: the whole attempt, not just its first open, has the server's answer for this login.
+                    if (live() && !error && (data === null || typeof data === 'boolean')) {
+                        firstOpen = false;
+                        pendingSignInOwner = undefined;
+                        forgetAbandonedSignInOpen();
                     }
                 }
                 if (operation !== 'close_app_instance' && !error && data === true && requestAuth
