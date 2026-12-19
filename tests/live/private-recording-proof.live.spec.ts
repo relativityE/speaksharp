@@ -93,6 +93,8 @@ test.use({
     trace: 'off',
     video: 'off',
     screenshot: 'off',
+    // The app has none. One could send a save that neither the egress record nor the cleanup's save record would see.
+    serviceWorkers: 'block',
     launchOptions: {
         args: [...AUDIO_ARGS, ...RWT_BROWSER_IDENTITY_ARGS, ...netLogArgs(NET_LOG), '--disable-gpu', '--disable-webgpu', `--use-file-for-fake-audio-capture=${FILLER_CONV_01_AUDIO}`],
     },
@@ -113,7 +115,9 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         // #1306 three-session retention proof cannot drift apart on the residue guarantee.
         // A failure mid-recording leaves a take open, and the account cannot be deleted while it is. Close every page first, so the
         // cleanup may close that take: only this run's own account, and never a take whose save was sent and not answered.
-        await writers.ownedPagesClosedRow({ row: () => undefined });
+        // No proof that every page closed, no cleanup: it would claim the account's save records before finding that out.
+        if (writers.ownedPagesClosedAt === null) await writers.ownedPagesClosedRow({ row: () => undefined });
+        if (createdEmail && writers.ownedPagesClosedAt === null) throw new Error('cleanup not started: the pages are not proven closed (fail closed)');
         await cleanupRunOwnedAccount({
             admin: admin as never, capturedUid, createdEmail, runOwnedPrefix: RWT_ACCOUNT_PREFIX,
             stoppedTakes: { writersClosedAt: () => writers.ownedPagesClosedAt, unsettledSaves: () => writers.unsettledSaves },
@@ -454,6 +458,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         });
 
         await test.step('R8 — no page or worker opened a WebTransport in the whole run', async () => {
+            await writers.ownedPagesClosedRow({ row: () => undefined }); // timed before the browser goes, for the cleanup
             await browser.close(); // the log is complete only then
             const opened = ((): number => { try { return webTransportsIn(NET_LOG); } finally { dropNetLog(); } })();
             expect(opened, 'WebTransport connections in the browser network log').toBe(0);
