@@ -105,7 +105,8 @@ describe('specialized release proofs consolidated without running on ordinary CI
                 const condition = oldGuard ? " && (" + oldGuard.slice(4, -3) + ")" : '';
                 expect(guard).toBe("${{ inputs.gate == '" + mode + "'" + condition + " }}");
                 const serialization = ['private-recording-proof', 'service-level-evidence'].includes(id) ? original.concurrency : undefined;
-                expect(concurrency).toEqual(serialization);
+                // R8: a second dispatch waits, because cancelling a running proof would leave its temporary account behind.
+                expect(concurrency).toEqual(id === 'private-recording-proof' ? { ...serialization, 'cancel-in-progress': false } : serialization);
             }
         }
     });

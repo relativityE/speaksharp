@@ -100,7 +100,8 @@ jobs:
       contents: read
     concurrency:
       group: private-recording-proof-${{ github.ref }}
-      cancel-in-progress: true
+      # A second dispatch waits: cancelling a running proof would end it before it deletes its own temporary account.
+      cancel-in-progress: false
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
     timeout-minutes: 40
