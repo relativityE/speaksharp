@@ -7,6 +7,11 @@
 import { act, renderHook } from '@testing-library/react';
 import { useSessionLifecycle, resetLeaseRecordingHistoryForTests } from '../useSessionLifecycle';
 import { describe, it, expect, vi, beforeEach, Mock } from 'vitest';
+import { grantPracticePrivacy } from '../../../tests/test-utils/practicePrivacy';
+import { usePracticePrivacyStore } from '@/services/practicePrivacy';
+import { PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
+import { setCurrentLogin } from '@/services/loginSessionLog';
+import { LEASE_UNCONFIRMED_MESSAGE } from '@/services/recordingLeasePolicy';
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { TranscriptStats } from '../useSpeechRecognition/types';
@@ -257,6 +262,9 @@ vi.mock('@/config/env', () => ({
     MIN_SESSION_DURATION_SECONDS: 5
 }));
 
+// The signed-in user's recorded privacy choice: without an answer from the server, no Start is accepted.
+beforeEach(() => grantPracticePrivacy({ ownerId: 'test-user' }));
+
 describe('useSessionLifecycle — a Start that never recorded settles its exact lease as abandoned (#1643)', () => {
     const readyStore = () => {
         const mockStore = createTestSessionStore({ sttMode: 'private', isListening: false, runtimeState: 'READY', elapsedTime: 0, startTime: null });
@@ -287,13 +295,25 @@ describe('useSessionLifecycle — a Start that never recorded settles its exact 
         vi.mocked(useProfile).mockReturnValue({ profile: { id: 'test-user', subscription_status: 'pro' } as UserProfile, isVerified: true });
     });
 
-    it('CASUALTY: admission the server cannot confirm abandons exactly the acquired lease — no engine, no plain release', async () => {
-        readyStore();
-        leaseMock.confirm.mockImplementationOnce(async () => 'unconfirmed' as const);
+    it.each([
+        ['admission the server cannot confirm', async () => 'unconfirmed' as const, LEASE_UNCONFIRMED_MESSAGE],
+        ['a privacy choice that stops being known while the lease is confirmed', async () => {
+            usePracticePrivacyStore.setState({ status: 'loading', transcriptSave: false, aiCoaching: false, revision: null });
+            return 'held' as const;
+        }, PRIVACY_UNAVAILABLE_COPY.startRefused],
+        ['an account change while the lease is confirmed, even back to an owner whose choice is known', async () => {
+            setCurrentLogin('someone-else', 1);
+            setCurrentLogin('test-user', 2);
+            return 'held' as const;
+        }, 'Ready to record'],
+    ])('CASUALTY: %s abandons exactly the acquired lease — no engine, no plain release', async (_label, confirm, message) => {
+        const store = readyStore();
+        leaseMock.confirm.mockImplementationOnce(confirm);
         const { result } = render();
         await act(async () => { await result.current.handleStartStop(); });
         expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(leaseMock.settled).toEqual([abandoned('lease-1')]));
+        expect(store.getState().sttStatus?.message).toBe(message);
         expect(leaseMock.current).toBeNull();
     });
 

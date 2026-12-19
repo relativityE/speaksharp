@@ -352,7 +352,8 @@ export const EVENT_SCHEMAS = Object.freeze({
         intent_kind: enumOf(['start', 'stop']),
         intent_outcome: enumOf([
             'accepted', 'suppressed_in_flight', 'suppressed_finalizing',
-            'blocked_usage_limit', 'blocked_stale_client', 'blocked_lock_held', 'failed',
+            'blocked_usage_limit', 'blocked_stale_client', 'blocked_lock_held',
+            'blocked_privacy_unread', 'failed',
         ]),
         runtime_state_at_intent: enumOf(RUNTIME_STATES),
         model_ready: { kind: 'bool' } as FieldRule,

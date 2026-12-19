@@ -1341,7 +1341,7 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         expect(await w.tick()).toMatchObject({ kind: 'save_failed' });
     });
 
-    /** A Blob `sendBeacon`: the browser exposes no body to Playwright (or to CDP). */
+    /** A Blob `sendBeacon` with no browser record: its body is stated to neither Playwright nor CDP. */
     const blindBeacon = (page: CdpTab) => page.emit('request', { url: () => 'https://us.i.posthog.com/e/?beacon=1', method: () => 'POST', isNavigationRequest: () => false,
         frame: () => ({}), postDataBuffer: () => null, response: () => Promise.resolve({ status: () => 200 }), failure: () => null });
 
