@@ -23,6 +23,9 @@ const HEADER = 'x-speaksharp-app-instance';
 let activeInstance: string | null = null;
 let activeClaim: { instance: string; validUntil: number; renew: () => Promise<void> } | null = null;
 const RECONNECT_BUDGET_MS = 2_000;
+/** A first admission the server has not answered is asked again soon, a few times, instead of on the next heartbeat. */
+const FIRST_RETRY_MS = 1_000;
+const FIRST_RETRIES = 3;
 const CONTINUATION_RPC = new Set([
     'heartbeat_recording_lease', 'heartbeat_session', 'create_session_and_update_usage', 'complete_session_v2',
     // J5.c: the live take's content-free checkpoint, and the reopened page's recovery of a closed tab's take.
@@ -142,6 +145,14 @@ export function ownAppInstance(
     // server still decides, so a live holder is never replaced. A document that was admitted and then refused was
     // displaced, and that stays final.
     let waiting = false;
+    let firstRetries = 0;
+    let firstRetry: ReturnType<typeof setTimeout> | undefined;
+    const retryFirstSoon = () => {
+        if (held || compatible || waiting || disposed || terminal || firstRetries >= FIRST_RETRIES) return;
+        firstRetries += 1;
+        clearTimeout(firstRetry);
+        firstRetry = setTimeout(() => { void attempt(); }, FIRST_RETRY_MS);
+    };
     const refuse = () => {
         forget();
         clearTimeout(deadline);
@@ -173,6 +184,7 @@ export function ownAppInstance(
             ]);
             if (!result) {
                 if (!held && !compatible && !waiting && !disposed && !terminal) update('unavailable');
+                retryFirstSoon();
                 return;
             }
             const { data, error } = result;
@@ -195,6 +207,7 @@ export function ownAppInstance(
             }
             if (error || typeof data !== 'boolean') {
                 if (!held && !compatible && !waiting) update('unavailable');
+                retryFirstSoon();
                 return;
             }
             if (!data) { refuse(); return; }
@@ -213,6 +226,7 @@ export function ownAppInstance(
             update('active');
         } catch {
             if (!held && !compatible && !waiting && !disposed && !terminal) update('unavailable');
+            retryFirstSoon();
         } finally {
             clearTimeout(limit);
         }
@@ -230,6 +244,7 @@ export function ownAppInstance(
             if (disposed) return;
             disposed = true;
             clearInterval(timer);
+            clearTimeout(firstRetry);
             clearTimeout(deadline);
             forget();
             if (held && !(unloading && closeOnHide?.())) release();

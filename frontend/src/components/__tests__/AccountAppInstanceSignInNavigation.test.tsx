@@ -81,9 +81,13 @@ describe('J1.e: sign-in document -> full /practice navigation (offline reproduct
         },
     );
 
-    it.each(['lands before B opens', 'lands after B opens'] as const)(
-        'sign-in document still opening at pagehide, its open %s: B is admitted and the late open never displaces it',
-        async (ordering) => {
+    it.each([
+        ['lands before B opens', 'answered'], ['lands after B opens', 'answered'],
+        // A first open the server has not answered within its budget is not a refusal: the retry still uses the note.
+        ['lands before B opens', 'unanswered'],
+    ] as const)(
+        'sign-in document still opening at pagehide, its open %s, B\'s first open %s: B is admitted and the late open never displaces it',
+        async (ordering, firstOpen) => {
             const s = server();
             const perf = enteredAt('/auth/signin');
             let landA: (() => void) | undefined;
@@ -100,11 +104,29 @@ describe('J1.e: sign-in document -> full /practice navigation (offline reproduct
             // A pending sign-in leaves its note even though its answer never reached the page.
             expect(JSON.parse(sessionStorage.getItem(NOTE) ?? 'null')).toMatchObject({ owner: USER, instance: aId });
             if (ordering === 'lands before B opens') landA!();
+            await act(async () => { await Promise.resolve(); });
+            // The retired document's late answer admits nothing and leaves the note for its successor.
+            expect(JSON.parse(sessionStorage.getItem(NOTE) ?? 'null')).toMatchObject({ owner: USER, instance: aId });
             enteredAt('/practice');
-            const bRpc = vi.fn(async (op: string, args: Args) => ({ data: s.apply(op, args), error: null }));
+            let silent = firstOpen === 'unanswered';
+            const bRpc = vi.fn((op: string, args: Args) => {
+                // Answered (refused) at 2.5 s: after this page gave up on the request, before it asks again.
+                if (silent) {
+                    silent = false;
+                    return new Promise<{ data: boolean; error: null }>((r) => { setTimeout(() => r({ data: s.apply(op, args), error: null }), 2_500); });
+                }
+                return Promise.resolve({ data: s.apply(op, args), error: null });
+            });
             vi.mocked(getSupabaseClient).mockReturnValue(client(bRpc));
             render(<AccountAppInstance><span>practice</span></AccountAppInstance>);
-            await screen.findByText('practice');
+            // Unanswered: the 2 s budget and the 1 s retry, never the predecessor's 90 s slot.
+            await screen.findByText('practice', {}, { timeout: 4_500 });
+            // One takeover, only after an answered refusal; then the note is spent.
+            expect(bRpc.mock.calls.map(([op]) => op)).toEqual([
+                ...(firstOpen === 'unanswered' ? ['open_app_instance'] : []), 'open_app_instance',
+                ...(ordering === 'lands before B opens' ? ['release_app_instance', 'handoff_app_instance'] : []),
+            ]);
+            expect(sessionStorage.getItem(NOTE)).toBeNull();
             const bId = (bRpc.mock.calls[0] as [string, Args])[1].p_instance_id!;
             if (ordering === 'lands after B opens') landA!();
             await act(async () => { await Promise.resolve(); });

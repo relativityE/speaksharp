@@ -553,6 +553,26 @@ describe('account-wide app admission', () => {
             await vi.advanceTimersByTimeAsync(15_000);
             expect(report.mock.lastCall).toEqual(['active']);
         } finally { lease.stop(); }
+
+        // A server that never answers: asked again soon but a bounded number of times, never two at once, and never after
+        // the page is left (sign-out and an account change unmount this per-owner component, which stops the lease).
+        let open = 0;
+        let most = 0;
+        const silent = vi.fn((_op: string, _id: string, signal?: AbortSignal) => {
+            open += 1;
+            most = Math.max(most, open);
+            signal?.addEventListener('abort', () => { open -= 1; });
+            return new Promise<never>(() => undefined);
+        });
+        const waiting = ownAppInstance(silent, 'B', vi.fn());
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect([silent.mock.calls.length, most]).toEqual([4, 1]);
+        waiting.stop();
+        const left = ownAppInstance(silent, 'C', vi.fn());
+        await vi.advanceTimersByTimeAsync(2_500);
+        left.stop();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect([silent.mock.calls.length, most]).toEqual([5, 1]);
     });
 
     it('renews the same generation after a long enforced outage and never reacquires following refusal', async () => {
