@@ -109,6 +109,18 @@ const DIFFERS_SENTENCE_KINDS = new Map([
     ['two takes with different saved evidence received the identical coaching pair', 'differs-identical-coaching'],
 ]);
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
+const G0_ROW = 'one-instance enforcement is on for this run';
+const { instanceTimeline } = require('./instance-timeline.cjs');
+/** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
+function observedInstanceTimeline(row, raw) {
+    if (row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    // The receipt carries it flat (one encoded string); any other shape is not a timeline.
+    const encoded = matches.length === 1 && matches[0].verdict === row.verdict ? matches[0].evidence?.traceA : null;
+    return typeof encoded === 'string' ? instanceTimeline(encoded) : null;
+}
+const G0_REFUSAL_KINDS = new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document', 'g0-refused-held-prior-login',
+    'g0-refused-held-unseen', 'g0-refused-unclassified']);
 // Each binding FAIL path is keyed on the exact sentence its producer (rwtCoachingCollector.ts) authors for it, never on a
 // free value alone: a planted `refusal` or `reason` under any other sentence names no cause (Sam, 16 Dec).
 const BINDING_SENTENCES = Object.freeze({
@@ -128,10 +140,12 @@ function bindingFailureKind(e, detail) {
 }
 
 function observedFailureKind(row, raw) {
-    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', ...DIFFERS_ROWS].includes(row.step)) return null;
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', G0_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
+    // J6 G0 (Sam, 12-18): only the helper's fixed refusal class (rwtOneInstance.ts g0RefusalKind); its trace is never copied.
+    if (row.step === G0_ROW) return G0_REFUSAL_KINDS.has(e?.g0RefusalKind) ? e.g0RefusalKind : null;
     if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
     if (DIFFERS_ROWS.has(row.step)) return DIFFERS_SENTENCE_KINDS.get(matches[0].detail) ?? null;
     if (row.step === 'telemetry decodable') {
@@ -209,8 +223,9 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const leg = j8 ? j8[1] : ownShortStop ? 'J1.c' : ownProduct ? j1ProductLeg : null;
             const failureKind = observedFailureKind(r, raw);
             const focusArrival = observedFocusArrival(r, raw, suite);
+            const timeline = observedInstanceTimeline(r, raw);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(focusArrival ? { focusArrival } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }

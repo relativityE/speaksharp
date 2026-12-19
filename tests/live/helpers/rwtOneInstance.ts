@@ -42,6 +42,9 @@ export const SAME_BROWSER_COPY = 'SpeakSharp is already open in another tab. Clo
 export const OPEN_RPC = /\/rest\/v1\/rpc\/open_app_instance$/;
 export const CLOSE_RPC = /\/rest\/v1\/rpc\/close_app_instance$/;
 export const RENEW_RPC = /\/rest\/v1\/rpc\/renew_app_instance$/;
+/** J6 sign-in handoff (AccountAppInstance.tsx): a refused first open releases this tab's own predecessor, then moves the slot. */
+export const RELEASE_RPC = /\/rest\/v1\/rpc\/release_app_instance$/;
+export const HANDOFF_RPC = /\/rest\/v1\/rpc\/handoff_app_instance$/;
 /** The auth endpoints a normal refresh and a sign-out use (path only; tokens are never read). */
 export const AUTH_TOKEN_PATH = /\/auth\/v1\/token$/;
 export const AUTH_LOGOUT_PATH = /\/auth\/v1\/logout$/;
@@ -285,6 +288,206 @@ export async function readRpc(response: { status(): number; text(): Promise<stri
         return { state: 'observed', status, body: JSON.parse(text) as unknown, at, instance };
     } catch {
         return { state: 'unobserved', reason: 'the response body could not be read', instance };
+    }
+}
+
+/**
+ * The login a request was sent under: its bearer token's `session_id` claim, read in memory only to compare logins inside one
+ * recorder. Never stored in a receipt, never returned by a trace (Sam, 12-18: no raw IDs or tokens). Null when unreadable.
+ */
+export function requestLogin(authorization: string | undefined): string | null {
+    try {
+        const payload = (authorization ?? '').replace(/^Bearer\s+/i, '').split('.')[1];
+        if (!payload) return null;
+        const json = JSON.parse(Buffer.from(payload.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')) as { session_id?: unknown };
+        return typeof json.session_id === 'string' && json.session_id.length > 0 ? json.session_id : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * One app-instance answer in the page's own arrival order, as recorded (in memory; ids are compared, never retained). A handoff's
+ * instance is its TARGET (`p_to_instance_id`): the document the slot was moved to.
+ */
+export type InstanceCall = { op: 'open' | 'renew' | 'close' | 'release' | 'handoff'; read: RpcRead; login: string | null };
+/**
+ * J6 G0 (Sam, 12-18): the ordered trace of one page's instance calls with content-free fields only. `doc`: the call's instance
+ * is the first this page used, or a later one (a successor document). `login`: the same login as the page's latest, an earlier
+ * (stale) login of this page, or a login not seen before on this page (`new`). `result`: the exact JSON answer word.
+ */
+export type InstanceTraceEntry = {
+    op: InstanceCall['op']; status: number | null; result: 'true' | 'false' | 'null' | 'other' | 'unobserved';
+    doc: 'first' | 'later' | 'unknown'; login: 'same' | 'stale' | 'new' | 'unknown';
+};
+type OrdinalEntry = InstanceTraceEntry & { docN: number | null; loginN: number | null };
+
+function ordinalTrace(calls: readonly InstanceCall[]): OrdinalEntry[] {
+    const instances: string[] = [];
+    const logins: string[] = [];
+    let latest: number | null = null;
+    return calls.map(({ op, read, login }) => {
+        const instance = read.instance ?? null;
+        let docN: number | null = null;
+        if (instance !== null) {
+            if (!instances.includes(instance)) instances.push(instance);
+            docN = instances.indexOf(instance);
+        }
+        let loginN: number | null = null;
+        let flag: InstanceTraceEntry['login'] = 'unknown';
+        if (login !== null) {
+            if (!logins.includes(login)) {
+                logins.push(login);
+                flag = 'new';
+                latest = logins.length - 1;
+            } else {
+                flag = logins.indexOf(login) === latest ? 'same' : 'stale';
+            }
+            loginN = logins.indexOf(login);
+        }
+        const observed = read.state === 'observed';
+        const body = observed ? read.body : undefined;
+        return {
+            op, status: observed ? read.status : null,
+            result: !observed ? 'unobserved' : body === true ? 'true' : body === false ? 'false' : body === null ? 'null' : 'other',
+            doc: docN === null ? 'unknown' : docN === 0 ? 'first' : 'later', login: flag, docN, loginN,
+        };
+    });
+}
+
+/** The fixed cap on a published timeline (tools/cloud-test/nightly/instance-timeline.cjs keeps the same). */
+export const INSTANCE_TRACE_CAP = 12;
+/** The content-free trace, its last INSTANCE_TRACE_CAP calls: the ordinals used to classify are dropped. */
+export function instanceTrace(calls: readonly InstanceCall[]): InstanceTraceEntry[] {
+    return ordinalTrace(calls).map(({ op, status, result, doc, login }) => ({ op, status, result, doc, login })).slice(-INSTANCE_TRACE_CAP);
+}
+
+/**
+ * The trace as one receipt value (receipt evidence is flat): `op:status:result:doc:login` per call, comma-joined, status `-` when
+ * unobserved. Only the fixed words above and a 3-digit status appear (tools/cloud-test/nightly/instance-timeline.cjs parses it).
+ */
+export function encodeInstanceTrace(trace: readonly InstanceTraceEntry[]): string {
+    return trace.map((e) => [e.op, e.status === null ? '-' : String(e.status), e.result, e.doc, e.login].join(':')).join(',');
+}
+
+/** G0's extra evidence (Sam, 12-18): nothing on PASS; otherwise the capped trace, and on FAIL the one fixed refusal class. */
+export function g0Evidence(status: Status, calls: readonly InstanceCall[], complete = true): { traceA?: string; g0RefusalKind?: G0RefusalKind | null } {
+    if (status === 'PASS') return {};
+    return { traceA: encodeInstanceTrace(instanceTrace(calls)), ...(status === 'FAIL' ? { g0RefusalKind: g0RefusalKind(calls, complete) } : {}) };
+}
+
+/** The fixed classes a G0 refusal is published as (coaching-row-allowlist.cjs `enforcement-on-for-this-run`). */
+export const G0_REFUSAL_KINDS = Object.freeze([
+    'g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document', 'g0-refused-held-prior-login',
+    'g0-refused-held-unseen', 'g0-refused-unclassified',
+] as const);
+export type G0RefusalKind = typeof G0_REFUSAL_KINDS[number];
+
+/**
+ * J6 G0 sign-in handoff (Sam, 12-18), the app's actual admission path (AccountAppInstance.tsx): the page's LAST open answered
+ * 200 `false`; after it, only 200 `true` releases of ANOTHER document of this page; then its FIRST handoff answered 200 `true`
+ * to THAT SAME document; after it, only 200 `true` renews of that document. Every call from the refused open on carries the exact
+ * current login (the page's latest, readable). A changed or unreadable login, a stale or other target, a refused or unanswered
+ * handoff, any later refusal or other answer, or an incomplete capture does not count.
+ */
+export function g0HandoffAdmitted(calls: readonly InstanceCall[], complete: boolean): boolean {
+    if (!complete) return false;
+    const trace = ordinalTrace(calls);
+    let r = -1;
+    trace.forEach((e, i) => { if (e.op === 'open') r = i; });
+    if (r < 0) return false;
+    const refused = trace[r];
+    const current = Math.max(-1, ...trace.map((e) => e.loginN ?? -1));
+    if (refused.status !== 200 || refused.result !== 'false' || refused.docN === null || refused.loginN === null
+        || refused.loginN !== current) return false;
+    const after = trace.slice(r + 1);
+    if (after.some((e) => e.loginN !== refused.loginN)) return false;
+    const h = after.findIndex((e) => e.op === 'handoff');
+    if (h < 0) return false;
+    const ok = (e: OrdinalEntry) => e.status === 200 && e.result === 'true';
+    if (!after.slice(0, h).every((e) => e.op === 'release' && ok(e) && e.docN !== null && e.docN !== refused.docN)) return false;
+    if (!ok(after[h]) || after[h].docN !== refused.docN) return false;
+    return after.slice(h + 1).every((e) => e.op === 'renew' && ok(e) && e.docN === refused.docN);
+}
+
+/**
+ * What one G0 look reads in the page (Sam, 12-18). `onSession`: the URL is `/session`. `appVisibleReady`: the shared
+ * `waitForAppVisibleReady` barrier passed (app boot, `data-app-visible-ready="true"`, a shell with rendered text). `sessionControl`: the Open Mic page (`session-page`) shows its mic control (`mic-download`,
+ * `mic-start` or `mic-retry`, MicCard.tsx). `admission`: the account admission screen is absent, still `checking` (no button
+ * yet, AccountAppInstance.tsx), or `terminal` (it offers its button). `tabLock`: this browser's tab-lock wording is shown. The
+ * global Products menu is NOT evidence: it is on every page.
+ */
+export type G0ViewFacts = {
+    onSession: boolean; appVisibleReady: boolean; sessionControl: boolean; admission: 'none' | 'checking' | 'terminal'; tabLock: boolean;
+};
+/** One look: `ready` only on the Open Mic page with its control and the app's ready marker; `checking` is not terminal. */
+export type G0View = 'ready' | 'blocked' | 'checking' | 'unknown';
+export function classifyG0View(facts: G0ViewFacts | null): G0View {
+    if (!facts) return 'unknown';
+    if (facts.admission === 'terminal' || facts.tabLock) return 'blocked';
+    if (facts.admission === 'checking') return 'checking';
+    return facts.onSession && facts.appVisibleReady && facts.sessionControl ? 'ready' : 'unknown';
+}
+/** The stable Open Mic view G0 needs: two looks, both `ready`. */
+export function g0UiReady(looks: readonly G0View[]): boolean {
+    return looks.length >= 2 && looks.every((v) => v === 'ready');
+}
+
+/**
+ * G0: the first browser's own latest open decides, as before; an exact `true` is the only plain admission. A refused open is
+ * still an admission when the strict sign-in handoff above completed AND the page then showed the stable ready view; the same
+ * handoff without the ready view is FAIL `g0-handoff-not-ready`. Everything else is enforcementVerdict's.
+ */
+export function g0Verdict(latestOpen: RpcRead | null, calls: readonly InstanceCall[], complete: boolean, uiReady: boolean | null):
+    Verdict & { mode: Enforcement; admittedBy: 'open' | 'handoff' | null } {
+    const base = enforcementVerdict(latestOpen);
+    if (base.mode === 'STRICT_ENFORCED') return { ...base, admittedBy: 'open' };
+    if (base.mode !== 'REFUSED' || !g0HandoffAdmitted(calls, complete)) return { ...base, admittedBy: null };
+    if (uiReady === true) {
+        return { mode: 'STRICT_ENFORCED', status: 'PASS', admittedBy: 'handoff',
+            detail: 'the first browser was refused on open, then admitted by its own same-login handoff and showed the ready Open Mic view' };
+    }
+    return { mode: 'REFUSED', status: 'FAIL', admittedBy: null,
+        detail: 'the first browser\'s own handoff was answered true, but the stable ready Open Mic view was not shown' };
+}
+
+/**
+ * Why the page's LAST refused open (200 `false`) was refused, from its own earlier calls only. First: the strict sign-in handoff
+ * above completed (so the only failure left is the view, `g0-handoff-not-ready`). Otherwise:
+ *  - stale-login: the refused open itself was sent under an earlier login of this page (open_app_instance case (a));
+ *  - held-same-login-other-document: the same login had an admitted (true) open or renew from another instance of this page,
+ *    with no confirmed (true) close of that instance before the refusal — the sign-in race (case (b));
+ *  - held-prior-login: an earlier login of this page held an admission with no confirmed close before the refusal;
+ *  - held-unseen: nothing on this page was admitted before the refusal (the slot was held outside this page's view);
+ *  - unclassified: anything else. Null when no 200 `false` open was recorded.
+ */
+export function g0RefusalKind(calls: readonly InstanceCall[], complete = true): G0RefusalKind | null {
+    const trace = ordinalTrace(calls);
+    let r = -1;
+    trace.forEach((e, i) => { if (e.op === 'open' && e.status === 200 && e.result === 'false') r = i; });
+    if (r < 0) return null;
+    const refused = trace[r];
+    if (g0HandoffAdmitted(calls, complete)) return 'g0-handoff-not-ready';
+    if (refused.login === 'stale') return 'g0-refused-stale-login';
+    const before = trace.slice(0, r);
+    const heldOpen = (pred: (e: OrdinalEntry) => boolean) => before.some((e, i) => (e.op === 'open' || e.op === 'renew')
+        && e.result === 'true' && e.docN !== null && pred(e)
+        && !before.slice(i + 1).some((c) => c.op === 'close' && c.result === 'true' && c.docN === e.docN));
+    if (refused.loginN !== null && heldOpen((e) => e.loginN === refused.loginN && e.docN !== refused.docN)) {
+        return 'g0-refused-held-same-login-other-document';
+    }
+    if (refused.loginN !== null && heldOpen((e) => e.loginN !== null && e.loginN < refused.loginN!)) return 'g0-refused-held-prior-login';
+    if (!before.some((e) => (e.op === 'open' || e.op === 'renew') && e.result === 'true')) return 'g0-refused-held-unseen';
+    return 'g0-refused-unclassified';
+}
+
+/** A handoff's target (`p_to_instance_id`), or null. Same rules as requestInstance. */
+export function requestHandoffTarget(postData: string | null): string | null {
+    try {
+        const id = (JSON.parse(postData ?? 'null') as { p_to_instance_id?: unknown } | null)?.p_to_instance_id;
+        return typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+    } catch {
+        return null;
     }
 }
 

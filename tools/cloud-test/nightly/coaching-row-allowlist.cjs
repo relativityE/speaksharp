@@ -1,4 +1,5 @@
 "use strict";
+const { instanceTimeline } = require('./instance-timeline.cjs');
 // Content-free failing-row diagnostics for the nightly coaching disposition (#2154 follow-up, shakeout 49002004878).
 //
 // The uploaded disposition must never carry receipt text, so it names a non-passing row only through this reviewed map:
@@ -377,6 +378,8 @@ const PUBLISHED_FAILURE_KINDS = new Map([
         'marker-no-live-change', 'marker-multiple-violations'])],
     ['coaching-prompt-binding', new Set(['binding-generation-mismatch', 'binding-prompt-digest-mismatch', 'binding-multiple-violations',
         'binding-saved-take-changed', 'binding-artifact-refused'])],
+    ['enforcement-on-for-this-run', new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document',
+        'g0-refused-held-prior-login', 'g0-refused-held-unseen', 'g0-refused-unclassified'])],
     ...['focus-coaching-differs-between-takes', 'coaching-differs-between-takes'].map(id => [id, new Set(['differs-saved-take-changed',
         'differs-binding-fail', 'differs-artifact-refused', 'differs-identical-coaching'])]),
 ]);
@@ -416,8 +419,11 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
                 (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
                 PUBLISHED_FOCUS_ARRIVALS.has(focusArrival);
+            // J6 G0 (Sam, 12-18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
+            const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
+                ? instanceTimeline(row?.timeline) : null;
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
-                ...(publishFocusArrival ? { focusArrival } : {}) });
+                ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}) });
             else b.truncated += 1;
         }
     }

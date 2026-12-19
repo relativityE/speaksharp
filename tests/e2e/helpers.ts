@@ -337,7 +337,7 @@ export async function waitForAppVisibleReady(page: Page, timeout: number = 45000
     const shell = document.querySelector('[data-testid="app-main"], main, #root');
     const visibleText = document.body?.innerText?.trim() ?? '';
     return Boolean(shell) && visibleText.length > 0;
-  }, { timeout });
+  }, undefined, { timeout });
 }
 
 /** @deprecated Use waitForAppVisibleReady. */
