@@ -35,6 +35,8 @@ const SIGNATURE = [0.3141592, -0.2718281, 0.1618033, -0.1414213] as const;
 const FOCUS_POINTS = ['The plan moves to Tuesday.', 'Updates get lost across scattered tools.'];
 /** The planted words the recognizer answers with. */
 const WORDS = 'Today the marmalade lighthouse plan moves to Tuesday for the quarterly review.';
+/** Said in an earlier take, with saving off. */
+const SAID_BEFORE = 'You know, the box was thrown beside the parked truck.';
 
 const hardware = vi.hoisted(() => ({
     listeners: new Set<(frame: Float32Array) => void>(),
@@ -584,6 +586,12 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         }
         for (const [name, request, expected] of controls) expect(verdictOf(request), `${label}: ${name}`).toBe(expected);
         expect(verdictOf(create, { ...scope, heard: [] }), `${label}: no known words, no pass`).toBe('unproven: nothing_heard');
+        // A take whose words were not to be saved: they may not turn up in a later save, alone or next to that save's own words.
+        if (complete && scope.saving) for (const text of [SAID_BEFORE, `${WORDS} ${SAID_BEFORE}`]) {
+            const later = altered(complete, (b) => { b.p_final_transcript = text; });
+            expect(verdictOf(later), `${label}: an earlier take's words in this take's save`).toBe('violation: earlier_take_words');
+            expect(verdictOf(later, { ...scope, heard: [WORDS, SAID_BEFORE] }), `${label}: also when the page showed them again`).toBe('violation: earlier_take_words');
+        }
         if (typedIn) expect(verdictOf(typedIn, { ...scope, saving: false, coaching: false }), `${label}: any text while saving is off`).toBe('violation: transcript_while_saving_off');
         // Where words are allowed, sound still is not: the saved transcript, and a Focus point.
         const sound = `data:audio/wav;base64,${'A'.repeat(5_000)}`;
@@ -616,7 +624,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             expect(JSON.parse(request.body ?? '{}'), `${label}: the only coaching call here is the content-free mic-start check`)
                 .toEqual({ operation: 'mic_start_readiness', leaseId: lease.id, consentRevision: 4 });
         }
-        const scope: TakeScope = { saving, coaching: consent === 'save and coaching', focus: label.startsWith('Focus'), heard: [WORDS], typed: ['A better weekly team handoff', ...FOCUS_POINTS], owned: await recordsOf(TAKE) };
+        const scope: TakeScope = { saving, coaching: consent === 'save and coaching', focus: label.startsWith('Focus'), heard: [WORDS], earlier: [SAID_BEFORE], typed: ['A better weekly team handoff', ...FOCUS_POINTS], owned: await recordsOf(TAKE) };
         const requests = sent.map(observed);
         // A Start that failed left no row on the server, so what it sent cannot be bound to a take and is not claimed.
         expect(problems([...requests, ...analytics.map((a) => analyticsRequest(a.event, a.properties))].map((r) => judged(r, scope))),
@@ -718,7 +726,7 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
         if (otherSession.length > 0) on.get('Target.attachedToTarget')!({ sessionId: 'w', targetInfo: { type: 'worker' } });
         for (const url of otherSession) on.get('Target.receivedMessageFromTarget')!({ sessionId: 'w', message: JSON.stringify({ method: 'Network.requestWillBeSent', params: { requestId: 'hop', request: { url, method: 'GET', headers: {} } } }) });
         const before = recorder.stopped.coaching;
-        const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS], owned: NONE });
+        const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS], earlier: [], owned: NONE });
         expect(site, 'no address the page asked for is ever asked for again by the recorder').not.toHaveBeenCalled();
         return { before, stopped: recorder.stopped.coaching, findings: Object.keys(findings), faults: Object.keys(findings).filter((f) => f.includes('recorder') || f.includes('header')) };
     } finally { now.mockRestore(); site.mockRestore(); }

@@ -28,8 +28,10 @@ export interface TakeScope {
     saving: boolean; coaching: boolean;
     /** The take is a Focus take, so the points the person typed may be saved. */
     focus: boolean;
-    /** Everything the person is known to have said: the fixture's words and what the page showed. Memory only. */
+    /** Everything the person is known to have said in THIS take: the fixture's words and what the page showed. Memory only. */
     heard: readonly string[];
+    /** The same for every earlier take. None of it may be in anything this take sends, not even in its own saved transcript. */
+    earlier: readonly string[];
     /** Exactly what the person typed in Focus setup; no other text may be in those fields. */
     typed?: readonly string[];
     /** The server's own records of this run's account and this take. Read from the database, never from a request. Memory only. */
@@ -87,7 +89,7 @@ type Stage = Place | 'recorder' | 'app files' | 'app pages' | 'analytics setup' 
     | 'coaching check at start' | 'coaching';
 type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'header' | 'method_or_body' | 'websocket' | 'nothing_heard' | 'body_unreadable' | 'body_not_decodable'
     | 'wrong_type' | 'not_this_apps_value' | 'missing_field' | 'unknown_field' | 'unknown_event' | 'event_shape' | 'report_shape' | 'error_event' | 'focus_outside_a_focus_take'
-    | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
+    | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'earlier_take_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
 type RecorderFault = 'another_page_opened' | 'page_crashed' | 'other_channel_opened' | 'service_worker_opened' | 'other_target_opened' | 'worker_not_watched'
     | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread' | 'repeated_request'
     | 'sent_headers_unread' | 'sent_headers_unmatched' | 'file_not_in_release';
@@ -756,8 +758,8 @@ export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary)
     let url: URL;
     try { url = new URL(r.url); } catch { return unproven('other host', 'address'); }
     const c: Ctx = { scope, at }, place = placeOf(url, at), method = r.method.toUpperCase();
-    const runs = runsOf(scope.heard);
-    if (runs.size === 0) return unproven(place, 'nothing_heard'); // without the take's words the extra control is empty
+    const earlier = runsOf(scope.earlier), own = runsOf(scope.heard), runs = new Set([...own, ...earlier]);
+    if (own.size === 0) return unproven(place, 'nothing_heard'); // without the take's words the extra control is empty
     // Names as well as values, each side read as one text, so words split over several fields still run on.
     const outside = [[decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25')), ...[...url.searchParams].flat()], Object.entries(r.headers ?? {}).flat()]
         .map((parts) => parts.join(' '));
@@ -780,6 +782,7 @@ export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary)
         for (const { text, words } of strings(parsed, listed?.type ?? null, c)) {
             if (AUDIO.test(text)) return violation(place, 'audio');
             if (!words && said(text, runs)) return violation(place, 'spoken_words');
+            if (said(text, earlier)) return violation(place, 'earlier_take_words');
         }
     }
     if (r.body === 'unreadable') return unproven(place, 'body_unreadable');

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import {
@@ -17,8 +18,8 @@ import {
     stopBenchmarkRecording,
     readBenchmarkTranscript,
 } from './helpers/benchmark-utils';
-import { FILLER_CONV_01_AUDIO } from './helpers/audio-fixtures';
 import { FILLER_SENTENCES } from '../fixtures/stt-isomorphic/filler-sentences';
+import { HARVARD_SENTENCES } from '../fixtures/stt-isomorphic/harvard-sentences';
 import {
     isPrivateV2PersistedDeviceType, extractUidFromAuthStorage, isPrivateRuntimeIdentity,
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
@@ -61,12 +62,17 @@ const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 // Cloud/provider hosts that must NEVER be contacted during a Private recording.
 const PROVIDER_RE = /assemblyai|generativelanguage|openai|deepgram|cognitiveservices|speech\.googleapis|api\.anthropic/i;
 
-/** The fixture's own words (conv_01), which the browser's microphone plays on a loop. */
-const FIXTURE_WORDS = FILLER_SENTENCES.find((s) => s.id === 'conv_01')!.transcript;
+/** What is said in each take, in order. Every take says something different, so an earlier take's words in a later one are seen. */
+const SPOKEN = ['h1_4', 'conv_01', 'h1_2'].map((id) => ({
+    audio: fileURLToPath(new URL(`../fixtures/stt-isomorphic/audio/${id}.wav`, import.meta.url)),
+    words: [...HARVARD_SENTENCES, ...FILLER_SENTENCES].find((s) => s.id === id)!.transcript,
+}));
 
 /** The browser's own network log: metadata only, in a folder only this run can read, counted once, then removed. Never uploaded or printed. */
 const NET_LOG_DIR = join(tmpdir(), `r8-net-log-${process.pid}`);
 const NET_LOG = join(NET_LOG_DIR, 'net.json');
+/** What the browser's microphone plays on a loop. The browser reads it again each time a page opens the microphone. */
+const MIC = join(NET_LOG_DIR, 'mic.wav');
 const dropNetLog = () => rmSync(NET_LOG_DIR, { recursive: true, force: true });
 
 /** What the Focus take types. None of it is in the recording, so a Focus field can only hold exactly these. */
@@ -97,7 +103,7 @@ test.use({
     // The app has none. One could send a save that neither the egress record nor the cleanup's save record would see.
     serviceWorkers: 'block',
     launchOptions: {
-        args: [...AUDIO_ARGS, ...RWT_BROWSER_IDENTITY_ARGS, ...netLogArgs(NET_LOG), '--disable-gpu', '--disable-webgpu', `--use-file-for-fake-audio-capture=${FILLER_CONV_01_AUDIO}`],
+        args: [...AUDIO_ARGS, ...RWT_BROWSER_IDENTITY_ARGS, ...netLogArgs(NET_LOG), '--disable-gpu', '--disable-webgpu', `--use-file-for-fake-audio-capture=${MIC}`],
     },
 });
 
@@ -152,8 +158,15 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         const recorder = new EgressRecorder(context, page, boundary);
         await recorder.start();
         await writers.attach(context);
-        // What the person is known to say and what the page showed them, for every take. Never printed.
-        const heard: string[] = [`${FIXTURE_WORDS} ${FIXTURE_WORDS}`];
+        // What the person is known to say and what the page showed them, in this take and in the earlier ones. Never printed.
+        let heard: string[] = [];
+        const earlier: string[] = [];
+        /** Before a take's page opens the microphone: what was said so far belongs to earlier takes, and this take says its own words. */
+        const nextTake = (take: 0 | 1 | 2) => {
+            earlier.push(...heard);
+            copyFileSync(SPOKEN[take]!.audio, MIC);
+            heard = [`${SPOKEN[take]!.words} ${SPOKEN[take]!.words}`];
+        };
         let lastPersistedId: string | null = null;
 
         /** The choice on record for this owner, read from the server, is exactly this take's. */
@@ -201,7 +214,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             return id!;
         };
         /** Leave the take's page, so what the page sends on leaving is included, then judge everything this take sent. */
-        const judgeTake = async (label: string, scope: Omit<TakeScope, 'heard' | 'owned'>, expectedCalls: readonly string[]): Promise<EgressReport> => {
+        const judgeTake = async (label: string, scope: Omit<TakeScope, 'heard' | 'earlier' | 'owned'>, expectedCalls: readonly string[]): Promise<EgressReport> => {
             for (const path of expectedCalls) await expect.poll(() => recorder.saw(path), { timeout: 60_000, message: `${label}: ${path} was sent` }).toBe(true);
             await page.waitForTimeout(5_000);
             await page.goto('/account');
@@ -210,9 +223,9 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             await keepSignIn(); // in case the app renewed it during the take
             // Which take, lease and save key these requests must name: read from the server's own rows, not from the requests.
             if (!lastPersistedId) throw new Error(`${label}: no saved take to bind the requests to (fail closed)`);
-            const report = await recorder.settle({ ...scope, heard, owned: await ownedIdsOf(admin as never, capturedUid, lastPersistedId) });
+            const report = await recorder.settle({ ...scope, heard, earlier, owned: await ownedIdsOf(admin as never, capturedUid, lastPersistedId) });
             console.log(proofReceipt('PRIVATE_EGRESS_PROOF', { take: label, release: EXPECT_RELEASE_SHA, ...report, coachingStopped: { ...recorder.stopped },
-                limit: 'browser side only: not what an Edge function sends to a provider, nor words a page hides on purpose inside valid numbers or ids' }));
+                limit: 'browser side only: not what an Edge function sends to a provider, nor words a page encodes on purpose as valid numbers or ids' }));
             expect.soft(report.verdict, `${label}: what left the browser`).toBe('proven');
             return report;
         };
@@ -304,6 +317,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
 
         await test.step('Click the visible practice entry → /session, select Private (never Cloud)', async () => {
             await expect(page.getByTestId('practice-card-freeform')).toBeVisible({ timeout: 20_000 });
+            nextTake(0);
             await page.getByTestId('practice-card-freeform').click();
             await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
             await selectBenchmarkMode(page, 'private');
@@ -322,6 +336,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
 
         await test.step('R8 — turn saving and coaching on in Account, and open the Open Mic session', async () => {
             await chooseInAccount('save_on_coaching_on');
+            nextTake(1);
             await page.goto('/session');
             await selectBenchmarkMode(page, 'private');
         });
@@ -461,6 +476,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
 
         await test.step('R8 take 3 — Focus Points with saving on and coaching off', async () => {
             await chooseInAccount('save_on');
+            nextTake(2);
             const stoppedBefore = { ...recorder.stopped };
             await openProductsItem(page, 'focus-points');
             await expect(page.getByTestId('objective-setup-dialog')).toBeVisible({ timeout: 30_000 });
