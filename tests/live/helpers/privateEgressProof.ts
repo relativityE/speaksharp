@@ -10,6 +10,7 @@
  * Browser side only: this does NOT show what an Edge function sends to a provider.
  */
 import { readFileSync, statSync } from 'node:fs';
+import { stripVTControlCharacters } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import type { BrowserContext, CDPSession, Page } from '@playwright/test';
 import deployed from '../../../frontend/src/config/private-stt.config.json' with { type: 'json' };
@@ -987,4 +988,56 @@ export function webTransportsIn(netLog: string): number {
     const events = log.events ?? [], kind = log.constants?.logSourceType?.WEB_TRANSPORT_CLIENT, requests = log.constants?.logSourceType?.URL_REQUEST;
     if (kind === undefined || requests === undefined || !events.some((e) => e.source.type === requests)) refuse('incomplete');
     return new Set(events.filter((e) => e.source.type === kind).map((e) => e.source.id)).size;
+}
+
+/**
+ * A failure as a public log may show it. The browser driver's own errors carry the text typed into a field, the address of a
+ * saved take and the page it was on, so everything from its call log on is dropped and any id, address, sign-in or quoted text
+ * left in the message is masked. The step and the source lines stay, so the failure can still be found. No `cause` is kept.
+ */
+export function contentFreeError(error: unknown): Error {
+    const raw = error instanceof Error ? error : new Error('not an error');
+    const said = (stripVTControlCharacters(raw.message).split(/\n?\s*Call log:/)[0] ?? '')
+        .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`)]+/gi, '[address]')
+        .replace(/[^\s"'`<>]+@[^\s"'`<>]+/g, '[email]')
+        .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[sign-in]')
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '[id]')
+        .replace(/\bfill\([^\n]*/g, 'fill([text])')
+        .replace(/"[^"\n]*"/g, '"[text]"')
+        // A compared value is shown line by line: only its shape, numbers and yes/no values stay.
+        .split('\n').map((line) => (/^\s*[+-] /.test(line) && !/^\s*[+-]\s+(?:(?:Expected|Received)\s+[+-] \d+|Array \[|Object \{|[[\]{}\d.,-]+|(?:true|false|null),?)$/.test(line)
+            ? `${line.trimStart()[0]} [value]` : line)).join('\n');
+    const safe = new Error(said.trim());
+    const at = (raw.stack ?? '').split('\n').filter((line) => /^\s+at .*\.(?:ts|js|mjs|cjs):\d+:\d+\)?$/.test(line));
+    safe.stack = [`Error: ${safe.message}`, ...at].join('\n');
+    return safe;
+}
+/**
+ * The log lines this proof may print: its own two content-free receipts and the cleanup's counted lines as they are, and a shared
+ * helper's phase line as its phase name alone (the rest is a snapshot of the page). Anything else is withheld: null.
+ */
+export function contentFreeLogLine(args: readonly unknown[]): string | null {
+    const line = args.length === 1 && typeof args[0] === 'string' ? args[0] : '';
+    const phase = /^\[STT_BENCHMARK_PHASE\] \{"label":"([A-Z0-9_-]{1,80})"/.exec(line)?.[1];
+    if (phase) return `[STT_BENCHMARK_PHASE] ${phase}`;
+    if (/^(?:PRIVATE_EGRESS_PROOF|PRIVATE_RECORDING_PROOF_EVIDENCE) \{/.test(line)) return line;
+    return /^RUN_[A-Z_]+ (?:cleanup_verified |cleanup_not_required )?(?:[a-z_]+=[a-z0-9_]{1,40}(?: |$))+$/.test(line) ? line : null;
+}
+/** Run `body` with every console line held to `contentFreeLogLine`. Withheld lines are counted, never shown. */
+export async function contentFreeLogs<T>(body: () => Promise<T>): Promise<T> {
+    const methods = ['log', 'info', 'warn', 'error', 'debug'] as const;
+    const real = methods.map((name) => console[name]);
+    const print = console.log.bind(console);
+    let withheld = 0;
+    for (const name of methods) {
+        console[name] = (...args: unknown[]) => { const line = contentFreeLogLine(args); if (line === null) withheld += 1; else print(line); };
+    }
+    try { return await body(); } finally {
+        methods.forEach((name, i) => { console[name] = real[i]!; });
+        if (withheld > 0) print(`PRIVATE_PROOF_LOG withheld=${withheld}`);
+    }
+}
+/** Run `body`: what it prints passes `contentFreeLogs`, and a failure leaves it only as `contentFreeError`. */
+export async function contentFreeRun<T>(body: () => Promise<T>): Promise<T> {
+    try { return await contentFreeLogs(body); } catch (error) { throw contentFreeError(error); }
 }

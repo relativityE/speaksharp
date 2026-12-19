@@ -22,8 +22,8 @@ import {
     isPrivateV2PersistedDeviceType, extractUidFromAuthStorage, isPrivateRuntimeIdentity,
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
 } from './helpers/proofAuthority';
-import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, netLogArgs, ownedIdsOf, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
+import { cleanupFailureStep, cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
+import { EgressRecorder, SERVED, analyticsKeysIn, contentFreeLogs, contentFreeRun, errorKeysIn, netLogArgs, ownedIdsOf, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signOutThroughProduct } from './helpers/rwtJourney';
 import { HarnessParityTap } from './helpers/rwtHarnessParity';
@@ -116,18 +116,21 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         // A failure mid-recording leaves a take open, and the account cannot be deleted while it is. Close every page first, so the
         // cleanup may close that take: only this run's own account, and never a take whose save was sent and not answered.
         // No proof that every page closed, no cleanup: it would claim the account's save records before finding that out.
-        if (writers.ownedPagesClosedAt === null) await writers.ownedPagesClosedRow({ row: () => undefined });
+        if (writers.ownedPagesClosedAt === null) await contentFreeRun(() => writers.ownedPagesClosedRow({ row: () => undefined }));
         if (createdEmail && writers.ownedPagesClosedAt === null) throw new Error('cleanup not started: the pages are not proven closed (fail closed)');
-        await cleanupRunOwnedAccount({
-            admin: admin as never, capturedUid, createdEmail, runOwnedPrefix: RWT_ACCOUNT_PREFIX,
-            stoppedTakes: { writersClosedAt: () => writers.ownedPagesClosedAt, unsettledSaves: () => writers.unsettledSaves },
-        });
+        // A failed cleanup is named by its step alone: the database's own error text never reaches this public log.
+        try {
+            await contentFreeLogs(() => cleanupRunOwnedAccount({
+                admin: admin as never, capturedUid, createdEmail, runOwnedPrefix: RWT_ACCOUNT_PREFIX,
+                stoppedTakes: { writersClosedAt: () => writers.ownedPagesClosedAt, unsettledSaves: () => writers.unsettledSaves },
+            }));
+        } catch (error) { throw new Error(`cleanup failed (fail closed): ${cleanupFailureStep(error)}`); }
         capturedUid = '';
         createdEmail = '';
         writers = new HarnessParityTap();
     });
 
-    test('signup → /practice → visible entry → Private (no Cloud) → durable verified persisted row', async ({ page, context, browser }) => {
+    test('signup → /practice → visible entry → Private (no Cloud) → durable verified persisted row', async ({ page, context, browser }) => contentFreeRun(async () => {
         test.setTimeout(900_000);
 
         // The browser's own identity without its headless signals: otherwise the analytics library discards every event it would
@@ -366,9 +369,9 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                 .select('id,user_id,status,transcript,engine,engine_version,model_name,device_type,attribution_status')
                 .eq('id', persistedId).eq('user_id', capturedUid).single();
             if (error) throw new Error(`persisted-row query failed (fail closed): ${error.code ?? 'unknown'}`);
-            expect(row!.status, 'completed session').toBe('completed');
+            expect(row!.status === 'completed', 'completed session').toBe(true);
             expect((row!.transcript ?? '').trim().length, 'non-empty persisted transcript').toBeGreaterThan(0);
-            expect(String(row!.engine).toLowerCase(), 'engine=private').toContain('private');
+            expect(String(row!.engine).toLowerCase().includes('private'), 'engine=private').toBe(true);
             expect(isPrivateV2PersistedDeviceType(row!.device_type), "Private persisted device_type must be exactly 'browser'").toBe(true);
 
             // fix 2/3 (RETURN) — EXACT Private v2/v4 identity via the repository dictionaries + exact string
@@ -388,8 +391,8 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                 .select('engine_class,authority_version')
                 .eq('session_id', persistedId).eq('user_id', capturedUid).single();
             if (aErr) throw new Error(`authority-row query failed (fail closed): ${aErr.code ?? 'unknown'}`);
-            expect(authority!.authority_version, 'server authority is attrib_v1').toBe('attrib_v1');
-            expect(authority!.engine_class, 'server authority engine_class=private').toBe('private');
+            expect(authority!.authority_version === 'attrib_v1', 'server authority is attrib_v1').toBe(true);
+            expect(authority!.engine_class === 'private', 'server authority engine_class=private').toBe(true);
 
             preReloadSnapshot = contentSafeSessionSnapshot(row as Record<string, unknown>);
             persistedTranscriptSha = sha256Hex(row!.transcript);   // digest for the customer-UI equality proof below
@@ -483,5 +486,5 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             const opened = ((): number => { try { return webTransportsIn(NET_LOG); } finally { dropNetLog(); } })();
             expect(opened, 'WebTransport connections in the browser network log').toBe(0);
         });
-    });
+    }));
 });

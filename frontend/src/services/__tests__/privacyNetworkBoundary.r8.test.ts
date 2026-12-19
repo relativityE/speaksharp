@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { EgressRecorder, FLAGS_READ, SERVED, analyticsKeysIn, errorKeysIn, judgeRequest, ownedIdsOf, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type OwnedIds, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
+import { EgressRecorder, FLAGS_READ, SERVED, analyticsKeysIn, contentFreeRun, errorKeysIn, judgeRequest, ownedIdsOf, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type OwnedIds, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -769,5 +769,29 @@ describe('R8: the browser records refuse rather than claim what they cannot show
             expect(() => read({ constants, events: [] })).toThrow('browser network log: incomplete');
             expect(() => read({ constants: { ...constants, logSourceType: { URL_REQUEST: 1 } }, events: [event(1, 1)] })).toThrow('browser network log: incomplete');
         } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('shows a failure, and a helper\'s own line, without any id, address, email, typed text or spoken word', async () => {
+        const id = '11111111-2222-4333-8444-555555555555', secrets = [id, 'me@mail.test', 'TYPED-9a!', 'spoken words', '/analytics/', 'eyJ'];
+        const fails = async (message: string) => contentFreeRun(async () => { throw new Error(message); }).then(() => '', (e: Error) => `${e.message}\n${e.stack}`);
+        const shown = await Promise.all([
+            `locator.fill: Timeout 30000ms exceeded.\nCall log:\n  - fill("TYPED-9a!")`, 'locator.fill: fill("TYPED-9a!") refused',
+            `page.goto: net::ERR_FAILED at https://app.test/analytics/${id}`, `row ${id} of me@mail.test and eyJhbGciOi.eyJzdWIiOi.c2ln`,
+            'expect(received).toBe(expected)\n\nExpected: "a"\nReceived: "spoken words \\"x\\""', 'expect(received).toEqual(expected)\n\n- Array []\n+ Array [\n+   "spoken words",\n+   spoken words\n+ ]',
+        ].map(fails));
+        for (const text of shown) for (const secret of secrets) expect(text).not.toContain(secret);
+        expect(shown[0]).toContain('locator.fill: Timeout 30000ms exceeded.');
+        expect(await fails('the take was saved\n\nExpected: 1\nReceived: 2')).toContain('the take was saved\n\nExpected: 1\nReceived: 2');
+        const print = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        try {
+            await contentFreeRun(async () => {
+                console.log(`[STT_BENCHMARK_PHASE] ${JSON.stringify({ label: 'PROOF_STOPPED', url: `https://app.test/analytics/${id}`, ui: 'spoken words' })}`);
+                console.log('RUN_OWNED_CLEANUP cleanup_verified residue=0 tables_verified=17'); console.log('RUN_SAVE_JOURNAL_RESUME claim=none');
+                console.log('RUN_TAKE_SETTLEMENT closed=1 not_stopped=0 unsettleable=0 lease_only=0 refused=pages_open'); console.log('PRIVATE_EGRESS_PROOF {"take":"a"}');
+                console.log(`RUN_OWNED_CLEANUP uid=${id}`); console.warn('me@mail.test'); console.error(new Error('spoken words'));
+            });
+            expect(print.mock.calls).toEqual([['[STT_BENCHMARK_PHASE] PROOF_STOPPED'], ['RUN_OWNED_CLEANUP cleanup_verified residue=0 tables_verified=17'], ['RUN_SAVE_JOURNAL_RESUME claim=none'],
+                ['RUN_TAKE_SETTLEMENT closed=1 not_stopped=0 unsettleable=0 lease_only=0 refused=pages_open'], ['PRIVATE_EGRESS_PROOF {"take":"a"}'], ['PRIVATE_PROOF_LOG withheld=3']]);
+        } finally { print.mockRestore(); }
     });
 });
