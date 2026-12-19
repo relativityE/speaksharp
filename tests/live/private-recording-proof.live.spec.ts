@@ -190,7 +190,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                 return Boolean(saved) && saved !== lastPersistedId;
             }, { timeout: 120_000, message: `${label}: this take was saved` }).toBe(true);
             const id = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
-            expect(id, `${label}: a saved session id`).toMatch(/^[0-9a-f-]{36}$/i);
+            expect(/^[0-9a-f-]{36}$/i.test(id ?? ''), `${label}: a saved session id`).toBe(true);
             lastPersistedId = id;
             await keep();
             return id!;
@@ -215,10 +215,10 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         // P1.2 (fix 2) — any Cloud/provider contact during the run is a hard failure, over BOTH transports: an
         // HTTP(S) request AND a WebSocket upgrade (AssemblyAI realtime streams over WS, so an HTTP-only sentinel
         // would miss a live Cloud session). Both feed the same zero-tolerance list.
-        const providerHits: string[] = [];
+        // Counted only: an address can carry words or ids, so none is kept or printed.
+        let providerHits = 0;
         const noteIfProvider = (rawUrl: string) => {
-            if (!PROVIDER_RE.test(rawUrl)) return;
-            try { providerHits.push(new URL(rawUrl).host); } catch { providerHits.push(rawUrl); }
+            if (PROVIDER_RE.test(rawUrl)) providerHits += 1;
         };
         page.on('request', (req) => noteIfProvider(req.url()));
         page.on('websocket', (ws) => noteIfProvider(ws.url()));
@@ -270,7 +270,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             }, { timeout: 45_000, message: 'must capture session UID immediately after signup' }).toBeTruthy();
             const entries = await page.evaluate(() => Object.keys(localStorage).map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })));
             capturedUid = extractUidFromAuthStorage(entries) ?? '';
-            expect(capturedUid, 'cleanup UID captured from session').toBeTruthy();
+            expect(Boolean(capturedUid), 'cleanup UID captured from session').toBe(true);
             await keepSignIn();
             // The account is this run's own, and is tagged to this run before anything is recorded (fail closed).
             expect(await runOwnedIdentityFailures(admin as never, capturedUid, createdEmail), 'the account belongs to this run').toEqual([]);
@@ -350,13 +350,13 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                     };
                 });
                 const runtimeVerdict = isPrivateRuntimeIdentity(identity);
-                expect(runtimeVerdict.ok, `Private runtime identity: ${runtimeVerdict.reason} (${JSON.stringify(identity)})`).toBe(true);
+                expect(runtimeVerdict.ok, `Private runtime identity: ${runtimeVerdict.reason}`).toBe(true);
                 // fix 3: remember the INSTANTIATED arm/model so the persisted row can be checked to MATCH it exactly.
                 runtimeIdentity = { runtimeProvider: runtimeVerdict.runtimeProvider, modelId: runtimeVerdict.modelId };
             });
             // The review asks for coaching by itself. Wait for that request (not only the check at Start) before leaving the page.
             await expect.poll(() => recorder.stopped.coaching, { timeout: 90_000, message: 'the coaching request was read and stopped' }).toBeGreaterThan(0);
-            expect(providerHits, `no Cloud/provider requests allowed: ${providerHits.join(',')}`).toEqual([]);
+            expect(providerHits, 'no Cloud/provider requests allowed').toBe(0);
         });
 
         await test.step('Prove DURABLE persistence: exact row + SERVER authority (not advisory status) + exact arm', async () => {
@@ -369,7 +369,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             expect(row!.status, 'completed session').toBe('completed');
             expect((row!.transcript ?? '').trim().length, 'non-empty persisted transcript').toBeGreaterThan(0);
             expect(String(row!.engine).toLowerCase(), 'engine=private').toContain('private');
-            expect(isPrivateV2PersistedDeviceType(row!.device_type), `Private persisted device_type must be exactly 'browser', got ${JSON.stringify(row!.device_type)}`).toBe(true);
+            expect(isPrivateV2PersistedDeviceType(row!.device_type), "Private persisted device_type must be exactly 'browser'").toBe(true);
 
             // fix 2/3 (RETURN) — EXACT Private v2/v4 identity via the repository dictionaries + exact string
             // equality (engine_version === `${variant}:${model}`, model ∈ the arm's exact set, engine==='private',
@@ -387,7 +387,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                 .from('session_attribution_authority')
                 .select('engine_class,authority_version')
                 .eq('session_id', persistedId).eq('user_id', capturedUid).single();
-            if (aErr) throw new Error(`authority-row query failed (fail closed): ${aErr.message}`);
+            if (aErr) throw new Error(`authority-row query failed (fail closed): ${aErr.code ?? 'unknown'}`);
             expect(authority!.authority_version, 'server authority is attrib_v1').toBe('attrib_v1');
             expect(authority!.engine_class, 'server authority engine_class=private').toBe('private');
 
@@ -399,7 +399,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                 release: EXPECT_RELEASE_SHA, engine: row!.engine, engineVersion: row!.engine_version,
                 deviceType: row!.device_type, arm: armVerdict.arm, expectedEngineVersion: armVerdict.expectedEngineVersion,
                 authorityVersion: authority!.authority_version, engineClass: authority!.engine_class,
-                transcriptPersisted: (row!.transcript ?? '').trim().length > 0, providerRequests: providerHits.length,
+                transcriptPersisted: (row!.transcript ?? '').trim().length > 0, providerRequests: providerHits,
             })}`);
         });
 
@@ -410,11 +410,13 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             // mere presence/length. Only digests appear in any assertion message.
             // #1548: the legacy /analytics/<id> link is kept deliberately; it must land on the canonical /progress/<id>.
             await page.goto(`/analytics/${persistedId}`);
-            await expect(page).toHaveURL((url) => url.pathname === `/progress/${persistedId}`, { timeout: 45_000 });
+            try {
+                await expect(page).toHaveURL((url) => url.pathname === `/progress/${persistedId}`, { timeout: 45_000 });
+            } catch { throw new Error("the saved take's link did not open its own progress page"); } // the browser's own message names the take's id
             const detail = page.getByTestId('session-detail-transcript');
             await expect(detail, 'the exact session reopens in the customer UI').toBeVisible({ timeout: 45_000 });
             const uiShaBefore = sha256Hex(await detail.innerText());
-            expect(uiShaBefore === persistedTranscriptSha, `reopened UI transcript digest != persisted (before reload): ui=${uiShaBefore} db=${persistedTranscriptSha}`).toBe(true);
+            expect(uiShaBefore === persistedTranscriptSha, 'the reopened transcript is the saved one (before reload)').toBe(true);
 
             // HARD RELOAD: re-boot from scratch on the exact SHA; the RENDERED transcript digest must STILL match.
             await page.reload({ waitUntil: 'domcontentloaded' });
@@ -423,7 +425,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             const detailAfter = page.getByTestId('session-detail-transcript');
             await expect(detailAfter, 'the session detail survives a hard reload').toBeVisible({ timeout: 45_000 });
             const uiShaAfter = sha256Hex(await detailAfter.innerText());
-            expect(uiShaAfter === persistedTranscriptSha, `reopened UI transcript digest != persisted (after reload): ui=${uiShaAfter} db=${persistedTranscriptSha}`).toBe(true);
+            expect(uiShaAfter === persistedTranscriptSha, 'the reopened transcript is the saved one (after reload)').toBe(true);
 
             // Structural DB re-read equality (non-transcript fields) + the DB transcript digest is stable + the
             // server authority persists + zero provider contact throughout reopen/reload.
@@ -440,9 +442,9 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                 .from('session_attribution_authority')
                 .select('session_id', { count: 'exact', head: true })
                 .eq('session_id', persistedId).eq('user_id', capturedUid);
-            if (aErr) throw new Error(`post-reload authority re-read failed (fail closed): ${aErr.message}`);
+            if (aErr) throw new Error(`post-reload authority re-read failed (fail closed): ${aErr.code ?? 'unknown'}`);
             expect(authCount ?? 0, 'authority row persists across reopen+reload').toBe(1);
-            expect(providerHits, `no Cloud/provider contact during reopen/reload: ${providerHits.join(',')}`).toEqual([]);
+            expect(providerHits, 'no Cloud/provider contact during reopen/reload').toBe(0);
         });
 
         await test.step('R8 take 2 — judge the take above: the transcript left only in its save, coaching carried ids only', async () => {
@@ -471,7 +473,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             await judgeTake('focus-points-coaching-off', { saving: true, coaching: false, focus: true, typed: [FOCUS_GOAL, ...FOCUS_TYPED] },
                 ['/rest/v1/rpc/complete_session_v2', '/rest/v1/rpc/objective_finalize_evidence_v1']);
             expect(recorder.stopped, 'no coaching request in the Focus take').toEqual(stoppedBefore);
-            expect(providerHits, `no Cloud/provider contact in any take: ${providerHits.join(',')}`).toEqual([]);
+            expect(providerHits, 'no Cloud/provider contact in any take').toBe(0);
             await recorder.stop();
         });
 
