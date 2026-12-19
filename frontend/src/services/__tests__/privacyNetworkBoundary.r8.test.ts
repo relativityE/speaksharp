@@ -13,6 +13,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { act, render } from '@testing-library/react';
+import { SERVED, judgeRequest, type Boundary, type Judgement, type ObservedRequest, type TakeScope } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -251,6 +252,33 @@ function transcriptEgress(): string[] {
     analytics.forEach((event) => { if (marker.test(event.properties)) places.push(`analytics ${event.event}`); });
     return places;
 }
+/**
+ * The live browser proof's own judge, run over what this app code really sends. It keeps that proof's closed list honest
+ * (a new field or call fails here, not in the one live run), and the same requests with something added are its controls.
+ */
+const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0' };
+const OWNER = '9f0c1a2b-0000-4000-8000-0000000000d1'; // the suite's short owner name, as the account id it stands for
+const asOwner = (text: string) => text.split('test-user').join(OWNER);
+const observed = (request: Sent): ObservedRequest => ({ method: request.method, url: asOwner(request.url), headers: request.headers,
+    body: request.body === null ? null : Buffer.from(asOwner(request.body)) });
+/** What posthog-js 1.298.1 adds to an event, as captured from the library itself. */
+const SDK_ADDS = { token: 'phc_test', distinct_id: OWNER, $current_url: `${SERVED.app}/session?review=${OWNER}`, $pathname: '/session', $host: new URL(SERVED.app).host,
+    $browser: 'Chrome', $os: 'Linux', $os_version: '', $raw_user_agent: AT.agent, $referrer: '$direct', $lib: 'web', $lib_version: '1.298.1', $time: 1797696658.801,
+    $timezone: 'America/New_York', $active_feature_flags: ['a_flag'], '$feature/a_flag': true, $feature_flag_payloads: {} };
+const analyticsRequest = (event: string, properties: string, sdk: object = {}): ObservedRequest => ({ method: 'POST', url: `${SERVED.analytics}/e/?ip=0&_=1797696658802&ver=1.298.1&compression=gzip-js`,
+    body: Buffer.from(JSON.stringify([{ uuid: OWNER, event, properties: { ...SDK_ADDS, ...sdk, ...JSON.parse(properties) }, timestamp: new Date(0).toISOString() }])) });
+const report = (type: string, item: Record<string, unknown>): ObservedRequest => ({ method: 'POST',
+    url: `${SERVED.errors}${SERVED.errorsPath}?sentry_version=7&sentry_key=${'a'.repeat(32)}&sentry_client=sentry.javascript.react%2F10.27.0`,
+    body: Buffer.from([{ sent_at: new Date(0).toISOString() }, { type }, item].map((line) => JSON.stringify(line)).join('\n')) });
+const REPORT_SESSION = { sid: 'b'.repeat(32), init: true, started: new Date(0).toISOString(), timestamp: new Date(0).toISOString(), status: 'ok', errors: 0, attrs: { release: 'c'.repeat(40) } };
+const judged = (request: ObservedRequest, scope: TakeScope) => judgeRequest(request, scope, AT);
+const problems = (all: Judgement[]) => all.filter((j) => j.verdict !== 'ok').map((j) => `${j.verdict} ${j.stage} ${j.code} ${j.field ?? ''}`);
+/** `request` with one thing changed in its JSON body. */
+const altered = (request: ObservedRequest, change: (body: Record<string, unknown>) => void): ObservedRequest => {
+    const body = JSON.parse((request.body as Buffer).toString()) as Record<string, unknown>;
+    change(body);
+    return { ...request, body: Buffer.from(JSON.stringify(body)) };
+};
 const coachingRequests = () => sent.filter((r) => new URL(r.url).pathname.endsWith('/functions/v1/get-ai-suggestions'));
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -397,6 +425,61 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         return controller.getState();
     }
 
+    /** The judge is not vacuous: each thing that must never leave is refused, and an unread body is never a pass. */
+    function expectControls(requests: ObservedRequest[], scope: TakeScope, label: string) {
+        const create = requests.find((r) => r.url.endsWith('/rpc/create_session_and_update_usage'))!;
+        const complete = requests.find((r) => r.url.endsWith('/rpc/complete_session_v2'));
+        const verdictOf = (r: ObservedRequest, as = scope) => { const j = judged(r, as); return `${j.verdict}: ${j.code}`; };
+        const spoken = WORDS.split(' ').slice(2, 9).join(' ');
+        const inData = (value: unknown) => altered(create, (b) => { (b.p_session_data as Record<string, unknown>).title = value; });
+        const get = (url: string): ObservedRequest => ({ method: 'GET', url, body: null });
+        const to = (url: string, request = create): ObservedRequest => ({ ...request, url });
+        const typedIn = complete && altered(complete, (b) => { b.p_final_transcript = 'Hi.'; });
+        const controls: Array<[string, ObservedRequest, string]> = [
+            ['words in another field', inData(`Session ${spoken}`), 'violation: spoken_words'],
+            ['words as a field name', altered(create, (b) => { b[spoken] = 1; }), 'violation: spoken_words'],
+            ['the transcript field name, elsewhere in a listed call', altered(create, (b) => { (b.p_session_data as Record<string, unknown>).p_final_transcript = spoken; }), 'violation: spoken_words'],
+            ['the transcript field name, at another server', { method: 'POST', url: 'https://example.test/rest/v1/rpc/complete_session_v2', body: Buffer.from(JSON.stringify({ p_final_transcript: spoken })) }, 'violation: spoken_words'],
+            ['words in the address', to(`${create.url}?note=${encodeURIComponent(spoken)}`), 'violation: spoken_words_in_address_or_header'],
+            ['words in a header', { ...create, headers: { 'x-note': spoken } }, 'violation: spoken_words_in_address_or_header'],
+            ['words in analytics', analyticsRequest('account_identified', '{}', { $current_url: spoken }), 'violation: spoken_words'],
+            ['a sample run', altered(create, (b) => { b.frame = [...signatureFrame(64)]; }), 'violation: audio'],
+            ['a sound file', { ...create, body: Buffer.from('RIFF0000WAVEfmt ') }, 'violation: audio'],
+            ['words in an error report', report('event', { exception: { values: [{ type: 'Error', value: `failed: ${spoken}` }] } }), 'violation: spoken_words'],
+            ['an error report without them', report('event', { exception: { values: [{ type: 'Error', value: 'failed to fetch' }] } }), 'unproven: error_event'],
+            ['an error-reporting session', report('session', REPORT_SESSION), 'ok: ok'],
+            ['an unlisted error-reporting item', report('replay_event', {}), 'unproven: report_shape'],
+            ['an unread body', { ...create, body: 'unreadable' }, 'unproven: body_unreadable'],
+            ['an unknown field', altered(create, (b) => { b.p_note = 1; }), 'unproven: unknown_field'],
+            ['an unknown call', to(create.url.replace('create_session_and_update_usage', 'not_listed')), 'unproven: address'],
+            ['a lookalike analytics host', to('https://eu.posthog.com/e/', analyticsRequest('account_identified', '{}')), 'unproven: address'],
+            ['an unlisted analytics path', get(`${SERVED.analyticsFiles}/static/recorder.js?v=1.298.1`), 'unproven: address'],
+            ['an analytics field of the wrong kind', analyticsRequest('account_identified', '{}', { $os: 'free text' }), 'unproven: wrong_type'],
+            ['an analytics field nobody listed', analyticsRequest('account_identified', '{}', { $note: 1 }), 'unproven: unknown_field'],
+            ['analytics setup', { method: 'POST', url: `${SERVED.analytics}/flags/?v=2&config=true&ip=0&_=1797696611339&ver=1.298.1&compression=base64`,
+                body: Buffer.from(`data=${encodeURIComponent(Buffer.from(JSON.stringify({ token: 'phc_test', distinct_id: OWNER, groups: {}, person_properties: {} })).toString('base64'))}`) }, 'ok: ok'],
+            ['a page of the app', get(`${SERVED.app}/session?review=${OWNER}`), 'ok: ok'],
+            ['an unlisted page field', get(`${SERVED.app}/session?note=hello`), 'unproven: address_field'],
+            ['an unlisted page', get(`${SERVED.app}/hello-there`), 'unproven: address'],
+            ['a read with a listed filter', get(`${AT.supabase}/rest/v1/sessions?select=id%2Ccreated_at&user_id=eq.${OWNER}&or=(status.is.null,status.eq.completed)&order=created_at.desc&limit=20`), 'ok: ok'],
+            ['a read filtered by free text', get(`${AT.supabase}/rest/v1/sessions?select=id&status=eq.Hello%20there`), 'unproven: address_field'],
+            ['a write to a read table', { method: 'PATCH', url: `${AT.supabase}/rest/v1/sessions?id=eq.${OWNER}`, body: Buffer.from('{}') }, 'unproven: method_or_body'],
+            ['a permission check for a listed call', { method: 'OPTIONS', url: create.url, body: null }, 'ok: ok'],
+            ['a permission check for anything else', { method: 'OPTIONS', url: `${AT.supabase}/rest/v1/rpc/not_listed`, body: null }, 'unproven: address'],
+            ['a socket', get('wss://test.supabase.co/realtime/v1/websocket'), 'unproven: websocket'],
+            ['coaching without the choice', { method: 'POST', url: 'https://test.supabase.co/functions/v1/get-ai-suggestions',
+                body: Buffer.from(JSON.stringify({ sessionId: OWNER, accepted_coaching_versions: ['gemini_coaching_v1'] })) },
+            scope.coaching ? 'ok: ok' : 'violation: coaching_without_the_choice'],
+            ['a Focus point nobody typed', { method: 'POST', url: `${AT.supabase}/rest/v1/rpc/issue_objective_project_v1`, body: Buffer.from('{"p_title":"Not typed"}') },
+                scope.focus ? 'unproven: wrong_type' : 'unproven: focus_outside_a_focus_take'],
+        ];
+        // Nothing from a request is ever repeated in a finding, not even an unknown field's or event's name.
+        const told = [...controls.map(([, r]) => judged(r, scope)), judged(analyticsRequest('Marmalade_Event', '{}'), scope), judged(analyticsRequest('account_identified', '{"Marmalade_Field":1}'), scope)];
+        expect(JSON.stringify(told), `${label}: findings hold only this list's own names`).not.toMatch(/marmalade|p_note|not_listed|example|hello/i);
+        for (const [name, request, expected] of controls) expect(verdictOf(request), `${label}: ${name}`).toBe(expected);
+        expect(verdictOf(create, { ...scope, heard: [] }), `${label}: no known words, no pass`).toBe('unproven: nothing_heard');
+        if (typedIn) expect(verdictOf(typedIn, { ...scope, saving: false, coaching: false }), `${label}: any text while saving is off`).toBe('violation: transcript_while_saving_off');
+    }
     function expectBoundary(consent: Consent, label: string) {
         expect(hardware.heardSignature, `${label}: the planted audio reached the recognizer through the real capture path`).toBe(true);
         expect(audioFindings(), `${label}: no audio in any request or analytics event`).toEqual([]);
@@ -410,6 +493,11 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             expect(JSON.parse(request.body ?? '{}'), `${label}: the only coaching call here is the content-free mic-start check`)
                 .toEqual({ operation: 'mic_start_readiness', leaseId: lease.id, consentRevision: 4 });
         }
+        const scope: TakeScope = { saving, coaching: consent === 'save and coaching', focus: label.startsWith('Focus'), heard: [WORDS], typed: ['A better weekly team handoff', ...FOCUS_POINTS] };
+        const requests = sent.map(observed);
+        expect(problems([...requests, ...analytics.map((a) => analyticsRequest(a.event, a.properties))].map((r) => judged(r, scope))),
+            `${label}: the live proof's closed list recognizes everything this app code sent`).toEqual([]);
+        expectControls(requests, scope, label);
         if (consent !== 'save and coaching') expect(coaching, `${label}: no coaching call without both choices`).toEqual([]);
         else expect(coaching.length, `${label}: with both choices on, the mic-start check ran (this path is exercised)`).toBeGreaterThan(0);
     }

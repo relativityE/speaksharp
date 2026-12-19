@@ -25,6 +25,11 @@ on:
         type: choice
         default: all
         options: [all, custom-words, stripe-webhook-readiness, stripe-checkout-readiness, stripe-billing-portal-readiness, stripe-paid-soft-launch-runtime, stripe-price-audit]
+      skip_existing_account_smoke:
+        description: 'private-recording-proof only: leave out the shared existing-account sign-in smoke, so the run uses its own temporary account alone'
+        required: false
+        default: false
+        type: boolean
       zero_hf_audit:
         description: 'Require same-origin model requests in the explicitly selected live matrix'
         required: false
@@ -131,6 +136,7 @@ jobs:
       # Post-release existing-account sign-in smoke, bound to the SAME release under test (expect_sha): the ordinary
       # /practice landing, the rendered account, and the page's own release must equal expect_sha (fail closed).
       - name: Run existing-account sign-in smoke (bound to expect_sha)
+        if: ${{ !inputs.skip_existing_account_smoke }}
         env:
           VITE_USE_LIVE_DB: 'true'
           VITE_SKIP_MSW: 'true'

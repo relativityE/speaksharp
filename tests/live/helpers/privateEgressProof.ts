@@ -1,0 +1,633 @@
+/**
+ * R8 (#2172): what a Private take sends from a real browser on the served build.
+ *
+ * Every request is judged against a closed list: exact origin, method, path, address fields, body fields and their types.
+ * Anything not on the list, or not read in full, is never a pass. Bodies are decoded in memory; what is kept is only stage
+ * names, reason codes, field names FROM THIS LIST, and counts. No request text is ever repeated, not even a field name.
+ *   - `violation`: content was seen where this take's choices do not allow it. The proof fails.
+ *   - `unproven`:  something was not on the list, or could not be read. Never a pass.
+ * The search for spoken words and audio is an extra control; it is not what allows a request.
+ * Browser side only: this does NOT show what an Edge function sends to a provider.
+ */
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import type { BrowserContext, CDPSession, Page } from '@playwright/test';
+import { EVENT_ALLOWLIST, isValidForEventField } from '../../../frontend/src/services/telemetryAllowlist';
+import { sanitizePrivateTelemetryProps } from '../../../frontend/src/services/transcription/privateTelemetrySanitizer';
+import { sanitizeV4TelemetryProps } from '../../../frontend/src/services/transcription/privateV4TelemetrySanitizer';
+import { PACE_PRACTICE } from '../../../frontend/src/contracts/pacePractice';
+
+export interface TakeScope {
+    /** The owner's recorded choice for this take. */
+    saving: boolean; coaching: boolean;
+    /** The take is a Focus take, so the points the person typed may be saved. */
+    focus: boolean;
+    /** Everything the person is known to have said: the fixture's words and what the page showed. Memory only. */
+    heard: readonly string[];
+    /** Exactly what the person typed in Focus setup; no other text may be in those fields. */
+    typed?: readonly string[];
+}
+/** The exact places the served build may talk to, and the browser's own user agent. */
+export interface Boundary { app: string; supabase: string; analytics: string; analyticsFiles: string; errors: string; errorsPath: string; agent: string }
+export const SERVED = {
+    app: 'https://speaksharp-public.vercel.app', analytics: 'https://us.i.posthog.com', analyticsFiles: 'https://us-assets.i.posthog.com',
+    errors: 'https://o4509834735190016.ingest.us.sentry.io', errorsPath: '/api/4509834753540096/envelope/',
+} as const;
+
+export interface ObservedRequest {
+    method: string; url: string; headers?: Readonly<Record<string, string>>;
+    /** Exact bytes; null = the request had no body; 'unreadable' = it had one the browser did not state. */
+    body: Buffer | null | 'unreadable';
+}
+type Place = 'app' | 'server' | 'analytics' | 'analytics files' | 'errors' | 'other host';
+type Stage = Place | 'recorder' | 'app files' | 'app pages' | 'analytics setup' | 'analytics click positions' | 'error reporting' | 'account' | 'reads' | 'create' | 'complete' | 'heartbeat'
+    | 'checkpoint' | 'recovery' | 'progress' | 'privacy choice' | 'focus setup' | 'focus save' | 'lease' | 'app instance' | 'attribution'
+    | 'coaching check at start' | 'coaching';
+type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'method_or_body' | 'websocket' | 'nothing_heard' | 'body_unreadable' | 'body_not_decodable'
+    | 'wrong_type' | 'missing_field' | 'unknown_field' | 'unknown_event' | 'event_shape' | 'report_shape' | 'error_event' | 'focus_outside_a_focus_take'
+    | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
+type RecorderFault = 'another_page_opened' | 'page_crashed' | 'other_channel_opened' | 'service_worker_opened' | 'other_target_opened' | 'worker_not_watched'
+    | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread';
+export interface Judgement { stage: Stage; verdict: 'ok' | 'violation' | 'unproven'; code: Code; /** A field name from this file's own list. */ field?: string }
+
+// ── Field types ──────────────────────────────────────────────────────────────────────────────────────────────────────
+type Type = string | { readonly [field: string]: Type } | readonly [Type];
+interface Ctx { scope: TakeScope; at: Boundary }
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const TIME = /^\d{4}-\d\d-\d\dT[\d:.]{5,15}(?:Z|[+-]\d\d:?\d\d)$/;
+/** One token: an id, code, version or model name. Holds no spaces, so no sentence. */
+const TOKEN = /^[\w.:/@+=-]{1,96}$/;
+const VERSION = /^\d{1,5}(?:\.\d{1,6}){0,3}$/;
+const KEY = 'phc_\\w{3,64}';
+const ROUTE = /^\/(?:|pricing|account|terms|privacy|practice|session|progress|analytics|design|admin\/ops-status|signup|auth(?:\/(?:signup|signin|reset|continue))?|(?:progress|analytics)\/[0-9a-f-]{36})$/i;
+const FILE = /^\/(?:favicon\.ico|og-image\.webp|index\.html|(?:assets|audio|models)\/(?:[\w.@-]{1,80}\/){0,5}[\w.@-]{1,120})$/;
+/** The app's own next-step wording, all of it. */
+const GUIDANCE: ReadonlySet<string> = new Set(['Hold this clear delivery next time', ...Object.values(PACE_PRACTICE).map((p) => p.copy)]);
+
+type Query = Readonly<Record<string, RegExp>>;
+/** Every address field is on this endpoint's list, appears once, and has its own shape. */
+const queryOk = (url: URL, fields: Query): boolean => {
+    const all = [...url.searchParams];
+    return new Set(all.map(([k]) => k)).size === all.length
+        && all.every(([k, v]) => Object.prototype.hasOwnProperty.call(fields, k) && fields[k]!.test(v));
+};
+const PAGE_QUERY: Query = { product: /^focus-points$/, review: UUID };
+const pageOk = (value: string, at: Boundary): boolean => {
+    let url: URL; try { url = new URL(value); } catch { return false; }
+    return url.origin === at.app && ROUTE.test(url.pathname) && queryOk(url, PAGE_QUERY) && url.hash === '' && url.username === '' && url.password === '';
+};
+const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
+    uuid: (v) => UUID.test(v),
+    token: (v) => TOKEN.test(v),
+    time: (v) => TIME.test(v),
+    version: (v) => VERSION.test(v),
+    title: (v) => /^Session [\w ,:./+-]{6,40}$/.test(v) && Number.isFinite(Date.parse(v.slice(8))),
+    holder: (v) => /^this browser(?: on \w{2,20}(?: \w{2,12})?)?$/.test(v),
+    zone: (v) => /^[A-Z][A-Za-z_]{1,20}(?:\/[A-Za-z_+-]{1,30}\d{0,2}){0,2}$/.test(v),
+    secret: (v) => v.length <= 400,   // the sign-in form's own fields; allowed only on the account stage
+    guidance: (v) => GUIDANCE.has(v),
+    point: (v, c) => c.scope.focus && (c.scope.typed ?? []).includes(v),
+    transcript: () => true,           // `mismatch` refuses any text here while saving is off
+    key: (v) => new RegExp(`^${KEY}$`).test(v),
+    page: (v, c) => pageOk(v, c.at),
+    route: (v) => ROUTE.test(v),
+    host: (v, c) => v === new URL(c.at.app).host,
+    from: (v, c) => v === '$direct' || pageOk(v, c.at),
+    fromHost: (v, c) => v === '$direct' || v === new URL(c.at.app).host,
+    agent: (v, c) => v === c.at.agent,
+    os: (v) => /^(?:Windows|Mac OS X|Linux|Chrome OS)$/.test(v),
+    osVersion: (v) => v === '' || VERSION.test(v), // the library states none on Linux
+    browser: (v) => /^(?:Chrome|Chromium)$/.test(v),
+    device: (v) => v === 'Desktop',
+    lang: (v) => /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(v),
+    insert: (v) => /^[a-z0-9]{8,24}$/.test(v),
+    hex: (v) => /^[0-9a-f]{32}$/.test(v),
+    web: (v) => v === 'web',
+    eventName: (v) => /^\${0,2}[a-z][a-z0-9_]{1,60}$/.test(v),
+    code: (v) => /^[a-z][a-z_-]{1,30}$/.test(v),
+    flagReason: (v) => /^(?:Matched condition set \d{1,3}|No matching condition set|Out of rollout bound|Super condition value|Holdout condition value|No group type|Feature flag is disabled)$/.test(v),
+    recordingPath: (v) => v === '/s/',
+    clickKind: (v) => /^(?:click|mousemove|rageclick|deadclick)$/.test(v),
+    priority: (v) => /^(?:CRITICAL|HIGH|LOW)$/.test(v), // the app's own send buffer adds this and `$ts`
+    sessionStatus: (v) => /^(?:ok|exited|crashed|abnormal|errored)$/.test(v),
+};
+const each = (type: Type, names: string): Record<string, Type> => Object.fromEntries(names.split(' ').map((n) => [`${n}?`, type]));
+const counts = (names: string): Type => each('num?', names);
+const FILLERS = counts('actually ah basically i_mean kind_of like literally oh so sort_of uh um you_know er hmm');
+const PAUSES = counts('totalPauses averagePauseDuration longestPause pausesPerMinute silencePercentage transitionPauses extendedPauses');
+const ID = { p_instance_id: 'uuid' } as const;
+const LEASE = { p_lease_id: 'uuid' } as const;
+
+/** `name?` in a key: the field may be absent. `type?`: the value may be null. */
+const RPC: Readonly<Record<string, { stage: Stage; body: Type }>> = {
+    create_session_and_update_usage: { stage: 'create', body: {
+        p_session_data: { user_id: 'uuid', title: 'title', duration: 'num', total_words: 'num', engine: 'token', 'lease_id?': 'uuid',
+            'product?': 'token', 'save_only?': 'bool', 'practice_mode?': 'token' },
+        p_engine_type: 'token', p_idempotency_key: 'uuid', 'p_engine_version?': 'token?', 'p_model_name?': 'token?', 'p_device_type?': 'token?' } },
+    complete_session_v2: { stage: 'complete', body: {
+        p_session_id: 'uuid', p_status: 'token', p_final_duration: 'num?', p_reason: 'token?',
+        p_next_action: 'next?', p_total_words: 'num?', p_clarity_score: 'num?', p_wpm: 'num?', p_filler_counts: 'fillers?',
+        p_pause_metrics: 'pauses?', p_final_transcript: 'transcript?' } },
+    heartbeat_session: { stage: 'heartbeat', body: { p_session_id: 'uuid', p_incremental_seconds: 'num' } },
+    checkpoint_session: { stage: 'checkpoint', body: { p_session_id: 'uuid', p_checkpoint: { duration_seconds: 'num', total_words: 'num',
+        wpm: 'num', clarity_score: 'num', filler_counts: 'fillers', pause_metrics: 'pauses' } } },
+    settle_closed_tab_takes: { stage: 'recovery', body: { p_except: ['uuid'] } },
+    get_progress_obligations: { stage: 'progress', body: { p_limit: 'num', p_before_created_at: 'time?', p_before_id: 'uuid?' } },
+    record_progress_evaluation: { stage: 'progress', body: { p_session_id: 'uuid' } },
+    record_progress_recommendation: { stage: 'progress', body: { p_source_session_id: 'uuid', p_target_metric: 'token', p_target_direction: 'token',
+        p_target_value: 'num?', p_target_units: 'token?', p_shown_text: 'guidance?' } },
+    record_recommendation_attempt: { stage: 'progress', body: { p_recommendation_id: 'uuid' } },
+    advance_recommendation_attempt: { stage: 'progress', body: { p_attempt_id: 'uuid', p_lifecycle: 'token', 'p_practice_session_id?': 'uuid?',
+        'p_next_comparable_session_id?': 'uuid?' } },
+    get_analytics_summary: { stage: 'progress', body: { p_user_id: 'uuid' } },
+    get_practice_streak: { stage: 'progress', body: {} },
+    set_user_timezone: { stage: 'account', body: { p_timezone: 'zone' } },
+    set_practice_privacy_choices_v1: { stage: 'privacy choice', body: { p_transcript_save: 'bool', p_ai_coaching: 'bool', p_expected_revision: 'num?' } },
+    objective_start_session_v1: { stage: 'focus save', body: { p_project_id: 'uuid', p_brief_id: 'uuid', p_source_session_id: 'uuid',
+        p_detector_version: 'token', p_formula_version: 'token', p_idempotency_key: 'uuid' } },
+    objective_finalize_evidence_v1: { stage: 'focus save', body: { p_session_id: 'uuid',
+        p_signals: [{ brief_point_id: 'uuid', detected_at_seconds: 'num?', 'coverage?': 'token' }] } },
+    issue_objective_project_v1: { stage: 'focus setup', body: { p_title: 'point' } },
+    issue_objective_brief_v1: { stage: 'focus setup', body: { p_project_id: 'uuid', p_event_goal: 'point', p_time_budget_seconds: 'num',
+        p_audience: 'point?', p_points: [{ label: 'point', cue: 'point?', is_required: 'bool' }] } },
+    acquire_recording_lease: { stage: 'lease', body: { ...LEASE, p_holder_label: 'holder', p_force: 'bool' } },
+    heartbeat_recording_lease: { stage: 'lease', body: LEASE },
+    release_recording_lease: { stage: 'lease', body: LEASE },
+    abandon_recording_start_v1: { stage: 'lease', body: LEASE },
+    open_app_instance: { stage: 'app instance', body: ID },
+    renew_app_instance: { stage: 'app instance', body: ID },
+    close_app_instance: { stage: 'app instance', body: ID },
+    release_app_instance: { stage: 'app instance', body: ID },
+    handoff_app_instance: { stage: 'app instance', body: { p_from_instance_id: 'uuid', p_to_instance_id: 'uuid' } },
+};
+const NEXT: Type = { metric: 'token', value: 'num?', comparator: 'token', actionCode: 'token', reasonCode: 'token', templateVersion: 'token' };
+const COACHING: Type = { sessionId: 'uuid', 'product?': 'token', accepted_coaching_versions: ['token'], 'diagnostic_request_id?': 'uuid',
+    'diagnostic_attempt_id?': 'uuid', 'client_attempt?': 'num', 'client_release_id?': 'token' };
+const MIC_START: Type = { operation: 'token', leaseId: 'uuid', consentRevision: 'num' };
+/** Each shape an Edge function accepts; a body matching none is not recognized. */
+const EDGE: Readonly<Record<string, { stage: Stage; bodies: readonly Type[]; bodyless?: true }>> = {
+    'check-usage-limit': { stage: 'account', bodies: [{}], bodyless: true },
+    'attest-session-engine': { stage: 'attribution', bodies: [
+        { op: 'token', recordingKey: 'uuid', expectedModel: 'token' }, { op: 'token', recordingKey: 'uuid', sessionId: 'uuid' }, { op: 'token', sessionId: 'uuid' },
+        { sessionId: 'uuid', runtimeEvidence: { provider: 'token', engine: 'token', 'engine_version?': 'token?', 'model_id?': 'token?',
+            'resolved_device?': 'token?', fallback_occurred: 'bool', cloud_used: 'bool' } }] },
+    'objective-register-source': { stage: 'focus save', bodies: [{ sessionId: 'uuid' }] },
+};
+/** Tables the signed-in pages only READ. A write to any of them is not recognized. */
+const READ_TABLES = new Set(('sessions user_profiles user_goals user_filler_words practice_privacy_choices session_progress_evaluations '
+    + 'progress_recommendations progress_recommendation_attempts objective_brief objective_brief_point objective_evidence objective_session '
+    + 'objective_source_recording').split(' '));
+const AUTH: Type = { 'email?': 'secret', 'password?': 'secret', 'refresh_token?': 'secret', 'data?': {}, 'gotrue_meta_security?': {},
+    'code_challenge?': 'token?', 'code_challenge_method?': 'token?' };
+
+// ── Analytics and error reporting ────────────────────────────────────────────────────────────────────────────────────
+const ENVELOPE = new Set('release_sha traffic_type candidate_id engine runtime_version asset_digest journey_id boot_id attempt_id attempt_seq'.split(' '));
+const CAMPAIGN = ('utm_source utm_medium utm_campaign utm_content utm_term gad_source mc_cid gclid gclsrc dclid gbraid wbraid fbclid msclkid twclid li_fat_id '
+    + 'igshid ttclid rdt_cid epik qclid sccid irclid _kx');
+/** What posthog-js 1.298.1 states about the browser, read from what the library itself sends with this app's settings. */
+const PERSON: Record<string, Type> = { '$os?': 'os', '$os_version?': 'osVersion', '$browser?': 'browser', '$browser_version?': 'num', '$device_type?': 'device',
+    '$current_url?': 'page', '$host?': 'host', '$pathname?': 'route', '$referrer?': 'from', '$referring_domain?': 'fromHost', '$raw_user_agent?': 'agent',
+    ...each('num', '$screen_height $screen_width $viewport_height $viewport_width') };
+const FIRST: Record<string, Type> = { ...Object.fromEntries(Object.entries(PERSON).map(([k, t]) => [k.replace('$', '$initial_'), t])),
+    ...each('none', CAMPAIGN.split(' ').map((n) => `$initial_${n}`).join(' ')) };
+const SET: Type = { ...PERSON, 'is_internal?': 'bool' };
+const SET_ONCE: Type = { ...PERSON, ...FIRST, ...each('none', CAMPAIGN) };
+/** PostHog's own project settings for session recording, which the library repeats in every event. Recording itself is off in the app. */
+const RECORDING: Type = { enabled: 'bool', 'endpoint?': 'recordingPath', 'recorderVersion?': 'token', 'version?': 'num', 'scriptConfig?': { 'script?': 'code' }, 'masking?': 'none',
+    'linkedFlag?': 'none', 'triggerMatchType?': 'none', 'urlTriggers?': ['none'], 'urlBlocklist?': ['none'], 'eventTriggers?': ['none'],
+    ...each('num?', 'sampleRate minimumDurationMilliseconds canvasFps canvasQuality'), ...each('bool', 'consoleLogRecordingEnabled recordCanvas'),
+    'networkPayloadCapture?': { 'capturePerformance?': { ...each('bool', 'network_timing web_vitals'), 'web_vitals_allowed_metrics?': 'none' } },
+    'canvasRecording?': { 'enabled?': 'bool', 'fps?': 'num?', 'quality?': 'num?' } };
+const CLICK: Type = { x: 'num', y: 'num', target_fixed: 'bool', type: 'clickKind' };
+const SDK: Readonly<Record<string, Type>> = { ...PERSON, 'token?': 'key', '$lib?': 'web', '$lib_version?': 'version', '$insert_id?': 'insert',
+    '$browser_language?': 'lang', '$browser_language_prefix?': 'lang', '$timezone?': 'zone', '$priority?': 'priority', '$ts?': 'num', '$active_feature_flags?': ['token'], '$feature_flag_payloads?': {},
+    '$set?': SET, '$set_once?': SET_ONCE, '$feature_flag_reason?': 'flagReason?', '$groups?': {}, '$session_recording_remote_config?': RECORDING, '$web_vitals_allowed_metrics?': 'none',
+    '$session_entry_url?': 'page', '$session_entry_host?': 'host', '$session_entry_pathname?': 'route', '$session_entry_referrer?': 'from', '$session_entry_referring_domain?': 'fromHost',
+    ...each('uuid', 'distinct_id $device_id $session_id $window_id $user_id $anon_distinct_id $feature_flag_request_id'),
+    ...each('time', '$initialization_time $last_posthog_reset'),
+    ...each('code', '$sdk_debug_extensions_init_method $recording_status $config_defaults $feature_flag_error'),
+    ...each('token', '$feature_flag'),
+    ...each('flag', '$feature_flag_response $feature_flag_payload $feature_flag_bootstrapped_response $feature_flag_bootstrapped_payload $feature_flag_original_response'),
+    ...each('bool', '$process_person_profile $is_identified $used_bootstrap_value $had_persisted_distinct_id $autocapture_disabled_server_side '
+        + '$exception_capture_enabled_server_side $heatmaps_enabled_server_side $web_vitals_enabled_server_side $dead_clicks_enabled_server_side'),
+    ...each('num?', '$lib_rate_limit_remaining_tokens $sdk_debug_retry_queue_size $time $timezone_offset $configured_session_timeout_ms '
+        + '$sdk_debug_extensions_init_time_ms $feature_flag_evaluated_at $feature_flag_version $feature_flag_id '
+        + '$web_vitals_LCP_value $web_vitals_INP_value $web_vitals_CLS_value $replay_sample_rate $replay_minimum_duration '
+        + '$sdk_debug_replay_internal_buffer_length $sdk_debug_replay_internal_buffer_size $sdk_debug_current_session_duration $sdk_debug_session_start') };
+const EVENT: Type = { 'uuid?': 'uuid', event: 'eventName', properties: 'any', 'timestamp?': 'time', 'offset?': 'num', '$set?': SET, '$set_once?': SET_ONCE };
+const FLAGS: Type = { token: 'key', distinct_id: 'uuid', groups: {}, '$anon_distinct_id?': 'uuid', 'person_properties?': { ...PERSON, ...FIRST, 'is_internal?': 'bool' },
+    'group_properties?': {}, 'timezone?': 'zone' };
+const SDK_EVENTS = new Set(['$identify', '$set', '$web_vitals', '$feature_flag_called', 'account_identified', '$$heatmap']);
+const SDK_FIELDS = { v: /^2$/, config: /^true$/, ip: /^[01]$/, _: /^\d{10,16}$/, ver: VERSION, compression: /^(?:gzip-js|base64)$/, beacon: /^1$/, retry_count: /^\d{1,2}$/ } as const;
+const REPORT_HEAD: Type = { 'event_id?': 'hex', 'sent_at?': 'time', 'sdk?': { name: 'token', version: 'version' } };
+const REPORT_ITEM: Readonly<Record<string, Type>> = {
+    session: { sid: 'hex', init: 'bool', started: 'time', timestamp: 'time', status: 'sessionStatus', errors: 'num', 'did?': 'uuid?', 'duration?': 'num?',
+        attrs: { 'release?': 'token', 'environment?': 'token', 'user_agent?': 'agent' } },
+    client_report: { timestamp: 'num', discarded_events: [{ reason: 'token', category: 'token', quantity: 'num' }] },
+};
+
+const record = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const has = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
+const typeAt = (shape: Type | null, key: string): Type | null => (shape && typeof shape === 'object' && !Array.isArray(shape)
+    ? (shape as Record<string, Type>)[has(shape, key) ? key : `${key}?`] ?? null : null);
+type Bad = { code: Code; field?: string; violation?: true };
+
+/** Null when `value` has exactly this type; else a reason and, where it helps, the list's own field name. */
+function mismatch(value: unknown, type: Type, c: Ctx): Bad | null {
+    if (Array.isArray(type)) {
+        if (!Array.isArray(value)) return { code: 'wrong_type' };
+        for (const item of value) { const bad = mismatch(item, (type as readonly [Type])[0], c); if (bad) return bad; }
+        return null;
+    }
+    if (typeof type === 'object') {
+        if (!record(value)) return { code: 'wrong_type' };
+        for (const [key, expected] of Object.entries(type as Record<string, Type>)) {
+            const optional = key.endsWith('?'), name = optional ? key.slice(0, -1) : key;
+            if (!has(value, name)) { if (!optional) return { code: 'missing_field', field: name }; continue; }
+            const bad = mismatch(value[name], expected, c);
+            if (bad) return { ...bad, field: bad.field ?? name };
+        }
+        return Object.keys(value).every((key) => typeAt(type, key) !== null) ? null : { code: 'unknown_field' };
+    }
+    const nullable = (type as string).endsWith('?'), kind = nullable ? (type as string).slice(0, -1) : type as string;
+    if (kind === 'any') return null; // judged by its own rules
+    if (value === null) return nullable || kind === 'none' || kind === 'flag' ? null : { code: 'wrong_type' };
+    if (kind === 'none') return { code: 'wrong_type' };
+    if (kind === 'num') return typeof value === 'number' && Number.isFinite(value) ? null : { code: 'wrong_type' };
+    if (kind === 'bool' || (kind === 'flag' && typeof value === 'boolean')) return typeof value === 'boolean' ? null : { code: 'wrong_type' };
+    if (kind === 'next') return mismatch(value, NEXT, c);
+    if (kind === 'fillers') return mismatch(value, FILLERS, c);
+    if (kind === 'pauses') return mismatch(value, PAUSES, c);
+    if (typeof value !== 'string') return { code: 'wrong_type' };
+    if (kind === 'transcript' && value !== '' && !c.scope.saving) return { code: 'transcript_while_saving_off', violation: true };
+    return TEXT[kind === 'flag' ? 'token' : kind]!(value, c) ? null : { code: 'wrong_type' };
+}
+
+// ── Content that may not leave ───────────────────────────────────────────────────────────────────────────────────────
+const RUN = 5;
+const wordsOf = (text: string): string[] => text.normalize('NFKC').toLowerCase().replace(/[’']/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+function runsOf(texts: readonly string[]): Set<string> {
+    const runs = new Set<string>();
+    for (const text of texts) { const w = wordsOf(text); for (let i = 0; i + RUN <= w.length; i += 1) runs.add(w.slice(i, i + RUN).join(' ')); }
+    return runs;
+}
+const said = (text: string, runs: Set<string>): boolean => { for (const run of runsOf([text])) if (runs.has(run)) return true; return false; };
+const AUDIO = /RIFF....WAVE|data:audio|audio\/(?:wav|wave|x-wav|webm|ogg|mpeg|mp4|pcm|l16)|[A-Za-z0-9+/]{4000,}/s;
+/**
+ * Every string in a value, keys included. The one exception is by position: a string the matched endpoint's own shape calls the
+ * transcript (while saving is on) or a typed Focus point. The same field name anywhere else is searched.
+ */
+function* strings(value: unknown, type: Type | null, c: Ctx): Generator<string> {
+    if (typeof value === 'string') {
+        const allowed = (type === 'transcript?' && c.scope.saving) || ((type === 'point' || type === 'point?') && TEXT.point!(value, c));
+        if (!allowed) yield value;
+        return;
+    }
+    if (Array.isArray(value)) {
+        if (value.length >= 32 && value.every((v) => typeof v === 'number')) yield 'data:audio'; // a long run of samples
+        for (const v of value) yield* strings(v, Array.isArray(type) ? (type as readonly [Type])[0] : null, c);
+        return;
+    }
+    if (record(value)) for (const [k, v] of Object.entries(value)) { yield k; yield* strings(v, typeAt(type, k), c); }
+}
+
+const ok = (stage: Stage, code: Code = 'ok'): Judgement => ({ stage, verdict: 'ok', code });
+const unproven = (stage: Stage, code: Code, field?: string): Judgement => ({ stage, verdict: 'unproven', code, ...(field ? { field } : {}) });
+const violation = (stage: Stage, code: Code): Judgement => ({ stage, verdict: 'violation', code });
+const typed = (stage: Stage, value: unknown, type: Type, c: Ctx): Judgement => {
+    const bad = mismatch(value, type, c);
+    return !bad ? ok(stage) : bad.violation ? violation(stage, bad.code) : unproven(stage, bad.code, bad.field);
+};
+
+const utf8 = (b: Buffer): string => new TextDecoder('utf-8', { fatal: true }).decode(b);
+/** JSON as sent: plain, gzipped, or the analytics library's one-field form (`data=` base64). */
+function jsonOf(body: Buffer): unknown {
+    const text = utf8(body.length > 2 && body[0] === 0x1f && body[1] === 0x8b ? gunzipSync(body, { maxOutputLength: 8 * 1024 * 1024 }) : body);
+    if (!text.startsWith('data=')) return JSON.parse(text);
+    const form = [...new URLSearchParams(text)];
+    if (form.length !== 1) throw new Error('form');
+    return JSON.parse(utf8(Buffer.from(form[0]![1], 'base64')));
+}
+
+function judgeAnalytics(parsed: unknown, c: Ctx): Judgement {
+    const stage = 'analytics';
+    let stageSeen: Stage = stage;
+    const events = Array.isArray(parsed) ? parsed : [parsed];
+    if (events.length === 0) return unproven(stage, 'event_shape');
+    for (const e of events) {
+        const bad = mismatch(e, EVENT, c);
+        if (bad) return unproven(stage, bad.code, bad.field);
+        const { event, properties } = e as { event: string; properties: unknown };
+        if (!record(properties)) return unproven(stage, 'event_shape');
+        const isPrivate = event.startsWith('private_');
+        if (!isPrivate && !has(EVENT_ALLOWLIST, event) && !SDK_EVENTS.has(event)) return unproven(stage, 'unknown_event');
+        // The product's own projection must leave a Private event exactly as it was sent.
+        const own: Record<string, unknown> = !isPrivate ? {} : event.startsWith('private_stt_v4_') ? sanitizeV4TelemetryProps(properties) : sanitizePrivateTelemetryProps(properties);
+        // Where the pointer clicked or moved, by page address: positions only, and counted apart so it is never unnoticed.
+        const clicks = event === '$$heatmap' && record(properties.$heatmap_data) ? Object.entries(properties.$heatmap_data) : [];
+        for (const [page, points] of clicks) {
+            const wrong = pageOk(page, c.at) ? mismatch(points, [CLICK], c) : { code: 'wrong_type' as const };
+            if (wrong) return unproven('analytics click positions', wrong.code);
+        }
+        if (clicks.length > 0) stageSeen = 'analytics click positions';
+        for (const [key, value] of Object.entries(properties)) {
+            if (key === '$heatmap_data' && clicks.length > 0) continue;
+            const type = /^\$feature\/[\w-]{1,64}$/.test(key) ? 'flag' : typeAt(SDK, key);
+            if (type) {
+                const wrong = mismatch(value, type, c);
+                if (wrong) return unproven(stage, wrong.code, wrong.field ?? (has(SDK, `${key}?`) ? key : undefined));
+                continue;
+            }
+            const scalar = value === null || typeof value === 'number' || typeof value === 'boolean' || (typeof value === 'string' && TOKEN.test(value));
+            if (ENVELOPE.has(key) || has(own, key)) {
+                if (!scalar || (has(own, key) && own[key] !== value)) return unproven(stage, 'wrong_type', ENVELOPE.has(key) ? key : undefined);
+            } else if (!(key === 'source' && event === 'account_identified' && value === 'auth_provider') && !isValidForEventField(event, key, value)) {
+                return unproven(stage, 'unknown_field');
+            }
+        }
+    }
+    return ok(stageSeen);
+}
+
+/** A Sentry envelope: one header line, then a header and a body per item. An error's own text is free, so it is never a pass. */
+const linesOf = (body: Buffer): unknown[] => utf8(body).split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as unknown);
+function judgeReport(lines: readonly unknown[], c: Ctx): Judgement {
+    const stage = 'error reporting';
+    if (lines.length < 3 || lines.length % 2 === 0) return unproven(stage, 'report_shape');
+    const kinds = lines.filter((_l, i) => i % 2 === 1).map((h) => (record(h) ? h.type : null));
+    if (kinds.includes('event')) return unproven(stage, 'error_event');
+    const head = mismatch(lines[0], REPORT_HEAD, c);
+    if (head) return unproven(stage, head.code, head.field);
+    for (const [i, kind] of kinds.entries()) {
+        const type = typeof kind === 'string' && has(REPORT_ITEM, kind) ? REPORT_ITEM[kind]! : null;
+        const bad = type ? mismatch(lines[i * 2 + 1], { type: 'token', 'length?': 'num' }, c) ?? mismatch(lines[i * 2 + 2], type, c) : { code: 'report_shape' as const };
+        if (bad) return unproven(stage, bad.code, 'field' in bad ? bad.field : undefined);
+    }
+    return ok(stage);
+}
+
+// ── Where a request may go ───────────────────────────────────────────────────────────────────────────────────────────
+const COLUMNS = new Set(('accepted_at brief_id created_at evaluated_at formula_version id interrupted_metrics lifecycle practice_session_id recommendation_id '
+    + 'session_id sort_order source_session_id status user_id').split(' '));
+const VALUE = (v: string): boolean => /^(?:null|true|false|-?\d{1,12}(?:\.\d{1,6})?|[a-z][a-z0-9_]{0,30})$/.test(v) || UUID.test(v) || TIME.test(v);
+const FILTER = /^(?:not\.)?(?:eq|neq|is|lt|lte|gt|gte)\.(.+)$/, LIST = /^(?:not\.)?in\.\(([^()]*)\)$/;
+const filterOk = (v: string): boolean => { const one = FILTER.exec(v), list = LIST.exec(v);
+    return one ? VALUE(one[1]!) : list ? list[1]!.split(',').every((x) => VALUE(x.replace(/^"|"$/g, ''))) : false; };
+/** A read's address: columns, order, size, and filters on known columns whose values are ids, times, numbers or short codes. */
+const readOk = (url: URL): boolean => [...url.searchParams].every(([k, v]) => k === 'select' ? /^[a-z0-9_,:()!*.]{1,2500}$/.test(v)
+    : k === 'order' ? /^[a-z_]+\.(?:asc|desc)(?:\.nulls(?:first|last))?(?:,[a-z_]+\.(?:asc|desc)(?:\.nulls(?:first|last))?)*$/.test(v)
+        : k === 'limit' || k === 'offset' ? /^\d{1,6}$/.test(v)
+            : k === 'or' || k === 'and' ? /^\(.*\)$/.test(v) && v.slice(1, -1).split(/[(),]/).filter((p) => p !== '' && p !== 'and' && p !== 'or')
+                .every((p) => { const at = p.indexOf('.'); return COLUMNS.has(p.slice(0, at)) && filterOk(p.slice(at + 1)); })
+                : COLUMNS.has(k) && filterOk(v));
+
+/** A listed place for one method: its stage, whether it carries a body, and that body's shape (`type`) or own rule (`rule`). */
+interface Route { stage: Stage; body: 'never' | 'always' | 'either'; type?: Type; rule?: (parsed: unknown, c: Ctx) => Judgement }
+const placeOf = (url: URL, at: Boundary): Place => (url.origin === at.app ? 'app' : url.origin === at.supabase ? 'server' : url.origin === at.analytics ? 'analytics'
+    : url.origin === at.analyticsFiles ? 'analytics files' : url.origin === at.errors ? 'errors' : 'other host');
+
+function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address_field' | 'method_or_body' {
+    const path = url.pathname, place = placeOf(url, c.at), read = method === 'GET' || method === 'HEAD', post = method === 'POST';
+    if (url.hash !== '' && place !== 'app') return 'address';
+    const listed = (onlyFor: boolean, fields: Query, route: Route) => (!onlyFor ? 'method_or_body' : !queryOk(url, fields) ? 'address_field' : route);
+    if (place === 'app') {
+        if (FILE.test(path)) return listed(read, { v: /^[\w.-]{1,64}$/ }, { stage: 'app files', body: 'never' });
+        return ROUTE.test(path) ? listed(read, PAGE_QUERY, { stage: 'app pages', body: 'never' }) : 'address';
+    }
+    if (place === 'analytics') {
+        if (path === '/flags/') return listed(post, SDK_FIELDS, { stage: 'analytics setup', body: 'always', type: FLAGS });
+        return path === '/e/' || path === '/i/v0/e/' ? listed(post, SDK_FIELDS, { stage: 'analytics', body: 'always', rule: judgeAnalytics }) : 'address';
+    }
+    if (place === 'analytics files') {
+        const route: Route = { stage: 'analytics setup', body: 'never' };
+        if (/^\/static\/(?:web-vitals|surveys|dead-clicks-autocapture)\.js$/.test(path)) return listed(method === 'GET', { v: VERSION }, route);
+        return new RegExp(`^/array/${KEY}/config(?:\\.js)?$`).test(path) ? listed(method === 'GET', SDK_FIELDS, route) : 'address';
+    }
+    if (place === 'errors') {
+        return path === c.at.errorsPath ? listed(post, { sentry_version: /^7$/, sentry_key: /^[0-9a-f]{32}$/, sentry_client: /^sentry\.javascript\.react\/\d+\.\d+\.\d+$/ },
+            { stage: 'error reporting', body: 'always', rule: (parsed) => judgeReport(parsed as unknown[], c) }) : 'address';
+    }
+    if (place !== 'server') return 'address';
+
+    if (path === '/auth/v1/user') return listed(method === 'GET', {}, { stage: 'account', body: 'never' });
+    if (path === '/auth/v1/logout') return listed(post, { scope: /^(?:global|local|others)$/ }, { stage: 'account', body: 'never' });
+    if (path === '/auth/v1/signup') return listed(post, {}, { stage: 'account', body: 'always', type: AUTH });
+    if (path === '/auth/v1/token') return listed(post, { grant_type: /^(?:password|refresh_token)$/ }, { stage: 'account', body: 'always', type: AUTH });
+    const rpc = /^\/rest\/v1\/rpc\/([a-z0-9_]+)$/.exec(path)?.[1];
+    if (rpc) return has(RPC, rpc) ? listed(post, {}, { stage: RPC[rpc]!.stage, body: 'always', type: RPC[rpc]!.body }) : 'address';
+    const table = /^\/rest\/v1\/([a-z0-9_]+)$/.exec(path)?.[1];
+    if (table) return !READ_TABLES.has(table) ? 'address' : !read ? 'method_or_body' : !readOk(url) ? 'address_field' : { stage: 'reads', body: 'never' };
+    const edge = /^\/functions\/v1\/([a-z0-9-]+)$/.exec(path)?.[1];
+    if (edge === 'get-ai-suggestions') return listed(post, {}, { stage: 'coaching', body: 'always', rule: (parsed) => {
+        const atStart = record(parsed) && parsed.operation === 'mic_start_readiness';
+        const result = typed(atStart ? 'coaching check at start' : 'coaching', parsed, atStart ? MIC_START : COACHING, c);
+        return c.scope.saving && c.scope.coaching ? result : violation(result.stage, 'coaching_without_the_choice');
+    } });
+    if (!edge || !has(EDGE, edge)) return 'address';
+    const known = EDGE[edge]!;
+    return listed(post, {}, { stage: known.stage, body: known.bodyless ? 'either' : 'always', rule: (parsed) => {
+        const results = known.bodies.map((type) => typed(known.stage, parsed, type, c));
+        return results.find((x) => x.verdict === 'ok') ?? results[0]!;
+    } });
+}
+
+/** Judge one request for this take. Pure. */
+export function judgeRequest(r: ObservedRequest, scope: TakeScope, at: Boundary): Judgement {
+    let url: URL;
+    try { url = new URL(r.url); } catch { return unproven('other host', 'address'); }
+    const c: Ctx = { scope, at }, place = placeOf(url, at), method = r.method.toUpperCase();
+    const runs = runsOf(scope.heard);
+    if (runs.size === 0) return unproven(place, 'nothing_heard'); // without the take's words the extra control is empty
+    const outside = [decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25')), ...[...url.searchParams].flat(), ...Object.values(r.headers ?? {})];
+    if (outside.some((text) => said(text, runs))) return violation(place, 'spoken_words_in_address_or_header');
+    if (url.protocol === 'ws:' || url.protocol === 'wss:') return unproven(place, 'websocket');
+    const readable = Buffer.isBuffer(r.body) && r.body.length > 0;
+
+    // The browser's own permission check before a cross-site call: no body, and only for a call that is itself on the list.
+    if (method === 'OPTIONS') {
+        const asked = ['POST', 'GET', 'HEAD'].map((m) => routeOf(m, url, c)).find((x): x is Route => typeof x === 'object');
+        return r.body === null && place !== 'app' && asked ? ok(place) : unproven(place, r.body === null ? 'address' : 'method_or_body');
+    }
+    const route = routeOf(method, url, c), listed = typeof route === 'object' ? route : null;
+    let parsed: unknown;
+    if (readable) {
+        const bytes = r.body as Buffer;
+        if (bytes.subarray(0, 4).toString('latin1') === 'RIFF') return violation(place, 'audio');
+        try { parsed = place === 'errors' ? linesOf(bytes) : jsonOf(bytes); } catch { return unproven(place, 'body_not_decodable'); }
+        for (const text of strings(parsed, listed?.type ?? null, c)) {
+            if (AUDIO.test(text)) return violation(place, 'audio');
+            if (said(text, runs)) return violation(place, 'spoken_words');
+        }
+    }
+    if (r.body === 'unreadable') return unproven(place, 'body_unreadable');
+    if (!listed) return unproven(place, route as 'address' | 'address_field' | 'method_or_body');
+    if (readable ? listed.body === 'never' : listed.body === 'always') return unproven(place, 'method_or_body');
+    if (listed.stage === 'focus setup' && !scope.focus) return unproven('focus setup', 'focus_outside_a_focus_take');
+    if (!readable) return ok(listed.stage);
+    const result = listed.rule ? listed.rule(parsed, c) : typed(listed.stage, parsed, listed.type!, c);
+    return result.verdict === 'ok' && result.stage === 'complete' && (parsed as Record<string, unknown>).p_final_transcript ? ok('complete', 'with_transcript') : result;
+}
+
+/** What every take of this kind must have been SEEN to do; a stage that was not seen is unproven, never assumed. */
+export const requiredStages = (scope: Pick<TakeScope, 'saving' | 'coaching' | 'focus'>): readonly Stage[] => ['create', 'complete', 'lease', 'analytics',
+    ...(scope.coaching ? ['coaching check at start', 'coaching'] as const : []), ...(scope.focus ? ['focus setup', 'focus save'] as const : [])];
+
+export interface EgressReport {
+    verdict: 'proven' | 'unproven' | 'violation';
+    requests: number; stages: Record<string, number>; findings: Record<string, number>; missing: string[];
+}
+export function reportOf(judgements: readonly Judgement[], scope: TakeScope, extra: readonly Judgement[] = []): EgressReport {
+    const all = [...judgements, ...extra];
+    const tally = (keys: string[]) => keys.reduce<Record<string, number>>((m, k) => ({ ...m, [k]: (m[k] ?? 0) + 1 }), {});
+    const seen = new Set(judgements.filter((j) => j.verdict === 'ok').map((j) => j.stage));
+    const missing: string[] = requiredStages(scope).filter((s) => !seen.has(s));
+    if (scope.saving && !judgements.some((j) => j.stage === 'complete' && j.code === 'with_transcript')) missing.push('complete with the saved transcript');
+    const bad = all.filter((j) => j.verdict !== 'ok');
+    return {
+        verdict: bad.some((j) => j.verdict === 'violation') ? 'violation' : bad.length > 0 || missing.length > 0 ? 'unproven' : 'proven',
+        requests: judgements.length, stages: tally(judgements.map((j) => j.stage)), missing,
+        findings: tally(bad.map((j) => `${j.verdict}: ${j.stage}: ${j.code}${j.field ? ` (${j.field})` : ''}`)),
+    };
+}
+
+// ── The browser's own record ─────────────────────────────────────────────────────────────────────────────────────────
+interface Sent { url: string; method: string; headers: Record<string, string>; hasPostData?: boolean; postDataEntries?: { bytes?: string }[] }
+type Send = (method: string, params?: object) => Promise<unknown>;
+type Message = { method?: string; params?: Record<string, unknown> };
+
+/**
+ * Two records from the browser itself, joined on the browser's own request id:
+ *   - Fetch: every request the page and its workers (nested and blob workers too) make, paused, with its exact bytes;
+ *   - Network: the same requests as announced by the page and by each worker.
+ * A request announced but never paused is judged as unread if it had a body. Nothing is matched by address or count.
+ * Coaching and the coaching check at Start are read, then stopped BEFORE the network, so no provider is asked.
+ */
+export class EgressRecorder {
+    private readonly paused: Array<ObservedRequest & { id: string }> = [];
+    private readonly announced: Array<{ id: string; request: Sent }> = [];
+    private readonly sockets: string[] = [];
+    private readonly faults = new Set<RecorderFault>();
+    private cdp: CDPSession | null = null;
+    private stopping = false;
+    /** Coaching requests read and stopped before the network: the check at Start, and the request itself. */
+    readonly stopped = { atStart: 0, coaching: 0 };
+
+    constructor(private readonly context: BrowserContext, private readonly page: Page, private readonly at: Boundary) {}
+
+    async start(): Promise<void> {
+        this.context.on('page', () => { this.faults.add('another_page_opened'); });
+        this.context.on('serviceworker', () => { this.faults.add('service_worker_opened'); });
+        this.page.on('websocket', (ws) => { this.sockets.push(ws.url()); }); // the page's and every worker's, from their first line
+        this.page.on('crash', () => { this.faults.add('page_crashed'); });
+        // Channels neither record describes. Counted only; nothing about them is read. WebTransport: see `webTransportsIn`.
+        await this.page.exposeFunction('__r8OtherChannel', () => { this.faults.add('other_channel_opened'); });
+        await this.page.addInitScript(() => {
+            const w = window as unknown as Record<string, unknown> & { __r8OtherChannel: () => void };
+            for (const name of ['RTCPeerConnection', 'SharedWorker']) {
+                const Real = w[name] as (new (...a: unknown[]) => object) | undefined;
+                if (Real) w[name] = new Proxy(Real, { construct(target, args) { w.__r8OtherChannel(); return new target(...args); } });
+            }
+        });
+        const cdp = await this.context.newCDPSession(this.page);
+        this.cdp = cdp;
+        const raw = cdp as unknown as { send: Send; on(event: string, handler: (params: Record<string, unknown>) => void): void };
+        const lost = () => { if (!this.stopping) this.faults.add('browser_record_lost'); };
+        raw.on('Inspector.detached', lost);
+        raw.on('close', lost);
+        raw.on('Fetch.requestPaused', (params) => { this.onPaused(raw.send.bind(cdp), params); });
+        const onMessage = this.watch(raw.send.bind(cdp));
+        for (const method of ['Network.requestWillBeSent', 'Target.attachedToTarget', 'Target.receivedMessageFromTarget']) raw.on(method, (params) => onMessage({ method, params }));
+        await raw.send('Network.enable');
+        await raw.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+        await raw.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
+    }
+
+    /** One page or worker: keep what it announces, and watch each worker it starts before that worker runs. */
+    private watch(send: Send): (message: Message) => void {
+        const children = new Map<string, (message: Message) => void>();
+        return ({ method, params = {} }) => {
+            if (method === 'Network.requestWillBeSent') {
+                const { requestId, request } = params as { requestId: string; request: Sent };
+                if (!/^(?:data|blob|about):/.test(request.url)) this.announced.push({ id: requestId, request });
+            } else if (method === 'Target.receivedMessageFromTarget') {
+                const { sessionId, message } = params as { sessionId: string; message: string };
+                children.get(sessionId)?.(JSON.parse(message) as Message);
+            } else if (method === 'Target.attachedToTarget') {
+                const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
+                let id = 0;
+                const sendChild: Send = (m, p = {}) => send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: id += 1, method: m, params: p }) });
+                const worker = targetInfo.type === 'worker';
+                // An audio worklet has no network of its own; any other kind of target is outside this record.
+                if (!worker && !/worklet/.test(targetInfo.type)) this.faults.add('other_target_opened');
+                if (worker) children.set(sessionId, this.watch(sendChild));
+                void (async () => {
+                    if (worker) {
+                        await sendChild('Network.enable');
+                        await sendChild('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
+                    }
+                    await sendChild('Runtime.runIfWaitingForDebugger');
+                })().catch(() => { if (!this.stopping) this.faults.add('worker_not_watched'); });
+            }
+        };
+    }
+
+    private onPaused(send: Send, params: Record<string, unknown>): void {
+        const e = params as { requestId: string; networkId?: string; request: Sent };
+        let coaching = false;
+        try { const u = new URL(e.request.url); coaching = e.request.method === 'POST' && u.pathname.startsWith('/functions/v1/get-ai-suggestions'); } catch { /* judged below */ }
+        const done = coaching ? send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'Aborted' }) : send('Fetch.continueRequest', { requestId: e.requestId });
+        done.catch(() => { if (!this.stopping) this.faults.add(coaching ? 'coaching_not_stopped' : 'request_not_continued'); });
+        if (/^(?:data|blob|about):/.test(e.request.url)) return;
+        const entries = e.request.postDataEntries ?? [];
+        const body = entries.length > 0 && entries.every((x) => Boolean(x.bytes)) ? Buffer.concat(entries.map((x) => Buffer.from(x.bytes!, 'base64')))
+            : entries.length > 0 || e.request.hasPostData ? 'unreadable' as const : null;
+        if (coaching) this.stopped[Buffer.isBuffer(body) && body.includes('"mic_start_readiness"') ? 'atStart' : 'coaching'] += 1;
+        this.paused.push({ id: e.networkId ?? '', method: e.request.method, url: e.request.url, headers: e.request.headers, body });
+    }
+
+    /** Whether a request to this path has been seen since the last `settle`. */
+    saw(path: string): boolean {
+        return this.paused.some((x) => { try { return new URL(x.url).pathname === path; } catch { return false; } });
+    }
+
+    /** Announced more often than paused, by the browser's own id (a redirect keeps its id). */
+    private unpaused(): Sent[] {
+        const left = new Map<string, number>();
+        for (const { id } of this.paused) left.set(id, (left.get(id) ?? 0) + 1);
+        return this.announced.filter(({ id }) => { const n = left.get(id) ?? 0; if (n > 0) left.set(id, n - 1); return n === 0; }).map((x) => x.request);
+    }
+
+    /** Everything seen since the last call, judged for this take. Bodies are dropped when it returns. */
+    async settle(scope: TakeScope): Promise<EgressReport> {
+        // Both records must still be live at the end of the take: a harmless request of our own has to appear in each.
+        const mark = `r8-${Date.now().toString(36)}`;
+        const watched = await this.page.evaluate(async (v) => {
+            await fetch(`/favicon.ico?v=${v}`, { cache: 'no-store' }).catch(() => undefined);
+            return typeof (window as unknown as { __r8OtherChannel?: unknown }).__r8OtherChannel === 'function';
+        }, mark).catch(() => false);
+        const live = () => [this.paused, this.announced.map((x) => x.request)].every((list) => list.some((x) => x.url.endsWith(`?v=${mark}`)));
+        for (let i = 0; i < 20 && (!live() || this.unpaused().length > 0); i += 1) await this.page.waitForTimeout(100);
+        if (!live()) this.faults.add('record_not_live');
+        if (!watched) this.faults.add('other_channels_unread');
+
+        const all: ObservedRequest[] = [...this.paused, ...this.unpaused().map((r) => ({ method: r.method, url: r.url, headers: r.headers, body: r.hasPostData ? 'unreadable' as const : null }))];
+        this.paused.length = 0; this.announced.length = 0;
+        const sockets = this.sockets.splice(0);
+        return reportOf(all.map((r) => judgeRequest(r, scope, this.at)), scope,
+            [...[...this.faults].map((code) => unproven('recorder', code)), ...sockets.map(() => unproven('recorder', 'websocket'))]);
+    }
+
+    async stop(): Promise<void> { this.stopping = true; await this.cdp?.detach().catch(() => undefined); this.cdp = null; }
+}
+
+/**
+ * How many WebTransport connections the browser's own network service started, in any page or worker, from its network log
+ * (`--log-net-log`, complete once the browser has closed). No launch switch turns WebTransport off and a worker can use it in its
+ * first line, so this is the only complete record. Throws when the log is incomplete or does not know the kind: never a silent 0.
+ */
+export function webTransportsIn(netLog: string): number {
+    const log = JSON.parse(readFileSync(netLog, 'utf8')) as { constants: { logSourceType: Record<string, number> }; events: Array<{ source: { type: number; id: number } }> };
+    const kind = log.constants.logSourceType.WEB_TRANSPORT_CLIENT, requests = log.constants.logSourceType.URL_REQUEST;
+    if (kind === undefined || !log.events.some((e) => e.source.type === requests)) throw new Error('the browser network log is incomplete');
+    return new Set(log.events.filter((e) => e.source.type === kind).map((e) => e.source.id)).size;
+}
