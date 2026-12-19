@@ -38,6 +38,7 @@ vi.mock('@/lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn:
 vi.mock('@/lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ status: 'saved', session: { id: 'sess-dwell' } }),
     heartbeatSession: vi.fn().mockResolvedValue({ success: true }),
+    deleteUnsavedSession: vi.fn().mockResolvedValue(true),
     completeSession: vi.fn(),
     updateSession: vi.fn().mockResolvedValue({ success: true }),
 }));
@@ -51,7 +52,7 @@ vi.mock('@/services/progress/recordProgress', () => ({ wireProgressEvaluationOnS
 
 import { SpeechRuntimeController } from '@/services/SpeechRuntimeController';
 import { saveSessionRecoveryDraft, getRecoverableDraftForUser } from '@/services/sessionRecoveryDraft';
-import { completeSession } from '@/lib/storage';
+import { completeSession, deleteUnsavedSession } from '@/lib/storage';
 import { NEXT_ACTION_TEMPLATE_VERSION } from '@/contracts/nextActionSignal';
 
 const IDLE_RECLAMATION_MS = 5 * 60 * 1000;
@@ -156,19 +157,25 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         setVisibility('visible');
 
         // And Retry Save actually works — the row completes and the recording resolves.
-        // This draft names no product, so its row may predate the server's write fence. A slow save keeps its real answer:
-        // it is never timed out, and a Discard cannot overtake it.
-        let answer!: () => void;
-        vi.mocked(completeSession).mockImplementation((_id, options) => new Promise(resolve => {
-            // A never-saved row has no existing filler map. The real RPC rejects null, not measured zero.
-            answer = () => resolve({ success: options?.metrics?.fillerCounts != null });
-        }));
-        const retry = controller.retryRecordingSave();
-        await vi.advanceTimersByTimeAsync(60_000);
+        // First its answer is lost, and the page is reloaded with that save still on its way.
+        vi.mocked(completeSession).mockImplementationOnce(() => new Promise(() => { /* never answered */ }));
+        const unanswered = controller.retryRecordingSave();
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(unanswered).resolves.toBe(false);
+        expect(controller.rehydrateUnresolvedRecording(USER)).toBe(true);
+
+        // This draft names no product, so its row may predate the server's write fence, which would not refuse that late
+        // save. It lands between Discard's mark and its delete: the saved row is kept, and no discard is claimed.
+        vi.mocked(deleteUnsavedSession).mockResolvedValueOnce(false);
         await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'retryable', sessionId: SESSION });
-        expect(completeSession).toHaveBeenCalledTimes(1);
-        answer();
-        await expect(retry).resolves.toBe(true);
+        expect(completeSession).toHaveBeenLastCalledWith(SESSION, expect.objectContaining({ status: 'failed' }));
+        expect(controller.pendingResolutionKind()).toBe('full_save');
+
+        vi.mocked(completeSession).mockImplementation(async (_id, options) => ({
+            // A never-saved row has no existing filler map. The real RPC rejects null, not measured zero.
+            success: options?.metrics?.fillerCounts != null,
+        }));
+        await expect(controller.retryRecordingSave()).resolves.toBe(true);
         expect(completeSession).toHaveBeenCalledWith(SESSION, expect.objectContaining({
             status: 'completed',
             duration: 92,

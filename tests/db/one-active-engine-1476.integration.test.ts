@@ -261,6 +261,20 @@ describe('#1476 — one account, one authorized active engine (server fence)', (
         expect((await statusOf(d, id)).status, 'a displaced take may be discarded').toBe('failed');
         await expect(directComplete(d, id), 'and then never revived').rejects.toThrow(/lease/i);
         await expect(d.query(`UPDATE public.sessions SET transcript = 'late words' WHERE id = $1`, [id])).rejects.toThrow(/lease/i);
+
+        // A failed row older than the fence has no lease, so the fence would let a late save revive it. Discard deletes it
+        // while it is unsaved (storage.ts deleteUnsavedSession): the late save then finds nothing, and a saved row is kept.
+        const old = async () => (await d.query<{ id: string }>(
+            `INSERT INTO public.sessions (user_id, status, duration) VALUES ($1, 'failed', 60) RETURNING id`, [U])).rows[0].id;
+        const deleteUnsaved = async (row: string) =>
+            (await d.query(`DELETE FROM public.sessions WHERE id = $1 AND status <> 'completed' RETURNING id`, [row])).rows.length;
+        const [discarded, saved] = [await old(), await old()];
+        expect(await deleteUnsaved(discarded)).toBe(1);
+        expect((await d.query<{ r: J }>(`SELECT public.complete_session_v2($1::uuid, 'completed', 60) AS r`, [discarded])).rows[0].r)
+            .toMatchObject({ success: false, error: 'session_not_found' });
+        await directComplete(d, saved);
+        expect(await deleteUnsaved(saved), 'a save that landed first is never deleted').toBe(0);
+        expect((await statusOf(d, saved)).status).toBe('completed');
     });
 
     it('CASUALTY (bypassing client): a direct RLS insert of an active take cannot skip the fence', async () => {

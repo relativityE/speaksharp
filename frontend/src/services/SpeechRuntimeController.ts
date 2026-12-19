@@ -49,7 +49,7 @@ import {
 } from '@/services/transcription/privateTelemetry';
 import { ATTRIBUTION_STATUS, type AttributionStatus } from '@/constants/attributionStatus';
 import { useReadinessStore } from '@/stores/useReadinessStore';
-import { saveSession, completeSession, heartbeatSession, checkpointSession, type CompleteSessionOptions } from '@/lib/storage';
+import { saveSession, completeSession, deleteUnsavedSession, heartbeatSession, checkpointSession, type CompleteSessionOptions } from '@/lib/storage';
 import { buildTakeCheckpoint, getMeasuringTake, setMeasuringTake, TAKE_CHECKPOINT_INTERVAL_MS } from '@/utils/takeCheckpoint';
 import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
@@ -1735,9 +1735,7 @@ export class SpeechRuntimeController {
                         });
                     }
                 }
-                // No time limit for a row that may predate the write fence: nothing would refuse its late save after a Discard.
-                const completion = await (fullSave.mayPredateWriteFence ? completeSession : completeSessionWithinConfirmationBudget)(
-                    targetSessionId, fullSave.completeArgs);
+                const completion = await completeSessionWithinConfirmationBudget(targetSessionId, fullSave.completeArgs);
                 if (!completion?.success) return false;
                 // #1161: attribution via the trusted server producer. null = transient → stay retryable.
                 const attrRes = await this.attestSessionEngine(targetSessionId, fullSave.attributionEvidence);
@@ -2057,10 +2055,8 @@ export class SpeechRuntimeController {
             ?? this.pendingDiscardSettlement?.sessionId ?? this.sessionId ?? null;
         // An unconfirmed save may still reach the server. The database decides the race (#1476 write fence): once this
         // `failed` mark lands, a late completion is refused; if the completion landed first, the mark is refused below.
-        // Two takes have no such row yet, so Discard waits for their running retry's answer: one whose row that retry is
-        // still creating, and one whose row may predate the fence.
-        if (this.retrySettlement && this.pendingFullSaveRetry
-            && (!sessionId || this.pendingFullSaveRetry.mayPredateWriteFence)) return { outcome: 'retryable', sessionId };
+        // While a retry is still creating the take's row there is nothing to mark, so Discard waits for its answer.
+        if (this.retrySettlement && this.pendingFullSaveRetry && !sessionId) return { outcome: 'retryable', sessionId };
         // #1433 RETURN `5636795476` item 1 — a confirmed discard is the terminal settlement of the take whose Focus
         // Points brief was kept through recovery. The context and authority are captured before the await and the
         // retirement is fenced after it, like every other shared write.
@@ -2077,6 +2073,11 @@ export class SpeechRuntimeController {
                     reason: 'User discarded an unsaved recording after a save/attribution failure.',
                 });
                 marked = Boolean(res?.success);
+                // Nothing refuses a late save of a row older than the fence, even after a reload. Deleting the unsaved row
+                // does; a row whose save landed first is kept and stays retryable.
+                if (this.pendingFullSaveRetry?.mayPredateWriteFence) {
+                    marked = res?.sessionNotFound === true || (marked && await deleteUnsavedSession(sessionId));
+                }
             } catch (e) {
                 logger.warn({ e, sessionId }, '[controller] discard: marking the session failed threw (#1033 6)');
                 marked = false;
