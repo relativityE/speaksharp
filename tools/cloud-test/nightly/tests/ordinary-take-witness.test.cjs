@@ -11,7 +11,8 @@ const os=require('node:os');
 const path=require('node:path');
 const {
     CEILING_MS, HANDOFF_POLL_MS, REQUEST_DEADLINE_MS, SETTLE_PAUSE_MS, READY_FILE, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA, reservedOwner, sealTakeWitness, takeWitnessQualifies, watchTakeHandoff,
-    witnessOneSavedTake, witnessNoTakeWhileBlocked, BLOCKED_FILE, BLOCKED_REFUSED_FILE, BLOCKED_WITNESSED_FILE, BLOCKED_PHASE_LEGS,
+    witnessOneSavedTake, witnessNoTakeWhileBlocked, witnessHeldLeaseWhileOffline, startLeaseDigest, witnessLeaseClearedAfterReconnect,
+    RECONNECT_FILE, RECONNECT_REFUSED_FILE, RECONNECT_WITNESSED_FILE, BLOCKED_FILE, BLOCKED_REFUSED_FILE, BLOCKED_WITNESSED_FILE, BLOCKED_PHASE_LEGS,
 }=require('../ordinary-take-witness.cjs');
 
 const RUN='49300000001';
@@ -74,8 +75,8 @@ test('one saved take at rest is verified, with reads only and nothing the child 
     assert.deepEqual(writes(calls),[]);
     // Listing, the re-read by id, then takes and leases twice.
     assert.deepEqual(calls,['listUsers','getUserById',
-        'sessions.select(id,status).eq(user_id)','active_recording_lease.select(lease_id).eq(user_id)',
-        'sessions.select(id,status).eq(user_id)','active_recording_lease.select(lease_id).eq(user_id)']);
+        'sessions.select(id,status).eq(user_id)','active_recording_lease.select(lease_id,started_at,heartbeat_at).eq(user_id)',
+        'sessions.select(id,status).eq(user_id)','active_recording_lease.select(lease_id,started_at,heartbeat_at).eq(user_id)']);
 });
 
 test('the reasons are a closed, frozen list and every refusal uses one of them', ()=>{
@@ -83,7 +84,8 @@ test('the reasons are a closed, frozen list and every refusal uses one of them',
     assert.deepEqual([...WITNESS_REASONS],['one_saved_take','reservation_invalid','owner_unreadable','owner_missing','owner_ambiguous',
         'owner_not_run_owned','owner_reread_failed','owner_mismatch','owner_unbound','takes_unreadable','leases_unreadable',
         'writer_active','state_moved','no_take','several_takes','take_not_saved','deadline','handoff_invalid',
-        'no_take_while_blocked','take_while_blocked']);
+        'no_take_while_blocked','take_while_blocked','held_lease_while_offline','lease_cleared_online',
+        'lease_not_held','lease_moved','lease_not_cleared','lease_unbound']);
     for (const reason of WITNESS_REASONS) assert.match(reason,/^[a-z_]{1,24}$/);
 });
 
@@ -322,15 +324,35 @@ test('the parent stops before the test stops waiting, even on a slow listing (re
 });
 
 // J7.b/c (Sam, 15 Dec): a server-side, run-owned zero before recovery may start. Telemetry only corroborates.
-const blockedWitness=(opts,over={})=>{
+const LEASE='3f6c1d2e-4b5a-4c6d-8e7f-9a0b1c2d3e4f';
+const blockedWitness=(opts,over={},fn=witnessNoTakeWhileBlocked)=>{
     const f=fakeAdmin(opts);
-    return witnessNoTakeWhileBlocked({admin:f.admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:50,...over}).then(result=>({result,calls:f.calls}));
+    return fn({admin:f.admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:50,...over}).then(result=>({result,calls:f.calls}));
 };
 test('J7.b/c blocked phase: no take and no lease on both looks is verified, with reads only', async()=>{
     const {result,calls}=await blockedWitness({takes:[[]]});
     assert.deepEqual(result,{witness:'verified',reason:'no_take_while_blocked',takes:0,leases:0});
     assert.deepEqual(writes(calls),[]);
     assert.equal(calls.filter(c=>c.startsWith('sessions')).length,2);
+    // J7.c (Sam, 12-18): offline, the one pre-download lease held unchanged across both looks; after reconnect, none.
+    const held=[{lease_id:LEASE,started_at:'2026-12-18T12:00:00Z',heartbeat_at:'2026-12-18T12:00:00Z'}];
+    // Exact attempt binding (Sam, 12-18): verified only when the row's id hashes to this Start's digest.
+    const digest=startLeaseDigest(RESERVED.binding,LEASE);
+    assert.equal(digest,require('node:crypto').createHash('sha256').update(`${RESERVED.binding.runId}:${RESERVED.binding.runAttempt}:${LEASE}`).digest('hex'));
+    const offline=await blockedWitness({takes:[[]],leases:[held]},{leaseDigest:digest},witnessHeldLeaseWhileOffline);
+    assert.deepEqual(offline.result,{witness:'verified',reason:'held_lease_while_offline',takes:0,leases:1});
+    for (const [name,over] of [['no digest (count + owner only)',{}],['another Start\'s digest',{leaseDigest:'0'.repeat(64)}],
+        ['a malformed digest',{leaseDigest:digest.toUpperCase()}],['the id itself, not its digest',{leaseDigest:LEASE}],
+        ['the id bare, unbound to run and attempt',{leaseDigest:require('node:crypto').createHash('sha256').update(LEASE).digest('hex')}],
+        ['the same id under another attempt',{leaseDigest:startLeaseDigest({...RESERVED.binding,runAttempt:'2'},LEASE)}]]) {
+        const r=(await blockedWitness({takes:[[]],leases:[held]},over,witnessHeldLeaseWhileOffline)).result;
+        assert.deepEqual([r.witness,r.reason],['refused','lease_unbound'],name);
+    }
+    assert.deepEqual(writes(offline.calls),[]);
+    assert.equal(JSON.stringify(offline.result).includes(LEASE),false,'the lease id stays in memory');
+    const cleared=await blockedWitness({takes:[[]]},{},witnessLeaseClearedAfterReconnect);
+    assert.deepEqual(cleared.result,{witness:'verified',reason:'lease_cleared_online',takes:0,leases:0});
+    assert.deepEqual(writes(cleared.calls),[]);
 });
 test('NEGATIVE CONTROL: J7.b/c blocked phase refuses any take, any lease and every owner shortfall', async()=>{
     for (const [name,opts,reason] of [
@@ -350,6 +372,27 @@ test('NEGATIVE CONTROL: J7.b/c blocked phase refuses any take, any lease and eve
         assert.equal(result.reason,reason,name);
         assert.deepEqual(writes(calls),[],name);
         assert.equal(JSON.stringify(result).includes(SECRET),false,name);
+    }
+    // J7.c (Sam, 12-18): only the exact held lease, unchanged, with no take; never an arbitrary writer. Then it must clear.
+    const row=(over={})=>({lease_id:LEASE,started_at:'2026-12-18T12:00:00Z',heartbeat_at:'2026-12-18T12:00:00Z',...over});
+    for (const [name,opts,reason,fn] of [
+        ['offline: no lease at all', {takes:[[]]}, 'lease_not_held', witnessHeldLeaseWhileOffline],
+        ['offline: the lease is gone by the second look', {takes:[[]],leases:[[row()],[]]}, 'lease_not_held', witnessHeldLeaseWhileOffline],
+        ['offline: a second lease', {takes:[[]],leases:[[row(),row({lease_id:SECRET})]]}, 'writer_active', witnessHeldLeaseWhileOffline],
+        ['offline: the lease was renewed between looks', {takes:[[]],leases:[[row()],[row({heartbeat_at:'2026-12-18T12:00:05Z'})]]}, 'lease_moved', witnessHeldLeaseWhileOffline],
+        ['offline: a new holder replaced it', {takes:[[]],leases:[[row()],[row({lease_id:'4f6c1d2e-4b5a-4c6d-8e7f-9a0b1c2d3e4f'})]]}, 'lease_moved', witnessHeldLeaseWhileOffline],
+        ['offline: a malformed lease row', {takes:[[]],leases:[[{lease_id:SECRET}]]}, 'lease_moved', witnessHeldLeaseWhileOffline],
+        ['offline: a take with the lease', {takes:[[take(1,'active')]],leases:[[row()]]}, 'take_while_blocked', witnessHeldLeaseWhileOffline],
+        ['reconnect: the lease is still held', {takes:[[]],leases:[[row()]]}, 'lease_not_cleared', witnessLeaseClearedAfterReconnect],
+        ['reconnect: a lease reappears', {takes:[[]],leases:[[],[row()]]}, 'lease_not_cleared', witnessLeaseClearedAfterReconnect],
+        ['reconnect: a take before Retry', {takes:[[take(1)]]}, 'take_while_blocked', witnessLeaseClearedAfterReconnect],
+        ['reconnect: the owner is unbound', {users:[account({app_metadata:{}})],takes:[[]]}, 'owner_unbound', witnessLeaseClearedAfterReconnect],
+    ]) {
+        const {result,calls}=await blockedWitness(opts,{},fn);
+        assert.equal(result.witness,'refused',name);
+        assert.equal(result.reason,reason,name);
+        assert.deepEqual(writes(calls),[],name);
+        assert.equal(/3f6c1d2e|4f6c1d2e/.test(JSON.stringify(result))||JSON.stringify(result).includes(SECRET),false,name);
     }
 });
 test('the blocked-phase handoff uses its own file pair, and an unknown pair is refused before anything is read', async()=>{
@@ -386,6 +429,19 @@ test('sealing the blocked-phase claim: only J7.b/c, only its own verified shape'
     assert.equal(sealTakeWitness(id,{...ok,takes:1},'no_take_while_blocked').witness,'refused');
     assert.equal(sealTakeWitness(id,{witness:'refused',reason:'no_take_while_blocked'},'no_take_while_blocked').reason,'reservation_invalid');
     assert.equal(sealTakeWitness(id,null,'no_take_while_blocked').witness,'absent');
+    // J7.c (Sam, 12-18): its blocked claim is the held lease, then the reconnect clear; neither seals for any other leg.
+    const c={...id,dispatchId:'J7.c'};
+    const heldOk={witness:'verified',reason:'held_lease_while_offline',takes:0,leases:1};
+    const clearOk={witness:'verified',reason:'lease_cleared_online',takes:0,leases:0};
+    assert.equal(sealTakeWitness(c,heldOk,'held_lease_while_offline').witness,'verified');
+    assert.equal(sealTakeWitness(c,clearOk,'lease_cleared_online').witness,'verified');
+    assert.equal(sealTakeWitness(c,ok,'no_take_while_blocked'),null,'J7.c no longer claims a lease-free blocked phase');
+    assert.equal(sealTakeWitness(id,heldOk,'held_lease_while_offline'),null,'J7.b never accepts a held lease');
+    assert.equal(sealTakeWitness(id,clearOk,'lease_cleared_online'),null,'J7.b has no reconnect look');
+    assert.equal(sealTakeWitness(c,{...heldOk,leases:0},'held_lease_while_offline').witness,'refused');
+    assert.equal(sealTakeWitness(c,{...heldOk,leases:2},'held_lease_while_offline').witness,'refused');
+    assert.equal(sealTakeWitness(c,{...clearOk,leases:1},'lease_cleared_online').witness,'refused');
+    assert.equal(sealTakeWitness(c,{witness:'refused',reason:'lease_not_cleared'},'lease_cleared_online').reason,'lease_not_cleared');
 });
 
 // Sam, 15 Dec: the test must not start recovery when the parent's zero is refused. The blocked answer says which.
@@ -409,4 +465,35 @@ test('blocked phase: a refused or failing look answers `blocked-refused`, never 
     const fin=await tmp(); await fs.writeFile(path.join(fin,READY_FILE),'');
     await watchTakeHandoff({dir:fin,done:()=>false,witness:async()=>({witness:'refused',reason:'no_take'}),wait:async()=>{}});
     assert.deepEqual((await fs.readdir(fin)).sort(),[READY_FILE,WITNESSED_FILE]);
+    // J7.c reconnect look (Sam, 12-18): its own gated pair; refused answers `reconnected-refused`, verified `reconnected-witnessed`.
+    const rfiles={ready:RECONNECT_FILE,witnessed:RECONNECT_WITNESSED_FILE};
+    for (const [look,answer] of [[async()=>({witness:'refused',reason:'lease_not_cleared',takes:0,leases:1}),RECONNECT_REFUSED_FILE],
+        [async()=>({witness:'verified',reason:'lease_cleared_online',takes:0,leases:0}),RECONNECT_WITNESSED_FILE]]) {
+        const rd=await tmp(); await fs.writeFile(path.join(rd,RECONNECT_FILE),'');
+        await watchTakeHandoff({dir:rd,done:()=>false,files:rfiles,witness:look,wait:async()=>{}});
+        assert.deepEqual((await fs.readdir(rd)).sort(),[RECONNECT_FILE,answer].sort());
+    }
+    assert.deepEqual(await watchTakeHandoff({dir:fin,done:()=>false,files:{ready:RECONNECT_FILE,witnessed:BLOCKED_WITNESSED_FILE},
+        witness:async()=>({witness:'verified'}),wait:async()=>{}}),{witness:'refused',reason:'handoff_invalid',takes:null,leases:null});
+    // J7.c digest (PO/Sam, 12-18): only the opted-in blocked request may carry exactly one lowercase sha256; the witness receives it,
+    // or null when the request is empty (missing -> its own lease_unbound). Malformed or extra input is refused unread.
+    const bfiles={ready:BLOCKED_FILE,witnessed:BLOCKED_WITNESSED_FILE};
+    const D='a'.repeat(64);
+    for (const [name,content,carriesDigest,expect] of [
+        ['the digest reaches the witness',D,true,D],['missing: empty request',``,true,null],
+        ['malformed: not lowercase hex','A'.repeat(64),true,'invalid'],['extra: a trailing newline',D+'\n',true,'invalid'],
+        ['extra: two digests',D+D,true,'invalid'],['J7.b never carries one',D,false,'invalid']]) {
+        const dd=await tmp(); await fs.writeFile(path.join(dd,BLOCKED_FILE),content);
+        let got='unread';
+        const r=await watchTakeHandoff({dir:dd,done:()=>false,files:bfiles,carriesDigest,wait:async()=>{},
+            witness:async(d)=>{got=d;return {witness:'verified',reason:'held_lease_while_offline',takes:0,leases:1};}});
+        if (expect==='invalid') {
+            assert.deepEqual([r.reason,got],['handoff_invalid','unread'],name);
+            assert.equal(await exists(path.join(dd,BLOCKED_REFUSED_FILE)),true,name);
+        } else assert.equal(got,expect,name);
+    }
+    for (const files of [{ready:READY_FILE,witnessed:WITNESSED_FILE},rfiles]) {
+        assert.equal((await watchTakeHandoff({dir:fin,done:()=>false,files,carriesDigest:true,wait:async()=>{},
+            witness:async()=>VERIFIED})).reason,'handoff_invalid','only the blocked request may opt in');
+    }
 });

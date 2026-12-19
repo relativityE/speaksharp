@@ -10,7 +10,8 @@ const {BASE_URL, CANARY_ACK, DISPATCHES, WRITES_ACK} = require('./regression-seq
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {ordinaryBrowserBudgetMs} = require('./ordinary-browser-budget.cjs');
 const {admittedCoachingPlan}=require('./hosted-coaching-plan.cjs');
-const {BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_WITNESSED_FILE, WITNESS_LABELS, reservedOwner, sealTakeWitness, watchTakeHandoff,
+const {BLOCKED_CLAIMS, BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_WITNESSED_FILE, RECONNECT_FILE, RECONNECT_LEGS, RECONNECT_WITNESSED_FILE,
+    witnessHeldLeaseWhileOffline, witnessLeaseClearedAfterReconnect, WITNESS_LABELS, reservedOwner, sealTakeWitness, watchTakeHandoff,
     witnessNoTakeWhileBlocked, witnessOneSavedTake} = require('./ordinary-take-witness.cjs');
 
 const REPOSITORY = 'relativityE/speaksharp';
@@ -176,8 +177,17 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
         // J7.b/c: the parent's own zero, read while the download is still blocked and before the test may start recovery.
         const blockedPhase = witnessing && BLOCKED_PHASE_LEGS.includes(dispatchId);
         const watchingBlocked = !blockedPhase ? null : watchTakeHandoff({ dir:takeWitness.dir, done:()=>ended, wait:takeWitness.pause,
-            files:{ ready:BLOCKED_FILE, witnessed:BLOCKED_WITNESSED_FILE },
-            witness:()=>witnessNoTakeWhileBlocked({ admin:takeWitness.admin, reserved, pause:takeWitness.pause }) }).catch(()=>null);
+            files:{ ready:BLOCKED_FILE, witnessed:BLOCKED_WITNESSED_FILE }, carriesDigest:BLOCKED_CLAIMS[dispatchId] === 'held_lease_while_offline',
+            // J7.c (PO/Sam, 12-18): offline, the claim is exactly this Start's lease (its run/attempt-bound digest), held unchanged;
+            // J7.b keeps the zero and its request stays empty.
+            witness:(leaseDigest)=>BLOCKED_CLAIMS[dispatchId] === 'held_lease_while_offline'
+                ? witnessHeldLeaseWhileOffline({ admin:takeWitness.admin, reserved, pause:takeWitness.pause, leaseDigest })
+                : witnessNoTakeWhileBlocked({ admin:takeWitness.admin, reserved, pause:takeWitness.pause }) }).catch(()=>null);
+        // J7.c: after reconnect and before Retry, that lease cleared and still no take.
+        const reconnectPhase = witnessing && RECONNECT_LEGS.includes(dispatchId);
+        const watchingReconnect = !reconnectPhase ? null : watchTakeHandoff({ dir:takeWitness.dir, done:()=>ended, wait:takeWitness.pause,
+            files:{ ready:RECONNECT_FILE, witnessed:RECONNECT_WITNESSED_FILE },
+            witness:()=>witnessLeaseClearedAfterReconnect({ admin:takeWitness.admin, reserved, pause:takeWitness.pause }) }).catch(()=>null);
         let result;
         try { result = await launch({args,cwd,env,timeout}); }
         finally { ended = true; }
@@ -185,7 +195,9 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
         const witnessed = witnessing ? sealTakeWitness({ dispatchId, runId:occurrence.runId, attempt:1, servedSha,
             sourceSha:occurrence.sha }, await watching) : undefined;
         const blockedWitnessed = blockedPhase ? sealTakeWitness({ dispatchId, runId:occurrence.runId, attempt:1, servedSha,
-            sourceSha:occurrence.sha }, await watchingBlocked, 'no_take_while_blocked') : undefined;
+            sourceSha:occurrence.sha }, await watchingBlocked, BLOCKED_CLAIMS[dispatchId]) : undefined;
+        const reconnectWitnessed = reconnectPhase ? sealTakeWitness({ dispatchId, runId:occurrence.runId, attempt:1, servedSha,
+            sourceSha:occurrence.sha }, await watchingReconnect, 'lease_cleared_online') : undefined;
         if (await readServedSha() !== servedSha) return after('run-owned-browser-serving-drift');
         if (result?.drained !== true) return after('run-owned-browser-process-tree-unverified');
         if (![0,1].includes(result?.code)) return after('run-owned-browser-ended-without-proof');
@@ -202,7 +214,8 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
         }
         // Exit 1 is not itself the product verdict. Let the caller require a passing cleanup row and a verified readback.
         return {admitted:true, exitCode:result.code, qualification:'nightly-only', identity, files, launch:launchInfo,
-            ...(witnessing ? {takeWitness:witnessed} : {}), ...(blockedPhase ? {blockedWitness:blockedWitnessed} : {})};
+            ...(witnessing ? {takeWitness:witnessed} : {}), ...(blockedPhase ? {blockedWitness:blockedWitnessed} : {}),
+            ...(reconnectPhase ? {reconnectWitness:reconnectWitnessed} : {})};
     } catch { return after('run-owned-browser-receipt-unreadable'); }
 }
 

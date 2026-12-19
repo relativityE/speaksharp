@@ -286,10 +286,23 @@ test('J7.b/c publish PASS only with BOTH the blocked-phase zero and the final on
     const seal=(id,witness,reason)=>({schema:WITNESS_SCHEMA,dispatchId:id,runId:RUN,attempt:1,servedSha,sourceSha:sha,scope:'evidence-only',witness,reason});
     for (const id of ['J7.b','J7.c']) {
         const base={admitted:true,executed:true,stop:null,telemetryVerified:true,legs:{[id]:{outcome:'PASS'}},suites:null};
-        const final=seal(id,'verified','one_saved_take'), zero=seal(id,'verified','no_take_while_blocked');
-        const both=publishOrdinary({...base,takeWitness:final,blockedWitness:zero},id);
+        // J7.c (Sam, 12-18): its blocked claim is the one held offline lease, plus the reconnect clear before Retry.
+        const claim=id==='J7.c'?'held_lease_while_offline':'no_take_while_blocked';
+        const final=seal(id,'verified','one_saved_take'), zero=seal(id,'verified',claim);
+        const extra=id==='J7.c'?{reconnectWitness:seal(id,'verified','lease_cleared_online')}:{};
+        const both=publishOrdinary({...base,takeWitness:final,blockedWitness:zero,...extra},id);
         assert.deepEqual([both.legs,both.reason],[{[id]:'PASS'},'scored-settled-receipts'],id);
-        assert.deepEqual(both.blockedWitness,{scope:'evidence-only',witness:'verified',reason:'no_take_while_blocked'});
+        assert.deepEqual(both.blockedWitness,{scope:'evidence-only',witness:'verified',reason:claim});
+        if (id==='J7.c') {
+            assert.deepEqual(both.reconnectWitness,{scope:'evidence-only',witness:'verified',reason:'lease_cleared_online'});
+            for (const [name,over] of [['no reconnect look',{reconnectWitness:undefined}],
+                ['the lease never cleared',{reconnectWitness:seal(id,'refused','lease_not_cleared')}],
+                ['the lease-free zero is not J7.c\'s claim',{blockedWitness:seal(id,'verified','no_take_while_blocked')}],
+                ['a J7.b-sealed clear',{reconnectWitness:seal('J7.b','verified','lease_cleared_online')}]]) {
+                const out=publishOrdinary({...base,takeWitness:final,blockedWitness:zero,...extra,...over},id);
+                assert.deepEqual([out.legs,out.reason],[{[id]:'HOLD'},'saved-take-witness-not-verified'],`${id}: ${name}`);
+            }
+        }
         for (const [name,over] of [
             ['no blocked-phase look', {takeWitness:final}],
             ['the blocked phase saw a take', {takeWitness:final,blockedWitness:seal(id,'refused','take_while_blocked')}],
@@ -298,7 +311,7 @@ test('J7.b/c publish PASS only with BOTH the blocked-phase zero and the final on
             ['the blocked zero in the final slot', {takeWitness:zero,blockedWitness:zero}],
             ['no final look', {blockedWitness:zero}],
         ]) {
-            const out=publishOrdinary({...base,...over},id);
+            const out=publishOrdinary({...base,...extra,...over},id);
             assert.deepEqual([out.legs,out.reason],[{[id]:'HOLD'},'saved-take-witness-not-verified'],`${id}: ${name}`);
         }
     }

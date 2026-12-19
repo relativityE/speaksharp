@@ -12,7 +12,9 @@ const {DISPATCHES}=require('./regression-sequence.cjs');
 const {ORDINARY_ROW_ALLOWLIST,REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {boundedAdminTransport}=require('./admin-transport.cjs');
 const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
-const {BLOCKED_PHASE_LEGS,WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
+const {BLOCKED_CLAIMS,BLOCKED_PHASE_LEGS,RECONNECT_LEGS,WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
+/** The reasons only a verified witness carries (ordinary-take-witness.cjs VERIFIED_REASONS); a refusal naming one is malformed. */
+const VERIFIED_CLAIMS=Object.freeze(['one_saved_take','no_take_while_blocked','held_lease_while_offline','lease_cleared_online']);
 const {ordinaryReadback}=require('./ordinary-readback.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
@@ -126,13 +128,18 @@ function publishedWitness(w,claim) {
     const state=w?.witness==='verified'&&w.reason===claim&&w.scope==='evidence-only'?'verified'
         :w?.witness==='absent'&&w.reason==='no_handoff'?'absent':'refused';
     const reason=state==='absent'?'no_handoff':state==='verified'?claim
-        :WITNESS_REASONS.includes(w?.reason)&&!['one_saved_take','no_take_while_blocked'].includes(w.reason)?w.reason:'reservation_invalid';
+        :WITNESS_REASONS.includes(w?.reason)&&!VERIFIED_CLAIMS.includes(w.reason)?w.reason:'reservation_invalid';
     return {scope:'evidence-only',witness:state,reason};
 }
 function publishedTakeWitness(result) {
     if (result?.executed!==true) return {};
+    // A phase claim is the sealed witness's own leg's (Sam, 12-18: J7.c's blocked claim is the held lease); no leg, no claim.
+    const leg=w=>typeof w?.dispatchId==='string'?w.dispatchId:null;
     return {...(result.takeWitness!==undefined?{takeWitness:publishedWitness(result.takeWitness,'one_saved_take')}:{}),
-        ...(result.blockedWitness!==undefined?{blockedWitness:publishedWitness(result.blockedWitness,'no_take_while_blocked')}:{})};
+        ...(result.blockedWitness!==undefined?{blockedWitness:publishedWitness(result.blockedWitness,
+            Object.hasOwn(BLOCKED_CLAIMS,leg(result.blockedWitness)??'')?BLOCKED_CLAIMS[leg(result.blockedWitness)]:'no_take_while_blocked')}:{}),
+        ...(result.reconnectWitness!==undefined?{reconnectWitness:publishedWitness(result.reconnectWitness,
+            RECONNECT_LEGS.includes(leg(result.reconnectWitness))?'lease_cleared_online':null)}:{})};
 }
 
 const REOPEN_FIELDS=Object.freeze(['listed','detailShown','reloadShown','reopenedMatchesSaved','reloadedMatchesSaved']);
@@ -199,7 +206,8 @@ function publishOrdinary(result,dispatchId) {
     // J7.b/c also need the blocked-phase zero verified: no take and no lease before recovery started.
     const published = publishedTakeWitness(result);
     const witnessHolds = leg => (Object.hasOwn(WITNESS_LABELS,leg) && published.takeWitness?.witness !== 'verified')
-        || (BLOCKED_PHASE_LEGS.includes(leg) && published.blockedWitness?.witness !== 'verified');
+        || (BLOCKED_PHASE_LEGS.includes(leg) && published.blockedWitness?.witness !== 'verified')
+        || (RECONNECT_LEGS.includes(leg) && published.reconnectWitness?.witness !== 'verified');
     const legs=Object.fromEntries(Object.entries(result.legs??{}).map(([leg,value])=>[
         leg, value.outcome==='FAIL'?'FAIL':value.outcome==='PASS'&&readbackVerified&&!witnessHolds(leg)?'PASS':'HOLD',
     ]));
