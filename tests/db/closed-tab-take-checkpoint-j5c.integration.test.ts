@@ -46,7 +46,7 @@ import { resolve } from 'node:path';
 import { buildTakeCheckpoint, type TakeCheckpoint } from '@/utils/takeCheckpoint';
 import { deriveNextActionSignal } from '@/utils/nextAction';
 import { executableText } from '../deps/lib/source-text';
-import { ENFORCE_SQL, chargeSql, keepBoundaryOf, keepBoundarySql } from '../billing/user-journey/closedTabRetention';
+import { ENFORCE_SQL, chargeSql, keepBoundaryOf, keepBoundarySql, retentionReceipt } from '../billing/user-journey/closedTabRetention';
 
 const DIR = resolve(process.cwd(), 'backend/supabase/migrations');
 const CANDIDATE_FILE = '20261208010000_closed_tab_take_checkpoint_j5c.sql';
@@ -787,6 +787,9 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             expect(keepBoundaryOf(await psql(late.replaceAll(a.take, b2.take).replaceAll(a.uid, b2.uid))))
                 .toMatchObject({ keptBefore: false });
             expect(await psql(ENFORCE_SQL.split('\n')[1])).toBe(`enforced|${enforced}`);
+            // A case that stopped early holds no facts, so its receipt is HOLD whatever status it is given; a malformed identity is null.
+            expect(retentionReceipt('never_return', 'tab_closed', 'take_read_failed', null, 'PASS', { GITHUB_RUN_ID: '126', GITHUB_RUN_ATTEMPT: 'x' }))
+                .toMatchObject({ status: 'HOLD', stage: 'tab_closed', reason: 'take_read_failed', facts: null, enforcement: null, run: '126', attempt: null, release: null });
         });
 
         it('J4.a/J4.b: Stop\'s save lost (lease released, take unsaved): the job only deletes its checkpoint at the keep; the late Retry Save and its replay save it once, uncharged', async () => {
