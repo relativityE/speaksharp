@@ -1,6 +1,10 @@
 import { act, renderHook } from '@testing-library/react';
 import { useSessionLifecycle } from '../useSessionLifecycle';
 import { describe, it, expect, vi, beforeEach, afterEach, Mock } from 'vitest';
+import { grantPracticePrivacy } from '../../../tests/test-utils/practicePrivacy';
+import { usePracticePrivacyStore } from '@/services/practicePrivacy';
+import { PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
+import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUsageLimit } from '../useUsageLimit';
 import type { UseQueryResult } from '@tanstack/react-query';
@@ -257,6 +261,9 @@ vi.mock('@/config/env', () => ({
     MIN_SESSION_DURATION_SECONDS: 5
 }));
 
+// The signed-in user's recorded privacy choice: without an answer from the server, no Start is accepted.
+beforeEach(() => grantPracticePrivacy({ ownerId: 'test-user' }));
+
 /**
  * #1259 F01 — RECORDING INTENT, PROVED THROUGH THE REAL PRODUCER.
  *
@@ -455,6 +462,38 @@ describe('#1259 F01 — every intent reaches analytics through the real hook', (
         expect(intents().map((i) => [i.intent_kind, i.intent_outcome])).toEqual([['stop', 'suppressed_finalizing']]);
         expect(speechRuntimeController.stopRecording).not.toHaveBeenCalled();
         expect(useSessionStore.getState().sttStatus, 'the visible status is left alone').toEqual(statusBefore);
+    });
+
+    it.each([
+        ['nothing is recording: the Start is refused before a lease or an engine, and the reason goes once the choice loads', 'READY', false,
+            { intent: ['start', 'blocked_privacy_unread'], stops: 0, refusalShown: true }],
+        ['a take is already running: it stops and saves as usual', 'RECORDING', true,
+            { intent: ['stop', 'accepted'], stops: 1, refusalShown: false }],
+    ] as const)('an unread privacy choice, and %s', async (_label, runtimeState, isListening, expected) => {
+        // Every read fails, including the one this Start asks for.
+        const client = getSupabaseClient() as unknown as { from: unknown };
+        const from = client.from;
+        client.from = () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'down' } }) }) }) });
+        vi.useFakeTimers();
+        try {
+            usePracticePrivacyStore.setState({ status: 'unavailable', transcriptSave: false, aiCoaching: false, revision: null });
+            const { result } = mountWith({ runtimeState, isListening, elapsedTime: isListening ? 30 : 0 });
+            leaseMock.acquire.mockClear();
+            await act(async () => { void result.current.handleStartStop(); await vi.advanceTimersByTimeAsync(10_000); });
+
+            const refusalShown = () => useSessionStore.getState().sttStatus?.message === PRIVACY_UNAVAILABLE_COPY.startRefused;
+            expect(intents().map((i) => [i.intent_kind, i.intent_outcome])).toEqual([expected.intent]);
+            expect(leaseMock.acquire).not.toHaveBeenCalled();
+            expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
+            expect(speechRuntimeController.stopRecording).toHaveBeenCalledTimes(expected.stops);
+            expect(refusalShown()).toBe(expected.refusalShown);
+
+            act(() => grantPracticePrivacy({ ownerId: 'test-user' }));
+            expect(refusalShown()).toBe(false);
+        } finally {
+            vi.useRealTimers();
+            client.from = from;
+        }
     });
 
     it('a start refused by the usage limit is distinguishable from one refused for any other reason', async () => {

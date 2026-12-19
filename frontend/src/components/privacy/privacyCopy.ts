@@ -27,6 +27,14 @@ export const PRIVACY_PROMPT_COPY = {
   changed: 'Your privacy settings changed elsewhere. Review the current settings before trying again.',
 } as const;
 
+/** The choice could not be read. It says nothing about what the person chose, because nobody knows yet. */
+export const PRIVACY_UNAVAILABLE_COPY = {
+  notice: 'We couldn’t load your privacy choices. New recordings, saving and AI coaching stay off until they load.',
+  retry: 'Try again',
+  retrying: 'Trying again…',
+  startRefused: 'Recording didn’t start because your privacy choices haven’t loaded.',
+} as const;
+
 export const PRIVACY_SETTINGS_COPY = {
   lead: 'Audio is transcribed on this device and never uploaded.',
   saveOn: 'New sessions keep their transcript in your account.',
@@ -35,7 +43,6 @@ export const PRIVACY_SETTINGS_COPY = {
   aiNeedsSave: 'Needs Save transcripts to be on.',
   note: 'Turning a setting off stops future use. It doesn’t delete anything already saved.',
   loading: 'Loading your privacy choices…',
-  unavailable: 'Your privacy choices couldn’t be loaded, so saving and AI coaching stay off. Reload to try again.',
   unknown: 'You haven’t chosen yet, so saving and AI coaching are off.',
   failed: 'Your change couldn’t be saved. Your settings show what’s in effect now.',
   changed: 'Your privacy settings changed elsewhere. Review the current settings before trying again.',
