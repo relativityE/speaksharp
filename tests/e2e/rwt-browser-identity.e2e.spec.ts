@@ -105,6 +105,7 @@ test.describe('RWT fixture — PostHog does not discard the run as a bot', () =>
             }, name);
             await capture('session_started');
             await expect.poll(() => tap.sent('session_started').length, { timeout: 15_000 }).toBe(1);
+            await expect.poll(() => tap.transports.map((t) => [t.body, t.outcome]), 'its outcome is the one the browser recorded').toEqual([['events', '2xx']]);
             // Still queued when the page is left: the SDK flushes it from `pagehide` with a Blob beacon.
             await capture('feedback_submit');
             await goToApp(sender, `${url}next`);

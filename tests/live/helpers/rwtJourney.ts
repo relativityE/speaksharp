@@ -22,7 +22,7 @@ import { expect, type Locator, type Page, type Request, type TestInfo } from '@p
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { COACHING_DEPENDENT_ANALYTICS_ROWS, guardReceiptOutput, humanWorksheet, receiptAcceptance, rowAfterHalt, runScopeMeta, runScopeVerdict, scopedAcceptance, type ReadbackActionBinding, type ReadbackActionStage, type ReceiptRow, type Verdict } from './rwtAcceptance';
 import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
-import { documentTrackerOf } from './rwtDocumentIdentity';
+import { documentTrackerOf, isPosthogControl } from './rwtDocumentIdentity';
 import {
     coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
@@ -814,6 +814,9 @@ function transportIdentityOf(e: SentEvent): { journeyId: string; attemptId: stri
 // #1593 (Sam, #1662 RETURN on 2cab5b0c): document identity is proven by the browser — see rwtDocumentIdentity.ts.
 export { DocumentProvenance, trackDocuments, type DocumentRef } from './rwtDocumentIdentity';
 
+/** The most one analytics body may expand to. A larger one does not decode, so it counts as undecodable. */
+const DECODE_BOUND = { maxOutputLength: 8 * 1024 * 1024 } as const;
+
 export class AnalyticsTap {
     /** #1258 smoke item 2: every event-carrying PostHog request and its outcome, in send order (retries are new entries). */
     readonly transports: BatchTransport[] = [];
@@ -894,20 +897,29 @@ export class AnalyticsTap {
             if (!/(^|\.)posthog\.com$/i.test(url.hostname)) return;
             // The SDK POSTs to /flags/ on the analytics host too. A control response is never a telemetry flush,
             // even when the browser hides the body. Keep all actual event payloads subject to decoding.
-            if (/^\/(flags|decide)\/?$/i.test(url.pathname)) return;
+            if (isPosthogControl(url.pathname)) return;
             const body = request.postDataBuffer();
             if (!body || body.length === 0) {
                 const sent = { at: Date.now(), page };
                 this.blindBeacons += 1; this.blindAt.push(sent.at); this.blindSent.push(sent); this.notePosthogRequest(sent.at, page);
                 const opaque = this.track(request, { batches: [], names: [], blind: true, body: 'opaque', outcome: 'pending' });
-                // Blind unless the browser's own record of exactly this request states its bytes (`onReported`).
-                documents.onReported(request, request.url(), (exact) => {
+                // Blind unless the browser's own record of the one POST to this URL states its bytes. What is read is that
+                // RECORD: its bytes, document and outcome are the browser's, never this Playwright request's.
+                const unclaimed = documents.onReported(request, request.url(), (exact, post) => {
                     this.blindBeacons -= 1;
                     this.blindAt.splice(this.blindAt.indexOf(sent.at), 1);
                     this.blindSent.splice(this.blindSent.indexOf(sent), 1);
-                    if (opaque) { opaque.record.blind = false; opaque.record.body = 'eventless'; }
-                    this.readEvents(request, page, documents, exact, opaque, sent.at);
+                    const stated: BatchTransport = { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' };
+                    if (opaque) {
+                        this.transportByRequest.delete(request);
+                        this.transports[this.transports.indexOf(opaque.record)] = stated;
+                        post.onEnd((end) => {
+                            if (live()) stated.outcome = 'failure' in end ? failureClass(end.failure) : end.status === null ? 'unobservable' : statusClass(end.status);
+                        });
+                    }
+                    this.readEvents(request, page, documents, exact, opaque ? { record: stated, fresh: true } : null, sent.at);
                 });
+                if (!unclaimed && opaque) { this.transportByRequest.delete(request); opaque.record.outcome = 'unobservable'; }
                 return;
             }
             documents.onReported(request, request.url());
@@ -1078,11 +1090,11 @@ export class AnalyticsTap {
                 const data = new URLSearchParams(raw.toString('utf8')).get('data');
                 if (!data) throw new Error('no data field');
                 const decoded = Buffer.from(data, 'base64');
-                try { return JSON.parse(gunzipSync(decoded).toString('utf8')); } catch { /* not gzipped */ }
+                try { return JSON.parse(gunzipSync(decoded, DECODE_BOUND).toString('utf8')); } catch { /* not gzipped */ }
                 return JSON.parse(decoded.toString('utf8'));
             },
-            () => JSON.parse(gunzipSync(raw).toString('utf8')),
-            () => JSON.parse(inflateSync(raw).toString('utf8')),
+            () => JSON.parse(gunzipSync(raw, DECODE_BOUND).toString('utf8')),
+            () => JSON.parse(inflateSync(raw, DECODE_BOUND).toString('utf8')),
             () => JSON.parse(Buffer.from(raw.toString('utf8'), 'base64').toString('utf8')),
         ];
         for (const attempt of attempts) {

@@ -12,7 +12,7 @@ import { gzipSync } from 'node:zlib';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { AnalyticsTap, RwtReceipt, exactCountVerdict, sentDetail, sentVerdict, telemetryClassRows } from '../live/helpers/rwtJourney';
-import { STATED_BODY_MAX_BYTES, documentTrackerOf, trackDocuments } from '../live/helpers/rwtDocumentIdentity';
+import { STATED_BODY_MAX_BYTES, STATED_PAGE_MAX_BYTES, documentTrackerOf, trackDocuments } from '../live/helpers/rwtDocumentIdentity';
 
 type Handler = (request: unknown) => void;
 const fakePage = () => {
@@ -43,12 +43,15 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         // A hidden body is read from the browser's own record of that one request; without one exact match it stays blind.
         const url = 'https://us.i.posthog.com/e/?ip=0&_=1';
         const gz = gzipSync(Buffer.from(batch('session_saved', 'feedback_submit')));
-        type Act = { pw: (u?: string, body?: string | null) => void; net: (id?: string, u?: string) => void;
+        type Act = { calls: string[]; tap: AnalyticsTap; end: (id: string, status: number) => void; pw: (u?: string, body?: string | null) => object; net: (id?: string, u?: string) => void;
             paused: (id?: string, u?: string, entries?: { bytes?: string }[]) => void; cdp: EventEmitter; page: EventEmitter; commit: (loaderId: string) => void };
         const run = async (act: (a: Act) => void) => {
             const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => null });
-            const cdp = Object.assign(new EventEmitter(), { send: async (method: string) =>
-                (method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', loaderId: 'L1' } } } : {}) });
+            const calls: string[] = [];
+            const cdp = Object.assign(new EventEmitter(), { send: async (method: string) => {
+                calls.push(method);
+                return method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', loaderId: 'L1' } } } : {};
+            } });
             await trackDocuments(page as never, cdp as never);
             const tap = new AnalyticsTap();
             tap.attach(page as never);
@@ -57,8 +60,16 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
                 cdp.emit('Page.frameNavigated', { frame: { id: 'main', loaderId } });
             };
             act({
-                page, cdp, commit,
-                pw: (u = url, body = null) => { page.emit('request', { ...request(u, 'POST', body), isNavigationRequest: () => false }); },
+                page, cdp, commit, calls, tap,
+                end: (id, status) => {
+                    cdp.emit('Network.responseReceived', { requestId: id, response: { status } });
+                    cdp.emit('Network.loadingFinished', { requestId: id });
+                },
+                pw: (u = url, body = null) => {
+                    const sent = { ...request(u, 'POST', body), isNavigationRequest: () => false, response: () => Promise.resolve({ status: () => 200 }) };
+                    page.emit('request', sent);
+                    return sent;
+                },
                 net: (id = 'n1', u = url) => { cdp.emit('Network.requestWillBeSent', { requestId: id, loaderId: 'L1', timestamp: 1, wallTime: 2, request: { url: u, method: 'POST', hasPostData: true } }); },
                 paused: (id = 'n1', u = url, entries = [{ bytes: gz.toString('base64') }]) => {
                     cdp.emit('Fetch.requestPaused', { requestId: `f-${id}`, networkId: id, request: { url: u, method: 'POST', postDataEntries: entries } });
@@ -67,8 +78,8 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
             const result = { events: tap.events.map((e) => e.event), blind: tap.blindBeacons, stamps: [tap.blindAt.length, tap.blindSent.length],
                 undecodable: tap.undecodable, opaque: tap.transports.filter((t) => t.blind).length };
             page.emit('close');
-            expect([...(documentTrackerOf(page as never) as unknown as { hidden: Map<string, { body: Buffer | null }> }).hidden.values()]
-                .filter((entry) => entry.body !== null), 'no body outlives its page').toEqual([]);
+            expect([...(documentTrackerOf(page as never) as unknown as { held: Set<{ body: Buffer | null }> }).held]
+                .filter((post) => post.body !== null), 'no body outlives its page').toEqual([]);
             return result;
         };
         const read = { events: ['session_saved', 'feedback_submit'], blind: 0, stamps: [0, 0], undecodable: 0, opaque: 0 };
@@ -89,6 +100,42 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         expect(await run((a) => { a.pw(); a.net('n1'); a.net('n2'); a.paused('n2'); })).toEqual(blind());
         expect(await run((a) => { a.pw(); a.pw(); a.net('n1'); a.paused('n1'); })).toEqual(blind(2));
         expect(await run((a) => { a.pw(url, batch('session_saved')); a.pw(); a.net('n1'); a.paused('n1'); })).toEqual(blind(1, ['session_saved']));
+        // Late ambiguity (#2242 review): the record of A is read, but the request Playwright reported was B. What is read stays A's
+        // (bytes and outcome by the browser's own id); the later request stays unread, with no outcome claimed for it.
+        let late!: AnalyticsTap;
+        expect(await run((a) => {
+            late = a.tap;
+            a.net('A'); a.paused('A');
+            const b = a.pw();
+            a.page.emit('requestfinished', b); // B's 200
+            const other = a.pw();
+            a.page.emit('requestfinished', other);
+            a.net('B'); a.paused('B');
+            a.end('A', 503); a.end('B', 200);
+        })).toEqual({ ...blind(1, ['session_saved', 'feedback_submit']) });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(late.transports.map((t) => [t.body, t.outcome])).toEqual([['events', '5xx'], ['opaque', 'unobservable']]);
+        // The paused request continues before any of its bytes are read, and waiting bytes are bounded per page.
+        const before: number[] = [];
+        await run((a) => {
+            a.pw(); a.net();
+            const events = a.tap.events;
+            const push = events.push.bind(events);
+            events.push = (...e) => { before.push(a.calls.filter((c) => c === 'Fetch.continueRequest').length); return push(...e); };
+            a.paused();
+        });
+        expect(before).toEqual([1, 1]);
+        const full = [{ bytes: Buffer.alloc(STATED_BODY_MAX_BYTES, 32).toString('base64') }];
+        const room = STATED_PAGE_MAX_BYTES / STATED_BODY_MAX_BYTES;
+        const crowd = (n: number) => (a: Act) => {
+            for (let i = 0; i < n; i += 1) { a.net(`w${i}`, `${url}w${i}`); a.paused(`w${i}`, `${url}w${i}`, full); }
+            a.net(); a.paused(); a.pw();
+        };
+        expect(await run(crowd(room - 1))).toEqual(read);
+        expect(await run(crowd(room))).toEqual(blind());
+        // A small body that expands past the decoding bound does not decode.
+        expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, [{ bytes: gzipSync(Buffer.from(`[${' '.repeat(9 * 1024 * 1024)}]`)).toString('base64') }]); }))
+            .toEqual({ events: [], blind: 0, stamps: [0, 0], undecodable: 1, opaque: 0 });
         // A document change while the bytes are awaited does not move them to another request; a redirect is never read.
         expect(await run((a) => { a.pw(); a.net(); a.commit('L2'); a.paused(); })).toEqual(read);
         expect(await run((a) => { a.pw(); a.net('n1'); a.commit('L2'); a.net('n2'); a.paused('n2'); a.paused('n1'); })).toEqual(blind());
