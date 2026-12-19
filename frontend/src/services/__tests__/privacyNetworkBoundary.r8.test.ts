@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, judgeRequest, ownedIdsOf, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type OwnedIds, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
+import { EgressRecorder, FLAGS_READ, SERVED, analyticsKeysIn, errorKeysIn, judgeRequest, ownedIdsOf, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type OwnedIds, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -297,7 +297,7 @@ const recordsOf = (takeId: string, unreadable = '') => ownedIdsOf({ from: (table
 const NONE = Object.fromEntries('take lease saveKey session focusTake project brief point recommendation attempt'.split(' ').map((kind) => [kind, new Set<string>()])) as unknown as OwnedIds;
 const SDK_ADDS = { token: 'phc_test', distinct_id: OWNER, $current_url: `${SERVED.app}/session?review=${TAKE}`, $pathname: '/session', $host: new URL(SERVED.app).host,
     $browser: 'Chrome', $os: 'Linux', $os_version: '', $raw_user_agent: AT.agent, $referrer: '$direct', $lib: 'web', $lib_version: '1.298.1', $time: 1797696658.801,
-    $timezone: 'America/New_York', $active_feature_flags: ['session_live_coaching_score'], '$feature/session_live_coaching_score': true, $feature_flag_payloads: {} };
+    $timezone: 'America/New_York', $active_feature_flags: ['private_stt_v4_enabled'], '$feature/private_stt_v4_enabled': true, $feature_flag_payloads: {} };
 const analyticsRequest = (event: string, properties: string, sdk: object = {}): ObservedRequest => ({ method: 'POST', url: `${SERVED.analytics}/e/?ip=0&_=1797696658802&ver=1.298.1&compression=gzip-js`,
     body: Buffer.from(JSON.stringify([{ uuid: libraryId(), event, properties: { ...SDK_ADDS, ...sdk, ...JSON.parse(properties) }, timestamp: new Date(0).toISOString() }])) });
 const batchOf = (all: ObservedRequest[]): ObservedRequest => ({ ...all[0]!, body: Buffer.from(JSON.stringify(all.flatMap((r) => JSON.parse(r.body!.toString()) as unknown[]))) });
@@ -518,7 +518,9 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ...([['private_setup_succeeded', 'model', 'plan-moves'], ['private_error', 'error_code', 'tuesday'], ['private_setup_succeeded', 'release_sha', 'd'.repeat(40)], ['account_identified', 'journey_id', OWNER],
                 ['account_identified', 'candidate_id', 'v2:tiny.en'], ['recording_start_failed', 'error_name', 'plan-moves'], ['session_saved', 'comparison_nonce', 'plan-moves'], ['journey_step', 'from_route', '/plan/moves']] as const)
                 .map(([event, field, value]): [string, ObservedRequest, string] => [`${field} of another app or run`, analyticsRequest(event, JSON.stringify({ [field]: value })), 'unproven: not_this_apps_value']),
-            ...([['$active_feature_flags', ['plan_moves']], ['$feature_flag', 'plan_moves'], ['distinct_id', '9f0c1a2b-0000-4000-8000-0000000000d2'], ['$device_id', OWNER], ['$session_id', libraryId().replace(/.$/, (last) => (last === '0' ? '1' : '0'))],
+            ...([['$active_feature_flags', ['plan_moves']], ['$feature_flag', 'plan_moves'],
+                // Named in the app's code and never asked for: a label on its own events, and a switch nothing uses.
+                ['$active_feature_flags', ['private_stt_v4_enabled', 'session_live_coaching_score']], ['$feature_flag', 'executive_rehearsal_enabled'], ['distinct_id', '9f0c1a2b-0000-4000-8000-0000000000d2'], ['$device_id', OWNER], ['$session_id', libraryId().replace(/.$/, (last) => (last === '0' ? '1' : '0'))],
                 ['$insert_id', 'planmovestuesday'], ['$feature_flag_request_id', OWNER], ['$recording_status', 'tuesday']] as const)
                 .map(([field, value]): [string, ObservedRequest, string] => [`${field} of another app, person or run`, analyticsRequest('account_identified', '{}', { [field]: value }), 'unproven: wrong_type']),
             ['a feature flag this release does not read', analyticsRequest('account_identified', '{}', { '$feature/plan_moves': true }), 'unproven: unknown_field'],
@@ -706,6 +708,10 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
 }
 
 describe('R8: the browser records refuse rather than claim what they cannot show', () => {
+    it('lists exactly the feature flags the app asks for', async () => {
+        const { V4_FLAG_KEYS } = await import('../transcription/privateV4Flags'), { SAFETY_KILL_FLAG } = await import('../transcription/safetyKill');
+        expect([...FLAGS_READ].sort()).toEqual([...Object.values(V4_FLAG_KEYS), SAFETY_KILL_FLAG].sort());
+    });
     it('counts distinct connections and confirmed stops, and names why a record is refused', async () => {
         const two = [`${SERVED.app}/a`, `${SERVED.app}/b`];
         expect(await recorderClaims('confirmed', two)).toEqual({ before: 0, stopped: 1, faults: [] });

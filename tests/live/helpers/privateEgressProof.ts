@@ -110,6 +110,8 @@ const GUIDANCE: ReadonlySet<string> = new Set(['Hold this clear delivery next ti
 /** The one model this build deploys. */
 const MODEL = CANDIDATES[deployed.candidate as CandidateId];
 const oneOf = (names: string) => new Set(names.split(' '));
+/** Every feature flag the app asks for by name, checked against the app's own constants in the R8 test. */
+export const FLAGS_READ = 'private_stt_remote_safety_kill private_stt_v4_enabled private_stt_v4_distil_enabled private_stt_v4_internal_only private_stt_v4_allowlist'.split(' ');
 /** Each field that holds a short code, and every value this app sends in it. Nothing else fits, whatever it looks like. */
 const LISTED: Readonly<Record<string, ReadonlySet<unknown>>> = {
     mode: oneOf('private'), product: oneOf('open_mic focus_points'), place: oneOf('browser'), provider: new Set([MODEL.engine]),
@@ -120,9 +122,9 @@ const LISTED: Readonly<Record<string, ReadonlySet<unknown>>> = {
     metric: new Set(METRIC_CODES), comparator: new Set(COMPARATOR_CODES), action: new Set(ACTION_CODES), reason: new Set(REASON_CODES), template: new Set(TEMPLATE_VERSIONS),
     coachingVersion: oneOf('gemini_coaching_v1 gemini_coaching_focus_v1'), micStart: oneOf('mic_start_readiness'),
     register: oneOf('register'), bind: oneOf('bind'), unattributed: oneOf('resolve_unattributed'),
-    // The feature flags this release reads, and what the two libraries write about themselves.
-    flagName: oneOf('private_stt_v4_enabled private_stt_v4_distil_enabled private_stt_v4_internal_only private_stt_v4_allowlist private_stt_remote_safety_kill '
-        + 'executive_rehearsal_enabled executive_rehearsal_semantic_nudges_enabled session_live_coaching_score'),
+    // The feature flags this release reads. The analytics library adds every flag the project has on for the account; any other is unproven.
+    flagName: new Set(FLAGS_READ),
+    // What the two libraries write about themselves.
     startMethod: oneOf('synchronous deferred'), recordingState: oneOf('disabled lazy_loading'), defaults: oneOf('unset'),
     recorder: oneOf('v1 v2'), recorderScript: oneOf('recorder recorder-v2 posthog-recorder lazy-recorder'),
     reportLibrary: oneOf('sentry.javascript.react'), environment: oneOf('production'),
