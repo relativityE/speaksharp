@@ -903,26 +903,16 @@ export class AnalyticsTap {
                 const sent = { at: Date.now(), page };
                 this.blindBeacons += 1; this.blindAt.push(sent.at); this.blindSent.push(sent); this.notePosthogRequest(sent.at, page);
                 const opaque = this.track(request, { batches: [], names: [], blind: true, body: 'opaque', outcome: 'pending' });
-                // Blind unless the browser's own record of the one POST to this URL states its bytes. What is read is that
-                // RECORD: its bytes, document and outcome are the browser's, never this Playwright request's.
-                const unclaimed = documents.onReported(request, request.url(), (exact, post) => {
+                // Unknown unless the browser states the bytes of exactly this request, joined by the browser's own id for it.
+                documents.onHidden(request, (exact) => {
                     this.blindBeacons -= 1;
                     this.blindAt.splice(this.blindAt.indexOf(sent.at), 1);
                     this.blindSent.splice(this.blindSent.indexOf(sent), 1);
-                    const stated: BatchTransport = { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' };
-                    if (opaque) {
-                        this.transportByRequest.delete(request);
-                        this.transports[this.transports.indexOf(opaque.record)] = stated;
-                        post.onEnd((end) => {
-                            if (live()) stated.outcome = 'failure' in end ? failureClass(end.failure) : end.status === null ? 'unobservable' : statusClass(end.status);
-                        });
-                    }
-                    this.readEvents(request, page, documents, exact, opaque ? { record: stated, fresh: true } : null, sent.at);
+                    if (opaque) { opaque.record.blind = false; opaque.record.body = 'eventless'; }
+                    this.readEvents(request, page, documents, exact, opaque, sent.at);
                 });
-                if (!unclaimed && opaque) { this.transportByRequest.delete(request); opaque.record.outcome = 'unobservable'; }
                 return;
             }
-            documents.onReported(request, request.url());
             // Sam, 15 Dec (#9): track the recognized request BEFORE decoding, so a malformed, empty or unrecognized body
             // still gets its own same-request outcome; its body state is filled in once decoding has run.
             this.readEvents(request, page, documents, body, this.track(request, { batches: [], names: [], blind: false, body: 'eventless', outcome: 'pending' }), Date.now());

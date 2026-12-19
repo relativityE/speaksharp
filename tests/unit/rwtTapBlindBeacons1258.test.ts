@@ -40,13 +40,17 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         expect({ events: tap.events.map((e) => e.event), blind: tap.blindBeacons, undecodable: tap.undecodable })
             .toEqual({ events: ['session_saved'], blind: 2, undecodable: 0 });
         // Nightly 50440189383: every body was a Blob, so the tap decoded nothing while the page's own CDP session held the bytes.
-        // A hidden body is read from the browser's own record of that one request; without one exact match it stays blind.
+        // A hidden body is read only by the browser's own id for that one request; without that exact join it stays unknown.
         const url = 'https://us.i.posthog.com/e/?ip=0&_=1';
         const gz = gzipSync(Buffer.from(batch('session_saved', 'feedback_submit')));
-        type Act = { calls: string[]; tap: AnalyticsTap; end: (id: string, status: number) => void; pw: (u?: string, body?: string | null) => object; net: (id?: string, u?: string) => void;
+        type Act = { calls: string[]; tap: AnalyticsTap; pw: (id?: string | null, status?: number) => object; net: (id?: string, u?: string) => void;
             paused: (id?: string, u?: string, entries?: { bytes?: string }[]) => void; cdp: EventEmitter; page: EventEmitter; commit: (loaderId: string) => void };
         const run = async (act: (a: Act) => void) => {
-            const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => null });
+            // Playwright's own side of the join: it holds a request under the browser's id only until that request ends.
+            const known = new Map<string, { request: unknown }>();
+            const server = { browserContext: new EventEmitter(), delegate: { _networkManager: { _requestIdToRequest: known } } };
+            const _connection = { toImpl: (x: unknown): unknown => (x === page ? server : x) };
+            const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => null, _connection });
             const calls: string[] = [];
             const cdp = Object.assign(new EventEmitter(), { send: async (method: string) => {
                 calls.push(method);
@@ -61,13 +65,13 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
             };
             act({
                 page, cdp, commit, calls, tap,
-                end: (id, status) => {
-                    cdp.emit('Network.responseReceived', { requestId: id, response: { status } });
-                    cdp.emit('Network.loadingFinished', { requestId: id });
-                },
-                pw: (u = url, body = null) => {
-                    const sent = { ...request(u, 'POST', body), isNavigationRequest: () => false, response: () => Promise.resolve({ status: () => 200 }) };
+                pw: (id = 'n1', status = 200) => {
+                    const sent = { ...request(url, 'POST', null), isNavigationRequest: () => false, response: () => Promise.resolve({ status: () => status }) };
+                    if (id !== null) known.set(id, { request: sent });
+                    server.browserContext.emit('request', sent);
+                    known.clear();
                     page.emit('request', sent);
+                    page.emit('requestfinished', sent);
                     return sent;
                 },
                 net: (id = 'n1', u = url) => { cdp.emit('Network.requestWillBeSent', { requestId: id, loaderId: 'L1', timestamp: 1, wallTime: 2, request: { url: u, method: 'POST', hasPostData: true } }); },
@@ -75,11 +79,11 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
                     cdp.emit('Fetch.requestPaused', { requestId: `f-${id}`, networkId: id, request: { url: u, method: 'POST', postDataEntries: entries } });
                 },
             });
+            await new Promise((r) => setTimeout(r, 0));
             const result = { events: tap.events.map((e) => e.event), blind: tap.blindBeacons, stamps: [tap.blindAt.length, tap.blindSent.length],
                 undecodable: tap.undecodable, opaque: tap.transports.filter((t) => t.blind).length };
             page.emit('close');
-            expect([...(documentTrackerOf(page as never) as unknown as { held: Set<{ body: Buffer | null }> }).held]
-                .filter((post) => post.body !== null), 'no body outlives its page').toEqual([]);
+            expect((documentTrackerOf(page as never) as unknown as { held: Map<string, unknown> }).held.size, 'no body outlives its page').toBe(0);
             return result;
         };
         const read = { events: ['session_saved', 'feedback_submit'], blind: 0, stamps: [0, 0], undecodable: 0, opaque: 0 };
@@ -93,28 +97,21 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, []); })).toEqual(blind());
         expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, [{ bytes: gz.toString('base64') }, {}]); })).toEqual(blind());
         expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, [{ bytes: Buffer.alloc(STATED_BODY_MAX_BYTES + 1, 32).toString('base64') }]); })).toEqual(blind());
-        // Another request's bytes, by URL or by network id.
-        expect(await run((a) => { a.pw(); a.net('n1', `${url}2`); a.paused('n1', `${url}2`); })).toEqual(blind());
-        expect(await run((a) => { a.pw(); a.net('n1'); a.paused('n2'); })).toEqual(blind());
-        // Two candidates on either side: never a first-come pairing.
-        expect(await run((a) => { a.pw(); a.net('n1'); a.net('n2'); a.paused('n2'); })).toEqual(blind());
-        expect(await run((a) => { a.pw(); a.pw(); a.net('n1'); a.paused('n1'); })).toEqual(blind(2));
-        expect(await run((a) => { a.pw(url, batch('session_saved')); a.pw(); a.net('n1'); a.paused('n1'); })).toEqual(blind(1, ['session_saved']));
-        // Late ambiguity (#2242 review): the record of A is read, but the request Playwright reported was B. What is read stays A's
-        // (bytes and outcome by the browser's own id); the later request stays unread, with no outcome claimed for it.
-        let late!: AnalyticsTap;
-        expect(await run((a) => {
-            late = a.tap;
-            a.net('A'); a.paused('A');
-            const b = a.pw();
-            a.page.emit('requestfinished', b); // B's 200
-            const other = a.pw();
-            a.page.emit('requestfinished', other);
-            a.net('B'); a.paused('B');
-            a.end('A', 503); a.end('B', 200);
-        })).toEqual({ ...blind(1, ['session_saved', 'feedback_submit']) });
-        await new Promise((r) => setTimeout(r, 0));
-        expect(late.transports.map((t) => [t.body, t.outcome])).toEqual([['events', '5xx'], ['opaque', 'unobservable']]);
+        // Another request's bytes: same URL, another id. And a request whose browser id cannot be read, or is not unique.
+        expect(await run((a) => { a.pw('n1'); a.net('n2'); a.paused('n2'); })).toEqual(blind());
+        expect(await run((a) => { a.pw('n1'); a.net('n1'); a.paused('n2'); })).toEqual(blind());
+        expect(await run((a) => { a.pw(null); a.net(); a.paused(); })).toEqual(blind());
+        expect(await run((a) => { a.net(); a.paused(); a.pw(null); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.paused(); })).toEqual(blind()); // never recorded by the browser's Network events
+        expect(await run((a) => { a.pw(); a.pw(); a.net(); a.paused(); })).toEqual(blind(2));
+        // #2242 review: the browser's session sees only A and Playwright reports only B, at one URL. B stays unknown for good, and
+        // A is never read in its place. When both streams carry both, each keeps its own bytes and its own outcome.
+        const tapOf = async (act: (a: Act) => void) => { let tap!: AnalyticsTap; const result = await run((a) => { tap = a.tap; act(a); }); return { result, states: tap.transports.map((t) => [t.names.join(), t.outcome]) }; };
+        expect(await tapOf((a) => { a.net('A'); a.paused('A'); a.pw('B', 200); })).toEqual({ result: blind(), states: [['', '2xx']] });
+        const one = (event: string) => [{ bytes: gzipSync(Buffer.from(batch(event))).toString('base64') }];
+        expect(await tapOf((a) => {
+            a.net('A'); a.paused('A', url, one('session_saved')); a.pw('B', 200); a.pw('A', 503); a.net('B'); a.paused('B', url, one('feedback_submit'));
+        })).toEqual({ result: { ...read, events: ['session_saved', 'feedback_submit'] }, states: [['feedback_submit', '2xx'], ['session_saved', '5xx']] });
         // The paused request continues before any of its bytes are read, and waiting bytes are bounded per page.
         const before: number[] = [];
         await run((a) => {
@@ -136,9 +133,9 @@ describe('AnalyticsTap — a PostHog body the browser hides is counted, never si
         // A small body that expands past the decoding bound does not decode.
         expect(await run((a) => { a.pw(); a.net(); a.paused('n1', url, [{ bytes: gzipSync(Buffer.from(`[${' '.repeat(9 * 1024 * 1024)}]`)).toString('base64') }]); }))
             .toEqual({ events: [], blind: 0, stamps: [0, 0], undecodable: 1, opaque: 0 });
-        // A document change while the bytes are awaited does not move them to another request; a redirect is never read.
+        // A document change or a later same-URL request does not move the awaited bytes; a redirect is never read.
         expect(await run((a) => { a.pw(); a.net(); a.commit('L2'); a.paused(); })).toEqual(read);
-        expect(await run((a) => { a.pw(); a.net('n1'); a.commit('L2'); a.net('n2'); a.paused('n2'); a.paused('n1'); })).toEqual(blind());
+        expect(await run((a) => { a.pw(); a.net('n1'); a.commit('L2'); a.net('n2'); a.paused('n2'); a.paused('n1'); })).toEqual(read);
         expect(await run((a) => { a.pw(); a.net('n1'); a.net('n1', `${url}redirected`); a.paused('n1', `${url}redirected`); })).toEqual(blind());
         // A closed page or a lost source proves nothing, and whatever was held is released.
         expect(await run((a) => { a.net(); a.paused(); a.page.emit('close'); a.pw(); })).toEqual(blind());
