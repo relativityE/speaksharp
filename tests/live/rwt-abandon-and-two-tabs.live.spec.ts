@@ -399,19 +399,21 @@ async function readG0Views(page: Page, waits: Set<G0Wait>): Promise<G0View[] | n
             tabLock: (document.body?.innerText ?? '').includes(sameBrowser),
         };
     }, { admissionId: ADMISSION_TEST_ID, sameBrowser: SAME_BROWSER_COPY }).then((read) => ({ ...read, appVisibleReady }), () => null);
-    // A page that never answers ends the look: its view is unread (HOLD), not an endless wait.
+    // A look in which the page never answered is unread (HOLD), not an endless wait. An answering page without the view stays FAIL.
     let unread = false;
     const look = async (): Promise<G0View> => {
         const appVisibleReady = await waitForAppVisibleReady(page, 15_000).then(() => true, () => false);
         const until = Date.now() + 15_000;
-        let view: G0View = 'unknown';
+        let view: G0View = 'unknown', answered = false;
         do {
             const facts = await within(read(appVisibleReady), 15_000);
             if (facts === LATE) { unread = true; waits.add('g0-page-read-timeout'); return 'unknown'; }
+            answered ||= facts !== null;
             view = classifyG0View(facts);
             if (view === 'ready' || view === 'blocked') return view;
             await page.waitForTimeout(250);
         } while (Date.now() < until);
+        unread ||= !answered;
         return view;
     };
     const first = await look();

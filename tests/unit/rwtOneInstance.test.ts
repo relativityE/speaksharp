@@ -139,6 +139,15 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         const settle = async () => {};
         expect((await captureG0Decision(settle, snapshot, async () => ['ready', 'ready'])).verdict.status).toBe('PASS');
         expect((await captureG0Decision(settle, snapshot, async () => null)).verdict).toMatchObject({ status: 'HOLD', mode: 'UNVERIFIED', admittedBy: null });
+        // A page that answered, but without the view, is the product's own failure: FAIL, not HOLD. Neither presses Start.
+        for (const views of [['unknown', 'unknown'], ['ready', 'unknown'], ['checking', 'checking'], ['blocked', 'blocked']] as const) {
+            expect((await captureG0Decision(settle, snapshot, async () => views)).verdict).toMatchObject({ status: 'FAIL', mode: 'REFUSED', admittedBy: null });
+        }
+        const strict = read('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
+        const decided = strict.indexOf('await captureG0Decision('), stops = strict.indexOf("if (g0.mode !== 'STRICT_ENFORCED') return;");
+        expect(decided).toBeGreaterThan(-1);
+        expect(stops).toBeGreaterThan(decided);
+        expect(strict.slice(decided, stops)).not.toMatch(/startFirstPrivateTake|\.click\(/);
         const late = call('open', false, I3, 'L2');
         const newHandoff = [...handoff, late, call('release', true, I2, 'L2'), call('handoff', true, I3, 'L2')];
         expect(g0HandoffAdmitted(newHandoff, true)).toBe(true);
