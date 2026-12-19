@@ -54,8 +54,8 @@ const EXPECTED_DIAGNOSTICS = {
     // The storage boundary's sanitized log for each lost completion (no message, no transcript).
     completionRpcFailed: /^\{sessionId: (session-[^,}]+), rpcErrorCode: unspecified\} \[Supabase DB\] 🏁 Session completion RPC failed$/,
     // The failed Stop, once per failed Stop: the controller's catch and the page's stop handler.
-    stopErrorCaught: /^\{err: Error: SESSION_COMPLETION_FAILED[\s\S]*\} \[DEBUG-STOP\] ERROR caught$/,
-    lifecycleStopError: /^\{err: Error: SESSION_COMPLETION_FAILED[\s\S]*\} \[useSessionLifecycle\] Error stopping recording$/,
+    stopErrorCaught: /^\{err: SaveConfirmationUncertainError: SESSION_COMPLETION_FAILED[\s\S]*\} \[DEBUG-STOP\] ERROR caught$/,
+    lifecycleStopError: /^\{err: SaveConfirmationUncertainError: SESSION_COMPLETION_FAILED[\s\S]*\} \[useSessionLifecycle\] Error stopping recording$/,
 } as const;
 type DiagnosticCounts = Record<keyof typeof EXPECTED_DIAGNOSTICS, number>;
 
@@ -90,6 +90,8 @@ async function recordAndFailStop(page: Page, lose: number): Promise<{ posts: () 
     await stopRecording(page);
     await expect(page.getByTestId('session-unresolved-recovery'), 'the failed save offers recovery').toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('session-retry-save')).toBeVisible();
+    await expect(page.getByTestId('session-unresolved-recovery')).toHaveAttribute('data-resolution', 'full_save');
+    await expect(page.getByTestId('session-discard'), 'an unconfirmed save never traps the person').toBeVisible();
     await expect(page.getByTestId('verdict-practice-again'), 'precondition: a failed save shows no review').toHaveCount(0);
     expect(await lost.posts(), 'precondition: the take\'s completion was the request that was lost').toBe(1);
     return lost;
@@ -132,6 +134,7 @@ test.describe('#1258 RWT — a recovered save is reviewed like a saved one', () 
         await page.waitForTimeout(3_000);
         await expect(page.getByTestId('session-unresolved-recovery'), 'the take is still recoverable').toBeVisible();
         await expect(page.getByTestId('session-retry-save')).toBeVisible();
+        await expect(page.getByTestId('session-discard'), 'nor does a failed retry').toBeVisible();
         await expect(page.getByTestId('verdict-practice-again'), 'no review for an unsaved take').toHaveCount(0);
         expect(consoleGuard.unexpected(), 'no console error other than the injected fault\'s own diagnostics').toEqual([]);
         expect(consoleGuard.counts(), 'two lost completions, one failed Stop').toEqual({ completionRpcFailed: 2, stopErrorCaught: 1, lifecycleStopError: 1 });

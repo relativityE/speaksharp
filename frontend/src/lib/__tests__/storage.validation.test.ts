@@ -78,7 +78,7 @@ describe('storage.ts validation', () => {
             metrics: { fillerCounts: { [PROSE]: 1 } as unknown as PersistedFillerCounts },
         });
 
-        expect(res.success).toBe(false);
+        expect(res).toEqual({ success: false, completionNotSent: true });
         expect(mockRpc).not.toHaveBeenCalled(); // rejected before it could reach the DB (never in an RPC payload)
         // No-leak: the prose never appears in any logger call — only a sanitized code.
         const loggedBlob = JSON.stringify(errorSpy.mock.calls);

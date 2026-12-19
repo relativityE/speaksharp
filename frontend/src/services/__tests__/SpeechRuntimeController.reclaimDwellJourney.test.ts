@@ -23,10 +23,22 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+// This controller suite injects its decoder. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('@/lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ status: 'saved', session: { id: 'sess-dwell' } }),
     heartbeatSession: vi.fn().mockResolvedValue({ success: true }),
+    deleteUnsavedSession: vi.fn().mockResolvedValue(true),
     completeSession: vi.fn(),
     updateSession: vi.fn().mockResolvedValue({ success: true }),
 }));
@@ -40,7 +52,8 @@ vi.mock('@/services/progress/recordProgress', () => ({ wireProgressEvaluationOnS
 
 import { SpeechRuntimeController } from '@/services/SpeechRuntimeController';
 import { saveSessionRecoveryDraft, getRecoverableDraftForUser } from '@/services/sessionRecoveryDraft';
-import { completeSession } from '@/lib/storage';
+import { completeSession, deleteUnsavedSession } from '@/lib/storage';
+import { setCurrentLogin } from '@/services/loginSessionLog';
 import { NEXT_ACTION_TEMPLATE_VERSION } from '@/contracts/nextActionSignal';
 
 const IDLE_RECLAMATION_MS = 5 * 60 * 1000;
@@ -65,20 +78,18 @@ const setVisibility = (state: 'visible' | 'hidden') => {
 };
 
 /** The draft a clean stop leaves behind: final metrics + one structured next action. No transcript text. */
-const writeFinalizedDraft = () => {
+const writeFinalizedDraft = (measuredZero = false) => {
     saveSessionRecoveryDraft({
         sessionId: SESSION,
         userId: USER,
         recoveryState: 'finalized_pending_save',
         durationSeconds: 92,
         mode: 'private',
-        metrics: { totalWords: 240, clarityScore: 88, wpm: 156, fillerCounts: { um: 3 }, pauseMetrics: {} },
+        metrics: { totalWords: 240, clarityScore: 88, wpm: 156, fillerCounts: measuredZero ? {} : { um: 3 }, pauseMetrics: {} },
         nextActionSignal: {
-            reasonCode: 'HIGH_FILLER_RATE',
-            actionCode: 'REDUCE_FILLERS',
-            metric: 'filler_rate',
-            value: 1.25,
-            comparator: 'above_target',
+            ...(measuredZero
+                ? { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target' } as const
+                : { reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 1.25, comparator: 'above_target' } as const),
             templateVersion: NEXT_ACTION_TEMPLATE_VERSION,
         },
         subject: null,
@@ -110,6 +121,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         priv.isEngineReady = true;
         priv.service = fakeService as never;
         priv.capturedUserId = USER;
+        setCurrentLogin(USER, 1);
 
         // The server: attestation terminal-attributed, the Progress write accepted. Everything the
         // journey is about — the retry slot surviving a dwell — is real.
@@ -119,6 +131,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
     });
 
     afterEach(() => {
+        setCurrentLogin(null, null);
         controller.reset('manual');
         vi.clearAllTimers();
         vi.useRealTimers();
@@ -128,7 +141,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
     });
 
     it('a failed save still offers Retry Save after a >5 minute tab switch, and the retry completes the take', async () => {
-        writeFinalizedDraft();
+        writeFinalizedDraft(true);
 
         // The state the user is in: stop finished, the save did not, Retry Save is on screen.
         expect(controller.rehydrateUnresolvedRecording(USER), 'production arms recovery from the finalized draft').toBe(true);
@@ -147,8 +160,46 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         setVisibility('visible');
 
         // And Retry Save actually works — the row completes and the recording resolves.
+        // First its answer is lost, and the page is reloaded with that save still on its way.
+        vi.mocked(completeSession).mockImplementationOnce(() => new Promise(() => { /* never answered */ }));
+        const unanswered = controller.retryRecordingSave();
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(unanswered).resolves.toBe(false);
+        expect(controller.rehydrateUnresolvedRecording(USER)).toBe(true);
+
+        // This draft names no product, so its row may predate the server's write fence, which would not refuse that late
+        // save. It lands between Discard's mark and its delete: the saved row is kept, and no discard is claimed.
+        vi.mocked(deleteUnsavedSession).mockResolvedValueOnce(false);
+        await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'retryable', sessionId: SESSION });
+        expect(completeSession).toHaveBeenLastCalledWith(SESSION, expect.objectContaining({ status: 'failed' }));
+        expect(controller.pendingResolutionKind()).toBe('full_save');
+
+        // The account changes while the mark is in flight. The delete still runs; as the other account it removes nothing,
+        // and "not found" would prove nothing. Either way no discard is claimed, and the draft waits for its owner.
+        const switchAccount = () => {
+            setCurrentLogin('user-other', 2);
+            controller.retireRehydratedRecoveryFor(USER);
+        };
+        for (const answer of [{ success: true }, { success: false, sessionNotFound: true as const }]) {
+            vi.mocked(deleteUnsavedSession).mockClear().mockResolvedValueOnce(false);
+            vi.mocked(completeSession).mockImplementationOnce(async () => { switchAccount(); return answer; });
+            await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'retryable', sessionId: SESSION });
+            expect(deleteUnsavedSession).toHaveBeenCalledTimes(answer.success ? 1 : 0);
+            expect(getRecoverableDraftForUser(USER)?.sessionId).toBe(SESSION);
+            setCurrentLogin(USER, 1);
+            expect(controller.rehydrateUnresolvedRecording(USER)).toBe(true);
+        }
+
+        vi.mocked(completeSession).mockImplementation(async (_id, options) => ({
+            // A never-saved row has no existing filler map. The real RPC rejects null, not measured zero.
+            success: options?.metrics?.fillerCounts != null,
+        }));
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
-        expect(completeSession).toHaveBeenCalledWith(SESSION, expect.objectContaining({ status: 'completed', duration: 92 }));
+        expect(completeSession).toHaveBeenCalledWith(SESSION, expect.objectContaining({
+            status: 'completed',
+            duration: 92,
+            metrics: expect.objectContaining({ fillerCounts: {} }),
+        }));
         expect(controller.pendingResolutionKind(), 'a settled retry leaves nothing pending').toBeNull();
     });
 
@@ -164,6 +215,21 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         // Resolve it (the user retried successfully), then let the next window elapse.
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
         expect(controller.isEngineSelectionLocked()).toBe(false);
+
+        // Another take's Discard settles just as the account changes: the next account's own recovery is left alone.
+        writeFinalizedDraft();
+        expect(controller.rehydrateUnresolvedRecording(USER)).toBe(true);
+        const slots = controller as unknown as { pendingFullSaveRetry: { sessionId: string } | null };
+        vi.mocked(deleteUnsavedSession).mockImplementationOnce(async () => {
+            setCurrentLogin('user-other', 2);
+            controller.retireRehydratedRecoveryFor(USER);
+            slots.pendingFullSaveRetry = { sessionId: 'sess-other' };
+            return true;
+        });
+        await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'discarded', sessionId: SESSION });
+        expect(slots.pendingFullSaveRetry?.sessionId).toBe('sess-other');
+        expect(getRecoverableDraftForUser(USER)).toBeNull();
+        slots.pendingFullSaveRetry = null;
 
         await vi.advanceTimersByTimeAsync(IDLE_RECLAMATION_MS + 1000);
         expect(fakeService.destroy, 'reclamation is deferred, never disabled').toHaveBeenCalledTimes(1);

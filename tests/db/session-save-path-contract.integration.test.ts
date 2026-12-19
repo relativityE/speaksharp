@@ -841,8 +841,8 @@ describe('ownership across users', () => {
 
     bindClient(transport, await newUser(db));
     const start = transport.requests.length;
-    expect(await completeSession(id, completion())).toEqual({ success: false });
-    expect(await completeSession(randomUUID(), completion())).toEqual({ success: false });
+    expect(await completeSession(id, completion())).toEqual({ success: false, sessionNotFound: true });
+    expect(await completeSession(randomUUID(), completion())).toEqual({ success: false, sessionNotFound: true });
     const refusal = {
       method: 'POST', path: '/rest/v1/rpc/complete_session_v2', status: 200,
       response: { success: false, error: 'session_not_found' },

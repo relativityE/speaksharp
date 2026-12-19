@@ -59,6 +59,8 @@ export interface UnresolvedRecoveryBannerProps {
  * rendered, focused, or invoked to "resolve" a metadata problem. The retry action reuses the same
  * controller primitive, but its label and status describe VERIFICATION, never saving.
  */
+const SAVE_UNCONFIRMED_ERROR = Symbol('save-unconfirmed');
+
 export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> = ({
     pendingResolutionKind,
     hasTranscriptText,
@@ -68,13 +70,14 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
 }) => {
     const [confirmDiscard, setConfirmDiscard] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<string | typeof SAVE_UNCONFIRMED_ERROR | null>(null);
     // Guards against a second submission even if a click lands before React re-renders the disabled state.
     const inFlight = React.useRef(false);
 
     if (!pendingResolutionKind) return null;
 
     const isAttributionOnly = pendingResolutionKind === 'attribution';
+    const isFullSave = pendingResolutionKind === 'full_save';
     // G5 (#1861): a discarded take (too short, or no speech) whose `failed` mark was not confirmed. Nothing was saved
     // and no transcript is kept; Try again re-runs only that mark. There is nothing else to discard, so no Discard.
     const isUnsettledDiscard = pendingResolutionKind === 'discard';
@@ -91,19 +94,21 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
         ? DISCARD_CONFIRMATION_COPY
         : DISCARD_CONFIRMATION_COPY_METRICS_ONLY;
 
+    // Retry Save may time out after the server accepted the take. Report uncertainty, not loss.
+    const fullSaveUnconfirmed = `We still couldn’t confirm that your recording was saved.${recoverableSuffix} You can retry.`;
     const message = busy
         ? 'Working…'
         : error
-            ? error
+            ? (error === SAVE_UNCONFIRMED_ERROR ? fullSaveUnconfirmed : error)
             : isUnsettledDiscard
                 ? 'Your last recording wasn’t saved, but we couldn’t finish clearing it.'
             : isAttributionOnly
-                ? 'Your transcript was saved. We could not verify which transcription method produced it.'
+                ? 'Your session was saved. We could not verify which transcription method produced it.'
                 // #1474 (Sam 6242612760): a full-save failure is an UNCONFIRMED outcome, not a known loss. A lost
                 // response after the server committed (RWT response-lost proved it) reads exactly like a lost request
                 // here, so the banner may only say what the client knows: it could not confirm the save. Retry Save is
                 // an idempotent replay either way.
-                : pendingResolutionKind === 'full_save'
+                : isFullSave
                     ? `We couldn’t confirm that your last recording was fully saved.${recoverableSuffix}`
                     : `Your last recording has not been saved yet.${recoverableSuffix}`;
 
@@ -121,10 +126,14 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
                             ? 'Clearing it failed again. You can try again.'
                             : isAttributionOnly
                             ? 'Verification failed again. You can retry.'
+                            : isFullSave
+                            ? SAVE_UNCONFIRMED_ERROR
                             : 'Saving failed again. You can retry.');
                     }
                 })
-                .catch(() => setError('Something went wrong. You can retry.'))
+                .catch(() => setError(isFullSave
+                    ? SAVE_UNCONFIRMED_ERROR
+                    : 'Something went wrong. You can retry.'))
                 .finally(done);
             return;
         }
@@ -164,7 +173,7 @@ export const UnresolvedRecoveryBanner: React.FC<UnresolvedRecoveryBannerProps> =
                     {isUnsettledDiscard ? 'Try again' : isAttributionOnly ? 'Retry verification' : 'Retry Save'}
                 </Button>
 
-                {/* Attribution-only: the transcript IS saved, so no discard affordance exists at all. */}
+                {/* Attribution-only: the session IS saved, so no discard affordance exists at all. */}
                 {isAttributionOnly || isUnsettledDiscard ? null : confirmDiscard ? (
                     <Button
                         type="button"

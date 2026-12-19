@@ -434,6 +434,10 @@ export type TranscriptState = (typeof TRANSCRIPT_STATES)[number];
 
 export interface CompleteSessionResult {
   success: boolean;
+  /** Only local validation can prove this completion was never sent. */
+  completionNotSent?: true;
+  /** The server holds no such session for this user, so no save of it can land. */
+  sessionNotFound?: true;
   /** Present only on success — the server's explicit outcome, never derived client-side. */
   transcriptOutcome?: TranscriptOutcome;
   transcriptState?: TranscriptState;
@@ -510,6 +514,7 @@ function sanitizeRpcErrorCode(error: unknown): string {
 function parseCompleteSessionV2 (raw: unknown, expectedStatus: string): CompleteSessionResult {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { success: false };
   const r = raw as Record<string, unknown>;
+  if (r.success === false && r.error === 'session_not_found') return { success: false, sessionNotFound: true };
   // Both flags are required and must be exactly true — not truthy.
   if (r.success !== true || r.session_saved !== true) return { success: false };
   // The typed outcome must be present and known. An unrecognised value means the server contract moved
@@ -579,7 +584,7 @@ export const completeSession = async (
     if (!v.ok) {
       // Log only the SANITIZED code — never the offending key/value (which could be smuggled prose).
       logger.error({ sessionId, code: v.code }, '[Supabase DB] 🏁 rejected invalid filler_counts at the persistence boundary');
-      return { success: false };
+      return { success: false, completionNotSent: true };
     }
   }
 
@@ -645,7 +650,7 @@ export const completeSession = async (
       { sessionId, receivedType: data === null ? 'null' : typeof data },
       '[Supabase DB] 🏁 Session completion returned an unusable result envelope',
     );
-    return { success: false };
+    return result;
   }
 
   // NO POST-COMPLETION PATCH — not even for 'failed'. The verified v2 transaction already wrote
@@ -697,6 +702,18 @@ export const deleteSession = async (sessionId: string): Promise<boolean> => {
     return false;
   }
   return true;
+};
+
+/** Deletes a session only while it is not saved. True only when the server confirms that it removed the row. */
+export const deleteUnsavedSession = async (sessionId: string): Promise<boolean> => {
+  const { data, error } = await getSupabaseClient()
+    .from('sessions')
+    .delete()
+    .eq('id', sessionId)
+    .neq('status', 'completed')
+    .select('id');
+  if (error) logger.error({ sessionId }, '[Supabase DB] Unsaved session was not deleted');
+  return !error && data?.length === 1;
 };
 
 /**

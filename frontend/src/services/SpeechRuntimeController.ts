@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import { currentLogin, publishConfirmedSave, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
+import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease } from './recordingLease';
 import { analyticsBuffer } from './AnalyticsBuffer';
 import { captureRecordingSubject, sanitizeRecordingSubject, type RecordingSubject } from './telemetry/recordingSubject';
@@ -49,7 +49,7 @@ import {
 } from '@/services/transcription/privateTelemetry';
 import { ATTRIBUTION_STATUS, type AttributionStatus } from '@/constants/attributionStatus';
 import { useReadinessStore } from '@/stores/useReadinessStore';
-import { saveSession, completeSession, heartbeatSession, checkpointSession, type CompleteSessionOptions } from '@/lib/storage';
+import { saveSession, completeSession, deleteUnsavedSession, heartbeatSession, checkpointSession, type CompleteSessionOptions } from '@/lib/storage';
 import { buildTakeCheckpoint, getMeasuringTake, setMeasuringTake, TAKE_CHECKPOINT_INTERVAL_MS } from '@/utils/takeCheckpoint';
 import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
@@ -527,6 +527,38 @@ export class FinalizationTimeoutError extends Error {
         super(`Finalization exceeded ${timeoutMs}ms`);
         this.name = 'FinalizationTimeoutError';
         this.timeoutMs = timeoutMs;
+    }
+}
+
+// The save acknowledgement has its own budget after decode. 30s gives the single
+// completion RPC time on a slow connection without leaving the page stuck indefinitely.
+// This isn't a decode limit, database cancellation, or a measured user latency target.
+const SAVE_CONFIRMATION_TIMEOUT_MS = 30_000;
+const ATTRIBUTION_CONFIRMATION_TIMEOUT_MS = 8_000;
+class SaveConfirmationUncertainError extends Error {
+    constructor(timedOut = true) {
+        super(timedOut ? 'SESSION_SAVE_CONFIRMATION_TIMEOUT' : 'SESSION_COMPLETION_FAILED');
+        this.name = 'SaveConfirmationUncertainError';
+    }
+}
+
+async function completeSessionWithinConfirmationBudget(
+    sessionId: string,
+    options: CompleteSessionOptions,
+): Promise<Awaited<ReturnType<typeof completeSession>> | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>(resolve => {
+        timer = setTimeout(() => resolve(null), SAVE_CONFIRMATION_TIMEOUT_MS);
+    });
+    try {
+        // A timeout says nothing about commit. The late promise has no controller continuation;
+        // Retry Save replays the same session's idempotent completion, not a new recording.
+        return await Promise.race([
+            completeSession(sessionId, options).catch((): Awaited<ReturnType<typeof completeSession>> => ({ success: false })),
+            deadline,
+        ]);
+    } finally {
+        clearTimeout(timer);
     }
 }
 
@@ -1320,6 +1352,8 @@ export class SpeechRuntimeController {
         initialSave?: { userId: string; recordingId: string; mode: string; engineVersion?: string; modelName?: string; deviceType?: string };
         // A live retry replays the exact completion payload. A rehydrated retry has no transcript.
         completeArgs: CompleteSessionOptions & { status: 'completed' };
+        /** A draft from before drafts named their product (#1541) may name a row older than the #1476 write fence. */
+        mayPredateWriteFence?: true;
         // The original Stop page's receiver, never a new page attached on Retry. It owns its own
         // lifetime fence. No transcript copy is kept here, and durable recovery never gets a receiver.
         localReview?: {
@@ -1596,8 +1630,8 @@ export class SpeechRuntimeController {
 
     /**
      * #1033 (item 2/3) unified Retry Save — re-runs the ACTUAL failed op for the last unresolved recording:
-     *  - a FULL-SAVE failure re-runs completeSession THEN the attribution write (the transcript row was never
-     *    persisted); only when BOTH succeed is the recording resolved and the lock released.
+     *  - a FULL-SAVE failure re-runs completeSession THEN the attribution write (the original save was not confirmed);
+     *    only when BOTH succeed is the recording resolved and the lock released.
      *  - an ATTRIBUTION-only failure re-runs just the attribution write (transcript already persisted).
      * Same session id throughout (never a duplicate). Idempotent: returns true when nothing is pending.
      * Session-safe compare-and-clear: only clears the slot it actually resolved.
@@ -1701,12 +1735,13 @@ export class SpeechRuntimeController {
                         });
                     }
                 }
-                const completion = await completeSession(targetSessionId, fullSave.completeArgs);
+                const completion = await completeSessionWithinConfirmationBudget(targetSessionId, fullSave.completeArgs);
                 if (!completion?.success) return false;
                 // #1161: attribution via the trusted server producer. null = transient → stay retryable.
                 const attrRes = await this.attestSessionEngine(targetSessionId, fullSave.attributionEvidence);
-                if (attrRes === null) return false;
-                this.emitAttributionReceipt(fullSave.subject, attrRes.attributed, 'retry_full_save');
+                if (attrRes !== null) {
+                    this.emitAttributionReceipt(fullSave.subject, attrRes.attributed, 'retry_full_save');
+                }
                 // #1306 Step 3: the retry's separate metrics PATCH is REMOVED for the same reason as the
                 // normal path — v2 wrote every retained metric in the SAME transaction as the transcript and
                 // retention, so its acceptance above already proves they landed. #1265's concern (a completed
@@ -1720,15 +1755,26 @@ export class SpeechRuntimeController {
                 // makes that near-impossible); never clear a different session's unresolved work.
                 if (this.pendingFullSaveRetry?.sessionId === targetSessionId) {
                     const progressContext = fullSave.progressContext ?? { mode: 'unknown' as const };
-                    await this.completeProgressForRecording(
-                        progressContext,
-                        targetSessionId,
-                        attrRes.attributed ? ATTRIBUTION_STATUS.VERIFIED : ATTRIBUTION_STATUS.UNVERIFIED,
-                        metricsPersisted,
-                        // #1431 P1 — was `() => true` on the same "current by definition" reasoning.
-                        retryStillOwnsSharedState,
-                    );
-                    this.retireObjectiveBriefAfterSettlement(progressContext, retryStillOwnsSharedState);
+                    if (attrRes !== null) {
+                        await this.completeProgressForRecording(
+                            progressContext,
+                            targetSessionId,
+                            attrRes.attributed ? ATTRIBUTION_STATUS.VERIFIED : ATTRIBUTION_STATUS.UNVERIFIED,
+                            metricsPersisted,
+                            retryStillOwnsSharedState,
+                        );
+                        this.retireObjectiveBriefAfterSettlement(progressContext, retryStillOwnsSharedState);
+                    } else {
+                        // The completion succeeded. Further retries must only verify the same take.
+                        if (this.pendingAttributionRetry && this.pendingAttributionRetry.sessionId !== targetSessionId) return false;
+                        this.pendingAttributionRetry = {
+                            sessionId: targetSessionId,
+                            evidence: fullSave.attributionEvidence,
+                            subject: fullSave.subject,
+                            progressContext,
+                            progressMetrics: { payload: fullSave.progressMetrics?.payload ?? null, persisted: metricsPersisted },
+                        };
+                    }
                     // #1433 RETURN `5636795476` — SETTLE FIRST, THEN RESOLVE. The slot and the lock stay authoritative through
                     // the awaited Progress evaluation and the owner-fenced brief retirement above; only then is the slot
                     // cleared, the saved marker published and the recording unlocked. Unlocking first let Navigation apply
@@ -1738,7 +1784,7 @@ export class SpeechRuntimeController {
                         // Slots are this retry's own bookkeeping and clear either way; only the SHARED
                         // publications are fenced, so a superseded retry still finishes its own work.
                         this.pendingFullSaveRetry = null;
-                        if (this.pendingAttributionRetry?.sessionId === targetSessionId) this.pendingAttributionRetry = null;
+                        if (attrRes !== null && this.pendingAttributionRetry?.sessionId === targetSessionId) this.pendingAttributionRetry = null;
                         // #1258 RWT round 2 C — the take is saved, so its finalized recovery draft is spent, exactly as a
                         // first-pass save clears it. Left behind, it told the person "Your last session finished but was
                         // not saved" over the very review of the take that had just been saved. Scoped to THIS session's
@@ -1754,13 +1800,9 @@ export class SpeechRuntimeController {
                                 '[controller] recovered save: recovery draft could not be read for cleanup — kept, settlement continues (#1258)');
                         }
                         this.publishIfStopOwner(retryAuthority, retryToken, 'retry_full_save_settlement', () => {
-                        this.markRecordingResolved();
-                        // #1403 RETURN: a recovered FULL-SAVE failure had no persistence marker at all, because
-                        // the original failure never published one — correctly, since nothing was durable then.
-                        // After recovery the row exists, the transcript is persisted and attribution is terminal,
-                        // so the marker is published here and only here: both the completion and the attestation
-                        // above have already succeeded, and both retry slots are cleared, so the status derives
-                        // as `saved`. Without this the observer never records `stop-save` for a recovered take.
+                        if (attrRes !== null) this.markRecordingResolved();
+                        else this.publishLockState(); // Still locked, but only verification may be retried.
+                        // A confirmed completion is saved even while attribution remains pending.
                         this.updateSessionPersisted(true, {
                             sessionId: targetSessionId,
                             mode: fullSave.progressContext?.mode ?? null,
@@ -2011,6 +2053,10 @@ export class SpeechRuntimeController {
     public async discardUnresolvedRecording(): Promise<{ outcome: 'discarded' | 'retryable'; sessionId: string | null }> {
         const sessionId = this.pendingFullSaveRetry?.sessionId ?? this.pendingAttributionRetry?.sessionId
             ?? this.pendingDiscardSettlement?.sessionId ?? this.sessionId ?? null;
+        // An unconfirmed save may still reach the server. The database decides the race (#1476 write fence): once this
+        // `failed` mark lands, a late completion is refused; if the completion landed first, the mark is refused below.
+        // While a retry is still creating the take's row there is nothing to mark, so Discard waits for its answer.
+        if (this.retrySettlement && this.pendingFullSaveRetry && !sessionId) return { outcome: 'retryable', sessionId };
         // #1433 RETURN `5636795476` item 1 — a confirmed discard is the terminal settlement of the take whose Focus
         // Points brief was kept through recovery. The context and authority are captured before the await and the
         // retirement is fenced after it, like every other shared write.
@@ -2018,6 +2064,14 @@ export class SpeechRuntimeController {
         const discardSlot = this.pendingDiscardSettlement;
         const discardAuthority = this.captureStopAuthority(this.lifecycleVersion, this.service, sessionId);
         const discardToken = { cancelled: false, version: discardAuthority.lifecycleVersion };
+        // The account can change while the server answers, and that retires or replaces the slots below. What this take
+        // needs, and whose it is, are therefore fixed here, before the first await.
+        const mayPredateWriteFence = this.pendingFullSaveRetry?.mayPredateWriteFence === true;
+        const epoch = authEpoch();
+        const rehydratedFor = this.rehydratedFor;
+        const ownerUnchanged = () => authEpoch() === epoch && this.rehydratedFor === rehydratedFor;
+        // Under another login the server cannot see this row, so its "not found" would prove nothing.
+        if (mayPredateWriteFence && currentOwnerId() !== rehydratedFor) return { outcome: 'retryable', sessionId };
 
         if (sessionId) {
             let marked = false;
@@ -2027,6 +2081,11 @@ export class SpeechRuntimeController {
                     reason: 'User discarded an unsaved recording after a save/attribution failure.',
                 });
                 marked = Boolean(res?.success);
+                // Nothing refuses a late save of a row older than the fence, even after a reload. Deleting the unsaved row
+                // does; a row whose save landed first is kept and stays retryable.
+                if (mayPredateWriteFence) {
+                    marked = marked ? await deleteUnsavedSession(sessionId) : res?.sessionNotFound === true && ownerUnchanged();
+                }
             } catch (e) {
                 logger.warn({ e, sessionId }, '[controller] discard: marking the session failed threw (#1033 6)');
                 marked = false;
@@ -2043,9 +2102,13 @@ export class SpeechRuntimeController {
             clearSessionRecoveryDraft();
         }
 
+        if (discardSlot && sessionId === discardSlot.sessionId) clearUnsettledDiscardRecord(discardSlot.ownerId, discardSlot.sessionId);
+        // This take is settled on the server. The shared state now belongs to another account or take: leave it alone.
+        const heldByAnotherTake = [this.pendingFullSaveRetry, this.pendingAttributionRetry, this.pendingDiscardSettlement]
+            .some(slot => slot && slot.sessionId !== sessionId);
+        if (!ownerUnchanged() || heldByAnotherTake) return { outcome: 'discarded', sessionId };
         this.pendingFullSaveRetry = null;
         this.pendingAttributionRetry = null;
-        if (discardSlot && sessionId === discardSlot.sessionId) clearUnsettledDiscardRecord(discardSlot.ownerId, discardSlot.sessionId);
         if (discardSlot && this.pendingDiscardSettlement === discardSlot) this.retireDiscardWarning(discardSlot);
         this.pendingDiscardSettlement = null;
         this.retireObjectiveBriefAfterSettlement(recoveryContext, () => this.stopStillOwnsSharedState(discardAuthority, discardToken));
@@ -2082,6 +2145,7 @@ export class SpeechRuntimeController {
                     pauseMetrics: draft.metrics.pauseMetrics ?? null,
                 },
             },
+            ...(draft.product ? {} : { mayPredateWriteFence: true as const }),
             attributionEvidence: null,  // #1161: rehydrated recording has no trusted identity → no authority
             subject: draft.subject ?? null,
             // The recovery draft carries no objective brief linkage. Missing mode context fails closed instead
@@ -2294,8 +2358,19 @@ export class SpeechRuntimeController {
         const body = evidence
             ? { sessionId, runtimeEvidence: evidence }
             : { op: 'resolve_unattributed', sessionId };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<null>(resolve => {
+            timer = setTimeout(() => resolve(null), ATTRIBUTION_CONFIRMATION_TIMEOUT_MS);
+        });
         try {
-            const { data, error } = await getSupabaseClient().functions.invoke('attest-session-engine', { body });
+            const result = await Promise.race([
+                getSupabaseClient().functions.invoke('attest-session-engine', { body }),
+                deadline,
+            ]);
+            // A missing verification response does not undo the acknowledged save.
+            // No continuation from a late response may mutate this controller.
+            if (result === null) return null;
+            const { data, error } = result;
             if (error) {
                 const status = (error as { context?: { status?: number } })?.context?.status;
                 // 4xx = the server definitively rejected this request → terminal, not retryable.
@@ -2305,6 +2380,8 @@ export class SpeechRuntimeController {
             return { attributed: Boolean((data as { attributed?: boolean } | null)?.attributed) };
         } catch {
             return null;   // network failure → retryable
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -6485,14 +6562,20 @@ export class SpeechRuntimeController {
                                 clarity_score: clarityScore,
                                 next_action_signal: finalNextAction,
                             };
-                            const completion = await completeSession(sessionId, completeArgs);
-                            if (!completion.success) {
-                                // #1033 (item 2/3): the durable FULL SAVE failed — the transcript row is NOT
-                                // persisted (a strictly worse state than an attribution-only miss). Keep the
+                            const completion = await completeSessionWithinConfirmationBudget(sessionId, completeArgs);
+                            if (!completion?.success) {
+                                // #1033 (item 2/3): durable FULL SAVE is not confirmed. It may already
+                                // have committed if the response was lost or unusable. Keep the
                                 // recording locked (recordingStartedUnresolved stays true from RECORDING) and
                                 // stash a FULL-SAVE retry so Retry Save re-runs the ACTUAL failed op
                                 // (completeSession + attribution), not just the attribution write. The recovery
                                 // draft remains content-free. Never overwrite a different session's retry.
+                                const uncertain = completion?.completionNotSent !== true;
+                                if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token)) {
+                                    // The old operation can settle server-side; do not re-arm a recovery
+                                    // slot after reset or write failed over the unconfirmed completion.
+                                    throw new SaveConfirmationUncertainError(completion === null);
+                                }
                                 if (!this.pendingFullSaveRetry || this.pendingFullSaveRetry.sessionId === sessionId) {
                                     this.pendingFullSaveRetry = {
                                         sessionId,
@@ -6509,7 +6592,7 @@ export class SpeechRuntimeController {
                                 } else {
                                     logger.error({ existing: this.pendingFullSaveRetry.sessionId, sessionId }, '[controller] full-save retry slot held by another session — failing closed, not overwriting (#1033)');
                                 }
-                                throw new Error('SESSION_COMPLETION_FAILED');
+                                throw uncertain ? new SaveConfirmationUncertainError(completion === null) : new Error('SESSION_COMPLETION_FAILED');
                             }
                             // #1033: persist the finalizing engine identity + attribution_status in ONE
                             // atomic update. The row was created 'pending' (DB default); a VERIFIED tuple
@@ -6986,7 +7069,8 @@ export class SpeechRuntimeController {
                         liveGeneration: this.serviceGeneration,
                         tokenCancelled: token.cancelled,
                     });
-                    if (stopAuthority.sessionId && !this.holdsRecoverableSave(stopAuthority.sessionId)) {
+                    if (!(err instanceof SaveConfirmationUncertainError)
+                        && stopAuthority.sessionId && !this.holdsRecoverableSave(stopAuthority.sessionId)) {
                         completeSession(stopAuthority.sessionId, {
                             status: 'failed',
                             reason: `Stop recording failed: ${(err as Error).message}`,
@@ -7000,8 +7084,9 @@ export class SpeechRuntimeController {
                 }
 
                 const hasRecoveryDraftSignal = this.getStoreTranscriptLength() > 0;
-                // #1258: a failed SAVE armed Retry Save for this session; marking it `failed` would close it for good.
-                if (this.sessionId && !this.holdsRecoverableSave(this.sessionId)) {
+                // #1258: marking a recoverable or unconfirmed save failed would close it for good.
+                if (!(err instanceof SaveConfirmationUncertainError)
+                    && this.sessionId && !this.holdsRecoverableSave(this.sessionId)) {
                     completeSession(this.sessionId, {
                         status: 'failed',
                         reason: `Stop recording failed: ${(err as Error).message}`
@@ -7042,6 +7127,14 @@ export class SpeechRuntimeController {
                         detail: hasRecoveryDraftSignal
                             ? 'The transcript from this recording was not saved. You can record again.'
                             : 'You can record again.',
+                    });
+                } else if (err instanceof SaveConfirmationUncertainError) {
+                    useSessionStore.getState().setSTTStatus({
+                        type: 'warning',
+                        message: 'We couldn’t confirm your session was saved.',
+                        detail: this.holdsRecoverableSave(this.sessionId)
+                            ? 'Use Retry Save to confirm this recording.'
+                            : undefined,
                     });
                 } else if (hasRecoveryDraftSignal && this.holdsRecoverableSave(this.sessionId)) {
                     // A save really failed: a finalized draft and Retry Save exist for this session.

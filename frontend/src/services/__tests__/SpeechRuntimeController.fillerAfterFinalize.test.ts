@@ -14,6 +14,16 @@ import { ITranscriptionService } from '../../hooks/useSpeechRecognition/useTrans
 import { completeSession } from '../../lib/storage';
 import { countFillerWords } from '../../utils/fillerWordUtils';
 
+// This suite injects its engine. Newer Vite refuses the unused WASM URL assets when dependencies
+// are linked from outside the isolated test-evidence checkout, so do not load them.
+vi.mock('../transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
 vi.mock('../../lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ session: { id: 'test-sess' }, usageExceeded: false }),
@@ -196,21 +206,29 @@ describe('#1258 — the saved filler count is finalized like the transcript', ()
             await expect(controller.retryRecordingSave()).resolves.toBe(false);
             expect(receive).not.toHaveBeenCalled();
 
-            // Even a confirmed completion is not a completed review while attribution is uncertain.
-            vi.mocked(completeSession).mockResolvedValueOnce({ success: true, transcriptOutcome: 'not_provided' });
-            attest.mockResolvedValueOnce(null);
-            await expect(controller.retryRecordingSave()).resolves.toBe(false);
-            expect(receive).not.toHaveBeenCalled();
-
+            // Persistence and engine attribution are separate. The durable save may open its own
+            // review, but the attribution retry must never persist or deliver the transcript again.
             fixture.currentRecordingId = recording === 'same-take' ? recordingId : 'different-take';
             fixture.capturedUserId = owner;
             vi.mocked(completeSession).mockResolvedValueOnce({ success: true, transcriptOutcome });
+            attest.mockResolvedValueOnce(null);
             await expect(controller.retryRecordingSave()).resolves.toBe(true);
-            expect(useSessionStore.getState().recoveredSaveSessionId).toBe('test-sess');
+            expect(useSessionStore.getState()).toMatchObject({
+                sessionSaved: true,
+                pendingResolutionKind: 'attribution',
+                recoveredSaveSessionId: 'test-sess',
+            });
             expect(useSessionStore.getState().transcript.transcript).toBe('');
-            expect(receive.mock.calls).toEqual(expected ? [[{
+            const expectedReview = expected ? [[{
                 recordingId, sessionId: 'test-sess', ownerId: 'test-user', text,
-            }]] : []);
+            }]] : [];
+            expect(receive.mock.calls).toEqual(expectedReview);
+
+            expect(completeSession).toHaveBeenCalledTimes(3);
+            await expect(controller.retryRecordingSave()).resolves.toBe(true);
+            expect(completeSession).toHaveBeenCalledTimes(3);
+            expect(controller.pendingResolutionKind()).toBeNull();
+            expect(receive.mock.calls).toEqual(expectedReview);
         } finally {
             attest.mockRestore();
             fixture.capturedUserId = null;

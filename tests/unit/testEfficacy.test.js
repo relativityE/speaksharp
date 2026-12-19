@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TEST_EFFICACY_CONTRACTS, qualifyEfficacyPhase as qualifyRawPhase } from '../../scripts/lib/softwareQualityEvidenceQualification.mjs';
 import EfficacyReporter, { canonicalPath, runtimeIdentity } from '../../scripts/efficacy-reporter.mjs';
-import { mutateBytes, dependencyPaths, selectContracts, runTestEfficacy, runVitestExecution, cleanupOwnedCopy, drainOwnedPhase, initializeCopyRepository } from '../../scripts/run-test-efficacy.mjs';
+import { mutateBytes, dependencyPaths, selectContracts, runTestEfficacy, runVitestExecution, cleanupOwnedCopy, drainOwnedPhase, initializeCopyRepository, uncollectedFileFailures } from '../../scripts/run-test-efficacy.mjs';
 import {executionContext,validateVitestExecution,validateVitestBatches} from '../../scripts/lib/testExecutionEvidence.mjs';
 import {randomUUID} from 'node:crypto';
 
@@ -175,6 +175,22 @@ test('rejects survival, wrong casualty, setup failure, crash and generic timeout
     report.testResults[0].assertionResults[0].failureMessages = [message];
     assert.throws(() => qualifyEfficacyPhase(report, { status: 1 }, options));
   }
+  // A file that collected nothing is published only as a fixed label; none of its message may appear, whatever it says.
+  const uncollected = message => ({ testResults: [{ name: '/copy/a.test.ts', status: 'failed', message, assertionResults: [] }] });
+  for (const [message, label] of [
+    ['[vitest-worker]: Timeout calling "fetch" with "private-text"', 'worker-rpc-timeout:fetch'],
+    ['[vitest-worker]: Timeout calling "private-text"', 'worker-rpc-timeout'],
+    ['Denied ID /private-text/a.wasm?url', 'asset-access-denied'],
+    ['Cannot find module private-text', 'module-not-found'],
+    ['TypeError: private-text', 'runtime-error'],
+    ['private-text\nprivate-second-line', 'other'],
+  ]) {
+    const published = uncollectedFileFailures(uncollected(message));
+    assert.deepEqual(published, [label]);
+    assert.doesNotMatch(JSON.stringify(published), /private|copy/);
+  }
+  assert.deepEqual(uncollectedFileFailures(null), ['no-report']);
+  assert.deepEqual(uncollectedFileFailures(killedReport()), []);
 });
 
 test('ordinary assertion stacks and expected timeout text are not infrastructure timeouts', () => {
@@ -701,7 +717,12 @@ if (process.env.GITHUB_ACTIONS === 'true' || process.env.TEST_EFFICACY_REAL_RUNT
             assert.doesNotMatch(error.cause.message,/NOT RUN|Unsupported|anchor|Source changed/);
             assert.equal(error.diagnostics.error,null,'generic timeout/spawn error is not the intended negative');
             const detail=JSON.stringify(error.diagnostics);
-            if(scenario==='import') assert.match(detail,/missing-setup-dependency/);
+            if(scenario==='import') {
+              assert.match(detail,/missing-setup-dependency/);
+              // Nothing was collected, so the published error itself must say why, using a fixed label only.
+              assert.equal(error.processExit.outcomes,0);
+              assert.deepEqual(error.processExit.fileFailures,['module-not-found']);
+            }
             else if(scenario==='unhandled') assert.match(detail,/adversarial unhandled/);
             else if(scenario==='interruption') {
               assertWorkerInterruption(error.diagnostics);

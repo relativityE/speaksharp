@@ -14,6 +14,17 @@ import { markCompletionStage, __resetCompletionStagesForTests } from '../telemet
 import { beginJourney, beginRecordingAttempt, __resetJourneyIdentityForTests } from '../telemetry/journeyIdentity';
 import { MIC_BLOCKED_MESSAGE } from '@/lib/micAccessErrors';
 
+// This controller suite injects its decoder. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('posthog-js', () => ({ default: { capture: vi.fn(), identify: vi.fn(), reset: vi.fn(), reloadFeatureFlags: vi.fn() } }));
 
 // Mock Dependencies
@@ -1731,7 +1742,10 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         vi.mocked(storage.saveSession).mockClear();
         vi.mocked(storage.completeSession).mockClear();
         vi.mocked(storage.updateSession).mockClear();
-        vi.mocked(storage.saveSession).mockResolvedValue({ status: 'saved', session: { id: 'new-row-1' } } as never);
+        let rowCreated!: () => void;
+        vi.mocked(storage.saveSession).mockImplementationOnce(() => new Promise(resolve => {
+            rowCreated = () => resolve({ status: 'saved', session: { id: 'new-row-1' } } as never);
+        }));
         vi.mocked(storage.completeSession).mockResolvedValue({ success: true });
         vi.mocked(storage.updateSession).mockResolvedValue({ success: true });
         attestInvoke.mockClear();
@@ -1745,7 +1759,12 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         setUnresolved(true);
         setPrivateTelemetryContext({ session_id: 'prior-recording' });
         expect(controller.pendingResolutionKind()).toBe('initial_save');
-        await expect((controller as unknown as { retryRecordingSave: () => Promise<boolean> }).retryRecordingSave()).resolves.toBe(true);
+        const retry = controller.retryRecordingSave();
+        // A Discard while that row is being created must not clear locally: the row would then be saved anyway.
+        await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'retryable', sessionId: null });
+        expect(controller.pendingResolutionKind()).toBe('initial_save');
+        rowCreated();
+        await expect(retry).resolves.toBe(true);
         // created ONCE, with the recording id as the idempotency key → no duplicate session
         expect(storage.saveSession).toHaveBeenCalledTimes(1);
         expect(vi.mocked(storage.saveSession).mock.calls[0][3]).toBe('rec-idem-1');

@@ -113,9 +113,10 @@ function sanitizeMetrics(m: RecoveryMetrics | null | undefined): RecoveryMetrics
   if (num(m.wpm) !== undefined) out.wpm = num(m.wpm);
   // #1306 P1: filler counts must satisfy the APPROVED-key / non-negative-integer / whole-map-fail-closed
   // contract (identical to the DB firewall + persisted reader). An unknown/prose key or bad value drops the
-  // entire map (readPersistedFillerCounts → null), never a partial map. `{}` (measured zero) is omitted here.
+  // entire map (readPersistedFillerCounts → null), never a partial map. Preserve measured zero (`{}`):
+  // the completion RPC distinguishes it from missing measurements on Retry Save after reload.
   const fillers = readPersistedFillerCounts(m.fillerCounts);
-  if (fillers && Object.keys(fillers).length) out.fillerCounts = fillers;
+  if (fillers !== null) out.fillerCounts = fillers;
   const pauses = sanitizePauseMetrics(m.pauseMetrics);
   if (pauses) out.pauseMetrics = pauses;
   return out;

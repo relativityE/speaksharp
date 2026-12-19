@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SupabaseClient } from '@supabase/supabase-js';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
-import { getSessionHistory, getSessionById, saveSession, deleteSession, exportData, completeSession, TRANSCRIPT_OUTCOMES, resolveTranscriptView } from '../storage';
+import { getSessionHistory, getSessionById, saveSession, deleteSession, deleteUnsavedSession, exportData, completeSession, TRANSCRIPT_OUTCOMES, resolveTranscriptView } from '../storage';
 import { getSupabaseClient } from '../supabaseClient';
 import logger from '../logger';
 import { UserProfile } from '@/types/user';
@@ -253,6 +253,15 @@ describe('storage.ts', () => {
             const result = await deleteSession('session1');
             expect(result).toBe(true);
             expect(mockSupabase.from).toHaveBeenCalledWith('sessions');
+
+            // Discard's delete spares a saved row, and is confirmed only by the row the server returns.
+            const select = vi.fn().mockResolvedValueOnce({ data: [{ id: 'session1' }], error: null })
+                .mockResolvedValueOnce({ data: [], error: null });
+            const neq = vi.fn().mockReturnValue({ select });
+            mockDelete.mockReturnValue({ eq: vi.fn().mockReturnValue({ neq }) });
+            await expect(deleteUnsavedSession('session1')).resolves.toBe(true);
+            await expect(deleteUnsavedSession('session1')).resolves.toBe(false);
+            expect(neq).toHaveBeenCalledWith('status', 'completed');
         });
 
         it('should return false and log error on failure', async () => {
@@ -542,6 +551,12 @@ describe('storage.ts', () => {
             await completeSession('s1', completedOptions);
             const logged = JSON.stringify(vi.mocked(logger.error).mock.calls);
             expect(logged).not.toContain('SHOULD_NOT_APPEAR');
+
+            // Only the server's own "no such session" is reported, as a closed flag, so a Discard can settle.
+            mockSupabase.rpc.mockResolvedValue({ data: { success: false, error: 'session_not_found' }, error: null });
+            expect(await completeSession('s1', completedOptions)).toEqual({ success: false, sessionNotFound: true });
+            mockSupabase.rpc.mockResolvedValue({ data: { success: false, error: 'trial_expired' }, error: null });
+            expect(await completeSession('s1', completedOptions)).toEqual({ success: false });
         });
     });
 

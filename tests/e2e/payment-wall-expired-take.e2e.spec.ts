@@ -84,8 +84,8 @@ const REFUSED_SAVE_DIAGNOSTICS = {
   // The storage boundary rejects the { success: false, error: 'trial_expired' } envelope (logs its type only).
   unusableEnvelope: /^\{sessionId: session-[^,}]+, receivedType: object\} \[Supabase DB\] 🏁 Session completion returned an unusable result envelope$/,
   // The failed Stop, once: the controller's catch and the page's stop handler.
-  stopErrorCaught: /^\{err: Error: SESSION_COMPLETION_FAILED[\s\S]*\} \[DEBUG-STOP\] ERROR caught$/,
-  lifecycleStopError: /^\{err: Error: SESSION_COMPLETION_FAILED[\s\S]*\} \[useSessionLifecycle\] Error stopping recording$/,
+  stopErrorCaught: /^\{err: SaveConfirmationUncertainError: SESSION_COMPLETION_FAILED[\s\S]*\} \[DEBUG-STOP\] ERROR caught$/,
+  lifecycleStopError: /^\{err: SaveConfirmationUncertainError: SESSION_COMPLETION_FAILED[\s\S]*\} \[useSessionLifecycle\] Error stopping recording$/,
 } as const;
 type RefusedSaveCounts = Record<keyof typeof REFUSED_SAVE_DIAGNOSTICS, number>;
 
