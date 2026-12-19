@@ -384,7 +384,20 @@ describe('#1304 the authoritative benchmark specs use CURRENT controls only', ()
         const source = sourceWithoutComments(relPath);
         expect(source, `${relPath} must not import the legacy scorer by path`).not.toMatch(/from ['"][^'"]*\/lib\/wer['"]/);
         expect(source, `${relPath} must not call calculateWordErrorRate`).not.toMatch(/\bcalculateWordErrorRate\b/);
-        expect(source, `${relPath} must score through the certified wordErrorRate`).toMatch(/\bwordErrorRate\b/);
+        const helper = sourceWithoutComments('tests/fixtures/stt-isomorphic/washington-speeches.ts');
+        const scoringRoute = relPath === 'tests/live/private-longform-timing.live.spec.ts'
+            ? [
+                [source, "import { WASHINGTON_01, washingtonLongformEvidence } from '../fixtures/stt-isomorphic/washington-speeches'"],
+                [source, 'const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave)'],
+                [helper, "import { wordErrorRate } from '../../evidence/werMetric'"],
+                [helper, "import { normalizeOfficialTrackA } from '../../evidence/normalization/officialNormalizer'"],
+                [helper, 'const words = normalizeOfficialTrackA(text)'],
+                [helper, "score: wordErrorRate(WASHINGTON_01.transcript, text, { track: 'track_a' })"],
+            ] as const
+            : [[source, /\bwordErrorRate\b/]] as const;
+        for (const [scoringSource, required] of scoringRoute) {
+            expect(scoringSource, `${relPath} must score through the certified route: ${String(required)}`).toMatch(required);
+        }
         // A spec-local normalizer is a SECOND ruler, free to drift from the certified one.
         expect(source, `${relPath} must not define its own normalizer`).not.toMatch(/\bnormalizeForWer\b/);
     });
