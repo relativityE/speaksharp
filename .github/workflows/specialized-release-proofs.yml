@@ -93,7 +93,7 @@ jobs:
       cancel-in-progress: true
     environment: trusted-main-credentials
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       # #1151 P1.5(new): default-branch authority — a selectable feature-branch workflow must NEVER become
       # production-proof authority. Fail closed (exit 1, not a silent skip) unless dispatched from main.
