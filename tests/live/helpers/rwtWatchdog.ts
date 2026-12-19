@@ -910,7 +910,7 @@ export class JourneyWatchdog {
         const unprovenPages = provenance.filter((p) => !p.proven).length;
         const unattributedRequests = provenance.reduce((n, p) => n + p.unattributed, 0);
         const provenanceConflicts = provenance.reduce((n, p) => n + p.conflicts, 0);
-        // Codex P1 r4314310162: a Blob beacon's body is exposed to neither Playwright nor CDP, so a watched page's blind beacon
+        // Codex P1 r4314310162: a body neither Playwright nor the page's CDP session stated stays blind, so a watched page's blind beacon
         // in this window may carry a fatal signal nobody can read. Without received evidence settling it, no clean verdict.
         const blindBeacons = (this.o.tap.blindSent ?? []).filter((b) => this.watchedPages.has(b.page) && b.at >= this.started).length;
         const observation = {
