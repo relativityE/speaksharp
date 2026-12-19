@@ -161,6 +161,22 @@ test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 res
     }
     // NOT_SET (HOLD) publishes the timeline without a class; one malformed step drops the whole timeline; PASS publishes nothing.
     assert.deepEqual((await run('HOLD',{traceA:trace})).diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'HOLD',timeline:clean}]);
+    // J6 (run 50514741032): a HOLD names which of G0's own waits ran out, from the closed set only; never on a FAIL or PASS, never on another row.
+    for(const [wait,published] of [['g0-body-timeout',true],['g0-settle-timeout',true],['g0-page-read-timeout',true],['g0-handoff-not-ready',false],['body_timeout',false],[PLANTED[2],false]]){
+        const held=await run('HOLD',{g0Wait:wait});
+        assert.deepEqual(held.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'HOLD',...(published?{kind:wait}:{})}]);
+        assert.deepEqual((await run('FAIL',{g0Wait:wait})).diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL'}]);
+        assert.equal('diagnostics' in (await run('PASS',{g0Wait:wait})),false);
+        const other=publishOrdinary(await executed(t,'J6',[{step:'another device is refused at the app boundary',verdict:'HOLD',detail:PLANTED[0],evidence:{g0Wait:wait}}],
+            {meta:{oneInstance:'STRICT_ENFORCED'}}),'J6');
+        assert.deepEqual(other.diagnostics.byOwner.J6.notPassing,[{id:'other-device-refused',verdict:'HOLD'}]);
+        // The publisher checks for itself: a kind planted past the reader, on this row or another, is dropped the same way.
+        const planted=publishOrdinary({admitted:true,executed:true,stop:null,legs:{J6:{outcome:'HOLD'}},suites:[{suite:'one-instance-strict',assertions:[
+            {assertion:g0,verdict:'HOLD',failureKind:wait},{assertion:'another device is refused at the app boundary',verdict:'HOLD',failureKind:wait}]}]},'J6');
+        assert.deepEqual(planted.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'HOLD',...(published?{kind:wait}:{})},
+            {id:'other-device-refused',verdict:'HOLD'}]);
+        assert.doesNotMatch(JSON.stringify([held,other,planted]),new RegExp(PLANTED.map(p=>p.slice(0,8)).join('|')+'|g0Wait|body_timeout'));
+    }
     // Redaction is all-or-nothing: a free word, an extra part or a planted value in any kept step drops the whole timeline.
     for(const bad of [trace+','+enc({...step(1),login:PLANTED[3]}),trace+',open:200:true:first:new:'+PLANTED[1],trace+',open:2000:true:first:new',
         [{...step(0)}]]){

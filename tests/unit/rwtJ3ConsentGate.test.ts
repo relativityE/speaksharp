@@ -279,8 +279,8 @@ describe('J3 privacy row: written once by the gate after a fresh readback', () =
     });
     it('an unsettled Practice prompt is recorded HOLD with its reason (the journey\'s row-8 catch)', () => {
         const receipt = new RwtReceipt('focus-points-partial');
-        j3ConsentRowRecorder(receipt, () => settled('save_on_coaching_on', 'unknown'))('HOLD', 'not settled', { reason: 'prompt_not_shown', mode: 'save_on_coaching_on' });
-        expect(receipt.rows.filter((r) => r.step === J3_PRIVACY_ROW)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ reason: 'prompt_not_shown' }) })]);
+        j3ConsentRowRecorder(receipt, () => settled('save_on_coaching_on', 'unknown'))('HOLD', 'not settled', { reason: 'prompt_absent', mode: 'save_on_coaching_on' });
+        expect(receipt.rows.filter((r) => r.step === J3_PRIVACY_ROW)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ reason: 'prompt_absent' }) })]);
     });
 });
 

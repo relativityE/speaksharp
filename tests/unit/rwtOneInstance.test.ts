@@ -11,7 +11,7 @@ import {
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
-    captureG0Decision, g0Verdict, instanceTrace, requestLogin,
+    bodyTimedOut, captureG0Decision, g0Verdict, newestOpen, settleWithin, instanceTrace, requestLogin,
 } from '../live/helpers/rwtOneInstance';
 import { admittedInstance, observeOwnedExpiryRefusals } from '../live/helpers/rwtTrialRefusalBrowser';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
@@ -138,6 +138,7 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         const snapshot = () => current;
         const settle = async () => {};
         expect((await captureG0Decision(settle, snapshot, async () => ['ready', 'ready'])).verdict.status).toBe('PASS');
+        expect((await captureG0Decision(settle, snapshot, async () => null)).verdict).toMatchObject({ status: 'HOLD', mode: 'UNVERIFIED', admittedBy: null });
         const late = call('open', false, I3, 'L2');
         const newHandoff = [...handoff, late, call('release', true, I2, 'L2'), call('handoff', true, I3, 'L2')];
         expect(g0HandoffAdmitted(newHandoff, true)).toBe(true);
@@ -375,6 +376,25 @@ describe('readRpc', () => {
     it('an unreadable or non-JSON body is unobserved, never a value', async () => {
         expect((await readRpc({ status: () => 200, text: async () => { throw new Error('gone'); } })).state).toBe('unobserved');
         expect((await readRpc({ status: () => 200, text: async () => 'not json' })).state).toBe('unobserved');
+        // A body that never arrives ends the read, keeps when its answer came, and proves nothing.
+        const never = await readRpc({ status: () => 200, text: () => new Promise<string>(() => undefined) }, () => 7, 'I', 5);
+        expect(never).toEqual({ state: 'unobserved', reason: 'the response body did not arrive in time', instance: 'I', at: 7 });
+        expect(bodyTimedOut(never)).toBe(true);
+        // The newest answer decides even while unread, so an older accepted open never stands in for it; nor does a read that lands later.
+        const newest: { at: number; instance: string | null; read?: RpcRead } = { at: 9, instance: 'I' };
+        const answered = [{ at: 1, instance: 'I', read: ok(true, 1) }, newest];
+        const decide = () => captureG0Decision(async () => { await settleWithin([new Promise(() => undefined)], 5); },
+            () => ({ latestOpen: newestOpen(answered, []), calls: [], complete: true }), async () => ['ready', 'ready']);
+        const held = await decide();
+        expect(held.verdict).toMatchObject({ status: 'HOLD', admittedBy: null });
+        newest.read = ok(true, 9);
+        expect(held.verdict.status).toBe('HOLD');
+        newest.read = never;
+        expect((await decide()).verdict.status).toBe('HOLD');
+        expect(newestOpen([answered[0]!], [lost])).toEqual(ok(true, 1));
+        // A page that never answered leaves its view unread: HOLD, and only where the strict handoff would otherwise have decided.
+        expect(await captureG0Decision(async () => undefined, () => ({ latestOpen: ok(false), calls: [], complete: true }), async () => null)).toMatchObject({ verdict: { status: 'FAIL' } });
+        expect([await settleWithin([new Promise(() => undefined)], 5), await settleWithin([Promise.reject(new Error('x'))], 5_000)]).toEqual([false, true]);
     });
 });
 

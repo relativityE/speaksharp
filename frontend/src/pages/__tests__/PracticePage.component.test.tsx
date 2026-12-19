@@ -6,7 +6,7 @@ import { useLocation } from 'react-router-dom';
 import { PracticeSurfaceProvider, usePracticeSurface } from '@/components/practice/PracticeSurfaceContext';
 import { PRODUCT_NAMES } from '@/constants/productNames';
 import { resetPracticePrivacyForTests, usePracticePrivacyStore } from '@/services/practicePrivacy';
-import { PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
+import { PRIVACY_PROMPT_COPY, PRIVACY_UNAVAILABLE_COPY } from '@/components/privacy/privacyCopy';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 
 const navigateSpy = vi.fn();
@@ -335,11 +335,33 @@ describe('PracticePage — #1835 privacy prompt', () => {
     expect(screen.getByTestId('practice-privacy-prompt')).toHaveAttribute('data-variant', 'returning');
   });
 
-  it('unknown but recent practice still loading → no prompt yet (the right variant is not known)', () => {
-    setStatus('unknown');
-    mockHistory.mockReturnValue({ data: undefined, isLoading: true } as unknown as HistoryReturn);
-    render(<PracticePage />);
-    expect(screen.queryByTestId('practice-privacy-prompt')).toBeNull();
+  it('unknown while recent practice never settles → asked in neutral words after a short wait, and a late or reloading read keeps the answers', () => {
+    vi.useFakeTimers();
+    try {
+      const loading = { data: undefined, isLoading: true } as unknown as HistoryReturn;
+      setStatus('unknown');
+      mockHistory.mockReturnValue(loading);
+      const { rerender } = render(<PracticePage />);
+      expect(screen.queryByTestId('practice-privacy-prompt')).toBeNull();
+      act(() => { vi.advanceTimersByTime(3_000); });
+      const prompt = screen.getByTestId('practice-privacy-prompt');
+      expect(prompt).toHaveAttribute('data-variant', 'neutral');
+      expect(prompt).not.toHaveTextContent(PRIVACY_PROMPT_COPY.returningIntro);
+      fireEvent.click(screen.getByTestId('privacy-save-yes'));
+      const saved = { data: [{ id: 'sess-9', created_at: '2026-07-20T00:00:00.000Z', duration: 120, status: 'completed' }], isLoading: false } as unknown as HistoryReturn;
+      for (const [read, variant] of [[saved, 'returning'], [loading, 'neutral']] as const) {
+        mockHistory.mockReturnValue(read);
+        rerender(<PracticePage />);
+        expect(screen.getByTestId('practice-privacy-prompt')).toHaveAttribute('data-variant', variant);
+        expect(screen.getByTestId('privacy-save-yes')).toHaveAttribute('aria-checked', 'true');
+      }
+      // The wait opens nothing by itself: the next owner is asked only once their own choice is confirmed missing.
+      mockUser = { id: 'u-2', email: 'me@example.com' };
+      setStatus('unavailable', 'u-2');
+      rerender(<PracticePage />);
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.queryByTestId('practice-privacy-prompt')).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 
   it.each(['loading', 'chosen', 'unavailable'] as const)('%s → no prompt; only an unreadable choice says so', (status) => {
@@ -347,6 +369,7 @@ describe('PracticePage — #1835 privacy prompt', () => {
     render(<PracticePage />);
     expect(screen.queryByTestId('practice-privacy-prompt')).toBeNull();
     expect(Boolean(screen.queryByTestId('privacy-unavailable'))).toBe(status === 'unavailable');
+    expect(screen.getByTestId('practice-root')).toHaveAttribute('data-privacy-status', status);
   });
 
   it('unreadable: "Try again" re-reads, stays in place while it does, and shows the prompt only once the server says there is no choice', async () => {

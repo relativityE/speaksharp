@@ -58,7 +58,8 @@ export type Verdict = { status: Status; detail: string };
 /** One RPC answer as the page received it: the HTTP status and the parsed JSON body, or why it was not observed. */
 export type RpcRead =
     | { state: 'observed'; status: number; body: unknown; at: number; instance?: string | null }
-    | { state: 'unobserved'; reason: string; instance?: string | null };
+    /** `at`: the answer arrived then, but its body did not follow. */
+    | { state: 'unobserved'; reason: string; instance?: string | null; at?: number };
 
 export type Enforcement = 'STRICT_ENFORCED' | 'OFF' | 'REFUSED' | 'UNVERIFIED';
 
@@ -278,13 +279,25 @@ export function serverSignOutVerdict(o: SignOutObservation): Verdict {
 
 /**
  * Parse one RPC response body as JSON; an unreadable body is unobserved, never a value. `at` is taken when the response event
- * is handled, BEFORE the body is awaited, so a slow body read cannot move an early admission after a later close.
+ * is handled, BEFORE the body is awaited, so a slow body read cannot move an early admission after a later close. The body has
+ * `RPC_BODY_MS` to arrive: J6 run 50514741032 waited its whole 30 minutes before its first check, with no bound on this read.
  */
-export async function readRpc(response: { status(): number; text(): Promise<string> }, now: () => number = Date.now, instance: string | null = null): Promise<RpcRead> {
+const RPC_BODY_MS = 10_000;
+const BODY_LATE = 'the response body did not arrive in time';
+export const LATE = Symbol('late');
+/** The promise's own outcome, or LATE once `ms` passes. Its timer ends with it, so an answered wait is never called late afterwards. */
+export async function within<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<typeof LATE>((resolve) => { timer = setTimeout(() => resolve(LATE), ms); });
+    try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+}
+export async function readRpc(response: { status(): number; text(): Promise<string> }, now: () => number = Date.now, instance: string | null = null,
+    bodyMs = RPC_BODY_MS): Promise<RpcRead> {
     const at = now();
     try {
         const status = response.status();
-        const text = await response.text();
+        const text = await within(response.text(), bodyMs);
+        if (text === LATE) return { state: 'unobserved', reason: BODY_LATE, instance, at };
         return { state: 'observed', status, body: JSON.parse(text) as unknown, at, instance };
     } catch {
         return { state: 'unobserved', reason: 'the response body could not be read', instance };
@@ -444,7 +457,7 @@ export function g0UiReady(looks: readonly G0View[]): boolean {
  * still an admission when the strict sign-in handoff above completed AND the page then showed the stable ready view; the same
  * handoff without the ready view is FAIL `g0-handoff-not-ready`. Everything else is enforcementVerdict's.
  */
-export function g0Verdict(latestOpen: RpcRead | null, calls: readonly InstanceCall[], complete: boolean, uiReady: boolean | null):
+export function g0Verdict(latestOpen: RpcRead | null, calls: readonly InstanceCall[], complete: boolean, uiReady: boolean | null | 'unread'):
     Verdict & { mode: Enforcement; admittedBy: 'open' | 'handoff' | null } {
     const base = enforcementVerdict(latestOpen);
     if (base.mode === 'STRICT_ENFORCED') return { ...base, admittedBy: 'open' };
@@ -453,19 +466,42 @@ export function g0Verdict(latestOpen: RpcRead | null, calls: readonly InstanceCa
         return { mode: 'STRICT_ENFORCED', status: 'PASS', admittedBy: 'handoff',
             detail: 'the first browser was refused on open, then admitted by its own same-login handoff and showed the ready Open Mic view' };
     }
+    if (uiReady === 'unread') {
+        return { mode: 'UNVERIFIED', status: 'HOLD', admittedBy: null, detail: 'the first browser\'s page did not answer, so its Open Mic view is unread' };
+    }
     return { mode: 'REFUSED', status: 'FAIL', admittedBy: null,
         detail: 'the first browser\'s own handoff was answered true, but the stable ready Open Mic view was not shown' };
 }
+
+/** The whole wait for every recorded answer; each body has its own shorter bound, so this only ends a wait nothing else ended. */
+const SETTLE_MS = 15_000;
+export const settleWithin = async (pending: readonly Promise<unknown>[], ms = SETTLE_MS): Promise<boolean> =>
+    await within(Promise.allSettled(pending), ms) !== LATE;
+
+/**
+ * The newest open that was ANSWERED, whether or not its body has been read: an unread one stands as unobserved (HOLD) and never
+ * gives way to an older accepted open. A request that failed without an answer counts only when nothing was answered.
+ */
+export function newestOpen(answered: ReadonlyArray<{ at: number; instance: string | null; read?: RpcRead }>, failed: readonly RpcRead[]): RpcRead | null {
+    const last = answered[answered.length - 1];
+    if (!last) return failed[failed.length - 1] ?? null;
+    return last.read ?? { state: 'unobserved', reason: 'the response body is still unread', instance: last.instance, at: last.at };
+}
+
+/** Which bounded wait ran out first before G0 decided. Fixed codes, published with a HOLD only (regression-run.cjs). */
+export type G0Wait = 'g0-body-timeout' | 'g0-settle-timeout' | 'g0-page-read-timeout';
+export const bodyTimedOut = (read: RpcRead): boolean => read.state === 'unobserved' && read.reason === BODY_LATE;
 
 type G0Capture = { latestOpen: RpcRead | null; calls: readonly InstanceCall[]; complete: boolean };
 
 /** Decide from one final snapshot; an intervening open invalidates the earlier readiness observation. */
 export async function captureG0Decision(
-    settle: () => Promise<void>, snapshot: () => G0Capture, readViews: () => Promise<readonly G0View[]>,
+    settle: () => Promise<void>, snapshot: () => G0Capture, readViews: () => Promise<readonly G0View[] | null>,
 ) {
     await settle();
     const initial = snapshot().latestOpen;
-    const ready = initial && enforcementOf(initial) === 'REFUSED' ? g0UiReady(await readViews()) : null;
+    const views = initial && enforcementOf(initial) === 'REFUSED' ? await readViews() : [];
+    const ready = views === null ? 'unread' as const : g0UiReady(views);
     await settle();
     const final = snapshot();
     const verdict = g0Verdict(final.latestOpen, final.calls, final.complete, final.latestOpen === initial ? ready : null);
