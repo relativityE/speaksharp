@@ -608,8 +608,10 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
 });
 
 /** The recorder against a scripted browser: what it claims when a stop is confirmed, refused or never answered, and when a hop repeats. */
+/** The sent headers an HTTP/2 connection reports: the request's own method and address as well as its host. */
+const h2 = (url: string, over = {}) => ({ ':authority': new URL(url).host, ':method': 'GET', ':path': new URL(url).pathname + new URL(url).search, ':scheme': 'https', ...over });
 async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent', hops: readonly string[] = [], report: (id: string, url: string, say: (id: string, headers: Record<string, string>) => void,
-    cached: (id: string) => void) => void = (id, url, say) => { if (id === 'hop') say(id, { Host: new URL(url).host }); }) {
+    cached: (id: string) => void) => void = (id, url, say) => { if (id === 'hop') say(id, h2(url)); }, otherSession: readonly string[] = []) {
     const on = new Map<string, (params: unknown) => void>();
     let clock = 1_000_000, answer: () => void = () => undefined;
     const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
@@ -633,6 +635,8 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
         await recorder.start();
         request('ai', 'POST', `${AT.supabase}/functions/v1/get-ai-suggestions`);
         for (const url of hops) request('hop', 'GET', url);
+        if (otherSession.length > 0) on.get('Target.attachedToTarget')!({ sessionId: 'w', targetInfo: { type: 'worker' } });
+        for (const url of otherSession) on.get('Target.receivedMessageFromTarget')!({ sessionId: 'w', message: JSON.stringify({ method: 'Network.requestWillBeSent', params: { requestId: 'hop', request: { url, method: 'GET', headers: {} } } }) });
         const before = recorder.stopped.coaching;
         const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS] });
         return { before, stopped: recorder.stopped.coaching, faults: Object.keys(findings).filter((f) => f.includes('recorder') || f.includes('header')) };
@@ -646,25 +650,35 @@ describe('R8: the browser records refuse rather than claim what they cannot show
         expect(await recorderClaims('late')).toEqual({ before: 0, stopped: 1, faults: [] });
         expect(await recorderClaims('refused')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
         expect(await recorderClaims('silent')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
-        expect(await recorderClaims('confirmed', [...two, two[0]])).toEqual({ before: 0, stopped: 1, faults: ['unproven: recorder: repeated_request'] });
+        expect(await recorderClaims('confirmed', [...two, two[0]])).toEqual({ before: 0, stopped: 1, faults: ['unproven: recorder: repeated_request', 'unproven: recorder: sent_headers_unread', 'unproven: recorder: sent_headers_unmatched'] });
         // The headers really sent: each hop's own report, matched on its id, host, method and address. Anything else proves nothing.
         type Report = Parameters<typeof recorderClaims>[2];
         const unread = 'unproven: recorder: sent_headers_unread', unmatched = 'unproven: recorder: sent_headers_unmatched';
         const only = (say: NonNullable<Report>): Report => (id, url, ...rest) => { if (id === 'hop') say(id, url, ...rest); };
-        const h2 = (url: string, over = {}) => ({ ':authority': new URL(url).host, ':method': 'GET', ':path': new URL(url).pathname, ':scheme': 'https', ...over });
         const file = `${SERVED.app}/favicon.ico?v=1`;
         const sentCases: Array<[string, Report, string[]]> = [
-            ['a matched report', only((id, url, say) => say(id, h2(`${url.split('?')[0]}`, { ':path': '/favicon.ico?v=1' }))), []],
+            ['a matched report', only((id, url, say) => say(id, h2(url))), []], ['a host-only report of the one request with that id', only((id, url, say) => say(id, { Host: new URL(url).host })), []],
             ['no report', only(() => undefined), [unread]], ['answered from the cache', only((id, _, __, cached) => cached(id)), []],
             ['a report under another id', only((_, url, say) => say('other', h2(url))), [unread, unmatched]],
             ['another address', only((id, url, say) => say(id, h2(url, { ':path': '/other' }))), [unread, unmatched]],
             ['another host', only((id, _, say) => say(id, { Host: 'example.test' })), [unread, unmatched]],
             ['no host stated', only((id, _, say) => say(id, { Accept: '*/*' })), [unread, unmatched]],
-            ['one report too many', only((id, _, say) => { say(id, { Host: new URL(SERVED.app).host }); say(id, { Host: new URL(SERVED.app).host }); }), [unmatched]],
+            ['one report too many', only((id, _, say) => { say(id, { Host: new URL(SERVED.app).host }); say(id, { Host: new URL(SERVED.app).host }); }), [unread, unmatched]],
             ['a cookie only the sent headers show', only((id, _, say) => say(id, { Host: new URL(SERVED.app).host, Cookie: 'note=1' })), ['unproven: app: header (cookie)']],
             ['an unlisted header only the sent headers show', only((id, _, say) => say(id, { Host: new URL(SERVED.app).host, 'X-Added': '1' })), ['unproven: app: header']],
         ];
         for (const [name, report, faults] of sentCases) expect({ name, faults: (await recorderClaims('confirmed', [file], report)).faults.sort() }).toEqual({ name, faults: faults.sort() });
+        // Redirect hops share one id. Each report must name its hop: the host alone could be either's, and a cookie on one could be
+        // credited to the other. Nor does a cache answer say which hop it was for, or an id used in two sessions whose it is.
+        const hopCases: Array<[string, Report, string[]]> = [
+            ['each hop named, out of order', only((id, url, say) => { if (url === two[1]) { say(id, h2(two[1])); say(id, h2(two[0])); } }), []],
+            ['host only', only((id, url, say) => say(id, { Host: new URL(url).host })), [unread, unmatched]],
+            ['one named, one host only', only((id, url, say) => say(id, url === two[0] ? h2(url) : { Host: new URL(url).host, Cookie: 'note=1' })), [unread, unmatched]],
+            ['two reports of one hop', only((id, _, say) => say(id, h2(two[0]))), [unread, unmatched]],
+            ['one hop reported, the other from the cache', only((id, url, say, cached) => { if (url === two[0]) say(id, h2(url)); else cached(id); }), [unread]],
+        ];
+        for (const [name, report, faults] of hopCases) expect({ name, faults: (await recorderClaims('confirmed', two, report)).faults.sort() }).toEqual({ name, faults: faults.sort() });
+        expect((await recorderClaims('confirmed', [two[0]], undefined, [two[1]])).faults).toEqual(expect.arrayContaining([unread, unmatched]));
         // A coaching request with a report of sent headers did leave, whatever the stop said.
         expect((await recorderClaims('confirmed', [], (id, url, say) => say(id, { Host: new URL(url).host }))).faults).toEqual(['unproven: recorder: coaching_not_stopped']);
         // Where the key and the sign-in come from: exactly the public key, and only this account's own sign-in.

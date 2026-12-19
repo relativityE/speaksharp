@@ -628,7 +628,9 @@ export class EgressRecorder {
     /** The headers really sent, in order, by request id; and the ids the browser answered from its own cache. */
     private readonly wire: Array<{ id: string; headers: Record<string, string> }> = [];
     private readonly cached = new Set<string>();
-    private readonly announced: Array<{ id: string; request: Sent }> = [];
+    /** `by`: which DevTools session (the page's, or one worker's) announced it. Ids are unique within a session only. */
+    private readonly announced: Array<{ id: string; by: number; request: Sent }> = [];
+    private watched = 0;
     private readonly sockets: string[] = [];
     private readonly faults = new Set<RecorderFault>();
     private cdp: CDPSession | null = null;
@@ -670,11 +672,11 @@ export class EgressRecorder {
 
     /** One page or worker: keep what it announces, and watch each worker it starts before that worker runs. */
     private watch(send: Send): (message: Message) => void {
-        const children = new Map<string, (message: Message) => void>();
+        const children = new Map<string, (message: Message) => void>(), by = this.watched += 1;
         return ({ method, params = {} }) => {
             if (method === 'Network.requestWillBeSent') {
                 const { requestId, request } = params as { requestId: string; request: Sent };
-                if (!/^(?:data|blob|about):/.test(request.url)) this.announced.push({ id: requestId, request });
+                if (!/^(?:data|blob|about):/.test(request.url)) this.announced.push({ id: requestId, by, request });
             } else if (method === 'Network.requestWillBeSentExtraInfo') {
                 const { requestId, headers } = params as { requestId: string; headers: Record<string, string> };
                 this.wire.push({ id: requestId, headers });
@@ -749,27 +751,40 @@ export class EgressRecorder {
     }
 
     /**
-     * Each request with the headers really sent for it: the next report under its own id that names the same host and, where the
-     * connection states them, the same method and address. Stopped or cached requests were never sent, so they have none.
+     * Each request with the headers really sent for it. A report belongs to a request when it carries its id, names its host and
+     * contradicts neither its method nor its address where the connection states them. It counts only one to one: exactly one
+     * report fits the request, and that report fits no other request. Redirect hops share an id, so a report that names only the
+     * host cannot tell them apart and nothing is claimed; nor for an id that two sessions used. Stopped requests and those the
+     * browser answered from its own cache were never sent, so they have none (a cache answer does not say which hop it was for).
      * Chromium gives no report for the script FILE of a worker that a worker started, so that is unproven too; the engine this
      * proof runs starts its thread workers from memory, with no request.
      */
     private asSent(): { all: ObservedRequest[]; faults: RecorderFault[] } {
-        const left = [...this.wire], faults = new Set<RecorderFault>();
-        const all = [...this.paused, ...this.unpaused().sent].map((r): ObservedRequest => {
-            const url = new URL(r.url), own: Record<string, string> = { ':authority': url.host, host: url.host, ':method': r.method, ':path': url.pathname + url.search, ':scheme': url.protocol.slice(0, -1) };
-            const at = r.id === '' ? -1 : left.findIndex((x) => x.id === r.id);
-            const stated = at < 0 ? [] : Object.entries(left[at].headers).map(([name, value]) => [name.toLowerCase(), value] as const);
-            const placed = stated.filter(([name]) => has(own, name));
-            if (placed.some(([name]) => name === ':authority' || name === 'host') && placed.every(([name, value]) => value === own[name])) {
-                left.splice(at, 1);
-                if (r.kept) faults.add('coaching_not_stopped');
-                return { ...r, headers: Object.fromEntries(stated.filter(([name]) => !has(own, name))) };
+        const faults = new Set<RecorderFault>(), used = new Set<object>();
+        const group = <T extends { id: string }>(list: readonly T[]): Map<string, T[]> => list.reduce((m, x) => m.set(x.id, [...(m.get(x.id) ?? []), x]), new Map<string, T[]>());
+        const ownOf = (r: ObservedRequest): Record<string, string> => {
+            const url = new URL(r.url);
+            return { ':authority': url.host, host: url.host, ':method': r.method, ':path': url.pathname + url.search, ':scheme': url.protocol.slice(0, -1) };
+        };
+        const requests = [...this.paused, ...this.unpaused().sent].map((r) => ({ id: r.id, r, kept: r.kept, own: ownOf(r) }));
+        const reports = this.wire.map((x) => ({ id: x.id, stated: Object.entries(x.headers).map(([name, value]) => [name.toLowerCase(), value] as const) }));
+        const hops = group(requests), sent = group(reports), sessions = group(this.announced);
+        const fits = (report: (typeof reports)[number], own: Record<string, string>): boolean => {
+            const placed = report.stated.filter(([name]) => has(own, name));
+            return placed.some(([name]) => name === ':authority' || name === 'host') && placed.every(([name, value]) => value === own[name]);
+        };
+        const all = requests.map(({ id, r, kept, own }): ObservedRequest => {
+            const siblings = hops.get(id) ?? [], mine = (sent.get(id) ?? []).filter((x) => fits(x, own));
+            const oneSession = new Set((sessions.get(id) ?? []).map((x) => x.by)).size <= 1;
+            if (id !== '' && oneSession && mine.length === 1 && siblings.filter((x) => fits(mine[0], x.own)).length === 1) {
+                used.add(mine[0]);
+                if (kept) faults.add('coaching_not_stopped');
+                return { ...r, headers: Object.fromEntries(mine[0].stated.filter(([name]) => !has(own, name))) };
             }
-            if (!r.kept && !this.cached.has(r.id)) faults.add('sent_headers_unread');
+            if (kept ? mine.length > 0 : !(this.cached.has(id) && siblings.length === 1 && oneSession)) faults.add(kept ? 'coaching_not_stopped' : 'sent_headers_unread');
             return r;
         });
-        if (left.length > 0) faults.add('sent_headers_unmatched');
+        if (used.size < reports.length) faults.add('sent_headers_unmatched');
         return { all, faults: [...faults] };
     }
 
