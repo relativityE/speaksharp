@@ -23,7 +23,7 @@ import {
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
 } from './helpers/proofAuthority';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, netLogArgs, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
+import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, netLogArgs, ownedIdsOf, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signOutThroughProduct } from './helpers/rwtJourney';
 import { HarnessParityTap } from './helpers/rwtHarnessParity';
@@ -196,14 +196,16 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             return id!;
         };
         /** Leave the take's page, so what the page sends on leaving is included, then judge everything this take sent. */
-        const judgeTake = async (label: string, scope: Omit<TakeScope, 'heard'>, expectedCalls: readonly string[]): Promise<EgressReport> => {
+        const judgeTake = async (label: string, scope: Omit<TakeScope, 'heard' | 'owned'>, expectedCalls: readonly string[]): Promise<EgressReport> => {
             for (const path of expectedCalls) await expect.poll(() => recorder.saw(path), { timeout: 60_000, message: `${label}: ${path} was sent` }).toBe(true);
             await page.waitForTimeout(5_000);
             await page.goto('/account');
             await expect(page.getByTestId('privacy-settings')).toBeVisible({ timeout: 45_000 });
             await page.waitForTimeout(3_000);
             await keepSignIn(); // in case the app renewed it during the take
-            const report = await recorder.settle({ ...scope, heard });
+            // Which take, lease and save key these requests must name: read from the server's own rows, not from the requests.
+            if (!lastPersistedId) throw new Error(`${label}: no saved take to bind the requests to (fail closed)`);
+            const report = await recorder.settle({ ...scope, heard, owned: await ownedIdsOf(admin as never, capturedUid, lastPersistedId) });
             console.log(`PRIVATE_EGRESS_PROOF ${JSON.stringify({ take: label, release: EXPECT_RELEASE_SHA, ...report, coachingStopped: { ...recorder.stopped },
                 limit: 'browser side only: not what an Edge function sends to a provider' })}`);
             expect.soft(report.verdict, `${label}: what left the browser`).toBe('proven');

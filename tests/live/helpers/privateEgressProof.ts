@@ -30,6 +30,34 @@ export interface TakeScope {
     heard: readonly string[];
     /** Exactly what the person typed in Focus setup; no other text may be in those fields. */
     typed?: readonly string[];
+    /** The server's own records of this run's account and this take. Read from the database, never from a request. Memory only. */
+    owned: OwnedIds;
+}
+const OWNED = ['take', 'lease', 'saveKey', 'session', 'focusTake', 'project', 'brief', 'point', 'recommendation', 'attempt'] as const;
+/** `take`, `lease`, `saveKey` and `focusTake` are this take's alone; the rest are every record of the account. */
+export type OwnedIds = Readonly<Record<(typeof OWNED)[number], ReadonlySet<string>>>;
+type Rows = PromiseLike<{ data: unknown; error: unknown }>;
+/**
+ * The records the server holds for this account, and which of them are the take whose row is `takeId`. That row keeps the lease
+ * and the save key the take was created with, so a request naming any other is not this take's. Refuses when a table cannot be
+ * read or the row is not this account's.
+ */
+export async function ownedIdsOf(admin: { from(table: string): { select(columns: string): { eq(column: string, value: string): Rows } } }, uid: string, takeId: string): Promise<OwnedIds> {
+    const read = async (table: string, columns: string): Promise<Array<Record<string, unknown>>> => {
+        const { data, error } = await admin.from(table).select(columns).eq('user_id', uid);
+        if (error || !Array.isArray(data)) throw new Error(`this run's records: ${table} could not be read (fail closed)`);
+        return data as Array<Record<string, unknown>>;
+    };
+    const idsIn = (rows: Array<Record<string, unknown>>, column = 'id') => new Set(rows.map((row) => row[column]).filter((v): v is string => typeof v === 'string'));
+    const sessions = await read('sessions', 'id,lease_id,idempotency_key'), take = sessions.filter((row) => row.id === takeId);
+    if (take.length !== 1) throw new Error("this run's records: the take's own row was not found (fail closed)");
+    const briefs = await read('objective_brief', 'id,project_id');
+    return {
+        take: idsIn(take), lease: idsIn(take, 'lease_id'), saveKey: idsIn(take, 'idempotency_key'), session: idsIn(sessions),
+        focusTake: idsIn((await read('objective_session', 'id,source_session_id')).filter((row) => row.source_session_id === takeId)),
+        project: idsIn(briefs, 'project_id'), brief: idsIn(briefs), point: idsIn(await read('objective_brief_point', 'id')),
+        recommendation: idsIn(await read('progress_recommendations', 'id')), attempt: idsIn(await read('progress_recommendation_attempts', 'id')),
+    };
 }
 /** The exact places the served build may talk to, and the browser's own user agent. */
 export interface Boundary {
@@ -125,12 +153,20 @@ const queryOk = (url: URL, fields: Query): boolean => {
         && all.every(([k, v]) => Object.prototype.hasOwnProperty.call(fields, k) && fields[k]!.test(v));
 };
 const PAGE_QUERY: Query = { product: /^focus-points$/, review: UUID };
-const pageOk = (value: string, at: Boundary): boolean => {
+/** An id in an address is this account's, or one of its records. */
+const knownId = (v: string, c: Ctx): boolean => ownsId(v, c.at) || OWNED.some((kind) => c.scope.owned[kind].has(v));
+const idsKnown = (text: string, c: Ctx): boolean => (text.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi) ?? []).every((id) => knownId(id, c));
+/** The same over a whole address, its fields read as the server reads them. */
+const addressKnown = (url: URL, c: Ctx): boolean => idsKnown([url.pathname, ...[...url.searchParams].flat()].join(' '), c);
+const pageOk = (value: string, c: Ctx): boolean => {
     let url: URL; try { url = new URL(value); } catch { return false; }
-    return url.origin === at.app && ROUTE.test(url.pathname) && queryOk(url, PAGE_QUERY) && url.hash === '' && url.username === '' && url.password === '';
+    return url.origin === c.at.app && ROUTE.test(url.pathname) && queryOk(url, PAGE_QUERY) && addressKnown(url, c) && url.hash === '' && url.username === '' && url.password === '';
 };
 const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
-    uuid: (v) => UUID.test(v),
+    // This take's, or this account's, by the server's own records. A lease and a save key were also made by this run's page.
+    ...Object.fromEntries(OWNED.map((kind) => [`${kind}Id`, (v: string, c: Ctx) => c.scope.owned[kind].has(v) && (kind !== 'lease' && kind !== 'saveKey' || c.at.ids.has(v))])),
+    pageId: (v, c) => UUID.test(v) && c.at.ids.has(v),
+    uuid: (v) => UUID.test(v), // only inside a sign-in, which must also be one this run was given
     token: (v) => TOKEN.test(v), // only inside a sign-in, which must also be one this run was given
     owner: (v, c) => ownsId(v, c.at),
     libraryId: (v, c) => libraryId(v, c.at),
@@ -157,10 +193,10 @@ const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
     jwt: (v) => v === 'JWT',
     keyId: (v) => /^[\w+/=-]{1,44}$/.test(v),
     key: (v, c) => v !== '' && v === c.at.analyticsKey,
-    page: (v, c) => pageOk(v, c.at),
-    route: (v) => ROUTE.test(v),
+    page: (v, c) => pageOk(v, c),
+    route: (v, c) => ROUTE.test(v) && idsKnown(v, c),
     host: (v, c) => v === new URL(c.at.app).host,
-    from: (v, c) => v === '$direct' || pageOk(v, c.at),
+    from: (v, c) => v === '$direct' || pageOk(v, c),
     fromHost: (v, c) => v === '$direct' || v === new URL(c.at.app).host,
     agent: (v, c) => v === c.at.agent,
     os: (v) => /^(?:Windows|Mac OS X|Linux|Chrome OS)$/.test(v),
@@ -184,40 +220,40 @@ const each = (type: Type, names: string): Record<string, Type> => Object.fromEnt
 const counts = (names: string): Type => each('num?', names);
 const FILLERS = counts('actually ah basically i_mean kind_of like literally oh so sort_of uh um you_know er hmm');
 const PAUSES = counts('totalPauses averagePauseDuration longestPause pausesPerMinute silencePercentage transitionPauses extendedPauses');
-const ID = { p_instance_id: 'uuid' } as const;
-const LEASE = { p_lease_id: 'uuid' } as const;
+const ID = { p_instance_id: 'pageId' } as const;
+const LEASE = { p_lease_id: 'leaseId' } as const;
 
 /** `name?` in a key: the field may be absent. `type?`: the value may be null. */
 const RPC: Readonly<Record<string, { stage: Stage; body: Type }>> = {
     create_session_and_update_usage: { stage: 'create', body: {
-        p_session_data: { user_id: 'owner', title: 'title', duration: 'num', total_words: 'num', engine: 'mode', 'lease_id?': 'uuid',
+        p_session_data: { user_id: 'owner', title: 'title', duration: 'num', total_words: 'num', engine: 'mode', 'lease_id?': 'leaseId',
             'product?': 'product', 'save_only?': 'bool' },
-        p_engine_type: 'mode', p_idempotency_key: 'uuid', 'p_engine_version?': 'engineVersion?', 'p_model_name?': 'modelName?', 'p_device_type?': 'place?' } },
+        p_engine_type: 'mode', p_idempotency_key: 'saveKeyId', 'p_engine_version?': 'engineVersion?', 'p_model_name?': 'modelName?', 'p_device_type?': 'place?' } },
     complete_session_v2: { stage: 'complete', body: {
-        p_session_id: 'uuid', p_status: 'status', p_final_duration: 'num?', p_reason: 'none', // a failed take's reason is free text
+        p_session_id: 'takeId', p_status: 'status', p_final_duration: 'num?', p_reason: 'none', // a failed take's reason is free text
         p_next_action: 'next?', p_total_words: 'num?', p_clarity_score: 'num?', p_wpm: 'num?', p_filler_counts: 'fillers?',
         p_pause_metrics: 'pauses?', p_final_transcript: 'transcript?' } },
-    heartbeat_session: { stage: 'heartbeat', body: { p_session_id: 'uuid', p_incremental_seconds: 'num' } },
-    checkpoint_session: { stage: 'checkpoint', body: { p_session_id: 'uuid', p_checkpoint: { duration_seconds: 'num', total_words: 'num',
+    heartbeat_session: { stage: 'heartbeat', body: { p_session_id: 'takeId', p_incremental_seconds: 'num' } },
+    checkpoint_session: { stage: 'checkpoint', body: { p_session_id: 'takeId', p_checkpoint: { duration_seconds: 'num', total_words: 'num',
         wpm: 'num', clarity_score: 'num', filler_counts: 'fillers', pause_metrics: 'pauses' } } },
-    settle_closed_tab_takes: { stage: 'recovery', body: { p_except: ['uuid'] } },
-    get_progress_obligations: { stage: 'progress', body: { p_limit: 'num', p_before_created_at: 'time?', p_before_id: 'uuid?' } },
-    record_progress_evaluation: { stage: 'progress', body: { p_session_id: 'uuid' } },
-    record_progress_recommendation: { stage: 'progress', body: { p_source_session_id: 'uuid', p_target_metric: 'goal', p_target_direction: 'direction',
+    settle_closed_tab_takes: { stage: 'recovery', body: { p_except: ['sessionId'] } },
+    get_progress_obligations: { stage: 'progress', body: { p_limit: 'num', p_before_created_at: 'time?', p_before_id: 'sessionId?' } },
+    record_progress_evaluation: { stage: 'progress', body: { p_session_id: 'sessionId' } },
+    record_progress_recommendation: { stage: 'progress', body: { p_source_session_id: 'sessionId', p_target_metric: 'goal', p_target_direction: 'direction',
         p_target_value: 'num?', p_target_units: 'units?', p_shown_text: 'guidance?' } },
-    record_recommendation_attempt: { stage: 'progress', body: { p_recommendation_id: 'uuid' } },
-    advance_recommendation_attempt: { stage: 'progress', body: { p_attempt_id: 'uuid', p_lifecycle: 'lifecycle', 'p_practice_session_id?': 'uuid?',
-        'p_next_comparable_session_id?': 'uuid?' } },
+    record_recommendation_attempt: { stage: 'progress', body: { p_recommendation_id: 'recommendationId' } },
+    advance_recommendation_attempt: { stage: 'progress', body: { p_attempt_id: 'attemptId', p_lifecycle: 'lifecycle', 'p_practice_session_id?': 'sessionId?',
+        'p_next_comparable_session_id?': 'sessionId?' } },
     get_analytics_summary: { stage: 'progress', body: { p_user_id: 'owner' } },
     get_practice_streak: { stage: 'progress', body: {} },
     set_user_timezone: { stage: 'account', body: { p_timezone: 'zone' } },
     set_practice_privacy_choices_v1: { stage: 'privacy choice', body: { p_transcript_save: 'bool', p_ai_coaching: 'bool', p_expected_revision: 'num?' } },
-    objective_start_session_v1: { stage: 'focus save', body: { p_project_id: 'uuid', p_brief_id: 'uuid', p_source_session_id: 'uuid',
-        p_detector_version: 'detector', p_formula_version: 'formula', p_idempotency_key: 'uuid' } },
-    objective_finalize_evidence_v1: { stage: 'focus save', body: { p_session_id: 'uuid',
-        p_signals: [{ brief_point_id: 'uuid', detected_at_seconds: 'num?', 'coverage?': 'coverage' }] } },
+    objective_start_session_v1: { stage: 'focus save', body: { p_project_id: 'projectId', p_brief_id: 'briefId', p_source_session_id: 'takeId',
+        p_detector_version: 'detector', p_formula_version: 'formula', p_idempotency_key: 'takeId' } },
+    objective_finalize_evidence_v1: { stage: 'focus save', body: { p_session_id: 'focusTakeId',
+        p_signals: [{ brief_point_id: 'pointId', detected_at_seconds: 'num?', 'coverage?': 'coverage' }] } },
     issue_objective_project_v1: { stage: 'focus setup', body: { p_title: 'point' } },
-    issue_objective_brief_v1: { stage: 'focus setup', body: { p_project_id: 'uuid', p_event_goal: 'point', p_time_budget_seconds: 'num',
+    issue_objective_brief_v1: { stage: 'focus setup', body: { p_project_id: 'projectId', p_event_goal: 'point', p_time_budget_seconds: 'num',
         p_audience: 'point?', p_points: [{ label: 'point', cue: 'point?', is_required: 'bool' }] } },
     acquire_recording_lease: { stage: 'lease', body: { ...LEASE, p_holder_label: 'holder', p_force: 'bool' } },
     heartbeat_recording_lease: { stage: 'lease', body: LEASE },
@@ -227,20 +263,20 @@ const RPC: Readonly<Record<string, { stage: Stage; body: Type }>> = {
     renew_app_instance: { stage: 'app instance', body: ID },
     close_app_instance: { stage: 'app instance', body: ID },
     release_app_instance: { stage: 'app instance', body: ID },
-    handoff_app_instance: { stage: 'app instance', body: { p_from_instance_id: 'uuid', p_to_instance_id: 'uuid' } },
+    handoff_app_instance: { stage: 'app instance', body: { p_from_instance_id: 'pageId', p_to_instance_id: 'pageId' } },
 };
 const NEXT: Type = { metric: 'metric', value: 'num?', comparator: 'comparator', actionCode: 'action', reasonCode: 'reason', templateVersion: 'template' };
-const COACHING: Type = { sessionId: 'uuid', 'product?': 'product', accepted_coaching_versions: ['coachingVersion'], 'diagnostic_request_id?': 'uuid',
-    'diagnostic_attempt_id?': 'uuid', 'client_attempt?': 'num', 'client_release_id?': 'release' };
-const MIC_START: Type = { operation: 'micStart', leaseId: 'uuid', consentRevision: 'num' };
+const COACHING: Type = { sessionId: 'takeId', 'product?': 'product', accepted_coaching_versions: ['coachingVersion'], 'diagnostic_request_id?': 'pageId',
+    'diagnostic_attempt_id?': 'pageId', 'client_attempt?': 'num', 'client_release_id?': 'release' };
+const MIC_START: Type = { operation: 'micStart', leaseId: 'leaseId', consentRevision: 'num' };
 /** Each shape an Edge function accepts; a body matching none is not recognized. */
 const EDGE: Readonly<Record<string, { stage: Stage; bodies: readonly Type[]; bodyless?: true }>> = {
     'check-usage-limit': { stage: 'account', bodies: [{}], bodyless: true },
     'attest-session-engine': { stage: 'attribution', bodies: [
-        { op: 'register', recordingKey: 'uuid', expectedModel: 'modelName?' }, { op: 'bind', recordingKey: 'uuid', sessionId: 'uuid' }, { op: 'unattributed', sessionId: 'uuid' },
-        { sessionId: 'uuid', runtimeEvidence: { provider: 'provider', engine: 'mode', 'engine_version?': 'engineVersion?', 'model_id?': 'modelName?',
+        { op: 'register', recordingKey: 'saveKeyId', expectedModel: 'modelName?' }, { op: 'bind', recordingKey: 'saveKeyId', sessionId: 'takeId' }, { op: 'unattributed', sessionId: 'takeId' },
+        { sessionId: 'takeId', runtimeEvidence: { provider: 'provider', engine: 'mode', 'engine_version?': 'engineVersion?', 'model_id?': 'modelName?',
             'resolved_device?': 'place?', fallback_occurred: 'bool', cloud_used: 'bool' } }] },
-    'objective-register-source': { stage: 'focus save', bodies: [{ sessionId: 'uuid' }] },
+    'objective-register-source': { stage: 'focus save', bodies: [{ sessionId: 'takeId' }] },
 };
 /** Tables the signed-in pages only READ. A write to any of them is not recognized. */
 const READ_TABLES = new Set(('sessions user_profiles user_goals user_filler_words practice_privacy_choices session_progress_evaluations '
@@ -280,8 +316,8 @@ const CODES: Readonly<Record<string, ReadonlySet<unknown>>> = {
 const RELEASES = oneOf('release_sha release_id running_release deployed_release client_release_id');
 const IDS = oneOf('journey_id boot_id attempt_id subject_boot_id subject_journey_id subject_attempt_id origin_journey_id origin_boot_id origin_attempt_id '
     + 'render_target_attempt_id diagnostic_request_id diagnostic_attempt_id control_nonce');
-const exact = (field: string, value: string, at: Boundary): boolean => (RELEASES.has(field) ? value === at.release
-    : IDS.has(field) ? at.ids.has(field === 'control_nonce' ? value.replace(/^pc-/, '') : value) : /(?:^|_)route$/.test(field) ? ROUTE.test(value) : has(CODES, field) && CODES[field]!.has(value));
+const exact = (field: string, value: string, c: Ctx): boolean => (RELEASES.has(field) ? value === c.at.release
+    : IDS.has(field) ? c.at.ids.has(field === 'control_nonce' ? value.replace(/^pc-/, '') : value) : /(?:^|_)route$/.test(field) ? ROUTE.test(value) && idsKnown(value, c) : has(CODES, field) && CODES[field]!.has(value));
 /** Rules in the app's own schema that take any value of a shape, not only listed ones. */
 const OPEN_RULES = oneOf('slug uuid sha256 route');
 /** The Private events the deployed model's app sends. The other model family's are not among them. */
@@ -440,7 +476,7 @@ function judgeAnalytics(parsed: unknown, c: Ctx): Judgement {
         // Where the pointer clicked or moved, by page address: positions only, and counted apart so it is never unnoticed.
         const clicks = event === '$$heatmap' && record(properties.$heatmap_data) ? Object.entries(properties.$heatmap_data) : [];
         for (const [page, points] of clicks) {
-            const wrong = pageOk(page, c.at) ? mismatch(points, [CLICK], c) : { code: 'wrong_type' as const };
+            const wrong = pageOk(page, c) ? mismatch(points, [CLICK], c) : { code: 'wrong_type' as const };
             if (wrong) return unproven('analytics click positions', wrong.code);
         }
         if (clicks.length > 0) stageSeen = 'analytics click positions';
@@ -455,7 +491,7 @@ function judgeAnalytics(parsed: unknown, c: Ctx): Judgement {
             const listed = ENVELOPE.has(key) || has(own, key);
             if (listed ? has(own, key) && own[key] !== value : !isValidForEventField(event, key, value)) return unproven(stage, listed ? 'wrong_type' : 'unknown_field');
             const open = listed || (has(rules, key) && OPEN_RULES.has(rules[key]!.kind));
-            if (open && value !== null && typeof value !== 'number' && typeof value !== 'boolean' && !(typeof value === 'string' && exact(key, value, c.at))) {
+            if (open && value !== null && typeof value !== 'number' && typeof value !== 'boolean' && !(typeof value === 'string' && exact(key, value, c))) {
                 return unproven(stage, 'not_this_apps_value', has(CODES, key) || RELEASES.has(key) || IDS.has(key) ? key : undefined);
             }
         }
@@ -506,7 +542,7 @@ function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address
     const listed = (onlyFor: boolean, fields: Query, route: Route) => (!onlyFor ? 'method_or_body' : !queryOk(url, fields) ? 'address_field' : route);
     if (place === 'app') {
         if (FILE.test(path)) return listed(read, { v: /^[\w.-]{1,64}$/ }, { stage: 'app files', body: 'never' });
-        return ROUTE.test(path) ? listed(read, PAGE_QUERY, { stage: 'app pages', body: 'never' }) : 'address';
+        return ROUTE.test(path) && addressKnown(url, c) ? listed(read, PAGE_QUERY, { stage: 'app pages', body: 'never' }) : 'address';
     }
     if (place === 'analytics') {
         if (path === '/flags/') return listed(post, SDK_FIELDS, { stage: 'analytics setup', body: 'always', type: FLAGS });
@@ -530,7 +566,7 @@ function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address
     const rpc = /^\/rest\/v1\/rpc\/([a-z0-9_]+)$/.exec(path)?.[1];
     if (rpc) return has(RPC, rpc) ? listed(post, {}, { stage: RPC[rpc]!.stage, body: 'always', type: RPC[rpc]!.body }) : 'address';
     const table = /^\/rest\/v1\/([a-z0-9_]+)$/.exec(path)?.[1];
-    if (table) return !READ_TABLES.has(table) ? 'address' : !read ? 'method_or_body' : !readOk(url) ? 'address_field' : { stage: 'reads', body: 'never' };
+    if (table) return !READ_TABLES.has(table) ? 'address' : !read ? 'method_or_body' : !readOk(url) || !addressKnown(url, c) ? 'address_field' : { stage: 'reads', body: 'never' };
     const edge = /^\/functions\/v1\/([a-z0-9-]+)$/.exec(path)?.[1];
     if (edge === 'get-ai-suggestions') return listed(post, {}, { stage: 'coaching', body: 'always', rule: (parsed) => {
         const atStart = record(parsed) && parsed.operation === 'mic_start_readiness';
@@ -589,8 +625,8 @@ const cookieOk = (v: string, c: Ctx): boolean => {
     if (!own) return false;
     try {
         const { $sesid: visit, ...rest } = JSON.parse(decodeURIComponent(own)) as Record<string, unknown>;
-        return mismatch(rest, { 'distinct_id?': 'uuid', '$epp?': 'bool', '$session_is_sampled?': 'bool?', '$initial_person_info?': { r: 'from', u: 'page' } }, c) === null
-            && (visit === undefined || (Array.isArray(visit) && visit.length === 3 && ['num?', 'uuid?', 'num?'].every((t, i) => mismatch(visit[i], t, c) === null)));
+        return mismatch(rest, { 'distinct_id?': 'person', '$epp?': 'bool', '$session_is_sampled?': 'bool?', '$initial_person_info?': { r: 'from', u: 'page' } }, c) === null
+            && (visit === undefined || (Array.isArray(visit) && visit.length === 3 && ['num?', 'libraryId?', 'num?'].every((t, i) => mismatch(visit[i], t, c) === null)));
     } catch { return false; }
 };
 const MEDIA = new Set(('*/* application/json application/vnd.pgrst.object+json application/xhtml+xml application/xml application/signed-exchange text/html text/css '
@@ -604,7 +640,7 @@ const BROWSER_HEADERS: Readonly<Record<string, Says>> = {
     'accept-encoding': is(/^(?:identity;q=1, \*;q=0|gzip, deflate(?:, br)?(?:, zstd)?)$/),
     'cache-control': is(/^(?:no-cache|max-age=0)$/), pragma: is(/^no-cache$/), 'upgrade-insecure-requests': is(/^1$/), range: is(/^bytes=\d{1,12}-(?:\d{1,12})?$/),
     origin: (v, c) => v === c.at.app,
-    referer: (v, c) => pageOk(v, c.at) || (v.startsWith(`${c.at.app}/`) && FILE.test(v.slice(c.at.app.length))),
+    referer: (v, c) => pageOk(v, c) || (v.startsWith(`${c.at.app}/`) && FILE.test(v.slice(c.at.app.length))),
     'user-agent': (v, c) => v === c.at.agent,
     'sec-ch-ua': is(/^"(?:Chromium|Google Chrome|Not[^"\w]{1,2}A[^"\w]{1,2}Brand)";v="\d{1,3}"(?:, "(?:Chromium|Google Chrome|Not[^"\w]{1,2}A[^"\w]{1,2}Brand)";v="\d{1,3}"){0,2}$/),
     'sec-ch-ua-mobile': is(/^\?0$/), 'sec-ch-ua-platform': is(/^"(?:Linux|macOS|Windows|Chrome OS)"$/),

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, judgeRequest, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
+import { EgressRecorder, SERVED, analyticsKeysIn, errorKeysIn, judgeRequest, ownedIdsOf, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type OwnedIds, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -130,7 +130,7 @@ function answer(method: string, url: URL, body: string | null, accept: string): 
     const rpc = url.pathname.match(/\/rest\/v1\/rpc\/([a-z0-9_]+)$/)?.[1];
     if (rpc === 'create_session_and_update_usage') {
         const row = { ...(args.p_session_data as Record<string, unknown>), id: `0000000${server.sessions.length + 1}-0000-4000-8000-000000000000`,
-            engine_type: args.p_engine_type, status: 'active' };
+            engine_type: args.p_engine_type, status: 'active', idempotency_key: args.p_idempotency_key };
         server.sessions.push(row);
         return json({ new_session: row });
     }
@@ -266,7 +266,7 @@ function transcriptEgress(): string[] {
  * (a new field or call fails here, not in the one live run), and the same requests with something added are its controls.
  */
 /** Every id this app code creates, kept as the live recorder keeps them; and the page says it is Chromium, as the live one does. */
-const ids = new Set<string>(['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']); // the one id the error-report fixture below is written with
+const ids = new Set<string>(['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', lease.id]); // the ids two fixtures here are written with
 const createId = crypto.randomUUID.bind(crypto);
 crypto.randomUUID = () => { const id = createId(); ids.add(id); return id; };
 Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0' });
@@ -284,7 +284,18 @@ const asOwner = (text: string) => text.split('test-user').join(OWNER);
 const observed = (request: Sent): ObservedRequest => ({ method: request.method, url: asOwner(request.url), headers: request.headers,
     body: request.body === null ? null : Buffer.from(asOwner(request.body)) });
 /** What posthog-js 1.298.1 adds to an event, as captured from the library itself. */
-const SDK_ADDS = { token: 'phc_test', distinct_id: OWNER, $current_url: `${SERVED.app}/session?review=${OWNER}`, $pathname: '/session', $host: new URL(SERVED.app).host,
+const TAKE = '00000001-0000-4000-8000-000000000000', PROJECT = '9f0c1a2b-0000-4000-8000-0000000000a1', BRIEF = '9f0c1a2b-0000-4000-8000-0000000000b1';
+const FOCUS_TAKE = '0b1ec71e-0000-4000-8000-000000000001', OTHER = '9f0c1a2b-0000-4000-8000-0000000000d2';
+/** Another take of the same account, and an id this page made for something else. */
+const EARLIER = '00000009-0000-4000-8000-000000000000', PAGE_MADE = crypto.randomUUID();
+/** The server's rows for the account, read by the live proof's own reader. `unreadable` names a table that answers with an error. */
+const recordsOf = (takeId: string, unreadable = '') => ownedIdsOf({ from: (table) => ({ select: () => ({ eq: async (column, owner) => ({
+    error: table === unreadable ? { code: 'x' } : null,
+    data: column !== 'user_id' || owner !== OWNER ? [] : ({ sessions: [...server.sessions, { id: EARLIER, lease_id: OTHER, idempotency_key: OTHER }], objective_brief: [{ id: BRIEF, project_id: PROJECT }],
+        objective_session: [{ id: FOCUS_TAKE, source_session_id: TAKE }], objective_brief_point: FOCUS_POINTS.map((_, i) => ({ id: `9f0c1a2b-0000-4000-8000-00000000c00${i}` })),
+    } as Record<string, unknown>)[table] ?? [] }) }) }) }, OWNER, takeId);
+const NONE = Object.fromEntries('take lease saveKey session focusTake project brief point recommendation attempt'.split(' ').map((kind) => [kind, new Set<string>()])) as unknown as OwnedIds;
+const SDK_ADDS = { token: 'phc_test', distinct_id: OWNER, $current_url: `${SERVED.app}/session?review=${TAKE}`, $pathname: '/session', $host: new URL(SERVED.app).host,
     $browser: 'Chrome', $os: 'Linux', $os_version: '', $raw_user_agent: AT.agent, $referrer: '$direct', $lib: 'web', $lib_version: '1.298.1', $time: 1797696658.801,
     $timezone: 'America/New_York', $active_feature_flags: ['session_live_coaching_score'], '$feature/session_live_coaching_score': true, $feature_flag_payloads: {} };
 const analyticsRequest = (event: string, properties: string, sdk: object = {}): ObservedRequest => ({ method: 'POST', url: `${SERVED.analytics}/e/?ip=0&_=1797696658802&ver=1.298.1&compression=gzip-js`,
@@ -483,7 +494,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             // What a real Chromium states for a call to the server, a page file with the analytics cookie, and a permission check.
             ['the browser\'s own headers on a call', { ...create, headers: { ...create.headers, ...BROWSER } }, 'ok: ok'],
             ['the browser\'s own headers on a page', { ...get(`${SERVED.app}/session`), headers: { ...BROWSER, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
-                'Upgrade-Insecure-Requests': '1', Cookie: `ph_phc_test_posthog=${encodeURIComponent(JSON.stringify({ distinct_id: OWNER, $sesid: [1797703459376, OWNER, 1797703459375], $initial_person_info: { r: '$direct', u: `${SERVED.app}/session?review=${OWNER}` } }))}` } }, 'ok: ok'],
+                'Upgrade-Insecure-Requests': '1', Cookie: `ph_phc_test_posthog=${encodeURIComponent(JSON.stringify({ distinct_id: OWNER, $sesid: [1797703459376, libraryId(), 1797703459375], $initial_person_info: { r: '$direct', u: `${SERVED.app}/session?review=${TAKE}` } }))}` } }, 'ok: ok'],
             ['the browser\'s own headers on a permission check', { method: 'OPTIONS', url: create.url, body: null, headers: { ...BROWSER, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'apikey,authorization,content-profile,content-type,x-client-info,x-speaksharp-app-instance', 'Sec-Fetch-Mode': 'cors' } }, 'ok: ok'],
             ['audio in a header', { ...create, headers: { 'x-note': `data:audio/wav;base64,${'A'.repeat(5_000)}` } }, 'violation: audio'],
             ['audio in the address', to(`${create.url}?note=${'A'.repeat(5_000)}`), 'violation: audio'],
@@ -514,11 +525,23 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ...(['p_engine_type', 'p_engine_version', 'p_model_name', 'p_device_type'] as const).map((field): [string, ObservedRequest, string] => [`${field}, not a value this app sends`, altered(create, (b) => { b[field] = 'plan-moves'; }), 'unproven: wrong_type']),
             ['a save for another account', altered(create, (b) => { (b.p_session_data as Record<string, unknown>).user_id = '9f0c1a2b-0000-4000-8000-0000000000d2'; }), 'unproven: wrong_type'],
             ...(complete ? (['p_status', 'p_reason'] as const).map((field): [string, ObservedRequest, string] => [`${field}, not a value this app sends`, altered(complete, (b) => { b[field] = 'plan-moves'; }), 'unproven: wrong_type']) : []),
+            // Well formed, and even the page's own or another take's of this account: not this take's by the server's own row.
+            ...requests.flatMap((r): Array<[string, ObservedRequest, string]> => {
+                const path = new URL(r.url).pathname, named = r.method === 'POST' && r.body ? JSON.parse(String(r.body)) as Record<string, unknown> : {};
+                return ['p_session_id', 'p_source_session_id', 'sessionId', 'p_idempotency_key', 'recordingKey', 'p_project_id', 'p_brief_id', 'leaseId'].filter((field) => typeof named[field] === 'string')
+                    .flatMap((field) => (path.endsWith('/record_progress_evaluation') || path.endsWith('/record_progress_recommendation') ? [OTHER] : [OTHER, EARLIER, PAGE_MADE])
+                        .map((id): [string, ObservedRequest, string] => [`${field} of another take in ${path}`, altered(r, (b) => { b[field] = id; }),
+                            path.endsWith('/get-ai-suggestions') && !scope.coaching ? 'violation: coaching_without_the_choice' : 'unproven: wrong_type']));
+            }),
+            ['a lease of another take', altered(create, (b) => { (b.p_session_data as Record<string, unknown>).lease_id = PAGE_MADE; }), 'unproven: wrong_type'],
+            ['a page about a record that is not this account\'s', get(`${SERVED.app}/progress/${OTHER}`), 'unproven: address'],
+            ['the same, with the id written another way', get(`${SERVED.app}/session?review=${OTHER.replace('9', '%39')}`), 'unproven: address'],
+            ['a read of a record that is not this account\'s', get(`${AT.supabase}/rest/v1/sessions?select=id&id=eq.${OTHER}`), 'unproven: address_field'],
             ['a Private event this build does not send', analyticsRequest('private_stt_v4_ready', '{}'), 'unproven: unknown_event'],
             ['an analytics field nobody listed', analyticsRequest('account_identified', '{}', { $note: 1 }), 'unproven: unknown_field'],
             ['analytics setup', { method: 'POST', url: `${SERVED.analytics}/flags/?v=2&config=true&ip=0&_=1797696611339&ver=1.298.1&compression=base64`,
                 body: Buffer.from(`data=${encodeURIComponent(Buffer.from(JSON.stringify({ token: 'phc_test', distinct_id: OWNER, groups: {}, person_properties: {} })).toString('base64'))}`) }, 'ok: ok'],
-            ['a page of the app', get(`${SERVED.app}/session?review=${OWNER}`), 'ok: ok'],
+            ['a page of the app', get(`${SERVED.app}/session?review=${TAKE}`), 'ok: ok'],
             ['an unlisted page field', get(`${SERVED.app}/session?note=hello`), 'unproven: address_field'],
             ['an unlisted page', get(`${SERVED.app}/hello-there`), 'unproven: address'],
             ['a read with a listed filter', get(`${AT.supabase}/rest/v1/sessions?select=id%2Ccreated_at&user_id=eq.${OWNER}&or=(status.is.null,status.eq.completed)&order=created_at.desc&limit=20`), 'ok: ok'],
@@ -528,7 +551,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['a permission check for anything else', { method: 'OPTIONS', url: `${AT.supabase}/rest/v1/rpc/not_listed`, body: null }, 'unproven: address'],
             ['a socket', get('wss://test.supabase.co/realtime/v1/websocket'), 'unproven: websocket'],
             ['coaching without the choice', { method: 'POST', url: 'https://test.supabase.co/functions/v1/get-ai-suggestions',
-                body: Buffer.from(JSON.stringify({ sessionId: OWNER, accepted_coaching_versions: ['gemini_coaching_v1'] })) },
+                body: Buffer.from(JSON.stringify({ sessionId: TAKE, accepted_coaching_versions: ['gemini_coaching_v1'] })) },
             scope.coaching ? 'ok: ok' : 'violation: coaching_without_the_choice'],
             ['a Focus point nobody typed', { method: 'POST', url: `${AT.supabase}/rest/v1/rpc/issue_objective_project_v1`, body: Buffer.from('{"p_title":"Not typed"}') },
                 scope.focus ? 'unproven: wrong_type' : 'unproven: focus_outside_a_focus_take'],
@@ -537,6 +560,12 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         expect(verdictOf(analyticsRequest('conversion_cta_viewed', JSON.stringify({ source: 'nav_upgrade', route: '/session' }))), `${label}: the app's own page path`).toBe('ok: ok');
         const told = [...controls.map(([, r]) => judged(r, scope)), judged(analyticsRequest('Marmalade_Event', '{}'), scope), judged(analyticsRequest('account_identified', '{"Marmalade_Field":1}'), scope)];
         expect(JSON.stringify(told), `${label}: findings hold only this list's own names`).not.toMatch(/marmalade|p_note|not_listed|example|hello/i);
+        // The server's row alone is not enough either: the lease and the save key must also be ones this run's page made.
+        for (const id of [lease.id, String((JSON.parse(String(create.body)) as { p_idempotency_key: string }).p_idempotency_key)]) {
+            ids.delete(id);
+            expect(verdictOf(create), `${label}: a lease or save key this page did not make`).toBe('unproven: wrong_type');
+            ids.add(id);
+        }
         for (const [name, request, expected] of controls) expect(verdictOf(request), `${label}: ${name}`).toBe(expected);
         expect(verdictOf(create, { ...scope, heard: [] }), `${label}: no known words, no pass`).toBe('unproven: nothing_heard');
         if (typedIn) expect(verdictOf(typedIn, { ...scope, saving: false, coaching: false }), `${label}: any text while saving is off`).toBe('violation: transcript_while_saving_off');
@@ -558,7 +587,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         const point = { method: 'POST', url: `${AT.supabase}/rest/v1/rpc/issue_objective_project_v1`, body: Buffer.from(JSON.stringify({ p_title: sound })) };
         expect(verdictOf(point, { ...scope, focus: true, typed: [sound] }), `${label}: audio in a Focus point`).toBe('violation: audio');
     }
-    function expectBoundary(consent: Consent, label: string) {
+    async function expectBoundary(consent: Consent, label: string) {
         expect(hardware.heardSignature, `${label}: the planted audio reached the recognizer through the real capture path`).toBe(true);
         expect(audioFindings(), `${label}: no audio in any request or analytics event`).toEqual([]);
         const egress = transcriptEgress();
@@ -571,10 +600,13 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             expect(JSON.parse(request.body ?? '{}'), `${label}: the only coaching call here is the content-free mic-start check`)
                 .toEqual({ operation: 'mic_start_readiness', leaseId: lease.id, consentRevision: 4 });
         }
-        const scope: TakeScope = { saving, coaching: consent === 'save and coaching', focus: label.startsWith('Focus'), heard: [WORDS], typed: ['A better weekly team handoff', ...FOCUS_POINTS] };
+        const scope: TakeScope = { saving, coaching: consent === 'save and coaching', focus: label.startsWith('Focus'), heard: [WORDS], typed: ['A better weekly team handoff', ...FOCUS_POINTS], owned: await recordsOf(TAKE) };
         const requests = sent.map(observed);
+        // A Start that failed left no row on the server, so what it sent cannot be bound to a take and is not claimed.
         expect(problems([...requests, ...analytics.map((a) => analyticsRequest(a.event, a.properties))].map((r) => judged(r, scope))),
-            `${label}: the live proof's closed list recognizes everything this app code sent`).toEqual([]);
+            `${label}: the live proof's closed list recognizes everything this app code sent`).toEqual(label.endsWith('retry') ? ['unproven attribution wrong_type recordingKey'] : []);
+        for (const table of ['sessions', 'objective_brief', 'objective_session']) await expect(recordsOf(TAKE, table), `${label}: ${table} unread`).rejects.toThrow('could not be read');
+        await expect(recordsOf(OTHER), `${label}: a take that is not this account's`).rejects.toThrow("the take's own row was not found");
         expectControls(requests, scope, label);
         if (consent !== 'save and coaching') expect(coaching, `${label}: no coaching call without both choices`).toEqual([]);
         else expect(coaching.length, `${label}: with both choices on, the mic-start check ran (this path is exercised)`).toBeGreaterThan(0);
@@ -595,7 +627,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
                 setProduct(product);
                 expect(await recordTake(page)).toBe('READY');
                 expect(server.sessions, 'one take saved').toHaveLength(1);
-                expectBoundary(consent, `${product} / ${consent}`);
+                await expectBoundary(consent, `${product} / ${consent}`);
                 if (product === 'Focus') expectFocusSaveRan(`${product} / ${consent}`);
                 page.view.unmount();
             }, 60_000);
@@ -613,7 +645,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             hardware.failStart = null;
             await wait(2_100);
             expect(await recordTake(page)).toBe('READY');
-            expectBoundary('save and coaching', `${product} / retry`);
+            await expectBoundary('save and coaching', `${product} / retry`);
             if (product === 'Focus') expectFocusSaveRan(`${product} / retry`);
             page.view.unmount();
         }, 60_000);
@@ -631,7 +663,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             useSessionStore.getState().setStartTime(liveStart - 6_000);
             await page.stop();
             await wait(500);
-            expectBoundary('save and coaching', `${product} / mid-take failure`);
+            await expectBoundary('save and coaching', `${product} / mid-take failure`);
             page.view.unmount();
         }, 60_000);
     }
@@ -668,7 +700,7 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
         if (otherSession.length > 0) on.get('Target.attachedToTarget')!({ sessionId: 'w', targetInfo: { type: 'worker' } });
         for (const url of otherSession) on.get('Target.receivedMessageFromTarget')!({ sessionId: 'w', message: JSON.stringify({ method: 'Network.requestWillBeSent', params: { requestId: 'hop', request: { url, method: 'GET', headers: {} } } }) });
         const before = recorder.stopped.coaching;
-        const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS] });
+        const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS], owned: NONE });
         return { before, stopped: recorder.stopped.coaching, faults: Object.keys(findings).filter((f) => f.includes('recorder') || f.includes('header')) };
     } finally { now.mockRestore(); }
 }
