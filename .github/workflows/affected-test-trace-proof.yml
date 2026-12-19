@@ -46,8 +46,9 @@ jobs:
           set -euo pipefail
           node -e "import('./scripts/lib/affectedTestSelection.mjs').then((m) => console.log(m.REUSE_PILOT.join('\n')))" > "$RUNNER_TEMP/pilot-tests.txt"
           bash scripts/ci/draft-test-reuse.sh affected-test-trace-proof.yml "$RUNNER_TEMP/pilot-tests.txt" | tee "$RUNNER_TEMP/pilot.log"
-          { echo '### Result-reuse pilot'; echo '```'; grep -E '^(REUSED|RAN|NOT TRACED|Reuse pilot|Earlier runs)' "$RUNNER_TEMP/pilot.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### Result-reuse pilot'; echo '```'; grep -E '^(REUSED|RAN|NO RECEIPT|NOT TRACED|Reuse pilot|Earlier runs)' "$RUNNER_TEMP/pilot.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           [[ ! -s "$RUNNER_TEMP/pilot-tests.txt" ]] || { echo "::error::the tracer did not handle every pilot test on this runner"; exit 1; }
+          ! grep '^NO RECEIPT' "$RUNNER_TEMP/pilot.log" || { echo "::error::a pilot test passed but its result could never be reused"; exit 1; }
       - name: Seven recorder controls (reads, probes, listings, deletes, late starts, unplaced paths)
         run: node scripts/ci-affected-tests-dirfd-proof.mjs
       - name: Keep this run's per-test receipts

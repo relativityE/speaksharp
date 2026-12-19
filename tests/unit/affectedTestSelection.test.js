@@ -300,7 +300,7 @@ describe('proof traces place every path by the fd or cwd it was relative to (str
             expect(receiptRefusal({ ...receipt, identity: { ...identity, [key]: '' } }, { ...now, identity: { ...identity, [key]: '' } })).toBe(`different ${key}`);
         }
         const refused = [null, { ...receipt, test: 'tests/other.test.js' }, { ...receipt, source: undefined }, { ...receipt, names: ['b'] },
-            { ...receipt, network: true }, { ...receipt, network: undefined }, { ...receipt, exitCode: 1 }, { ...receipt, unresolved: ['x'] },
+            { ...receipt, connections: ['AF_INET port 443'] }, { ...receipt, connections: undefined }, { ...receipt, exitCode: 1 }, { ...receipt, unresolved: ['x'] },
             { ...receipt, parser: 'dirfd-v2' }];
         expect(refused.filter((value) => receiptRefusal(value, now) === null)).toEqual([]);
         // A reused result that a later run passes on is not that run's own.
@@ -311,11 +311,19 @@ describe('proof traces place every path by the fd or cwd it was relative to (str
         expect(receiptRefusal(receipt, now)).toMatch(/an input changed/);
     });
 
-    it('a traced connection is recorded, apart from the name-service cache lookup every process makes', () => {
-        const trace = (address) => `${HANDLE_TRACE}\n400 connect(20<socket:[7]>, ${address}, 110) = -1 ENOENT (No such file or directory)`;
-        expect(summariseTrace(trace('{sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}'), { root: '/repo', test: T }).network).toBe(false);
-        expect(summariseTrace(trace('{sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("127.0.0.1")}'), { root: '/repo', test: T }).network).toBe(true);
-        expect(summariseTrace(trace('{sa_family=AF_UNIX, sun_path="/tmp/other.sock"}'), { root: '/repo', test: T }).network).toBe(true);
+    it('a traced connection is named, apart from the steps of a localhost lookup that no service can answer', () => {
+        const reached = (address) => summariseTrace(`${HANDLE_TRACE}\n400 connect(20<socket:[7]>, ${address}, 28) = 0`, { root: '/repo', test: T }).connections;
+        const lookup = ['{sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}', '{sa_family=AF_UNSPEC, sa_data="\\0\\0"}',
+            '{sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}',
+            '{sa_family=AF_INET6, sin6_port=htons(0), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::1", &sin6_addr), sin6_scope_id=0}'];
+        expect(lookup.flatMap(reached)).toEqual([]);
+        expect(reached('{sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("127.0.0.1")}')).toEqual(['AF_INET port 443']);
+        expect(reached('{sa_family=AF_INET6, sin6_port=htons(53), inet_pton(AF_INET6, "::1", &sin6_addr)}')).toEqual(['AF_INET6 port 53']);
+        expect(reached('{sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("10.0.0.5")}')).toEqual(['AF_INET port 0']);
+        expect(reached('{sa_family=AF_INET6, sin6_port=htons(0), inet_pton(AF_INET6, "2001:db8::1", &sin6_addr)}')).toEqual(['AF_INET6 port 0']);
+        expect(reached('{sa_family=AF_INET, sin_addr=inet_addr("127.0.0.1")}')).toEqual(['AF_INET port unreadable']);
+        expect(reached('{sa_family=AF_UNIX, sun_path="/tmp/other.sock"}')).toEqual(['AF_UNIX']);
+        expect(reached('0x7ffd')).toEqual(['unreadable address']);
     });
 
     it('every pilot test exists and names no clock, random, environment or process input', () => {

@@ -172,9 +172,13 @@ async function pilot() {
         // No recorded tests: the tracer or its runner stopped before the test did. The ordinary run decides.
         if (!ran?.names.length) { ordinary.push(test); count.ordinary++; console.log(`NOT TRACED ${test}: the ordinary run takes it (${refusal})`); continue; }
         count.run++;
-        if (ran.exitCode === 0) writeFileSync(join(fresh, name), JSON.stringify({ ...ran, identity, source }));
-        else count.failed++;
         console.log(`RAN ${test}: ${ran.exitCode === 0 ? 'passed' : 'FAILED'} (${refusal})`);
+        if (ran.exitCode !== 0) { count.failed++; continue; }
+        // A pass this run could not reuse itself would never be reused, so it is not kept, and says why at once.
+        const made = { ...ran, identity, source };
+        const unusable = receiptRefusal(made, { test, identity, names: names.get(test), io, producer: source.run });
+        if (unusable === null) writeFileSync(join(fresh, name), JSON.stringify(made));
+        else console.log(`NO RECEIPT ${test}: ${unusable}`);
     }
     finish();
     console.log(`Reuse pilot: ${count.reused} reused, ${count.run} run and traced, ${count.ordinary} left to the ordinary run, ${count.failed} failed.`);

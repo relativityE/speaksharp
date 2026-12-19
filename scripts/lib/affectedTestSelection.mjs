@@ -224,7 +224,7 @@ export function selectAffectedTests({ changed, index, wholeSuiteTriggers = new S
  * directory handle (`openat(3</repo/A>, "fixture.json")`) was recorded as `fixture.json` and a change to
  * `A/fixture.json` did not make the trace stale.
  */
-export const TRACE_PARSER = 'dirfd-v3';
+export const TRACE_PARSER = 'dirfd-v4';
 
 /** What the per-test proof traces (strace -e): every call summariseTrace understands, and the cwd changes it follows. */
 export const PROOF_TRACE_FILTER = 'trace=openat,execve,getdents64,newfstatat,statx,access,faccessat2,chdir,fchdir,connect';
@@ -241,6 +241,23 @@ const PATH_CALLS = {
 };
 
 /**
+ * Names what a connect() reached, or null when nothing could answer. Vite looks up `localhost` whenever it starts; to
+ * order the two addresses, the C library connects a datagram socket to each on port 0 (no service has that port) and
+ * resets it with AF_UNSPEC, and it first asks the name-service cache. Every other address, port 0 elsewhere included, is
+ * a connection.
+ */
+export function connectionKind(address) {
+    if (/^\{sa_family=AF_UNSPEC\b/.test(address) || /sun_path="\/(?:var\/)?run\/nscd\/socket"/.test(address)) return null;
+    const family = /^\{sa_family=(AF_[A-Z0-9]+)/.exec(address)?.[1];
+    if (family !== 'AF_INET' && family !== 'AF_INET6') return family ?? 'unreadable address';
+    const port = /\bsin6?_port=htons\((\d+)\)/.exec(address)?.[1];
+    const loopback = family === 'AF_INET'
+        ? /\bsin_addr=inet_addr\("127\.0\.0\.1"\)(?:,|\})/.test(address)
+        : /\binet_pton\(AF_INET6, "::1", &sin6_addr\)(?:,|\})/.test(address);
+    return port === '0' && loopback ? null : `${family} port ${port ?? 'unreadable'}`;
+}
+
+/**
  * Summarise one test's `strace -f -qq -y` output into the repository paths it read, executed, probed or listed.
  * Every relative path is resolved against the directory its call was relative to: the dirfd's decoration for an
  * `*at` call, or the caller's cwd (taken from its AT_FDCWD decorations, per process and per chdir) otherwise.
@@ -250,7 +267,7 @@ const PATH_CALLS = {
 export function summariseTrace(traceText, { root, test }) {
     const reads = new Set(), probes = new Set(), lists = new Set(), execs = new Set(), unresolved = [];
     const local = (path) => posix.relative(root, posix.normalize(path));
-    let network = false; // connected to anything but the name-service cache: its answer is not a traced input
+    const connections = new Set(); // what it connected to: an answer from there is not a traced input
     let index = false; // asked git for the tracked files (git ls-files and friends read .git/index)
     const inRepo = (path) => path && !path.startsWith('..') && !path.startsWith('/') && !path.split('/').includes('node_modules') && !path.startsWith('.git/') && path !== '.git';
     // Rejoin calls strace split across other processes' lines: `<unfinished ...>` then `<... name resumed>`.
@@ -298,7 +315,8 @@ export function summariseTrace(traceText, { root, test }) {
         const { name, args, result } = call;
         const failed = /^= (?:-1\b|\?)/.test(result);
         if (name === 'connect') {
-            if (!/sun_path="\/(?:var\/)?run\/nscd\/socket"/.test(args[1] ?? '')) network = true;
+            const kind = connectionKind(args[1] ?? '');
+            if (kind) connections.add(kind);
             continue;
         }
         if (name === 'fchdir') continue; // only moves the cwd, which the next epoch's decorations show
@@ -342,7 +360,7 @@ export function summariseTrace(traceText, { root, test }) {
         else probes.add(repoPath);
     }
     for (const path of reads) probes.delete(path);
-    return { test, parser: TRACE_PARSER, reads: [...reads].sort(), probes: [...probes].sort(), lists: [...lists].sort(), execs: [...execs].sort(), index, network, unresolved };
+    return { test, parser: TRACE_PARSER, reads: [...reads].sort(), probes: [...probes].sort(), lists: [...lists].sort(), execs: [...execs].sort(), index, connections: [...connections].sort(), unresolved };
 }
 
 /**
@@ -395,7 +413,7 @@ export function receiptRefusal(receipt, { test, identity, names, io, producer })
     if (receipt.source.run !== producer) return 'the receipt was not made by the run that supplied it';
     for (const key of Object.keys(identity)) if (!identity[key] || receipt.identity?.[key] !== identity[key]) return `different ${key}`;
     if (!names?.length || JSON.stringify(receipt.names) !== JSON.stringify(names)) return 'different tests in the file';
-    if (receipt.network !== false) return 'the run used a connection';
+    if (!Array.isArray(receipt.connections) || receipt.connections.length) return `the run used a connection (${receipt.connections?.join(', ') || 'not recorded'})`;
     if (staleTraces([receipt], io).length) return 'an input changed, or the receipt is not a complete passing trace';
     return null;
 }
