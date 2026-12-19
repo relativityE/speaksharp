@@ -1,4 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -20,6 +22,68 @@ describe('specialized release proofs consolidated without running on ordinary CI
         expect(rc.permissions).toEqual({ contents: 'read' });
         expect(admission.permissions ?? rc.permissions).toEqual({ contents: 'read' });
         expect(read('.github/workflows/rc-gates.yml').jobs['specialized-proof-admission']).toBeUndefined();
+        const privateProof = rc.jobs['private-benchmark-proof'];
+        expect(privateProof.if).toBe("${{ inputs.gate == 'private-benchmark-proof' }}");
+        expect(privateProof.needs).toBe('specialized-proof-admission');
+        expect(privateProof.environment).toBe('trusted-main-credentials');
+        const runner = privateProof.steps.at(-1);
+        expect(Object.keys(runner.env).sort()).toEqual(['BASE_URL', 'EXPECT_RELEASE_SHA', 'LIVE_TEST_EMAIL_DOMAIN',
+            'PRIVATE_BENCHMARK_WRITES_ACK', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_URL', 'VITE_SKIP_MSW', 'VITE_USE_LIVE_DB']);
+        expect(runner.run).toContain('playwright test tests/live/private-cache.live.spec.ts tests/live/private-longform-timing.live.spec.ts');
+        expect(runner.run).toContain('--config=playwright.deployed-live.config.ts --project=deployed-live-chromium --workers=1 --retries=0');
+        const dir = mkdtempSync(path.join(os.tmpdir(), 'private-receipt-contract-'));
+        try {
+            const report = path.join(dir, 'report.json');
+            const source = runner.run.split("<<'PRIVATE_RECEIPT'\n")[1].split('\nPRIVATE_RECEIPT')[0];
+            const fromReceipt = (file, title, line) => ({ file, title, ok:true, tests:[{
+                projectName:'deployed-live-chromium', expectedStatus:'passed', status:'expected',
+                results:[{status:'passed', retry:0, stdout:[{text:'RUN_OWNED_CLEANUP cleanup_verified residue=0 tables_verified=12\n'}, {text:line}]}],
+            }] });
+            const cache = 'LIVE_PRIVATE_CACHE_EVIDENCE ' + JSON.stringify({release:sha,models:[{cachePersisted:true,
+                secondStartReadyWithoutDownloadPrompt:true,warmModelRequests:0,coldPersistedPrivateTakeWithWords:true,warmPersistedPrivateTakeWithWords:true}],
+                redactionProbe:'MUST_NOT_PRINT'});
+            const longform = 'PRIVATE_LONGFORM_TIMING_EVIDENCE ' + JSON.stringify({release:sha,fixture:'washington_01',fixtureSeconds:65.81,
+                scoringTrack:'track_a',coverage:{verdict:'PASS',ordered:true,openingMatches:1,middleMatches:1,tailMatches:1},finalizeDecodeMs:5,wer:0});
+            const fixtures = {
+                errors:[],stats:{expected:2,unexpected:0,flaky:0,skipped:0},suites:[{ specs:[
+                    fromReceipt('live/private-cache.live.spec.ts','Configured Private model records after reload without a model network request',cache),
+                    fromReceipt('live/private-longform-timing.live.spec.ts','captures __PRIVATE_TIMING__ on washington_01 65.8s speech',longform),
+                ] }],
+            };
+            const execute = (data, browserExit = '0') => {
+                writeFileSync(report, JSON.stringify(data));
+                return spawnSync(process.execPath, ['--input-type=module','-',report,sha,browserExit], {input:source,encoding:'utf8'});
+            };
+            const good = execute(fixtures);
+            expect(good.status).toBe(0);
+            expect(good.stdout).toContain('PRIVATE_BENCHMARK_QUALIFIED ');
+            expect(good.stdout + good.stderr).not.toContain('MUST_NOT_PRINT');
+            const timeout = structuredClone(fixtures);
+            timeout.suites[0].specs[0].tests[0].results[0].status = 'timedOut';
+            expect(execute(timeout, '1').stderr).toContain('failed: timeout');
+            timeout.suites[0].specs[0].tests[0].results[0].stdout.shift();
+            expect(execute(timeout, '1').stderr).toContain('failed: timeout-and-cleanup-unproven');
+            const residue = structuredClone(fixtures);
+            residue.suites[0].specs[0].tests[0].results[0].stdout.shift();
+            expect(execute(residue, '1').stderr).toContain('failed: cleanup-unproven');
+            expect(execute(fixtures, '1').stderr).toContain('failed: execution-failed');
+            for (const mutate of [
+                x => { x.stats.skipped = 1; },
+                x => { x.suites[0].specs[0].tests[0].results[0].stdout[1].text = cache.replace('"warmPersistedPrivateTakeWithWords":true','"warmPersistedPrivateTakeWithWords":false'); }, x => { x.suites[0].specs.pop(); },
+                x => { x.suites[0].specs[0].tests[0].results[0].retry = 1; },
+                x => { x.suites[0].specs[0].tests[0].results[0].stdout.shift(); },
+                x => { x.suites[0].specs[0].tests[0].results[0].stdout.push({text:cache}); },
+                x => { x.suites[0].specs[0].tests[0].results[0].stdout[1].text = cache.replace('"warmModelRequests":0','"warmModelRequests":1'); },
+                x => { x.suites[0].specs[1].tests[0].results[0].stdout[1].text = longform.replaceAll(sha,'b'.repeat(40)); },
+                x => { x.suites[0].specs[1].tests[0].results[0].stdout[1].text = longform.replace('"tailMatches":1','"tailMatches":0'); },
+            ]) {
+                const variant = structuredClone(fixtures); mutate(variant);
+                const refused = execute(variant);
+                expect(refused.status).toBe(1);
+                expect(refused.stdout).not.toContain('PRIVATE_BENCHMARK_QUALIFIED');
+                expect(refused.stdout + refused.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+        } finally { rmSync(dir, { recursive: true, force: true }); }
         for (const mode of ['private-recording-proof', 'live-release-matrix', 'service-level-evidence']) {
             expect(existsSync('.github/workflows/' + mode + '.yml')).toBe(false);
             const original = read('product_release/evidence/retained/workflow-contracts/' + mode + '.yml');
@@ -58,6 +122,16 @@ describe('specialized release proofs consolidated without running on ordinary CI
             encoding: 'utf8',
         });
         expect(run.status).toBe(exit);
+        for (const [overrides, status] of [[{}, exit], [{GITHUB_RUN_ATTEMPT:'2'},1],
+            [{PRIVATE_BENCHMARK_WRITES_ACK:'wrong'},1], [{GITHUB_EVENT_NAME:'push'},1]]) {
+            const privateRun = spawnSync('bash',['-c',admission.steps[0].run],{env:{
+                PATH:'/usr/bin:/bin',SELECTED_PROOF:'private-benchmark-proof',GITHUB_REF:ref,GITHUB_SHA:actual,
+                EXPECTED_RELEASE_SHA:expected,REQUESTED_BASE_URL:url,GITHUB_RUN_ATTEMPT:'1',GITHUB_EVENT_NAME:'workflow_dispatch',
+                PRIVATE_BENCHMARK_WRITES_ACK:'PRIVATE-BENCHMARK-RUN-OWNED@'+expected,...overrides,
+            },encoding:'utf8'});
+            expect(privateRun.status).toBe(status);
+        }
+
         expect(admission.steps.at(-1).run).toBe('node scripts/production-release-policy.mjs served');
         const refused = spawnSync('bash', ['-c', admission.steps[0].run], {
             env: { PATH: '/usr/bin:/bin', SELECTED_PROOF: 'select-proof', GITHUB_REF: 'refs/heads/main',

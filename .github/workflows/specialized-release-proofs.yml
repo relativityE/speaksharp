@@ -9,7 +9,7 @@ on:
         required: true
         type: choice
         default: select-proof
-        options: [select-proof, private-recording-proof, service-level-evidence, live-release-matrix]
+        options: [select-proof, private-recording-proof, service-level-evidence, live-release-matrix, private-benchmark-proof]
       base_url:
         description: Canonical deployed production origin only
         required: true
@@ -18,6 +18,10 @@ on:
       expect_sha:
         description: 'For specialized private/matrix proof: exact 40-character current main and production SHA'
         required: true
+        type: string
+      private_benchmark_writes_ack:
+        description: 'For private-benchmark-proof only: PRIVATE-BENCHMARK-RUN-OWNED@<exact expect_sha>'
+        required: false
         type: string
       suite:
         description: 'Suite for the explicitly selected live-release-matrix gate'
@@ -61,16 +65,22 @@ jobs:
           SELECTED_PROOF: ${{ inputs.gate }}
           EXPECTED_RELEASE_SHA: ${{ inputs.expect_sha }}
           REQUESTED_BASE_URL: ${{ inputs.base_url }}
+          PRIVATE_BENCHMARK_WRITES_ACK: ${{ inputs.private_benchmark_writes_ack }}
         run: |
           set -euo pipefail
           case "$SELECTED_PROOF" in
-            private-recording-proof|live-release-matrix|service-level-evidence) ;;
+            private-recording-proof|live-release-matrix|service-level-evidence|private-benchmark-proof) ;;
             *) echo '::error::Select one exact-release proof.'; exit 1 ;;
           esac
           test "$GITHUB_REF" = 'refs/heads/main'
           [[ "$EXPECTED_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$EXPECTED_RELEASE_SHA" = "$GITHUB_SHA"
           test "${REQUESTED_BASE_URL%/}" = 'https://speaksharp-public.vercel.app'
+          if [ "$SELECTED_PROOF" = 'private-benchmark-proof' ]; then
+            test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+            test "$GITHUB_RUN_ATTEMPT" = '1'
+            test "$PRIVATE_BENCHMARK_WRITES_ACK" = "PRIVATE-BENCHMARK-RUN-OWNED@$EXPECTED_RELEASE_SHA"
+          fi
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -149,6 +159,134 @@ jobs:
       # P1.4: NO broad report/results/ZIP upload or long retention — the proof emits only content-free
       # console evidence (ids, booleans), and trace/video/screenshots are disabled in the spec's test.use.
       # Nothing credential-bearing is produced, so nothing is uploaded.
+
+  # Separate from R8 and the legacy matrix. Credentials are scoped only to the exact two-spec step.
+  private-benchmark-proof:
+    needs: specialized-proof-admission
+    if: ${{ inputs.gate == 'private-benchmark-proof' }}
+    permissions:
+      contents: read
+    concurrency:
+      group: private-benchmark-proof
+      cancel-in-progress: false
+    environment: trusted-main-credentials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify checked-out source after protected approval
+        env:
+          EXPECTED_RELEASE_SHA: ${{ inputs.expect_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_RELEASE_SHA"
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+      - name: Recheck canonical served release before any credentials are in scope
+        env:
+          EXPECTED_RELEASE_SHA: ${{ inputs.expect_sha }}
+        run: node scripts/production-release-policy.mjs served
+      - name: Run and qualify both exact disposable Private benchmarks
+        env:
+          VITE_USE_LIVE_DB: 'true'
+          VITE_SKIP_MSW: 'true'
+          BASE_URL: ${{ inputs.base_url }}
+          EXPECT_RELEASE_SHA: ${{ inputs.expect_sha }}
+          PRIVATE_BENCHMARK_WRITES_ACK: ${{ inputs.private_benchmark_writes_ack }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d "${RUNNER_TEMP}/private-benchmark.XXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          browser_exit=0
+          pnpm exec playwright test tests/live/private-cache.live.spec.ts tests/live/private-longform-timing.live.spec.ts \
+            --config=playwright.deployed-live.config.ts --project=deployed-live-chromium --workers=1 --retries=0 \
+            --reporter=json --output="$scratch/results" >"$scratch/report.json" 2>"$scratch/stderr" || browser_exit=$?
+          node --input-type=module - "$scratch/report.json" "$EXPECT_RELEASE_SHA" "$browser_exit" <<'PRIVATE_RECEIPT'
+          import { readFileSync, statSync } from 'node:fs';
+          const [reportFile, release, browserExit] = process.argv.slice(2);
+          let reason = "invalid-receipt";
+          const require = value => { if (!value) throw new Error('unqualified'); };
+          const expected = new Map([
+            ['live/private-cache.live.spec.ts', {
+              title:'Configured Private model records after reload without a model network request',
+              prefix:'LIVE_PRIVATE_CACHE_EVIDENCE ',
+            }],
+            ['live/private-longform-timing.live.spec.ts', {
+              title:'captures __PRIVATE_TIMING__ on washington_01 65.8s speech',
+              prefix:'PRIVATE_LONGFORM_TIMING_EVIDENCE ',
+            }],
+          ]);
+          try {
+            require(/^[a-f0-9]{40}$/.test(release) && statSync(reportFile).size <= 2_000_000);
+            const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+            const flatten = suite => [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(flatten)];
+            const specs = report.suites.flatMap(flatten);
+            const linesOf = result => result.stdout.flatMap(({ text }) => typeof text === 'string' ? text.split(/\r?\n/) : []);
+            const cleanupOf = result => linesOf(result).filter(line => line.startsWith('RUN_OWNED_CLEANUP '));
+            const cleaned = lines => lines.length === 1 && /^RUN_OWNED_CLEANUP cleanup_verified residue=0 tables_verified=[1-9][0-9]*$/.test(lines[0]);
+            const actualResults = specs.flatMap(spec => spec.tests.flatMap(test => test.results))
+              .filter(result => result.status !== 'skipped');
+            const timedOut = actualResults.some(result => result.status === 'timedOut');
+            const residueUnproven = actualResults.some(result => !cleaned(cleanupOf(result)));
+            if (timedOut || residueUnproven) {
+              reason = timedOut ? (residueUnproven ? 'timeout-and-cleanup-unproven' : 'timeout') : 'cleanup-unproven';
+              throw new Error('unqualified');
+            }
+            if (browserExit !== '0') {
+              reason = 'execution-failed';
+              throw new Error('unqualified');
+            }
+            require(Array.isArray(report.errors) && report.errors.length === 0
+              && report.stats.expected === 2 && report.stats.unexpected === 0
+              && report.stats.flaky === 0 && report.stats.skipped === 0);
+            require(specs.length === expected.size);
+            const qualified = {};
+            for (const spec of specs) {
+              const pin = expected.get(spec.file);
+              require(pin && expected.delete(spec.file) && spec.title === pin.title && spec.ok === true && spec.tests.length === 1);
+              const [test] = spec.tests;
+              require(test.projectName === 'deployed-live-chromium' && test.expectedStatus === 'passed'
+                && test.status === 'expected' && test.results.length === 1);
+              const [result] = test.results;
+              require(result.status === 'passed' && result.retry === 0);
+              // Raw process output is never printed, uploaded or interpolated into an error.
+              require(cleaned(cleanupOf(result)));
+              const product = linesOf(result).filter(line => line.startsWith(pin.prefix));
+              require(product.length === 1);
+              const receipt = JSON.parse(product[0].slice(pin.prefix.length));
+              require(receipt.release === release);
+              if (pin.prefix === 'LIVE_PRIVATE_CACHE_EVIDENCE ') {
+                require(Array.isArray(receipt.models) && receipt.models.length === 1);
+                const [model] = receipt.models;
+                require(model.cachePersisted === true && model.secondStartReadyWithoutDownloadPrompt === true
+                  && model.warmModelRequests === 0 && model.coldPersistedPrivateTakeWithWords === true
+                  && model.warmPersistedPrivateTakeWithWords === true);
+                qualified.cache = { warmModelRequests: 0, persistedPrivateTakesWithWords: 2, cleanup: 'verified' };
+              } else {
+                require(receipt.fixture === 'washington_01' && receipt.fixtureSeconds === 65.81 && receipt.scoringTrack === 'track_a'
+                  && receipt.coverage?.verdict === 'PASS' && receipt.coverage?.ordered === true
+                  && ['openingMatches','middleMatches','tailMatches'].every(key=>receipt.coverage[key] === 1)
+                  && Number.isFinite(receipt.finalizeDecodeMs) && receipt.finalizeDecodeMs >= 0
+                  && Number.isFinite(receipt.wer) && receipt.wer >= 0);
+                qualified.longform = { finalizeDecodeMs: receipt.finalizeDecodeMs, wer: receipt.wer, ordered: true, cleanup: 'verified' };
+              }
+            }
+            require(expected.size === 0);
+            console.log('PRIVATE_BENCHMARK_QUALIFIED ' + JSON.stringify({ release, ...qualified }));
+          } catch {
+            console.error('Private benchmark receipt qualification failed: ' + reason);
+            process.exitCode = 1;
+          }
+          PRIVATE_RECEIPT
 
   live-custom-words:
     needs: specialized-proof-admission
