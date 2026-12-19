@@ -698,7 +698,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== RUN_OWNED_START_RECOVERY_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION.version
-                            && version !== CANARY_READINESS_REFRESH_MIGRATION.version)
+                            && version !== CANARY_READINESS_REFRESH_MIGRATION.version
+                            && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -718,7 +719,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
-                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION]
+                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION]
                         .map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
