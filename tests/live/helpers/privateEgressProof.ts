@@ -47,7 +47,7 @@ type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'method_or_
     | 'wrong_type' | 'missing_field' | 'unknown_field' | 'unknown_event' | 'event_shape' | 'report_shape' | 'error_event' | 'focus_outside_a_focus_take'
     | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
 type RecorderFault = 'another_page_opened' | 'page_crashed' | 'other_channel_opened' | 'service_worker_opened' | 'other_target_opened' | 'worker_not_watched'
-    | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread';
+    | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread' | 'repeated_request';
 export interface Judgement { stage: Stage; verdict: 'ok' | 'violation' | 'unproven'; code: Code; /** A field name from this file's own list. */ field?: string }
 
 // ── Field types ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -495,7 +495,7 @@ interface Sent { url: string; method: string; headers: Record<string, string>; h
 type Send = (method: string, params?: object) => Promise<unknown>;
 type Message = { id?: number; error?: unknown; method?: string; params?: Record<string, unknown> };
 
-/** How long a worker has to answer before the take is unproven. */
+/** How long a worker, or the browser holding a request, has to answer before the take is unproven. */
 const CHILD_REPLY_MS = 10_000;
 
 /**
@@ -513,7 +513,9 @@ export class EgressRecorder {
     private readonly faults = new Set<RecorderFault>();
     private cdp: CDPSession | null = null;
     private stopping = false;
-    /** Coaching requests read and stopped before the network: the check at Start, and the request itself. */
+    /** Commands the browser has not answered yet, each with the fault it leaves if it never does. */
+    private readonly waiting = new Map<object, RecorderFault>();
+    /** Coaching requests the browser CONFIRMED stopped before the network: the check at Start, and the request itself. */
     readonly stopped = { atStart: 0, coaching: 0 };
 
     constructor(private readonly context: BrowserContext, private readonly page: Page, private readonly at: Boundary) {}
@@ -589,13 +591,16 @@ export class EgressRecorder {
         const e = params as { requestId: string; networkId?: string; request: Sent };
         let coaching = false;
         try { const u = new URL(e.request.url); coaching = e.request.method === 'POST' && u.pathname.startsWith('/functions/v1/get-ai-suggestions'); } catch { /* judged below */ }
-        const done = coaching ? send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'Aborted' }) : send('Fetch.continueRequest', { requestId: e.requestId });
-        done.catch(() => { if (!this.stopping) this.faults.add(coaching ? 'coaching_not_stopped' : 'request_not_continued'); });
-        if (/^(?:data|blob|about):/.test(e.request.url)) return;
         const entries = e.request.postDataEntries ?? [];
         const body = entries.length > 0 && entries.every((x) => Boolean(x.bytes)) ? Buffer.concat(entries.map((x) => Buffer.from(x.bytes!, 'base64')))
             : entries.length > 0 || e.request.hasPostData ? 'unreadable' as const : null;
-        if (coaching) this.stopped[Buffer.isBuffer(body) && body.includes('"mic_start_readiness"') ? 'atStart' : 'coaching'] += 1;
+        const fault = coaching ? 'coaching_not_stopped' as const : 'request_not_continued' as const;
+        const command = {};
+        this.waiting.set(command, fault);
+        (coaching ? send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'Aborted' }) : send('Fetch.continueRequest', { requestId: e.requestId })).then(() => {
+            if (coaching) this.stopped[Buffer.isBuffer(body) && body.includes('"mic_start_readiness"') ? 'atStart' : 'coaching'] += 1;
+        }, () => { this.faults.add(fault); }).finally(() => { this.waiting.delete(command); });
+        if (/^(?:data|blob|about):/.test(e.request.url)) return;
         this.paused.push({ id: e.networkId ?? '', method: e.request.method, url: e.request.url, headers: e.request.headers, body });
     }
 
@@ -604,12 +609,18 @@ export class EgressRecorder {
         return this.paused.some((x) => { try { return new URL(x.url).pathname === path; } catch { return false; } });
     }
 
-    /** Announced but never paused: the same id, method AND address, so one hop of a redirect (which keeps its id) never stands for another. */
-    private unpaused(): Sent[] {
+    /**
+     * Announced but never paused, matched on id, method AND address, so one hop of a redirect (which keeps its id) never stands
+     * for another. A hop that repeats all three cannot be told from its twin, so it is `repeated` and nothing is claimed for it.
+     */
+    private unpaused(): { sent: Sent[]; repeated: boolean } {
         const hop = (id: string, r: { method: string; url: string }) => `${id} ${r.method} ${r.url}`;
-        const left = new Map<string, number>();
-        for (const x of this.paused) left.set(hop(x.id, x), (left.get(hop(x.id, x)) ?? 0) + 1);
-        return this.announced.filter(({ id, request }) => { const key = hop(id, request), n = left.get(key) ?? 0; if (n > 0) left.set(key, n - 1); return n === 0; }).map((x) => x.request);
+        const paused = this.paused.filter((x) => x.id !== '').map((x) => hop(x.id, x)), announced = this.announced.map((x) => hop(x.id, x.request));
+        const seen = new Set(paused);
+        return {
+            sent: this.announced.filter((_, i) => !seen.has(announced[i])).map((x) => x.request),
+            repeated: seen.size !== paused.length || new Set(announced).size !== announced.length,
+        };
     }
 
     /** Everything seen since the last call, judged for this take. Bodies are dropped when it returns. */
@@ -621,11 +632,15 @@ export class EgressRecorder {
             return typeof (window as unknown as { __r8OtherChannel?: unknown }).__r8OtherChannel === 'function';
         }, mark).catch(() => false);
         const live = () => [this.paused, this.announced.map((x) => x.request)].every((list) => list.some((x) => x.url.endsWith(`?v=${mark}`)));
-        for (let i = 0; i < 20 && (!live() || this.unpaused().length > 0); i += 1) await this.page.waitForTimeout(100);
+        for (let i = 0; i < 20 && (!live() || this.unpaused().sent.length > 0); i += 1) await this.page.waitForTimeout(100);
+        // Nothing is proven while the browser still owes an answer: a request it has not confirmed stopped may yet have left.
+        for (const end = Date.now() + CHILD_REPLY_MS; this.waiting.size > 0 && Date.now() < end;) await this.page.waitForTimeout(100);
+        for (const fault of this.waiting.values()) this.faults.add(fault);
+        if (this.unpaused().repeated) this.faults.add('repeated_request');
         if (!live()) this.faults.add('record_not_live');
         if (!watched) this.faults.add('other_channels_unread');
 
-        const all: ObservedRequest[] = [...this.paused, ...this.unpaused().map((r) => ({ method: r.method, url: r.url, headers: r.headers, body: r.hasPostData ? 'unreadable' as const : null }))];
+        const all: ObservedRequest[] = [...this.paused, ...this.unpaused().sent.map((r) => ({ method: r.method, url: r.url, headers: r.headers, body: r.hasPostData ? 'unreadable' as const : null }))];
         this.paused.length = 0; this.announced.length = 0;
         const sockets = this.sockets.splice(0);
         return reportOf(all.map((r) => judgeRequest(r, scope, this.at)), scope,

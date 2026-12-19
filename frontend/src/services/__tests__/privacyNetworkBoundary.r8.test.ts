@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { SERVED, judgeRequest, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
+import { EgressRecorder, SERVED, judgeRequest, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -562,8 +562,42 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
     }
 });
 
-describe('R8: the browser network log counts WebTransport or refuses, and never reads 0 from a log it cannot trust', () => {
-    it('counts distinct connections, and names why a log is refused', () => {
+/** The recorder against a scripted browser: what it claims when a stop is confirmed, refused or never answered, and when a hop repeats. */
+async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent', hops: readonly string[] = []) {
+    const on = new Map<string, (params: unknown) => void>();
+    let clock = 1_000_000, answer: () => void = () => undefined;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const request = (id: string, method: string, url: string) => {
+        on.get('Network.requestWillBeSent')!({ requestId: id, request: { url, method, headers: {} } });
+        on.get('Fetch.requestPaused')!({ requestId: `f${id}`, networkId: id, request: { url, method, headers: {} } });
+    };
+    const send = (method: string) => method !== 'Fetch.failRequest' || stop === 'confirmed' ? Promise.resolve()
+        : stop === 'refused' ? Promise.reject(new Error('refused')) : new Promise<void>((resolve) => { answer = resolve; });
+    const page = {
+        on: () => undefined, exposeFunction: async () => undefined, addInitScript: async () => undefined,
+        evaluate: async (_: unknown, mark: string) => { request('mark', 'GET', `${SERVED.app}/favicon.ico?v=${mark}`); return true; },
+        waitForTimeout: async (ms: number) => { clock += ms; if (stop === 'late' && clock > 1_003_000) answer(); await Promise.resolve(); },
+    };
+    const context = { on: () => undefined, newCDPSession: async () => ({ send, on: (name: string, handler: (params: unknown) => void) => on.set(name, handler), detach: async () => undefined }) };
+    const recorder = new EgressRecorder(context as never, page as never, AT);
+    try {
+        await recorder.start();
+        request('ai', 'POST', `${AT.supabase}/functions/v1/get-ai-suggestions`);
+        for (const url of hops) request('hop', 'GET', url);
+        const before = recorder.stopped.coaching;
+        const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: ['words'] });
+        return { before, stopped: recorder.stopped.coaching, faults: Object.keys(findings).filter((f) => f.includes('recorder')) };
+    } finally { now.mockRestore(); }
+}
+
+describe('R8: the browser records refuse rather than claim what they cannot show', () => {
+    it('counts distinct connections and confirmed stops, and names why a record is refused', async () => {
+        const two = [`${SERVED.app}/a`, `${SERVED.app}/b`];
+        expect(await recorderClaims('confirmed', two)).toEqual({ before: 0, stopped: 1, faults: [] });
+        expect(await recorderClaims('late')).toEqual({ before: 0, stopped: 1, faults: [] });
+        expect(await recorderClaims('refused')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
+        expect(await recorderClaims('silent')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
+        expect(await recorderClaims('confirmed', [...two, two[0]])).toEqual({ before: 0, stopped: 1, faults: ['unproven: recorder: repeated_request'] });
         const dir = mkdtempSync(join(tmpdir(), 'r8-net-'));
         const read = (log: unknown) => { const file = join(dir, 'n.json'); writeFileSync(file, typeof log === 'string' ? log : JSON.stringify(log)); return webTransportsIn(file); };
         const constants = { logCaptureMode: 'Default', logSourceType: { URL_REQUEST: 1, WEB_TRANSPORT_CLIENT: 9 } };
