@@ -23,7 +23,7 @@ import {
     matchesPrivatePersistedArm, contentSafeSessionSnapshot, contentSafeSnapshotsEqual, sha256Hex,
 } from './helpers/proofAuthority';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
-import { EgressRecorder, SERVED, netLogArgs, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
+import { EgressRecorder, SERVED, netLogArgs, publicKeysIn, signInOf, webTransportsIn, type Boundary, type EgressReport, type TakeScope } from './helpers/privateEgressProof';
 import { RWT_BROWSER_IDENTITY_ARGS, applyRwtIdentity, botSignals, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdentityFailures, signOutThroughProduct } from './helpers/rwtJourney';
 import { HarnessParityTap } from './helpers/rwtHarnessParity';
@@ -134,7 +134,15 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
         // send, and there would be nothing to judge.
         const identity = await rwtIdentityFor(browser);
         await applyRwtIdentity(context, page, identity);
-        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent };
+        // The key comes from the served release's own scripts and the sign-ins from the app's own storage, both below. Memory only.
+        const signIns = new Set<string>();
+        const boundary: Boundary = { ...SERVED, supabase: new URL(SUPABASE_URL).origin, agent: identity.userAgent, key: '', sessions: signIns };
+        const keepSignIn = async (): Promise<void> => {
+            const entries = await page.evaluate(() => Object.keys(localStorage).map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })));
+            const token = signInOf(entries, capturedUid);
+            if (!token) throw new Error("this run's own sign-in could not be read from the app's storage (fail closed)");
+            signIns.add(token);
+        };
         expect(boundary.app, 'the judged app is the approved one').toBe(APPROVED_ORIGIN);
         const recorder = new EgressRecorder(context, page, boundary);
         await recorder.start();
@@ -194,6 +202,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             await page.goto('/account');
             await expect(page.getByTestId('privacy-settings')).toBeVisible({ timeout: 45_000 });
             await page.waitForTimeout(3_000);
+            await keepSignIn(); // in case the app renewed it during the take
             const report = await recorder.settle({ ...scope, heard });
             console.log(`PRIVATE_EGRESS_PROOF ${JSON.stringify({ take: label, release: EXPECT_RELEASE_SHA, ...report, coachingStopped: { ...recorder.stopped },
                 limit: 'browser side only: not what an Edge function sends to a provider' })}`);
@@ -235,6 +244,10 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             expect(surface.release, `deployed __APP_RELEASE__ must equal EXPECT_RELEASE_SHA (${EXPECT_RELEASE_SHA})`).toBe(EXPECT_RELEASE_SHA);
             expect(surface.injected, 'no test/mock injection surfaces on production').toBe(false);
             expect(surface.testMode, 'runtime config must not be test-mode').toBe(false);
+            const scripts = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => r.name).filter((n) => n.startsWith(`${location.origin}/assets/`) && n.endsWith('.js')));
+            const keys = publicKeysIn(await Promise.all(scripts.map(async (url) => (await fetch(url)).text())));
+            expect(keys.length, "the served release's scripts hold exactly one public key").toBe(1);
+            boundary.key = keys[0]!;
             const signals = await botSignals(page);
             expect(signals.webdriver || /headless/i.test([signals.userAgent, ...signals.brands].join(' ')), 'analytics treats this as a real browser').toBe(false);
         });
@@ -255,6 +268,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             const entries = await page.evaluate(() => Object.keys(localStorage).map((k) => ({ key: k, value: localStorage.getItem(k) ?? '' })));
             capturedUid = extractUidFromAuthStorage(entries) ?? '';
             expect(capturedUid, 'cleanup UID captured from session').toBeTruthy();
+            await keepSignIn();
             // The account is this run's own, and is tagged to this run before anything is recorded (fail closed).
             expect(await runOwnedIdentityFailures(admin as never, capturedUid, createdEmail), 'the account belongs to this run').toEqual([]);
             await expect(page).toHaveURL(/\/practice/, { timeout: 45_000 });
@@ -276,6 +290,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
                 if (!/^sb-.*-auth-token$/.test(key)) return false;
                 try { return JSON.parse(localStorage.getItem(key) ?? '{}').user?.app_metadata?.canary === true; } catch { return false; }
             })), { timeout: 60_000, message: 'the new sign-in carries the canary label' }).toBe(true);
+            await keepSignIn();
             await expect(page.getByTestId('practice-root')).toBeVisible({ timeout: 45_000 });
         });
 

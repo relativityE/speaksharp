@@ -28,7 +28,11 @@ export interface TakeScope {
     typed?: readonly string[];
 }
 /** The exact places the served build may talk to, and the browser's own user agent. */
-export interface Boundary { app: string; supabase: string; analytics: string; analyticsFiles: string; errors: string; errorsPath: string; agent: string }
+export interface Boundary {
+    app: string; supabase: string; analytics: string; analyticsFiles: string; errors: string; errorsPath: string; agent: string;
+    /** The one public key written in the served release's own scripts, and every sign-in this run's account was given. Memory only. */
+    key: string; sessions: ReadonlySet<string>;
+}
 export const SERVED = {
     app: 'https://speaksharp-public.vercel.app', analytics: 'https://us.i.posthog.com', analyticsFiles: 'https://us-assets.i.posthog.com',
     errors: 'https://o4509834735190016.ingest.us.sentry.io', errorsPath: '/api/4509834753540096/envelope/',
@@ -47,7 +51,8 @@ type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'header' | 
     | 'wrong_type' | 'missing_field' | 'unknown_field' | 'unknown_event' | 'event_shape' | 'report_shape' | 'error_event' | 'focus_outside_a_focus_take'
     | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
 type RecorderFault = 'another_page_opened' | 'page_crashed' | 'other_channel_opened' | 'service_worker_opened' | 'other_target_opened' | 'worker_not_watched'
-    | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread' | 'repeated_request';
+    | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread' | 'repeated_request'
+    | 'sent_headers_unread' | 'sent_headers_unmatched';
 export interface Judgement { stage: Stage; verdict: 'ok' | 'violation' | 'unproven'; code: Code; /** A field name from this file's own list. */ field?: string }
 
 // ── Field types ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -448,7 +453,6 @@ const CLAIMS: Type = { 'iss?': 'issuer', 'ref?': 'project', 'role?': 'role', 'au
     'app_metadata?': { 'provider?': 'code', 'providers?': ['code'], 'canary?': 'bool', 'ct_run?': each('token', 'repository workflow runId runAttempt role') },
     'user_metadata?': { 'email?': 'email', 'sub?': 'uuid', ...each('bool', 'email_verified phone_verified') } };
 const signed = (v: string, c: Ctx): boolean => {
-    if (/^sb_publishable_[\w-]{20,60}$/.test(v)) return true;
     const [head, claims, signature, ...more] = v.split('.');
     if (!head || !claims || !signature || more.length > 0) return false;
     try {
@@ -458,6 +462,25 @@ const signed = (v: string, c: Ctx): boolean => {
             && new RegExp(`^[\\w-]{${(kind as { alg: string }).alg === 'HS256' ? 43 : 86}}$`).test(signature);
     } catch { return false; }
 };
+/** Only the release's own key and this run's own sign-ins. One that merely looks right, or belongs to someone else, is refused. */
+const ownKey = (v: string, c: Ctx): boolean => v !== '' && v === c.at.key;
+const ownSignIn = (v: string, c: Ctx): boolean => c.at.sessions.has(v) && signed(v, c);
+/** Every public key written in these scripts: the new kind, or an old one whose own role is the anonymous one. */
+export const publicKeysIn = (scripts: readonly string[]): string[] => [...new Set(scripts.flatMap((text) =>
+    [...text.matchAll(/\bsb_publishable_[\w-]{20,60}|\beyJ[\w-]+\.(eyJ[\w-]+)\.[\w-]{43}(?![\w-])/g)].filter(([, claims]) => {
+        if (!claims) return true;
+        try { return (JSON.parse(utf8(Buffer.from(claims, 'base64url'))) as { role?: unknown }).role === 'anon'; } catch { return false; }
+    }).map(([key]) => key)))];
+/** This account's own sign-in, from the app's own storage; null when it is absent or another account's. */
+export function signInOf(entries: ReadonlyArray<{ key: string; value: string }>, uid: string): string | null {
+    for (const { value } of entries.filter((e) => /^sb-[\w-]+-auth-token$/.test(e.key))) {
+        try {
+            const token = (JSON.parse(value) as { access_token: string }).access_token;
+            if (uid !== '' && (JSON.parse(utf8(Buffer.from(token.split('.')[1]!, 'base64url'))) as { sub?: unknown }).sub === uid) return token;
+        } catch { /* not a sign-in */ }
+    }
+    return null;
+}
 /** The analytics library's own cookie: who, which visit, and the first page. Nothing else may be in a cookie. */
 const cookieOk = (v: string, c: Ctx): boolean => {
     const own = new RegExp(`^ph_${KEY}_posthog=([^;\\s]{1,2000})$`).exec(v)?.[1];
@@ -485,11 +508,14 @@ const BROWSER_HEADERS: Readonly<Record<string, Says>> = {
     'sec-ch-ua-mobile': is(/^\?0$/), 'sec-ch-ua-platform': is(/^"(?:Linux|macOS|Windows|Chrome OS)"$/),
     'sec-fetch-mode': is(/^(?:cors|no-cors|navigate|same-origin)$/), 'sec-fetch-site': is(/^(?:none|same-origin|same-site|cross-site)$/),
     'sec-fetch-dest': is(/^[a-z]{4,14}$/), 'sec-fetch-user': is(/^\?1$/),
+    // Added on the way out, so only the browser's report of what it SENT holds them.
+    connection: is(/^keep-alive$/), 'content-length': is(/^\d{1,9}$/), priority: is(/^u=[0-7](?:, i)?$/), 'sec-fetch-storage-access': is(/^(?:none|inactive|active)$/),
+    'if-none-match': is(/^(?:W\/)?"[0-9a-f]{16,64}"$/), 'if-modified-since': is(/^[A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT$/),
     'content-type': is(/^(?:application\/json|application\/x-www-form-urlencoded|text\/plain)(?:; ?charset=utf-8)?$/i),
 };
 /** Added by the app and its server library, to the app's own server only. */
 const SERVER_HEADERS: Readonly<Record<string, Says>> = {
-    apikey: signed, authorization: (v, c) => v.startsWith('Bearer ') && signed(v.slice(7), c),
+    apikey: ownKey, authorization: (v, c) => v.startsWith('Bearer ') && (ownKey(v.slice(7), c) || ownSignIn(v.slice(7), c)),
     'x-client-info': is(/^supabase-js-web\/\d{1,2}\.\d{1,3}\.\d{1,3}$/), 'x-supabase-api-version': is(/^\d{4}-\d\d-\d\d$/),
     'accept-profile': is(/^public$/), 'content-profile': is(/^public$/), prefer: is(/^(?:return=(?:minimal|representation)|count=exact)(?:,(?:return=(?:minimal|representation)|count=exact))?$/),
     'x-speaksharp-app-instance': is(UUID), 'x-speaksharp-engine-type': is(/^private$/),
@@ -581,13 +607,17 @@ const CHILD_REPLY_MS = 10_000;
 /**
  * Two records from the browser itself, joined on the browser's own request id:
  *   - Fetch: every request the page and its workers (nested and blob workers too) make, paused, with its exact bytes;
- *   - Network: the same requests as announced by the page and by each worker.
+ *   - Network: the same requests as announced by the page and by each worker, and the headers the browser then really SENT for
+ *     each, cookies included. Those are the headers judged. One that cannot be matched to its exact request proves nothing.
  * A request announced but never paused is judged as unread if it had a body. A worker runs only after it has itself confirmed
  * it is being watched; no confirmation, no proof.
  * Coaching and the coaching check at Start are read, then stopped BEFORE the network, so no provider is asked.
  */
 export class EgressRecorder {
-    private readonly paused: Array<ObservedRequest & { id: string }> = [];
+    private readonly paused: Array<ObservedRequest & { id: string; kept?: boolean }> = [];
+    /** The headers really sent, in order, by request id; and the ids the browser answered from its own cache. */
+    private readonly wire: Array<{ id: string; headers: Record<string, string> }> = [];
+    private readonly cached = new Set<string>();
     private readonly announced: Array<{ id: string; request: Sent }> = [];
     private readonly sockets: string[] = [];
     private readonly faults = new Set<RecorderFault>();
@@ -622,7 +652,7 @@ export class EgressRecorder {
         raw.on('close', lost);
         raw.on('Fetch.requestPaused', (params) => { this.onPaused(raw.send.bind(cdp), params); });
         const onMessage = this.watch(raw.send.bind(cdp));
-        for (const method of ['Network.requestWillBeSent', 'Network.webSocketCreated', 'Target.attachedToTarget', 'Target.receivedMessageFromTarget']) raw.on(method, (params) => onMessage({ method, params }));
+        for (const method of ['Network.requestWillBeSent', 'Network.requestWillBeSentExtraInfo', 'Network.requestServedFromCache', 'Network.responseReceived', 'Network.webSocketCreated', 'Target.attachedToTarget', 'Target.receivedMessageFromTarget']) raw.on(method, (params) => onMessage({ method, params }));
         await raw.send('Network.enable');
         await raw.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
         await raw.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
@@ -635,6 +665,11 @@ export class EgressRecorder {
             if (method === 'Network.requestWillBeSent') {
                 const { requestId, request } = params as { requestId: string; request: Sent };
                 if (!/^(?:data|blob|about):/.test(request.url)) this.announced.push({ id: requestId, request });
+            } else if (method === 'Network.requestWillBeSentExtraInfo') {
+                const { requestId, headers } = params as { requestId: string; headers: Record<string, string> };
+                this.wire.push({ id: requestId, headers });
+            } else if (method === 'Network.requestServedFromCache' || (method === 'Network.responseReceived' && (params.response as { fromDiskCache?: boolean }).fromDiskCache)) {
+                this.cached.add(String(params.requestId));
             } else if (method === 'Network.webSocketCreated') {
                 this.sockets.push(String(params.url));
             } else if (method === 'Target.receivedMessageFromTarget') {
@@ -681,7 +716,7 @@ export class EgressRecorder {
             if (coaching) this.stopped[Buffer.isBuffer(body) && body.includes('"mic_start_readiness"') ? 'atStart' : 'coaching'] += 1;
         }, () => { this.faults.add(fault); }).finally(() => { this.waiting.delete(command); });
         if (/^(?:data|blob|about):/.test(e.request.url)) return;
-        this.paused.push({ id: e.networkId ?? '', method: e.request.method, url: e.request.url, headers: e.request.headers, body });
+        this.paused.push({ id: e.networkId ?? '', method: e.request.method, url: e.request.url, headers: e.request.headers, body, kept: coaching });
     }
 
     /** Whether a request to this path has been seen since the last `settle`. */
@@ -693,14 +728,39 @@ export class EgressRecorder {
      * Announced but never paused, matched on id, method AND address, so one hop of a redirect (which keeps its id) never stands
      * for another. A hop that repeats all three cannot be told from its twin, so it is `repeated` and nothing is claimed for it.
      */
-    private unpaused(): { sent: Sent[]; repeated: boolean } {
+    private unpaused(): { sent: Array<ObservedRequest & { id: string; kept?: boolean }>; repeated: boolean } {
         const hop = (id: string, r: { method: string; url: string }) => `${id} ${r.method} ${r.url}`;
         const paused = this.paused.filter((x) => x.id !== '').map((x) => hop(x.id, x)), announced = this.announced.map((x) => hop(x.id, x.request));
         const seen = new Set(paused);
         return {
-            sent: this.announced.filter((_, i) => !seen.has(announced[i])).map((x) => x.request),
+            sent: this.announced.filter((_, i) => !seen.has(announced[i])).map(({ id, request: r }) => ({ id, method: r.method, url: r.url, headers: r.headers, body: r.hasPostData ? 'unreadable' as const : null })),
             repeated: seen.size !== paused.length || new Set(announced).size !== announced.length,
         };
+    }
+
+    /**
+     * Each request with the headers really sent for it: the next report under its own id that names the same host and, where the
+     * connection states them, the same method and address. Stopped or cached requests were never sent, so they have none.
+     * Chromium gives no report for the script FILE of a worker that a worker started, so that is unproven too; the engine this
+     * proof runs starts its thread workers from memory, with no request.
+     */
+    private asSent(): { all: ObservedRequest[]; faults: RecorderFault[] } {
+        const left = [...this.wire], faults = new Set<RecorderFault>();
+        const all = [...this.paused, ...this.unpaused().sent].map((r): ObservedRequest => {
+            const url = new URL(r.url), own: Record<string, string> = { ':authority': url.host, host: url.host, ':method': r.method, ':path': url.pathname + url.search, ':scheme': url.protocol.slice(0, -1) };
+            const at = r.id === '' ? -1 : left.findIndex((x) => x.id === r.id);
+            const stated = at < 0 ? [] : Object.entries(left[at].headers).map(([name, value]) => [name.toLowerCase(), value] as const);
+            const placed = stated.filter(([name]) => has(own, name));
+            if (placed.some(([name]) => name === ':authority' || name === 'host') && placed.every(([name, value]) => value === own[name])) {
+                left.splice(at, 1);
+                if (r.kept) faults.add('coaching_not_stopped');
+                return { ...r, headers: Object.fromEntries(stated.filter(([name]) => !has(own, name))) };
+            }
+            if (!r.kept && !this.cached.has(r.id)) faults.add('sent_headers_unread');
+            return r;
+        });
+        if (left.length > 0) faults.add('sent_headers_unmatched');
+        return { all, faults: [...faults] };
     }
 
     /** Everything seen since the last call, judged for this take. Bodies are dropped when it returns. */
@@ -713,6 +773,7 @@ export class EgressRecorder {
         }, mark).catch(() => false);
         const live = () => [this.paused, this.announced.map((x) => x.request)].every((list) => list.some((x) => x.url.endsWith(`?v=${mark}`)));
         for (let i = 0; i < 20 && (!live() || this.unpaused().sent.length > 0); i += 1) await this.page.waitForTimeout(100);
+        for (const end = Date.now() + CHILD_REPLY_MS; this.asSent().faults.length > 0 && Date.now() < end;) await this.page.waitForTimeout(100);
         // Nothing is proven while the browser still owes an answer: a request it has not confirmed stopped may yet have left.
         for (const end = Date.now() + CHILD_REPLY_MS; this.waiting.size > 0 && Date.now() < end;) await this.page.waitForTimeout(100);
         for (const fault of this.waiting.values()) this.faults.add(fault);
@@ -720,8 +781,9 @@ export class EgressRecorder {
         if (!live()) this.faults.add('record_not_live');
         if (!watched) this.faults.add('other_channels_unread');
 
-        const all: ObservedRequest[] = [...this.paused, ...this.unpaused().sent.map((r) => ({ method: r.method, url: r.url, headers: r.headers, body: r.hasPostData ? 'unreadable' as const : null }))];
-        this.paused.length = 0; this.announced.length = 0;
+        const { all, faults } = this.asSent();
+        for (const fault of faults) this.faults.add(fault);
+        this.paused.length = 0; this.announced.length = 0; this.wire.length = 0; this.cached.clear();
         const sockets = this.sockets.splice(0);
         return reportOf(all.map((r) => judgeRequest(r, scope, this.at)), scope,
             [...[...this.faults].map((code) => unproven('recorder', code)), ...sockets.map(() => unproven('recorder', 'websocket'))]);

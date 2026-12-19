@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { act, render } from '@testing-library/react';
-import { EgressRecorder, SERVED, judgeRequest, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
+import { EgressRecorder, SERVED, judgeRequest, publicKeysIn, signInOf, type Boundary, type Judgement, type ObservedRequest, type TakeScope, webTransportsIn } from '../../../../tests/live/helpers/privateEgressProof';
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
@@ -265,7 +265,7 @@ function transcriptEgress(): string[] {
  * The live browser proof's own judge, run over what this app code really sends. It keeps that proof's closed list honest
  * (a new field or call fails here, not in the one live run), and the same requests with something added are its controls.
  */
-const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0' };
+const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', key: PUBLIC_KEY, sessions: new Set([signedAs(SIGN_IN)]) };
 const OWNER = '9f0c1a2b-0000-4000-8000-0000000000d1'; // the suite's short owner name, as the account id it stands for
 const asOwner = (text: string) => text.split('test-user').join(OWNER);
 const observed = (request: Sent): ObservedRequest => ({ method: request.method, url: asOwner(request.url), headers: request.headers,
@@ -459,7 +459,10 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             // Encoded, or too few to look like speech: only a listed header with its own shape is ever sent.
             ...([['x-debug-transcript', coded], ['x-debug-transcript', 'plan moves to tuesday'], ['X-Marmalade', '1'], ['accept', `${coded}/json`], ['referer', `${SERVED.app}/${coded}`], ['cookie', `note=${coded}`],
                 ['cookie', `ph_phc_test_posthog=${encodeURIComponent(JSON.stringify({ distinct_id: OWNER, note: coded }))}`], ['user-agent', coded], ['authorization', `Bearer ${coded}`],
-                ['authorization', `Bearer ${signedAs({ ...SIGN_IN, note: coded })}`], ['authorization', `Bearer ${signedAs(SIGN_IN).slice(0, -43)}${coded}`], ['apikey', coded]] as const)
+                ['authorization', `Bearer ${signedAs({ ...SIGN_IN, note: coded })}`], ['authorization', `Bearer ${signedAs(SIGN_IN).slice(0, -43)}${coded}`], ['apikey', coded],
+                // Well formed, and not this run's: another key, another account's sign-in, a sign-in where the key belongs.
+                ['apikey', `sb_publishable_${'k'.repeat(31)}`], ['apikey', signedAs(SIGN_IN)], ['authorization', `Bearer ${signedAs({ ...SIGN_IN, sub: '9f0c1a2b-0000-4000-8000-0000000000d2' })}`],
+                ['if-none-match', `"${coded}"`], ['priority', coded]] as const)
                 .map(([name, value]): [string, ObservedRequest, string] => [`unlisted content in ${name}`, name === 'cookie' ? { ...get(`${SERVED.app}/favicon.ico`), headers: { [name]: value } } : { ...create, headers: { ...create.headers, [name]: value } }, 'unproven: header']),
             ['the app\'s server headers, at another place', { ...analyticsRequest('account_identified', '{}'), headers: { apikey: PUBLIC_KEY } }, 'unproven: header'],
             ['a permission check asking for an unlisted header', { method: 'OPTIONS', url: create.url, body: null, headers: { 'Access-Control-Request-Headers': 'apikey,x-debug-transcript' } }, 'unproven: header'],
@@ -593,13 +596,17 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
 });
 
 /** The recorder against a scripted browser: what it claims when a stop is confirmed, refused or never answered, and when a hop repeats. */
-async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent', hops: readonly string[] = []) {
+async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent', hops: readonly string[] = [], report: (id: string, url: string, say: (id: string, headers: Record<string, string>) => void,
+    cached: (id: string) => void) => void = (id, url, say) => { if (id === 'hop') say(id, { Host: new URL(url).host }); }) {
     const on = new Map<string, (params: unknown) => void>();
     let clock = 1_000_000, answer: () => void = () => undefined;
     const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
     const request = (id: string, method: string, url: string) => {
         on.get('Network.requestWillBeSent')!({ requestId: id, request: { url, method, headers: {} } });
         on.get('Fetch.requestPaused')!({ requestId: `f${id}`, networkId: id, request: { url, method, headers: {} } });
+        const say = (as: string, headers: Record<string, string>) => on.get('Network.requestWillBeSentExtraInfo')!({ requestId: as, headers });
+        if (id === 'hop' || id === 'ai') report(id, url, say, (as) => on.get('Network.requestServedFromCache')!({ requestId: as }));
+        else say(id, { Host: new URL(url).host });
     };
     const send = (method: string) => method !== 'Fetch.failRequest' || stop === 'confirmed' ? Promise.resolve()
         : stop === 'refused' ? Promise.reject(new Error('refused')) : new Promise<void>((resolve) => { answer = resolve; });
@@ -615,8 +622,8 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
         request('ai', 'POST', `${AT.supabase}/functions/v1/get-ai-suggestions`);
         for (const url of hops) request('hop', 'GET', url);
         const before = recorder.stopped.coaching;
-        const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: ['words'] });
-        return { before, stopped: recorder.stopped.coaching, faults: Object.keys(findings).filter((f) => f.includes('recorder')) };
+        const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS] });
+        return { before, stopped: recorder.stopped.coaching, faults: Object.keys(findings).filter((f) => f.includes('recorder') || f.includes('header')) };
     } finally { now.mockRestore(); }
 }
 
@@ -628,6 +635,32 @@ describe('R8: the browser records refuse rather than claim what they cannot show
         expect(await recorderClaims('refused')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
         expect(await recorderClaims('silent')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
         expect(await recorderClaims('confirmed', [...two, two[0]])).toEqual({ before: 0, stopped: 1, faults: ['unproven: recorder: repeated_request'] });
+        // The headers really sent: each hop's own report, matched on its id, host, method and address. Anything else proves nothing.
+        type Report = Parameters<typeof recorderClaims>[2];
+        const unread = 'unproven: recorder: sent_headers_unread', unmatched = 'unproven: recorder: sent_headers_unmatched';
+        const only = (say: NonNullable<Report>): Report => (id, url, ...rest) => { if (id === 'hop') say(id, url, ...rest); };
+        const h2 = (url: string, over = {}) => ({ ':authority': new URL(url).host, ':method': 'GET', ':path': new URL(url).pathname, ':scheme': 'https', ...over });
+        const file = `${SERVED.app}/favicon.ico?v=1`;
+        const sentCases: Array<[string, Report, string[]]> = [
+            ['a matched report', only((id, url, say) => say(id, h2(`${url.split('?')[0]}`, { ':path': '/favicon.ico?v=1' }))), []],
+            ['no report', only(() => undefined), [unread]], ['answered from the cache', only((id, _, __, cached) => cached(id)), []],
+            ['a report under another id', only((_, url, say) => say('other', h2(url))), [unread, unmatched]],
+            ['another address', only((id, url, say) => say(id, h2(url, { ':path': '/other' }))), [unread, unmatched]],
+            ['another host', only((id, _, say) => say(id, { Host: 'example.test' })), [unread, unmatched]],
+            ['no host stated', only((id, _, say) => say(id, { Accept: '*/*' })), [unread, unmatched]],
+            ['one report too many', only((id, _, say) => { say(id, { Host: new URL(SERVED.app).host }); say(id, { Host: new URL(SERVED.app).host }); }), [unmatched]],
+            ['a cookie only the sent headers show', only((id, _, say) => say(id, { Host: new URL(SERVED.app).host, Cookie: 'note=1' })), ['unproven: app: header (cookie)']],
+            ['an unlisted header only the sent headers show', only((id, _, say) => say(id, { Host: new URL(SERVED.app).host, 'X-Added': '1' })), ['unproven: app: header']],
+        ];
+        for (const [name, report, faults] of sentCases) expect({ name, faults: (await recorderClaims('confirmed', [file], report)).faults.sort() }).toEqual({ name, faults: faults.sort() });
+        // A coaching request with a report of sent headers did leave, whatever the stop said.
+        expect((await recorderClaims('confirmed', [], (id, url, say) => say(id, { Host: new URL(url).host }))).faults).toEqual(['unproven: recorder: coaching_not_stopped']);
+        // Where the key and the sign-in come from: exactly the public key, and only this account's own sign-in.
+        const published = `sb_publishable_${'k'.repeat(31)}`, stored = (claims: object, key = 'sb-test-auth-token') => [{ key, value: JSON.stringify({ access_token: signedAs(claims) }) }];
+        expect(publicKeysIn([`a="${published}"`, `b="${published}";c="${PUBLIC_KEY}"`])).toEqual([published, PUBLIC_KEY]);
+        expect(publicKeysIn([`c="${signedAs({ role: 'service_role' })}"`, 'sb_secret_abcdefghijklmnopqrstuvwxyz'])).toEqual([]);
+        expect(signInOf(stored(SIGN_IN), OWNER)).toBe(signedAs(SIGN_IN));
+        for (const [entries, uid] of [[stored({ ...SIGN_IN, sub: 'x' }), OWNER], [stored(SIGN_IN, 'other-token'), OWNER], [stored(SIGN_IN), ''], [[], OWNER], [[{ key: 'sb-test-auth-token', value: '{' }], OWNER]] as const) expect(signInOf(entries, uid)).toBeNull();
         const dir = mkdtempSync(join(tmpdir(), 'r8-net-'));
         const read = (log: unknown) => { const file = join(dir, 'n.json'); writeFileSync(file, typeof log === 'string' ? log : JSON.stringify(log)); return webTransportsIn(file); };
         const constants = { logCaptureMode: 'Default', logSourceType: { URL_REQUEST: 1, WEB_TRANSPORT_CLIENT: 9 } };
