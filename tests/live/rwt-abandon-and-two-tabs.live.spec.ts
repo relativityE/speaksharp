@@ -13,7 +13,7 @@
 import { readdirSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
-import type { BrowserContext, Dialog, Page, TestInfo } from '@playwright/test';
+import type { BrowserContext, Dialog, Page, Request, TestInfo } from '@playwright/test';
 import { test, expect } from './helpers/rwtProductionTest';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { routeVercelBypass } from './helpers/deployedLiveTest';
@@ -25,6 +25,7 @@ import {
 import { flatTabState, isRecording, observeCloudStt, persistedId, tabState } from './helpers/rwtPageState';
 import { markBeforeLeave, waitForLeaveDestinationReady } from './helpers/rwtLeaveDestinationReady';
 import { RECORDER_BAR } from '../helpers/micControls';
+import { waitForAppVisibleReady } from '../e2e/helpers';
 import { type RunOwner, prepareRunOwnedAccount } from './helpers/rwtDisposableAccount';
 import { bindReadbackJourneys } from './helpers/rwtOracles';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
@@ -53,8 +54,9 @@ import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displa
 import {
     ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, LAPSE_MARGIN_MS, OCCUPIED_COPY, SLOT_DEADLINE_MS, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
-    REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, enforcementVerdict, readRpc, refusedAtBoundaryVerdict,
+    REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
+    type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, classifyG0View, INSTANCE_TRACE_CAP, RELEASE_RPC, g0Evidence, g0UiReady, g0Verdict, requestHandoffTarget, requestLogin,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
@@ -378,6 +380,41 @@ function requireGate(gate: CaptureConsentGate | null): CaptureConsentGate {
 }
 
 /** `firstVisit` runs on the Practice page before Products → Open Mic: only the account's first visit settles its consent. */
+/**
+ * J6 G0 (Sam, 12-18): the stable Open Mic view, two looks 1.5 s apart. Each look first passes the shared app readiness barrier
+ * (`waitForAppVisibleReady`, AGENTS.md: app boot, the visible-ready marker, a shell with rendered text; bounded by its own 15 s
+ * waits, and a miss is `appVisibleReady: false`, never a throw), then reads the page's facts every 250 ms for up to 15 s until
+ * they are terminal (`ready` or `blocked`, classifyG0View); a transient `checking` admission shell keeps it reading, and whatever
+ * it last saw (`checking` or `unknown`) stands at the bound. Facts are booleans only, never page text.
+ */
+async function readG0Views(page: Page): Promise<G0View[]> {
+    const facts = (appVisibleReady: boolean): Promise<G0ViewFacts | null> => page.evaluate(({ admissionId, sameBrowser }) => {
+        const shown = (el: Element | null) => !!el && (el as HTMLElement).getClientRects().length > 0;
+        const admission = document.querySelector(`[data-testid="${admissionId}"]`);
+        const control = document.querySelector('[data-testid="session-page"] :is([data-testid="mic-download"],[data-testid="mic-start"],[data-testid="mic-retry"])');
+        return {
+            onSession: location.pathname === '/session',
+            sessionControl: shown(control),
+            admission: !admission ? 'none' as const : admission.querySelector('button') ? 'terminal' as const : 'checking' as const,
+            tabLock: (document.body?.innerText ?? '').includes(sameBrowser),
+        };
+    }, { admissionId: ADMISSION_TEST_ID, sameBrowser: SAME_BROWSER_COPY }).then((read) => ({ ...read, appVisibleReady }), () => null);
+    const look = async (): Promise<G0View> => {
+        const appVisibleReady = await waitForAppVisibleReady(page, 15_000).then(() => true, () => false);
+        const until = Date.now() + 15_000;
+        let view: G0View = 'unknown';
+        do {
+            view = classifyG0View(await facts(appVisibleReady));
+            if (view === 'ready' || view === 'blocked') return view;
+            await page.waitForTimeout(250);
+        } while (Date.now() < until);
+        return view;
+    };
+    const first = await look();
+    await page.waitForTimeout(1_500);
+    return [first, await look()];
+}
+
 async function openOpenMic(page: Page, firstVisit?: () => Promise<void>): Promise<void> {
     await page.goto('/practice');
     if (firstVisit) await firstVisit();
@@ -466,10 +503,24 @@ const ONE_INSTANCE_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl
  * J6 strict: every `open_app_instance` / `close_app_instance` answer one page receives, stamped on arrival (readRpc), and
  * every such request that failed without an answer (unobserved, never a value). Bodies are the RPC's boolean/null only.
  */
-function recordInstanceRpc(page: Page) {
+/** J6 G0 (Sam, 12-18): tab A's ordered capture is bounded in memory; a capture that would exceed it is marked incomplete. */
+const G0_ORDER_CAP = 2 * INSTANCE_TRACE_CAP;
+
+function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
+    let tracing = options.g0Trace === true;
+    let overflowed = false;
+    // J6 G0 (Sam, 12-18): every instance call tab A SENT while tracing, until its answer or failure arrives. A call still
+    // unanswered at G0 makes the capture incomplete; the set is bounded by the same cap (beyond it, also incomplete).
+    const unanswered = new Set<Request>();
+    const order = (slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead }) => {
+        if (!tracing) return;
+        if (log.ordered.length >= G0_ORDER_CAP) { overflowed = true; return; }
+        log.ordered.push(slot);
+    };
     const log = {
         opens: [] as RpcRead[], renews: [] as RpcRead[], closes: [] as RpcRead[], logouts: [] as Array<{ status: number; scope: string | null }>,
-        refreshes: [] as number[], pending: [] as Promise<unknown>[],
+        refreshes: [] as number[], pending: [] as Promise<unknown>[], releases: [] as RpcRead[], handoffs: [] as RpcRead[],
+        ordered: [] as Array<{ op: InstanceCall['op']; login: string | null; read?: RpcRead }>,
         /** The project's auth base and public apikey as the page itself sent them; handed back only to this page's own probe. */
         auth: null as { base: string; apikey: string } | null,
     };
@@ -477,29 +528,61 @@ function recordInstanceRpc(page: Page) {
     const bucket = (url: string): RpcRead[] | null => {
         const path = pathOf(url);
         if (path === null) return null;
-        return OPEN_RPC.test(path) ? log.opens : RENEW_RPC.test(path) ? log.renews : CLOSE_RPC.test(path) ? log.closes : null;
+        return OPEN_RPC.test(path) ? log.opens : RENEW_RPC.test(path) ? log.renews : CLOSE_RPC.test(path) ? log.closes
+            : RELEASE_RPC.test(path) ? log.releases : HANDOFF_RPC.test(path) ? log.handoffs : null;
     };
+    // J6 G0 (Sam, 12-18): which call an answer belongs to, and the instance it names (a handoff names its target).
+    const opOf = (into: RpcRead[]): InstanceCall['op'] => (into === log.opens ? 'open' : into === log.renews ? 'renew'
+        : into === log.closes ? 'close' : into === log.releases ? 'release' : 'handoff');
+    const instanceOf = (into: RpcRead[], postData: string | null): string | null =>
+        (into === log.handoffs ? requestHandoffTarget(postData) : requestInstance(postData));
     page.on('response', (response) => {
         const path = pathOf(response.url()) ?? '';
         // Auth outcomes by status only: a sign-out's logout and a refresh-token grant. Bodies (tokens) are never read.
         if (AUTH_LOGOUT_PATH.test(path)) log.logouts.push({ status: response.status(), scope: new URL(response.url()).searchParams.get('scope') });
         if (AUTH_TOKEN_PATH.test(path) && new URL(response.url()).searchParams.get('grant_type') === 'refresh_token') log.refreshes.push(response.status());
         const into = bucket(response.url());
-        if (into) log.pending.push(readRpc(response, Date.now, requestInstance(response.request().postData())).then((read) => { into.push(read); }));
+        if (into) {
+            unanswered.delete(response.request());
+            // J6 G0 (Sam, 12-18): the same answer, also kept in arrival order with its op and login (compared in memory only).
+            const slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead } = {
+                op: opOf(into), login: requestLogin(response.request().headers()['authorization']),
+            };
+            order(slot);
+            log.pending.push(readRpc(response, Date.now, instanceOf(into, response.request().postData())).then((read) => { into.push(read); slot.read = read; }));
+        }
     });
     page.on('request', (request) => {
         const path = pathOf(request.url()) ?? '';
         const at = path.indexOf('/auth/v1/');
         const apikey = request.headers()['apikey'];
         if (at >= 0 && apikey) log.auth = { base: new URL(request.url()).origin + path.slice(0, at), apikey };
+        if (tracing && bucket(request.url())) {
+            if (unanswered.size >= G0_ORDER_CAP) overflowed = true;
+            else unanswered.add(request);
+        }
     });
     page.on('requestfailed', (request) => {
-        bucket(request.url())?.push({ state: 'unobserved', reason: 'the request failed without an answer', instance: requestInstance(request.postData()) });
+        const into = bucket(request.url());
+        if (!into) return;
+        unanswered.delete(request);
+        const read: RpcRead = { state: 'unobserved', reason: 'the request failed without an answer', instance: instanceOf(into, request.postData()) };
+        into.push(read);
+        order({ op: opOf(into), login: requestLogin(request.headers()['authorization']), read });
     });
     return {
         opens: log.opens, renews: log.renews, closes: log.closes, logouts: log.logouts, refreshes: log.refreshes,
         auth: () => log.auth,
         settle: async () => { await Promise.allSettled(log.pending); },
+        /** Tab A's G0 only: every answered call in arrival order (logins and instances stay in memory, never published). */
+        calls: (): InstanceCall[] => log.ordered.flatMap((c) => (c.read ? [{ op: c.op, read: c.read, login: c.login }] : [])),
+        /**
+         * The capture holds every call since the page opened: none dropped at the cap, none sent but still unanswered (an
+         * open/release/handoff in flight at G0's decision), and every answer's body read.
+         */
+        traceComplete: (): boolean => tracing && !overflowed && unanswered.size === 0 && log.ordered.every((c) => c.read !== undefined),
+        /** After G0: stop capturing and drop the held logins, instances and in-flight requests from memory. */
+        endTrace: (): void => { tracing = false; log.ordered.length = 0; unanswered.clear(); },
         /** The latest observed open by arrival time; null when none arrived. */
         latestOpen: (): RpcRead | null => [...log.opens].sort((x, y) => (x.state === 'observed' ? x.at : 0) - (y.state === 'observed' ? y.at : 0)).pop() ?? null,
     };
@@ -1210,7 +1293,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
         let sameBrowserTab: Page | null = null;
         let otherDevice: BrowserContext | null = null;
         let consentGate: CaptureConsentGate | null = null;
-        const rpcA = recordInstanceRpc(tabA);
+        const rpcA = recordInstanceRpc(tabA, { g0Trace: true });
         const watch = armWatchdog({ page: tabA, tap, profile: watchProfileFor(ONE_INSTANCE_SUITE), label: ONE_INSTANCE_SUITE, contexts: () => [otherDevice] });
         const finish = finalizer.once(async () => {
             const steps = new FinalizationSteps();
@@ -1231,10 +1314,18 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
 
             // G0: the answer that admitted THIS page decides — the latest open A received before its take. Only an exact true
             // proves enforcement ON; the meta is written from this verdict alone.
+            // Sam, 12-18: a refused open admits only through the strict same-login handoff plus the stable ready view.
             await rpcA.settle();
-            const g0 = enforcementVerdict(rpcA.latestOpen());
+            const latestA = rpcA.latestOpen();
+            const uiReady = latestA && enforcementOf(latestA) === 'REFUSED' ? g0UiReady(await readG0Views(tabA)) : null;
+            await rpcA.settle();
+            const completeA = rpcA.traceComplete();
+            const g0 = g0Verdict(latestA, rpcA.calls(), completeA, uiReady);
             receipt.meta[ONE_INSTANCE_META_KEY] = g0.mode;
-            receipt.row('one-instance enforcement is on for this run', g0.status, g0.detail, { mode: g0.mode, opensSeenA: rpcA.opens.length });
+            // On a non-passing G0 only, the capped content-free trace of A's calls, and on FAIL its one fixed class.
+            receipt.row('one-instance enforcement is on for this run', g0.status, g0.detail, { mode: g0.mode, opensSeenA: rpcA.opens.length,
+                admittedBy: g0.admittedBy, ...g0Evidence(g0.status, rpcA.calls(), completeA) });
+            rpcA.endTrace();
             if (g0.mode !== 'STRICT_ENFORCED') return; // OFF or unverified: the strict rule cannot be judged; the runner HOLDs J6.
 
             await startFirstPrivateTake(tabA, 'one-instance-a', requireGate(consentGate));

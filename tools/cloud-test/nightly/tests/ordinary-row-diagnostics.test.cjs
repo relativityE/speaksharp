@@ -143,7 +143,32 @@ test('ids are bound to the publishing dispatch: a foreign, unknown or coaching d
     assert.deepEqual(rowDiagnostics(result(suiteOf('J5.a')).suites,{allowlist:ORDINARY_ROW_ALLOWLIST}),{byOwner:{},unlisted:0});
 });
 
-test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 result and gets no ids', ()=>{
+test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 result and gets no ids', async t=>{
+    // Sam, 12-18: G0's refusal publishes only the helper's fixed class; its ordered trace and any other value never leave.
+    const g0='one-instance enforcement is on for this run';
+    const step=(i)=>({op:['open','close','release','handoff','renew'][i%5],status:200,result:i%2?'false':'true',doc:i?'later':'first',login:i?'same':'new'});
+    const enc=e=>[e.op,e.status,e.result,e.doc,e.login].join(':');
+    const steps=Array.from({length:20},(_,i)=>step(i));
+    const trace=steps.map(enc).join(',');
+    const clean=steps.slice(-12);
+    const run=async(verdict,evidence)=>publishOrdinary(await executed(t,'J6',[{step:g0,verdict,detail:PLANTED[0],evidence}],
+        {meta:{oneInstance:'STRICT_ENFORCED'}}),'J6');
+    for(const [kind,published] of [['g0-handoff-not-ready',true],['g0-refused-held-same-login-other-document',true],['g0-refused-stale-login',true],[PLANTED[2],false]]){
+        const out=await run('FAIL',{mode:'REFUSED',traceA:trace,g0RefusalKind:kind});
+        // Bounded (last 12), redacted (only the five fixed words), and the class only from the closed set.
+        assert.deepEqual(out.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL',...(published?{kind}:{}),timeline:clean}]);
+        assert.doesNotMatch(JSON.stringify(out),new RegExp(PLANTED.map(p=>p.slice(0,8)).join('|')+'|traceA|open:200'));
+    }
+    // NOT_SET (HOLD) publishes the timeline without a class; one malformed step drops the whole timeline; PASS publishes nothing.
+    assert.deepEqual((await run('HOLD',{traceA:trace})).diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'HOLD',timeline:clean}]);
+    // Redaction is all-or-nothing: a free word, an extra part or a planted value in any kept step drops the whole timeline.
+    for(const bad of [trace+','+enc({...step(1),login:PLANTED[3]}),trace+',open:200:true:first:new:'+PLANTED[1],trace+',open:2000:true:first:new',
+        [{...step(0)}]]){
+        const out=await run('FAIL',{traceA:bad});
+        assert.deepEqual(out.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL'}]);
+        assert.doesNotMatch(JSON.stringify(out),new RegExp(PLANTED.map(p=>p.slice(0,8)).join('|')));
+    }
+    assert.equal('diagnostics' in (await run('PASS',{traceA:trace})),false);
     const strict={admitted:true,executed:true,stop:null,legs:{J6:{outcome:'FAIL'}},
         suites:[{suite:'one-instance-strict',assertions:[{assertion:'another device is refused at the app boundary',verdict:'FAIL'}]}]};
     assert.deepEqual(publishOrdinary(strict,'J6').diagnostics,{byOwner:{J6:{notPassing:[{id:'other-device-refused',verdict:'FAIL'}],truncated:0}},unlisted:0});
