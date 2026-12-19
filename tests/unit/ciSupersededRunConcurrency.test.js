@@ -54,9 +54,10 @@ describe.each(WORKFLOWS)('%s cancels superseded pull request runs and never main
         expect(groupKey(concurrency.group, main('aaaa'))).not.toBe(groupKey(concurrency.group, pr('aaaa')));
     });
 
-    it('keeps a manual run on its branch ref', () => {
+    it('keeps a manual run on its branch ref, apart from a pull request run', () => {
         const ctx = { event_name: 'workflow_dispatch', sha: 'aaaa', ref: 'refs/heads/topic' };
         expect(groupKey(concurrency.group, ctx)).toMatch(/refs\/heads\/topic$/);
+        expect(groupKey(concurrency.group, ctx)).not.toBe(groupKey(concurrency.group, pr('aaaa')));
         expect(groupKey(concurrency.group, { ...ctx, reviewPr: 10, reviewedSha: 'a'.repeat(40) })).not.toBe(groupKey(concurrency.group, ctx));
         expect(groupKey(concurrency.group, { ...ctx, reviewPr: 10, reviewedSha: 'a'.repeat(40) })).not.toBe(groupKey(concurrency.group, { ...ctx, reviewPr: 11, reviewedSha: 'a'.repeat(40) }));
     });
