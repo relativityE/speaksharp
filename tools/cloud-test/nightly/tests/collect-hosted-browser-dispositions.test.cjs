@@ -30,13 +30,24 @@ test('wrong build, unreadable bytes, and absent cleanup cannot produce qualified
     assert.equal(collectHostedBrowserDispositions({...identity,attempt:2,artifacts}),null);
 });
 
-test('J7.b/c count as PASS only with both the final one take and the blocked-phase zero in the disposition', ()=>{
+test('J7.b/c count as PASS only with both the final one take and the blocked-phase claim in the disposition', ()=>{
     const final={scope:'evidence-only',witness:'verified',reason:'one_saved_take'};
-    const zero={scope:'evidence-only',witness:'verified',reason:'no_take_while_blocked'};
+    const lookOf=reason=>({scope:'evidence-only',witness:'verified',reason});
     const row=(id,edit)=>collectHostedBrowserDispositions({...identity,artifacts:new Map([[name(id),
         receipt(id,'PASS',{reason:'scored-settled-receipts',...edit})]])}).rows.find(r=>r.id===id).outcome;
+    // J7.c (Sam, 12-18): offline its blocked claim is the one held lease, and it also needs the reconnect clear before Retry.
+    const cleared=lookOf('lease_cleared_online');
+    assert.equal(row('J7.c',{takeWitness:final,blockedWitness:lookOf('held_lease_while_offline')}),'HOLD','J7.c: no reconnect look');
+    assert.equal(row('J7.c',{takeWitness:final,blockedWitness:lookOf('no_take_while_blocked'),reconnectWitness:cleared}),'HOLD',
+        'J7.c: the lease-free zero is not its claim');
+    assert.equal(row('J7.c',{takeWitness:final,blockedWitness:lookOf('held_lease_while_offline'),
+        reconnectWitness:{...cleared,witness:'refused',reason:'lease_not_cleared'}}),'HOLD','J7.c: the lease never cleared');
+    assert.equal(row('J7.b',{takeWitness:final,blockedWitness:lookOf('held_lease_while_offline'),reconnectWitness:cleared}),'HOLD',
+        'J7.b never accepts a held lease');
     for (const id of ['J7.b','J7.c']) {
-        assert.equal(row(id,{takeWitness:final,blockedWitness:zero}),'PASS',id);
+        const zero=lookOf(id==='J7.c'?'held_lease_while_offline':'no_take_while_blocked');
+        const extra=id==='J7.c'?{reconnectWitness:cleared}:{};
+        assert.equal(row(id,{takeWitness:final,blockedWitness:zero,...extra}),'PASS',id);
         assert.equal(row(id,{takeWitness:final}),'HOLD',`${id}: no blocked-phase zero`);
         assert.equal(row(id,{takeWitness:final,blockedWitness:{...zero,witness:'refused',reason:'take_while_blocked'}}),'HOLD',id);
         assert.equal(row(id,{takeWitness:final,blockedWitness:final}),'HOLD',`${id}: the final look is not the zero`);

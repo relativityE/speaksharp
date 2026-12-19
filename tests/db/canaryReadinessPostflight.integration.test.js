@@ -9,6 +9,8 @@ import { REQUIRED_APPLIED_MIGRATIONS } from '../../scripts/lib/canaryMigrationRe
 const consumer = 'tests/db/canaryReadinessPostflight.integration.test.js';
 const migration = 'backend/supabase/migrations/20261209023000_canary_runtime_readiness_v1.sql';
 const postflight = 'scripts/canary-readiness-db-postflight.sql';
+const refreshMigration = 'backend/supabase/migrations/20261219020000_refresh_canary_runtime_readiness.sql';
+const refreshPostflight = 'scripts/canary-readiness-refresh-db-postflight.sql';
 const view = 'public.canary_runtime_readiness_v1';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const consumed = new Map();
@@ -45,6 +47,16 @@ afterAll(async () => {
 it('executes the exact postflight and exposes only a readiness receipt', async () => {
     const result = await execute(postflight);
     expect(result.flatMap(step => step.rows)).toEqual([{ json: { canary_readiness: 'VERIFIED' } }]);
+    try {
+        await expect(db.exec(readFileSync(refreshPostflight, 'utf8'))).rejects.toThrow(/not verified/);
+        await db.exec('ROLLBACK');
+        await execute(refreshMigration);
+        const refreshed = await execute(refreshPostflight);
+        expect(refreshed.flatMap(step => step.rows)).toEqual([{ json: { canary_readiness: 'VERIFIED' } }]);
+    } finally {
+        await db.exec('ROLLBACK; DROP VIEW public.canary_runtime_readiness_v1');
+        await execute(migration);
+    }
     await db.exec('SET ROLE anon');
     try {
         const { rows } = await db.query('SELECT * FROM ' + view);

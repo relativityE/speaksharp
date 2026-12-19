@@ -37,7 +37,7 @@ import {
     type RecoveryAcquisition, micRecoveryPlan, micRecoverySavedVerdict, recoveryAcquisition, samePageRecoveryState, sameDocument,
 } from './rwtMicRecovery';
 import type { SessionRowFacts } from './rwtSaveRetry';
-import { awaitParentTakeWitness, recoveryMayStart } from './rwtParentWitness';
+import { APP_UNSETTLED_LEASE_RECORD_PREFIX, awaitParentTakeWitness, recoveryMayStart, requestLeaseId, startLeaseDigest } from './rwtParentWitness';
 import {
     type ModelBytesRead, type RecoveryAttempt, type RecoveryControl, type ReopenObservation, RECOVERY_CONTROLS, isRecoveryControl,
     type AttemptPhase, type BetweenFilesSnapshot, type ShownFailure, attemptPhase, coldTakeSettledVerdict, betweenFilesFailureVerdict,
@@ -453,10 +453,10 @@ async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: 
  *   none. So `mic-start` may take both presses and `mic-download` at most one (the model is downloaded once). The catalog's
  *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
- *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:719);
+ *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:720);
  *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:331);
  *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:337).
- *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:741), then the same `mic-retry` and
+ *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:747), then the same `mic-retry` and
  *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:331, :337).
  * #1835 (Sam, Nov 20; #1916): every press above runs `gate.confirm()` inside the press, immediately before its click
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
@@ -709,6 +709,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             let shown: ShownFailure | null = null;
             // AHT-14 only: the runtime-state log index read at the cold press (every phase of this attempt is read from it).
             let pressIndex = 0;
+            const startAcquires: Array<string | null> = [];
             if (variant === 'download-fails') {
                 // Codex P1 r on f527a033: the phase opens BEFORE the fault is injected, so a failure the injection causes is
                 // always captured inside it (events are judged by their own capture time).
@@ -738,6 +739,11 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                 fault.startAttempt();
                 transfer.startAttempt();
                 hold.startAttempt();
+                // J7.c (PO/Sam, 12-18): every lease acquire this Start sends, read from its request body before the press; kept in
+                // memory only, so the parent can match the one held lease to this exact Start. Two or more acquires bind nothing.
+                page.on('request', (r) => {
+                    if (/\/rest\/v1\/rpc\/acquire_recording_lease$/.test(new URL(r.url()).pathname)) startAcquires.push(requestLeaseId(r.postData()));
+                });
                 await pressCaptureControl(page, ['mic-download'], { beforeClick: () => gate.confirm() });
                 gate.recordPass();
                 // Sam, 2026-11-15 (#1868 HOLD on f62e94c3): every phase of this attempt is read from its log index at the press.
@@ -822,11 +828,13 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             // J7.b/c (Sam, 15 Dec): a server-side, run-owned zero before recovery may start. While the download is still blocked, the
             // parent reads this run's account for itself: no take, no lease. Outside the nightly leg nothing is asked. If the nightly
             // asked and the parent did not answer, recovery is not started, so no recovered take is claimed without that zero.
-            const blockedLook = await awaitParentTakeWitness({ phase: 'blocked' });
+            // J7.c (Sam, 12-18): offline, the parent's claim is no take and exactly the one lease this Start reserved before the download.
+            const blockedLook = await awaitParentTakeWitness(variant === 'offline-mid-download'
+                ? { phase: 'blocked', leaseDigest: startLeaseDigest(startAcquires) } : { phase: 'blocked' });
             if (!recoveryMayStart(blockedLook)) {
                 receipt.row('Retry downloads the model and a take saves', 'HOLD', blockedLook === 'refused'
-                    ? 'the parent\'s look while the download was blocked did not verify zero takes and leases, so recovery was not started'
-                    : 'the parent\'s zero-take look while the download was blocked was not answered, so recovery was not started',
+                    ? 'the parent\'s look while the download was blocked did not verify its claim (no take; no lease, or offline exactly the held one), so recovery was not started'
+                    : 'the parent\'s look while the download was blocked was not answered, so recovery was not started',
                     { parentBlockedLook: blockedLook });
                 await reopenRow(receipt, page, { savedId: null, savedDigest: null });
                 return;
@@ -842,6 +850,23 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                 receipt.row('Retry downloads the model and a take saves', stopped.status, stopped.detail, { restoredOnline: false });
                 await reopenRow(receipt, page, { savedId: null, savedDigest: null });
                 return;
+            }
+            // J7.c (Sam, 12-18): before Retry, the recording slot held while offline must clear. The gate is the parent's own
+            // look only: no lease row and no take. The app's local release record is waited for (bounded) so the look is not
+            // taken too early, and its outcome is reported as a diagnostic only; it never passes or holds anything. Unanswered
+            // or refused look: Retry is not pressed, so the recovery stays unproven (HOLD).
+            if (variant === 'offline-mid-download') {
+                const recordsSettled = await page.waitForFunction((prefix) => !Object.keys(localStorage).some((k) => k.startsWith(prefix)),
+                    APP_UNSETTLED_LEASE_RECORD_PREFIX, { timeout: 15_000 }).then(() => true, () => false);
+                const reconnectLook = await awaitParentTakeWitness({ phase: 'reconnected' });
+                if (!recoveryMayStart(reconnectLook)) {
+                    receipt.row('Retry downloads the model and a take saves', 'HOLD', reconnectLook === 'refused'
+                        ? 'after reconnect the parent did not see the held lease cleared with no take, so Retry was not pressed'
+                        : 'the parent\'s look after reconnect was not answered, so Retry was not pressed',
+                        { parentReconnectLook: reconnectLook, appLeaseRecordsSettled: recordsSettled });
+                    await reopenRow(receipt, page, { savedId: null, savedDigest: null });
+                    return;
+                }
             }
             // Sam, 2026-11-15 on f326a7b0: AHT-14 presses Retry ONLY after the fault is proven (the failure row PASSed). Otherwise no
             // recovery control is pressed; a take the cold press may still record is stopped and saved through Stop, or FAILs.
