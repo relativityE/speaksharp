@@ -330,7 +330,12 @@ async function watchTakeHandoff({ dir, witness, done, wait, pollMs = HANDOFF_POL
             }
             let digest = null;
             if (carriesDigest && stat.size === 64) {
-                try { digest = await fs.readFile(path.join(dir, files.ready), 'utf8'); } catch { digest = ''; }
+                const request = path.join(dir, files.ready);
+                try {
+                    digest = await fs.readFile(request, 'utf8');
+                    // This watcher consumes only one request. Remove the private fingerprint before either look or answer.
+                    await fs.unlink(request);
+                } catch { digest = ''; }
                 if (!LEASE_DIGEST.test(digest)) { await release(null); return refused('handoff_invalid'); }
             }
             let result;

@@ -254,10 +254,8 @@ test('the CLI builds the read-only port for the witnessed legs alone, through th
     assert.equal(await takeWitnessPort('J4.a',{...env,RUNNER_TEMP:path.join(temp,'missing')},{createClient}),undefined);
 });
 
-// Review finding (16 Dec): J7.b/c run TWO witnesses (the blocked-phase zero, then the final one take) through one port. Each can
-// need a full listing: at 5,000 users that is 26 pages, one re-read and four table reads = 31 sends, so 62 for both. The port must
-// allow both worst cases, and still refuse past that fixed number.
-test('J7.b/c ports allow both witness phases a full worst case; a single-witness leg keeps one', async t=>{
+// At 8,000 auth users each phase costs up to 41 listing pages, one owner re-read and four table reads: 46 sends.
+test('witness ports allow each required phase but reject sends beyond that leg’s fixed cap', async t=>{
     const temp=await fs.mkdtemp(path.join(os.tmpdir(),'take-witness-budget-'));
     t.after(()=>fs.rm(temp,{recursive:true,force:true}));
     const env={...hostedEnv,RUNNER_TEMP:temp};
@@ -272,11 +270,11 @@ test('J7.b/c ports allow both witness phases a full worst case; a single-witness
         for (;;) { try { await fetchImpl(url); n+=1; } catch (e) { assert.match(String(e?.message??e),/ADMIN_ALLOWANCE/); return n; } }
     };
     const worstOneWitness=50+1+4;                       // account-lookup maxPages, the re-read, two looks of two reads
-    for (const id of ['J7.b','J7.c']) {
+    for (const [id,phases,cap] of [['J7.b',2,120],['J7.c',3,180]]) {
         const n=await sendsAllowed(id);
-        assert.ok(n>=2*31,`${id}: the 5,000-user case needs 62 sends, got ${n}`);
-        assert.ok(n>=2*worstOneWitness,`${id}: both witnesses' worst case is ${2*worstOneWitness}, got ${n}`);
-        assert.ok(Number.isSafeInteger(n)&&n<=2*60,`${id}: still a fixed, bounded number (${n})`);
+        assert.ok(n>=phases*46,`${id}: the 8,000-user case needs ${phases*46} sends, got ${n}`);
+        assert.ok(n>=phases*worstOneWitness,`${id}: the full listing needs ${phases*worstOneWitness}, got ${n}`);
+        assert.equal(n,cap,`${id}: rejects send ${cap+1}`);
     }
     assert.equal(await sendsAllowed('J4.a'),60,'J4.a has one witness and keeps one allowance');
 });

@@ -45,8 +45,8 @@ async function readAuthority(env) {
 
 // One witness reads at most a 50-page listing, one re-read by id and two looks of two reads each (55); nothing past this is sent.
 const WITNESS_SENDS=60;
-// J7.b/c run two witnesses through the same port (the blocked-phase zero, then the final one take), so each gets a full allowance.
-const witnessSends=id=>WITNESS_SENDS*(BLOCKED_PHASE_LEGS.includes(id)?2:1);
+// J7.b has blocked and final witnesses; J7.c also proves lease clearance after reconnect before Retry.
+const witnessSends=id=>WITNESS_SENDS*(1+Number(BLOCKED_PHASE_LEGS.includes(id))+Number(RECONNECT_LEGS.includes(id)));
 
 /**
  * The parent's read-only port for a leg with a reviewed take witness (ordinary-take-witness.cjs), or undefined for any other

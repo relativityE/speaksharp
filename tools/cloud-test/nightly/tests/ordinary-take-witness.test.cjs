@@ -490,7 +490,10 @@ test('blocked phase: a refused or failing look answers `blocked-refused`, never 
         if (expect==='invalid') {
             assert.deepEqual([r.reason,got],['handoff_invalid','unread'],name);
             assert.equal(await exists(path.join(dd,BLOCKED_REFUSED_FILE)),true,name);
-        } else assert.equal(got,expect,name);
+        } else {
+            assert.equal(got,expect,name);
+            assert.equal(await exists(path.join(dd,BLOCKED_FILE)),expect===null,name+' (consumed fingerprint removed)');
+        }
     }
     for (const files of [{ready:READY_FILE,witnessed:WITNESSED_FILE},rfiles]) {
         assert.equal((await watchTakeHandoff({dir:fin,done:()=>false,files,carriesDigest:true,wait:async()=>{},
