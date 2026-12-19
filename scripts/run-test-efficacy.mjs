@@ -175,6 +175,7 @@ const FILE_FAILURE_LABELS = [
   ['worker-rpc-timeout', /Timeout calling /],
   ['hook-timeout', /Hook timed out/],
   ['mock-export-missing', /export is defined on the .* mock/],
+  ['asset-access-denied', /Denied ID/],
   ['module-not-found', /Failed to (?:resolve import|load)|Cannot find (?:module|package)|Does the file exist/i],
   ['worker-exit', /Worker (?:exited|terminated)|Channel closed|out of memory/i],
   ['no-tests', /No test suite found/],

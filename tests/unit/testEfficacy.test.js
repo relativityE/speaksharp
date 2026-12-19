@@ -180,6 +180,7 @@ test('rejects survival, wrong casualty, setup failure, crash and generic timeout
   for (const [message, label] of [
     ['[vitest-worker]: Timeout calling "fetch" with "private-text"', 'worker-rpc-timeout:fetch'],
     ['[vitest-worker]: Timeout calling "private-text"', 'worker-rpc-timeout'],
+    ['Denied ID /private-text/a.wasm?url', 'asset-access-denied'],
     ['Cannot find module private-text', 'module-not-found'],
     ['TypeError: private-text', 'runtime-error'],
     ['private-text\nprivate-second-line', 'other'],
