@@ -69,18 +69,27 @@ BEGIN
 
   -- 3. J1.e reached a completed saved take. Preserve the ordinary Auth delete guard:
   -- no conversion from active or unsettled to failed/completed, and no synthetic abandonment.
+  -- The product's write order: the app instance, then the lease, then the take and its save record.
+  PERFORM 1 FROM public.active_app_instance WHERE user_id = v FOR UPDATE;
+  PERFORM 1 FROM public.active_recording_lease WHERE user_id = v FOR UPDATE;
   PERFORM 1 FROM public.sessions WHERE user_id = v FOR UPDATE;
   PERFORM 1 FROM public.account_save_obligations WHERE user_id = v FOR UPDATE;
-  PERFORM 1 FROM public.active_app_instance WHERE user_id = v FOR UPDATE;
   IF (SELECT count(*) FROM public.sessions WHERE user_id = v) <> 1
     OR NOT EXISTS (SELECT 1 FROM public.sessions WHERE user_id = v AND status = 'completed')
-    OR EXISTS (SELECT 1 FROM public.active_recording_lease WHERE user_id = v)
+    -- Only the browser releases a lease, so a finished take can leave its own behind. Any other lease, or a beating one, refuses.
+    OR EXISTS (SELECT 1 FROM public.active_recording_lease l WHERE l.user_id = v
+                AND (l.heartbeat_at IS NULL OR l.heartbeat_at > clock_timestamp() - interval '90 seconds'
+                  OR NOT EXISTS (SELECT 1 FROM public.sessions s WHERE s.user_id = v AND s.status = 'completed' AND s.lease_id = l.lease_id)))
+    OR (SELECT count(*) FROM public.account_save_obligations WHERE user_id = v) <> 1
     OR EXISTS (SELECT 1 FROM public.active_app_instance WHERE user_id = v AND deadline > clock_timestamp())
     OR EXISTS (SELECT 1 FROM public.account_save_obligations WHERE user_id = v AND phase <> 'completed')
     OR NOT EXISTS (SELECT 1 FROM public.account_save_obligations o
                     JOIN public.sessions s ON s.id = o.session_id AND s.user_id = o.user_id
                    WHERE s.user_id = v AND o.phase = 'completed') THEN
     RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'writer_not_settled');
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.account_coaching_operations WHERE user_id = v AND phase NOT IN ('completed', 'refused')) THEN
+    RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'coaching_unsettled');
   END IF;
   IF EXISTS (SELECT 1 FROM public.recording_start_abandonments WHERE user_id = v) THEN
     RETURN jsonb_build_object(hold, 'HOLD_SHAPE', 'reason', 'abandonments');

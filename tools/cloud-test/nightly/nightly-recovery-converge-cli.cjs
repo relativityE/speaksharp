@@ -42,7 +42,9 @@ async function run(env = process.env, { api, target = env.NIGHTLY_RECOVERY_SPEC 
     if (typeof api !== 'function') return no('nightly-recovery-writer-unbound');
     // The report is data from the successful producer job of THIS run, attempt and commit; never another run's report.
     const producer = parse(env.NIGHTLY_RECOVERY_PRODUCER);
-    if (!isDeepStrictEqual(producer, { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA, conclusion: 'success' }))
+    const j1e = target.leg === J1E_RECOVERY_TARGET.leg;
+    if ((j1e && env.NIGHTLY_RECOVERY_PUBLISH_OUTCOME !== 'success') ||
+        !isDeepStrictEqual(producer, { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA, conclusion: j1e ? 'failure' : 'success' }))
         return no('nightly-recovery-report-not-this-run');
     const report = parse(env.NIGHTLY_RECOVERY_REPORT);
     if (report === undefined) return no('nightly-recovery-report-unreadable');

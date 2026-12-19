@@ -165,6 +165,7 @@ jobs:
       recovery_run_id: ${{ steps.recovery_report.outputs.run_id }}
       recovery_run_attempt: ${{ steps.recovery_report.outputs.run_attempt }}
       recovery_sha: ${{ steps.recovery_report.outputs.sha }}
+      recovery_publish_outcome: ${{ steps.recovery_report.outcome }}
     steps:
       - uses: actions/checkout@v6
         timeout-minutes: 3
@@ -794,7 +795,8 @@ jobs:
           NIGHTLY_RECOVERY_REPORT: ${{ needs.gate-3-dast.outputs.recovery_report }}
           # The J1.e producer's exact-shape report is emitted only by the successful publish step. The later intentional
           # diagnostic rejection keeps Gate 3 ineligible and must not discard that separately verified cleanup receipt.
-          NIGHTLY_RECOVERY_PRODUCER: ${{ format('{{"runId":"{0}","attempt":{1},"sha":"{2}","conclusion":"{3}"}}', needs.gate-3-dast.outputs.recovery_run_id, needs.gate-3-dast.outputs.recovery_run_attempt, needs.gate-3-dast.outputs.recovery_sha, (github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-j1e-recovery.live.spec.ts' && 'success' || needs.gate-3-dast.result)) }}
+          NIGHTLY_RECOVERY_PRODUCER: ${{ format('{{"runId":"{0}","attempt":{1},"sha":"{2}","conclusion":"{3}"}}', needs.gate-3-dast.outputs.recovery_run_id, needs.gate-3-dast.outputs.recovery_run_attempt, needs.gate-3-dast.outputs.recovery_sha, needs.gate-3-dast.result) }}
+          NIGHTLY_RECOVERY_PUBLISH_OUTCOME: ${{ needs.gate-3-dast.outputs.recovery_publish_outcome }}
           NIGHTLY_CLEANUP_BASELINE_COMMIT: ${{ vars.NIGHTLY_CLEANUP_BASELINE_COMMIT }}
           NIGHTLY_CLEANUP_BASELINE_DATE: ${{ vars.NIGHTLY_CLEANUP_BASELINE_DATE }}
         run: node tools/cloud-test/nightly/nightly-recovery-converge-cli.cjs

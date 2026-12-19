@@ -4,7 +4,7 @@ DECLARE fn oid := to_regprocedure('public.recover_run_owned_j1e_completed_take_v
 BEGIN
   IF fn IS NULL OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc WHERE oid = fn AND prosecdef AND proconfig = ARRAY['search_path=""']
-      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') = 'f12c750fd10c4c0fb39c4587ad0f68f83a146b746c941736d424cece0d4afeb4'
+      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') = '454e95c877657d2cf570545ebba28f29024e049acd4626061c570f9412709df5'
   ) THEN RAISE EXCEPTION 'J1.e recovery routine differs'; END IF;
   IF has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
      OR NOT has_function_privilege('service_role',fn,'EXECUTE')

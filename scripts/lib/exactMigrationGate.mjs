@@ -213,7 +213,7 @@ export const CANARY_READINESS_REFRESH_MIGRATION = Object.freeze({
 
 // Exact, owner-pinned J1.e recovery. Installing the function and target never performs the deletion.
 export const J1E_COMPLETED_TAKE_RECOVERY_MIGRATION = Object.freeze({
-    version: '20261219210000', file: '20261219210000_recover_j1e_completed_take.sql', sha256: '2001e57f3fed81b0a1fb40c692f51566d57e5921abcc1a43cccc49d7ca0e7686',
+    version: '20261219210000', file: '20261219210000_recover_j1e_completed_take.sql', sha256: '9ececcf794217003265bf1391567c3fe97ed42a31eb107351ebc8c16971abacb',
     classification: 'staged', afterRuntimeReadinessContract: true,
 });
 

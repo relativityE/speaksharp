@@ -88,6 +88,16 @@ test('Sam #2225 review 4: the report is bound to THIS run\'s successful producer
     }
     const s = dec16();
     assert.deepEqual(await run(env(s, { NIGHTLY_RECOVERY_PRODUCER: '' }), { api: s.api }), { written: false, reason: 'nightly-recovery-report-not-this-run' });
+    const { J1E_RECOVERY_TARGET, J1E_RECOVERY_SPEC } = require('../nightly-recovery-record.cjs');
+    const j1e = (conclusion, outcome) => env(s, { ...producer(s, { conclusion }),
+        NIGHTLY_RECOVERY_SPEC: J1E_RECOVERY_SPEC, NIGHTLY_RECOVERY_PUBLISH_OUTCOME: outcome });
+    for (const [conclusion, outcome] of [['failure', 'skipped'], ['failure', undefined], ['success', 'success']]) {
+        assert.deepEqual(await run(j1e(conclusion, outcome), { api: s.api, target: J1E_RECOVERY_TARGET }),
+            { written: false, reason: 'nightly-recovery-report-not-this-run' });
+    }
+    assert.deepEqual(await run(j1e('failure', 'success'), { api: s.api, target: J1E_RECOVERY_TARGET }),
+        { written: false, reason: 'nightly-recovery-claim-unverified' });
+    assert.equal(s.writes(), 0);
 });
 
 test('mirrors the producer authority and refuses bad inputs with nothing written', async () => {
