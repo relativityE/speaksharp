@@ -29,7 +29,7 @@ const offPin = (jobs: Record<string, Job>, select: (job: Job) => boolean) =>
 describe('Playwright-dependent jobs run on a runner image the pinned Playwright supports', () => {
     it.each([
         ['rc-gates.yml', ['gate-1-product', 'gate-3-dast', 'gate-5-ux', 'j8-runner']],
-        ['specialized-release-proofs.yml', ['live-custom-words', 'live-stripe-paid-soft-launch-runtime', 'private-recording-proof', 'service-level-evidence']],
+        ['specialized-release-proofs.yml', ['live-custom-words', 'live-stripe-paid-soft-launch-runtime', 'private-benchmark-proof', 'private-recording-proof', 'service-level-evidence']],
     ])('%s: the full Playwright-installing job inventory remains pinned', (workflow, expected) => {
         const { jobs } = load('.github/workflows/' + workflow);
         expect(Object.keys(jobs).filter((name) => installsPlaywright(jobs[name])).sort()).toEqual(expected);
