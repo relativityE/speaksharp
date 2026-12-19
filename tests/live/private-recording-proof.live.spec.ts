@@ -210,7 +210,7 @@ test.describe('#1089 exact-SHA Private recording proof @live', () => {
             if (!lastPersistedId) throw new Error(`${label}: no saved take to bind the requests to (fail closed)`);
             const report = await recorder.settle({ ...scope, heard, owned: await ownedIdsOf(admin as never, capturedUid, lastPersistedId) });
             console.log(proofReceipt('PRIVATE_EGRESS_PROOF', { take: label, release: EXPECT_RELEASE_SHA, ...report, coachingStopped: { ...recorder.stopped },
-                limit: 'browser side only: not what an Edge function sends to a provider' }));
+                limit: 'browser side only: not what an Edge function sends to a provider, nor words a page hides on purpose inside valid numbers or ids' }));
             expect.soft(report.verdict, `${label}: what left the browser`).toBe('proven');
             return report;
         };

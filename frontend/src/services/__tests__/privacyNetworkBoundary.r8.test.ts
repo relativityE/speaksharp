@@ -672,6 +672,8 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
 });
 
 /** The recorder against a scripted browser: what it claims when a stop is confirmed, refused or never answered, and when a hop repeats. */
+const claimsOf = ({ before, stopped, faults }: { before: number; stopped: number; faults: string[] }) => ({ before, stopped, faults });
+const REAL_FILES = new Set(['/favicon.ico', '/assets/main-a1b2c3d4.js']);
 /** The sent headers an HTTP/2 connection reports: the request's own method and address as well as its host. */
 const h2 = (url: string, over = {}) => ({ ':authority': new URL(url).host, ':method': 'GET', ':path': new URL(url).pathname + new URL(url).search, ':scheme': 'https', ...over });
 async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent', hops: readonly string[] = [], report: (id: string, url: string, say: (id: string, headers: Record<string, string>) => void,
@@ -695,6 +697,9 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
     };
     const context = { on: () => undefined, newCDPSession: async () => ({ send, on: (name: string, handler: (params: unknown) => void) => on.set(name, handler), detach: async () => undefined }) };
     const recorder = new EgressRecorder(context as never, page as never, AT);
+    // The live site: a missing asset is refused, and a missing name elsewhere gets the app's own page.
+    const site = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => { const { pathname } = new URL(String(input));
+        return new Response(null, REAL_FILES.has(pathname) ? { headers: { 'content-type': 'application/javascript' } } : { status: pathname.startsWith('/assets/') ? 404 : 200, headers: { 'content-type': 'text/html' } }); });
     try {
         await recorder.start();
         request('ai', 'POST', `${AT.supabase}/functions/v1/get-ai-suggestions`);
@@ -703,8 +708,8 @@ async function recorderClaims(stop: 'confirmed' | 'late' | 'refused' | 'silent',
         for (const url of otherSession) on.get('Target.receivedMessageFromTarget')!({ sessionId: 'w', message: JSON.stringify({ method: 'Network.requestWillBeSent', params: { requestId: 'hop', request: { url, method: 'GET', headers: {} } } }) });
         const before = recorder.stopped.coaching;
         const { findings } = await recorder.settle({ saving: true, coaching: true, focus: false, heard: [WORDS], owned: NONE });
-        return { before, stopped: recorder.stopped.coaching, faults: Object.keys(findings).filter((f) => f.includes('recorder') || f.includes('header')) };
-    } finally { now.mockRestore(); }
+        return { before, stopped: recorder.stopped.coaching, findings: Object.keys(findings), faults: Object.keys(findings).filter((f) => f.includes('recorder') || f.includes('header')) };
+    } finally { now.mockRestore(); site.mockRestore(); }
 }
 
 describe('R8: the browser records refuse rather than claim what they cannot show', () => {
@@ -714,16 +719,16 @@ describe('R8: the browser records refuse rather than claim what they cannot show
     });
     it('counts distinct connections and confirmed stops, and names why a record is refused', async () => {
         const two = [`${SERVED.app}/a`, `${SERVED.app}/b`];
-        expect(await recorderClaims('confirmed', two)).toEqual({ before: 0, stopped: 1, faults: [] });
-        expect(await recorderClaims('late')).toEqual({ before: 0, stopped: 1, faults: [] });
-        expect(await recorderClaims('refused')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
-        expect(await recorderClaims('silent')).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
-        expect(await recorderClaims('confirmed', [...two, two[0]])).toEqual({ before: 0, stopped: 1, faults: ['unproven: recorder: repeated_request', 'unproven: recorder: sent_headers_unread', 'unproven: recorder: sent_headers_unmatched'] });
+        expect(claimsOf(await recorderClaims('confirmed', two))).toEqual({ before: 0, stopped: 1, faults: [] });
+        expect(claimsOf(await recorderClaims('late'))).toEqual({ before: 0, stopped: 1, faults: [] });
+        expect(claimsOf(await recorderClaims('refused'))).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
+        expect(claimsOf(await recorderClaims('silent'))).toEqual({ before: 0, stopped: 0, faults: ['unproven: recorder: coaching_not_stopped'] });
+        expect(claimsOf(await recorderClaims('confirmed', [...two, two[0]]))).toEqual({ before: 0, stopped: 1, faults: ['unproven: recorder: repeated_request', 'unproven: recorder: sent_headers_unread', 'unproven: recorder: sent_headers_unmatched'] });
         // The headers really sent: each hop's own report, matched on its id, host, method and address. Anything else proves nothing.
         type Report = Parameters<typeof recorderClaims>[2];
         const unread = 'unproven: recorder: sent_headers_unread', unmatched = 'unproven: recorder: sent_headers_unmatched';
         const only = (say: NonNullable<Report>): Report => (id, url, ...rest) => { if (id === 'hop') say(id, url, ...rest); };
-        const file = `${SERVED.app}/favicon.ico?v=1`;
+        const file = `${SERVED.app}/favicon.ico`;
         const sentCases: Array<[string, Report, string[]]> = [
             ['a matched report', only((id, url, say) => say(id, h2(url))), []], ['a host-only report of the one request with that id', only((id, url, say) => say(id, { Host: new URL(url).host })), []],
             ['no report', only(() => undefined), [unread]], ['answered from the cache', only((id, _, __, cached) => cached(id)), []],
@@ -736,6 +741,11 @@ describe('R8: the browser records refuse rather than claim what they cannot show
             ['an unlisted header only the sent headers show', only((id, _, say) => say(id, { Host: new URL(SERVED.app).host, 'X-Added': '1' })), ['unproven: app: header']],
         ];
         for (const [name, report, faults] of sentCases) expect({ name, faults: (await recorderClaims('confirmed', [file], report)).faults.sort() }).toEqual({ name, faults: faults.sort() });
+        // Words sent a few letters at a time in file requests: only a file the release has, by its name alone, is accepted.
+        const asked = async (path: string) => (await recorderClaims('confirmed', [`${SERVED.app}${path}`])).findings.filter((f) => /app files|app: address|file_not_in_release/.test(f));
+        expect(await asked('/assets/main-a1b2c3d4.js')).toEqual([]);
+        for (const [path, finding] of [['/favicon.ico?v=dGhlIHBs', 'unproven: app: address_field'], ['/assets/main-a1b2c3d4.js?v=dGhlIHBs', 'unproven: app: address_field'],
+            ['/assets/dGhlIHBsYW4.js', 'unproven: recorder: file_not_in_release'], ['/audio/dGhlIHBsYW4.wav', 'unproven: recorder: file_not_in_release']] as const) expect({ path, found: await asked(path) }).toEqual({ path, found: [finding] });
         // Redirect hops share one id. Each report must name its hop: the host alone could be either's, and a cookie on one could be
         // credited to the other. Nor does a cache answer say which hop it was for, or an id used in two sessions whose it is.
         const hopCases: Array<[string, Report, string[]]> = [

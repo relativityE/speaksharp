@@ -66,6 +66,8 @@ export interface Boundary {
     app: string; supabase: string; analytics: string; analyticsFiles: string; errors: string; errorsPath: string; agent: string;
     /** The public keys written in the served release's own scripts, and every sign-in this run's account was given. Memory only. */
     key: string; analyticsKey: string; errorsKey: string; sessions: ReadonlySet<string>;
+    /** The mark of the record's own check in the take being judged. Set by `settle` alone. */
+    probe?: string;
     /** The served release, and every id this run's own page created. Memory only. */
     release: string; ids: Set<string>;
 }
@@ -88,7 +90,7 @@ type Code = 'ok' | 'with_transcript' | 'address' | 'address_field' | 'header' | 
     | 'coaching_without_the_choice' | 'transcript_while_saving_off' | 'spoken_words' | 'spoken_words_in_address_or_header' | 'audio' | RecorderFault;
 type RecorderFault = 'another_page_opened' | 'page_crashed' | 'other_channel_opened' | 'service_worker_opened' | 'other_target_opened' | 'worker_not_watched'
     | 'browser_record_lost' | 'record_not_live' | 'coaching_not_stopped' | 'request_not_continued' | 'other_channels_unread' | 'repeated_request'
-    | 'sent_headers_unread' | 'sent_headers_unmatched';
+    | 'sent_headers_unread' | 'sent_headers_unmatched' | 'file_not_in_release';
 export interface Judgement { stage: Stage; verdict: 'ok' | 'violation' | 'unproven'; code: Code; /** A field name from this file's own list. */ field?: string }
 
 // ── Field types ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -149,7 +151,7 @@ const libraryId = (id: string, at: Boundary): boolean => {
     return at.ids.has(`w:${parseInt(hex.slice(24), 16)}`) && (at.ids.has(`w:${first}`) || at.ids.has(`w:${first - 1}`));
 };
 
-type Query = Readonly<Record<string, RegExp>>;
+type Query = Readonly<Record<string, { test(v: string): boolean }>>;
 /** Every address field is on this endpoint's list, appears once, and has its own shape. */
 const queryOk = (url: URL, fields: Query): boolean => {
     const all = [...url.searchParams];
@@ -545,7 +547,8 @@ function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address
     if (url.hash !== '' && place !== 'app') return 'address';
     const listed = (onlyFor: boolean, fields: Query, route: Route) => (!onlyFor ? 'method_or_body' : !queryOk(url, fields) ? 'address_field' : route);
     if (place === 'app') {
-        if (FILE.test(path)) return listed(read, { v: /^[\w.-]{1,64}$/ }, { stage: 'app files', body: 'never' });
+        // The app asks for its files by name alone. Only the record's own check adds a query, and only this take's exact mark.
+        if (FILE.test(path)) return listed(read, path === '/favicon.ico' ? { v: { test: (v) => v !== '' && v === c.at.probe } } : {}, { stage: 'app files', body: 'never' });
         return ROUTE.test(path) && addressKnown(url, c) ? listed(read, PAGE_QUERY, { stage: 'app pages', body: 'never' }) : 'address';
     }
     if (place === 'analytics') {
@@ -958,8 +961,21 @@ export class EgressRecorder {
         for (const fault of faults) this.faults.add(fault);
         this.paused.length = 0; this.announced.length = 0; this.wire.length = 0; this.cached.clear();
         const sockets = this.sockets.splice(0);
-        return reportOf(all.map((r) => judgeRequest(r, scope, this.at)), scope,
+        // A made-up file name could carry words a few letters at a time, so every file asked for must be one the release has.
+        const files = [...new Set(all.map((r) => new URL(r.url)).filter((u) => u.origin === this.at.app && FILE.test(u.pathname)).map((u) => u.pathname))];
+        if ((await Promise.all(files.map((path) => this.isServed(path)))).includes(false)) this.faults.add('file_not_in_release');
+        return reportOf(all.map((r) => judgeRequest(r, scope, { ...this.at, probe: mark })), scope,
             [...[...this.faults].map((code) => unproven('recorder', code)), ...sockets.map(() => unproven('recorder', 'websocket'))]);
+    }
+
+    private readonly served = new Map<string, boolean>();
+    /** Whether the live site has this file. For a name it does not have, it answers with an error or with the app's own page. */
+    private async isServed(path: string): Promise<boolean> {
+        for (let tries = 0; tries < 2 && !this.served.get(path); tries += 1) {
+            const answer = await fetch(`${this.at.app}${path}`, { method: 'HEAD' }).catch(() => null);
+            this.served.set(path, Boolean(answer?.ok) && (path === '/index.html' || !/^text\/html/i.test(answer!.headers.get('content-type') ?? 'text/html')));
+        }
+        return this.served.get(path)!;
     }
 
     async stop(): Promise<void> { this.stopping = true; await this.cdp?.detach().catch(() => undefined); this.cdp = null; }
