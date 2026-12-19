@@ -24,9 +24,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
+const { makeTrialRefusalPlan } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/trial-refusal-call-plan.cjs');
 const DIR = resolve(process.cwd(), 'backend/supabase/migrations');
 const CONTRACT = readFileSync(resolve(process.cwd(), 'tests/db/trial-read-access-current-chain.integration.test.ts'), 'utf8');
 const BOOTSTRAP = CONTRACT.split('const BOOTSTRAP = `')[1].split('`;')[0];
@@ -354,5 +356,16 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         expect(await usage(uid)).toMatchObject({ can_start: true });
         await expire(uid);
         expect(await usage(uid)).toMatchObject({ can_start: false, error: 'trial_expired' });
+        // The nightly's own new-save check (its exact planned request). The trial refuses it only when the request names the page's
+        // admitted instance. Without that name, enforcement ON refuses it first, which says nothing about the trial.
+        const plan = makeTrialRefusalPlan({ origin: 'https://yxlapjuovrsvjswkwnrk.supabase.co', expectedRelease: 'a'.repeat(40),
+            ownedAccount: uid, saveRequestId: randomUUID(), coachingRequestId: randomUUID(), ownedSavedTake: randomUUID() });
+        const before = await sessions(uid);
+        const save = (browser?: Browser) => one(uid, "SELECT public.create_session_and_update_usage($1::jsonb,'private',$2::uuid) AS r",
+            [JSON.stringify(plan.save.body.p_session_data), plan.save.body.p_idempotency_key], browser);
+        expect(await save()).toMatchObject({ new_session: null, usage_exceeded: true, error: 'trial_expired' });
+        const unnamed = await save({ session: browsers.get(uid)!.session, instance: '' }).then((r) => r.error, (e: Error) => e.message);
+        expect(unnamed).toBe(enforced ? 'app_instance_not_admitted' : 'trial_expired');
+        expect(await sessions(uid)).toBe(before);
     });
 });
