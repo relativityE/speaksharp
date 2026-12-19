@@ -19,6 +19,7 @@ import { CANDIDATES, type CandidateId } from '../../../frontend/src/services/tra
 import { CONVERSION_SOURCES } from '../../../frontend/src/services/conversionVocabulary';
 import { TRAFFIC_TYPES } from '../../../frontend/src/services/telemetry/trafficType';
 import { PACE_PRACTICE } from '../../../frontend/src/contracts/pacePractice';
+import { ACTION_CODES, COMPARATOR_CODES, METRIC_CODES, REASON_CODES, TEMPLATE_VERSIONS } from '../../../frontend/src/contracts/nextActionSignal';
 
 export interface TakeScope {
     /** The owner's recorded choice for this take. */
@@ -78,6 +79,44 @@ const FILE = /^\/(?:favicon\.ico|og-image\.webp|index\.html|(?:assets|audio|mode
 /** The app's own next-step wording, all of it. */
 const GUIDANCE: ReadonlySet<string> = new Set(['Hold this clear delivery next time', ...Object.values(PACE_PRACTICE).map((p) => p.copy)]);
 
+/** The one model this build deploys. */
+const MODEL = CANDIDATES[deployed.candidate as CandidateId];
+const oneOf = (names: string) => new Set(names.split(' '));
+/** Each field that holds a short code, and every value this app sends in it. Nothing else fits, whatever it looks like. */
+const LISTED: Readonly<Record<string, ReadonlySet<unknown>>> = {
+    mode: oneOf('private'), product: oneOf('open_mic focus_points'), place: oneOf('browser'), provider: new Set([MODEL.engine]),
+    modelName: new Set([MODEL.execution.localModelId]), engineVersion: new Set([`private_v2:${MODEL.execution.localModelId}`]),
+    status: oneOf('completed failed'), lifecycle: oneOf('completed not_comparable abandoned'),
+    goal: oneOf('filler_rate pace clear_delivery'), direction: oneOf('decrease increase maintain'), units: new Set(['points', ...Object.values(PACE_PRACTICE).map((p) => p.target.units)]),
+    detector: oneOf('cue_v1'), formula: oneOf('objective_action_v1'), coverage: oneOf('covered partial'),
+    metric: new Set(METRIC_CODES), comparator: new Set(COMPARATOR_CODES), action: new Set(ACTION_CODES), reason: new Set(REASON_CODES), template: new Set(TEMPLATE_VERSIONS),
+    coachingVersion: oneOf('gemini_coaching_v1 gemini_coaching_focus_v1'), micStart: oneOf('mic_start_readiness'),
+    register: oneOf('register'), bind: oneOf('bind'), unattributed: oneOf('resolve_unattributed'),
+    // The feature flags this release reads, and what the two libraries write about themselves.
+    flagName: oneOf('private_stt_v4_enabled private_stt_v4_distil_enabled private_stt_v4_internal_only private_stt_v4_allowlist private_stt_remote_safety_kill '
+        + 'executive_rehearsal_enabled executive_rehearsal_semantic_nudges_enabled session_live_coaching_score'),
+    startMethod: oneOf('synchronous deferred'), recordingState: oneOf('disabled lazy_loading'), defaults: oneOf('unset'),
+    recorder: oneOf('v1 v2'), recorderScript: oneOf('recorder recorder-v2 posthog-recorder lazy-recorder'),
+    reportLibrary: oneOf('sentry.javascript.react'), environment: oneOf('production'),
+    dropReason: oneOf('before_send event_processor network_error queue_overflow ratelimit_backoff sample_rate send_error internal_sdk_error buffer_overflow'),
+    dropKind: oneOf('default error transaction replay security attachment session internal profile monitor feedback span log_item'),
+};
+/** This run's one account, from the sign-ins it was given. */
+const ownsId = (id: string, at: Boundary): boolean => [...at.sessions].some((t) => {
+    try { return (JSON.parse(Buffer.from(t.split('.')[1]!, 'base64url').toString()) as { sub?: unknown }).sub === id; } catch { return false; }
+});
+/**
+ * An id the analytics library made in this run: its time is this run's, and each random part is a number this page drew
+ * (`w:` in `ids`). The library counts up from the first part, so one step past a drawn number is still the same draw.
+ */
+const DAY_MS = 86_400_000;
+const libraryId = (id: string, at: Boundary): boolean => {
+    const hex = id.replace(/-/g, '').toLowerCase();
+    if (!UUID.test(id) || hex[12] !== '7' || Math.abs(Date.now() - parseInt(hex.slice(0, 12), 16)) > DAY_MS) return false;
+    const count = parseInt(hex.slice(13, 16), 16) * 2 ** 30 + (parseInt(hex.slice(16, 24), 16) % 2 ** 30), first = Math.floor(count / 1024);
+    return at.ids.has(`w:${parseInt(hex.slice(24), 16)}`) && (at.ids.has(`w:${first}`) || at.ids.has(`w:${first - 1}`));
+};
+
 type Query = Readonly<Record<string, RegExp>>;
 /** Every address field is on this endpoint's list, appears once, and has its own shape. */
 const queryOk = (url: URL, fields: Query): boolean => {
@@ -92,7 +131,13 @@ const pageOk = (value: string, at: Boundary): boolean => {
 };
 const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
     uuid: (v) => UUID.test(v),
-    token: (v) => TOKEN.test(v),
+    token: (v) => TOKEN.test(v), // only inside a sign-in, which must also be one this run was given
+    owner: (v, c) => ownsId(v, c.at),
+    libraryId: (v, c) => libraryId(v, c.at),
+    person: (v, c) => ownsId(v, c.at) || libraryId(v, c.at),
+    flagAnswerId: (v, c) => c.at.ids.has(v),
+    release: (v, c) => v === c.at.release,
+    ...Object.fromEntries(Object.entries(LISTED).map(([kind, values]) => [kind, (v: string) => values.has(v)])),
     time: (v) => TIME.test(v),
     version: (v) => VERSION.test(v),
     title: (v) => /^Session [\w ,:./+-]{6,40}$/.test(v) && Number.isFinite(Date.parse(v.slice(8))),
@@ -123,8 +168,9 @@ const TEXT: Readonly<Record<string, (v: string, c: Ctx) => boolean>> = {
     browser: (v) => /^(?:Chrome|Chromium)$/.test(v),
     device: (v) => v === 'Desktop',
     lang: (v) => /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(v),
-    insert: (v) => /^[a-z0-9]{8,24}$/.test(v),
-    hex: (v) => /^[0-9a-f]{32}$/.test(v),
+    // Two random pieces the page drew, joined.
+    insert: (v, c) => Array.from(v, (_, i) => i).some((i) => c.at.ids.has(`r:${v.slice(0, i)}`) && c.at.ids.has(`r:${v.slice(i)}`)),
+    pageHex: (v, c) => /^[0-9a-f]{32}$/.test(v) && c.at.ids.has(v.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')),
     web: (v) => v === 'web',
     eventName: (v) => /^\${0,2}[a-z][a-z0-9_]{1,60}$/.test(v),
     code: (v) => /^[a-z][a-z_-]{1,30}$/.test(v),
@@ -144,11 +190,11 @@ const LEASE = { p_lease_id: 'uuid' } as const;
 /** `name?` in a key: the field may be absent. `type?`: the value may be null. */
 const RPC: Readonly<Record<string, { stage: Stage; body: Type }>> = {
     create_session_and_update_usage: { stage: 'create', body: {
-        p_session_data: { user_id: 'uuid', title: 'title', duration: 'num', total_words: 'num', engine: 'token', 'lease_id?': 'uuid',
-            'product?': 'token', 'save_only?': 'bool', 'practice_mode?': 'token' },
-        p_engine_type: 'token', p_idempotency_key: 'uuid', 'p_engine_version?': 'token?', 'p_model_name?': 'token?', 'p_device_type?': 'token?' } },
+        p_session_data: { user_id: 'owner', title: 'title', duration: 'num', total_words: 'num', engine: 'mode', 'lease_id?': 'uuid',
+            'product?': 'product', 'save_only?': 'bool' },
+        p_engine_type: 'mode', p_idempotency_key: 'uuid', 'p_engine_version?': 'engineVersion?', 'p_model_name?': 'modelName?', 'p_device_type?': 'place?' } },
     complete_session_v2: { stage: 'complete', body: {
-        p_session_id: 'uuid', p_status: 'token', p_final_duration: 'num?', p_reason: 'token?',
+        p_session_id: 'uuid', p_status: 'status', p_final_duration: 'num?', p_reason: 'none', // a failed take's reason is free text
         p_next_action: 'next?', p_total_words: 'num?', p_clarity_score: 'num?', p_wpm: 'num?', p_filler_counts: 'fillers?',
         p_pause_metrics: 'pauses?', p_final_transcript: 'transcript?' } },
     heartbeat_session: { stage: 'heartbeat', body: { p_session_id: 'uuid', p_incremental_seconds: 'num' } },
@@ -157,19 +203,19 @@ const RPC: Readonly<Record<string, { stage: Stage; body: Type }>> = {
     settle_closed_tab_takes: { stage: 'recovery', body: { p_except: ['uuid'] } },
     get_progress_obligations: { stage: 'progress', body: { p_limit: 'num', p_before_created_at: 'time?', p_before_id: 'uuid?' } },
     record_progress_evaluation: { stage: 'progress', body: { p_session_id: 'uuid' } },
-    record_progress_recommendation: { stage: 'progress', body: { p_source_session_id: 'uuid', p_target_metric: 'token', p_target_direction: 'token',
-        p_target_value: 'num?', p_target_units: 'token?', p_shown_text: 'guidance?' } },
+    record_progress_recommendation: { stage: 'progress', body: { p_source_session_id: 'uuid', p_target_metric: 'goal', p_target_direction: 'direction',
+        p_target_value: 'num?', p_target_units: 'units?', p_shown_text: 'guidance?' } },
     record_recommendation_attempt: { stage: 'progress', body: { p_recommendation_id: 'uuid' } },
-    advance_recommendation_attempt: { stage: 'progress', body: { p_attempt_id: 'uuid', p_lifecycle: 'token', 'p_practice_session_id?': 'uuid?',
+    advance_recommendation_attempt: { stage: 'progress', body: { p_attempt_id: 'uuid', p_lifecycle: 'lifecycle', 'p_practice_session_id?': 'uuid?',
         'p_next_comparable_session_id?': 'uuid?' } },
-    get_analytics_summary: { stage: 'progress', body: { p_user_id: 'uuid' } },
+    get_analytics_summary: { stage: 'progress', body: { p_user_id: 'owner' } },
     get_practice_streak: { stage: 'progress', body: {} },
     set_user_timezone: { stage: 'account', body: { p_timezone: 'zone' } },
     set_practice_privacy_choices_v1: { stage: 'privacy choice', body: { p_transcript_save: 'bool', p_ai_coaching: 'bool', p_expected_revision: 'num?' } },
     objective_start_session_v1: { stage: 'focus save', body: { p_project_id: 'uuid', p_brief_id: 'uuid', p_source_session_id: 'uuid',
-        p_detector_version: 'token', p_formula_version: 'token', p_idempotency_key: 'uuid' } },
+        p_detector_version: 'detector', p_formula_version: 'formula', p_idempotency_key: 'uuid' } },
     objective_finalize_evidence_v1: { stage: 'focus save', body: { p_session_id: 'uuid',
-        p_signals: [{ brief_point_id: 'uuid', detected_at_seconds: 'num?', 'coverage?': 'token' }] } },
+        p_signals: [{ brief_point_id: 'uuid', detected_at_seconds: 'num?', 'coverage?': 'coverage' }] } },
     issue_objective_project_v1: { stage: 'focus setup', body: { p_title: 'point' } },
     issue_objective_brief_v1: { stage: 'focus setup', body: { p_project_id: 'uuid', p_event_goal: 'point', p_time_budget_seconds: 'num',
         p_audience: 'point?', p_points: [{ label: 'point', cue: 'point?', is_required: 'bool' }] } },
@@ -183,17 +229,17 @@ const RPC: Readonly<Record<string, { stage: Stage; body: Type }>> = {
     release_app_instance: { stage: 'app instance', body: ID },
     handoff_app_instance: { stage: 'app instance', body: { p_from_instance_id: 'uuid', p_to_instance_id: 'uuid' } },
 };
-const NEXT: Type = { metric: 'token', value: 'num?', comparator: 'token', actionCode: 'token', reasonCode: 'token', templateVersion: 'token' };
-const COACHING: Type = { sessionId: 'uuid', 'product?': 'token', accepted_coaching_versions: ['token'], 'diagnostic_request_id?': 'uuid',
-    'diagnostic_attempt_id?': 'uuid', 'client_attempt?': 'num', 'client_release_id?': 'token' };
-const MIC_START: Type = { operation: 'token', leaseId: 'uuid', consentRevision: 'num' };
+const NEXT: Type = { metric: 'metric', value: 'num?', comparator: 'comparator', actionCode: 'action', reasonCode: 'reason', templateVersion: 'template' };
+const COACHING: Type = { sessionId: 'uuid', 'product?': 'product', accepted_coaching_versions: ['coachingVersion'], 'diagnostic_request_id?': 'uuid',
+    'diagnostic_attempt_id?': 'uuid', 'client_attempt?': 'num', 'client_release_id?': 'release' };
+const MIC_START: Type = { operation: 'micStart', leaseId: 'uuid', consentRevision: 'num' };
 /** Each shape an Edge function accepts; a body matching none is not recognized. */
 const EDGE: Readonly<Record<string, { stage: Stage; bodies: readonly Type[]; bodyless?: true }>> = {
     'check-usage-limit': { stage: 'account', bodies: [{}], bodyless: true },
     'attest-session-engine': { stage: 'attribution', bodies: [
-        { op: 'token', recordingKey: 'uuid', expectedModel: 'token' }, { op: 'token', recordingKey: 'uuid', sessionId: 'uuid' }, { op: 'token', sessionId: 'uuid' },
-        { sessionId: 'uuid', runtimeEvidence: { provider: 'token', engine: 'token', 'engine_version?': 'token?', 'model_id?': 'token?',
-            'resolved_device?': 'token?', fallback_occurred: 'bool', cloud_used: 'bool' } }] },
+        { op: 'register', recordingKey: 'uuid', expectedModel: 'modelName?' }, { op: 'bind', recordingKey: 'uuid', sessionId: 'uuid' }, { op: 'unattributed', sessionId: 'uuid' },
+        { sessionId: 'uuid', runtimeEvidence: { provider: 'provider', engine: 'mode', 'engine_version?': 'engineVersion?', 'model_id?': 'modelName?',
+            'resolved_device?': 'place?', fallback_occurred: 'bool', cloud_used: 'bool' } }] },
     'objective-register-source': { stage: 'focus save', bodies: [{ sessionId: 'uuid' }] },
 };
 /** Tables the signed-in pages only READ. A write to any of them is not recognized. */
@@ -201,7 +247,7 @@ const READ_TABLES = new Set(('sessions user_profiles user_goals user_filler_word
     + 'progress_recommendations progress_recommendation_attempts objective_brief objective_brief_point objective_evidence objective_session '
     + 'objective_source_recording').split(' '));
 const AUTH: Type = { 'email?': 'secret', 'password?': 'secret', 'refresh_token?': 'secret', 'data?': {}, 'gotrue_meta_security?': {},
-    'code_challenge?': 'token?', 'code_challenge_method?': 'token?' };
+    'code_challenge?': 'none', 'code_challenge_method?': 'none' };
 
 // ── Analytics and error reporting ────────────────────────────────────────────────────────────────────────────────────
 const ENVELOPE = new Set('release_sha traffic_type candidate_id engine runtime_version asset_digest journey_id boot_id attempt_id attempt_seq'.split(' '));
@@ -209,8 +255,6 @@ const ENVELOPE = new Set('release_sha traffic_type candidate_id engine runtime_v
  * The exact values the app writes in an analytics field that would otherwise take any short code: the served release, the model
  * this build deploys, codes from the app's own lists, and ids this run's page created. Any other text there is unproven.
  */
-const MODEL = CANDIDATES[deployed.candidate as CandidateId];
-const oneOf = (names: string) => new Set(names.split(' '));
 const ERROR_NAMES = 'Error TypeError AbortError TimeoutError NotAllowedError NotReadableError NotFoundError FinalizationTimeoutError';
 const CODES: Readonly<Record<string, ReadonlySet<unknown>>> = {
     traffic_type: new Set(TRAFFIC_TYPES), engine: new Set([MODEL.engine]), runtime_version: new Set([MODEL.runtime.version]),
@@ -254,20 +298,19 @@ const FIRST: Record<string, Type> = { ...Object.fromEntries(Object.entries(PERSO
 const SET: Type = { ...PERSON, 'is_internal?': 'bool' };
 const SET_ONCE: Type = { ...PERSON, ...FIRST, ...each('none', CAMPAIGN) };
 /** PostHog's own project settings for session recording, which the library repeats in every event. Recording itself is off in the app. */
-const RECORDING: Type = { enabled: 'bool', 'endpoint?': 'recordingPath', 'recorderVersion?': 'token', 'version?': 'num', 'scriptConfig?': { 'script?': 'code' }, 'masking?': 'none',
+const RECORDING: Type = { enabled: 'bool', 'endpoint?': 'recordingPath', 'recorderVersion?': 'recorder', 'version?': 'num', 'scriptConfig?': { 'script?': 'recorderScript' }, 'masking?': 'none',
     'linkedFlag?': 'none', 'triggerMatchType?': 'none', 'urlTriggers?': ['none'], 'urlBlocklist?': ['none'], 'eventTriggers?': ['none'],
     ...each('num?', 'sampleRate minimumDurationMilliseconds canvasFps canvasQuality'), ...each('bool', 'consoleLogRecordingEnabled recordCanvas'),
     'networkPayloadCapture?': { 'capturePerformance?': { ...each('bool', 'network_timing web_vitals'), 'web_vitals_allowed_metrics?': 'none' } },
     'canvasRecording?': { 'enabled?': 'bool', 'fps?': 'num?', 'quality?': 'num?' } };
 const CLICK: Type = { x: 'num', y: 'num', target_fixed: 'bool', type: 'clickKind' };
 const SDK: Readonly<Record<string, Type>> = { ...PERSON, 'token?': 'key', '$lib?': 'web', '$lib_version?': 'version', '$insert_id?': 'insert',
-    '$browser_language?': 'lang', '$browser_language_prefix?': 'lang', '$timezone?': 'zone', '$priority?': 'priority', '$ts?': 'num', '$active_feature_flags?': ['token'], '$feature_flag_payloads?': {},
+    '$browser_language?': 'lang', '$browser_language_prefix?': 'lang', '$timezone?': 'zone', '$priority?': 'priority', '$ts?': 'num', '$active_feature_flags?': ['flagName'], '$feature_flag_payloads?': {},
     '$set?': SET, '$set_once?': SET_ONCE, '$feature_flag_reason?': 'flagReason?', '$groups?': {}, '$session_recording_remote_config?': RECORDING, '$web_vitals_allowed_metrics?': 'none',
     '$session_entry_url?': 'page', '$session_entry_host?': 'host', '$session_entry_pathname?': 'route', '$session_entry_referrer?': 'from', '$session_entry_referring_domain?': 'fromHost',
-    ...each('uuid', 'distinct_id $device_id $session_id $window_id $user_id $anon_distinct_id $feature_flag_request_id'),
+    ...each('person', 'distinct_id'), ...each('owner', '$user_id'), ...each('libraryId', '$device_id $session_id $window_id $anon_distinct_id'), ...each('flagAnswerId', '$feature_flag_request_id'),
     ...each('time', '$initialization_time $last_posthog_reset'),
-    ...each('code', '$sdk_debug_extensions_init_method $recording_status $config_defaults $feature_flag_error'),
-    ...each('token', '$feature_flag'),
+    ...each('startMethod', '$sdk_debug_extensions_init_method'), ...each('recordingState', '$recording_status'), ...each('defaults', '$config_defaults'), ...each('flagName', '$feature_flag'),
     ...each('flag', '$feature_flag_response $feature_flag_payload $feature_flag_bootstrapped_response $feature_flag_bootstrapped_payload $feature_flag_original_response'),
     ...each('bool', '$process_person_profile $is_identified $used_bootstrap_value $had_persisted_distinct_id $autocapture_disabled_server_side '
         + '$exception_capture_enabled_server_side $heatmaps_enabled_server_side $web_vitals_enabled_server_side $dead_clicks_enabled_server_side'),
@@ -275,16 +318,16 @@ const SDK: Readonly<Record<string, Type>> = { ...PERSON, 'token?': 'key', '$lib?
         + '$sdk_debug_extensions_init_time_ms $feature_flag_evaluated_at $feature_flag_version $feature_flag_id '
         + '$web_vitals_LCP_value $web_vitals_INP_value $web_vitals_CLS_value $replay_sample_rate $replay_minimum_duration '
         + '$sdk_debug_replay_internal_buffer_length $sdk_debug_replay_internal_buffer_size $sdk_debug_current_session_duration $sdk_debug_session_start') };
-const EVENT: Type = { 'uuid?': 'uuid', event: 'eventName', properties: 'any', 'timestamp?': 'time', 'offset?': 'num', '$set?': SET, '$set_once?': SET_ONCE };
-const FLAGS: Type = { token: 'key', distinct_id: 'uuid', groups: {}, '$anon_distinct_id?': 'uuid', 'person_properties?': { ...PERSON, ...FIRST, 'is_internal?': 'bool' },
+const EVENT: Type = { 'uuid?': 'libraryId', event: 'eventName', properties: 'any', 'timestamp?': 'time', 'offset?': 'num', '$set?': SET, '$set_once?': SET_ONCE };
+const FLAGS: Type = { token: 'key', distinct_id: 'person', groups: {}, '$anon_distinct_id?': 'libraryId', 'person_properties?': { ...PERSON, ...FIRST, 'is_internal?': 'bool' },
     'group_properties?': {}, 'timezone?': 'zone' };
 const SDK_EVENTS = new Set(['$identify', '$set', '$web_vitals', '$feature_flag_called', 'account_identified', '$$heatmap']);
 const SDK_FIELDS = { v: /^2$/, config: /^true$/, ip: /^[01]$/, _: /^\d{10,16}$/, ver: VERSION, compression: /^(?:gzip-js|base64)$/, beacon: /^1$/, retry_count: /^\d{1,2}$/ } as const;
-const REPORT_HEAD: Type = { 'event_id?': 'hex', 'sent_at?': 'time', 'sdk?': { name: 'token', version: 'version' } };
+const REPORT_HEAD: Type = { 'event_id?': 'pageHex', 'sent_at?': 'time', 'sdk?': { name: 'reportLibrary', version: 'version' } };
 const REPORT_ITEM: Readonly<Record<string, Type>> = {
-    session: { sid: 'hex', init: 'bool', started: 'time', timestamp: 'time', status: 'sessionStatus', errors: 'num', 'did?': 'uuid?', 'duration?': 'num?',
-        attrs: { 'release?': 'token', 'environment?': 'token', 'user_agent?': 'agent' } },
-    client_report: { timestamp: 'num', discarded_events: [{ reason: 'token', category: 'token', quantity: 'num' }] },
+    session: { sid: 'pageHex', init: 'bool', started: 'time', timestamp: 'time', status: 'sessionStatus', errors: 'num', 'did?': 'owner?', 'duration?': 'num?',
+        attrs: { 'release?': 'release', 'environment?': 'environment', 'user_agent?': 'agent' } },
+    client_report: { timestamp: 'num', discarded_events: [{ reason: 'dropReason', category: 'dropKind', quantity: 'num' }] },
 };
 
 const record = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -315,13 +358,13 @@ function mismatch(value: unknown, type: Type, c: Ctx): Bad | null {
     if (value === null) return nullable || kind === 'none' || kind === 'flag' ? null : { code: 'wrong_type' };
     if (kind === 'none') return { code: 'wrong_type' };
     if (kind === 'num') return typeof value === 'number' && Number.isFinite(value) ? null : { code: 'wrong_type' };
-    if (kind === 'bool' || (kind === 'flag' && typeof value === 'boolean')) return typeof value === 'boolean' ? null : { code: 'wrong_type' };
+    if (kind === 'bool' || kind === 'flag') return typeof value === 'boolean' ? null : { code: 'wrong_type' };
     if (kind === 'next') return mismatch(value, NEXT, c);
     if (kind === 'fillers') return mismatch(value, FILLERS, c);
     if (kind === 'pauses') return mismatch(value, PAUSES, c);
     if (typeof value !== 'string') return { code: 'wrong_type' };
     if (kind === 'transcript' && value !== '' && !c.scope.saving) return { code: 'transcript_while_saving_off', violation: true };
-    return TEXT[kind === 'flag' ? 'token' : kind]!(value, c) ? null : { code: 'wrong_type' };
+    return TEXT[kind]!(value, c) ? null : { code: 'wrong_type' };
 }
 
 // ── Content that may not leave ───────────────────────────────────────────────────────────────────────────────────────
@@ -403,7 +446,7 @@ function judgeAnalytics(parsed: unknown, c: Ctx): Judgement {
         if (clicks.length > 0) stageSeen = 'analytics click positions';
         for (const [key, value] of Object.entries(properties)) {
             if (key === '$heatmap_data' && clicks.length > 0) continue;
-            const type = /^\$feature\/[\w-]{1,64}$/.test(key) ? 'flag' : typeAt(SDK, key);
+            const type = key.startsWith('$feature/') && LISTED.flagName!.has(key.slice(9)) ? 'flag' : typeAt(SDK, key);
             if (type) {
                 const wrong = mismatch(value, type, c);
                 if (wrong) return unproven(stage, wrong.code, wrong.field ?? (has(SDK, `${key}?`) ? key : undefined));
@@ -698,12 +741,17 @@ export class EgressRecorder {
         this.page.on('crash', () => { this.faults.add('page_crashed'); });
         // Channels neither record describes. Counted only; nothing about them is read. WebTransport: see `webTransportsIn`.
         await this.page.exposeFunction('__r8OtherChannel', () => { this.faults.add('other_channel_opened'); });
-        // Every id the page creates, so an event's ids are known to be this run's own. The ids themselves are unchanged.
-        await this.page.exposeFunction('__r8Id', (id: string) => { this.at.ids.add(id); });
         await this.page.addInitScript(() => {
             const w = window as unknown as Record<string, unknown> & { __r8OtherChannel: () => void; __r8Id: (id: string) => void };
-            const create = crypto.randomUUID?.bind(crypto);
-            if (create) crypto.randomUUID = () => { const id = create(); w.__r8Id(id); return id; };
+            // Every id and random number the page draws is noted, and unchanged, so an id in a request is known to be this run's own.
+            const id = crypto.randomUUID?.bind(crypto), numbers = crypto.getRandomValues.bind(crypto), random = Math.random;
+            if (id) crypto.randomUUID = () => { const made = id(); w.__r8Id(made); return made; };
+            crypto.getRandomValues = (into) => {
+                const made = numbers(into);
+                if (made instanceof Uint32Array && made.length <= 64) w.__r8Id([...made].map((n) => `w:${n}`).join(' '));
+                return made;
+            };
+            Math.random = () => { const made = random(); w.__r8Id(`r:${made.toString(36).substring(2, 10)}`); return made; };
             for (const name of ['RTCPeerConnection', 'SharedWorker']) {
                 const Real = w[name] as (new (...a: unknown[]) => object) | undefined;
                 if (Real) w[name] = new Proxy(Real, { construct(target, args) { w.__r8OtherChannel(); return new target(...args); } });
@@ -715,6 +763,13 @@ export class EgressRecorder {
         const lost = () => { if (!this.stopping) this.faults.add('browser_record_lost'); };
         raw.on('Inspector.detached', lost);
         raw.on('close', lost);
+        raw.on('Runtime.bindingCalled', ({ name, payload }) => { if (name === '__r8Id') for (const id of String(payload).split(' ')) this.at.ids.add(id); });
+        await raw.send('Runtime.enable');
+        await raw.send('Runtime.addBinding', { name: '__r8Id' });
+        // The answer to the flags question carries the id the library repeats in its events.
+        this.page.on('response', (answer) => {
+            if (answer.url().startsWith(`${this.at.analytics}/flags/`)) void answer.json().then((v: { requestId?: unknown }) => { this.at.ids.add(String(v.requestId)); }, () => undefined);
+        });
         raw.on('Fetch.requestPaused', (params) => { this.onPaused(raw.send.bind(cdp), params); });
         const onMessage = this.watch(raw.send.bind(cdp));
         for (const method of ['Network.requestWillBeSent', 'Network.requestWillBeSentExtraInfo', 'Network.requestServedFromCache', 'Network.responseReceived', 'Network.webSocketCreated', 'Target.attachedToTarget', 'Target.receivedMessageFromTarget']) raw.on(method, (params) => onMessage({ method, params }));

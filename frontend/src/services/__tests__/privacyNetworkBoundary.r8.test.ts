@@ -266,10 +266,17 @@ function transcriptEgress(): string[] {
  * (a new field or call fails here, not in the one live run), and the same requests with something added are its controls.
  */
 /** Every id this app code creates, kept as the live recorder keeps them; and the page says it is Chromium, as the live one does. */
-const ids = new Set<string>();
+const ids = new Set<string>(['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']); // the one id the error-report fixture below is written with
 const createId = crypto.randomUUID.bind(crypto);
 crypto.randomUUID = () => { const id = createId(); ids.add(id); return id; };
 Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0' });
+/** An id as the analytics library makes it, from numbers this run drew. */
+const libraryId = (): string => {
+    const [a, b, c] = [1, 2, 3].map((n) => n * 1_000_003), count = a! * 1024 + (b! & 1023);
+    ids.add(`w:${a}`); ids.add(`w:${c}`);
+    const hex = [[Date.now(), 12], [0x7000 + Math.floor(count / 2 ** 30), 4], [0x80000000 + (count % 2 ** 30), 8], [c!, 8]].map(([n, width]) => n!.toString(16).padStart(width!, '0')).join('');
+    return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+};
 const AT: Boundary = { ...SERVED, supabase: 'https://test.supabase.co', agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', key: PUBLIC_KEY, analyticsKey: 'phc_test', errorsKey: 'a'.repeat(32), sessions: new Set([signedAs(SIGN_IN)]),
     release: 'c'.repeat(40), ids };
 const OWNER = '9f0c1a2b-0000-4000-8000-0000000000d1'; // the suite's short owner name, as the account id it stands for
@@ -279,9 +286,9 @@ const observed = (request: Sent): ObservedRequest => ({ method: request.method, 
 /** What posthog-js 1.298.1 adds to an event, as captured from the library itself. */
 const SDK_ADDS = { token: 'phc_test', distinct_id: OWNER, $current_url: `${SERVED.app}/session?review=${OWNER}`, $pathname: '/session', $host: new URL(SERVED.app).host,
     $browser: 'Chrome', $os: 'Linux', $os_version: '', $raw_user_agent: AT.agent, $referrer: '$direct', $lib: 'web', $lib_version: '1.298.1', $time: 1797696658.801,
-    $timezone: 'America/New_York', $active_feature_flags: ['a_flag'], '$feature/a_flag': true, $feature_flag_payloads: {} };
+    $timezone: 'America/New_York', $active_feature_flags: ['session_live_coaching_score'], '$feature/session_live_coaching_score': true, $feature_flag_payloads: {} };
 const analyticsRequest = (event: string, properties: string, sdk: object = {}): ObservedRequest => ({ method: 'POST', url: `${SERVED.analytics}/e/?ip=0&_=1797696658802&ver=1.298.1&compression=gzip-js`,
-    body: Buffer.from(JSON.stringify([{ uuid: OWNER, event, properties: { ...SDK_ADDS, ...sdk, ...JSON.parse(properties) }, timestamp: new Date(0).toISOString() }])) });
+    body: Buffer.from(JSON.stringify([{ uuid: libraryId(), event, properties: { ...SDK_ADDS, ...sdk, ...JSON.parse(properties) }, timestamp: new Date(0).toISOString() }])) });
 const batchOf = (all: ObservedRequest[]): ObservedRequest => ({ ...all[0]!, body: Buffer.from(JSON.stringify(all.flatMap((r) => JSON.parse(r.body!.toString()) as unknown[]))) });
 const report = (type: string, item: Record<string, unknown>): ObservedRequest => ({ method: 'POST',
     url: `${SERVED.errors}${SERVED.errorsPath}?sentry_version=7&sentry_key=${'a'.repeat(32)}&sentry_client=sentry.javascript.react%2F10.27.0`,
@@ -500,6 +507,13 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ...([['private_setup_succeeded', 'model', 'plan-moves'], ['private_error', 'error_code', 'tuesday'], ['private_setup_succeeded', 'release_sha', 'd'.repeat(40)], ['account_identified', 'journey_id', OWNER],
                 ['account_identified', 'candidate_id', 'v2:tiny.en'], ['recording_start_failed', 'error_name', 'plan-moves'], ['session_saved', 'comparison_nonce', 'plan-moves'], ['journey_step', 'from_route', '/plan/moves']] as const)
                 .map(([event, field, value]): [string, ObservedRequest, string] => [`${field} of another app or run`, analyticsRequest(event, JSON.stringify({ [field]: value })), 'unproven: not_this_apps_value']),
+            ...([['$active_feature_flags', ['plan_moves']], ['$feature_flag', 'plan_moves'], ['distinct_id', '9f0c1a2b-0000-4000-8000-0000000000d2'], ['$device_id', OWNER], ['$session_id', libraryId().replace(/.$/, (last) => (last === '0' ? '1' : '0'))],
+                ['$insert_id', 'planmovestuesday'], ['$feature_flag_request_id', OWNER], ['$recording_status', 'tuesday']] as const)
+                .map(([field, value]): [string, ObservedRequest, string] => [`${field} of another app, person or run`, analyticsRequest('account_identified', '{}', { [field]: value }), 'unproven: wrong_type']),
+            ['a feature flag this release does not read', analyticsRequest('account_identified', '{}', { '$feature/plan_moves': true }), 'unproven: unknown_field'],
+            ...(['p_engine_type', 'p_engine_version', 'p_model_name', 'p_device_type'] as const).map((field): [string, ObservedRequest, string] => [`${field}, not a value this app sends`, altered(create, (b) => { b[field] = 'plan-moves'; }), 'unproven: wrong_type']),
+            ['a save for another account', altered(create, (b) => { (b.p_session_data as Record<string, unknown>).user_id = '9f0c1a2b-0000-4000-8000-0000000000d2'; }), 'unproven: wrong_type'],
+            ...(complete ? (['p_status', 'p_reason'] as const).map((field): [string, ObservedRequest, string] => [`${field}, not a value this app sends`, altered(complete, (b) => { b[field] = 'plan-moves'; }), 'unproven: wrong_type']) : []),
             ['a Private event this build does not send', analyticsRequest('private_stt_v4_ready', '{}'), 'unproven: unknown_event'],
             ['an analytics field nobody listed', analyticsRequest('account_identified', '{}', { $note: 1 }), 'unproven: unknown_field'],
             ['analytics setup', { method: 'POST', url: `${SERVED.analytics}/flags/?v=2&config=true&ip=0&_=1797696611339&ver=1.298.1&compression=base64`,
