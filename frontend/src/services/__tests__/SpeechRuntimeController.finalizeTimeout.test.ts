@@ -208,9 +208,7 @@ describe('#1089 bounded finalization', () => {
         const budget = 30_000;
         const saved = { success: true, transcriptOutcome: 'retained' } as const;
         let acknowledgeFirstSave!: (result: typeof saved) => void;
-        vi.mocked(completeSession)
-            .mockImplementationOnce(() => new Promise(resolve => { acknowledgeFirstSave = resolve; }))
-            .mockImplementationOnce(() => new Promise(() => { /* first retry also loses its response */ }));
+        vi.mocked(completeSession).mockImplementationOnce(() => new Promise(resolve => { acknowledgeFirstSave = resolve; }));
         (controller as unknown as { service: unknown }).service = completedService(vi.fn().mockResolvedValue(finalResult));
 
         let stopError: unknown;
@@ -231,19 +229,18 @@ describe('#1089 bounded finalization', () => {
             type: 'warning', message: 'We couldn’t confirm your session was saved.',
         });
 
-        // A delayed save can still reach the server. A discard must not mark the same row failed
-        // or report success while its original completion remains unconfirmed.
-        const discard = controller.discardUnresolvedRecording();
-        expect(completeSession).toHaveBeenCalledTimes(1);
-        await expect(discard).resolves.toMatchObject({ outcome: 'retryable', sessionId });
-        expect(controller.pendingResolutionKind()).toBe('save_unconfirmed');
-        expect(useSessionStore.getState().pendingResolutionKind).toBe('save_unconfirmed');
+        // Discard stays available. Here the delayed save reached the server first, so the server refuses the
+        // `failed` mark: the take must not be reported discarded, and Retry Save must still confirm it.
+        vi.mocked(completeSession).mockResolvedValueOnce({ success: false });
+        await expect(controller.discardUnresolvedRecording()).resolves.toMatchObject({ outcome: 'retryable', sessionId });
+        expect(completeSession).toHaveBeenLastCalledWith(sessionId, expect.objectContaining({ status: 'failed' }));
+        expect(useSessionStore.getState().pendingResolutionKind).toBe('full_save');
 
         acknowledgeFirstSave(saved);
         await vi.advanceTimersByTimeAsync(0);
         expect(useSessionStore.getState().sessionSaved).toBe(false);
-        expect(completeSession).toHaveBeenCalledTimes(1);
 
+        vi.mocked(completeSession).mockImplementationOnce(() => new Promise(() => { /* first retry also loses its response */ }));
         const stalledRetry = controller.retryRecordingSave();
         await vi.advanceTimersByTimeAsync(budget);
         await expect(stalledRetry).resolves.toBe(false);
@@ -256,8 +253,9 @@ describe('#1089 bounded finalization', () => {
         await expect(acknowledgedRetry).resolves.toBe(true);
         expect(useSessionStore.getState()).toMatchObject({ sessionSaved: true, pendingResolutionKind: 'attribution' });
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
-        expect(completeSession).toHaveBeenCalledTimes(3);
-        for (const [id, args] of vi.mocked(completeSession).mock.calls) {
+        const saves = vi.mocked(completeSession).mock.calls.filter(([, args]) => args?.status === 'completed');
+        expect(saves).toHaveLength(3);
+        for (const [id, args] of saves) {
             expect(id).toBe(sessionId);
             expect(args).toBe(immutableArgs);
         }

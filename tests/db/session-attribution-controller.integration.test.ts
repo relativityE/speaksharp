@@ -226,7 +226,7 @@ describe('#1055 retryRecordingSave() drives a real DB row (PGlite-backed storage
     expect((await readRow(sessionId)).status).toBe('active');
     expect(H.attestInvoke).not.toHaveBeenCalled();
     expect(await count()).toBe(1);
-    expect(priv().pendingResolutionKind()).toBe('save_unconfirmed');
+    expect(priv().pendingResolutionKind()).toBe('full_save');
 
     // 2) storage recovers → retry returns true; the SAME row is completed and ATTESTED via the producer;
     //    still one row; lock released. (The authority row + attribution_status are written server-side —

@@ -371,7 +371,7 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
             receipt.row('J4.a: the first save request never reached the server', neverReached.status, neverReached.detail,
                 { reason: neverReached.reason, forwarded: drop.forwarded, droppedStatus: drop.droppedStatus, startRowRead: takeRowBefore !== null });
         }
-        const bannerVerdict = recoveryBannerVerdict({ bannerShown, resolution, message, retryOffered, discardOffered: discardOfferedBeforeRetry, wordsOnPage, completedBeforeRetry });
+        const bannerVerdict = recoveryBannerVerdict({ bannerShown, resolution, message, retryOffered, wordsOnPage, completedBeforeRetry });
         receipt.row('recovery banner is truthful', bannerVerdict.status, bannerVerdict.detail,
             { bannerShown, resolution, retryOffered, wordsOnPageLength: wordsOnPage, discardOfferedBeforeRetry,
                 messageLength: message.length });

@@ -92,7 +92,7 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
     it('an unconfirmed full-save retry keeps the words and permits another attempt without claiming loss', async () => {
         const user = userEvent.setup();
         onRetry.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-        const { rerender } = setup('save_unconfirmed');
+        const { rerender } = setup('full_save');
         const retry = screen.getByRole('button', { name: /retry save/i });
         await user.click(retry);
         const message = screen.getByTestId('session-unresolved-message');
@@ -101,7 +101,7 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
         expect(message).not.toHaveTextContent(/saving failed|not saved/i);
         rerender(
             <UnresolvedRecoveryBanner
-                pendingResolutionKind="save_unconfirmed"
+                pendingResolutionKind="full_save"
                 hasTranscriptText={false}
                 hasMeasurementsOnly={false}
                 onRetry={onRetry as unknown as () => Promise<boolean>}
@@ -110,8 +110,7 @@ describe('#1033 A3/A4 unresolved-recording recovery surface', () => {
         );
         expect(message).not.toHaveTextContent(/your words are still here/i);
         expect(retry).toBeEnabled();
-        expect(screen.queryByRole('button', { name: /discard/i })).not.toBeInTheDocument();
-        expect(message).toHaveTextContent(/discard is unavailable/i);
+        expect(screen.getByTestId('session-discard'), 'an unconfirmed save never traps the person').toBeEnabled();
         await user.click(retry);
         await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(message).not.toHaveTextContent(/still couldn.t confirm/i));

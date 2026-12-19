@@ -1742,7 +1742,10 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         vi.mocked(storage.saveSession).mockClear();
         vi.mocked(storage.completeSession).mockClear();
         vi.mocked(storage.updateSession).mockClear();
-        vi.mocked(storage.saveSession).mockResolvedValue({ status: 'saved', session: { id: 'new-row-1' } } as never);
+        let rowCreated!: () => void;
+        vi.mocked(storage.saveSession).mockImplementationOnce(() => new Promise(resolve => {
+            rowCreated = () => resolve({ status: 'saved', session: { id: 'new-row-1' } } as never);
+        }));
         vi.mocked(storage.completeSession).mockResolvedValue({ success: true });
         vi.mocked(storage.updateSession).mockResolvedValue({ success: true });
         attestInvoke.mockClear();
@@ -1756,7 +1759,12 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         setUnresolved(true);
         setPrivateTelemetryContext({ session_id: 'prior-recording' });
         expect(controller.pendingResolutionKind()).toBe('initial_save');
-        await expect((controller as unknown as { retryRecordingSave: () => Promise<boolean> }).retryRecordingSave()).resolves.toBe(true);
+        const retry = controller.retryRecordingSave();
+        // A Discard while that row is being created must not clear locally: the row would then be saved anyway.
+        await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'retryable', sessionId: null });
+        expect(controller.pendingResolutionKind()).toBe('initial_save');
+        rowCreated();
+        await expect(retry).resolves.toBe(true);
         // created ONCE, with the recording id as the idempotency key → no duplicate session
         expect(storage.saveSession).toHaveBeenCalledTimes(1);
         expect(vi.mocked(storage.saveSession).mock.calls[0][3]).toBe('rec-idem-1');
@@ -2462,7 +2470,7 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         (controller as unknown as { handleTranscriptUpdate: (d: { transcript: { partial: string } }) => void }).handleTranscriptUpdate({ transcript: { partial: 'today i expect live transcript text to remain after stop' } });
         await controller.stopRecording().catch(() => undefined); // the full-save failure rejects the stop
         await controller.whenStable().catch(() => undefined);
-        expect(controller.pendingResolutionKind()).toBe('save_unconfirmed');
+        expect(controller.pendingResolutionKind()).toBe('full_save');
         expect((controller as unknown as { pendingFullSaveRetry: { sessionId: string } | null }).pendingFullSaveRetry).toMatchObject({ sessionId: 'sess-fullsave' });
         expect((controller as unknown as { pendingAttributionRetry: unknown }).pendingAttributionRetry).toBeNull(); // not the attribution slot
         expect((controller as unknown as { recordingStartedUnresolved: boolean }).recordingStartedUnresolved).toBe(true);

@@ -173,7 +173,7 @@ const failedStopThenStart = async (
     const callbacksA = serviceA.live;
     expect(c.acceptedAttempt?.service, 'A was admitted on its own service').toBe(serviceA);
 
-    vi.mocked(completeSession).mockResolvedValueOnce({ success: false, completionNotSent: true });
+    vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
     await expect(c.stopRecording(), "A's Stop fails at the durable save").rejects.toThrow('SESSION_COMPLETION_FAILED');
     await settle();
     expect(serviceA.stopTranscription, "A's engine stopped before the save failed").toHaveBeenCalled();
@@ -295,7 +295,7 @@ const suspendedInRetirement = async (first: Product, second: Product) => {
 
     enterProduct(first, BRIEF_A);
     await c.startRecording(POLICY, []);
-    vi.mocked(completeSession).mockResolvedValueOnce({ success: false, completionNotSent: true });
+    vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
     await expect(c.stopRecording()).rejects.toThrow('SESSION_COMPLETION_FAILED');
     await settle();
     expect(await c.discardUnresolvedRecording()).toEqual(expect.objectContaining({ outcome: 'discarded' }));
@@ -449,11 +449,7 @@ describe('#1258 C — a real failed Stop keeps the take\'s words for Retry Save 
         const failed = completedCalls()[completedCalls().length - 1];
         const original = (failed?.[1] as Args | undefined)?.finalTranscript;
         expect(original, 'the failed completion carried the take\'s words').toContain('Alpha take words');
-        expect(useSessionStore.getState().pendingResolutionKind, 'a full-save recovery is pending').toBe('save_unconfirmed');
-        const callsBeforeDiscard = calls.length;
-        await expect(c.discardUnresolvedRecording()).resolves.toMatchObject({ outcome: 'retryable', sessionId: 'session-A' });
-        expect(calls).toHaveLength(callsBeforeDiscard); // An ambiguous response is not proof the save can be discarded.
-
+        expect(useSessionStore.getState().pendingResolutionKind, 'a full-save recovery is pending').toBe('full_save');
         expect(useSessionStore.getState().transcript.transcript, 'the page purged its live text (by design)').toBe('');
 
         vi.mocked(completeSession).mockResolvedValueOnce({ success: true, transcriptOutcome: 'retained', transcriptRetained: true } as never);
@@ -480,7 +476,7 @@ describe('#1258 C — a real failed Stop keeps the take\'s words for Retry Save 
         enterProduct('open_mic', BRIEF_A);
         await c.startRecording(POLICY, []);
 
-        vi.mocked(completeSession).mockResolvedValueOnce({ success: false, completionNotSent: true });
+        vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
         await expect(c.stopRecording()).rejects.toThrow('SESSION_COMPLETION_FAILED');
         await settle();
         expect(useSessionStore.getState().pendingResolutionKind, 'a full-save recovery is pending').toBe('full_save');
@@ -524,7 +520,7 @@ describe('#1258 C — a recovered save enters the review; nothing else does', ()
         vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
         await expect(c.stopRecording()).rejects.toThrow('SESSION_COMPLETION_FAILED');
         await settle();
-        expect(useSessionStore.getState().pendingResolutionKind, 'precondition: Retry Save is armed').toBe('save_unconfirmed');
+        expect(useSessionStore.getState().pendingResolutionKind, 'precondition: Retry Save is armed').toBe('full_save');
         expect(useSessionStore.getState().recoveredSaveSessionId, 'precondition: no review licence yet').toBeNull();
         return c;
     };
@@ -637,7 +633,7 @@ describe('#1258 C — a recovered save enters the review; nothing else does', ()
         await expect(c.retryRecordingSave()).resolves.toBe(false);
         await settle();
         expect(useSessionStore.getState().recoveredSaveSessionId).toBeNull();
-        expect(useSessionStore.getState().pendingResolutionKind, 'still recoverable').toBe('save_unconfirmed');
+        expect(useSessionStore.getState().pendingResolutionKind, 'still recoverable').toBe('full_save');
     });
 
     it('CONTROL: a no-op Retry Save (nothing pending) returns true and publishes nothing', async () => {

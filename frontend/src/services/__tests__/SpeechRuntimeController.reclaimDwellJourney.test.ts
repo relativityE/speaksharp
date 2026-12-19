@@ -76,17 +76,16 @@ const setVisibility = (state: 'visible' | 'hidden') => {
 };
 
 /** The draft a clean stop leaves behind: final metrics + one structured next action. No transcript text. */
-const writeFinalizedDraft = (uncertain = false) => {
+const writeFinalizedDraft = (measuredZero = false) => {
     saveSessionRecoveryDraft({
         sessionId: SESSION,
         userId: USER,
         recoveryState: 'finalized_pending_save',
         durationSeconds: 92,
         mode: 'private',
-        ...(uncertain ? { saveConfirmationUncertain: true as const } : {}),
-        metrics: { totalWords: 240, clarityScore: 88, wpm: 156, fillerCounts: uncertain ? {} : { um: 3 }, pauseMetrics: {} },
+        metrics: { totalWords: 240, clarityScore: 88, wpm: 156, fillerCounts: measuredZero ? {} : { um: 3 }, pauseMetrics: {} },
         nextActionSignal: {
-            ...(uncertain
+            ...(measuredZero
                 ? { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target' } as const
                 : { reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 1.25, comparator: 'above_target' } as const),
             templateVersion: NEXT_ACTION_TEMPLATE_VERSION,
@@ -142,7 +141,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
 
         // The state the user is in: stop finished, the save did not, Retry Save is on screen.
         expect(controller.rehydrateUnresolvedRecording(USER), 'production arms recovery from the finalized draft').toBe(true);
-        expect(controller.pendingResolutionKind()).toBe('save_unconfirmed');
+        expect(controller.pendingResolutionKind()).toBe('full_save');
         expect(controller.isEngineSelectionLocked()).toBe(true);
 
         // They switch tabs and stay away past the reclamation window.
@@ -151,17 +150,25 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         await vi.advanceTimersByTimeAsync(IDLE_RECLAMATION_MS * 2 + 1000);
 
         // THE ASSERTION THAT MATTERS: coming back, the take is still there to retry.
-        expect(controller.pendingResolutionKind(), 'Retry Save must still be armed after the dwell').toBe('save_unconfirmed');
+        expect(controller.pendingResolutionKind(), 'Retry Save must still be armed after the dwell').toBe('full_save');
         expect(controller.isEngineSelectionLocked(), 'the take is still unresolved, so the engine stays locked').toBe(true);
         expect(fakeService.destroy, 'the engine must not have been torn down under an unsaved take').not.toHaveBeenCalled();
         setVisibility('visible');
 
         // And Retry Save actually works — the row completes and the recording resolves.
-        vi.mocked(completeSession).mockImplementation(async (_id, options) => ({
+        // This draft names no product, so its row may predate the server's write fence. A slow save keeps its real answer:
+        // it is never timed out, and a Discard cannot overtake it.
+        let answer!: () => void;
+        vi.mocked(completeSession).mockImplementation((_id, options) => new Promise(resolve => {
             // A never-saved row has no existing filler map. The real RPC rejects null, not measured zero.
-            success: options?.metrics?.fillerCounts != null,
+            answer = () => resolve({ success: options?.metrics?.fillerCounts != null });
         }));
-        await expect(controller.retryRecordingSave()).resolves.toBe(true);
+        const retry = controller.retryRecordingSave();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(controller.discardUnresolvedRecording()).resolves.toEqual({ outcome: 'retryable', sessionId: SESSION });
+        expect(completeSession).toHaveBeenCalledTimes(1);
+        answer();
+        await expect(retry).resolves.toBe(true);
         expect(completeSession).toHaveBeenCalledWith(SESSION, expect.objectContaining({
             status: 'completed',
             duration: 92,
@@ -195,7 +202,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         // First retry fails (the server is still unavailable).
         vi.mocked(completeSession).mockResolvedValue({ success: false } as never);
         await expect(controller.retryRecordingSave()).resolves.toBe(false);
-        expect(controller.pendingResolutionKind(), 'a failed retry must not consume the recovery').toBe('save_unconfirmed');
+        expect(controller.pendingResolutionKind(), 'a failed retry must not consume the recovery').toBe('full_save');
 
         // They give up for now and switch tabs again.
         setVisibility('hidden');
@@ -203,7 +210,7 @@ describe('the tab-switch dwell journey: an unsaved take must survive being left 
         await vi.advanceTimersByTimeAsync(IDLE_RECLAMATION_MS * 3 + 1000);
         setVisibility('visible');
 
-        expect(controller.pendingResolutionKind(), 'still retryable after the second dwell').toBe('save_unconfirmed');
+        expect(controller.pendingResolutionKind(), 'still retryable after the second dwell').toBe('full_save');
         vi.mocked(completeSession).mockResolvedValue({ success: true } as never);  // the server recovers
         await expect(controller.retryRecordingSave()).resolves.toBe(true);
         expect(controller.pendingResolutionKind()).toBeNull();

@@ -10,8 +10,6 @@ export type SaveRetryVariant = (typeof SAVE_RETRY_VARIANTS)[number];
 export const RECOVERY_COPY = {
     full_save: 'We couldn’t confirm that your last recording was fully saved.',
     initial_save: 'Your last recording has not been saved yet.',
-    save_unconfirmed: 'We couldn’t confirm that your last recording was fully saved.',
-    discardUnavailable: 'Discard is unavailable while the save is unconfirmed.',
     words: 'Your words are still here.',
 } as const;
 
@@ -139,7 +137,7 @@ export function completionDropDisposition(variant: SaveRetryVariant, drop: Compl
 }
 
 /**
- * The recovery banner must report uncertainty honestly and offer Retry Save. #1258 C (Sam 6218045990) —
+ * The recovery banner must say what is true: the take is unsaved, and Retry Save is offered. #1258 C (Sam 6218045990) —
  * the WORDS claim is CONDITIONAL by contract (SessionPage passes `hasTranscriptText` from the page's own text; a failed
  * Stop deliberately purges live text while the retry payload keeps it): "Your words are still here" must appear exactly
  * when words are on the page, and must NOT appear when none are. Whether the spoken words survive for Retry Save is
@@ -152,12 +150,12 @@ export function completionDropDisposition(variant: SaveRetryVariant, drop: Compl
 const DEFINITE_UNSAVED_CLAIM = /\b(?:not (?:fully )?saved|has not been saved|was not saved|wasn['\u2019]t saved|is not saved|isn['\u2019]t saved)\b/i;
 
 export function recoveryBannerVerdict(o: {
-    bannerShown: boolean; resolution: string | null; message: string; retryOffered: boolean; discardOffered: boolean; wordsOnPage: number;
+    bannerShown: boolean; resolution: string | null; message: string; retryOffered: boolean; wordsOnPage: number;
     /** Completed rows for the take read from the server BEFORE any retry: 0 for request-lost, 1 for response-lost. */
     completedBeforeRetry: number;
 }): Verdict {
     if (!o.bannerShown) return { status: 'FAIL', detail: 'no recovery banner appeared after the save failed' };
-    if (o.resolution !== 'full_save' && o.resolution !== 'initial_save' && o.resolution !== 'save_unconfirmed') {
+    if (o.resolution !== 'full_save' && o.resolution !== 'initial_save') {
         return { status: 'FAIL', detail: `the banner named the wrong unresolved state (${o.resolution ?? 'none'})` };
     }
     if (!o.retryOffered) return { status: 'FAIL', detail: 'the banner offered no Retry Save' };
@@ -167,12 +165,6 @@ export function recoveryBannerVerdict(o: {
     }
     if (!o.message.startsWith(RECOVERY_COPY[o.resolution])) {
         return { status: 'FAIL', detail: 'the banner copy does not match its unresolved state' };
-    }
-    if (o.completedBeforeRetry > 0 && o.resolution !== 'save_unconfirmed') {
-        return { status: 'FAIL', detail: 'the committed take did not enter unconfirmed-save recovery' };
-    }
-    if (o.resolution === 'save_unconfirmed' && (o.discardOffered || !o.message.includes(RECOVERY_COPY.discardUnavailable))) {
-        return { status: 'FAIL', detail: 'unconfirmed-save recovery must explain and withhold Discard' };
     }
     const claimsWords = o.message.includes(RECOVERY_COPY.words);
     if (claimsWords && o.wordsOnPage === 0) return { status: 'FAIL', detail: 'the banner says the words are still here, but none are on the page' };

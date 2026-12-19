@@ -54,7 +54,7 @@ import { buildTakeCheckpoint, getMeasuringTake, setMeasuringTake, TAKE_CHECKPOIN
 import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
 import { PRIV_STT } from './transcription/sttConstants';
-import { useSessionStore, type PendingResolutionKind } from '@/stores/useSessionStore';
+import { useSessionStore } from '@/stores/useSessionStore';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import type { UserProfile } from '@/types/user';
 import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transcription';
@@ -1352,8 +1352,8 @@ export class SpeechRuntimeController {
         initialSave?: { userId: string; recordingId: string; mode: string; engineVersion?: string; modelName?: string; deviceType?: string };
         // A live retry replays the exact completion payload. A rehydrated retry has no transcript.
         completeArgs: CompleteSessionOptions & { status: 'completed' };
-        // A save may still reach the server; a client-only failed marker cannot fence it.
-        saveConfirmationUncertain?: true;
+        /** A draft from before drafts named their product (#1541) may name a row older than the #1476 write fence. */
+        mayPredateWriteFence?: true;
         // The original Stop page's receiver, never a new page attached on Retry. It owns its own
         // lifetime fence. No transcript copy is kept here, and durable recovery never gets a receiver.
         localReview?: {
@@ -1531,9 +1531,8 @@ export class SpeechRuntimeController {
     }
     /** #1033 (item 2): what the current Retry Save would re-attempt — the ACTUAL failed op, or none. A full
      *  save failure outranks an attribution failure (it is the more severe, less-persisted state). */
-    public pendingResolutionKind(): PendingResolutionKind {
+    public pendingResolutionKind(): 'initial_save' | 'full_save' | 'attribution' | 'discard' | null {
         if (this.pendingFullSaveRetry) {
-            if (this.pendingFullSaveRetry.saveConfirmationUncertain) return 'save_unconfirmed';
             return this.pendingFullSaveRetry.initialSave && !this.pendingFullSaveRetry.sessionId
                 ? 'initial_save'
                 : 'full_save';
@@ -1736,19 +1735,9 @@ export class SpeechRuntimeController {
                         });
                     }
                 }
-                // While replaying a save, the API cannot honestly confirm a discard. Preserve the
-                // content-free guard across same-owner reload if this take already has a draft.
-                if (this.pendingFullSaveRetry?.sessionId === targetSessionId) {
-                    this.pendingFullSaveRetry.saveConfirmationUncertain = true;
-                    this.publishLockState();
-                    try {
-                        const draft = getRecoverableDraftForUser(this.rehydratedFor ?? this.capturedUserId);
-                        if (draft?.sessionId === targetSessionId && draft.recoveryState === 'finalized_pending_save') {
-                            saveSessionRecoveryDraft({ ...draft, saveConfirmationUncertain: true });
-                        }
-                    } catch { /* Storage unavailable; the live guard above still applies. */ }
-                }
-                const completion = await completeSessionWithinConfirmationBudget(targetSessionId, fullSave.completeArgs);
+                // No time limit for a row that may predate the write fence: nothing would refuse its late save after a Discard.
+                const completion = await (fullSave.mayPredateWriteFence ? completeSession : completeSessionWithinConfirmationBudget)(
+                    targetSessionId, fullSave.completeArgs);
                 if (!completion?.success) return false;
                 // #1161: attribution via the trusted server producer. null = transient → stay retryable.
                 const attrRes = await this.attestSessionEngine(targetSessionId, fullSave.attributionEvidence);
@@ -2024,7 +2013,6 @@ export class SpeechRuntimeController {
             this.pendingFullSaveRetry = {
                 sessionId,
                 ...(initialSave ? { initialSave } : {}),
-                ...(draftForThisSession.saveConfirmationUncertain ? { saveConfirmationUncertain: true as const } : {}),
                 completeArgs: {
                     status: 'completed',
                     duration: dur,
@@ -2067,8 +2055,12 @@ export class SpeechRuntimeController {
     public async discardUnresolvedRecording(): Promise<{ outcome: 'discarded' | 'retryable'; sessionId: string | null }> {
         const sessionId = this.pendingFullSaveRetry?.sessionId ?? this.pendingAttributionRetry?.sessionId
             ?? this.pendingDiscardSettlement?.sessionId ?? this.sessionId ?? null;
-        // A client-side timeout does not fence a late server save. Keep recovery and write nothing.
-        if (this.pendingFullSaveRetry?.saveConfirmationUncertain) return { outcome: 'retryable', sessionId };
+        // An unconfirmed save may still reach the server. The database decides the race (#1476 write fence): once this
+        // `failed` mark lands, a late completion is refused; if the completion landed first, the mark is refused below.
+        // Two takes have no such row yet, so Discard waits for their running retry's answer: one whose row that retry is
+        // still creating, and one whose row may predate the fence.
+        if (this.retrySettlement && this.pendingFullSaveRetry
+            && (!sessionId || this.pendingFullSaveRetry.mayPredateWriteFence)) return { outcome: 'retryable', sessionId };
         // #1433 RETURN `5636795476` item 1 — a confirmed discard is the terminal settlement of the take whose Focus
         // Points brief was kept through recovery. The context and authority are captured before the await and the
         // retirement is fenced after it, like every other shared write.
@@ -2128,7 +2120,6 @@ export class SpeechRuntimeController {
         this.recordingStartedUnresolved = true;
         this.pendingFullSaveRetry = {
             sessionId: draft.sessionId,
-            ...(draft.saveConfirmationUncertain ? { saveConfirmationUncertain: true as const } : {}),
             completeArgs: {
                 status: 'completed',
                 duration: Math.round(draft.durationSeconds),
@@ -2141,6 +2132,7 @@ export class SpeechRuntimeController {
                     pauseMetrics: draft.metrics.pauseMetrics ?? null,
                 },
             },
+            ...(draft.product ? {} : { mayPredateWriteFence: true as const }),
             attributionEvidence: null,  // #1161: rehydrated recording has no trusted identity → no authority
             subject: draft.subject ?? null,
             // The recovery draft carries no objective brief linkage. Missing mode context fails closed instead
@@ -6521,7 +6513,6 @@ export class SpeechRuntimeController {
                                 sessionId,
                                 userId,
                                 recoveryState: 'finalized_pending_save',
-                                saveConfirmationUncertain: true,
                                 durationSeconds: Math.round(duration),
                                 mode: modeForFinalization ?? 'unknown',
                                 metrics: finalMetrics,
@@ -6576,7 +6567,6 @@ export class SpeechRuntimeController {
                                     this.pendingFullSaveRetry = {
                                         sessionId,
                                         completeArgs,
-                                        ...(uncertain ? { saveConfirmationUncertain: true as const } : {}),
                                         localReview: options?.onLocalTranscriptReview && stopRecordingId && stopOwnerId
                                             && userId === stopOwnerId
                                             ? { recordingId: stopRecordingId, ownerId: stopOwnerId, receive: options.onLocalTranscriptReview }

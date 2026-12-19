@@ -196,21 +196,29 @@ describe('#1258 — the saved filler count is finalized like the transcript', ()
             await expect(controller.retryRecordingSave()).resolves.toBe(false);
             expect(receive).not.toHaveBeenCalled();
 
-            // Even a confirmed completion is not a completed review while attribution is uncertain.
-            vi.mocked(completeSession).mockResolvedValueOnce({ success: true, transcriptOutcome: 'not_provided' });
-            attest.mockResolvedValueOnce(null);
-            await expect(controller.retryRecordingSave()).resolves.toBe(false);
-            expect(receive).not.toHaveBeenCalled();
-
+            // Persistence and engine attribution are separate. The durable save may open its own
+            // review, but the attribution retry must never persist or deliver the transcript again.
             fixture.currentRecordingId = recording === 'same-take' ? recordingId : 'different-take';
             fixture.capturedUserId = owner;
             vi.mocked(completeSession).mockResolvedValueOnce({ success: true, transcriptOutcome });
+            attest.mockResolvedValueOnce(null);
             await expect(controller.retryRecordingSave()).resolves.toBe(true);
-            expect(useSessionStore.getState().recoveredSaveSessionId).toBe('test-sess');
+            expect(useSessionStore.getState()).toMatchObject({
+                sessionSaved: true,
+                pendingResolutionKind: 'attribution',
+                recoveredSaveSessionId: 'test-sess',
+            });
             expect(useSessionStore.getState().transcript.transcript).toBe('');
-            expect(receive.mock.calls).toEqual(expected ? [[{
+            const expectedReview = expected ? [[{
                 recordingId, sessionId: 'test-sess', ownerId: 'test-user', text,
-            }]] : []);
+            }]] : [];
+            expect(receive.mock.calls).toEqual(expectedReview);
+
+            expect(completeSession).toHaveBeenCalledTimes(3);
+            await expect(controller.retryRecordingSave()).resolves.toBe(true);
+            expect(completeSession).toHaveBeenCalledTimes(3);
+            expect(controller.pendingResolutionKind()).toBeNull();
+            expect(receive.mock.calls).toEqual(expectedReview);
         } finally {
             attest.mockRestore();
             fixture.capturedUserId = null;

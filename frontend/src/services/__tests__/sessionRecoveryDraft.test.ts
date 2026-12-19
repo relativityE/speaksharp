@@ -22,7 +22,6 @@ describe('sessionRecoveryDraft (content-free, #1306)', () => {
       recoveryState: 'finalized_pending_save',
       durationSeconds: 42,
       mode: 'private',
-      saveConfirmationUncertain: true,
       metrics: { totalWords: 120, wpm: 140, fillerCounts: finalized },
       nextActionSignal: { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' },
     });
@@ -35,7 +34,6 @@ describe('sessionRecoveryDraft (content-free, #1306)', () => {
       durationSeconds: 42,
       mode: 'private',
     }));
-    expect(draft?.saveConfirmationUncertain).toBe(true);
     expect(draft?.metrics).toEqual({ totalWords: 120, wpm: 140, fillerCounts: finalized });
     expect(draft?.nextActionSignal?.actionCode).toBe('MAINTAIN');
     // Falsification: the stored draft type has no transcript field.

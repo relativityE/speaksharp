@@ -39,7 +39,7 @@ describe('completionDropDisposition — the fault was actually exercised', () =>
 
 describe('recoveryBannerVerdict — every claim is true of the page', () => {
     const ok = {
-        bannerShown: true, resolution: 'full_save', retryOffered: true, discardOffered: false, wordsOnPage: 80, completedBeforeRetry: 0,
+        bannerShown: true, resolution: 'full_save', retryOffered: true, wordsOnPage: 80, completedBeforeRetry: 0,
         message: `${RECOVERY_COPY.full_save} ${RECOVERY_COPY.words}`,
     };
     it('the truthful banner → PASS', () => { expect(recoveryBannerVerdict(ok).status).toBe('PASS'); });
@@ -60,15 +60,7 @@ describe('recoveryBannerVerdict — every claim is true of the page', () => {
     it('the unconfirmed-save copy is truthful in BOTH variants: request-lost (0 completed) and response-lost (1 completed)', () => {
         expect(RECOVERY_COPY.full_save).toMatch(/couldn’t confirm/);
         expect(recoveryBannerVerdict({ ...ok, completedBeforeRetry: 0 }).status, 'request-lost').toBe('PASS');
-        const unconfirmed = {
-            ...ok, resolution: 'save_unconfirmed', completedBeforeRetry: 1,
-            message: `${RECOVERY_COPY.save_unconfirmed} ${RECOVERY_COPY.words} ${RECOVERY_COPY.discardUnavailable}`,
-        };
-        expect(recoveryBannerVerdict(unconfirmed).status, 'response-lost').toBe('PASS');
-        expect(recoveryBannerVerdict({ ...unconfirmed, completedBeforeRetry: 0 }).status, 'request-lost may also be unconfirmed').toBe('PASS');
-        expect(recoveryBannerVerdict({ ...unconfirmed, resolution: 'full_save' }).detail).toMatch(/did not enter unconfirmed/);
-        expect(recoveryBannerVerdict({ ...unconfirmed, discardOffered: true }).detail).toMatch(/withhold Discard/);
-        expect(recoveryBannerVerdict({ ...unconfirmed, message: ok.message }).detail).toMatch(/explain/);
+        expect(recoveryBannerVerdict({ ...ok, completedBeforeRetry: 1 }).status, 'response-lost').toBe('PASS');
     });
     it.each(['Your last recording was not fully saved.', 'Your last recording was not saved.', 'This take isn’t saved.'])(
         'a DEFINITE "not saved" claim after the server already committed → FAIL, even when it equals the shipped copy: %s', (claim) => {

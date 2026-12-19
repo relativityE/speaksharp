@@ -12,8 +12,6 @@ import type { PracticeFocus } from '@/constants/practiceFocus';
 import { isPracticeFocus } from '@/constants/practiceFocus';
 import { syncForensicAnchors } from '@/lib/forensicAnchors';
 
-export type PendingResolutionKind = 'initial_save' | 'full_save' | 'save_unconfirmed' | 'attribution' | 'discard' | null;
-
 /**
  * One Focus Points rail row: the point's brief id, the label to display, and its resolved coverage
  * status. Structurally matches the CoverageRail component's `CoverageRailPoint` prop (kept independent
@@ -77,7 +75,7 @@ export interface SessionState {
      *  controller so the selector UI can never disagree with the runtime about whether it may change. */
     engineSelectionLocked: boolean;
     /** #1033 Part-2b: which recovery the user can act on, or null. Drives Retry Save / Discard UI. */
-    pendingResolutionKind: PendingResolutionKind;
+    pendingResolutionKind: 'initial_save' | 'full_save' | 'attribution' | 'discard' | null;
     isLockHeldByOther: boolean;
     isListening: boolean;
     /**
@@ -246,7 +244,7 @@ interface SessionActions {
     setRuntimeState: (state: RuntimeState) => void;
     setStartupWaitStartedAt: (startedAt: number | null) => void;
     setCaptureLive: (captureLive: boolean) => void;
-    setEngineSelectionLock: (locked: boolean, pendingResolutionKind: PendingResolutionKind) => void;
+    setEngineSelectionLock: (locked: boolean, pendingResolutionKind: 'initial_save' | 'full_save' | 'attribution' | 'discard' | null) => void;
     startSession: () => void;
     stopSession: () => void;
     setReady: (ready: boolean) => void;

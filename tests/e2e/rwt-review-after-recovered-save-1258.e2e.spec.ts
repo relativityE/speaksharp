@@ -90,8 +90,8 @@ async function recordAndFailStop(page: Page, lose: number): Promise<{ posts: () 
     await stopRecording(page);
     await expect(page.getByTestId('session-unresolved-recovery'), 'the failed save offers recovery').toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('session-retry-save')).toBeVisible();
-    await expect(page.getByTestId('session-unresolved-recovery')).toHaveAttribute('data-resolution', 'save_unconfirmed');
-    await expect(page.getByTestId('session-discard'), 'a missing completion response does not prove Discard is safe').toHaveCount(0);
+    await expect(page.getByTestId('session-unresolved-recovery')).toHaveAttribute('data-resolution', 'full_save');
+    await expect(page.getByTestId('session-discard'), 'an unconfirmed save never traps the person').toBeVisible();
     await expect(page.getByTestId('verdict-practice-again'), 'precondition: a failed save shows no review').toHaveCount(0);
     expect(await lost.posts(), 'precondition: the take\'s completion was the request that was lost').toBe(1);
     return lost;
@@ -134,7 +134,7 @@ test.describe('#1258 RWT — a recovered save is reviewed like a saved one', () 
         await page.waitForTimeout(3_000);
         await expect(page.getByTestId('session-unresolved-recovery'), 'the take is still recoverable').toBeVisible();
         await expect(page.getByTestId('session-retry-save')).toBeVisible();
-        await expect(page.getByTestId('session-discard'), 'a failed retry does not make the earlier save safe to discard').toHaveCount(0);
+        await expect(page.getByTestId('session-discard'), 'nor does a failed retry').toBeVisible();
         await expect(page.getByTestId('verdict-practice-again'), 'no review for an unsaved take').toHaveCount(0);
         expect(consoleGuard.unexpected(), 'no console error other than the injected fault\'s own diagnostics').toEqual([]);
         expect(consoleGuard.counts(), 'two lost completions, one failed Stop').toEqual({ completionRpcFailed: 2, stopErrorCaught: 1, lifecycleStopError: 1 });
