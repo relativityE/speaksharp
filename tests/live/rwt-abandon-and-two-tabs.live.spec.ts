@@ -1068,9 +1068,11 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         if (nextId) takes.push(nextId);
         // Case 10 C: the saved successor, the final rows and a successfully read absent authority; the displaced take must
         // remain permanently fenced (CLI's oracle b6fab3a9, replacing the zero-active rule that rejected it).
+        // The app releases the take's lease just after it marks the take saved: wait for that answer, then read once.
+        const successorReleased = await creations.awaitRelease('B', LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS);
         const afterSave = await readSnapshot(recoveryDb, recoveryRunId, owner.uid);
         const savedSessionId: RecoveryRead<string | null> = { state: 'observed', value: nextId };
-        const only = recoveryFenceRow(creations, fence, afterSave, savedSessionId, recoveryRunId, owner.uid);
+        const only = recoveryFenceRow(creations, fence, afterSave, savedSessionId, recoveryRunId, owner.uid, successorReleased);
         receipt.row('next take saves only itself', only.status, only.detail, { ...only.evidence, rowsBefore: rowsBeforeNext.length });
         if (recoveryProbe && only.status === 'PASS' && nextId) recoveryProbe.replacementId = nextId;
     } catch (error) {
