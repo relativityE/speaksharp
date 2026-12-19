@@ -206,3 +206,101 @@ test('a target pinned to a manual run reads exactly that run\'s own claim, once;
     assert.deepEqual(await readInventoryClaim({ fetchImpl: fetchOf(answer(200, fileOf({ ...CLAIM, runId: '1' }))), token: 't', target: manualTarget }),
         { ok: false, reason: 'claim_mismatch' });
 });
+
+// The Private proof account lookup shares this claim step and entry point. Offline, with injected targets: the reviewed pin is null.
+const proof = require('../private-proof-lookup.cjs');
+const P = Object.freeze({ runId: '50600000001', attempt: 1, sourceSha: 'd'.repeat(40) });
+const proofRun = (over = {}) => ({ id: Number(P.runId), run_attempt: 1, repository: { full_name: 'relativityE/speaksharp' }, head_repository: { full_name: 'relativityE/speaksharp' },
+    path: '.github/workflows/specialized-release-proofs.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: P.sourceSha, status: 'completed', conclusion: 'cancelled', ...over });
+const proofPreflight = (o = {}) => proof.runLookupPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fs: disk(), fetchImpl: fetchOf(answer(200, proofRun())), target: P, ...o });
+
+test('private proof lookup: no pinned run refuses at every step, before a read', async () => {
+    assert.equal(proof.PRIVATE_PROOF_LOOKUP_TARGET, null);
+    const calls = [], fs = disk();
+    const bad = [undefined, null, {}, { ...P, attempt: 2 }, { ...P, runId: '0' }, { ...P, sourceSha: 'main' }, { ...P, extra: 1 }];
+    for (const target of bad) {
+        const given = target === undefined ? {} : { target };
+        assert.deepEqual(await proof.runLookupPreflight({ execFileSync: cleanGit, env: ENV, argv: ['/t/claim.json'], fs, fetchImpl: fetchOf(answer(200, proofRun()), calls), ...given }), { ok: false, reason: 'lookup_no_target' });
+        assert.deepEqual(proof.verifyLookupReceipt('{}', RUN, ...(target === undefined ? [] : [target])), { ok: false, reason: 'lookup_no_target' });
+        assert.equal(proof.lookupProofAccounts({ users: [], complete: true, ...given }).status, 'HOLD_NO_TARGET');
+    }
+    assert.equal(calls.length, 0); assert.equal(fs.files.size, 0);
+});
+
+test('private proof lookup: the exact workflow, commit and ended attempt are checked on GitHub, twice, before a receipt exists', async () => {
+    const calls = [], fs = disk();
+    assert.deepEqual(await proofPreflight({ fs, fetchImpl: fetchOf(answer(200, proofRun()), calls) }), { ok: true, reason: 'lookup_verified' });
+    assert.deepEqual(calls.map((c) => c.url), [`/attempts/1`, ''].map((s) => `https://api.github.com/repos/relativityE/speaksharp/actions/runs/${P.runId}${s}`));
+    const text = fs.files.get('/t/claim.json');
+    assert.ok(!text.includes('read-only-token'));
+    assert.deepEqual(proof.verifyLookupReceipt(text, RUN, P), { ok: true });
+    const refused = [
+        [proofRun({ path: '.github/workflows/rc-gates.yml' }), 'lookup_run_mismatch'], [proofRun({ head_sha: 'e'.repeat(40) }), 'lookup_run_mismatch'],
+        [proofRun({ id: 1 }), 'lookup_run_mismatch'], [proofRun({ head_branch: 'x' }), 'lookup_run_mismatch'], [proofRun({ event: 'push' }), 'lookup_run_mismatch'],
+        [proofRun({ repository: { full_name: 'x/y' } }), 'lookup_run_mismatch'], [proofRun({ head_repository: { full_name: 'x/y' } }), 'lookup_run_mismatch'],
+        [proofRun({ status: 'in_progress', conclusion: null }), 'lookup_run_not_ended'], [proofRun({ conclusion: 'neutral' }), 'lookup_run_not_ended'], [[], 'lookup_run_mismatch'],
+    ].map(([body, reason]) => [answer(200, body), reason]).concat([[answer(404, {}), 'lookup_run_unreadable'], [new Error('socket'), 'lookup_run_unreadable']]);
+    for (const [response, reason] of refused) {
+        const none = disk();
+        assert.deepEqual(await proofPreflight({ fs: none, fetchImpl: fetchOf(response) }), { ok: false, reason });
+        assert.equal(none.files.size, 0);
+    }
+    // A later attempt exists: the pinned attempt reads fine, the latest one does not match.
+    const rerun = async (url) => answer(200, proofRun(url.endsWith('/attempts/1') ? {} : { run_attempt: 2 }));
+    assert.deepEqual(await proofPreflight({ fetchImpl: rerun }), { ok: false, reason: 'lookup_run_mismatch' });
+    assert.deepEqual(await proofPreflight({ env: { ...ENV, INVENTORY_CLAIM_GITHUB_TOKEN: '' } }), { ok: false, reason: 'lookup_token_missing' });
+    assert.deepEqual(await proofPreflight({ env: { ...ENV, GITHUB_RUN_ID: P.runId } }), { ok: false, reason: 'lookup_run_unbound' });
+    assert.deepEqual(await proofPreflight({ env: { ...ENV, GITHUB_RUN_ATTEMPT: '2' } }), { ok: false, reason: 'lookup_run_unbound' });
+    assert.deepEqual(await proofPreflight({ execFileSync: () => 'http.x.extraheader' }), { ok: false, reason: 'git_credentials_present' });
+    assert.deepEqual(await proofPreflight({ fs: disk(true) }), { ok: false, reason: 'lookup_receipt_write' });
+    assert.deepEqual(await proofPreflight({ argv: ['/t/claim.json', 'x'] }), { ok: false, reason: 'lookup_usage' });
+    // The receipt is this run's only, and only for the pinned run. A nightly claim receipt is not one.
+    for (const other of [{ ...RUN, runId: '2' }, { ...RUN, sha: 'f'.repeat(40) }]) assert.equal(proof.verifyLookupReceipt(text, other, P).ok, false);
+    assert.equal(proof.verifyLookupReceipt(text, RUN, { ...P, runId: '50600000002' }).reason, 'lookup_receipt_unbound');
+    for (const wrong of ['', '{', 'x'.repeat(5000), JSON.stringify(buildClaimReceipt({ claim: CLAIM, run: RUN }))]) assert.equal(proof.verifyLookupReceipt(wrong, RUN, P).ok, false);
+});
+
+test('private proof lookup: owned needs address and exact binding; address alone is a possible orphan; anything else holds', () => {
+    const ms = '1797704209218', binding = proof.proofBinding(P);
+    let n = 0;
+    const user = (runId, ct_run, over = {}) => ({ id: `id-${n += 1}`, email: `rwt-journey-private-proof-${ms}-${runId}@runs.example.test`, app_metadata: ct_run === undefined ? {} : { ct_run }, ...over });
+    const look = (users, complete = true) => proof.lookupProofAccounts({ users, complete, target: P });
+    const person = { id: 'person', email: 'person@example.test', app_metadata: {} };
+    const other = user('50600000002', { ...binding, runId: '50600000002' });
+    const owned = user(P.runId, binding), bare = user(P.runId, undefined);
+    assert.equal(look([person, other]).status, 'NONE_FOUND');
+    assert.deepEqual(look([person, other, owned]), { status: 'ONE_OWNED', runId: P.runId, attempt: 1, scanned: 3, owned: 1, addressOnly: 0, conflicting: 0 });
+    assert.equal(look([person, bare]).status, 'HOLD_POSSIBLE_ORPHAN');
+    const holds = {
+        'two accounts': [owned, { ...bare, email: bare.email.replace(ms, '1797704209219') }],
+        'the same address twice': [owned, { ...owned, id: 'again' }], 'the same id twice': [owned, { ...person, id: owned.id }],
+        'a nightly binding': [user(P.runId, { ...binding, workflow: 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' })],
+        'another attempt': [user(P.runId, { ...binding, runAttempt: '2' })], 'a partial binding': [user(P.runId, { runId: P.runId })],
+        'an extended binding': [user(P.runId, { ...binding, extra: '1' })], 'an empty binding': [user(P.runId, null)],
+        'another label': [user(P.runId, binding, { email: `rwt-journey-open-mic-${ms}-${P.runId}@runs.example.test` })],
+        'a binding on an unrelated address': [user(P.runId, binding, { email: 'someone@example.test' })],
+    };
+    for (const [name, users] of Object.entries(holds)) assert.equal(look(users).status, 'HOLD_AMBIGUOUS', name);
+    for (const [users, complete] of [[[], false], [[owned], false], [[], null], [null, true], [[null], true]]) assert.equal(look(users, complete).status, 'UNREADABLE');
+    // Only a complete empty result passes, and no outcome prints an identity.
+    for (const [users, ok] of [[[person, other], true], [[owned], false], [[bare], false], [[owned, bare], false]]) {
+        const report = look(users);
+        assert.equal(proof.lookupVerdict(report).ok, ok);
+        const printed = proof.lookupReportLine(report, RUN) + proof.lookupVerdict(report).message;
+        assert.ok(!/@|id-\d|rwt-journey|person/.test(printed), printed);
+    }
+    assert.equal(proof.lookupVerdict(undefined).ok, false);
+});
+
+test('private proof lookup: it can only read, and the nightly claim stays the default', () => {
+    const { readFileSync } = require('node:fs'), { join } = require('node:path');
+    const source = readFileSync(join(__dirname, '../private-proof-lookup.cjs'), 'utf8');
+    assert.doesNotMatch(source, /deleteUser|\.delete\(|\.insert\(|\.update\(|\.upsert\(|\.rpc\(|method:|RECOVERY-DELETE/);
+    const claim = readFileSync(join(__dirname, '../nightly-run-inventory-claim.cjs'), 'utf8');
+    assert.ok(claim.includes('lookup.PRIVATE_PROOF_LOOKUP_TARGET === null ? runClaimPreflight : lookup.runLookupPreflight'));
+    // Entry point: authority and token checks, then the pin, and in the lookup the receipt before credentials before a client.
+    const spec = readFileSync(join(__dirname, '../../../../tests/live/nightly-run-inventory.live.spec.ts'), 'utf8');
+    const inOrder = (steps) => { let at = -1; for (const step of steps) { const next = spec.indexOf(step, at + 1); assert.ok(next > at, step); at = next; } };
+    inOrder(['if (!authority.ok) throw', 'if (!tokens.ok) throw', 'if (PRIVATE_PROOF_LOOKUP_TARGET !== null) { await lookUpProofAccount(run); return; }', 'readRunInventoryClaim(process.env']);
+    inOrder(['async function lookUpProofAccount', 'if (!receipt.ok) throw', 'if (!configured.ok) throw', 'createClient(', 'listAuthUsersBounded(', 'console.log(lookupReportLine(found, run))', 'expect(outcome.ok']);
+});
