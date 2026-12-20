@@ -11,7 +11,6 @@ on:
       - scripts/ci-affected-tests-dirfd-proof.mjs
       - scripts/ci/draft-test-reuse.sh
       - scripts/lib/affectedTestSelection.mjs
-      - tests/fixtures/trace-dirfd/**
   workflow_dispatch:
 
 permissions:
