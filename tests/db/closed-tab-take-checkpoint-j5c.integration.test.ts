@@ -1559,17 +1559,22 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 };
             };
             // Only these later RPC changes follow J5.c: J6's app-instance RPCs, the feedback fence open (owner row lock, #2223), and
-            // the J7.c run-owned start recovery's four new service-role-only functions, and its one pin repair.
+            // the J7.c run-owned start recovery's four new service-role-only functions, and its one pin repair. The refused-save fix
+            // replaces the create RPC and adds the J1.e recovery and its install check, both service-role-only.
             // For a changed one, compare the immediate post-J5.c snapshot to prove J5.c did not change it.
             expect(laterFunctions).toEqual(['handoff_app_instance(p_from_instance_id uuid, p_to_instance_id uuid)',
+                'read_run_owned_j1e_recovery_install_v1()',
                 'read_run_owned_start_recovery_account_v1(p_target text, p_owner_digest text)',
                 'read_run_owned_start_recovery_v1(p_target text)',
                 'recover_run_owned_interrupted_start_v1(p_target text, p_owner_digest text)',
+                'recover_run_owned_j1e_completed_take_v1(p_owner_digest text)',
                 'register_run_owned_start_recovery_pin_v1(p_target text, p_owner_digest text)',
                 'release_app_instance(p_instance_id uuid)',
                 // The one J7.c recovery-pin repair: one more service-role-only function.
                 'repin_run_owned_start_recovery_j7c_v1(p_from text)']);
-            expect(laterChangedFunctions).toEqual(['open_rwt_feedback_fence_v1(p_owner uuid, p_binding jsonb, p_case text, p_key_cap integer)',
+            expect(laterChangedFunctions).toEqual([
+                'create_session_and_update_usage(p_session_data jsonb, p_engine_type text, p_idempotency_key uuid, p_engine_version text, p_model_name text, p_device_type text)',
+                'open_rwt_feedback_fence_v1(p_owner uuid, p_binding jsonb, p_case text, p_key_cap integer)',
                 'renew_app_instance(p_instance_id uuid)']);
             // The #1306 save and retention functions are among those checked unchanged.
             expect(keys(before.functions).filter((k) => /^complete_session_v2\(|retention|retained|transcript/.test(k)).length).toBeGreaterThan(2);
