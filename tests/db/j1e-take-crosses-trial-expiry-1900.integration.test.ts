@@ -27,6 +27,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { collectRunOwnedStartRecovery } from '../../scripts/lib/runOwnedStartRecoveryReport.mjs';
 
 const { makeTrialRefusalPlan } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/trial-refusal-call-plan.cjs');
 const DIR = resolve(process.cwd(), 'backend/supabase/migrations');
@@ -342,6 +343,17 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         expect(await obligations(uid)).toEqual(settled);
         const remove = () => db.query('DELETE FROM auth.users WHERE id=$1', [uid]);
         await undone(remove);
+        // Housekeeping that every save call does first is kept on a refusal: the account's own take past its `expires_at` is
+        // closed as failed, which settles its save record, and nothing else of it changes. The refused save adds no record.
+        const stale = await startedTake('expired-take');
+        await db.query("UPDATE public.sessions SET expires_at=now()-interval '1 minute' WHERE id=$1", [stale.session]);
+        await expire(stale.uid);
+        const open = await obligations(stale.uid) as { r: Json }[];
+        expect(open.map(o => [o.r.phase, o.r.session_id])).toEqual([['admitted', stale.session]]);
+        expect(await saveWithoutLease(stale.uid)).toMatchObject({ new_session: null, error: 'trial_expired' });
+        expect(await row(stale.session)).toMatchObject({ status: 'failed', duration: 0, transcript: null, lease_id: stale.lease });
+        expect(await sessions(stale.uid)).toBe(1);
+        expect(await obligations(stale.uid)).toEqual([{ r: { ...open[0].r, phase: 'completed' } }]);
 
         // The one account it already happened to: the recovery removes exactly that refused record besides the saved take's own.
         const target = (await db.query<Json>('SELECT * FROM public.run_owned_start_recovery_targets WHERE target_key=$1', [J1E_TARGET])).rows[0];
@@ -379,6 +391,44 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
             // Even a lease held under another account's name.
             [2, `${REFUSED}; INSERT INTO public.active_recording_lease(user_id,lease_id,heartbeat_at) VALUES('${bystander}','${extra}',now())`],
         ] as const) expect([leftover, await recoverAfter(leftover)]).toEqual([leftover, held(records)]);
+
+        // The cleanup route, end to end on this account with its one completed record, which the uncorrected recovery would
+        // delete too. It must hold before it registers the pin unless both migrations and the corrected code are installed.
+        const route = (installed: string) => undone(async () => {
+            await db.exec(`CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);
+                INSERT INTO supabase_migrations.schema_migrations VALUES ('20261219210000'),('20261219235500');
+                UPDATE public.run_owned_start_recovery_targets SET owner_digest=NULL, pinned_at=NULL WHERE target_key='${J1E_TARGET}'; ${installed}`);
+            const calls: string[] = [];
+            const result = await collectRunOwnedStartRecovery({
+                target: { key: J1E_TARGET, runId: '50509789181', attempt: 1, leg: 'J1.e' }, pin: digest,
+                rpc: async (name: string, args: Json) => {
+                    calls.push(name);
+                    const keys = Object.keys(args);
+                    await db.exec('SAVEPOINT call');
+                    try {
+                        return (await db.query<{ r: Json }>(`SELECT public.${name}(${keys.map((k, i) => `${k} => $${i + 1}`).join(', ')}) AS r`,
+                            keys.map(k => args[k]))).rows[0].r;
+                    } catch (e) { await db.exec('ROLLBACK TO SAVEPOINT call'); throw e; }
+                },
+                getUserById: async (id: string) => ({
+                    status: (await db.query('SELECT 1 FROM auth.users WHERE id=$1', [id])).rows.length === 0 ? 'not_found' : 'found' }),
+            });
+            const left = (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM auth.users WHERE id=$1', [uid])).rows[0].n;
+            return [result.reason ?? 'cleared', left, calls.filter(name => !name.startsWith('read_'))];
+        });
+        const uncorrected = readFileSync(resolve(DIR, J1E_RECOVERY), 'utf8')
+            .match(/CREATE FUNCTION public\.recover_run_owned_j1e_completed_take_v1[\s\S]*?\$\$;/)![0].replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
+        const unrecorded = (version: string) => `UPDATE supabase_migrations.schema_migrations SET version='none' WHERE version='${version}'`;
+        expect(await recoverAfter(uncorrected)).toEqual(['CLEARED', null, 0, 0]); // what the gate prevents
+        for (const [state, installed] of [
+            ['only the first migration landed', `${uncorrected} ALTER FUNCTION public.read_run_owned_j1e_recovery_install_v1() RENAME TO not_installed; ${unrecorded('20261219235500')}`],
+            ['the correction is not in the ledger', unrecorded('20261219235500')],
+            ['the first is not in the ledger', unrecorded('20261219210000')],
+            ['the recovery body is the uncorrected one', uncorrected],
+        ]) expect([state, ...await route(installed)]).toEqual([state, 'recovery-not-installed', 1, []]);
+        const cleared = ['cleared', 0, ['register_run_owned_start_recovery_pin_v1', 'recover_run_owned_j1e_completed_take_v1']];
+        expect(await route('')).toEqual(cleared);
+        expect(await route(REFUSED)).toEqual(cleared);
     });
 
     // Superuser fixture only: the take began this many minutes before the instant (the lease is not client-writable).

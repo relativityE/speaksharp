@@ -3,8 +3,10 @@
 -- create_session_and_update_usage inserted the take's row, which opens its save obligation (#1643), and on a refusal (for
 -- example trial_expired) deleted only the row. The `admitted` obligation stayed with no take that could settle it, so
 -- account_save_delete_guard refused to delete the account ("account admitted save unsettled"). Nightly J1.e reaches this
--- with its refused-save check. The refusal now undoes everything the call wrote, as #2079 already did for the at-cap save;
--- an obligation, lease or take that existed before the call stays exactly as it was. Every answer is unchanged.
+-- with its refused-save check. The refusal now undoes everything written for the refused take, as #2079 already did for the
+-- at-cap save. One earlier write is kept on purpose: like every call before it, this one first marks the account's own takes
+-- whose `expires_at` has already passed as failed. Any other obligation, lease or take stays exactly as it was. Every answer
+-- is unchanged.
 --
 -- The J1.e recovery (20261219210000) is replaced to accept, besides the saved take's own completed obligation, exactly one
 -- obligation of that refused shape. Installing this migration deletes nothing.
@@ -281,7 +283,7 @@ BEGIN
                             AND (b.session_id IS NOT NULL OR b.phase = 'completed'));
     END IF;
 
-    -- A refused save writes nothing. The row, its save obligation (#1643), an old client's implicit lease and any usage
+    -- A refused save keeps nothing of the refused take (the expired takes closed above stay closed). The row, its save obligation (#1643), an old client's implicit lease and any usage
     -- write are undone together (a subtransaction); an obligation that was already open stays exactly as it was. Deleting
     -- only the row left an `admitted` obligation that nothing could settle, and it blocked deleting the account.
     BEGIN
@@ -667,5 +669,24 @@ END $$;
 
 REVOKE ALL ON FUNCTION public.recover_run_owned_j1e_completed_take_v1(text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.recover_run_owned_j1e_completed_take_v1(text) TO service_role;
+
+-- Read-only: is the corrected recovery fully installed? The recovery route asks before it registers a pin or deletes. The two
+-- migrations commit separately, and after the first one alone the uncorrected recovery could still clear an account with a
+-- single completed obligation; there this function does not exist, so the route holds.
+CREATE FUNCTION public.read_run_owned_j1e_recovery_install_v1()
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE ledger boolean := false; body boolean;
+BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    SELECT count(*) = 2 INTO ledger FROM supabase_migrations.schema_migrations
+     WHERE version IN ('20261219210000', '20261219235500');
+  END IF;
+  SELECT count(*) = 1 INTO body FROM pg_catalog.pg_proc
+   WHERE oid = to_regprocedure('public.recover_run_owned_j1e_completed_take_v1(text)')
+     AND encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') = '70e874e831cb9dd62fd912028155c50f32d8abbbc111a5e560a76d9df2dce184';
+  RETURN jsonb_build_object('installed', ledger AND body, 'ledger', ledger, 'body', body);
+END $$;
+REVOKE ALL ON FUNCTION public.read_run_owned_j1e_recovery_install_v1() FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.read_run_owned_j1e_recovery_install_v1() TO service_role;
 NOTIFY pgrst, 'reload schema';
 COMMIT;

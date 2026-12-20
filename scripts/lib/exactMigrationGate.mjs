@@ -220,7 +220,7 @@ export const J1E_COMPLETED_TAKE_RECOVERY_MIGRATION = Object.freeze({
 // A refused save leaves no obligation, and the J1.e recovery accepts the one it left. It corrects J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, which is
 // therefore never applied alone: one dispatch applies exactly that file and then this one.
 export const REFUSED_SAVE_MIGRATION = Object.freeze({
-    version: '20261219235500', file: '20261219235500_refused_save_leaves_no_obligation.sql', sha256: '40c49f656bf6ae0326e31d3d1a8008ae447d3b43b67f2246b3b0a0f9201dc2c3',
+    version: '20261219235500', file: '20261219235500_refused_save_leaves_no_obligation.sql', sha256: 'd322abc9f07ce00bb4c31a397125a585b774a80b8c02e563af447ddd75b9814c',
     classification: 'staged', afterRuntimeReadinessContract: true, appliesAfterInSameDispatch: J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
 });
 

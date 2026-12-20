@@ -9,10 +9,15 @@ BEGIN
   THEN RAISE EXCEPTION 'J1.e recovery ledger is not exactly both migrations'; END IF;
   IF save IS NULL OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc WHERE oid = save AND prosecdef
-      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') = '9c3622dbf840914b30821914734bb76c924fbe7d135b8ee76dcb374252b2d926'
+      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') = '3505ceaa997c22ee164eebdfb425916c21e6f1ccd933f3381f0bc5d93b7e1abc'
   ) THEN RAISE EXCEPTION 'refused-save routine differs'; END IF;
   IF has_function_privilege('anon',save,'EXECUTE') OR NOT has_function_privilege('authenticated',save,'EXECUTE')
   THEN RAISE EXCEPTION 'refused-save grants differ'; END IF;
+  IF NOT (public.read_run_owned_j1e_recovery_install_v1()->>'installed')::boolean
+    OR has_function_privilege('anon','public.read_run_owned_j1e_recovery_install_v1()','EXECUTE')
+    OR has_function_privilege('authenticated','public.read_run_owned_j1e_recovery_install_v1()','EXECUTE')
+    OR NOT has_function_privilege('service_role','public.read_run_owned_j1e_recovery_install_v1()','EXECUTE')
+  THEN RAISE EXCEPTION 'J1.e recovery install check differs'; END IF;
   IF NOT public.retention_content_free_compatible() THEN RAISE EXCEPTION 'retention pins differ'; END IF;
   IF fn IS NULL OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc WHERE oid = fn AND prosecdef AND proconfig = ARRAY['search_path=""']
