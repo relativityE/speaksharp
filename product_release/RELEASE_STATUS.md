@@ -53,6 +53,8 @@ lane-moonshine: returned
 
 **Current decision (11 December): HOLD.** There is no owner GO and no live J1–J9 acceptance on the intended release (0/9). Candidate CI, deployment, and live journey results are separate.
 
+**Served frontend update, 19 December 2026.** [Release 50543838153](https://github.com/relativityE/speaksharp/actions/runs/50543838153) deployed `5be2fa4937561df5b79e7ce6724658a16037b25b`, and a public readback still matched it on 20 December at 00:19 UTC. It succeeds `f5512d53b45feba10e74b6f8bff158c26719cafe` ([release 50508503226](https://github.com/relativityE/speaksharp/actions/runs/50508503226)), which is the recorded fallback version. `main` is ahead of it at `f08aa2caa77686ae0e1e9c88c01b770f9f5975fa`; [#2254](https://github.com/relativityE/speaksharp/pull/2254) is merged but not deployed. A further release is planned before the pilot, so the dated 11 December identities in the table below stay as they were until that release is served and verified. The decision is still HOLD.
+
 | Area | Target or identity | Verified state | Still needed |
 |---|---|---|---|
 | Repository `main` (audited source, 2026-12-11) | `cd6bd56418042b18f1a1cf96d78347cdde9d0852` | [Saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json) verifies candidate CI only. | Not a frontend deployment or journey acceptance. |
