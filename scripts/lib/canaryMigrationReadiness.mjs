@@ -15,7 +15,9 @@ const APPLIED_WEBHOOK_PREREQUISITE = '20260812002000';
  */
 export const REQUIRED_APPLIED_MIGRATIONS = Object.freeze([
     APPLIED_WEBHOOK_PREREQUISITE,
-    ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged' && !m.runtimeReadinessObserver).map((m) => m.version),
+    ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged' && !m.runtimeReadinessObserver
+        // Not needed for the canary journey: verified by the postflight of its own apply instead.
+        && !m.outsideCanaryPrerequisites).map((m) => m.version),
 ]);
 
 /**

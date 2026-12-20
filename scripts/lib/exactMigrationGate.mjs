@@ -214,14 +214,15 @@ export const CANARY_READINESS_REFRESH_MIGRATION = Object.freeze({
 // Exact, owner-pinned J1.e recovery. Installing the function and target never performs the deletion.
 export const J1E_COMPLETED_TAKE_RECOVERY_MIGRATION = Object.freeze({
     version: '20261219210000', file: '20261219210000_recover_j1e_completed_take.sql', sha256: '9ececcf794217003265bf1391567c3fe97ed42a31eb107351ebc8c16971abacb',
-    classification: 'staged', afterRuntimeReadinessContract: true,
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
 // A refused save leaves no obligation, and the J1.e recovery accepts the one it left. It corrects J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, which is
 // therefore never applied alone: one dispatch applies exactly that file and then this one.
 export const REFUSED_SAVE_MIGRATION = Object.freeze({
     version: '20261219235500', file: '20261219235500_refused_save_leaves_no_obligation.sql', sha256: 'd322abc9f07ce00bb4c31a397125a585b774a80b8c02e563af447ddd75b9814c',
-    classification: 'staged', afterRuntimeReadinessContract: true, appliesAfterInSameDispatch: J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+    appliesAfterInSameDispatch: J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
 });
 
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
