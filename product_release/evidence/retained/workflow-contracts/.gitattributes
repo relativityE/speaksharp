@@ -1,3 +1,0 @@
-# This exact SHA-pinned historical recipe contains two spaces-only lines.
-# Keep blank-at-EOF and space-before-tab checks; preserve its original bytes.
-stress-endurance.yml whitespace=-blank-at-eol,blank-at-eof,space-before-tab
