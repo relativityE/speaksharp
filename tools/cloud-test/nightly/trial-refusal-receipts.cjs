@@ -4,6 +4,7 @@ const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const result = (outcome, reason) => ({ outcome, reason });
 const unresolved = () => result('HOLD', 'exact-server-observation-unavailable');
+const coachHold = reason => result('HOLD', reason); // Closed names: hold-codes.cjs REFUSAL_HOLD_CODES.
 const good = () => result('PASS', 'expected-expired-trial-refusal');
 const bad = () => result('FAIL', 'wrong-expired-trial-response');
 const safeStatus = (r, accepted) => plain(r) && Number.isInteger(r.status) && accepted.includes(r.status) && plain(r.body);
@@ -23,16 +24,23 @@ function judgeTrialRefusalReceipts({ binding, start, save, coaching } = {}) {
         : save.body.new_session === null && save.body.usage_exceeded === true && save.body.error === 'trial_expired' &&
             save.ownedTakeCountBefore === save.ownedTakeCountAfter ? good() : bad();
 
-    let coachVerdict = unresolved();
-    if (safeStatus(coaching, [200, 402, 403])) {
+    // PO 12-20: the payment wall hides an expired account's saved work from that account (migration 20261114170000), so the server
+    // answers a coaching request for it with 404 "session not found" before any entitlement read. That refuses coaching only when
+    // the run proves the take is still there (read with the service role), no provider ran and no coaching was saved.
+    let coachVerdict = coachHold(!plain(coaching) ? 'coaching-answer-unobserved' : 'coaching-answer-unexpected-status');
+    if (safeStatus(coaching, [200, 402, 403, 404])) {
+        coachVerdict = coachHold('coaching-answer-unbound');
         const d = coaching.body.diagnostics;
         if (plain(d) && d.schema_version === 'coaching_diagnostic_v1' && d.status === coaching.status &&
             d.client_release_id === b.expectedRelease && ID.test(coaching.requestId ?? '') &&
             d.request_id === coaching.requestId && count(d.provider_attempts)) {
+            const closed = d.provider === 'none' && d.outcome === 'failure';
             coachVerdict = d.provider_attempts > 0 ? result('FAIL', 'provider-ran-for-expired-trial')
+                : coaching.status === 404 ? coaching.body.code !== 'session_not_found' || d.reason !== 'session_not_found' || d.phase !== 'auth' || !closed ? bad()
+                    : coaching.coachingSaved === true ? bad()
+                        : coaching.savedTakePresent === true && coaching.coachingSaved === false ? good() : coachHold('coaching-take-unproven')
                 : coaching.status === 403 && coaching.body.code === 'access_denied' && d.reason === 'access_denied' &&
-                    d.phase === 'entitlement' &&
-                    d.provider === 'none' && d.outcome === 'failure' ? good() : bad();
+                    d.phase === 'entitlement' && closed ? good() : bad();
         }
     }
     return { start: startVerdict, save: saveVerdict, coaching: coachVerdict };

@@ -125,7 +125,7 @@ test('collector: carries product and telemetry without changing the strict outco
 });
 
 test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J4.a needs readback; full needs the whole contract', () => {
-    assert.deepEqual([...NO_READBACK_STAGE_LEGS], ['J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+    assert.deepEqual([...NO_READBACK_STAGE_LEGS], ['J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
     const { NO_READBACK_STAGE_SUITES } = require('../no-readback-stage.cjs');
     assert.equal(NO_READBACK_STAGE_SUITES.includes('save-retry-recovery-request-lost'), false, 'J4.a is never configured as no-stage');
     assert.equal(NO_READBACK_STAGE_SUITES.includes('one-instance-strict'), true);
@@ -167,7 +167,7 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     }
     // An observed product FAIL is FAIL even though the strict verdict was HOLD.
     assert.equal(v([good[0], row('J6', { product: 'FAIL' }), good[2], good[3]]).verdict, 'FAIL');
-    // PO 12-19, a full plan: exactly the seven contract legs pass on their whole product evidence, with telemetry not applicable.
+    // PO 12-19, a full plan: exactly the eight contract legs pass on their whole product evidence, with telemetry not applicable.
     // The same receipts give J4.a, J1.a and every other leg nothing, so the run is not green.
     const { NO_READBACK_CONTRACT, meetsNoReadbackContract } = require('../no-readback-stage.cjs');
     assert.deepEqual(Object.keys(NO_READBACK_CONTRACT).sort(), [...NO_READBACK_STAGE_LEGS]);

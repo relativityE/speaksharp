@@ -80,6 +80,7 @@ test('explicit sandbox product failure with verified teardown does not abort lat
 
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const { wiringManifest } = require('../schedule-ordinary-bridge.cjs');
+const { withSettlement } = require('./settled-files.cjs');
 function ordinaryFiles(dispatchId) {
     const readbacks = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial']);
         const d = DISPATCHES.find(item => item.id === dispatchId);
@@ -99,7 +100,7 @@ function ordinaryFiles(dispatchId) {
             if (readbacks.has(suite)) files.set(`${suite}.readback-verdicts.json`,JSON.stringify({
                 suite,release:sha,journeys:[{journeyId:'j-1',verdict:'QUALIFIED'}],missingBindings:[] }));
         }
-    return files;
+    return withSettlement(files);
 }
 test('same carrier goes through existing ordinary receipt scorer and each actual exact dispatch descriptor', async () => {
     const f = setup();

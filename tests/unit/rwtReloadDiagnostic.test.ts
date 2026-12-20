@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { describe, expect, it } from 'vitest';
-import { analyticsRows, analyticsThroughActions } from '../live/helpers/rwtJourney';
+import { analyticsRows, analyticsThroughActions, savedSignalState } from '../live/helpers/rwtJourney';
 
 /**
  * J1.a run 49299045098: "reopen after reload" FAILED while the post-reload PDF still held the saved transcript. The row
@@ -63,6 +63,13 @@ function rowsOf(a: Awaited<ReturnType<typeof analyticsThroughActions>>) {
 }
 
 describe('reopen after reload: closed-code diagnostic, unchanged verdict', () => {
+    it('names what the take saved for its "From this session" line, by a fixed code only', () => {
+        const saved = (signal: unknown) => savedSignalState({ error: null, data: { next_action_signal: signal } });
+        const signal = { reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 6.2, comparator: 'above_target', templateVersion: 'rec_v1' };
+        expect([saved(signal), saved({ ...signal, metric: 'none' }), saved({ ...signal, note: 'x' }), saved(null), savedSignalState(null), savedSignalState({ error: {}, data: null })])
+            .toEqual(['saved-signal-usable', 'saved-signal-without-a-line', 'saved-signal-invalid', 'saved-signal-none', 'saved-signal-unread', 'saved-signal-unread']);
+    });
+
     it('a matching reload passes and records the available transcript', async () => {
         const row = rowsOf(await analyticsThroughActions(keyedPage({ 'session-detail-transcript': { count: 1, text: SAVED } }), 's-1', digest));
         expect(row.verdict).toBe('PASS');

@@ -8,7 +8,7 @@
  * sent in the take's window. Anything else is a named miss, so the readback stays unverified and the leg HOLDs.
  */
 import { describe, expect, it } from 'vitest';
-import { j4aRetrySaveTake, type J4aTakeEvidence } from '../live/helpers/rwtSaveRetryAttempts';
+import { awaitRetryReceipt, j4aRetrySaveTake, retryReceiptSighting, type J4aTakeEvidence } from '../live/helpers/rwtSaveRetryAttempts';
 import { bindReadbackJourneys } from '../live/helpers/rwtOracles';
 
 const S = '11111111-1111-4111-8111-111111111111';
@@ -68,9 +68,34 @@ describe('j4aRetrySaveTake: one eligible Start, one saved take, one sent Start',
             .toEqual({ take: { attemptId: 'att-1', journeyId: 'j-1' } });
     });
 
-    it('only the window counts: an unrelated Start before or after it does not bind', () => {
+    it('only the window counts: an unrelated Start before or after it does not bind, and neither does a receipt for another take', async () => {
         const events = [start('att-0'), start('att-1'), start('att-2')];
         expect(j4aRetrySaveTake(evidence({ events, fromIndex: 1, toIndex: 2 }))).toEqual({ take: { attemptId: 'att-1', journeyId: 'j-1' } });
+        // Sam, 20 Dec: after the Retry Save click, only a receipt naming this take counts as this take's; any other is the family alone.
+        const began = { ...start('att-1'), bootId: 'b-1' };
+        const receipt = (over = {}) => ({ event: 'model_attribution_receipt', bootId: 'b-1', attemptId: 'att-9', subjectJourneyId: 'j-1', subjectAttemptId: 'att-1', ...over });
+        expect(retryReceiptSighting([began, receipt()], 0, 1)).toBe('this_take');
+        expect(retryReceiptSighting([began, receipt({ subjectAttemptId: 'att-2' }), receipt()], 0, 1)).toBe('this_take');
+        for (const other of [{ subjectAttemptId: 'att-2' }, { subjectJourneyId: 'j-2' }, { bootId: 'b-2' }, { subjectAttemptId: undefined, attemptId: 'att-1' }]) {
+            expect(retryReceiptSighting([began, receipt(other)], 0, 1)).toBe('family_only');
+        }
+        // No single identified take to compare with: two Starts, none, or one without its ids.
+        expect(retryReceiptSighting([began, { ...began, attemptId: 'att-2' }, receipt()], 0, 2)).toBe('family_only');
+        expect(retryReceiptSighting([receipt()], 0, 0)).toBe('family_only');
+        expect(retryReceiptSighting([start('att-1'), receipt({ bootId: undefined })], 0, 1)).toBe('family_only');
+        // A receipt sent before the click, and no receipt at all.
+        expect(retryReceiptSighting([began, receipt()], 0, 2)).toBe('not_seen');
+        expect(retryReceiptSighting([began], 0, 1)).toBe('not_seen');
+        // The wait ends on this take's receipt, stays bounded on any other, and survives a closed page.
+        const waitOn = async (answers: ReturnType<typeof retryReceiptSighting>[], closed = false) => {
+            let polls = 0;
+            const seen = await awaitRetryReceipt({ isClosed: () => closed, waitForTimeout: async () => { polls += 1; } },
+                () => answers[Math.min(polls, answers.length - 1)], 500, 100);
+            return [seen, polls];
+        };
+        expect(await waitOn(['not_seen', 'family_only', 'this_take'])).toEqual(['this_take', 2]);
+        expect(await waitOn(['family_only'])).toEqual(['family_only', 5]);
+        expect(await waitOn(['not_seen'], true)).toEqual(['not_seen', 0]);
     });
 
     it('a swapped or unproven database take is db_take_mismatch, even when telemetry and the one-take count look valid', () => {

@@ -12,6 +12,7 @@ const { DISPATCHES, grepFor } = require('../regression-sequence.cjs');
 const file = require.resolve('../same-run-ordinary-child.cjs');
 const dig = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const { requiredRows } = require('./settled-files.cjs');
 async function useFixture(t) {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'same-run-compatibility-'));
     t.after(()=>fs.rmSync(cwd,{force:true,recursive:true}));
@@ -38,7 +39,7 @@ async function useFixture(t) {
         const [suite] = Object.keys(d.suites);
         return res.end(JSON.stringify({[`${suite}.receipt.json`]:JSON.stringify({suite,release:rawRelease,meta:{},testStatus:'passed',
             rows:[{step:'run-owned cleanup',verdict:cleanup?'PASS':'FAIL',detail:'fixture cleanup'},
-                {step:'bounded product step',verdict:d.id==='J5.b'?'FAIL':'PASS',detail:'fixture result'}]})}));
+                {step:'bounded product step',verdict:d.id==='J5.b'?'FAIL':'PASS',detail:'fixture result'},...requiredRows(suite,['run-owned cleanup'])]})}));
     });
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
     t.after(()=>new Promise(resolve=>server.close(resolve)));

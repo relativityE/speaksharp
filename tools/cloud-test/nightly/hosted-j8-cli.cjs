@@ -10,6 +10,7 @@ const {createJ8LaunchPort}=require('./hosted-j8-launcher.cjs');
 const {runHostedCoaching}=require('./hosted-coaching-entry.cjs');
 const {makeCoachingBrowserPort}=require('./hosted-coaching-browser.cjs');
 const {coachingReadback}=require('./hosted-coaching-readback.cjs');
+const {keepHumanReviewEvidence}=require('./human-review-evidence.cjs');
 const {isDeepStrictEqual}=require('node:util');
 const HASH=/^[a-f0-9]{64}$/;
 const SHA=/^[a-f0-9]{40}$/;
@@ -83,7 +84,13 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
             launchBrowser,launchJ8,readServedSha,
             // J8 settles its own readback; the other fixed browser routes re-use the independent observer.
             settle:dispatch==='J8'?async({reservation,files})=>({reservation,files,telemetryVerified:true}):
-                (inject.readback??coachingReadback)({cwd,env}),
+                async input=>{
+                    const settled=await (inject.readback??coachingReadback)({cwd,env})(input);
+                    // Evidence only: the settlement is returned unchanged whether or not the files were kept.
+                    const review=await (inject.keepReview??keepHumanReviewEvidence)({cwd,env,dispatch,binding,files:settled?.files});
+                    process.stderr.write(`human-review-evidence ${dispatch}: ${review.reason}\n`);
+                    return settled;
+                },
         };
         const report=await runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports});
         return {...report,binding,coachingRoute:exact.plan.provider};

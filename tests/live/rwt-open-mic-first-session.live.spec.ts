@@ -80,6 +80,7 @@ import {
     openProductsMenuInPlace,
     feedbackRetentionAfterDeletionRow,
     analyticsRows,
+    savedSignalState,
     analyticsThroughActions,
     humanObservation,
     normalisePhraseText,
@@ -196,14 +197,14 @@ const OPEN_MIC_FIXTURE_KEY = 'open_mic_tts';
 type OpenMicReview = { well: string; next: string; transcript: string | null; transcriptStatus: TranscriptReadStatus; provenance: CoachingProvenance;
     review: ReviewEvidence | null; noOutputReason: string | null };
 /** J1.b's review packet (1-day artifact, synthetic fixture): `base` = input and output only; `judged` adds the lexical advisory take. */
-function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage: 'base' | 'judged'): void {
+function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage: 'base' | 'judged', receiptMeta: Record<string, unknown>): void {
     const rows = stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : [];
     writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
         suite: SUITE, release: expectedReleaseSha() || 'unknown', fixture: OPEN_MIC_FIXTURE_KEY, rubric,
         input: { well: review.well, next: review.next, labels: [], statuses: [], omission: 'PASS', transcript: review.transcript, transcriptStatus: review.transcriptStatus,
             provenance: review.provenance, review: review.review, noOutputReason: review.noOutputReason },
         questions: [], scores: null, rows, stage,
-    }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+    }), (file, text) => writeFileSync(file, text, { mode: 0o600 }), undefined, receiptMeta);
 }
 const fixture = loadRwtFixture(OPEN_MIC_FIXTURE_KEY);
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -514,7 +515,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // 1-day review artifact. No model step: this spec's Gate 3 envelope has no room for one. Never a result row.
             const review = openMicReview;
             if (openMicReviewRubric && review) {
-                await steps.step('coaching review packet', () => { writeOpenMicReview(openMicReviewRubric, review, 'judged'); }, 5_000);
+                await steps.step('coaching review packet', (alive) => { writeOpenMicReview(openMicReviewRubric, review, 'judged', aliveReceipt(receipt, alive).meta); }, 5_000);
             }
             await steps.step('probe saves isolated', async (alive) => {
                 // Takes 1–4 use normal Stop, including the two rapid restart checks: each must save once under its own lease, not
@@ -828,10 +829,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                     openMicReview = { well: rendered ? shownWell : '', next: rendered ? modelNext : '', transcript, transcriptStatus, provenance, review: null,
                         noOutputReason: rendered ? null : take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
                     // Base packet first (review of #2015); the enrichment below can only add to it.
-                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);
                     openMicReview = { ...openMicReview, review: await readReviewEvidence(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic', runId: evidenceRunId(), provenance }) };
                     // The input and output are written NOW, before the advisory take (finalization overwrites with the judged copy).
-                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);
                 }
                 // PM 6171519534 §4: request provenance is its own row on every path — never waived by an external outcome.
                 const binding = coachingRequestBindingRow(generations, persistedId);
@@ -1044,7 +1045,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                 };
                 const requestsBeforeAnalytics = coaching.requests;
                 // Open Mic evidence is the stored delivery measurement ("6.2 filler words a minute, above your target").
-                analyticsRows(receipt, await analyticsThroughActions(page, persistedId, transcriptDigest, savedCoaching, /\ba minute\b/i, downloadPdf), externalCoaching);
+                const analytics = await analyticsThroughActions(page, persistedId, transcriptDigest, savedCoaching, /\ba minute\b/i, downloadPdf);
+                const savedSignal = admin && persistedId && capturedUid
+                    ? await Promise.resolve(admin.from('sessions').select('next_action_signal').eq('id', persistedId).eq('user_id', capturedUid).maybeSingle()).catch(() => null) : null;
+                analyticsRows(receipt, analytics, externalCoaching, savedSignalState(savedSignal));
                 receipt.row('Analytics generates no coaching', coaching.requests === requestsBeforeAnalytics ? 'PASS' : 'FAIL',
                     coaching.requests === requestsBeforeAnalytics ? 'opening and reloading Analytics requested no new review'
                         : 'Analytics requested coaching again (regeneration / quota)',

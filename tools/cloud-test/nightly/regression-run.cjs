@@ -22,6 +22,7 @@ const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
 const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
+const { ownRowsProven } = require('./no-readback-stage.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
@@ -112,6 +113,7 @@ const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching 
 const G0_ROW = 'one-instance enforcement is on for this run';
 const { instanceTimeline } = require('./instance-timeline.cjs');
 const { latePoints } = require('./coaching-row-allowlist.cjs');
+const { observedHoldCodes } = require('./hold-codes.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
 function observedInstanceTimeline(row, raw) {
     if (row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
@@ -245,8 +247,9 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const focusArrival = observedFocusArrival(r, raw, suite);
             const timeline = observedInstanceTimeline(r, raw);
             const late = observedLatePoints(r, raw, suite);
+            const holdCodes = observedHoldCodes(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(holdCodes ? { holdCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }
@@ -289,6 +292,7 @@ function scoreSuite(d, suite, files, expectedSha) {
     if (folded.external.length) notes.push(`provider outage recorded as EXTERNAL (${folded.external.join(', ')}): not a product failure and not a pass`);
 
     const final = unfinalized ? null : readJson(files, `${suite}.final.json`)?.json;
+    let finalBound = false;
     if (final) {
         // Codex P2 on de0f5446: also bound to the readback it was finalized with (null when there was none), so a stale final
         // result cannot overwrite a current, bound readback settlement.
@@ -297,12 +301,14 @@ function scoreSuite(d, suite, files, expectedSha) {
             outcome = worse(outcome, 'HOLD');
             notes.push('final.json is not bound to this exact receipt, readback and release, so it is ignored');
         } else if (final.status === 'final' && diagnosticScopeOnly(final, receipt)) {
+            finalBound = true;
             // Codex P2 on 91d82517: every nightly dispatch is a diagnostic run, and the finalizer bounds a diagnostic PASS to
             // INCOMPLETE so it can never be Gate 3 acceptance. That is a scope word, not an unresolved journey check: with every
             // automated row and human check PASS and nothing EXTERNAL, the journey observation is a PASS, labelled as such.
             outcome = 'PASS';
             reason = 'finalized by pnpm rwt:finalize: every automated row and human check passed (diagnostic scope: a journey observation, not a Gate 3 acceptance)';
         } else if (final.status === 'final') {
+            finalBound = true;
             // The reviewed finalizer re-scores every row, including the human checks and readback settlement.
             outcome = final.finalAcceptance === 'PASS' ? 'PASS' : final.finalAcceptance === 'FAIL' ? 'FAIL' : 'HOLD';
             reason = `finalized by pnpm rwt:finalize: ${final.finalAcceptance}`;
@@ -312,6 +318,13 @@ function scoreSuite(d, suite, files, expectedSha) {
         }
     } else if (folded.human.length) {
         notes.push(`awaiting rwt:finalize: ${folded.human.length} human check(s) open (${folded.human.join(', ')})`);
+    }
+    // A raw receipt shows only the rows it has, so a missing mandatory row is invisible to it. A suite with a registered
+    // required-row contract passes only on evidence that checked that contract: a bound, error-free settlement or a bound final
+    // result. A reviewed no-readback suite gets no settlement, so its own receipt must carry that whole contract, checked here so
+    // it holds for every caller of this scorer, not only the nightly report. A FAIL stays FAIL.
+    if (outcome === 'PASS' && !unfinalized && !settled && !finalBound && !ownRowsProven(suite, receipt.rows)) {
+        outcome = 'HOLD'; reason = 'the required rows were not proven: no bound settlement, final result or complete set of required rows';
     }
     // Readback is required wherever the receipt declares journeys to read back; its absence is HOLD, never PASS.
     const declared = Array.isArray(receipt.readback?.journeys) && receipt.readback.journeys.length > 0;

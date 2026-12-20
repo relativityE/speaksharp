@@ -599,6 +599,8 @@ export async function focusCoachingJudgeRows(args: {
 export interface CoachingReviewRecord {
     suite: string;
     release: string;
+    /** The GitHub run and attempt that captured this take (null outside Actions). Written at capture, never inferred later. */
+    run: string | null;
     fixture: string;
     points: readonly string[];
     statuses: readonly (string | null)[];
@@ -658,7 +660,7 @@ export function coachingReviewRecord(args: {
     const qs = Array.isArray(args.questions) ? args.questions : [];
     const at = (i: number, k: keyof NliScore) => (args.scores && args.scores[i] && typeof args.scores[i][k] === 'number' ? Math.round(args.scores[i][k] * 1000) / 1000 : null);
     return {
-        suite: args.suite, release: args.release, fixture: args.fixture,
+        suite: args.suite, release: args.release, run: evidenceRunId(), fixture: args.fixture,
         points: args.input.labels, statuses: args.input.statuses, transcript: args.input.transcript,
         transcriptStatus: args.input.transcriptStatus ?? null,
         phrases: { well: args.input.well, next: args.input.next },
@@ -679,12 +681,19 @@ export type ReviewWriteStatus = 'written' | 'dir_unset' | 'write_failed';
  * content-free line (Sam on 343a8696: a missing or failed write is visible, separately from acceptance).
  */
 export function writeCoachingReview(dir: string | undefined, record: CoachingReviewRecord, write: (file: string, text: string) => void,
-    log: (line: string) => void = (line) => console.log(line)): { file: string | null; status: ReviewWriteStatus } {
+    log: (line: string) => void = (line) => console.log(line), receiptMeta?: Record<string, unknown>): { file: string | null; status: ReviewWriteStatus } {
+    const text = `${JSON.stringify(record, null, 2)}\n`;
     const result = ((): { file: string | null; status: ReviewWriteStatus } => {
         if (!dir || !dir.trim()) return { file: null, status: 'dir_unset' };
         const file = resolve(dir, `${record.suite}.coaching-review.json`);
-        try { write(file, `${JSON.stringify(record, null, 2)}\n`); return { file, status: 'written' }; } catch { return { file: null, status: 'write_failed' }; }
+        try { write(file, text); return { file, status: 'written' }; } catch { return { file: null, status: 'write_failed' }; }
     })();
+    // The take's own receipt names the exact packet bytes and run, so a packet of another take can never be paired with it. Every
+    // write replaces the digest; a failed write clears it.
+    if (receiptMeta) {
+        receiptMeta.coachingPacketRun = record.run;
+        receiptMeta.coachingPacketSha256 = result.status === 'written' ? createHash('sha256').update(text, 'utf8').digest('hex') : null;
+    }
     try { log(`[coaching-review] ${record.suite} judgement=${record.judgement} write=${result.status}`); } catch { /* logging never changes a verdict */ }
     return result;
 }

@@ -27,6 +27,7 @@ const base = (extra) => [
     { step: 'run-owned cleanup', verdict: 'PASS' },
 ];
 
+const { withSettlement } = require('./settled-files.cjs');
 /** `rows` maps a suite of the dispatch to its product rows; suites not given get one shared PASS row. */
 function fixture(dispatch, rows = {}, { telemetryVerified = true } = {}) {
     const plan = coachingPlan(dispatch);
@@ -51,7 +52,7 @@ function fixture(dispatch, rows = {}, { telemetryVerified = true } = {}) {
         reserve: async () => true,
         launchBrowser: async ({ reservation }) => ({ drained: true, executed: true, reservation, files }),
         launchJ8: async ({ reservation }) => ({ drained: true, executed: true, reservation, files }),
-        settle: async ({ reservation, files: f }) => ({ reservation, files: f, telemetryVerified }),
+        settle: async ({ reservation, files: f }) => ({ reservation, files: withSettlement(f), telemetryVerified }),
     };
     return { args: { env, checkoutSha, servedSha, dispatch, ports }, files, expected: DISPATCHES.find((d) => d.id === dispatch) };
 }
@@ -258,7 +259,7 @@ test('J3.a and J3.b name a failing row by its fixed id, never by text, and nothi
         const [suite] = Object.keys(DISPATCHES.find((d) => d.id === dispatch).suites);
         for (const verdict of ['HOLD', 'HUMAN', 'NOT RUN', 'FAIL', 'PASS']) {
             const x = fixture(dispatch, { [suite]: [{ step: 'sign-in', verdict: 'PASS' }, { step: 'next Start', verdict }] });
-            const scored = scoreDispatch(x.expected, x.files, servedSha);
+            const scored = scoreDispatch(x.expected, withSettlement(new Map(x.files)), servedSha);
             const v = await runHostedCoaching(x.args);
             assert.deepEqual(v.legs, Object.fromEntries([...scored.legs].map(([id, row]) => [id, row.outcome])), `${dispatch} ${verdict}`);
             assert.equal('diagnostics' in v, verdict !== 'PASS', `${dispatch} ${verdict}: a diagnosis exists only for a non-passing row`);
@@ -457,4 +458,63 @@ test('drift guard: every mapped coaching sentence and reason is still authored v
         "code: 'artifact_write_refused'"])
         assert.ok(live.includes(text), text);
     assert.ok(!live.includes('PLANTED-DETAIL-7f3a'), 'negative control: an unauthored text is absent');
+});
+
+test('PO 12-20: a held J1 check publishes only its fixed reason codes, and never changes a verdict', async () => {
+    const suite = 'open-mic-first-session';
+    const { HOLD_CODES } = require('../hold-codes.cjs');
+    const published = async (rows, dispatch = 'J1', name = suite) => {
+        const v = await runHostedCoaching(fixture(dispatch, { [name]: rows }).args);
+        assert.doesNotMatch(JSON.stringify(v), /PLANTED/);
+        return { v, codes: Object.values(v.diagnostics.byOwner).flatMap(o => o.notPassing).map(r => r.holdCodes) };
+    };
+    const binding = 'coaching prompt binding', differ = 'coaching differs between takes', numeric = 'saved and displayed comparison numbers match';
+    const interrupted = 'interrupted take coaching saved and shown in its saved review', line = '"From this session" evidence';
+    for (const [step, evidence, codes, detail] of [
+        [binding, { take: 'repeat', reason: 'saved_take_not_witnessed' }, ['repeat:saved_take_not_witnessed']],
+        [binding, { reason: 'collector_synthetic_only' }, ['collector_synthetic_only']],
+        [binding, { firstBinding: 'PASS', firstReason: 'recomputed_from_bound_saved_prompt_inputs', repeatBinding: 'HOLD',
+            repeatReason: 'generation_receipt_shape_unavailable' }, ['repeat:generation_receipt_shape_unavailable']],
+        [binding, { take: PLANTED[0], reason: PLANTED[2] }, ['reason-unlisted']],
+        [differ, undefined, ['two-saved-pairs-needed'], 'two saved coaching pairs are needed to compare'],
+        [differ, { reason: PLANTED[1] }, ['reason-unlisted'], PLANTED[0]],
+        [interrupted, { timingClaim: 'HOLD', timingReason: 'not-saved-in-window', visibleClaim: 'HOLD', visibleReason: 'pair-not-saved' },
+            ['timing:not-saved-in-window', 'visible:pair-not-saved']],
+        [interrupted, { timingClaim: 'PASS', timingReason: PLANTED[0], visibleClaim: 'HOLD', visibleReason: 'identity-unread' }, ['visible:identity-unread']],
+        [numeric, { reason: 'linked-attempt-unavailable', repeatEligibility: 'ineligible', repeatExclusions: `too_short,${PLANTED[0]}` },
+            ['linked-attempt-unavailable', 'repeat:ineligible', 'repeat-excluded:too_short', 'reason-unlisted']],
+        [line, { evidenceShown: false, evidenceMatches: false, savedSignal: 'saved-signal-none' }, ['saved-signal-none']],
+        [line, { evidenceShown: false }, ['reason-unlisted']],
+    ]) {
+        const { v, codes: got } = await published([{ step, verdict: 'HOLD', detail: detail ?? PLANTED[0], ...(evidence ? { evidence } : {}) }]);
+        assert.deepEqual(got, [codes], step);
+        assert.ok(codes.every(c => HOLD_CODES.has(c)));
+        assert.equal(v.legs['J1.b'], 'HOLD');
+    }
+    // No codes: a FAIL, a duplicated row, an unrelated held check, and the same check in another suite.
+    const held = { step: differ, verdict: 'HOLD', detail: 'two saved coaching pairs are needed to compare' };
+    assert.deepEqual((await published([{ ...held, verdict: 'FAIL' }])).codes, [undefined]);
+    assert.deepEqual((await published([held, held])).codes, [undefined, undefined]);
+    assert.deepEqual((await published([{ ...held, step: 'short-stop-no-save' }])).codes, [undefined]);
+    assert.ok((await published([{ step: numeric, verdict: 'HOLD', evidence: { reason: 'not-observed' } }], 'J3.b', 'focus-points-partial')).codes.every(c => c === undefined));
+    // A planted code on the row itself is dropped at publication.
+    const diag = rowDiagnostics({ [suite]: { rows: [{ step: differ, verdict: 'HOLD', holdCodes: [PLANTED[0]] }] } });
+    assert.doesNotMatch(JSON.stringify(diag), /PLANTED|holdCodes/);
+});
+
+test('every hold code is a literal its producer still writes, and every HOLD those producers write has a code', () => {
+    const { HOLD_CODES, UNLISTED } = require('../hold-codes.cjs');
+    const read = f => fs.readFileSync(path.join(__dirname, '../../../../', f), 'utf8');
+    const helpers = ['rwtCoachingCollector', 'rwtCoachingEvidence', 'rwtCoachingConsistency', 'rwtInterruptedTakeClaims', 'rwtNumericActive', 'rwtHarnessParity', 'rwtJourney']
+        .map(f => read(`tests/live/helpers/${f}.ts`));
+    const spec = read('tests/live/rwt-open-mic-first-session.live.spec.ts');
+    const all = [...helpers, spec, read('tools/cloud-test/harness/draft-adapters/progress-numeric.cjs')].join('\n');
+    const bare = [...new Set([...HOLD_CODES].map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded):/, '')))];
+    const derived = /^(?:saved_inputs_|two-saved-pairs-needed|saved-evidence-did-not-differ|take-binding-unproven|coaching-step-did-not-settle|later-sends-withheld)/;
+    assert.deepEqual(bare.filter(c => c !== UNLISTED && !derived.test(c) && !all.includes(`'${c}'`)), []);
+    // The other direction, from the producers' own HOLD literals.
+    const holds = [...helpers[3].matchAll(/(?:hold\(|'HOLD', (?:c\.kind === 'inconsistent' \? )?|last = )'([a-z-]+)'/g), ...helpers[4].matchAll(/answer\('NOT RUN', '([a-z-]+)'/g),
+        ...helpers[0].matchAll(/hold: '([a-z_]+)'/g)].map(m => m[1]);
+    assert.ok(holds.length > 25);
+    assert.deepEqual([...new Set(holds)].filter(c => !bare.includes(c)), []);
 });

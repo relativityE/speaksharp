@@ -76,36 +76,51 @@ describe('APP-G1h fixture annotations are the TTS script, not the model', () => 
     });
 });
 
-describe('APP-G1h corpus verdicts: exact per word, substitutions FAIL (PO 2026-11-11)', () => {
+describe('APP-G1h corpus verdicts: every scripted hesitation caught in place; um/uh/ah label differences recorded (PO 2026-12-20)', () => {
     it('a. the exact script passes every corpus word', () => {
         for (const word of Object.keys(CORPUS)) expect(verdict(word, SCRIPT).verdict).toBe('PASS');
     });
 
-    it('b. a scripted uh→um fails both words even when ordinary WER is zero and the filler total agrees', () => {
+    it('b. a scripted uh→um passes both words and records the label difference', () => {
         const saved = SCRIPT.replace('Uh, I propose', 'Um, I propose');
         expect(verdict('um', saved)).toMatchObject({
-            verdict: 'FAIL', detail: 'a scripted hesitation was recognised as another', evidence: { transcript: 5, substitutedIn: 1 },
+            verdict: 'PASS', detail: expect.stringContaining('label differences are a known limit'), evidence: { transcript: 5, substitutedIn: 1 },
         });
-        expect(verdict('uh', saved)).toMatchObject({ verdict: 'FAIL', evidence: { substitutedOut: 1 } });
+        expect(verdict('uh', saved)).toMatchObject({ verdict: 'PASS', evidence: { substitutedOut: 1 } });
         expect(wordErrorRate(SCRIPT, saved, { track: 'track_a' }).wer).toBe(0);
         expect(wordErrorRate(SCRIPT, saved, { track: 'track_b' }).substitutions).toBe(1);
         expect(hesitationTotals(saved, CORPUS)).toMatchObject({ expected: 7, transcript: 7 });
         const rows = corpusRows(CORPUS, saved, ANNOTATIONS, 'synthetic');
         expect(rows.find(row => row.word === 'uh')).toMatchObject({
-            verdict: 'FAIL', evidence: { expected: 3, matched: 2, substitutedOut: 1 },
+            verdict: 'PASS', evidence: { expected: 3, matched: 2, substitutedOut: 1 },
         });
         expect(rows.find(row => row.word === 'um')).toMatchObject({
-            verdict: 'FAIL', evidence: { expected: 4, matched: 4, substitutedIn: 1 },
+            verdict: 'PASS', evidence: { expected: 4, matched: 4, substitutedIn: 1 },
         });
     });
 
-    it('the run 43065574631 / L1 shape (um 5, ah 2, uh 0; total conserved) FAILs um, uh and ah: a correct total is not correct classification', () => {
+    it('b2. a label difference never hides a missed, invented or otherwise misheard hesitation', () => {
+        const swapped = SCRIPT.replace('Uh, I propose', 'Ah, I propose');
+        // A second scripted "uh" is dropped, then an extra "ah" is spoken elsewhere: both stay FAIL beside the swap.
+        expect(verdict('uh', swapped.replace('Uh, every Friday', 'Every Friday'))).toMatchObject({ verdict: 'FAIL', evidence: { substitutedOut: 1, omitted: 1 } });
+        const extra = `${swapped} Ah.`;
+        expect(corpusWordVerdict('ah', 0, extra, alignFillers(extra, ANNOTATIONS), 'synthetic')).toMatchObject({ verdict: 'FAIL', evidence: { substitutedIn: 1, inserted: 1 } });
+        // "you know" is not a hesitation sound, so hearing it in place of "uh" fails both words.
+        const other = SCRIPT.replace('Uh, I propose', 'You know, I propose');
+        expect([verdict('uh', other).verdict, verdict('you know', other).verdict]).toEqual(['FAIL', 'FAIL']);
+        // A declared count the annotations do not account for cannot pass on a swap.
+        expect(corpusWordVerdict('uh', 4, swapped, alignFillers(swapped, ANNOTATIONS), 'synthetic').verdict).toBe('FAIL');
+        // Human recordings keep the exact rule.
+        expect([verdict('uh', swapped, 'human').verdict, corpusWordVerdict('ah', 0, swapped, alignFillers(swapped, ANNOTATIONS), 'human').verdict]).toEqual(['FAIL', 'FAIL']);
+    });
+
+    it('the run 43065574631 / L1 shape (um 5, ah 2, uh 0; all caught in place) passes um, uh and ah with every label difference counted', () => {
         const t = SCRIPT.replace('Uh, I propose', 'Um, I propose').replace('Uh, every Friday', 'Ah, every Friday')
             .replace('Uh, I will share', 'Ah, I will share');
         expect([referenceCount(t, 'um'), referenceCount(t, 'uh'), referenceCount(t, 'ah')]).toEqual([5, 0, 2]);
-        expect(verdict('um', t)).toMatchObject({ verdict: 'FAIL', evidence: { expected: 4, transcript: 5, matched: 4, substitutedIn: 1, omitted: 0, inserted: 0, held: 0 } });
-        expect(verdict('uh', t)).toMatchObject({ verdict: 'FAIL', evidence: { expected: 3, transcript: 0, substitutedOut: 3 } });
-        expect(corpusWordVerdict('ah', 0, t, alignFillers(t, ANNOTATIONS), 'synthetic')).toMatchObject({ verdict: 'FAIL', evidence: { expected: 0, transcript: 2, substitutedIn: 2 } });
+        expect(verdict('um', t)).toMatchObject({ verdict: 'PASS', evidence: { expected: 4, transcript: 5, matched: 4, substitutedIn: 1, omitted: 0, inserted: 0, held: 0 } });
+        expect(verdict('uh', t)).toMatchObject({ verdict: 'PASS', evidence: { expected: 3, transcript: 0, substitutedOut: 3 } });
+        expect(corpusWordVerdict('ah', 0, t, alignFillers(t, ANNOTATIONS), 'synthetic')).toMatchObject({ verdict: 'PASS', evidence: { expected: 0, transcript: 2, substitutedIn: 2 } });
         expect(hesitationTotals(t, CORPUS)).toEqual({ expected: 7, transcript: 7 });
     });
 
@@ -246,12 +261,12 @@ describe('APP-G1h spec rows (PO 2026-11-11): every word gets a row, "uh" include
         expect(rowsOf(SCRIPT, 'human').uh.verdict).toBe('PASS');
     });
 
-    it('q2. the run 43065574631 shape emits a visible "uh" row (expected 3, got 0) and FAILs um, uh and ah; "you know" still PASSes', () => {
+    it('q2. the run 43065574631 shape emits a visible "uh" row (expected 3, got 0) whose label differences are visible in its detail', () => {
         const l1 = SCRIPT.replace('Uh, I propose', 'Um, I propose').replace('Uh, every Friday', 'Ah, every Friday')
             .replace('Uh, I will share', 'Ah, I will share');
         const rows = rowsOf(l1);
-        expect(rows.uh).toMatchObject({ verdict: 'FAIL', evidence: { expected: 3, transcript: 0, substitutedOut: 3 } });
-        expect([rows.um.verdict, rows.ah.verdict, rows['you know'].verdict]).toEqual(['FAIL', 'FAIL', 'PASS']);
+        expect(rows.uh).toMatchObject({ verdict: 'PASS', detail: expect.stringContaining('known limit'), evidence: { expected: 3, transcript: 0, substitutedOut: 3 } });
+        expect([rows.um.verdict, rows.ah.verdict, rows['you know'].verdict]).toEqual(['PASS', 'PASS', 'PASS']);
         for (const r of Object.values(rows)) expect(r.detail).not.toMatch(/fixture-limited|unverified/i);
     });
 
