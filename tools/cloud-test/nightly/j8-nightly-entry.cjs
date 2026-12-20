@@ -39,7 +39,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { AdmissionRefused, admitRun, beginRun, journeyCreateRecord, recordCreateAttempt, writeCleanupEvidence } = require('./cleanup-evidence.cjs');
-const { J8_REASON_CODES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { j8ParentRecovery } = require('./j8-parent-recovery.cjs');
 
 const JOURNEY = 'J8';
@@ -274,7 +274,8 @@ async function j8ReadbackVerdicts(receipt, { qualify, coaching }, { binding, dea
             else cutOff = STEP_CUT_OFF;
         }
         const { verdict, received } = boundReadback(r, ask);
-        journeys.push({ journeyId: ask.journeyId, stages: ask.stages, attemptIds: ask.attemptIds, verdict, received });
+        journeys.push({ journeyId: ask.journeyId, stages: ask.stages, attemptIds: ask.attemptIds, verdict, received,
+            ...(verdict === 'HOLD' && READBACK_HOLD_CAUSES.includes(r?.cause) ? { cause: r.cause } : {}) });
     }
     const out = { suite: J8_SUITE, release: receipt.release, binding: binding ?? null, journeys,
         missingBindings: Array.isArray(receipt.readback.missingBindings) ? receipt.readback.missingBindings : [] };

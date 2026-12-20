@@ -505,6 +505,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     // J6 G0 (Sam, 12-18): every instance call tab A SENT while tracing, until its answer or failure arrives. A call still
     // unanswered at G0 makes the capture incomplete; the set is bounded by the same cap (beyond it, also incomplete).
     const unanswered = new Map<Request, InstanceCall['op']>();
+    const g0Drains: Partial<Record<'first' | 'final', 'settled' | 'timeout'>> = {};
     const order = (slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead }) => {
         if (!tracing) return;
         if (log.ordered.length >= G0_ORDER_CAP) { overflowed = true; return; }
@@ -573,16 +574,18 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     return {
         opens: log.opens, renews: log.renews, closes: log.closes, logouts: log.logouts, refreshes: log.refreshes,
         auth: () => log.auth,
-        settle: async () => {
+        settle: async (phase?: 'first' | 'final') => {
             const settled = tracing
                 ? await settleG0Trace(() => unanswered.size > 0 || log.ordered.some(c => c.read === undefined))
                 : await settleWithin(log.pending);
+            if (tracing && phase) g0Drains[phase] = settled ? 'settled' : 'timeout';
             if (!settled) waits.add('g0-settle-timeout');
         },
         traceGaps: () => {
             const unansweredByOp = { open: 0, renew: 0, close: 0, release: 0, handoff: 0 };
             for (const op of unanswered.values()) unansweredByOp[op]++;
             return {
+                g0FirstDrain: g0Drains.first ?? null, g0FinalDrain: g0Drains.final ?? null,
                 g0TraceOverflow: overflowed, g0UnreadBodies: log.ordered.filter(c => c.read === undefined).length,
                 g0UnansweredOpen: unansweredByOp.open, g0UnansweredRenew: unansweredByOp.renew,
                 g0UnansweredClose: unansweredByOp.close, g0UnansweredRelease: unansweredByOp.release,

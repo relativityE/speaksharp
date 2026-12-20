@@ -51,8 +51,13 @@ const J8_REASON_CODES = Object.freeze([
     'leg-setup-failed', 'leg-not-opened', 'receipt-step-failed', 'receipt-step-held', 'unmapped-step-failed', 'unmapped-step-held',
     // the independent readback of the leg's received feedback
     'readback-missing', 'readback-unbound', 'readback-budget-cut-off', 'readback-leg-unbound', 'readback-not-final-submit',
-    'readback-received-failed', 'readback-unqualified',
+    'readback-received-failed',
+    // PO 12-20: which part of a held readback was missing, from the readback CLI's own evidence line (j8-live-adapters.cjs)
+    'readback-journey-not-identified', 'readback-events-missing', 'readback-stage-unproven',
+    'readback-unqualified',
 ]);
+/** The causes one held journey may carry; anything else stays `readback-unqualified`. */
+const READBACK_HOLD_CAUSES = Object.freeze(['readback-journey-not-identified', 'readback-events-missing', 'readback-stage-unproven']);
 
 const J = (step) => Object.freeze({ scope: 'journey', step });
 const L = (step) => Object.freeze({ scope: 'leg', step });
@@ -204,7 +209,8 @@ function readbackOutcomes(receipt, readback) {
         // #10: a journey left unread because an earlier call spent the readback budget is named as that, not as unqualified.
         out[leg] = v === 'QUALIFIED' ? { outcome: 'PASS', why: 'received', code: null }
             : v === 'FAIL' ? { outcome: 'FAIL', why: 'readback observed a received failure', code: 'readback-received-failed' }
-            : { outcome: 'HOLD', why: 'the readback did not qualify the leg\'s journey', code: readback.cutOff ? 'readback-budget-cut-off' : 'readback-unqualified' };
+            : { outcome: 'HOLD', why: 'the readback did not qualify the leg\'s journey', code: readback.cutOff ? 'readback-budget-cut-off'
+                : READBACK_HOLD_CAUSES.includes(mine[0].cause) ? mine[0].cause : 'readback-unqualified' };
     }
     return out;
 }
@@ -271,4 +277,4 @@ function mapJ8Receipt(receipt, readback) {
     return { caseId: 'J8', assertions, unmapped };
 }
 
-module.exports = { J8_REASON_CODES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };
+module.exports = { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };

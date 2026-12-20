@@ -177,7 +177,7 @@ describe('rwtAdverseJourney.ts — Start-press budgets cite every press', () => 
     });
     it('the budgets are the designed presses: AHT-12 two (the denied press, then ONE same-page recovery press; J7.a), AHT-13/14 exactly download, Retry, Start', () => {
         const src = aj();
-        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };");
+        expect(src).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 2, 'mic-start': 2 } };");
         for (const c of ['AHT13', 'AHT14']) {
             expect(src).toContain(`const ${c}_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-retry': 1, 'mic-start': 1 } };`);
         }

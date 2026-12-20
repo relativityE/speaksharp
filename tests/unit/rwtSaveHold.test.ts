@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, type SaveHoldDeps, type StopClick,
+    REPEAT_HOLD_MAX_MS, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, type SaveHoldDeps, type StopClick,
     holdThenStop, holdThenStopWith, pageSaveHoldDeps, saveHoldVerdict, stopClickVerdict,
 } from '../live/helpers/rwtSaveHold';
 
@@ -59,6 +59,18 @@ describe('holdThenStopWith on a fake clock', () => {
         expect(r).toEqual({ hold: { ok: true, heldMs: ENOUGH, reason: null }, clicked: true });
         expect(f.reads.at(-1)).toBe(ENOUGH);
         expect(f.clicks()).toBe(1);
+    });
+    it('PO 12-20 (J1.b): a full hold keeps recording only while the side check runs, 45 s at most, and still needs the same recorder', async () => {
+        for (const [settlesAt, stopsAt] of [[0, ENOUGH], [ENOUGH, ENOUGH], [20_000, 20_000], [Infinity, 45_000]] as const) {
+            const f = fake();
+            const r = await holdThenStopWith(f.deps, 0, 250, () => f.reads.at(-1)! < settlesAt);
+            expect(r).toEqual({ hold: { ok: true, heldMs: stopsAt, reason: null }, clicked: true });
+            expect([f.reads.at(-1), f.clicks()]).toEqual([stopsAt, 1]);
+        }
+        expect(REPEAT_HOLD_MAX_MS).toBe(45_000);
+        const lost = fake({ readAt: (t) => (t < 20_000 ? ok : { same: false, stopEnabled: true }) });
+        const r = await holdThenStopWith(lost.deps, 0, 250, () => true);
+        expect([r.hold.ok, r.clicked, lost.clicks()]).toEqual([false, false, 0]);
     });
     it('Codex P2 on a1e49105: a clock that moves between reads still ends on a poll taken at or after the deadline', async () => {
         // Every clock read advances 1 ms, so the deadline check is always one tick after its poll's timestamp.
@@ -153,7 +165,7 @@ describe('wiring: J1 holds takes 3 and 4; Focus and the J1.c short Stop do not',
     const j1 = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
     const focus = src('tests/live/helpers/rwtFocusPointsJourney.ts');
     it('each helper confirms the Stop the hold clicked, falls back to a plain Stop only after a failed hold, and fails its row', () => {
-        expect(journey).toContain('const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt) : null;');
+        expect(journey).toContain('const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt, () => checking) : null;');
         expect(journey).toContain('if (held?.clicked) await confirmBenchmarkStopped(page, `${label}-again`);');
         expect(journey).toContain('const held = opts.holdPastSaveMinimum ? await holdThenStop(page, recordingAt) : null;');
         expect(journey).toContain('if (held?.clicked) await confirmBenchmarkStopped(page, label);');

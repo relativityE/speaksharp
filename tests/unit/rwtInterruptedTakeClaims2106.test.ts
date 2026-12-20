@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from '@playwright/test';
 import type { SavedRead } from '../live/helpers/rwtLateCoaching';
-import { combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim } from '../live/helpers/rwtInterruptedTakeClaims';
+import { coachingSaveTiming, combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim } from '../live/helpers/rwtInterruptedTakeClaims';
 
 const ID = '00000000-0000-4000-8000-0000000000a2';
 const OTHER = '00000000-0000-4000-8000-0000000000b3';
@@ -45,7 +45,23 @@ describe('claim 1 — timing: the account\'s own reads inside the repeat window,
         expect(r.pair).toEqual(PAIR);
         expect(forbid).toHaveBeenCalledWith(PAIR.what_worked, PAIR.what_to_try_next);
     });
-    it('control: no pair before the window closes → HOLD, and the repeat was never waited for', async () => {
+    it('PO 12-20: a save the longer hold waited for is reported with its time, and never as one the short hold saw', async () => {
+        const at = async (savedAt: number) => {
+            const c = clock(); const closesAt = 45_000; // the repeat began recording at 0; the save take stopped 3 s before
+            const timing = await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, closesAt, requirePair: true, ...c,
+                readSaved: async () => row(c.now() < savedAt ? { coaching: null } : {}) });
+            return [timing.claim.verdict, coachingSaveTiming({ timing, settledAt: c.now(), stoppedAt: -3_000, closesAt })];
+        };
+        expect(await at(6_000)).toEqual(['PASS', { coachingSavedWithinMs: 9_000, observedBeforeShortStop: true }]);
+        expect(await at(20_000)).toEqual(['PASS', { coachingSavedWithinMs: 23_000, observedBeforeShortStop: false }]);
+        expect(await at(60_000)).toEqual(['HOLD', { coachingSavedWithinMs: null, observedBeforeShortStop: null }]);
+        const spec = readFileSync('tests/live/rwt-open-mic-first-session.live.spec.ts', 'utf8');
+        expect(spec).toContain('{ ...both.evidence, ...interruptedSave });');
+        expect(spec).toContain('stoppedAt: saveTakeStoppedAt, closesAt });');
+        // Timed from the Stop press itself, not from the page settling after it.
+        expect(readFileSync('tests/live/helpers/rwtJourney.ts', 'utf8')).toContain('saveTakeStoppedAt: stopClickedAt }))');
+    });
+    it('control: no pair before the window closes → HOLD', async () => {
         const c = clock();
         const r = await interruptedTimingClaim({ sessionId: ID, expectedUid: UID, readSaved: async () => row({ coaching: null }), closesAt: 3_000, requirePair: true, ...c });
         expect(r.claim).toEqual({ verdict: 'HOLD', reason: 'pair-not-saved-in-window' });

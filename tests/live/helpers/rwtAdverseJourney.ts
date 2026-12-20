@@ -450,7 +450,7 @@ async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: 
  *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:611);
  *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:664). No
  *   third press, reload or new tab; a recovery that is not attempted (`micRecoveryPlan`) presses nothing. `mic-retry`
- *   none. So `mic-start` may take both presses and `mic-download` at most one (the model is downloaded once). The catalog's
+ *   none. The app asks for the microphone before it downloads, so a cold page offers `mic-download` for both presses. The catalog's
  *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
  *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:720);
@@ -462,7 +462,7 @@ async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: 
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
  * nothing pressed unless it is exactly the variant's fixed choice (`adverseConsentMode`: J7.a Save No; J7.b/c Save Yes, Coaching No).
  */
-const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };
+const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 2, 'mic-start': 2 } };
 const AHT13_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-retry': 1, 'mic-start': 1 } };
 const AHT14_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-retry': 1, 'mic-start': 1 } };
 const START_PRESS_BUDGET: Record<AdverseVariant, StartPressBudget> = {

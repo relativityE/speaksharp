@@ -405,7 +405,8 @@ test('publishes only fixed coaching binding and differs failure kinds from obser
     // A HOLD, an unknown sentence, or a sentence with extra text names no kind.
     for (const [verdict, detail] of [['HOLD', SENTENCES[3][0]], ['FAIL', PLANTED[0]], ['FAIL', SENTENCES[3][0] + ' ' + PLANTED[0]]]) {
         const d = await run('J3.a', 'focus-points-session', [{ step: 'Focus coaching differs between takes', verdict, detail }]);
-        assert.deepEqual(d.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'focus-coaching-differs-between-takes', verdict }]);
+        assert.deepEqual(d.diagnostics.byOwner['J3.a'].notPassing, [{ id: 'focus-coaching-differs-between-takes', verdict,
+            ...(verdict === 'HOLD' ? { holdCodes: ['reason-unlisted'] } : {}) }]);
     }
     // Wrong rows: a binding sentence and evidence on a differs row, a differs sentence on the binding row, and either on another
     // mapped row, name no kind.
@@ -496,7 +497,24 @@ test('PO 12-20: a held J1 check publishes only its fixed reason codes, and never
     assert.deepEqual((await published([{ ...held, verdict: 'FAIL' }])).codes, [undefined]);
     assert.deepEqual((await published([held, held])).codes, [undefined, undefined]);
     assert.deepEqual((await published([{ ...held, step: 'short-stop-no-save' }])).codes, [undefined]);
-    assert.ok((await published([{ step: numeric, verdict: 'HOLD', evidence: { reason: 'not-observed' } }], 'J3.b', 'focus-points-partial')).codes.every(c => c === undefined));
+    // The J3 checks name their reasons the same way.
+    const focus = 'Focus coaching differs between takes';
+    for (const [dispatch, name] of [['J3.a', 'focus-points-session'], ['J3.b', 'focus-points-partial']]) for (const [step, detail, evidence, codes] of [
+        [numeric, PLANTED[0], { reason: 'not-observed' }, ['not-observed']],
+        [binding, PLANTED[0], { take: 'first', reason: 'saved_evidence_read_timeout' }, ['first:saved_evidence_read_timeout']],
+        [focus, 'no coaching witness was captured for the takes', { firstWitness: 'none' }, ['no-coaching-witness']],
+        [focus, 'two saved coaching pairs are needed to compare', { firstWitness: 'take', repeatWitness: 'hold:no_successful_generation_observed' },
+            ['two-saved-pairs-needed', 'repeat:no_successful_generation_observed']],
+        [focus, PLANTED[0], { firstWitness: `hold:${PLANTED[1]}` }, ['reason-unlisted']],
+    ]) assert.deepEqual((await published([{ step, verdict: 'HOLD', detail, evidence }], dispatch, name)).codes, [codes], `${dispatch} ${step}`);
+    // The telemetry check is settled by the readback, so its reasons come from that verdict file and never from the receipt.
+    const { observedHoldCodes } = require('../hold-codes.cjs');
+    const telemetry = { step: 'journey telemetry received', verdict: 'HOLD', detail: PLANTED[0], evidence: { reason: PLANTED[1] } };
+    const codesFor = readback => observedHoldCodes(telemetry, [telemetry], 'focus-points-session', readback);
+    assert.deepEqual(codesFor(null), ['readback-result-missing']);
+    assert.deepEqual(codesFor({ journeys: [{ verdict: 'HOLD', cause: 'readback-events-missing' }, { verdict: 'HOLD', cause: PLANTED[0] }, { verdict: 'QUALIFIED', cause: PLANTED[2] }],
+        missingBindings: [PLANTED[1]] }), ['readback-binding-missing', 'readback-events-missing', 'reason-unlisted']);
+    assert.equal(observedHoldCodes({ ...telemetry, verdict: 'FAIL' }, [telemetry], 'focus-points-session', null), null);
     // A planted code on the row itself is dropped at publication.
     const diag = rowDiagnostics({ [suite]: { rows: [{ step: differ, verdict: 'HOLD', holdCodes: [PLANTED[0]] }] } });
     assert.doesNotMatch(JSON.stringify(diag), /PLANTED|holdCodes/);
@@ -505,12 +523,16 @@ test('PO 12-20: a held J1 check publishes only its fixed reason codes, and never
 test('every hold code is a literal its producer still writes, and every HOLD those producers write has a code', () => {
     const { HOLD_CODES, UNLISTED } = require('../hold-codes.cjs');
     const read = f => fs.readFileSync(path.join(__dirname, '../../../../', f), 'utf8');
-    const helpers = ['rwtCoachingCollector', 'rwtCoachingEvidence', 'rwtCoachingConsistency', 'rwtInterruptedTakeClaims', 'rwtNumericActive', 'rwtHarnessParity', 'rwtJourney']
+    const helpers = ['rwtCoachingCollector', 'rwtCoachingEvidence', 'rwtCoachingConsistency', 'rwtInterruptedTakeClaims', 'rwtNumericActive', 'rwtHarnessParity', 'rwtJourney', 'rwtFocusTakesDiffer', 'rwtCoachingOff']
         .map(f => read(`tests/live/helpers/${f}.ts`));
     const spec = read('tests/live/rwt-open-mic-first-session.live.spec.ts');
     const all = [...helpers, spec, read('tools/cloud-test/harness/draft-adapters/progress-numeric.cjs')].join('\n');
+    // The sentences those producers write for a held comparison, word for word.
+    const { DIFFERS } = require('../hold-codes.cjs');
+    const unescaped = all.replace(/\\'/g, "'");
+    assert.deepEqual([...DIFFERS.keys()].filter(text => !unescaped.includes(`'${text}'`)), []);
     const bare = [...new Set([...HOLD_CODES].map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded):/, '')))];
-    const derived = /^(?:saved_inputs_|two-saved-pairs-needed|saved-evidence-did-not-differ|take-binding-unproven|coaching-step-did-not-settle|later-sends-withheld)/;
+    const derived = /^(?:saved_inputs_|two-saved-pairs-needed|saved-evidence-did-not-differ|take-binding-unproven|coaching-step-did-not-settle|later-sends-withheld|coaching-provider-unavailable|two-saved-takes-needed|repeat-not-a-distinct-take|no-coaching-witness|readback-)/;
     assert.deepEqual(bare.filter(c => c !== UNLISTED && !derived.test(c) && !all.includes(`'${c}'`)), []);
     // The other direction, from the producers' own HOLD literals.
     const holds = [...helpers[3].matchAll(/(?:hold\(|'HOLD', (?:c\.kind === 'inconsistent' \? )?|last = )'([a-z-]+)'/g), ...helpers[4].matchAll(/answer\('NOT RUN', '([a-z-]+)'/g),

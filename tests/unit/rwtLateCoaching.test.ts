@@ -469,14 +469,15 @@ describe('deferredLateCoachingSink: the row waits for the recorded order', () =>
 
 describe('wiring: J1 checks the save take inside the repeat\'s hold and writes the row after the next take', () => {
     const src = (f: string) => readFileSync(resolve(__dirname, '../..', f), 'utf8');
-    it('practiceAgainEvidence starts the side check after recording, never awaits it before Stop, and awaits it on every path', () => {
+    it('practiceAgainEvidence starts the side check after recording, holds the repeat only while it runs, and awaits it on every path', () => {
         const j = src('tests/live/helpers/rwtJourney.ts');
         const start = j.indexOf('const side = opts.holdRepeatPastSaveMinimum && opts.duringRepeatHold && ev.repeatRecordingAt');
-        const hold = j.indexOf('await holdThenStop(page, ev.repeatRecordingAt)');
+        const hold = j.indexOf('await holdThenStop(page, ev.repeatRecordingAt, () => checking)');
         const fin = j.indexOf('} finally {\n        await side;\n    }');
         expect([j.indexOf('ev.repeatRecordingAt = Date.now();') < start, start < hold, hold < fin]).toEqual([true, true, true]);
         expect(j.slice(start, hold)).not.toMatch(/await side/);
-        expect(j).toContain('closesAt: ev.repeatRecordingAt! + SAVE_MINIMUM_MS + SAVE_HOLD_BUFFER_MS');
+        expect(j).toContain('closesAt: ev.repeatRecordingAt! + REPEAT_HOLD_MAX_MS');
+        expect(j.slice(start, hold)).toContain('.finally(() => { checking = false; })');
     });
     it('#2106: the spec takes the timing claim in the window, writes ONE row from both claims, and flushes it with the recorded order', () => {
         // #2055 refused the second tab the in-window reopen used; the visible claim now runs in the admitted document after the

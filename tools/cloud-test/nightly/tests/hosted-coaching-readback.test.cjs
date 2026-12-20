@@ -11,13 +11,13 @@ const suite='focus-points-session', id='journey-fixture';
 const raw=JSON.stringify({suite,release:servedSha,rows:[{step:'product',verdict:'PASS'}],
     readback:{journeys:[{journeyId:id,stages:['record_start'],attemptIds:['attempt-a']}],missingBindings:[]}});
 const files=new Map([[suite+'.receipt.json',raw]]);
-async function fixture(t,status=0,bad=false){
+async function fixture(t,status=0,bad=false,cause){
     const temp=await fs.mkdtemp(path.join(os.tmpdir(),'coaching-readback-fixture-'));
     t.after(()=>fs.rm(temp,{recursive:true,force:true}));
     const env={PATH:'/usr/bin',RUNNER_TEMP:temp,POSTHOG_PERSONAL_API_KEY:'read-key-fixture',POSTHOG_PROJECT_ID:'1',SUPABASE_SERVICE_ROLE_KEY:'not-passed'};
     const ask=[];
     const inject={
-        observer:{qualify:async a=>{ask.push(a);return {status,evidence:{verdict:status===0?'QUALIFIED':'FAIL',
+        observer:{qualify:async a=>{ask.push(a);return {status,...(cause?{cause}:{}),evidence:{verdict:status===0?'QUALIFIED':'FAIL',
             release_sha:bad?'b'.repeat(40):servedSha,journey_id:id,traffic_type:'canary',
             stages_declared:['record_start'],attempts_declared:['attempt-a']}};}},
         evaluate:async (receipt,readback,{baseEnv})=>{
@@ -36,6 +36,11 @@ test('exact independent observer binds the raw and read-back bytes and preserves
     assert.equal(JSON.parse(r.files.get(suite+'.automated.json')).rows[0].verdict,'FAIL');
     const bad=await fixture(t,0,true);
     assert.equal((await bad.port({reservation,files})).telemetryVerified,false);
+    for(const [cause,kept] of [['readback-events-missing','readback-events-missing'],['PLANTED',undefined]]){
+        const held=await (await fixture(t,1,false,cause)).port({reservation,files});
+        const [j]=JSON.parse(held.files.get(suite+'.readback-verdicts.json')).journeys;
+        assert.deepEqual([j.verdict,j.cause,held.telemetryVerified],['HOLD',kept,false]);
+    }
 });
 
 test('missing or empty independent journey evidence cannot verify telemetry',async t=>{

@@ -29,4 +29,23 @@ function instanceTimeline(value) {
     return out;
 }
 
-module.exports = { INSTANCE_TIMELINE_CAP, instanceTimeline };
+// Match the browser capture's bounded 2 * INSTANCE_TRACE_CAP; no raw evidence is published.
+const TRACE_GAP_CAP = 2 * INSTANCE_TIMELINE_CAP;
+const UNANSWERED_GAPS = Object.freeze(['g0UnansweredOpen', 'g0UnansweredRenew', 'g0UnansweredClose', 'g0UnansweredRelease', 'g0UnansweredHandoff']);
+const GAP_COUNTS = Object.freeze(['g0UnreadBodies', ...UNANSWERED_GAPS]);
+const DRAIN_KEYS = Object.freeze(['g0FirstDrain', 'g0FinalDrain']);
+const TRACE_GAP_KEYS = Object.freeze(['g0TraceOverflow', ...GAP_COUNTS, ...DRAIN_KEYS]);
+
+function instanceTraceGaps(value, fromEvidence = false) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+    if ((!fromEvidence && Object.keys(value).length !== TRACE_GAP_KEYS.length)
+        || !TRACE_GAP_KEYS.every(k => Object.hasOwn(value, k))
+        || typeof value.g0TraceOverflow !== 'boolean'
+        || !DRAIN_KEYS.every(k => value[k] === 'settled' || value[k] === 'timeout')) return null;
+    const bounded = k => Number.isInteger(value[k]) && value[k] >= 0 && value[k] <= TRACE_GAP_CAP;
+    if (!GAP_COUNTS.every(bounded)
+        || UNANSWERED_GAPS.reduce((sum, k) => sum + value[k], 0) > TRACE_GAP_CAP) return null;
+    return Object.fromEntries(TRACE_GAP_KEYS.map(k => [k, value[k]]));
+}
+
+module.exports = { INSTANCE_TIMELINE_CAP, instanceTimeline, instanceTraceGaps };

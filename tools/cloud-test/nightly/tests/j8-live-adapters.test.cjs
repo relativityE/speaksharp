@@ -54,6 +54,20 @@ describe('J8 live adapters', () => {
         expect(c.cwd).toBe('/repo');
     });
 
+    it('PO 12-20: a held readback names its missing part by a fixed cause from its own bound line; anything else names none', async () => {
+        const held = (o) => ({ status: 1, stdout: evidenceLine({ verdict: 'HOLD', missing: [], stage_reasons: [], ...o }) });
+        for (const [answer, cause] of [
+            [held({ boot_id: null }), 'readback-journey-not-identified'], [held({ missing: ['PLANTED'] }), 'readback-events-missing'],
+            [held({ stage_reasons: ['PLANTED'] }), 'readback-stage-unproven'], [held({}), undefined], [{ status: 1, stdout: '' }, undefined],
+            [held({ release_sha: 'f'.repeat(40), missing: ['x'] }), undefined], [held({ journey_id: 'other', missing: ['x'] }), undefined],
+        ]) {
+            const h = harness(Array.from({ length: 12 }, () => answer));
+            const r = await h.adapters.qualify(qualifyArgs());
+            expect({ status: r.status, evidence: r.evidence, cause: r.cause }).toEqual({ status: 1, evidence: null, cause });
+            expect(JSON.stringify(r)).not.toContain('PLANTED');
+        }
+    });
+
     it('waits for ingestion once per run, then retries only non-final codes, with 3 a final FAIL', async () => {
         const h = harness([{ status: 1, stdout: '' }, { status: 1, stdout: '' }, { status: 0, stdout: '' }, { status: 3, stdout: '' }]);
         expect((await h.adapters.qualify(qualifyArgs())).status).toBe(0);

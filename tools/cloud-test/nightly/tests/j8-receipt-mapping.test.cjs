@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 const { expect } = require('./expect-lite.cjs');
-const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_REASON_CODES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt } = require('../j8-receipt-mapping.cjs');
+const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt } = require('../j8-receipt-mapping.cjs');
 const { splitCaseResult } = require('../case-results.cjs');
 const { rowsForLeg } = require('../journey-plan.cjs');
 
@@ -65,6 +65,13 @@ describe('J8 receipt mapping', () => {
         expect(causes(map(r, { ...unread, cutOff: 'a readback or coaching call passed its deadline' }))).toEqual(['readback-budget-cut-off']);
         // Negative control: the same unqualified journey with no cut-off is plain unqualified, not a budget skip.
         expect(causes(map(r, unread))).toEqual(['readback-unqualified']);
+        // PO 12-20: a held journey names what was missing, from the closed set only; it never changes the outcome.
+        const because = (cause) => map(r, { ...unread, journeys: unread.journeys.map((j) => (j.journeyId === 'journey-final-b' ? { ...j, cause } : j)) });
+        for (const cause of READBACK_HOLD_CAUSES) {
+            expect(causes(because(cause))).toEqual([cause]);
+            expect(rowOf(because(cause), 'J8.b', id).result).toBe('HOLD');
+        }
+        expect(causes(because('PLANTED person@example.com'))).toEqual(['readback-unqualified']);
         expect(causes(map(r, readbackFor(r, { 'journey-final-b': 'FAIL' })))).toEqual(['readback-received-failed']);
         expect(causes(map(r, { ...readbackFor(r), binding: undefined }))).toEqual(['readback-unbound']);
         // Unconsumed steps and leg setup.

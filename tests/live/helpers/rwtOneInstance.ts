@@ -542,13 +542,13 @@ type G0Capture = { latestOpen: RpcRead | null; calls: readonly InstanceCall[]; c
 
 /** Decide from one final snapshot; an intervening open invalidates the earlier readiness observation. */
 export async function captureG0Decision(
-    settle: () => Promise<void>, snapshot: () => G0Capture, readViews: () => Promise<readonly G0View[] | null>,
+    settle: (phase: 'first' | 'final') => Promise<void>, snapshot: () => G0Capture, readViews: () => Promise<readonly G0View[] | null>,
 ) {
-    await settle();
+    await settle('first');
     const initial = snapshot().latestOpen;
     const views = initial && enforcementOf(initial) === 'REFUSED' ? await readViews() : [];
     const ready = views === null ? 'unread' as const : g0UiReady(views);
-    await settle();
+    await settle('final');
     const final = snapshot();
     const verdict = g0Verdict(final.latestOpen, final.calls, final.complete, final.latestOpen === initial ? ready : null);
     return { verdict, evidence: g0Evidence(verdict.status, final.calls, final.complete) };

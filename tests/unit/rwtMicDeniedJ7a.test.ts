@@ -120,7 +120,7 @@ describe('J7.a: the journey checks exactly the agreed scope', () => {
         expect(journey).not.toMatch(/practice_privacy_choices'\)\.(insert|update|upsert|delete)/);
     });
     it('budgets two Start presses (the denied one and ONE recovery press) and no coaching request (Coaching No)', () => {
-        expect(journey).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };");
+        expect(journey).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 2, 'mic-start': 2 } };");
         expect(journey).toContain("maximum: variant === 'mic-denied' ? 0 : 1");
     });
 });

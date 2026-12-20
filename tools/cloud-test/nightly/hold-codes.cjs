@@ -1,11 +1,11 @@
 "use strict";
 /**
- * PO 12-20: why a held Open Mic (J1) check is on hold, as fixed codes only. A nightly receipt stays private, so without these a
+ * PO 12-20: why a held Open Mic (J1) or Focus Points (J3) check is on hold, as fixed codes only. A nightly receipt stays private, so without these a
  * HOLD names the check and nothing else. Every code is one of the reviewed names below, each a literal its producer writes
  * (rwtCoachingCollector.ts, rwtCoachingEvidence.ts, rwtCoachingConsistency.ts, rwtInterruptedTakeClaims.ts, rwtNumericActive.ts,
- * rwtHarnessParity.ts, rwtJourney.ts). Any other value becomes `reason-unlisted` and is never copied. Never changes a verdict.
+ * rwtHarnessParity.ts, rwtJourney.ts, rwtFocusTakesDiffer.ts). Any other value becomes `reason-unlisted` and is never copied. Never changes a verdict.
  */
-const J1_SUITE='open-mic-first-session';
+const SUITES=new Set(['open-mic-first-session','focus-points-session','focus-points-partial']);
 const UNLISTED='reason-unlisted';
 const set=list=>new Set(list);
 const TAKE=set(['private_evidence_destination_not_configured','private_evidence_destination_not_absolute',
@@ -30,13 +30,26 @@ const DIFFERS=new Map([
     ['a captured take lacks proven saved-input generation binding','take-binding-unproven'],
     ['the coaching step did not settle','coaching-step-did-not-settle'],
     ['later provider sends were withheld; distinct saved replies are checked in controlled CI','later-sends-withheld'],
+    ['the Focus coaching step did not settle, so there is no coaching to compare','coaching-step-did-not-settle'],
+    ['not exercised: the coaching provider was unavailable (EXTERNAL is not in the Focus scope for this row, so it stays HOLD)','coaching-provider-unavailable'],
+    ['two saved takes (the first and the Practice-again take) are needed to compare','two-saved-takes-needed'],
+    ['the Practice-again take is not a distinct saved take','repeat-not-a-distinct-take'],
+    ['no coaching witness was captured for the takes','no-coaching-witness'],
 ]);
+const {READBACK_HOLD_CAUSES}=require('./j8-receipt-mapping.cjs');
+/** The readback settles this row, so its reasons come from the readback's own verdict file, not from the receipt. */
+const RECEIVED='journey telemetry received',RECEIVED_CODES=set([...READBACK_HOLD_CAUSES,'readback-result-missing','readback-binding-missing']);
+const received=readback=>!Array.isArray(readback?.journeys)?['readback-result-missing']
+    :[...(readback.missingBindings?.length?['readback-binding-missing']:[]),...readback.journeys.filter(j=>j?.verdict==='HOLD').map(j=>named(RECEIVED_CODES,j.cause))];
 const named=(allowed,value,prefix='')=>typeof value==='string'&&allowed.has(value)?prefix+value:UNLISTED;
 const READERS=new Map([
     ['coaching prompt binding',e=>e?.reason!==undefined
         ?[named(TAKE,e.reason,['first','repeat'].includes(e.take)?e.take+':':'')]
         :['first','repeat'].filter(t=>e?.[t+'Binding']==='HOLD').map(t=>named(BINDING,e[t+'Reason'],t+':'))],
     ['coaching differs between takes',(e,detail)=>[DIFFERS.get(detail)??UNLISTED]],
+    // Each take's witness says why it has no saved pair, when that is the reason.
+    ['Focus coaching differs between takes',(e,detail)=>[DIFFERS.get(detail)??UNLISTED,...['first','repeat'].flatMap(t=>
+        String(e?.[t+'Witness']??'').startsWith('hold:')?[named(TAKE,e[t+'Witness'].slice(5),t+':')]:[])]],
     ['interrupted take coaching saved and shown in its saved review',e=>['timing','visible'].filter(c=>e?.[c+'Claim']==='HOLD')
         .map(c=>named(CLAIM,e[c+'Reason'],c+':'))],
     ['saved and displayed comparison numbers match',e=>[named(NUMERIC,e?.reason),
@@ -45,13 +58,14 @@ const READERS=new Map([
     ['"From this session" evidence',e=>[named(SIGNAL,e?.savedSignal)]],
 ]);
 /** Every code this module can publish, for the disposition's own re-check. */
-const HOLD_CODES=new Set([UNLISTED,...TAKE,...CLAIM,...NUMERIC,...SIGNAL,...DIFFERS.values(),
+const HOLD_CODES=new Set([UNLISTED,...RECEIVED_CODES,...TAKE,...CLAIM,...NUMERIC,...SIGNAL,...DIFFERS.values(),
     ...['first','repeat'].flatMap(t=>[...TAKE,...BINDING].map(v=>t+':'+v)),...['timing','visible'].flatMap(c=>[...CLAIM].map(v=>c+':'+v)),
     ...[...ELIGIBILITY].map(v=>'repeat:'+v),...[...EXCLUSION].map(v=>'repeat-excluded:'+v)]);
 
 /** The codes of one held J1 check, from its single matching receipt row; null for any other suite, check or verdict. */
-function observedHoldCodes(row,raw,suite){
-    const read=suite===J1_SUITE&&row?.verdict==='HOLD'?READERS.get(row.step):undefined;
+function observedHoldCodes(row,raw,suite,readback){
+    if(SUITES.has(suite)&&row?.verdict==='HOLD'&&row.step===RECEIVED)return [...new Set(received(readback))].slice(0,10);
+    const read=SUITES.has(suite)&&row?.verdict==='HOLD'?READERS.get(row.step):undefined;
     if(!read)return null;
     const matches=raw.filter(x=>x?.step===row.step);
     if(matches.length!==1||matches[0].verdict!=='HOLD')return null;
@@ -63,4 +77,4 @@ const publishedHoldCodes=codes=>Array.isArray(codes)&&codes.length>0&&codes.leng
 
 /** J1.e's own closed hold codes (trial-refusal-receipts.cjs). */
 const REFUSAL_HOLD_CODES=Object.freeze(['coaching-answer-unobserved','coaching-answer-unexpected-status','coaching-answer-unbound','coaching-take-unproven']);
-module.exports={HOLD_CODES,REFUSAL_HOLD_CODES,UNLISTED,observedHoldCodes,publishedHoldCodes};
+module.exports={DIFFERS,HOLD_CODES,HOLD_CODE_SUITES:SUITES,REFUSAL_HOLD_CODES,UNLISTED,observedHoldCodes,publishedHoldCodes};

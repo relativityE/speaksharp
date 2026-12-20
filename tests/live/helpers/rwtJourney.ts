@@ -28,7 +28,7 @@ import {
     coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
-import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
+import { type SaveHold, REPEAT_HOLD_MAX_MS, holdThenStop } from './rwtSaveHold';
 import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
@@ -1894,9 +1894,9 @@ export async function practiceAgainEvidence(
         onSaveTakeRecording?: () => Promise<void>;
         /** J1 option B: hold the repeated take past the 5 s save minimum before its Stop (default: Stop at once). */
         holdRepeatPastSaveMinimum?: boolean;
-        /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. It
-         *  never delays the Stop; `closesAt` is the hold's deadline. Awaited after the Stop, on every path. */
-        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number }) => Promise<void>;
+        /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. PO
+         *  12-20: the repeat keeps recording until the check settles, never past `closesAt` (45 s). Awaited after the Stop, on every path. */
+        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number; saveTakeStoppedAt: number | null }) => Promise<void>;
         /** #2055 (J3.b): open the Analytics detail in the caller's admitted document (router move, no new document). false:
          *  the detail did not open there, and the take is never started. Default (every other caller): unchanged `page.goto`. */
         openDetail?: (route: string) => Promise<boolean> } = {},
@@ -1947,6 +1947,7 @@ export async function practiceAgainEvidence(
     // named before it is attempted, and the presses that actually completed are recorded.
     let step: PracticeSaveTakeStep = 'mic_ready';
     let savedAtForGate: number | null = null;
+    let stopClickedAt: number | null = null;
     try {
         await expect(page.getByTestId('mic-status')).toContainText('Mic ready on this device', { timeout: 60_000 });
         step = 'start';
@@ -1959,7 +1960,6 @@ export async function practiceAgainEvidence(
         step = 'stop';
         // Codex P2 r4278702635: the flag is set when the CLICK resolves, inside the helper — so `stop` with the flag true
         // means the click happened and the post-Stop settle failed; false means the click itself failed.
-        let stopClickedAt: number | null = null;
         await stopBenchmarkRecording(page, `${label}-save`, undefined, () => { ev.saveTakeStopPressed = true; stopClickedAt = Date.now(); });
         onSaveTakeStopped?.();
         step = 'review';
@@ -2036,14 +2036,15 @@ export async function practiceAgainEvidence(
         return ev;
     }
     clearInterval(watch);
-    // J1.b: the side check starts with the hold and is bounded by its deadline; it is never awaited before the Stop.
+    // J1.b: the side check starts with the hold and is bounded by its deadline. The hold ends as soon as the check settles.
+    let checking = Boolean(opts.holdRepeatPastSaveMinimum && opts.duringRepeatHold && ev.repeatRecordingAt);
     const side = opts.holdRepeatPastSaveMinimum && opts.duringRepeatHold && ev.repeatRecordingAt
         ? Promise.resolve().then(() => opts.duringRepeatHold!({ savedSessionId: ev.savedSessionId,
-            closesAt: ev.repeatRecordingAt! + SAVE_MINIMUM_MS + SAVE_HOLD_BUFFER_MS })).catch(() => undefined)
+            closesAt: ev.repeatRecordingAt! + REPEAT_HOLD_MAX_MS, saveTakeStoppedAt: stopClickedAt })).catch(() => undefined).finally(() => { checking = false; })
         : Promise.resolve();
     try {
         // J1 option B: the hold clicks the validated recorder's own Stop itself; a failed hold still stops whatever is recording.
-        const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt) : null;
+        const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt, () => checking) : null;
         ev.saveHold = held?.hold ?? null;
         if (ev.saveHold && !ev.saveHold.ok) ev.reason = ev.saveHold.reason;
         try {
@@ -2195,6 +2196,8 @@ export interface CoachingShown {
     first: boolean;
     /** A "From this session" evidence line is shown, and matches the product's expected measurement. */
     evidenceShown: boolean; evidenceMatches: boolean;
+    /** Open Mic: the one measurement sentence the line shows, compared in memory with the saved signal and never written out. */
+    evidenceLine?: string | null;
     /** ONE practice action: the review's own, with no competing Progress sentence or button. */
     oneAction: boolean;
 }
@@ -2202,6 +2205,12 @@ export interface CoachingShown {
 /** Case, spacing and sentence-final punctuation do not change a phrase. */
 export const normalisePhraseText = (t: string): string =>
     t.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+(\s|$)/g, '$1').trim();
+
+/** The one "… a minute" sentence in the shown block, or null when there is none or more than one. */
+export function shownMeasurement(evidence: string): string | null {
+    const lines = evidence.split('\n').map((l) => l.trim()).filter((l) => /\ba minute\b/i.test(l));
+    return lines.length === 1 ? lines[0] : null;
+}
 
 /**
  * The saved review on the Analytics detail (G20), read from its own block. Compared in Node; only booleans leave.
@@ -2228,6 +2237,7 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, sessionId: 
         first,
         evidenceShown: /From this session/i.test(evidence),
         evidenceMatches: evidencePattern ? evidencePattern.test(evidence) : evidence !== '',
+        evidenceLine: shownMeasurement(evidence),
         oneAction: actions === 1 && competing === 0,
     };
 }
@@ -2470,7 +2480,20 @@ export function savedSignalState(read: { error: unknown; data: { next_action_sig
     return checked.value.metric === 'filler_rate' || checked.value.metric === 'wpm' ? 'saved-signal-usable' : 'saved-signal-without-a-line';
 }
 
-export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof analyticsThroughActions>>, externalCoaching = false, savedSignal?: SavedSignalState): void {
+const SAVED_COMPARATOR: Readonly<Record<string, string>> = { above_target: ', above your target', below_target: ', below your target',
+    within_target: ', within your target', above_baseline: ', above your usual', below_baseline: ', below your usual' };
+/** The saved signal's state and, when it has one to show, the exact sentence its saved metric, value and comparison must produce. */
+export interface SavedSignal { state: SavedSignalState; line: string | null }
+export function savedSignalOf(read: Parameters<typeof savedSignalState>[0]): SavedSignal {
+    const state = savedSignalState(read);
+    const checked = state === 'saved-signal-usable' ? validateNextActionSignal(read!.data!.next_action_signal) : null;
+    if (!checked?.ok) return { state, line: null };
+    const { metric, value, comparator } = checked.value;
+    const measured = metric === 'filler_rate' ? `${value.toFixed(1)} filler words` : `${Math.round(value)} words`;
+    return { state, line: `${measured} a minute${SAVED_COMPARATOR[comparator] ?? ''}.` };
+}
+
+export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof analyticsThroughActions>>, externalCoaching = false, saved?: SavedSignal): void {
     receipt.row('Analytics action', a.actionClicked && a.listed ? 'PASS' : 'FAIL',
         a.actionClicked ? (a.listed ? 'the on-screen Analytics action opened Analytics and it lists this session' : 'Analytics opened but does not list this session')
             : 'the post-save Analytics action was not shown or did not open Analytics');
@@ -2494,10 +2517,18 @@ export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof 
         const after = a.coachingAfter;
         receipt.row('saved review is the first block', a.coachingBefore.first && after.first ? 'PASS' : 'FAIL',
             after.first ? 'the saved review sits above the Progress panel' : 'the saved review is not the first block');
-        receipt.row('"From this session" evidence', after.evidenceShown && after.evidenceMatches ? 'PASS' : after.evidenceShown ? 'FAIL' : 'HOLD',
-            after.evidenceShown ? (after.evidenceMatches ? 'a product-specific measured line is shown' : 'the evidence line is not this product\'s measurement')
-                : 'no evidence line (acceptable only when no truthful persisted signal exists; reviewed by PM)',
-            { evidenceShown: after.evidenceShown, evidenceMatches: after.evidenceMatches, ...(savedSignal ? { savedSignal } : {}) });
+        // PO 12-20 (Sam's review): Open Mic's line is checked against the take's own saved signal. It passes only when it is exactly the
+        // sentence that signal produces, or when there is no line and the signal says there is none to show. An unread signal is HOLD;
+        // any disagreement is FAIL. Focus Points passes no signal: its line is the saved point results, matched by shape.
+        const state = saved?.state;
+        const agrees = after.evidenceShown ? after.evidenceMatches && (!saved || (state === 'saved-signal-usable' && after.evidenceLine === saved.line))
+            : state === 'saved-signal-without-a-line';
+        const unproven = after.evidenceShown ? after.evidenceMatches && state === 'saved-signal-unread' : state !== 'saved-signal-usable';
+        receipt.row('"From this session" evidence', agrees ? 'PASS' : unproven ? 'HOLD' : 'FAIL',
+            agrees ? (after.evidenceShown ? 'a product-specific measured line is shown' : 'no evidence line, and the take saved no measurement to show')
+                : unproven ? (after.evidenceShown ? 'an evidence line is shown, but the take\'s saved measurement was not read' : 'no evidence line, and the take\'s saved measurement was not read')
+                    : after.evidenceShown && !after.evidenceMatches ? 'the evidence line is not this product\'s measurement' : 'the evidence line and the take\'s saved measurement disagree',
+            { evidenceShown: after.evidenceShown, evidenceMatches: after.evidenceMatches, ...(state ? { savedSignal: state } : {}) });
         receipt.row('one practice action', a.coachingBefore.oneAction && after.oneAction ? 'PASS' : 'FAIL',
             after.oneAction ? 'exactly one practice action, with no competing Progress sentence or button' : 'zero or several practice actions, or a competing Progress action');
     } else if (externalCoaching) {

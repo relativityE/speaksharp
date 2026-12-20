@@ -111,7 +111,7 @@ const DIFFERS_SENTENCE_KINDS = new Map([
 ]);
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
 const G0_ROW = 'one-instance enforcement is on for this run';
-const { instanceTimeline } = require('./instance-timeline.cjs');
+const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
 const { latePoints } = require('./coaching-row-allowlist.cjs');
 const { observedHoldCodes } = require('./hold-codes.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
@@ -121,6 +121,12 @@ function observedInstanceTimeline(row, raw) {
     // The receipt carries it flat (one encoded string); any other shape is not a timeline.
     const encoded = matches.length === 1 && matches[0].verdict === row.verdict ? matches[0].evidence?.traceA : null;
     return typeof encoded === 'string' ? instanceTimeline(encoded) : null;
+}
+function observedInstanceTraceGaps(row, raw, suite) {
+    if (suite !== 'one-instance-strict' || row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    return matches.length === 1 && matches[0].verdict === row.verdict
+        ? instanceTraceGaps(matches[0].evidence, true) : null;
 }
 const G0_REFUSAL_KINDS = new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document', 'g0-refused-held-prior-login',
     'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch']);
@@ -221,7 +227,7 @@ function observedFocusArrival(row, raw, suite) {
  * A suite spanning several legs contributes its assertions once;
  * without a reviewed mapping those checks cannot prove execution of each individual leg.
  */
-function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {}) {
+function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, readback = null } = {}) {
     const notes = new Set((Array.isArray(nonGating) ? nonGating : []).filter((r) => r?.verdict === 'HOLD').map((r) => r.step));
     return rows.filter((r) => typeof r?.step === 'string' && r.step && r.step !== CLEANUP_ROW && r.step !== FENCE_CLEANUP_ROW
         && r.step !== RECEIPT_HYGIENE_ROW
@@ -246,10 +252,11 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const failureKind = observedFailureKind(r, raw);
             const focusArrival = observedFocusArrival(r, raw, suite);
             const timeline = observedInstanceTimeline(r, raw);
+            const traceGaps = observedInstanceTraceGaps(r, raw, suite);
             const late = observedLatePoints(r, raw, suite);
-            const holdCodes = observedHoldCodes(r, raw, suite);
+            const holdCodes = observedHoldCodes(r, raw, suite, readback);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(holdCodes ? { holdCodes } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }
@@ -364,7 +371,7 @@ function scoreSuite(d, suite, files, expectedSha) {
             legs.set(leg, outcome === 'FAIL' ? { outcome: 'FAIL', reason: `${reason}; then ${cleanupStop}` } : { outcome: 'HOLD', reason: `stopped: ${cleanupStop}` });
         }
     }
-    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes, assertions: observedAssertions(scoredRows, receipt.nonGating, { suite, raw: receipt.rows }),
+    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes, assertions: observedAssertions(scoredRows, receipt.nonGating, { suite, raw: receipt.rows, readback }),
         cleanup: `${owner}: ${cleanup?.verdict ?? 'missing'}${fence && fence.verdict !== 'PASS' ? `, fence ${fence.verdict}` : ''}`, stop: cleanupStop };
 }
 

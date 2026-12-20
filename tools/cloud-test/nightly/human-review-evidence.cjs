@@ -55,7 +55,7 @@ const PACKET=shape({
     scored:list(plain,60),verdicts:list(plain,30),
 });
 const EXPECTED=shape({requestSha256:hash,attemptSha256:hash,product:one('open_mic','focus_points'),configuredModel:word,outcome:one('success','failure')});
-const VERDICTS=shape({suite:word,release:word,journeys:list(shape({journeyId:word,stages:list(word,20),verdict:one('QUALIFIED','FAIL','HOLD')}),16),
+const VERDICTS=shape({suite:word,release:word,journeys:list(shape({journeyId:word,stages:list(word,20),verdict:one('QUALIFIED','FAIL','HOLD'),'cause?':code}),16),
     missingBindings:list(code,20),coachingDiagnostic:shape({release:word,verdict:one('PASS','FAIL','HOLD'),expected:EXPECTED,reasons:list(code,20)})});
 /** The receipt fields scripts/rwt-finalize-receipt.mts reads. Every other field is left out of the kept copy, so no free text is kept. */
 const META=['runScope','diagnosticSpec','diagnosticGrepSha256','diagnosticReleaseSource','fixture','fixtureKind','fixtureSha256','samePageRecovery',

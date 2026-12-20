@@ -1,6 +1,6 @@
 "use strict";
-const { instanceTimeline } = require('./instance-timeline.cjs');
-const { publishedHoldCodes } = require('./hold-codes.cjs');
+const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
+const { HOLD_CODE_SUITES, publishedHoldCodes } = require('./hold-codes.cjs');
 // Content-free failing-row diagnostics for the nightly coaching disposition (#2154 follow-up, shakeout 49002004878).
 //
 // The uploaded disposition must never carry receipt text, so it names a non-passing row only through this reviewed map:
@@ -443,10 +443,12 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             // J6 G0 (Sam, 12-18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
             const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
                 ? instanceTimeline(row?.timeline) : null;
-            // PO 12-20: why a held J1 check is on hold, fixed codes only (hold-codes.cjs), re-checked here.
-            const holdCodes = verdict === 'HOLD' && name === 'open-mic-first-session' ? publishedHoldCodes(row?.holdCodes) : null;
+            const traceGaps = name === 'one-instance-strict' && hit.leg === 'J6' && hit.id === 'enforcement-on-for-this-run'
+                && (verdict === 'FAIL' || verdict === 'HOLD') ? instanceTraceGaps(row?.traceGaps) : null;
+            // PO 12-20: why a held J1 or J3 check is on hold, fixed codes only (hold-codes.cjs), re-checked here.
+            const holdCodes = verdict === 'HOLD' && HOLD_CODE_SUITES.has(name) ? publishedHoldCodes(row?.holdCodes) : null;
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
-                ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}),
+                ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}),
                 ...(holdCodes ? { holdCodes } : {}) });
             else b.truncated += 1;
         }

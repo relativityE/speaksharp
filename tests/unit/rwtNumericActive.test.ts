@@ -205,6 +205,16 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
             : { isRegisteredBlob: false, hashMatchesSet: false, set: null });
     });
 
+    it('the saved-cue set: today\'s four files qualify only as one whole sealed set, and either changed file alone is refused', () => {
+        const current = Object.fromEntries(NUMERIC_CONSUMER_PATHS.map((p) => [p, readFileSync(resolve(__dirname, '../..', p))]));
+        const sealed = NUMERIC_SOURCE_SETS[2];
+        const isSealed = NUMERIC_CONSUMER_PATHS.every((p, i) => sha256(current[p]) === sealed.sha256[i]);
+        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'saved-cue-a812691c' : null);
+        for (const p of NUMERIC_CONSUMER_PATHS.slice(2)) {
+            expect([p, matchingNumericSet(R, blobs({ ...current, [p]: HISTORICAL_BYTES[p] }))]).toEqual([p, null]);
+        }
+    });
+
     it('no trusted SHA: the historical origin with unreadable git bytes is NOT_RUN', () => {
         const origin = { sourceSha: harness.SOURCE_SHA, servedSha: harness.SOURCE_SHA, account: { id: 'owner' } };
         expect(() => preflightActive(origin, { readBlob: unreadable })).toThrow(expect.objectContaining({ code: 'NOT_RUN' }));

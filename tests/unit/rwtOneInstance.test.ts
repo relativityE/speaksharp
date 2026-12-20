@@ -143,6 +143,20 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         for (const views of [['unknown', 'unknown'], ['ready', 'unknown'], ['checking', 'checking'], ['blocked', 'blocked']] as const) {
             expect((await captureG0Decision(settle, snapshot, async () => views)).verdict).toMatchObject({ status: 'FAIL', mode: 'REFUSED', admittedBy: null });
         }
+        // An initial timeout can latch even when all requests clear before the final drain.
+        let clock = 0;
+        let timedOut = false;
+        const phases: string[] = [];
+        const drain = async (phase: 'first' | 'final') => {
+            const drained = await settleG0Trace(() => clock < 65, 60, () => clock, async ms => { clock += ms; });
+            timedOut ||= !drained;
+            phases.push(`${phase}:${drained ? 'settled' : 'timeout'}`);
+        };
+        const timedOutThenCleared = await captureG0Decision(drain,
+            () => ({...snapshot(), complete: clock >= 65 && !timedOut}), async () => ['ready', 'ready']);
+        expect(phases).toEqual(['first:timeout', 'final:settled']);
+        expect(timedOutThenCleared.verdict).toMatchObject({status: 'FAIL', admittedBy: null});
+        expect(timedOutThenCleared.evidence.g0RefusalKind).toBe('g0-trace-incomplete');
         const strict = read('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
         const decided = strict.indexOf('await captureG0Decision('), stops = strict.indexOf("if (g0.mode !== 'STRICT_ENFORCED') return;");
         expect(decided).toBeGreaterThan(-1);

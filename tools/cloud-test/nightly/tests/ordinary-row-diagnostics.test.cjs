@@ -159,6 +159,25 @@ test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 res
         assert.deepEqual(out.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL',...(published?{kind}:{}),timeline:clean}]);
         assert.doesNotMatch(JSON.stringify(out),new RegExp(PLANTED.map(p=>p.slice(0,8)).join('|')+'|traceA|open:200'));
     }
+    const gaps = {g0FirstDrain:'timeout',g0FinalDrain:'settled',g0TraceOverflow:false,g0UnreadBodies:0,g0UnansweredOpen:0,g0UnansweredRenew:0,
+        g0UnansweredClose:0,g0UnansweredRelease:0,g0UnansweredHandoff:0};
+    for (const verdict of ['FAIL','HOLD']) {
+        const out=await run(verdict,{...gaps, unknown:PLANTED[2]});
+        assert.deepEqual(out.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict,traceGaps:gaps}]);
+        assert.doesNotMatch(JSON.stringify(out),/unknown/);
+    }
+    for (const invalid of [{g0UnreadBodies:-1},{g0UnreadBodies:1.5},{g0UnreadBodies:'1'},
+        {g0UnansweredOpen:25},{g0UnansweredOpen:24,g0UnansweredRenew:2},{g0TraceOverflow:0},
+        {g0FirstDrain:PLANTED[2]},{g0FinalDrain:null}]) {
+        const out=await run('FAIL',{...gaps,...invalid});
+        assert.equal('traceGaps' in out.diagnostics.byOwner.J6.notPassing[0],false);
+    }
+    assert.equal('diagnostics' in await run('PASS',gaps),false);
+    const projected = traceGaps => rowDiagnostics([{suite:'one-instance-strict',assertions:[
+        {assertion:g0,verdict:'FAIL',traceGaps}]}],{allowlist:ORDINARY_ROW_ALLOWLIST,dispatchSuites:DISPATCHES.find(d=>d.id==='J6').suites})
+        .byOwner.J6.notPassing[0];
+    assert.equal('traceGaps' in projected({...gaps, unknown:PLANTED[2]}),false);
+    assert.equal('traceGaps' in projected({...gaps, g0UnreadBodies:null}),false);
     // NOT_SET (HOLD) publishes the timeline without a class; one malformed step drops the whole timeline; PASS publishes nothing.
     assert.deepEqual((await run('HOLD',{traceA:trace})).diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'HOLD',timeline:clean}]);
     // J6 (run 50514741032): a HOLD names which of G0's own waits ran out, from the closed set only; never on a FAIL or PASS, never on another row.

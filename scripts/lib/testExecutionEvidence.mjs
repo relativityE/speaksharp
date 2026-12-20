@@ -151,7 +151,7 @@ const rwtRepeatAudioFixture = Object.freeze({
   fixtureFile:'tests/fixtures/rwt/focus_points_partial_repeat_tts.wav', testFile:'tests/unit/rwtRepeatAudioFixtureExecution2039.test.ts', protocol:'rwt-repeat-audio',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'db886f51ddf44f5ed9f2d6a495fb86779332e8fedfa16008b393df6205bf50e9',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'94d05cbfc64ecbd963974c2dd7bae5da8543c9773fa982e8d23bcf00a6cb6c00'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'bdb43507f9761baa07d6b0447df4113a5bd3f5f57eaf6be0076ee8a228b39948'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'ee390ebda4ffde7f985b6e551e9b81f55c844f046f6856960167a6d88dba04ca'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'bdb43507f9761baa07d6b0447df4113a5bd3f5f57eaf6be0076ee8a228b39948'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
 });
 export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
   : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture

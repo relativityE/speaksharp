@@ -334,6 +334,18 @@ function readbackEvidence(stdout, status) {
         stages_declared: o.stages_declared, attempts_declared: o.attempts_declared };
 }
 
+/**
+ * PO 12-20: why a held readback (exit 1) did not qualify, as one fixed label from its own evidence line, or null. The line itself,
+ * its reasons and its ids are never carried on. Diagnostic only: a held readback stays held.
+ */
+function readbackHoldCause(stdout, status, { release, journeyId }) {
+    const o = status === 1 ? oneLine(stdout, EVIDENCE_PREFIX) : null;
+    if (!o || o.gate !== 'TELEMETRY-READBACK-COMPLETENESS' || o.verdict !== 'HOLD' || o.release_sha !== release || o.journey_id !== journeyId) return null;
+    if (typeof o.boot_id !== 'string' || !o.boot_id) return 'readback-journey-not-identified';
+    if (Array.isArray(o.missing) && o.missing.length > 0) return 'readback-events-missing';
+    return Array.isArray(o.stage_reasons) && o.stage_reasons.length > 0 ? 'readback-stage-unproven' : null;
+}
+
 /** A promise bounded by `ms`: past it, `onTimeout()` is the answer. */
 async function bounded(promise, ms, onTimeout) {
     let timer;
@@ -400,7 +412,8 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
             // Sam on 586d50fb: the entry must know, so teardown leaves the account for protected recovery.
             if (r?.unconfirmed === true) return { status: 1, evidence: null, unconfirmed: true };
             const status = typeof r?.status === 'number' ? r.status : 1;
-            return { status, evidence: readbackEvidence(r?.stdout ?? '', status) };
+            const cause = readbackHoldCause(r?.stdout ?? '', status, { release, journeyId });
+            return { status, evidence: readbackEvidence(r?.stdout ?? '', status), ...(cause ? { cause } : {}) };
         },
         async coaching({ journeyId, expectation, release }) {
             if (!SHA.test(String(release)) || !ID.test(String(journeyId)) || !expectation || typeof expectation !== 'object') return null;

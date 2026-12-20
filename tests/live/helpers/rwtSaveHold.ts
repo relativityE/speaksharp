@@ -13,6 +13,8 @@ import type { Page } from '@playwright/test';
 
 export const SAVE_MINIMUM_MS = 5_000;
 export const SAVE_HOLD_BUFFER_MS = 1_500;
+/** PO 12-20 (J1.b): the longest the repeat records while the earlier take's coaching is still being saved. */
+export const REPEAT_HOLD_MAX_MS = 45_000;
 export const RECORDER_BAR_SELECTOR = '[data-testid="recorder-bar"]';
 export const RECORDER_STOP_SELECTOR = '[data-testid="recorder-stop"]';
 const PIN = '__SS_SAVE_HOLD_BAR__';
@@ -52,8 +54,12 @@ export interface SaveHoldDeps {
     sleep: (ms: number) => Promise<void>;
 }
 
-/** The hold and its Stop, over injectable seams (tested with a fake clock). Clicks Stop only after a full, validated hold. */
-export async function holdThenStopWith(deps: SaveHoldDeps, recordingAt: number, pollMs = 250): Promise<{ hold: SaveHold; clicked: boolean }> {
+/**
+ * The hold and its Stop, over injectable seams (tested with a fake clock). Clicks Stop only after a full, validated hold.
+ * `waiting` (J1.b) keeps a full hold recording while it answers true, never past `REPEAT_HOLD_MAX_MS`; the recorder is still
+ * validated on every poll.
+ */
+export async function holdThenStopWith(deps: SaveHoldDeps, recordingAt: number, pollMs = 250, waiting: () => boolean = () => false): Promise<{ hold: SaveHold; clicked: boolean }> {
     const polls: SaveHoldPoll[] = [];
     if ((await deps.pin().catch(() => null)) !== true) {
         return { hold: { ok: false, heldMs: 0, reason: 'the recording was never observed during the hold' }, clicked: false };
@@ -67,8 +73,9 @@ export async function holdThenStopWith(deps: SaveHoldDeps, recordingAt: number, 
         // Codex P2 on a1e49105: decide from the RECORDED poll time, never a second clock read, so the loop only exits on a
         // poll that itself was taken at or after the deadline.
         const left = target - t;
-        if (left <= 0) break;
-        await deps.sleep(Math.min(pollMs, left));
+        const most = recordingAt + REPEAT_HOLD_MAX_MS - t;
+        if (left <= 0 && (most <= 0 || !waiting())) break;
+        await deps.sleep(Math.min(pollMs, left > 0 ? left : most));
     }
     const hold = saveHoldVerdict(recordingAt, polls);
     if (!hold.ok) return { hold, clicked: false };
@@ -106,6 +113,6 @@ export function pageSaveHoldDeps(page: Page): SaveHoldDeps {
 }
 
 /** Holds the live take past the save minimum and, only then, clicks the pinned recorder's own Stop. */
-export function holdThenStop(page: Page, recordingAt: number): Promise<{ hold: SaveHold; clicked: boolean }> {
-    return holdThenStopWith(pageSaveHoldDeps(page), recordingAt);
+export function holdThenStop(page: Page, recordingAt: number, waiting?: () => boolean): Promise<{ hold: SaveHold; clicked: boolean }> {
+    return holdThenStopWith(pageSaveHoldDeps(page), recordingAt, 250, waiting);
 }

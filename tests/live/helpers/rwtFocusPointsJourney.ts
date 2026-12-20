@@ -1643,6 +1643,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const markerSupport = switchSavingOff ? (pageMarkers ?? []) : points.slice(1).map((label) => labelHeardIn(label, openMicBefore.transcript));
 
                 // 2. Products → Focus Points, the fixture's four points, then a short take that hears only point 1.
+                // Leaving /session aborts this take's own coaching request, so let every sent request reach its bounded end first
+                // (nightly 50645721442). Nothing is sent or retried.
+                await generations.settle();
                 await openProduct('focus-points');
                 await page.getByTestId('objective-setup-dialog').waitFor({ state: 'visible', timeout: 30_000 }).catch(() => undefined);
                 await page.getByTestId('objective-goal-select').selectOption('other');

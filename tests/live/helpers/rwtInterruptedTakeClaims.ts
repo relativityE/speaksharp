@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { classifyTarget, sha256Hex, type SavedRead } from './rwtLateCoaching';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 import { routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
+import { REPEAT_HOLD_MAX_MS, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS } from './rwtSaveHold';
 
 /**
  * #2055 ONE APP INSTANCE PER USER — J1's interrupted (save) take is proven by TWO distinct claims (Sam, #2106):
@@ -79,6 +80,20 @@ export async function interruptedTimingClaim(o: {
         if (left > 0) await sleep(Math.min(o.pollMs ?? TIMING_POLL_MS, left));
     }
     return hold(last);
+}
+
+/**
+ * PO 12-20 (J1.b): the longer hold must never hide a slow save, so the row reports it. `coachingSavedWithinMs` is from the save
+ * take's Stop to the first account read that held its coaching: an upper bound, since reads start with the repeat and are a
+ * second apart. `observedBeforeShortStop`: was it OBSERVED by the time the earlier, shorter hold (6.5 s)
+ * ended? False is not proof that it was unsaved then, only that no read had shown it yet. Null = never seen.
+ */
+export function coachingSaveTiming(o: { timing: TimingObservation; settledAt: number; stoppedAt: number | null; closesAt: number }): {
+    coachingSavedWithinMs: number | null; observedBeforeShortStop: boolean | null;
+} {
+    if (o.timing.claim.verdict !== 'PASS' || !o.timing.pair) return { coachingSavedWithinMs: null, observedBeforeShortStop: null };
+    return { coachingSavedWithinMs: o.stoppedAt === null ? null : Math.max(0, o.settledAt - o.stoppedAt),
+        observedBeforeShortStop: o.settledAt <= o.closesAt - REPEAT_HOLD_MAX_MS + SAVE_MINIMUM_MS + SAVE_HOLD_BUFFER_MS };
 }
 
 /** In-page, one DOM snapshot: the exact Open Mic card's shown pair and the detail's transcript presentation. Never throws. */

@@ -237,7 +237,7 @@ function renderHostedNightlySummary(report){
         ...(trial?.attempted&&trial.crossing==='NOT RUN'?['- Browser run attempted; expiry crossing did not qualify.']:[]),
         ...(trial?.cleanup==='FAIL'?[`- Cleanup failure phase: ${cleanupPhase(trial.cleanupFailurePhase)}`]:[]),
         ...(trial?.observedCopy&&trial.subscribeBeforeWall==='FAIL'?[`- Observed copy: “${trial.observedCopy}”`]:[]),
-        ...(report.supplemental?.closedTabRetention?['','### J5.c — isolated checks on the disposable stack (separate evidence; the J5.c row is not changed)',
+        ...(report.supplemental?.closedTabRetention?['','### J5.c — isolated checks on the disposable stack (they complete J5.c only when its live checks and cleanup all pass)',
             ...report.supplemental.closedTabRetention.map(c=>`- ${RETENTION_LABEL[c.check]??'Unknown check'}: ${c.outcome}`),
             '- Not exercised: one-instance enforcement off, and the expiry schedule itself (the job was run directly).']:[])].join('\n');
 }
