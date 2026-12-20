@@ -1,0 +1,1848 @@
+name: "CI - Test Audit"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # Domain and U3 used to run on PRs to any branch; core CI and SCA still select main below.
+    # Ready runs the full lane for an untested draft, or verifies exact prior engineering without rerunning it.
+    # Both paths still require current review and the same protected report.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # #1501 — the merge queue tests the exact candidate tree (latest `main` + the queued PR) on this event.
+  # It carries no `pull_request` object, so every step below that reads one falls back explicitly.
+  merge_group:
+    types: [checks_requested]
+  # #1573 (Browser PM 6067238534): review activity NO LONGER runs this workflow. It forced the full lane and,
+  # sharing `ci-<PR>` with cancel-in-progress, cancelled and rebuilt the same candidate on every finding. Review
+  # transitions now run `review-qualification.yml`, which re-reads live review state and reuses this workflow's
+  # exact-head evidence without re-running tests; merges still pass `scripts/pre-merge-gate.mjs`.
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: 'Run the complete merge-candidate lane'
+        type: boolean
+        required: false
+        default: true
+      pr:
+        description: 'Optional U3 evidence PR number; use only with reviewed_sha'
+        required: false
+        type: string
+      reviewed_sha:
+        description: 'Optional exact U3 reviewed head SHA; use only with pr'
+        required: false
+        type: string
+
+# A pull request's newer push cancels its older run. Each push to main gets its own group keyed on its commit, so a
+# later merge never cancels main's run (a release needs main's own run at that commit to pass).
+concurrency:
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '') && format('u3-{0}-{1}', inputs.pr, inputs.reviewed_sha)) || github.ref }}
+  cancel-in-progress: true
+
+env:
+  VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+  VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+
+jobs:
+  # Replaces the ~79s serial `prepare` barrier. Runs no install (node is preinstalled on the runner)
+  # and only classifies the change. scripts/ci-change-scope.mjs is unit-tested and FAILS SAFE: any
+  # control path (CI, deps, build/test config, migrations) or unrecognised path selects the full lane,
+  # as does any push, any force_full dispatch, any non-draft PR, and any unresolvable diff.
+  scope:
+    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    name: scope
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    outputs:
+      full_required: ${{ steps.classify.outputs.full_required }}
+      base_only_proof: ${{ steps.base_only.outputs.proof }}
+      docs_lane: ${{ steps.classify.outputs.docs_lane }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      frontend_changed: ${{ steps.classify.outputs.frontend_changed }}
+      edge_changed: ${{ steps.classify.outputs.edge_changed }}
+      e2e_required: ${{ steps.classify.outputs.e2e_required }}
+      j1d_smoke_required: ${{ steps.smoke_scope.outputs.required }}
+      comparison_base: ${{ steps.smoke_scope.outputs.base }}
+      comparison_head: ${{ steps.smoke_scope.outputs.head }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # #1258 release-docs currency on REAL history, PR mode (PO 2026-12-04, P8): staleness only WARNS here, however
+      # far behind, and says the next frontend or Edge release will block; the block itself is in production-release.yml.
+      # A pull request counts its own prospective squash on the live base. Runs before any unchanged-tree evidence
+      # reuse below, because the docs can age without a tree change. Integrity still fails closed: a missing baseline,
+      # broken ancestry or unresolvable origin/main is an error, never a pass.
+      # Only when the baseline is not an ancestor: it may be carried across ONE owner-approved, verified identical-tree
+      # squash (#1920 receipt). On the forced push itself the trusted predecessor verifier decides; later, the owner's
+      # exact approval plus that push's green verified-squash audit. Anything else still fails.
+      - name: Check release-docs currency
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
+        run: node scripts/check-docs-currency.mjs --mode=pr
+
+      - name: Bind disposable smoke scope and quality comparison to this checkout
+        id: smoke_scope
+        env:
+          TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TEST_EFFICACY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
+          SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync, writeFileSync } from 'node:fs';
+          import { resolveCiComparison } from './scripts/lib/testExecutionEvidence.mjs';
+          import { smokeAffected } from './scripts/j1d-smoke/smokeEvidence.mjs';
+          const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
+          const { resolveVerifiedSquashComparison } = await import('./scripts/lib/ciManualSquashComparison.mjs');
+          const {base,head} = await resolveVerifiedSquashComparison(process.cwd()) ?? resolveCiComparison(process.cwd());
+          // Keep BOTH sides of a rename; downstream scope classifier reads one path per line.
+          const changed = git('diff','--no-renames','--name-only','-z',base,head).split('\0').filter(Boolean);
+          if (changed.some(file => /[\r\n]/.test(file))) throw new Error('Unsafe CI comparison path');
+          writeFileSync(`${process.env.RUNNER_TEMP}/changed.txt`, changed.join('\n') + '\n');
+          appendFileSync(process.env.GITHUB_OUTPUT,`base=${base}\nhead=${head}\nrequired=${smokeAffected(changed)}\n`);
+          NODE
+
+      - name: Verify exact prior full evidence for an unchanged-tree base refresh
+        id: base_only
+        if: github.event_name == 'pull_request' && (github.event.action == 'synchronize' || github.event.action == 'ready_for_review') && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          READ_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciReadyReuseRun.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
+            echo 'Keep full CI: reuse verifier differs from the protected base.'
+            exit 0
+          fi
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          import { downloadPriorCiOrigin, verifyBaseOnlyEngineering } from './scripts/lib/ciBaseOnlyEvidence.mjs';
+          import { applyEnforcementToReceipt, buildReviewReceipt, readPullRequest, readReviewThreadResolutionEnforcement } from './scripts/collect-review-qualification.mjs';
+          const env = process.env;
+          const read = async path => {
+            const response = await fetch('https://api.github.com' + path, { redirect:'error', signal:AbortSignal.timeout(7000),
+              headers:{ authorization:`Bearer ${env.READ_TOKEN}`, accept:'application/vnd.github+json' } });
+            if (!response.ok) throw new Error('Cannot verify GitHub evidence');
+            return response.json();
+          };
+          const result = await verifyBaseOnlyEngineering({ root:process.cwd(), repository:env.GITHUB_REPOSITORY,
+            eventName:env.GITHUB_EVENT_NAME, event:JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')), checkoutHead:env.GITHUB_SHA,
+            currentRunId:Number(env.GITHUB_RUN_ID), read,
+            readArtifact:({artifactId,digest})=>downloadPriorCiOrigin({artifactId,digest,token:env.READ_TOKEN}) });
+          console.log(result.eligible ? 'Verified unchanged-tree prior CI evidence.' : `Keep full CI: ${result.reason}`);
+          if (result.eligible && result.kind === 'verified-ready-engineering-reuse') {
+            // Ready itself triggers review. The review job below must qualify it independently;
+            // a review still running here is not a reason to discard already tested engineering.
+            const proof = JSON.stringify({...result,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT});
+            writeFileSync(`${env.RUNNER_TEMP}/base-only-evidence.json`, proof + '\n', {flag:'wx'});
+            appendFileSync(env.GITHUB_OUTPUT, `proof=${proof}\n`);
+          } else if (result.eligible) {
+            let currentReview;
+            try {
+              const pull = await readPullRequest({repository:result.repository,number:result.pr,token:env.READ_TOKEN});
+              if (pull.state === 'OPEN' && pull.baseRefName === 'main' && pull.number === result.pr
+                && pull.baseRepository?.nameWithOwner === result.repository) {
+                const receipt = buildReviewReceipt({pullRequest:pull,expectedHeadSha:result.target.head});
+                currentReview = applyEnforcementToReceipt(receipt,await readReviewThreadResolutionEnforcement({
+                  repository:result.repository,branch:pull.baseRefName,token:env.READ_TOKEN}));
+              }
+            } catch {
+              console.log('Keep full CI: live review state unavailable.');
+            }
+            if (currentReview?.qualified !== true || currentReview.currentSha !== result.target.head || currentReview.baseSha !== result.target.base) {
+              console.log('Keep full CI: current review does not qualify.');
+              process.exit(0);
+            }
+            const proof = JSON.stringify({...result,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT,
+              reviewHead:currentReview.currentSha,reviewBase:currentReview.baseSha});
+            writeFileSync(`${env.RUNNER_TEMP}/base-only-evidence.json`, proof + '\n', {flag:'wx'});
+            appendFileSync(env.GITHUB_OUTPUT, `proof=${proof}\n`);
+          }
+          NODE
+
+      - name: Upload base refresh evidence (not a current execution receipt)
+        if: steps.base_only.outputs.proof != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: verified-base-only-evidence
+          path: ${{ runner.temp }}/base-only-evidence.json
+          if-no-files-found: error
+
+      # #1837 docs lane (drafts only): a DRAFT PR that changes only docs-lane Markdown is a CANDIDATE. It takes
+      # the docs lane only if the guard below shows, on this checkout, that no job the docs lane skips reads a
+      # changed file. A candidate the guard does not confirm (including any guard error) stays on the affected
+      # draft lane. A non-draft PR is a merge candidate and always takes the full lane, docs-only or not.
+      - name: Detect Docs Lane Candidate
+        id: candidate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
+          FORCE_FULL: ${{ steps.smoke_scope.outputs.required == 'true' || github.event.inputs.force_full || false }}
+        run: node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
+
+      - name: Setup Environment (docs-lane guard)
+        if: steps.candidate.outputs.docs_lane_candidate == 'true'
+        uses: ./.github/actions/setup-environment
+        with:
+          install-native-deps: 'false'
+          install-playwright: 'false'
+
+      - name: Check No Skipped Job Names The Changed Files (Static)
+        id: docs_guard
+        if: steps.candidate.outputs.docs_lane_candidate == 'true'
+        shell: bash
+        run: |
+          set -uo pipefail
+          if node scripts/ci-docs-lane-guard.mjs "$RUNNER_TEMP/changed.txt"; then
+            echo "confirmed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::docs-lane guard did not confirm this change; taking the affected draft lane"
+            echo "confirmed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify Change
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
+          FORCE_FULL: ${{ steps.smoke_scope.outputs.required == 'true' || github.event.inputs.force_full || false }}
+          DOCS_LANE_CONFIRMED: ${{ steps.docs_guard.outputs.confirmed == 'true' }}
+        run: node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
+
+  # ---- Affected draft lane (NEW, non-required names; drafts cannot merge) ------------------------
+  draft-checks:
+    name: draft-checks
+    needs: scope
+    if: needs.scope.outputs.full_required != 'true' && needs.scope.outputs.docs_lane != 'true'
+    permissions:
+      actions: read # earlier runs' per-test receipts (Affected Unit Tests)
+      contents: read
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          # Every draft runs the affected unit tests, docs-only included, and some of them load canvas/sharp.
+          install-native-deps: 'true'
+          install-playwright: ${{ needs.scope.outputs.e2e_required }}
+
+      - name: Validate Environment Variables
+        run: node scripts/validate-env.mjs
+
+      - name: Diff Check
+        run: git diff --check ${{ github.event.pull_request.base.sha }}...HEAD
+
+      - name: Typecheck
+        if: needs.scope.outputs.docs_only != 'true'
+        run: pnpm typecheck
+
+      - name: Collect Changed Files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only --diff-filter=ACMR ${{ github.event.pull_request.base.sha }}...HEAD \
+            | grep -E '\.(js|jsx|ts|tsx)$' > "$RUNNER_TEMP/changed-code.txt" || true
+          echo "changed code=$(wc -l < "$RUNNER_TEMP/changed-code.txt")"
+
+      - name: Lint Changed Files
+        if: needs.scope.outputs.docs_only != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -s "$RUNNER_TEMP/changed-code.txt" ]]; then
+            xargs pnpm exec eslint --max-warnings 0 < "$RUNNER_TEMP/changed-code.txt"
+          else
+            echo "No JS/TS files changed."
+          fi
+
+      - name: Documentation Contracts
+        if: needs.scope.outputs.docs_only == 'true'
+        run: |
+          pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false \
+            tests/config/documentationContract.test.ts tests/deps/docs-integrity.test.js \
+            tests/release/tester-instructions.test.ts
+
+      # Draft feedback only (merge candidates run the complete suite in the full lane). `vitest related` saw only
+      # tests that IMPORT a changed file, and a docs-only draft ran only the three documentation contracts; tests
+      # that read changed files at run time (workflow, doc, migration and cloud-test contracts, repository scans,
+      # scripts run with spawn) were skipped. scripts/ci-draft-affected-tests.mjs also selects those, for every
+      # draft, and writes FULL (whole suite) when a file every test loads changes or when it cannot decide.
+      #
+      # #8 pilot: a few named tests may be covered by their own pass in an earlier successful draft run of this pull
+      # request, only while nothing they depend on changed (receiptRefusal). Everything else runs as before.
+      - name: Affected Unit Tests
+        shell: bash
+        env:
+          VITEST_MAX_FORKS: '2'
+          GH_TOKEN: ${{ github.token }}
+          PILOT_PR: ${{ github.event.pull_request.number }}
+          PILOT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          token="$GH_TOKEN"; unset GH_TOKEN # for the receipt lookup only, never the tests
+          git diff --no-renames --name-only ${{ github.event.pull_request.base.sha }}...HEAD > "$RUNNER_TEMP/changed-all.txt"
+          node scripts/ci-draft-affected-tests.mjs "$RUNNER_TEMP/changed-all.txt" "$RUNNER_TEMP/affected-tests.txt"
+          if [[ "$(head -n 1 "$RUNNER_TEMP/affected-tests.txt")" == "FULL" ]]; then
+            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false
+          elif [[ -s "$RUNNER_TEMP/affected-tests.txt" ]]; then
+            GH_TOKEN="$token" bash scripts/ci/draft-test-reuse.sh ci.yml "$RUNNER_TEMP/affected-tests.txt"
+            [[ -s "$RUNNER_TEMP/affected-tests.txt" ]] || { echo "Every affected test was handled above."; exit 0; }
+            mapfile -t files < "$RUNNER_TEMP/affected-tests.txt"
+            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false --passWithNoTests "${files[@]}"
+          else
+            echo "No unit test can be affected by this change."
+          fi
+
+      - name: Keep this run's per-test receipts
+        uses: actions/upload-artifact@v6
+        with:
+          name: draft-test-receipts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/draft-receipts-fresh/*.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Build (frontend/e2e-affecting changes only)
+        if: needs.scope.outputs.frontend_changed == 'true' || needs.scope.outputs.e2e_required == 'true'
+        run: pnpm ci:build
+
+      - name: Setup Deno (Edge and billing qualification)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Edge Tests
+        if: needs.scope.outputs.edge_changed == 'true'
+        run: pnpm test:edge
+
+      # #1294 — the weekly billing qualification's executable proof: the REAL stripe-webhook handler driven
+      # against an ephemeral migrated PGlite DB with a fake Stripe (asserts lifecycle entitlement + request
+      # shapes/ordering + fail-closed). Runs every CI so the canary-critical logic is proven at exact head.
+      - name: Billing Qualification Contract (Deno + PGlite)
+        run: pnpm test:billing-qualification
+
+      - name: Browser Infrastructure Probe
+        if: needs.scope.outputs.e2e_required == 'true'
+        env:
+          STT_ENGINE: mock
+        run: pnpm exec playwright test --config=playwright.config.ts --project=infra-probe
+
+  # #1311 prefetch experiment: download the COMPLETE Canvas/Sharp + Playwright apt dependency bundle ONCE
+  # (from the standard Ubuntu archive, not the degraded Azure primary), so every unit/e2e shard installs
+  # locally with mirror downloads DISABLED — eliminating the per-shard apt stall at restored 4-wide.
+  deps-prep:
+    name: deps-prep
+    needs: scope
+    # #1837: the docs lane runs the complete unit suite too, so it needs the shards' apt bundle.
+    if: (always() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          # node+pnpm only; the prefetch script installs the workspace with --ignore-scripts (Playwright CLI
+          # for the --dry-run manifest, WITHOUT building native canvas — whose apt deps we haven't installed).
+          install-dependencies: 'false'
+          install-native-deps: 'false'
+          install-playwright: 'false'
+          apt-bundle: 'false'
+      # #1311 durability: capture the runtime runner image version so the bundle cache is keyed by it.
+      # Without this, a GitHub image rollout leaves deps-prep restoring a stale-image bundle under an
+      # unchanged key -> the (retained) image-compatibility gate then fails every shard indefinitely.
+      - name: Capture runner image version
+        id: img
+        shell: bash
+        run: |
+          [ -n "${ImageVersion:-}" ] || { echo "::error::ImageVersion empty — cannot version the bundle cache"; exit 1; }
+          echo "version=${ImageOS:-unknown}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+      - name: Cache prefetched apt bundle
+        id: apt-bundle-cache
+        uses: actions/cache@v4
+        with:
+          path: apt-bundle
+          # Exact key: OS + arch + RUNTIME IMAGE VERSION + Ubuntu release + lockfile(Playwright version) +
+          # prefetch source(manifest). An image bump changes the key -> cache miss -> fresh prefetch on the
+          # matching image. NO restore-keys — a partial/foreign/stale-image bundle must never be restored
+          # (shards additionally fail closed on checksum + exact image-compatibility).
+          key: apt-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.img.outputs.version }}-noble-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('scripts/ci/apt-prefetch.sh') }}
+      - name: Prefetch apt dependency bundle (download-only, one retry)
+        if: steps.apt-bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/ci/apt-prefetch.sh apt-bundle
+      - name: Upload apt dependency bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: apt-deps-bundle
+          path: apt-bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  unit-shard:
+    name: unit-shard-${{ matrix.shard }}
+    # #8: no deps-prep. The canvas-sharp apt packages are build headers for canvas's node-gyp fallback only; canvas 3
+    # installs its prebuilt binary (bundled cairo/pango, libc-only links), as the build and quality jobs already show
+    # by installing the same lockfile with no apt step. Waiting on the bundle cost every PR run ~35 s plus the install.
+    needs: [scope]
+    if: (always() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    # #1311 job-level backstop: bounds a stalled setup phase well above the 300s apt timeout but far
+    # below GitHub's 6h default, so a hang fast-fails instead of zombie-running.
+    timeout-minutes: 20
+    env:
+      # Must equal the length of matrix.shard below (tests/unit/ciUnitShardCount.test.js). Read by the shard command
+      # here and by the partition check, hint refresh and coverage merge in unit-coverage-merge.
+      UNIT_SHARDS: '8'
+    strategy:
+      fail-fast: false
+      # #1311: established 4-wide/default concurrency. Containment is the 300s fail-closed apt bounds +
+      # the 20-min job backstop above — NOT a throttle. (A 2-wide throttle was trialed and dropped: one
+      # green run neither proved contention nor justified a permanent ~60% CI-time cost.)
+      # 8 shards, not 4: each shard's wall time follows its runner, and about one runner in four is 1.3-1.6x
+      # slower on identical files. With 4 shards that slow runner set the whole unit stage (12-13 min vs 8.5).
+      # Halving each shard's work halves what a slow runner can add, so the unit stage ends inside the e2e stage.
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          # The #1258 currency guard measures the DISTANCE from the recorded baseline commit to HEAD.
+          # A depth-1 checkout does not contain the baseline object, so the guard fails on the checkout
+          # shape rather than on staleness — a false red that hides the real signal.
+          fetch-depth: 0
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-native-deps: 'false'
+          install-playwright: 'false'
+
+      # #8: fail before any test if canvas is not the prebuilt binary. jsdom drops canvas silently when it can't load,
+      # so a passing suite alone would not show it. The prebuilt resolves cairo/pango from its own build/Release.
+      - name: Verify Canvas Prebuilt Binary Loads
+        run: |
+          node <<'JS'
+          const fs = require('fs');
+          const path = require('path');
+          const { execFileSync } = require('child_process');
+          const fail = (msg) => { console.log(`::error::${msg}`); process.exit(1); };
+          const c = require('canvas').createCanvas(8, 8);
+          c.getContext('2d').fillRect(0, 0, 8, 8);
+          if (!c.toBuffer('image/png').length) fail('canvas rendered an empty PNG');
+          // The addon Node actually loaded for `canvas`, canonicalized, not a guessed node_modules spelling.
+          const loaded = Object.keys(require.cache).filter((k) => k.endsWith(`${path.sep}canvas.node`));
+          if (loaded.length !== 1) fail(`expected one loaded canvas.node, found ${loaded.length}`);
+          const addon = fs.realpathSync(loaded[0]);
+          const release = path.dirname(addon);
+          const ldd = execFileSync('ldd', [addon], { encoding: 'utf8' });
+          console.log(`addon: ${addon}`);
+          for (const lib of ['libcairo.so.2', 'libpango-1.0.so.0']) {
+            const m = ldd.match(new RegExp(`^\\s*${lib.replace(/\./g, '\\.')} => (\\S+) \\(`, 'm'));
+            if (!m) fail(`${lib} is missing or unresolved in ldd of ${addon}`);
+            const target = fs.realpathSync(m[1]);
+            console.log(`${lib} -> ${target}`);
+            if (path.dirname(target) !== release) fail(`${lib} resolves to ${target}, not the prebuilt ${release}`);
+          }
+          JS
+
+      # #2034 diagnostic, shard 3 only and observation only: sample host CPU/memory pressure every 5 s while the
+      # shard runs, and (via VITEST_DIAG_DIR below) record worker/main event-loop stalls, onTaskUpdate RPC timing and
+      # coverage hand-off timing. Shard composition, tests, timeouts and pass/fail are unchanged.
+      - name: Start Shard-3 Host Pressure Sampler (#2034)
+        if: matrix.shard == 3
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag-2034"
+          nohup bash scripts/diagnostics/host-pressure-sampler.sh "$RUNNER_TEMP/diag-2034/host.log" > /dev/null 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/diag-2034/sampler.pid"
+
+      - name: Run Unit Shard Execution
+        env:
+          # #1837: measured, not assumed. A third fork (run 43342354890) raised per-file cost by ~55% and left the
+          # summed shard wall time unchanged (37:47 vs 37:18 at two forks), so the shards are CPU-bound at two.
+          VITEST_MAX_FORKS: '2'
+          # #2034 diagnostic: set on shard 3 only; empty (inert) on the other shards.
+          VITEST_DIAG_DIR: ${{ matrix.shard == 3 && format('{0}/diag-2034', runner.temp) || '' }}
+        run: pnpm ci:unit:shard ${{ matrix.shard }} "$UNIT_SHARDS"
+
+      - name: Rename Unit Metrics
+        if: always()
+        run: |
+          mv unit-metrics.json artifacts/coverage/shard-${{ matrix.shard }}/unit-metrics.json || true
+          # #1837: the files this shard executed, for the partition check in unit-coverage-merge.
+          mv unit-file-timings.json artifacts/coverage/shard-${{ matrix.shard }}/unit-file-timings.json || true
+
+      - name: Upload Unit Artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: unit-artifacts-${{ matrix.shard }}
+          path: artifacts/coverage
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: warn
+
+      - name: Stop Shard-3 Host Pressure Sampler (#2034)
+        if: always() && matrix.shard == 3
+        run: |
+          pid_file="$RUNNER_TEMP/diag-2034/sampler.pid"
+          if [ ! -f "$pid_file" ]; then
+            echo "::notice::#2034 sampler was not started"
+          elif ! kill "$(cat "$pid_file")" 2>/dev/null; then
+            echo "::notice::#2034 sampler had already exited"
+          fi
+
+      - name: Upload Shard-3 Diagnostics (#2034)
+        if: always() && matrix.shard == 3
+        uses: actions/upload-artifact@v6
+        with:
+          name: diagnostics-2034-shard-3
+          path: ${{ runner.temp }}/diag-2034
+          retention-days: 7
+          if-no-files-found: warn
+
+  # Run the unchanged quality gate alongside unit shards, not on their critical-path tail.
+  quality:
+    name: quality
+    needs: scope
+    if: (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true') && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-native-deps: 'false'
+          install-playwright: 'false'
+
+      # CI-PERF: the bounded ESLint batches run up to 3 at once here (each about 1.7 GB peak; the runner has 16 GB).
+      # Same batches, same rules, same output; any failed batch fails the gate (scripts/lint-in-bounded-batches.mjs).
+      - name: Code Quality Gate
+        env:
+          LINT_CONCURRENCY: '3'
+        run: pnpm quality
+
+  unit-coverage-merge:
+    name: unit-coverage-merge
+    needs: [scope, unit-shard, quality]
+    if: (always() && !cancelled() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    env:
+      # The unit-shard matrix size: every expected shard must be present (merge-coverage.mjs, ci-unit-partition-check.mjs).
+      UNIT_SHARDS: '8'
+    steps:
+      - name: Require Upstream Success
+        env:
+          UNIT_RESULT: ${{ needs.unit-shard.result }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$QUALITY_RESULT" != "success" ]]; then
+            echo "::error::quality did not pass; refusing coverage qualification"
+            exit 1
+          fi
+          if [[ "$UNIT_RESULT" == "skipped" || "$UNIT_RESULT" == "cancelled" ]]; then
+            echo "::error::unit-shard was skipped or cancelled; skipping coverage merge"
+            exit 1
+          fi
+          if [[ "$UNIT_RESULT" == "failure" ]]; then
+            echo "::error::unit-shard failed; skipping coverage merge to fail pipeline properly"
+            exit 1
+          fi
+
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-native-deps: 'false'
+          install-playwright: 'false'
+
+      - name: Download Artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts/coverage
+          pattern: 'unit-artifacts-*'
+          merge-multiple: true
+
+      # #1837: shards are partitioned by measured duration, so prove the partition, not just the shards.
+      # Every file Vitest discovers at this commit must have executed in exactly one shard (fail closed).
+      - name: Verify Every Unit Test File Executed Exactly Once
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm exec vitest list --filesOnly --config frontend/vitest.config.mjs --json="$RUNNER_TEMP/unit-discovered.json" > /dev/null
+          node scripts/ci-unit-partition-check.mjs "$RUNNER_TEMP/unit-discovered.json" artifacts/coverage
+
+      # #1837: shard balance is only as good as its hints. Derive fresh per-file costs from THIS run's executed-file
+      # records (scheduling hints only; the partition proof above is what guarantees every file ran), print the
+      # measured per-shard totals, and publish the refreshed hints so they can be committed from a real run.
+      - name: Report Shard Balance And Refreshed Scheduling Hints
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ci-unit-durations-refresh.mjs artifacts/coverage --repository "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --out "$RUNNER_TEMP/ci-unit-durations.json"
+          echo "::group::Refreshed scripts/ci-unit-durations.json"
+          cat "$RUNNER_TEMP/ci-unit-durations.json"
+          echo "::endgroup::"
+
+      - name: Upload Refreshed Scheduling Hints
+        uses: actions/upload-artifact@v6
+        with:
+          name: unit-duration-hints
+          path: ${{ runner.temp }}/ci-unit-durations.json
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Run Coverage Merge
+        run: pnpm ci:unit:merge
+
+      - name: Upload Merged Coverage Artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: unit-artifacts
+          path: |
+            artifacts/coverage
+            unit-metrics.json
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: warn
+
+  # #1837 — THE DOCS LANE'S OWN EVIDENCE. Runs beside the unit shards. It re-derives the lane on its own
+  # checkout instead of trusting `scope`'s outputs, re-proves that no skipped job reads a changed file, runs the
+  # draft docs lane's remaining checks so the docs lane is never weaker than it, and uploads a receipt.
+  docs-evidence:
+    name: docs-evidence
+    needs: scope
+    if: needs.scope.outputs.docs_lane == 'true'
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-native-deps: 'false'
+          install-playwright: 'false'
+
+      - name: Re-derive The Docs Lane On This Checkout
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
+          DOCS_LANE_CONFIRMED: 'true'
+          REQUIRE_DOCS_LANE: 'true'
+          DOCS_LANE_RECEIPT: ${{ runner.temp }}/docs-lane-evidence.json
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no pull request base; refusing docs-lane evidence"; exit 1; }
+          git diff --no-renames --name-only "$BASE_SHA"...HEAD > "$RUNNER_TEMP/changed.txt"
+          node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
+          node scripts/ci-docs-lane-guard.mjs "$RUNNER_TEMP/changed.txt"
+
+      - name: Validate Environment Variables
+        run: node scripts/validate-env.mjs
+
+      - name: Diff Check
+        run: git diff --check ${{ github.event.pull_request.base.sha }}...HEAD
+
+      - name: Setup Deno (billing qualification)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Billing Qualification Contract (Deno + PGlite)
+        run: pnpm test:billing-qualification
+
+      - name: Upload Docs Lane Evidence
+        uses: actions/upload-artifact@v6
+        with:
+          name: docs-lane-evidence
+          path: ${{ runner.temp }}/docs-lane-evidence.json
+          retention-days: 7
+          if-no-files-found: error
+
+  edge-tests:
+    name: edge-tests
+    needs: scope
+    if: (needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'false'
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Run Edge Function Tests
+        run: pnpm test:edge
+
+  build:
+    name: build
+    permissions:
+      contents: read
+      actions: read
+    needs: scope
+    if: (needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'false'
+
+      - name: Verify Build Reuse Safety Contracts
+        run: node --test tests/unit/ciBuildOrigin.test.mjs tests/unit/ciBuildArtifactClient.test.mjs tests/unit/ciBuildInputs.test.mjs tests/unit/ciBuildTrace.test.mjs tests/unit/ciSmartBuild.test.mjs
+
+      # #1837 smart build: reuse a successful main run's build only when every input that build actually read
+      # (traced with strace, including failed lookups and directory listings) is identical here, in the same build
+      # environment; otherwise build fresh under the trace. All later gates still test this commit's output.
+      - name: Build Test App (Smart Build)
+        id: smart_build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci-smart-build.mjs
+
+      # Uploaded by every traced build so the producer path is exercised on every PR. A consumer only ever trusts
+      # a receipt from a successful main push or dispatch run (scripts/ci-build-origin.mjs).
+      - name: Upload Smart Build Receipt
+        if: ${{ steps.smart_build.outputs.receipt_name != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.smart_build.outputs.receipt_name }}
+          path: .ci-build-cache/receipt.json
+          include-hidden-files: true
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: error
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-artifacts
+          path: frontend/dist
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+
+  # Thin health GATE (no checkout / pnpm install / apt / browser download). The browser-infra health probe
+  # itself now runs once inside e2e-shard-1 (which already has Playwright + the build), writing a
+  # HEALTH_PASSED sentinel on success into the `health-check-report` artifact. This gate downloads that
+  # artifact and passes ONLY if the sentinel is present — so the health result is reported INDEPENDENTLY of
+  # later E2E test failures. The exact job name `health-check` is retained so `full-evidence` and `report`
+  # gate on it unchanged. `if: always()` so it still evaluates when the E2E matrix has failures.
+  health-check:
+    name: health-check
+    needs: [scope, e2e]
+    if: (always() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Health Check Report
+        uses: actions/download-artifact@v7
+        with:
+          name: health-check-report
+          path: health-report
+
+      - name: Verify Browser Infrastructure Health Passed
+        run: |
+          if [ -f health-report/HEALTH_PASSED ]; then
+            echo "✅ Browser infrastructure health check passed (sentinel present)."
+          else
+            echo "::error::Browser infrastructure health check did not pass — HEALTH_PASSED sentinel missing."
+            exit 1
+          fi
+
+  e2e:
+    name: e2e-shard-${{ matrix.shard }}
+    # CI-PERF: E2E consumes only the build artifact, so it no longer waits on unit work,
+    # edge tests or health-check. Those still gate the overall result via `report`.
+    # CI-PERF: it does not `need` build either. It checks out and installs its browsers while build runs, then
+    # "Wait for this run's build" requires this attempt's build to succeed before the build is downloaded
+    # (scripts/ci-await-upstream-jobs.mjs, UPSTREAM_WAIT=build; fail closed, this run/attempt/head). A failed,
+    # cancelled or skipped build fails every shard at once, where it used to skip them.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    needs: [scope, deps-prep]
+    if: (success() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    # #1311 job-level backstop (see unit-shard).
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      # #1311: established 4-wide/default concurrency (see unit-shard). Containment = bounds + backstop.
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+          apt-bundle: 'true'
+          apt-bundle-manifest: 'playwright'
+
+      # Nothing above this step reads the build. Build normally ends as this setup does (about 2 min, at most about
+      # 3.5 min over 40 runs); the 12 min bound blocks well inside the 20 min job backstop.
+      - name: Wait for this run's build (fail closed)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          UPSTREAM_WAIT: build
+          UPSTREAM_DEADLINE_MINUTES: '12'
+          # 10 s, not 5: four shards plus full-evidence share this repository's token rate limit on a slow build.
+          UPSTREAM_POLL_SECONDS: '10'
+          # Read the run's check suite once after the wait is ready and require the same verdict: proves on every run that
+          # the fallback the wait takes when GitHub's job listing returns 5xx works with this job's token (checks: read).
+          UPSTREAM_PROVE_SUITE: '1'
+        run: node scripts/ci-await-upstream-jobs.mjs
+
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: build-artifacts
+          path: frontend/dist
+
+      # CI-PERF: the browser-infra health probe runs HERE on shard 1 (which has already installed Playwright
+      # + downloaded the build), instead of a separate job that re-installs browsers (a 10-min+ apt/download
+      # tail for a ~14s probe). It stays independent in evidence: it runs exactly once, writes a HEALTH_PASSED
+      # sentinel only on success, and its report is uploaded as `health-check-report`. The thin `health-check`
+      # gate below downloads that report and fails unless the sentinel exists — so the health result is
+      # reported independently of later E2E test failures.
+      - name: Run Browser Infrastructure Health Check
+        if: matrix.shard == 1
+        env:
+          STT_ENGINE: mock
+        run: |
+          mkdir -p test-results/playwright-infra
+          pnpm ci:health-check
+          touch test-results/playwright-infra/HEALTH_PASSED
+
+      - name: Upload Health Check Report
+        if: always() && matrix.shard == 1
+        uses: actions/upload-artifact@v6
+        with:
+          name: health-check-report
+          path: test-results/playwright-infra
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: error
+
+      - name: Run E2E Test Shard
+        env:
+          EDGE_FN_URL: ${{ vars.EDGE_FN_URL }}
+          AGENT_SECRET: ${{ secrets.AGENT_SECRET }}
+          STT_ENGINE: mock
+        run: pnpm ci:test ${{ matrix.shard }}
+
+      - name: Upload Shard Report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: shard-report-${{ matrix.shard }}
+          path: |
+            blob-report
+            test-results/playwright
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: warn
+
+      # UX review screenshots (post-save consolidation + mode selector). ONE uploader, both paths.
+      # Uploaded on whichever shard ran the producing spec; empty on the others.
+      # Reviewers: download "ux-review-screenshots-*".
+      - name: Upload UX Review Screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ux-review-screenshots-shard-${{ matrix.shard }}
+          path: |
+            test-results/post-save-consolidation
+            test-results/mode-selector
+            test-results/mode-selector-stays-local
+            test-results/practice-entry
+            test-results/freestyle-help
+            test-results/practice-continuity
+            test-results/product-discovery
+            test-results/session-shell-responsive
+            test-results/fp-g6g7-widths
+            test-results/theme-matrix-1480
+          retention-days: 1
+          if-no-files-found: ignore
+
+  lighthouse-advisory:
+    name: lighthouse-advisory
+    needs: [scope, build]
+    if: (always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
+    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
+    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: build-artifacts
+          path: frontend/dist
+
+      - name: Run Lighthouse CI Advisory
+        run: |
+          echo "=== Build artifacts check ==="
+          ls -la frontend/ || echo "frontend/ not found"
+          ls -la frontend/dist/ || echo "frontend/dist/ not found"
+
+          echo "=== Port 4173 Status Check ==="
+          lsof -i :4173 || echo "Port 4173 is available"
+
+          mkdir -p lighthouse-results
+          node scripts/generate-lhci-config.js
+          npx lhci autorun || echo "⚠️ Lighthouse advisory failed; release gate continues."
+
+          echo "=== LHCI Results Debug ==="
+          find lighthouse-results -maxdepth 2 -type f -print 2>/dev/null || echo "Directory empty or missing"
+
+      - name: Upload Lighthouse Report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: lighthouse-report
+          path: lighthouse-results/
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: warn
+
+  # Heavy evidence generation for the FULL lane. It installs dependencies because it genuinely needs
+  # them (playwright merge-reports, ci:report:github, aggregate-ci, report-ci-timing). Splitting this
+  # out keeps the required `report` gate thin AND keeps evidence inside the acceptance result.
+  j1d-smoke:
+    needs: scope
+    if: (needs.scope.outputs.j1d_smoke_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && needs.scope.outputs.base_only_proof == ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/j1d-reserved-namespace-smoke.yml
+
+  full-evidence:
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    name: full-evidence
+    # Waits for its upstream jobs through needs, so it takes no runner while the tests run and has no deadline to miss
+    # when runners are scarce. Before any upstream evidence is downloaded, "Wait for required upstream results" still
+    # verifies those results fail closed (scripts/ci-await-upstream-jobs.mjs; this run/attempt/head); with needs met it
+    # finds them all finished on its first read.
+    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory, j1d-smoke]
+    if: (always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
+    # The cloud-test browser baseline is Chrome >=156 with no download/install.
+    # ubuntu-24.04's rolling pool can still assign image 20261018.96.1 (Chrome 155),
+    # while the supported ubuntu-26.04 images established for this lane ship 156+.
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+
+      - name: Setup pinned Python execution-evidence runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned Python execution-evidence dependency
+        run: python3 -m pip install --quiet pyyaml==6.0.2
+
+      - name: Install cloud-test runner dependencies from the lockfile
+        run: npm --prefix tools/cloud-test/runner ci --ignore-scripts --no-audit --no-fund
+
+      - name: Bind the preinstalled browser for Python package evidence
+        working-directory: tools/cloud-test
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/software-quality-browser.json"
+          chrome="$(python3 -I scripts/install_browser.py --config config/test-config.v1.json \
+            --installed --baselines config/browser-baselines.v1.json --environment github-hosted \
+            --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --receipt "$receipt")"
+          echo "CT_CHROME=$chrome" >> "$GITHUB_ENV"
+          echo "CT_BROWSER_RECEIPT=$receipt" >> "$GITHUB_ENV"
+
+      - name: Prepare synthetic r15 proof cases when the package is present
+        if: ${{ hashFiles('tools/cloud-test/scripts/proof_prep_cases.py') != '' }}
+        env:
+          CT_EXISTING_PDFJS_DIR: ${{ github.workspace }}/node_modules/pdfjs-dist
+        run: |
+          set -euo pipefail
+          proof_dir="$RUNNER_TEMP/cloud-proof-cases"
+          test ! -e "$proof_dir"
+          python3 -I tools/cloud-test/scripts/proof_prep_cases.py --out "$proof_dir"
+          test -s "$proof_dir/cases/AHT-01.json"
+          test -s "$proof_dir/cases/AHT-15.json"
+          echo "CT_PROOF_CASES_DIR=$proof_dir" >> "$GITHUB_ENV"
+
+      # D1: named artifacts only (no unfiltered download). D2: no recursive `ls -R`.
+      - name: Setup Deno for fresh execution evidence
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Bind pdfjs for native proof validation
+        run: echo "CT_EXISTING_PDFJS_DIR=$GITHUB_WORKSPACE/tools/cloud-test/runner/node_modules/pdfjs-dist" >> "$GITHUB_ENV"
+
+      - name: Begin fresh quality evidence attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { randomUUID } from 'node:crypto';
+          for (const name of ['software-quality.latest.json', 'software-quality-summary.latest.md', 'service-levels.latest.json', 'service-levels-summary.latest.md']) {
+            fs.rmSync(`product_release/evidence/${name}`, { force: true });
+          }
+          fs.appendFileSync(process.env.GITHUB_ENV, `SOFTWARE_QUALITY_INVOCATION=${randomUUID()}\n`);
+          NODE
+
+      - name: Resolve exact efficacy comparison base
+        env:
+          TEST_EFFICACY_BASE: ${{ needs.scope.outputs.comparison_base }}
+          TEST_EFFICACY_HEAD: ${{ needs.scope.outputs.comparison_head }}
+          TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TEST_EFFICACY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
+          SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const { appendFileSync } = await import('node:fs');
+          const { resolveCiComparison } = await import('./scripts/lib/testExecutionEvidence.mjs');
+          const { resolveVerifiedSquashComparison } = await import('./scripts/lib/ciManualSquashComparison.mjs');
+          const {base,head} = await resolveVerifiedSquashComparison(process.cwd()) ?? resolveCiComparison(process.cwd());
+          if (head !== process.env.TEST_EFFICACY_HEAD || base !== process.env.TEST_EFFICACY_BASE) {
+            throw new Error('Unbound scope/quality comparison');
+          }
+          appendFileSync(process.env.GITHUB_ENV, `TEST_EFFICACY_BASE=${base}\n`);
+          NODE
+
+      - name: Run changed native contracts once
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/write-native-execution-handoff.mjs --out "$RUNNER_TEMP/native-execution-handoff.json"
+          echo "NATIVE_EXECUTION_HANDOFF=$RUNNER_TEMP/native-execution-handoff.json" >> "$GITHUB_ENV"
+
+      - name: Allow the owned offline-proof network namespace
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn true
+
+      - name: Generate same-job package proof for Python execution evidence
+        working-directory: tools/cloud-test
+        run: python3 -I scripts/generate_offline_proof.py --work "$RUNNER_TEMP/software-quality-proof-work" --proof-out "$RUNNER_TEMP/software-quality-proof.json"
+
+      - name: Bind package inputs for Python execution evidence
+        run: |
+          echo "CT_REQUIRE_INTEGRATION=1" >> "$GITHUB_ENV"
+          echo "CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/cloud-test.yml" >> "$GITHUB_ENV"
+          echo "CT_PROOF_FILE=$RUNNER_TEMP/software-quality-proof.json" >> "$GITHUB_ENV"
+          echo "CT_EXISTING_PDFJS_DIR=$GITHUB_WORKSPACE/tools/cloud-test/runner/node_modules/pdfjs-dist" >> "$GITHUB_ENV"
+
+      - name: Prove owned cold Deno conformance
+        env:
+          TEST_EFFICACY_DENO_REAL_RUNTIME: '1'
+        run: node --test tests/unit/nativeTestExecutionEvidence.test.js
+
+      - name: Run Node evidence contract tests
+        run: node --test tests/unit/semanticEfficacySelection.test.mjs tests/unit/pythonTestExecutionEvidence.test.mjs
+
+      - name: Verify synthetic browser failure artifacts remain private
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser="$(python3 -I tools/cloud-test/scripts/install_browser.py \
+            --config tools/cloud-test/config/test-config.v1.json \
+            --received-installed-receipt "$CT_BROWSER_RECEIPT" \
+            --baselines tools/cloud-test/config/browser-baselines.v1.json --environment github-hosted \
+            --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
+            --receipt "$RUNNER_TEMP/software-quality-privacy-browser.json")"
+          [[ -n "$browser" && "$browser" == "$CT_CHROME" ]]
+          CT_CHROME="$browser" node --test tests/model-dropin/errorContextPrivacy.node.test.mjs
+
+      # Nothing above this step reads upstream results. Unit merge, edge tests, build, health check and every e2e shard
+      # must be success, the disposable smoke too when scope requires it, and Lighthouse (advisory) must have finished.
+      # Failed, cancelled, skipped, ambiguous or stale results block at once; missing or unfinished ones block at the deadline.
+      - name: Wait for required upstream results (fail closed)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          SMOKE_EXPECTED: ${{ needs.scope.outputs.j1d_smoke_required }}
+          UPSTREAM_PROVE_SUITE: '1'
+        run: node scripts/ci-await-upstream-jobs.mjs
+
+      - name: Download Named Artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+          pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report,j1d-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}}'
+
+      - name: Summarise Downloaded Artifacts
+        run: find artifacts -maxdepth 2 -type d -print
+
+      - name: Organize Canonical Artifacts
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/coverage artifacts/playwright artifacts/lighthouse artifacts/metrics frontend
+
+          if [ -d "artifacts/build-artifacts" ]; then
+            mkdir -p frontend/dist
+            cp -r artifacts/build-artifacts/* frontend/dist/
+          fi
+
+          if [ -d "artifacts/unit-artifacts/artifacts/coverage" ]; then
+            cp -r artifacts/unit-artifacts/artifacts/coverage/* artifacts/coverage/ 2>/dev/null || true
+          fi
+          if [ -d "artifacts/unit-artifacts/frontend/coverage" ]; then
+            cp -r artifacts/unit-artifacts/frontend/coverage/* artifacts/coverage/ 2>/dev/null || true
+          fi
+          test -s artifacts/unit-artifacts/unit-metrics.json \
+            || { echo "::error::merged unit-metrics.json is missing or empty"; exit 1; }
+          mkdir -p test-results/unit
+          cp artifacts/unit-artifacts/unit-metrics.json artifacts/metrics/
+          cp artifacts/unit-artifacts/unit-metrics.json unit-metrics.json
+          cp artifacts/unit-artifacts/unit-metrics.json test-results/unit/results.json
+
+          # Canonical Playwright evidence contract (ONE exact shape):
+          #   artifacts/playwright/shard-<N>/report-full-suite-<N>.zip   for N in 1..4
+          # Explicit per-shard loop. Directory names are NEVER derived from whatever report-*.zip
+          # happens to be present (that produced shard-full-suite-1/ and could never satisfy the
+          # shard-1/ assertion). Missing, duplicate or ambiguous shard reports are rejected.
+          shard_error=0
+          for shard in 1 2 3 4; do
+            matches=$(find "artifacts/shard-report-${shard}/blob-report" -type f -name "report-*${shard}.zip" | sort)
+            count=$(printf '%s\n' "$matches" | grep -c . || true)
+            if [ "$count" -eq 0 ]; then
+              echo "::error::no Playwright report found for shard ${shard}"; shard_error=1; continue
+            fi
+            if [ "$count" -gt 1 ]; then
+              echo "::error::ambiguous Playwright reports for shard ${shard}:"; printf '%s\n' "$matches"
+              shard_error=1; continue
+            fi
+            mkdir -p "artifacts/playwright/shard-${shard}"
+            cp "$(printf '%s\n' "$matches" | head -1)" "artifacts/playwright/shard-${shard}/"
+          done
+          if [ "$shard_error" -ne 0 ]; then
+            echo "::error::Playwright shard evidence is incomplete or ambiguous"; exit 1
+          fi
+
+          if [ -d "artifacts/lighthouse-report" ]; then
+            cp -r artifacts/lighthouse-report/* artifacts/lighthouse/ 2>/dev/null || true
+          fi
+
+          echo "✅ Canonical artifacts organized in /artifacts"
+          find artifacts -maxdepth 2 -type f -print
+
+      - name: Merge E2E Reports
+        run: |
+          mkdir -p test-results/playwright artifacts/playwright-merge
+          find artifacts/playwright -type f -name '*.zip' -exec cp {} artifacts/playwright-merge/ \;
+
+          if [ "$(find artifacts/playwright-merge -type f -name '*.zip' | wc -l)" -gt 0 ]; then
+            pnpm exec playwright merge-reports --reporter json,html artifacts/playwright-merge > test-results/playwright/results.json
+            echo "✅ Merged E2E report saved to test-results/playwright/results.json"
+          else
+            echo "⚠️ No E2E reports to merge"
+          fi
+
+      - name: Generate Final Report
+        run: pnpm ci:report:github
+
+      - name: Aggregate CI Metrics
+        run: node scripts/aggregate-ci.mjs
+
+      - name: Report CI Timing And Failures
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/report-ci-timing.mjs
+
+      - name: Upload HTML Report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: warn
+
+      # #1837: whether the build job built fresh or reused a verified main build, the build under test is this commit's.
+      - name: Verify Build Release Is This Commit
+        run: |
+          set -euo pipefail
+          test -d artifacts/build-artifacts
+          node scripts/ci-verify-build-release.mjs artifacts/build-artifacts
+
+      - name: Assert Required Evidence Is Present
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          [[ -s artifacts/coverage/coverage-summary.json ]] || { echo "::error::missing coverage-summary.json"; missing=1; }
+          [[ -f unit-metrics.json || -f artifacts/metrics/unit-metrics.json ]] || { echo "::error::missing unit-metrics.json"; missing=1; }
+          for shard in 1 2 3 4; do
+            if ! ls artifacts/playwright/shard-${shard}/* >/dev/null 2>&1; then
+              echo "::error::missing Playwright evidence for shard ${shard}"; missing=1
+            fi
+          done
+          # Lighthouse is advisory and may be intentionally skipped by path policy — not required.
+          exit "$missing"
+
+      - name: Verify Canonical Artifacts
+        run: bash scripts/verify-artifacts.sh
+
+      - name: Generate qualified software quality evidence
+        run: node scripts/write-software-quality-evidence.mjs
+
+      - name: Bind canonical CI quality inputs
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { createHash } from 'node:crypto';
+          const quality = JSON.parse(fs.readFileSync('product_release/evidence/software-quality.latest.json', 'utf8'));
+          assert.equal(quality.provenance.commit, process.env.GITHUB_SHA);
+          assert.equal(quality.provenance.runId, process.env.GITHUB_RUN_ID);
+          assert.equal(quality.provenance.runAttempt, process.env.GITHUB_RUN_ATTEMPT);
+          assert.match(process.env.TEST_EFFICACY_BASE, /^[a-f0-9]{40}$/);
+          const files = Object.fromEntries(['test-results/metrics.json', 'artifacts/ci-metrics.json'].map(file =>
+            [file, createHash('sha256').update(fs.readFileSync(file)).digest('hex')]));
+          fs.writeFileSync('artifacts/software-quality-input-origin.json', JSON.stringify({
+            schemaVersion: 1, originatingCi: { runId: process.env.GITHUB_RUN_ID,
+              runAttempt: process.env.GITHUB_RUN_ATTEMPT, commit: process.env.GITHUB_SHA },
+            comparisonBase: process.env.TEST_EFFICACY_BASE, qualityProvenance: quality.provenance, files,
+          }, null, 2));
+          NODE
+
+      - name: Report changed test integrity (advisory only)
+        continue-on-error: true
+        env:
+          TEST_EFFICACY_HEAD: ${{ needs.scope.outputs.comparison_head }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=artifacts/changed-test-integrity.json
+          rm -f -- "$out"
+          tmp="$(mktemp "$RUNNER_TEMP/changed-test-integrity.XXXXXX")"
+          trap 'rm -f -- "$tmp"' EXIT
+          # Do not emit exception/source text into the Actions log.
+          if timeout 30s node scripts/test-integrity-audit.mjs --changed-ci-report >"$tmp" 2>/dev/null && [ "$(wc -c <"$tmp")" -le 524288 ]; then
+            mv -- "$tmp" "$out"
+            printf '%s\n' 'Changed-test integrity: advisory only (ci-metrics artifact); no execution credit.' >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo '::warning::Changed-test integrity report unavailable; required quality checks are unchanged.'
+          fi
+
+      - name: Upload CI Metrics
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-metrics
+          path: |
+            artifacts/ci-metrics.json
+            artifacts/ci-wall-clock.json
+            artifacts/ci-job-timing.json
+            artifacts/software-quality-input-origin.json
+            artifacts/changed-test-integrity.json
+            artifacts/metrics/native-deno-conformance.json
+            artifacts/metrics/native-coaching-policy-conformance.json
+            test-results/metrics.json
+            product_release/evidence/software-quality.latest.json
+            product_release/evidence/software-quality-summary.latest.md
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          if-no-files-found: error
+
+  # Former standalone PR/push checks, with their own original evidence and boundaries.
+  sca-osv:
+    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    name: sca-osv
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned osv-scanner (verified)
+        run: |
+          curl -fsSL -o /usr/local/bin/osv-scanner \
+            https://github.com/google/osv-scanner/releases/download/v1.9.2/osv-scanner_linux_amd64
+          echo "d6af4b67fa5de658598bd2d445efb99e90d1734b3146962418719c4350ecb74b  /usr/local/bin/osv-scanner" | sha256sum -c -
+          chmod +x /usr/local/bin/osv-scanner
+      - name: SCA Gate 4 (fails on distinct unignored critical)
+        run: node scripts/sca-osv-gate.mjs
+
+  domain-zero-reference:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '') }}
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    name: zero-reference scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Scan tracked text and paths
+        run: node scripts/no-unaffiliated-domain-scan.mjs
+
+  domain-hosted-config:
+    permissions:
+      contents: read
+    # SECURITY (#1279): this job holds SUPABASE_ACCESS_TOKEN — the Supabase MANAGEMENT credential — so it
+    # must NEVER run in a pull_request context. On a same-repo PR, `actions/checkout` fetches the PR head and
+    # the step below executes PR-controlled JavaScript (scripts/check-hosted-allowed-origin.mjs); a
+    # contributor could rewrite that script to exfiltrate the token. Run the credentialed read-only proof
+    # ONLY from trusted contexts where the executed code is trusted-base code: a maintainer
+    # `workflow_dispatch`, or a `push` to the default branch (post-merge). The zero-reference `scan` job
+    # above stays on pull_request precisely because it carries NO secrets. The first run necessarily happens
+    # post-merge via the default-branch push; `workflow_dispatch` covers on-demand reruns thereafter.
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    name: hosted ALLOWED_ORIGIN read-only check
+    runs-on: ubuntu-latest
+    # Credential boundary: read-only, main-only environment.
+    environment: trusted-main-credentials
+    timeout-minutes: 5
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Inspect hosted value without printing it
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_PROJECT_ID" ]; then
+            echo "::error::Missing Supabase read credential or project identifier"
+            exit 2
+          fi
+          response="$(curl --fail-with-body --silent --show-error --connect-timeout 10 --max-time 30 --retry 2 --retry-all-errors \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_ID}/secrets")"
+          printf '%s' "$response" | node scripts/check-hosted-allowed-origin.mjs
+
+  # Reuse CI's image/lock/prefetch-bound bundle producer in this same run.
+  # Both jobs check out the reviewed SHA; the consumer never borrows another run's artifact.
+  u3-deps-prep:
+    name: deps-prep (U3 reviewed head)
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '')) }}
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    # Pinned with ci.yml and rc-gates (#1839): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, and this
+    # deps-prep/consumer pair must share one image for its apt bundle. Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Validate U3 PR number and reviewed SHA pair
+        shell: bash
+        env:
+          REVIEW_PR: ${{ inputs.pr || github.event.pull_request.number }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEW_PR" =~ ^[1-9][0-9]*$ && "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::U3 requires a PR number and a 40-character reviewed SHA"
+            exit 1
+          }
+      - name: Checkout reviewed commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+
+      - name: Validate exact reviewed SHA
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "reviewed_sha must be a lowercase 40-character commit SHA" >&2
+            exit 1
+          }
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test "$ACTUAL_SHA" = "$REVIEWED_SHA" || {
+            echo "checked-out HEAD $ACTUAL_SHA does not match reviewed SHA $REVIEWED_SHA" >&2
+            exit 1
+          }
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-dependencies: 'false'
+          install-native-deps: 'false'
+          install-playwright: 'false'
+          apt-bundle: 'false'
+      - name: Capture runner image version
+        id: img
+        shell: bash
+        run: |
+          [ -n "${ImageVersion:-}" ] || { echo "::error::ImageVersion empty — cannot version the bundle cache"; exit 1; }
+          echo "version=${ImageOS:-unknown}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+      - name: Cache prefetched apt bundle
+        id: apt-bundle-cache
+        uses: actions/cache@v4
+        with:
+          path: apt-bundle
+          key: apt-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.img.outputs.version }}-noble-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('scripts/ci/apt-prefetch.sh') }}
+      - name: Prefetch apt dependency bundle (download-only, one retry)
+        if: steps.apt-bundle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/ci/apt-prefetch.sh apt-bundle
+      - name: Upload apt dependency bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: u3-apt-deps-bundle
+          path: apt-bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  cross-page-evidence:
+    needs: [u3-deps-prep]
+    permissions:
+      contents: read
+    # As in the standalone workflow, only the two explicit build/test steps get client-public values.
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    # Pinned with ci.yml and rc-gates (#1839): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, and this
+    # deps-prep/consumer pair must share one image for its apt bundle. Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout reviewed commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+
+      - name: Validate exact reviewed SHA
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "reviewed_sha must be a lowercase 40-character commit SHA" >&2
+            exit 1
+          }
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test "$ACTUAL_SHA" = "$REVIEWED_SHA" || {
+            echo "checked-out HEAD $ACTUAL_SHA does not match reviewed SHA $REVIEWED_SHA" >&2
+            exit 1
+          }
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+          apt-bundle: 'true'
+          apt-bundle-manifest: 'playwright'
+          apt-bundle-artifact: u3-apt-deps-bundle
+
+      - name: Build production app
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: pnpm ci:build
+
+      - name: Run U3 evidence matrix
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          STT_ENGINE: mock
+        run: pnpm exec playwright test tests/e2e/progress-cross-page.e2e.spec.ts --project=full-suite --reporter=line
+
+      - name: Collect approved screenshots and sanitized manifest
+        if: always()
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
+          REVIEW_PR: ${{ inputs.pr || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          mapfile -t SCREENSHOTS < <(find test-results/1047-u3-cross-page -maxdepth 1 -type f -name '*.png' | sort)
+          ((${#SCREENSHOTS[@]} > 0)) || {
+            echo "No approved U3 screenshots were produced" >&2
+            exit 1
+          }
+          cp "${SCREENSHOTS[@]}" evidence/
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const files = fs.readdirSync("evidence").filter((name) => name.endsWith(".png")).sort();
+            const manifest = {
+              schema: "speaksharp.review-evidence.v1",
+              pr: process.env.REVIEW_PR,
+              reviewedSha: process.env.REVIEWED_SHA,
+              files: files.map((name) => ({
+                name,
+                sha256: crypto.createHash("sha256").update(fs.readFileSync(`evidence/${name}`)).digest("hex"),
+              })),
+            };
+            fs.writeFileSync("evidence/manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+
+      - name: Upload U3 review evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: pr${{ inputs.pr || github.event.pull_request.number }}-${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}-1047-u3-cross-page
+          path: evidence/
+          retention-days: 1
+          if-no-files-found: error
+
+  # ---- Thin aggregate status --------------------------------------------------------------------
+  # Required aggregate status. No checkout unless the unchanged-tree evidence path needs its verifier.
+  # no setup action, no dependency install, no cache restore. It evaluates the conclusions of
+  # whichever lane was selected — including full-evidence, so evidence generation cannot fail after
+  # the aggregate has already reported success.
+  report:
+    name: report
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    env:
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+    needs: [scope, draft-checks, quality, unit-coverage-merge, docs-evidence, edge-tests, build, health-check, e2e, full-evidence, sca-osv, domain-zero-reference, domain-hosted-config, u3-deps-prep, cross-page-evidence]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        if: needs.scope.outputs.base_only_proof != ''
+        with:
+          persist-credentials: false
+      - name: Enforce Selected Lane
+        env:
+          BASE_ONLY_PROOF: ${{ needs.scope.outputs.base_only_proof }}
+          EVIDENCE_READ_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_ACTION: ${{ github.event.action }}
+          FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
+          DOCS_LANE: ${{ needs.scope.outputs.docs_lane }}
+          DOCS_RESULT: ${{ needs.docs-evidence.result }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          DRAFT_RESULT: ${{ needs.draft-checks.result }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          UNIT_RESULT: ${{ needs.unit-coverage-merge.result }}
+          EDGE_RESULT: ${{ needs.edge-tests.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          HEALTH_RESULT: ${{ needs.health-check.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          EVIDENCE_RESULT: ${{ needs.full-evidence.result }}
+          CORE_CI_REQUIRED: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+          DOMAIN_SCAN_REQUIRED: ${{ github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '') }}
+          SCA_RESULT: ${{ needs.sca-osv.result }}
+          DOMAIN_SCAN_RESULT: ${{ needs.domain-zero-reference.result }}
+          DOMAIN_HOSTED_REQUIRED: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
+          DOMAIN_HOSTED_RESULT: ${{ needs.domain-hosted-config.result }}
+          U3_REQUIRED: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '')) }}
+          U3_PREP_RESULT: ${{ needs.u3-deps-prep.result }}
+          U3_RESULT: ${{ needs.cross-page-evidence.result }}
+        run: |
+          set -euo pipefail
+          if [[ ($CORE_CI_REQUIRED == true && "$SCA_RESULT" != success) || ($DOMAIN_SCAN_REQUIRED == true && "$DOMAIN_SCAN_RESULT" != success) ]]; then
+            echo "::error::Consolidated standalone gates failed (SCA=$SCA_RESULT domain=$DOMAIN_SCAN_RESULT)"
+            exit 1
+          fi
+          if [[ "$DOMAIN_HOSTED_REQUIRED" == true && "$DOMAIN_HOSTED_RESULT" != success ]]; then
+            echo "::error::Required hosted origin readback did not pass"
+            exit 1
+          fi
+          if [[ "$U3_REQUIRED" == true && ("$U3_PREP_RESULT" != success || "$U3_RESULT" != success) ]]; then
+            echo "::error::Required exact-head U3 evidence did not pass"
+            exit 1
+          fi
+          if [[ "$CORE_CI_REQUIRED" != true ]]; then
+            echo "Supplemental evidence completed without claiming the main PR build lane."
+            exit 0
+          fi
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "::error::change classification failed (scope=$SCOPE_RESULT); refusing to accept."
+            exit 1
+          fi
+          if [[ -n "${BASE_ONLY_PROOF:-}" ]]; then
+            node --input-type=module -e 'import { acceptEngineeringAudit } from "./scripts/lib/ciBaseOnlyEvidence.mjs";
+              if (process.env.FULL_REQUIRED !== "true" || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF), process.env)) process.exit(1);'
+            echo "Required report: verified reuse of prior green CI for identical source tree; no tests claimed for this run."
+            exit 0
+          fi
+          if [[ "$FULL_REQUIRED" == "true" ]]; then
+            echo "Full merge-candidate lane: quality=$QUALITY_RESULT unit=$UNIT_RESULT edge=$EDGE_RESULT build=$BUILD_RESULT health=$HEALTH_RESULT e2e=$E2E_RESULT evidence=$EVIDENCE_RESULT"
+            for r in "$QUALITY_RESULT" "$UNIT_RESULT" "$EDGE_RESULT" "$BUILD_RESULT" "$HEALTH_RESULT" "$E2E_RESULT" "$EVIDENCE_RESULT"; do
+              [[ "$r" == "success" ]] || { echo "::error::full lane failed"; exit 1; }
+            done
+            echo "Full merge-candidate lane passed."
+          elif [[ "$DOCS_LANE" == "true" ]]; then
+            # #1837: complete unit suite + coverage + quality + partition proof (unit-coverage-merge), and the
+            # docs lane's own re-derivation, reader guard and receipt (docs-evidence). Both must pass.
+            echo "Docs lane: quality=$QUALITY_RESULT unit=$UNIT_RESULT docs-evidence=$DOCS_RESULT"
+            for r in "$QUALITY_RESULT" "$UNIT_RESULT" "$DOCS_RESULT"; do
+              [[ "$r" == "success" ]] || { echo "::error::docs lane failed"; exit 1; }
+            done
+            echo "Docs lane passed."
+          else
+            echo "Affected draft lane: draft-checks=$DRAFT_RESULT"
+            [[ "$DRAFT_RESULT" == "success" ]] || { echo "::error::draft lane failed"; exit 1; }
+            echo "Affected draft lane passed."
+          fi
+
+  # On a verified reuse the in-CI review still runs. The separate default-branch
+  # review-only workflow intentionally requires fresh full-evidence; it cannot
+  # relabel a skip as success. Operators can refresh live review directly through
+  # the protected pre-merge guard's default API path without rerunning engineering.
+  review-qualification:
+    name: exact-head-review-qualification
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    needs: [scope, full-evidence]
+    # #1430 P1 — RUNS ON PUSH TOO. Skipping `push` meant a commit that reached `main` directly was
+    # reported release-qualified with no review authority examined at all, and `main` is the ref the
+    # release is cut from. The push lane resolves the merged associated PR and qualifies the SHA that PR
+    # was reviewed at; a direct push has no such PR and HOLDS. See resolveQualificationTarget.
+    if: ${{ always() && needs.scope.outputs.full_required == 'true' && (needs.full-evidence.result == 'success' || (needs.scope.result == 'success' && needs.scope.outputs.base_only_proof != '')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && github.event.forced == true && '0' || '1' }}
+      - name: Verify owner-approved unchanged-tree history rewrite
+        id: squash_review
+        if: github.event_name == 'push' && github.event.forced == true
+        env:
+          TEST_EFFICACY_EVENT_BASE: ${{ github.event.before }}
+          SQUASH_TRUST_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, writeFileSync } from 'node:fs';
+          import { acquireVerifiedSquash, manualSquashAuditReceipt } from './scripts/lib/ciManualSquashComparison.mjs';
+          const verified = await acquireVerifiedSquash(process.cwd());
+          if (verified) {
+            const receipt = manualSquashAuditReceipt(verified);
+            writeFileSync(`${process.env.RUNNER_TEMP}/manual-squash-verification.json`, JSON.stringify(receipt) + '\n', {mode: 0o600, flag: 'wx'});
+            appendFileSync(process.env.GITHUB_OUTPUT, 'verified=true\n');
+          }
+          NODE
+      - name: Upload manual squash verification (not a PR review receipt)
+        if: steps.squash_review.outputs.verified == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: manual-squash-verification-${{ github.sha }}
+          path: ${{ runner.temp }}/manual-squash-verification.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Read independent review from GitHub and qualify the exact head
+        if: steps.squash_review.outputs.verified != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          # The pushed ref, so the push lane can require the associated PR's base to MATCH it. Without
+          # this a PR merged into another branch would qualify against the branch that was pushed.
+          GITHUB_BASE_REF_FOR_PUSH: ${{ github.ref }}
+          REVIEW_QUALIFICATION_FILE: ${{ runner.temp }}/review-qualification.json
+        run: node scripts/collect-review-qualification.mjs
+      - name: Upload qualified exact-head review receipt
+        if: ${{ success() && steps.squash_review.outputs.verified != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-qualification-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/review-qualification.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload ineligible review diagnostics
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-qualification-ineligible-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/review-qualification.json
+          retention-days: 1
+          if-no-files-found: warn
+
+  # ---- CI-GATE (#1328): fail-closed merge qualification ------------------------------------------
+  # `report` above enforces whichever lane was SELECTED, which is why a draft lane can conclude the
+  # workflow as success: the draft lane passing is a legitimate result for that lane. That is exactly
+  # the ambiguity that merged #1306 at d89213f4 on run 32686056839 — workflow success, every
+  # substantive job skipped, no test executed, main red on merge.
+  #
+  # This job answers a different and narrower question: did the work required to MERGE actually run
+  # and pass? It never reports success for a partial lane, so a draft run can still give diagnostic
+  # feedback without ever looking merge-qualified. The decision itself lives in a pure module so all
+  # seven rejection paths are falsified in tests/unit/ciMergeQualification.test.js without burning a
+  # CI cycle per case.
+  merge-qualification:
+    name: merge-qualification
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    # Ready reuse retries audit these supplemental checks as well. Wait for their final results so
+    # review qualification cannot race a still-running supplemental retry.
+    needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, sca-osv, domain-zero-reference, u3-deps-prep, cross-page-evidence, full-evidence, review-qualification]
+    # always(), NOT always() && !cancelled(): a cancelled upstream job must be REPORTED as unqualified
+    # rather than skipping the gate that would have caught it. U3-only dispatches and non-main PRs
+    # never select the core scope; selected-core failures still report unqualified; it has no merge authorization context.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Evaluate merge qualification (fail closed)
+        env:
+          BASE_ONLY_PROOF: ${{ needs.scope.outputs.base_only_proof }}
+          EVIDENCE_READ_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_ACTION: ${{ github.event.action }}
+          FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
+          EVENT_NAME: ${{ github.event_name }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import { evaluateMergeQualification, formatPostMergeVerification, formatQualification, REQUIRED_JOBS } from "./scripts/ci-merge-qualification.mjs";
+            // `toJSON(needs)` gives { job: { result, outputs } }; flatten to job -> result. A job that
+            // never ran is absent from this object, which the evaluator rejects as missing.
+            const raw = JSON.parse(process.env.RESULTS || "null");
+            const results = raw && typeof raw === "object"
+              ? Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v && v.result]))
+              : null;
+            /*
+             * #1430 P1 — `review-qualification` IS REQUIRED ON A PUSH AS WELL.
+             *
+             * The previous reasoning was that a default-branch push verifies an already-merged tree
+             * rather than making a new merge decision. But dropping the job from the required set meant
+             * a push that was NOT a merge — a direct push to `main` — produced a green verification
+             * having proven nothing about review authority. The push lane now establishes the merged
+             * associated PR and the SHA it was reviewed at, and holds when it cannot, so requiring the
+             * job here is what makes that check load-bearing instead of advisory.
+             *
+             * `postMergePush` still selects the REPORT wording, because a push genuinely is verification
+             * of a merged tree rather than a pre-merge decision. Only the required-set exclusion is gone.
+             */
+            if (process.env.BASE_ONLY_PROOF) {
+              const {acceptEngineeringAudit} = await import("./scripts/lib/ciBaseOnlyEvidence.mjs");
+              if (process.env.FULL_REQUIRED !== "true" || results?.scope !== "success" || results["review-qualification"] !== "success"
+                || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF),process.env)) process.exit(1);
+              console.log("MERGE-QUALIFIED: verified prior engineering reuse and current independent review qualification; not fresh engineering execution.");
+              process.exit(0);
+            }
+            const postMergePush = process.env.EVENT_NAME === "push";
+            const required = [...REQUIRED_JOBS, "review-qualification"];
+            const decision = evaluateMergeQualification({
+              fullRequired: process.env.FULL_REQUIRED,
+              results,
+              required,
+            });
+            const text = postMergePush ? formatPostMergeVerification(decision) : formatQualification(decision);
+            console.log(text);
+            const summary = process.env.GITHUB_STEP_SUMMARY;
+            if (summary) {
+              const { appendFileSync } = await import("node:fs");
+              appendFileSync(summary, "## Merge qualification\n\n```\n" + text + "\n```\n");
+            }
+            if (!decision.qualified) {
+              console.log("::error::NOT merge-qualified: " + decision.reasons.join(", "));
+              process.exit(1);
+            }
+          '
+

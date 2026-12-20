@@ -1,0 +1,244 @@
+"use strict";
+const {isDeepStrictEqual}=require('node:util');
+const {ALL_LEGS,JOURNEY_IDS}=require('./journey-plan.cjs');
+const {REQUIRED}=require('./schedule-node-contract.cjs');
+const {verifyPlan,reconcile}=require('./test-selection.cjs');
+const {cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
+const SHA=/^[a-f0-9]{40}$/;
+const VERDICTS=new Set(['PASS','FAIL','HOLD']);
+const SCOPES=new Set(['deployed-product','stripe-test-mode-sandbox']);
+const TEST_MODE_IDS=new Set(['J1.f','J2','J7.d','J9.a']);
+const expectedScope=id=>TEST_MODE_IDS.has(id)?'stripe-test-mode-sandbox':'deployed-product';
+const SAFE_REASON=/^[a-z][a-z0-9-]{0,79}$/;
+const TELEMETRY=new Set(['verified','not-declared','unverified']);
+// Only legs of the reviewed no-readback-stage specs may be credited on the product verdict with telemetry `not-declared`:
+// in a SUBSET plan (Sam 12-17), and in a FULL plan through the stricter per-leg contract (PO 12-19). J4.a and every other leg
+// still need verified readback.
+const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract}=require('./no-readback-stage.cjs');
+const {selectionCatalog,uncoveredDesignRows}=require('./receipt-subtests.cjs');
+
+/** Project rows from the trusted same-attempt receipt reader. A fixture/sandbox verdict never proves a deployed run. */
+/**
+ * PO 12-17 report status contract (via Sam 19:48/19:49), for exactly the run's reviewed plan:
+ * - every selected subtest starts NOT_SET; only an evaluated assertion sets PASS or FAIL. Skipped, missing or unevaluable
+ *   stays NOT_SET with a closed `reason` and whether it `launched` (true, false, or null when GitHub's job result is unknown);
+ * - parent (each requested leg): any required FAIL (or its own observed FAIL) → FAIL; every required subtest PASS → PASS;
+ *   otherwise NOT_SET;
+ * - run: any parent FAIL → FAIL; every parent PASS with nothing anomalous and every launched leg's cleanup cleared → PASS;
+ *   otherwise NOT_SET. Unselected tests are out of scope (a receipt from a job the plan never launched is an anomaly).
+ * Execution, telemetry and cleanup stay separate states; admission/cleanup safety and release gating are unchanged.
+ * A leg's evaluated PASS needs its scored assertions with verified cleanup (the strict verdict), or, only for a reviewed
+ * no-readback-stage leg, its product PASS with telemetry `not-declared`: in a SUBSET (Sam 12-17: two verdicts), or in a FULL
+ * plan when its receipt meets the leg's whole evidence contract (PO 12-19, no-readback-stage.cjs).
+ * A whole requested leg's rows take its PASS (one test asserts every row); an individually requested subtest needs its
+ * own receipt. `jobResults`: GitHub's result per job (toJSON(needs)).
+ */
+const NOT_SET='NOT_SET';
+const ROW_ID=/^[a-z0-9][a-z0-9-]{0,79}$/;
+const rowsValid=rows=>rows!==null&&typeof rows==='object'&&!Array.isArray(rows)&&Object.keys(rows).length<=64&&
+    Object.entries(rows).every(([k,v])=>ROW_ID.test(k)&&(v==='PASS'||v==='FAIL'));
+const REOPEN_FIELDS=Object.freeze(['listed','detailShown','reloadShown','reopenedMatchesSaved','reloadedMatchesSaved']);
+const reopenValid=row=>row.id==='J7.b'&&row.reopen!==null&&typeof row.reopen==='object'&&
+    Object.keys(row.reopen).length===REOPEN_FIELDS.length&&REOPEN_FIELDS.every(k=>typeof row.reopen[k]==='boolean');
+/** Why `plan` is not this exact run's reviewed plan, or null when it is. The one check behind the verdict and the contract. */
+function planProblem(plan,pins){
+    if(plan===null||plan===undefined)return 'nightly-plan-missing';
+    if(!verifyPlan(plan)||plan.run?.runId!==pins.runId||plan.run.attempt!==1||plan.run.sourceSha!==pins.orchestrationSha||
+        plan.run.servedSha!==pins.servedSha)return 'nightly-plan-unverified';
+    // Sam 12-17 20:03: the expected subtests are the reviewed, versioned ids the plan bound (its catalog digest), never ids
+    // discovered from a run; a plan built from any other catalog is not judged.
+    const cat=selectionCatalog();
+    return !cat.ok||plan.catalogDigest!==cat.catalog.digest?'nightly-plan-catalog-unverified':null;
+}
+function selectionVerdict({plan,pins,plannedFor,jobResults}){
+    const problem=planProblem(plan,pins);
+    if(problem)return {verdict:NOT_SET,reason:problem};
+    const jobOf=leg=>plan.runs.find(r=>r.legs.includes(leg))?.job;
+    const subset=plan.scope==='subset';
+    const results=[];
+    const legState={};
+    const telemetry={};
+    const product={};
+    const evidence={};
+    const evaluated={};
+    for(const leg of REQUIRED){
+        const p=plannedFor(leg);
+        if(p){
+            const productPass=p.product==='PASS'&&p.cleanupVerified;
+            const outcome=p.outcome==='FAIL'||p.product==='FAIL'?'FAIL'
+                :p.outcome==='PASS'?'PASS'
+                :subset&&productPass&&p.telemetry==='not-declared'&&NO_READBACK_STAGE_LEGS.includes(leg)?'PASS':p.outcome;
+            results.push({runId:pins.runId,attempt:1,leg,outcome,cleanup:p.cleanupVerified?'complete':'unproven'});
+            // Sam 12-17 20:02: each exact evaluated row of this leg that the plan names is its own test result.
+            evaluated[leg]=p.rows??{};
+            for(const t of [...plan.tests,...plan.incidental].filter(t=>t.split('::')[0]===leg)){
+                const v=evaluated[leg][t.slice(leg.length+2)];
+                if(v==='PASS'||v==='FAIL')results.push({runId:pins.runId,attempt:1,leg,test:t,outcome:v});
+            }
+            if(plan.legs.includes(leg)){
+                legState[leg]=outcome==='FAIL'?{status:'FAIL',reason:'observed-fail',launched:true}
+                    :outcome==='PASS'&&p.cleanupVerified?{status:'PASS',reason:'evaluated-pass',launched:true}
+                    :{status:NOT_SET,launched:true,reason:!p.cleanupVerified?'cleanup-unproven'
+                        :p.product!=='PASS'?'product-not-proven':'telemetry-unverified'};
+                telemetry[leg]=p.telemetry??'unverified';
+                if(p.reopen)evidence[leg]={reopen:{...p.reopen}};
+                // The product verdict in the selected output uses the same contract: PASS / FAIL, otherwise NOT_SET.
+                product[leg]=p.product==='PASS'||p.product==='FAIL'?p.product:NOT_SET;
+            }
+        }else if(plan.legs.includes(leg)){
+            const result=jobResults?.[jobOf(leg)];
+            const skipped=result==='skipped';
+            results.push(skipped?{runId:pins.runId,attempt:1,leg,outcome:'NOT RUN',neverLaunched:true}
+                :{runId:pins.runId,attempt:1,leg,outcome:'HOLD',cleanup:'unknown'});
+            legState[leg]={status:NOT_SET,reason:skipped?'job-skipped':'no-receipt',
+                launched:skipped?false:typeof result==='string'?true:null};
+        }
+    }
+    const r=reconcile(plan,results);
+    if(!r.ok)return {verdict:NOT_SET,reason:r.reason};
+    // Only an exact evaluated row sets a subtest (no leg-to-row fallback): its own PASS/FAIL, else NOT_SET with the leg's
+    // reason when the leg never produced a usable result, or `row-not-evaluated`.
+    const subtests=Object.fromEntries(plan.tests.map(t=>{
+        const legId=t.split('::')[0];
+        const leg=legState[legId];
+        const v=evaluated[legId]?.[t.slice(legId.length+2)];
+        if(v==='PASS'||v==='FAIL')return [t,{status:v,reason:'evaluated-'+v.toLowerCase(),launched:true}];
+        if(leg.launched!==true||leg.reason==='no-receipt')return [t,{status:NOT_SET,reason:leg.reason,launched:leg.launched}];
+        return [t,{status:NOT_SET,reason:'row-not-evaluated',launched:true}];
+    }));
+    // Parent: any required FAIL, or the leg's own observed FAIL, is FAIL; PASS only when every required subtest PASSED and the
+    // leg itself is an evaluated PASS (cleanup, product and telemetry as above); otherwise NOT_SET.
+    // A full nightly keeps its strict qualification unchanged: each parent is its leg's strict verdict (Sam 12-17 20:03).
+    const parents=Object.fromEntries(plan.requestedLegs.map(id=>{
+        const required=plan.tests.filter(t=>t.split('::')[0]===id).map(t=>subtests[t]);
+        const leg=legState[id];
+        if(!subset)return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
+        if(leg.status==='FAIL'||required.some(x=>x.status==='FAIL'))return [id,{status:'FAIL',reason:'observed-fail',launched:true}];
+        if(required.length>0&&required.every(x=>x.status==='PASS')&&leg.status==='PASS')
+            return [id,{status:'PASS',reason:'every-required-subtest-passed',launched:true}];
+        return [id,{status:NOT_SET,reason:required.find(x=>x.status===NOT_SET)?.reason??leg.reason,launched:leg.launched}];
+    }));
+    const failed=plan.requestedLegs.filter(id=>parents[id].status==='FAIL');
+    const allPass=plan.requestedLegs.every(id=>parents[id].status==='PASS');
+    const verdict=failed.length?'FAIL':allPass&&r.outcome==='PASS'?'PASS':NOT_SET;
+    return {planDigest:plan.digest,scope:plan.scope,legs:[...plan.legs],requestedLegs:[...plan.requestedLegs],
+        // A subset never counts as full-nightly or release evidence.
+        qualification:subset?'subset-only':'nightly-full',verdict,
+        ...(verdict===NOT_SET?{reason:allPass?'incidental-leg-or-cleanup-not-cleared':'required-subtest-not-set'}:{}),
+        fullPass:r.fullPass,failed,parents,subtests,product,telemetry,
+        // Uncovered design requirements (journey-plan rows with no reviewed receipt mapping): visible, never a pass.
+        uncovered:Object.fromEntries(plan.requestedLegs.map(id=>[id,uncoveredDesignRows(id)]).filter(([,rows])=>rows.length)),
+        // A row filter is not standalone execution: these legs launched whole; only the named rows are judged.
+        rowFilters:[...plan.reportFilters],
+        // Evidence only (never read by a status): J7.b's review-reopen booleans when published.
+        ...(Object.keys(evidence).length?{evidence}:{}),
+        anomalies:r.anomalies.map(({kind,leg})=>({kind,leg}))};
+}
+
+function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
+    if(typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||binding.attempt!==1||
+        !SHA.test(binding.orchestrationSha??'')||!SHA.test(binding.servedSha??'')||
+        !Array.isArray(receipts)||receipts.length>2*REQUIRED.length)return null;
+    const pins={runId:binding.runId,attempt:1,orchestrationSha:binding.orchestrationSha,servedSha:binding.servedSha};
+    const rowsById=new Map();
+    for(const row of receipts){
+        if(!REQUIRED.includes(row?.id)||!isDeepStrictEqual(row.binding,pins)||!SCOPES.has(row.scope)||row.scope!==expectedScope(row.id)||
+            (!VERDICTS.has(row.outcome)&&!(row.id==='J1.e'&&row.outcome==='NOT RUN'))||!SAFE_REASON.test(row.reason??'')||
+            typeof row.executed!=='boolean'||typeof row.cleanupVerified!=='boolean'||
+            (row.product!==undefined&&!VERDICTS.has(row.product))||(row.telemetry!==undefined&&!TELEMETRY.has(row.telemetry))||
+            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))) continue;
+        if(rowsById.has(row.id))rowsById.set(row.id,null); // Duplicate claims never add credit.
+        else rowsById.set(row.id,row);
+    }
+    // Only this exact run's reviewed full plan applies the contract; otherwise the strict verdict stands. A duplicate claim is
+    // already null.
+    if(planProblem(plan,pins)===null&&plan.scope==='full')for(const [id,row] of rowsById)
+        if(meetsNoReadbackContract(row))rowsById.set(id,{...row,outcome:'PASS',reason:CONTRACT_REASON});
+    const legs=ALL_LEGS.map(({id,journey})=>{
+        if(!REQUIRED.includes(id))return {id,journey,required:false,executed:false,outcome:'NOT RUN',reason:'post-mvp-live-paid-excluded'};
+        const proof=rowsById.get(id);
+        if(!proof?.executed)return {id,journey,required:true,executed:false,outcome:'NOT RUN',
+            reason:proof===null?'duplicate-same-attempt-receipts':'no-exact-hosted-execution-receipt'};
+        const deployed=proof.scope==='deployed-product';
+        return {id,journey,required:true,scope:proof.scope,executed:deployed,
+            outcome:deployed?(proof.cleanupVerified?proof.outcome:proof.outcome==='FAIL'?'FAIL':id==='J1.e'?'NOT RUN':'HOLD'):'NOT RUN',
+            reason:deployed?(proof.cleanupVerified?proof.reason:'run-owned-cleanup-not-proven'):'sandbox-only-no-deployed-credit',
+            ...(!deployed?{sandboxOutcome:proof.outcome}:{}),cleanupVerified:deployed&&proof.cleanupVerified};
+    });
+    // Track execution in the prescribed lane without granting deployed-product
+    // credit to sandbox runs or converting partial observations into execution.
+    const plannedFor=id=>{
+        const proof=rowsById.get(id);
+        if(!proof?.executed)return null;
+        return {outcome:proof.cleanupVerified||proof.outcome==='FAIL'?proof.outcome:id==='J1.e'?'NOT RUN':'HOLD',
+            cleanupVerified:proof.cleanupVerified,
+            ...(proof.product!==undefined?{product:proof.product}:{}),...(proof.telemetry!==undefined?{telemetry:proof.telemetry}:{}),
+            ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{})};
+    };
+    const journeys=JOURNEY_IDS.map(journey=>{
+        const subtests=legs.filter(l=>l.journey===journey);
+        const required=subtests.filter(l=>l.required);
+        const executed=required.filter(l=>l.executed).length;
+        const outcome=required.some(l=>l.outcome==='FAIL')?'FAIL':!executed?'NOT RUN':
+            executed<required.length?'PARTIAL':required.every(l=>l.outcome==='PASS')?'PASS':'HOLD';
+        const planned=required.map(l=>plannedFor(l.id)).filter(Boolean);
+        const plannedOutcome=planned.some(p=>p.outcome==='FAIL')?'FAIL':!planned.length?'NOT RUN':
+            planned.length<required.length?'PARTIAL':planned.every(p=>p.outcome==='PASS')?'PASS':'HOLD';
+        return {journey,outcome,required:required.length,executed,subtests,plannedOutcome,plannedExecuted:planned.length};
+    });
+    const executed=legs.filter(l=>l.executed).length;
+    const deployedIds=REQUIRED.filter(id=>!TEST_MODE_IDS.has(id));
+    const testIds=REQUIRED.filter(id=>TEST_MODE_IDS.has(id));
+    const lane=ids=>({required:ids.length,executed:ids.filter(id=>plannedFor(id)).length});
+    const deployed=lane(deployedIds),testMode=lane(testIds);
+    const plannedCount=deployed.executed+testMode.executed;
+    const plannedExecution={required:REQUIRED.length,executed:plannedCount,
+        executionComplete:plannedCount===REQUIRED.length,
+        cleanupComplete:REQUIRED.every(id=>plannedFor(id)?.cleanupVerified===true),deployed,testMode};
+    return {binding:pins,required:REQUIRED.length,executed,executionComplete:executed===REQUIRED.length,
+        cleanupComplete:legs.filter(l=>l.required).every(l=>l.cleanupVerified===true),journeys,plannedExecution,
+        selection:selectionVerdict({plan,pins,plannedFor,jobResults})};
+}
+const RETENTION_LABEL={late_retry_save:'Retry Save after the one-hour keep saves the take once',
+    never_return:'A take nobody comes back to keeps nothing past its keep'};
+function renderHostedNightlySummary(report){
+    const {plannedExecution:p,journeys}=report;
+    const header=`**${p.executed}/${p.required} checks executed** (${p.deployed.executed}/${p.deployed.required} deployed, ${p.testMode.executed}/${p.testMode.required} Stripe TEST). Cleanup: ${p.cleanupComplete?'verified':'not fully verified'}.`;
+    const trial=report.supplemental?.trialBrowser;
+    const details=[
+        ['crossing','Crossing take saved once'],['savedTranscriptMetrics','Transcript and metrics saved'],
+        ['coachingRefusal','Coaching refused before provider work or saving'],['subscribeBeforeWall','Subscribe message before payment wall'],
+        ['openSession','Payment wall after finishing'],['startRefusal','New take start refused'],['saveRefusal','New save refused'],
+        ['freshSignIn','Payment wall after sign-in'],['accountActions','Billing, deletion and sign-out available'],
+        ['cleanup','Run-owned cleanup verified'],
+    ];
+    const sel=report.selection;
+    const verdictLine=sel?`**Nightly verdict: ${sel.verdict}**${sel.scope?` (${sel.scope} plan: ${sel.legs.join(', ')})`:''}`+
+        `${sel.failed?.length?` — FAIL: ${sel.failed.join(', ')}`:''}${sel.reason?` — ${sel.reason}`:''}`:'**Nightly verdict: NOT_SET**';
+    // `not applicable` is only for the reviewed no-readback legs; anywhere else a readback was required and is not proven.
+    const telemetryLabel=(id,v)=>v==='verified'?'verified':v==='not-declared'&&NO_READBACK_STAGE_LEGS.includes(id)?'not applicable':'not proven';
+    const launchedLabel=v=>v===true?'yes':v===false?'no':'unknown';
+    const legLines=sel?.parents?['','| Selected test | Status | Reason | Launched | Product | Telemetry |','| --- | --- | --- | --- | --- | --- |',
+        ...Object.entries(sel.parents).map(([id,x])=>`| ${id} | ${x.status} | ${x.reason} | ${launchedLabel(x.launched)} | ${
+            sel.product?.[id]??'—'} | ${sel.telemetry?.[id]?telemetryLabel(id,sel.telemetry[id]):'—'} |`),
+        ...Object.entries(sel.uncovered??{}).map(([id,rows])=>`\n${id}: ${rows.length} design rows have no reviewed receipt row (uncovered, not passes).`),
+        ...(sel.rowFilters?.length?[`\nRow filter: ${sel.rowFilters.join(', ')} launched as whole legs; only the named rows are judged.`]:[]),
+        ...Object.entries(sel.evidence??{}).filter(([,e])=>e.reopen).map(([id,e])=>`\n${id} review reopen: ${
+            REOPEN_FIELDS.map(k=>`${k} ${e.reopen[k]?'yes':'no'}`).join(', ')}`),
+        ...(sel.qualification==='subset-only'?['','Subset run: not full-nightly or release evidence.']:[])]:[];
+    return [header,'',verdictLine,...legLines,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
+        ...journeys.map(j=>`| ${j.journey} | ${j.plannedOutcome} | ${j.plannedExecuted}/${j.required} |`),
+        '', '### J1.e — trial expires during a take',
+        ...details.map(([key,label])=>`- ${label}: ${['PASS','FAIL'].includes(trial?.[key])?trial[key]:'NOT RUN'}`),
+        ...[['crossing','Expiry crossing'],['freshSignIn','Fresh sign-in']].flatMap(([key,label])=>{
+            const status=trialObservedStatus(trial?.observedProduct?.[key]);
+            return status?['- '+label+' observation (diagnostic only): '+status]:[];
+        }),
+        ...(trial?.attempted&&trial.crossing==='NOT RUN'?['- Browser run attempted; expiry crossing did not qualify.']:[]),
+        ...(trial?.cleanup==='FAIL'?[`- Cleanup failure phase: ${cleanupPhase(trial.cleanupFailurePhase)}`]:[]),
+        ...(trial?.observedCopy&&trial.subscribeBeforeWall==='FAIL'?[`- Observed copy: “${trial.observedCopy}”`]:[]),
+        ...(report.supplemental?.closedTabRetention?['','### J5.c — isolated checks on the disposable stack (they complete J5.c only when its live checks and cleanup all pass)',
+            ...report.supplemental.closedTabRetention.map(c=>`- ${RETENTION_LABEL[c.check]??'Unknown check'}: ${c.outcome}`),
+            '- Not exercised: one-instance enforcement off, and the expiry schedule itself (the job was run directly).']:[])].join('\n');
+}
+module.exports={NO_READBACK_STAGE_LEGS,buildHostedNightlyReport,renderHostedNightlySummary,selectionVerdict};

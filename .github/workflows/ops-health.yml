@@ -1,0 +1,167 @@
+name: Ops Health Dashboard
+
+on:
+  schedule:
+    - cron: '6 13 * * *'
+  # PR 2 (PO 2026-11-29): Ops Health makes zero AI-provider calls; optional live probes return only with a durable spend
+  # reservation (later step), so the old Gemini diagnostics input and provider key are gone.
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Collect health dashboard or explicitly test telemetry ingest'
+        required: true
+        type: choice
+        options: [dashboard, ingest-proof]
+        default: dashboard
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ops-health:
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'dashboard') }}
+    environment: trusted-main-credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - run: pnpm install --frozen-lockfile
+
+      # The GitHub API row probes api.github.com from inside GitHub Actions (a circular vendor
+      # dependency), so a single upstream 5xx must not raise a false product emergency. The probe uses
+      # bounded resilience (scripts/lib/github-ops-fetch.mjs): max 3 attempts, jittered backoff, a
+      # per-attempt timeout and a hard total budget. Transient-then-recovered → non-gating REVIEW
+      # ("recovered after N attempts"); exhausted retries or a real 401/permission-403/4xx → RED;
+      # a rate-limit wait beyond budget → RED/RATE_LIMITED (never busy-retried). Failed attempts log
+      # sanitized diagnostics (endpoint label, status, x-github-request-id, rate-limit trio) — never tokens.
+      # Tunables (optional): OPS_HEALTH_GH_MAX_ATTEMPTS, OPS_HEALTH_TIMEOUT_MS, OPS_HEALTH_GH_BUDGET_MS.
+      - name: Collect ops health
+        env:
+          BASE_URL: https://speaksharp-public.vercel.app
+          GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TEAM_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # Prod monitoring → LIVE Stripe (the deployed app runs live keys). Source the
+          # live mode-scoped secrets so the live key can read the live price/webhook objects.
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_LIVE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_LIVE_WEBHOOK_SECRET }}
+          STRIPE_PRO_PRICE_ID: ${{ secrets.STRIPE_LIVE_PRO_PRICE_ID }}
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_API_BASE: ${{ secrets.SENTRY_API_BASE }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST }}
+          POSTHOG_INGEST_HOST: ${{ vars.POSTHOG_INGEST_HOST }}
+          POSTHOG_PROJECT_API_KEY: ${{ vars.POSTHOG_PROJECT_API_KEY }}
+          POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+          POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          PROMO_GEN_ADMIN_SECRET: ${{ secrets.PROMO_GEN_ADMIN_SECRET }}
+          OBSERVABILITY_SMOKE_SECRET: ${{ secrets.OBSERVABILITY_SMOKE_SECRET }}
+          AGENT_SECRET: ${{ secrets.AGENT_SECRET }}
+        run: pnpm ops:health
+
+      - name: Publish summary
+        if: always()
+        run: cat ops-health/ops-health.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish latest public ops summary
+        if: always()
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/publish-ops-health-summary.mjs
+
+      - name: Upload ops health artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ops-health-dashboard
+          path: ops-health/
+          retention-days: 14
+
+  # These prove telemetry delivery only when explicitly requested; they do not run on the dashboard schedule.
+  ingest-proof-admission:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'ingest-proof' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require reviewed main before any provider credential
+        run: test "$GITHUB_REF" = 'refs/heads/main'
+
+  sentry-frontend-dashboard:
+    needs: ingest-proof-admission
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Prove Sentry frontend ingest via Sentry API
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_API_BASE: ${{ secrets.SENTRY_API_BASE }}
+          SENTRY_SEARCH_POLL_TIMEOUT_MS: 900000
+        run: node scripts/live-observability-proof.mjs --target=frontend-sentry
+
+  sentry-edge-dashboard:
+    needs: ingest-proof-admission
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Prove Edge Function Sentry ingest via Sentry API
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          OBSERVABILITY_SMOKE_SECRET: ${{ secrets.OBSERVABILITY_SMOKE_SECRET }}
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_API_BASE: ${{ secrets.SENTRY_API_BASE }}
+          SENTRY_SEARCH_POLL_TIMEOUT_MS: 900000
+        run: node scripts/live-observability-proof.mjs --target=edge-sentry
+
+  posthog-launch-event:
+    needs: ingest-proof-admission
+    permissions:
+      contents: read
+    environment: trusted-main-credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Prove PostHog launch event via PostHog Query API
+        env:
+          POSTHOG_PROJECT_API_KEY: ${{ vars.POSTHOG_PROJECT_API_KEY }}
+          POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+          POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          POSTHOG_INGEST_HOST: ${{ vars.POSTHOG_INGEST_HOST }}
+          POSTHOG_API_HOST: ${{ vars.POSTHOG_API_HOST }}
+          POSTHOG_POLL_TIMEOUT_MS: 900000
+        run: node scripts/live-observability-proof.mjs --target=posthog

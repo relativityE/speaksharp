@@ -1,0 +1,588 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CANDIDATES } from '../../candidateRegistry';
+import { buildWhisperDecodeOptions } from '../../decodeOptions';
+
+// The protocol suite executes the real worker but stubs URL assets in the isolated test checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-wasm/';
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(
+            ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']
+                .map(name => [name, prefix + name]),
+        ),
+    };
+});
+
+type WorkerMessage = {
+    id: number;
+    type: string;
+    [key: string]: unknown;
+};
+
+const postedMessages: WorkerMessage[] = [];
+
+function installWorkerPostMessageSpy(): void {
+    vi.stubGlobal('postMessage', vi.fn((message: WorkerMessage) => {
+        postedMessages.push(message);
+    }));
+}
+
+async function loadWorkerModule(): Promise<void> {
+    await import('../transformers-js.worker');
+}
+
+function dispatchWorkerMessage(data: WorkerMessage, includeDescriptor = true): void {
+    const handler = self.onmessage as ((event: MessageEvent<WorkerMessage>) => void) | null;
+    if (!handler) {
+        throw new Error('Worker onmessage handler was not installed');
+    }
+    const candidate = CANDIDATES['v2:base.en'];
+    const profile = candidate.execution.decode;
+    if (includeDescriptor && data.type === 'init') {
+        data = { model: { key: candidate.execution.localModelId,
+            localId: candidate.execution.localModelId, remoteId: candidate.model.id }, ...data };
+    }
+    if (includeDescriptor && data.type === 'transcribe' && profile.kind === 'whisper') {
+        data = { ...data, decodeOptions: buildWhisperDecodeOptions(profile,
+            (data.audio as Float32Array).length / candidate.model.sampleRateHz,
+            data.decodeOptions as Record<string, unknown> | undefined) };
+    }
+    handler({ data } as MessageEvent<WorkerMessage>);
+}
+
+describe('transformers-js.worker protocol contract', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        vi.clearAllMocks();
+        vi.unstubAllGlobals();
+        // The real worker has no DOM. Keep its V8 map separate from browser asset wrappers.
+        vi.stubGlobal('self', globalThis);
+        vi.stubGlobal('onmessage', null);
+        vi.stubGlobal('location', new URL('http://localhost:3000/'));
+        postedMessages.length = 0;
+        installWorkerPostMessageSpy();
+    });
+
+    afterEach(() => {
+        vi.resetModules();
+        vi.unstubAllGlobals();
+    });
+
+    it('contract: E2E init responds with ready without loading the model', async () => {
+        await loadWorkerModule();
+
+        dispatchWorkerMessage({ id: 1, type: 'init', isE2E: true });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual({ id: 1, type: 'ready' });
+        });
+    });
+
+    it('contract: transcribe before init responds with an error instead of hanging', async () => {
+        await loadWorkerModule();
+
+        dispatchWorkerMessage({ id: 2, type: 'transcribe', audio: new Float32Array([0.1, -0.1]) });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toEqual([
+                expect.objectContaining({
+                    id: 2,
+                    type: 'error',
+                    errorMessage: expect.stringContaining('not initialized'),
+                }),
+            ]);
+        });
+    });
+
+    it('contract: model load failure responds with init error instead of ready', async () => {
+        const pipeline = vi.fn(async () => {
+            throw new Error('model artifact unavailable');
+        });
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline,
+        }));
+
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 6, type: 'init', isE2E: false });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toEqual([
+                expect.objectContaining({
+                    id: 6,
+                    type: 'error',
+                    errorMessage: expect.stringContaining('MODEL_LOAD_FAILED'),
+                }),
+            ]);
+        });
+        expect(postedMessages[0]?.errorMessage).toContain('model artifact unavailable');
+        expect(pipeline).toHaveBeenCalledTimes(1);
+        expect(postedMessages).not.toContainEqual(expect.objectContaining({ id: 6, type: 'ready' }));
+    });
+
+    it('reports actual Cache Storage reuse and restores fetch after worker init', async () => {
+        const candidate = CANDIDATES['v2:base.en'];
+        const file = 'config.json';
+        const loadEvent = { name: candidate.execution.localModelId, file };
+        const fetchAsset = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', fetchAsset);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: typeof loadEvent & { status: string }) => void;
+            }) => {
+                for (const status of ['initiate', 'download', 'done']) options.progress_callback({ ...loadEvent, status });
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 14, type: 'init', isE2E: false, modelAssetFiles: [file] });
+
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 14, type: 'ready' }));
+        const observations = postedMessages.filter((item) => item.type === 'model-assets').map((item) => item.checkpoint);
+        expect(observations).toEqual([
+            { stage: 'requested', completed: 0, source: 'unknown' },
+            { stage: 'response', completed: 0, source: 'cache_storage_observed' },
+            { stage: 'body', completed: 1, source: 'cache_storage_observed' },
+        ]);
+        expect(fetchAsset).not.toHaveBeenCalled();
+        expect(self.fetch).toBe(fetchAsset);
+    });
+
+    it('EARLY 100%: keeps reporting a still-downloading model after a small file reaches 100%', async () => {
+        // The percent reads 100% once config.json is done (the large file has not joined the total yet) and then holds,
+        // so the setup timer reads the per-file setup activity instead.
+        const model = CANDIDATES['v2:base.en'].execution.localModelId;
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: Record<string, unknown>) => void;
+            }) => {
+                const emit = (file: string, status: string, loaded?: number, total?: number) =>
+                    options.progress_callback({ name: model, file, status, loaded, total });
+                emit('config.json', 'initiate');
+                emit('config.json', 'progress', 10, 10);
+                emit('config.json', 'done', 10, 10);
+                emit('encoder_model.onnx', 'initiate');
+                emit('encoder_model.onnx', 'progress', 1, 1_000);
+                emit('encoder_model.onnx', 'done', 1_000, 1_000);
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 19, type: 'init', isE2E: false, setupFiles: ['config.json', 'encoder_model.onnx'] });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 19, type: 'ready' }));
+        const setup = postedMessages.filter((m) => m.type === 'progress' || m.type === 'setup-activity')
+            .map((m) => (m.type === 'progress' ? `progress:${m.progress}` : `downloading:${m.downloading}`));
+        // config.json alone reads 100%; setup stays "downloading" through the gap until the last expected file is done.
+        expect(setup.indexOf('progress:100')).toBeGreaterThanOrEqual(0);
+        expect(setup.filter((item) => item === 'downloading:false')).toEqual(['downloading:false']);
+        expect(setup[setup.length - 1]).toBe('downloading:false');
+    });
+
+    it('REPEATED UNCHANGED BYTES from the worker are not reported as setup activity', async () => {
+        const model = CANDIDATES['v2:base.en'].execution.localModelId;
+        let clock = 0;
+        vi.stubGlobal('performance', { now: () => clock, getEntriesByType: () => [] });
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: Record<string, unknown>) => void;
+            }) => {
+                const emit = (status: string, loaded?: number) =>
+                    options.progress_callback({ name: model, file: 'encoder_model.onnx', status, loaded, total: 1_000 });
+                emit('initiate');
+                clock += 2_000;
+                emit('progress', 500);
+                for (let i = 0; i < 4; i += 1) { clock += 10_000; emit('progress', 500); } // stuck at 500 bytes
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 20, type: 'init', isE2E: false, setupFiles: ['encoder_model.onnx'] });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 20, type: 'ready' }));
+        expect(postedMessages.filter((m) => m.type === 'setup-activity')).toEqual([
+            { id: 20, type: 'setup-activity', downloading: true },
+            { id: 20, type: 'setup-activity', downloading: true },
+        ]); // the initiate and the first 500 bytes — never the four repeats
+    });
+
+    /** #2159: a pinned package file is buffered and verified before the library sees it; its transfer must still count as download activity. */
+    const pinnedTransfer = async (options: { stallAfter?: number }) => {
+        const model = CANDIDATES['v2:base.en'].execution.localModelId!;
+        const file = 'onnx/encoder_model_quantized.onnx';
+        const url = new URL(`/models/${model}/${file}`, self.location.origin).href;
+        const chunks = [1, 2, 3, 4].map((n) => new Uint8Array(1_000).fill(n));
+        const body = new Uint8Array(4_000);
+        chunks.forEach((chunk, n) => body.set(chunk, n * 1_000));
+        const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body)))
+            .map((n) => n.toString(16).padStart(2, '0')).join('');
+        let clock = 0;
+        let index = 0;
+        vi.stubGlobal('performance', { now: () => clock, getEntriesByType: () => [] });
+        vi.stubGlobal('caches', undefined);
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (options.stallAfter !== undefined && index === options.stallAfter) return new Promise<void>(() => {}); // bytes stop arriving
+                clock += 2_000; // a slow network: each chunk arrives two seconds after the last
+                if (index < chunks.length) controller.enqueue(chunks[index++]);
+                else controller.close();
+                return undefined;
+            },
+        }))));
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, opts: { progress_callback: (event: Record<string, unknown>) => void }) => {
+                opts.progress_callback({ name: model, file, status: 'initiate' });
+                const response = await globalThis.fetch(url);
+                await response.arrayBuffer();
+                opts.progress_callback({ name: model, file, status: 'done' });
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 21, type: 'init', isE2E: false, setupFiles: [file],
+            responsePins: [{ url, sha256, bytes: body.byteLength }] });
+    };
+
+    it('PINNED SLOW TRANSFER: received bytes are reported as download activity before the file is done', async () => {
+        await pinnedTransfer({});
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 21, type: 'ready' }));
+        const activity = postedMessages.filter((m) => m.type === 'setup-activity');
+        expect(activity.filter((m) => m.downloading === true).length).toBeGreaterThanOrEqual(4); // initiate + bytes every 2 s
+        expect(activity[activity.length - 1]).toEqual({ id: 21, type: 'setup-activity', downloading: false });
+    });
+
+    it('PINNED TRUE STALL: once bytes stop arriving, nothing more is reported, so the stall budget runs out', async () => {
+        await pinnedTransfer({ stallAfter: 2 });
+        await vi.waitFor(() => expect(postedMessages.filter((m) => m.type === 'setup-activity').length).toBe(2));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(postedMessages.filter((m) => m.type === 'setup-activity')).toEqual([
+            { id: 21, type: 'setup-activity', downloading: true }, // initiate
+            { id: 21, type: 'setup-activity', downloading: true }, // bytes received (2,000 lands inside the 1 s throttle); then silence
+        ]);
+        expect(postedMessages).not.toContainEqual({ id: 21, type: 'ready' });
+    });
+
+    it.each([true, false])('reports mixed Cache Storage and HTTP cache with Cache Storage first: %s', async (storageFirst) => {
+        const candidate = CANDIDATES['v2:base.en'];
+        const model = candidate.execution.localModelId;
+        if (!model) throw new Error('The shipping candidate has no local model ID');
+        const storageFile = 'config.json';
+        const httpFile = 'tokenizer.json';
+        const httpUrl = new URL(`/models/${model}/${httpFile}`, self.location.origin).href;
+        const files = storageFirst ? [storageFile, httpFile] : [httpFile, storageFile];
+        const timings: Array<{ name: string; startTime: number; transferSize: number; encodedBodySize: number }> = [];
+        vi.stubGlobal('performance', { now: () => 0, getEntriesByType: () => timings });
+        const fetchAsset = vi.fn<typeof fetch>().mockResolvedValue(new Response('model'));
+        vi.stubGlobal('fetch', fetchAsset);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: { name: string; file: string; status: string }) => void;
+            }) => {
+                for (const file of files) {
+                    const progress = (status: string) => options.progress_callback({ name: model, file, status });
+                    progress('initiate');
+                    if (file === httpFile) {
+                        const response = await self.fetch(httpUrl);
+                        await response.clone().text();
+                        timings.push({ name: httpUrl, startTime: 1, transferSize: 0, encodedBodySize: 5 });
+                    }
+                    progress('download');
+                    progress('done');
+                }
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 16, type: 'init', isE2E: false, modelAssetFiles: files });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 16, type: 'ready' }));
+        const observations = postedMessages.filter((item) => item.type === 'model-assets').map((item) => item.checkpoint);
+        expect(observations[observations.length - 1]).toEqual({ stage: 'body', completed: 2, source: 'mixed_cache_observed' });
+        expect(fetchAsset).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the prepared in-memory model on the repeat without new model acquisition', async () => {
+        const model = CANDIDATES['v2:base.en'].execution.localModelId;
+        if (!model) throw new Error('The shipping candidate has no local model ID');
+        const file = 'config.json';
+        const url = `/models/${model}/${file}`;
+        const cacheLookup = vi.fn(async (_url: string) => undefined);
+        const fetchAsset = vi.fn<typeof fetch>(async () => new Response('model'));
+        const decode = vi.fn(async () => ({ text: 'repeat transcript' }));
+        vi.stubGlobal('fetch', fetchAsset);
+        const pipeline = vi.fn(async (_task: string, _model: string, options: {
+            progress_callback: (event: { name: string; file: string; status: string }) => void;
+        }) => {
+            const progress = (status: string) => options.progress_callback({ name: model, file, status });
+            progress('initiate');
+            await cacheLookup(url);
+            await (await self.fetch(url)).text();
+            progress('download');
+            progress('done');
+            return decode;
+        });
+        vi.doMock('@xenova/transformers', () => ({ env: {}, pipeline }));
+
+        await loadWorkerModule();
+        // The next take gets a fresh worker while the review is open. It loads once before the press.
+        dispatchWorkerMessage({ id: 17, type: 'init', modelAssetFiles: [file] });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 17, type: 'ready' }));
+        expect(postedMessages).toContainEqual(expect.objectContaining({
+            id: 17, type: 'model-assets', checkpoint: expect.objectContaining({ stage: 'body', completed: 1 }),
+        }));
+
+        // Even if Start asks this same prepared worker to initialize again, it should reuse its pipeline.
+        const decodesAfterPreparation = decode.mock.calls.length;
+        postedMessages.length = 0;
+        dispatchWorkerMessage({ id: 18, type: 'init', modelAssetFiles: [file] });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 18, type: 'ready' }));
+        dispatchWorkerMessage({ id: 19, type: 'transcribe', audio: new Float32Array(16_000).fill(0.25) });
+        await vi.waitFor(() => expect(postedMessages).toContainEqual(expect.objectContaining({
+            id: 19, type: 'result', transcript: 'repeat transcript',
+        })));
+        expect(pipeline).toHaveBeenCalledOnce();
+        expect(cacheLookup).toHaveBeenCalledExactlyOnceWith(url);
+        expect(fetchAsset).toHaveBeenCalledExactlyOnceWith(url, undefined);
+        expect(decode).toHaveBeenCalledTimes(decodesAfterPreparation + 1);
+        expect(postedMessages.some((message) => message.type === 'model-assets')).toBe(false);
+    });
+
+    it('reports a host denial on the worker path before an init error and restores fetch', async () => {
+        const candidate = CANDIDATES['v2:base.en'];
+        const file = 'config.json';
+        const loadEvent = { name: candidate.execution.localModelId, file };
+        const url = `/models/${candidate.execution.localModelId}/${file}`;
+        const denied = new Response(null, { status: 403 });
+        const fetchAsset = vi.fn<typeof fetch>().mockResolvedValue(denied);
+        vi.stubGlobal('fetch', fetchAsset);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline: async (_task: string, _model: string, options: {
+                progress_callback: (event: typeof loadEvent & { status: string }) => void;
+            }) => {
+                options.progress_callback({ ...loadEvent, status: 'initiate' });
+                const response = await self.fetch(url);
+                if (!response.ok) throw new Error('model unavailable');
+                return vi.fn();
+            },
+        }));
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 15, type: 'init', isE2E: false, modelAssetFiles: [file] });
+
+        await vi.waitFor(() => expect(postedMessages).toContainEqual(expect.objectContaining({ id: 15, type: 'error' })));
+        const observations = postedMessages.filter((item) => item.type === 'model-assets').map((item) => item.checkpoint);
+        expect(observations).toEqual([
+            { stage: 'requested', completed: 0, source: 'unknown' },
+            { stage: 'fetch_failed', completed: 0, source: 'unknown', failure: 'access_denied' },
+        ]);
+        expect(fetchAsset).toHaveBeenCalledTimes(1);
+        expect(self.fetch).toBe(fetchAsset);
+        expect(postedMessages).not.toContainEqual({ id: 15, type: 'ready' });
+    });
+
+    it.each([
+        ['missing WASM configuration object', {}, null],
+        ['throwing WASM thread assignment', {
+            backends: {
+                onnx: {
+                    wasm: Object.defineProperty({ wasmPaths: '', simd: false }, 'numThreads', {
+                        set: () => { throw new Error('thread configuration rejected'); },
+                    }),
+                },
+            },
+        }, 1],
+    ])('contract: reports unknown configured threads for %s', async (_label, env, expectedRequest) => {
+        const transcriber = vi.fn(async () => ({ text: '' }));
+        const pipeline = vi.fn(async () => transcriber);
+        vi.doMock('@xenova/transformers', () => ({ env, pipeline }));
+
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 9, type: 'init', isE2E: false });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({
+                id: 9,
+                type: 'loaded',
+                device: 'wasm-default-unverified',
+                requestedThreads: expectedRequest,
+                configuredThreads: null,
+                workerReportedThreads: null,
+            }));
+            expect(postedMessages).toContainEqual({ id: 9, type: 'ready' });
+        });
+    });
+
+    it('contract: reports the non-isolated thread count actually assigned to ORT', async () => {
+        const wasm = { wasmPaths: '', numThreads: 0, simd: false };
+        const transcriber = vi.fn(async () => ({ text: '' }));
+        const pipeline = vi.fn(async () => transcriber);
+        vi.doMock('@xenova/transformers', () => ({
+            env: { backends: { onnx: { wasm } } },
+            pipeline,
+        }));
+
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 10, type: 'init', isE2E: false });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({
+                id: 10,
+                type: 'loaded',
+                device: 'wasm-singlethread',
+                requestedThreads: 1,
+                configuredThreads: 1,
+                workerReportedThreads: null,
+                crossOriginIsolated: false,
+            }));
+            expect(postedMessages).toContainEqual({ id: 10, type: 'ready' });
+        });
+        expect(wasm.numThreads).toBe(1);
+        expect(wasm.wasmPaths).toEqual(expect.stringMatching(/\/$/));
+        expect(typeof wasm.wasmPaths).toBe('string');
+    });
+
+    it.each([
+        ['unknown hardware', undefined, 4],
+        ['a reported 4-thread device', 4, 2],
+        ['a reported 8-thread device', 8, 4],
+    ])('#1258 composed path: an isolated worker on %s (hardwareConcurrency %s) assigns %s ORT threads', async (_label, hw, expected) => {
+        vi.stubGlobal('crossOriginIsolated', true);
+        vi.stubGlobal('navigator', { ...globalThis.navigator, hardwareConcurrency: hw });
+        const wasm = { wasmPaths: '', numThreads: 0, simd: false };
+        const transcriber = vi.fn(async () => ({ text: '' }));
+        const pipeline = vi.fn(async () => transcriber);
+        vi.doMock('@xenova/transformers', () => ({ env: { backends: { onnx: { wasm } } }, pipeline }));
+
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 11, type: 'init', isE2E: false });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({ id: 11, type: 'loaded', requestedThreads: expected, configuredThreads: expected, crossOriginIsolated: true }));
+        });
+        expect(wasm.numThreads).toBe(expected);
+    });
+
+    it('contract: initialized worker returns a result message for transcribe requests', async () => {
+        let observedAudio: Float32Array | null = null;
+        let observedOptions: Record<string, unknown> | null = null;
+        const transcriber = vi.fn(async (audio: Float32Array, options: Record<string, unknown>) => {
+            observedAudio = audio;
+            observedOptions = options;
+            return { text: 'the stale smell of old beer' };
+        });
+        const pipeline = vi.fn(async () => transcriber);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline,
+        }));
+
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 3, type: 'init', isE2E: false });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({ id: 3, type: 'ready' }));
+        });
+
+        const audio = new Float32Array(16_000);
+        audio[0] = 0.25;
+        dispatchWorkerMessage({ id: 4, type: 'transcribe', audio });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({
+                id: 4,
+                type: 'result',
+                transcript: 'the stale smell of old beer',
+                audioLengthSeconds: 1,
+            }));
+        });
+        const ordinaryResult = postedMessages.find(message => message.id === 4 && message.type === 'result');
+        expect(ordinaryResult).not.toHaveProperty('inputEvidence');
+
+        dispatchWorkerMessage({ id: 5, type: 'transcribe', audio, captureEvidence: true });
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({
+                id: 5,
+                type: 'result',
+                inputEvidence: {
+                    sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+                    samples: 16_000,
+                    bytes: 64_000,
+                },
+            }));
+        });
+
+        expect(pipeline).toHaveBeenCalledWith(
+            'automatic-speech-recognition',
+            'whisper-base.en',
+            expect.objectContaining({ quantized: true }),
+        );
+        expect(observedAudio).toBe(audio);
+        expect(observedOptions).toMatchObject({
+            chunk_length_s: 30,
+            stride_length_s: 0,
+            return_timestamps: true,
+        });
+    });
+
+    it('contract: transcribe requests may override allowed decode options for A/B proofs', async () => {
+        let observedOptions: Record<string, unknown> | null = null;
+        const transcriber = vi.fn(async (_audio: Float32Array, options: Record<string, unknown>) => {
+            observedOptions = options;
+            return { text: 'ab proof transcript' };
+        });
+        const pipeline = vi.fn(async () => transcriber);
+        vi.doMock('@xenova/transformers', () => ({
+            env: {},
+            pipeline,
+        }));
+
+        await loadWorkerModule();
+        dispatchWorkerMessage({ id: 7, type: 'init', isE2E: false });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({ id: 7, type: 'ready' }));
+        });
+
+        dispatchWorkerMessage({
+            id: 8,
+            type: 'transcribe',
+            audio: new Float32Array(16_000),
+            decodeOptions: {
+                condition_on_previous_text: false,
+                compression_ratio_threshold: 2.4,
+                no_repeat_ngram_size: 3,
+            },
+        });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual(expect.objectContaining({
+                id: 8,
+                type: 'result',
+                transcript: 'ab proof transcript',
+            }));
+        });
+
+        expect(observedOptions).toMatchObject({
+            chunk_length_s: 30,
+            stride_length_s: 0,
+            return_timestamps: true,
+            condition_on_previous_text: false,
+            compression_ratio_threshold: 2.4,
+            no_repeat_ngram_size: 3,
+        });
+    });
+
+    it('contract: destroy clears the worker and acknowledges the request', async () => {
+        await loadWorkerModule();
+
+        dispatchWorkerMessage({ id: 5, type: 'destroy' });
+
+        await vi.waitFor(() => {
+            expect(postedMessages).toContainEqual({ id: 5, type: 'destroyed' });
+        });
+    });
+});

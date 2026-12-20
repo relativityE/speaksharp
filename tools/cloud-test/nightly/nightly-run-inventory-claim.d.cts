@@ -1,0 +1,13 @@
+import type { NightlyRunInventoryTarget } from './nightly-run-inventory-record.cjs';
+export const NIGHTLY_RUN_INVENTORY_DIAGNOSTIC_TARGET: NightlyRunInventoryTarget;
+export type ClaimRun = { runId: string; attempt: string; sha: string };
+export type ClaimVerdict = { ok: true; claim: Record<string, unknown> } | { ok: false; reason: string };
+export const RUN_INVENTORY_CLAIM_RECEIPT_SCHEMA: 'speaksharp-nightly-run-inventory-claim/v1';
+export const INVENTORY_FORBIDDEN_TOKEN_ENV: readonly string[];
+export function inventoryTokenVerdict(env: unknown): { ok: true } | { ok: false; reason: string };
+export function gitCredentialVerdict(execFileSync?: unknown): { ok: true } | { ok: false; reason: string };
+export function claimReadReason(status: unknown, remaining: string | null): string;
+export function readInventoryClaim(params?: { fetchImpl?: typeof fetch; token?: string; target?: unknown }): Promise<ClaimVerdict>;
+export function buildClaimReceipt(params?: { claim?: unknown; run?: unknown; target?: unknown }): { schema: string; run: ClaimRun; claim: Record<string, unknown> } | null;
+export function verifyClaimReceipt(text: unknown, run: unknown, target?: unknown): ClaimVerdict;
+export function runClaimPreflight(params?: { env?: Record<string, string | undefined>; argv?: string[]; fetchImpl?: typeof fetch; fs?: unknown; execFileSync?: unknown }): Promise<{ ok: boolean; reason: string }>;

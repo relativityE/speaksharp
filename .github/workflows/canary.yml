@@ -1,0 +1,367 @@
+name: Production Canary Smoke Test
+
+on:
+  # Ordinary main merges do not start live product runs against an unserved candidate.
+  # workflow_dispatch stays ONLY as an active-trial diagnostic. It has NO billing input and can NEVER select
+  # or count as the paid billing qualification — that runs strictly on the weekly schedule (no manual route).
+  workflow_dispatch: {}
+  schedule:
+    # Avoid GitHub's documented top-of-hour scheduling contention. The two lanes remain separate.
+    # DAILY — the genuine active-trial product canary (complete Pro product path).
+    - cron: '5 5 * * *'
+    # WEEKLY (Mondays) — active-trial PLUS the automated Stripe test-mode/test-clock billing qualification.
+    - cron: '10 6 * * 1'
+
+# Partition concurrency so the DAILY active-trial cadence and the WEEKLY billing-qualification cadence NEVER
+# cancel or replace each other: they live in separate groups. Within a group a newer run supersedes an older
+# one of the SAME kind. Only the WEEKLY schedule is the `billing` group; every other trigger is `active-trial`.
+concurrency:
+  group: canary-${{ github.ref }}-${{ github.event.schedule == '10 6 * * 1' && 'billing' || 'active-trial' }}
+  cancel-in-progress: true
+
+jobs:
+  migration-readiness:
+    # This observer is deliberately outside production-db. Deployment/apply still use the protected environments.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment: canary-readiness
+    name: read-only runtime migration readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      release_sha: ${{ steps.served.outputs.release_sha }}
+      binding_result: ${{ steps.served.outcome }}
+      binding_reason: ${{ steps.served.outputs.reason }}
+      observed_sha: ${{ steps.served.outputs.observed_sha }}
+      ready: ${{ steps.readiness.outputs.ready }}
+      state: ${{ steps.readiness.outputs.state }}
+    steps:
+      - name: Checkout release discovery tooling (workflow source)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: .canary-binding
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      # The public release marker is accepted only if GitHub confirms the SHA is on main.
+      - id: served
+        name: Read the served release from production and require it to be a commit on main
+        working-directory: .canary-binding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/production-release-policy.mjs discover
+
+      - id: readiness
+        name: Read the fresh public canary readiness observation
+        working-directory: .canary-binding
+        env:
+          BOUND_RELEASE_SHA: ${{ steps.served.outputs.release_sha }}
+          CANARY_PUBLIC_SUPABASE_URL: ${{ vars.CANARY_PUBLIC_SUPABASE_URL }}
+          CANARY_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.CANARY_PUBLIC_SUPABASE_ANON_KEY }}
+        run: node scripts/canary-observe-readiness.mjs
+
+  canary-check:
+    environment: trusted-main-credentials
+    name: canary-check (${{ matrix.lane }})
+    needs: migration-readiness
+    if: ${{ needs.migration-readiness.outputs.binding_result == 'success' && needs.migration-readiness.outputs.release_sha != '' && needs.migration-readiness.outputs.ready == 'true' }}
+    strategy:
+      fail-fast: false
+      # DAILY: the active-trial lane proves the complete product through a genuine active trial.
+      # WEEKLY (Mondays, or an optional opt-in dispatch): ALSO run the automated Stripe test-mode/test-clock
+      # billing-qualification lane. It never charges a real card and is never implied by a daily green canary.
+      matrix:
+        lane: ${{ fromJSON(github.event.schedule == '10 6 * * 1' && '["active-trial","billing-qualification"]' || '["active-trial"]') }}
+    # Pinned with ci.yml, rc-gates and U3 (#1839, #1841): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, so
+    # Setup Environment failed before any lane ran (canary run 43428299133). Remove with the Playwright upgrade (#1840).
+    runs-on: ubuntu-24.04
+    # #1826: the run-owned sweep reads finished-run state for this repository (actions: read); nothing else is granted.
+    permissions:
+      contents: read
+      actions: read
+    # 45 minutes (was 25, 15, 10). The job ceiling is the OUTERMOST budget, so it must fit EVERY permitted
+    # attempt, or GitHub kills a legitimate retry before it can pass or report (#1518, Codex P1 on
+    # 3492c5b). `playwright.canary.config.ts` keeps `retries: 1` — the canary's existing failure contract.
+    #
+    # Required = setup 4 min + 2 attempts x 16 min (4 min deploy poll + 15 s verdict slack + 11.75 min
+    # enforced product phases) + finalization 5 min (account-ceiling check, artifacts, cleanup,
+    # diagnostics) = 41 min. `tests/unit/canaryStartTake.test.ts` computes this from
+    # `requiredCanaryJobCeilingMs(retries)` and the config's own `retries`: raising the retries or
+    # restoring a 25-minute ceiling fails the unit gate. A ceiling is not a runtime — a passing run takes minutes.
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.migration-readiness.outputs.release_sha }}
+          persist-credentials: false
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+
+      # #1826: the run-owned account TOOLING comes from this workflow's own reviewed commit, NOT the served release,
+      # so account create/delete/sweep work even while production still serves a build from before the tooling
+      # existed. The product journey above stays bound to the served release. Read-only sparse checkout of exactly
+      # the tooling and the shared cleanup it reuses; it resolves its packages from the workspace install.
+      - name: Checkout run-owned account tooling (workflow source)
+        if: matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL == 'enabled'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: .canary-tooling
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/canary-run-owned.ts
+            scripts/lib
+            tests/live/helpers
+            tools/cloud-test/nightly/nightly-recovery-readback.cjs
+            tools/cloud-test/nightly/manual-child-claim.cjs
+          sparse-checkout-cone-mode: false
+
+      - name: Validate protected canary identities
+        env:
+          # #1294 email cutover: canary EMAILS resolve from repository Variables (non-secret, operator-owned).
+          # BOTH emails are ALWAYS validated for distinctness/domain (a config invariant used for ceiling
+          # safety). Only the EXECUTING lane's credential is required: the active-trial lane needs
+          # CANARY_TRIAL_PASSWORD; the billing-qualification lane authenticates to Stripe (validated in its own
+          # step), NOT a canary account, so it requires no canary password here.
+          CANARY_TRIAL_EMAIL: ${{ vars.CANARY_TRIAL_EMAIL }}
+          CANARY_PAID_EMAIL: ${{ vars.CANARY_PAID_EMAIL }}
+          CANARY_EXPECTED_ACCESS: ${{ matrix.lane }}
+          CANARY_LANE_PASSWORD: ${{ matrix.lane == 'active-trial' && secrets.CANARY_TRIAL_PASSWORD || '' }}
+        run: node scripts/canary-identity-config.mjs
+
+      # #1826 ACTIVATION GATE (default OFF): unless repository variable CANARY_RUN_OWNED_TRIAL is exactly 'enabled'
+      # (a separate PO activation decision), the active-trial lane runs these two steps exactly as before #1826,
+      # read-only on the existing identity, and the run-owned create/verify/smoke below never run.
+      # ── Routine active-trial lane: the COMPLETE Pro product path through a genuine, server-active 30-day
+      #    trial (its effective tier is already 'pro'). Read-only sign-in; never mutates or charges. ──
+      - name: Provision Canary User (active-trial)
+        if: matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL != 'enabled'
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          # READ-ONLY canary: the PUBLIC anon key is the ONLY credential. No service-role key is injected —
+          # the canary cannot create an account, reset a password, or grant/extend a trial. Any sign-in or
+          # verification failure fails closed.
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          CANARY_LANE_PASSWORD: ${{ secrets.CANARY_TRIAL_PASSWORD }}
+          CANARY_EMAIL: ${{ vars.CANARY_TRIAL_EMAIL }}
+          CANARY_EXPECTED_ACCESS: active-trial
+          CANARY_MAX: '2'
+          CANARY_ENFORCE: fail
+        run: node scripts/provision-canary.mjs
+
+      - name: Run Smoke Test (active-trial product path)
+        if: matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL != 'enabled'
+        env:
+          VITE_TEST_MODE: "true"
+          VITE_USE_LIVE_DB: "true"
+          CANARY_LANE_PASSWORD: ${{ secrets.CANARY_TRIAL_PASSWORD }}
+          CANARY_EMAIL: ${{ vars.CANARY_TRIAL_EMAIL }}
+          CANARY_EXPECTED_ACCESS: active-trial
+          BASE_URL: https://speaksharp-public.vercel.app/
+          # A later main merge is not a deployment. Test the verified served release, not github.sha.
+          EXPECTED_RELEASE_SHA: ${{ needs.migration-readiness.outputs.release_sha }}
+        run: pnpm test:deploy:prod
+
+      # ── Routine active-trial lane: the COMPLETE Pro product path through a genuine, server-active 30-day
+      #    trial. #1826 (PO Option 2): the 30-day trial is one-time per account, so each run creates ONE fresh
+      #    run-owned `ctrial-run-*` account (which gets its own 30-day trial at signup), binds it to this exact
+      #    run in app_metadata, and deletes it at the end with the shared zero-residue proof. This is the ONLY
+      #    production write the canary makes, and only in this lane; the billing-qualification lane is unchanged.
+      #    The credentials reach later steps only through masked $GITHUB_ENV values. ──
+      - name: Create run-owned trial account (active-trial)
+        if: matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL == 'enabled'
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # Only the operator-owned DOMAIN of the configured trial identity is used for the new address.
+          CANARY_TRIAL_EMAIL: ${{ vars.CANARY_TRIAL_EMAIL }}
+        run: pnpm exec tsx .canary-tooling/scripts/canary-run-owned.ts setup
+
+      # Read-only verification of the new account through the PUBLIC anon flow: sign-in and an active-trial
+      # profile binding. No service-role key here.
+      - name: Verify run-owned trial account (active-trial)
+        if: matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL == 'enabled'
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          CANARY_EXPECTED_ACCESS: active-trial
+          CANARY_MAX: '2'
+          CANARY_ENFORCE: fail
+        run: node scripts/provision-canary.mjs
+
+      - name: Run Smoke Test (active-trial product path, run-owned account)
+        if: matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL == 'enabled'
+        env:
+          VITE_TEST_MODE: "true"
+          VITE_USE_LIVE_DB: "true"
+          CANARY_EXPECTED_ACCESS: active-trial
+          BASE_URL: https://speaksharp-public.vercel.app/
+          # A later main merge is not a deployment. Test the verified served release, not github.sha.
+          EXPECTED_RELEASE_SHA: ${{ needs.migration-readiness.outputs.release_sha }}
+        run: pnpm test:deploy:prod
+
+      # Always delete THIS run+attempt's account, whatever happened above. Unproven deletion or residue fails
+      # the job (never silently green). Gated like creation: with the gate off nothing was created, so no destructive
+      # step is reachable. Orphans left from an enabled period are swept by the next enabled run (Sam on 79a4b7ee).
+      - name: Delete run-owned trial account (active-trial)
+        if: always() && matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL == 'enabled'
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: pnpm exec tsx .canary-tooling/scripts/canary-run-owned.ts cleanup
+
+      # Hygiene, after the product result: remove orphans of FINISHED earlier runs (runner lost before its
+      # delete step), bounded and re-checked. Accounts it cannot prove finished are left and reported.
+      - name: Sweep run-owned orphans (hygiene)
+        if: always() && matrix.lane == 'active-trial' && vars.CANARY_RUN_OWNED_TRIAL == 'enabled'
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm exec tsx .canary-tooling/scripts/canary-run-owned.ts sweep
+
+      # ── Automated WEEKLY Stripe test-mode/test-clock billing lifecycle qualification. NO live charge, NO real
+      #    card. It fails closed BEFORE creating anything unless Stripe proves livemode=false with a sk_test_ key
+      #    and a test-mode Price, then drives checkout → webhook → renewal → payment failure → cancellation →
+      #    continuation on a Stripe TEST CLOCK. It does NOT sign in as, or depend on, the canary-paid account or
+      #    its password. The strict production paid verifier (provision-canary paid lane) is PRESERVED for a
+      #    future, separately-authorized live commercial-readiness proof — it is NOT this scheduled lane. ──
+      - name: Setup Deno (billing qualification)
+        if: matrix.lane == 'billing-qualification'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Stripe Test-Mode/Test-Clock Billing Qualification (billing-qualification)
+        if: matrix.lane == 'billing-qualification'
+        env:
+          # Test-scoped Stripe credentials ONLY. Live keys are refused (below + inside the runner's
+          # assertStripeTestMode preflight) before any Stripe object is created.
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+          STRIPE_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
+        run: |
+          set -euo pipefail
+          # Defence in depth (the runner also proves livemode=false): refuse a live key outright up front.
+          case "${STRIPE_SECRET_KEY:-}" in
+            sk_live_*) echo '::error::Billing qualification is TEST-MODE only; a live Stripe key was supplied.'; exit 1 ;;
+            sk_test_*) : ;;
+            *) echo '::error::Billing qualification requires a Stripe TEST secret key (sk_test_...).'; exit 1 ;;
+          esac
+          # Deno runs the REAL stripe-webhook handler against an ephemeral migrated PGlite DB (no prod Supabase).
+          deno run --config scripts/billing-qualification/deno.json --node-modules-dir=auto --allow-read --allow-write --allow-env --allow-net --allow-ffi --allow-sys \
+            scripts/billing-qualification/qualify.ts
+
+      # Admin hygiene is SEPARATE from the tester-equivalent product smoke above and runs regardless of
+      # its result (if: always()), so a hygiene problem never masks the product result — and with
+      # CANARY_ENFORCE=fail an unverifiable ceiling fails the job (never silently "green").
+      - name: Canary Account Ceiling (hygiene)
+        if: always()
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CANARY_TRIAL_EMAIL: ${{ vars.CANARY_TRIAL_EMAIL }}
+          CANARY_PAID_EMAIL: ${{ vars.CANARY_PAID_EMAIL }}
+          CANARY_MAX: '2'
+          CANARY_ENFORCE: fail
+        run: node scripts/canary-ceiling.mjs
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: canary-test-results-${{ matrix.lane }}
+          path: |
+            playwright-report/
+            test-results/canary/
+          retention-days: 7
+
+      - name: Cleanup Secrets
+        if: always()
+        run: rm -f .env.development
+
+  canary-result:
+    name: canary-result
+    if: always()
+    needs: [migration-readiness, canary-check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require truthful terminal state
+        env:
+          BINDING_RESULT: ${{ needs.migration-readiness.outputs.binding_result }}
+          BOUND_RELEASE_SHA: ${{ needs.migration-readiness.outputs.release_sha }}
+          BINDING_REASON: ${{ needs.migration-readiness.outputs.binding_reason }}
+          OBSERVED_SHA: ${{ needs.migration-readiness.outputs.observed_sha }}
+          READINESS_RESULT: ${{ needs.migration-readiness.result }}
+          MIGRATION_READY: ${{ needs.migration-readiness.outputs.ready }}
+          PRODUCT_LANES_RESULT: ${{ needs.canary-check.result }}
+          MIGRATION_READINESS_STATE: ${{ needs.migration-readiness.outputs.state }}
+          # This run INCLUDED the billing-qualification lane iff it is the weekly schedule or an opt-in dispatch.
+          # The billing-qualification lane runs ONLY on the weekly schedule — there is no manual route.
+          BILLING_QUALIFICATION_RAN: ${{ github.event.schedule == '10 6 * * 1' }}
+        run: |
+          set -euo pipefail
+          if [ "$BINDING_RESULT" != 'success' ] || [[ ! "$BOUND_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            # Name WHICH hold it is, so a hold is never misread as a product failure.
+            case "${BINDING_REASON:-}" in
+              production-unreadable)
+                why='the release production serves could not be read'
+                todo='Check that the production site is up and carries exactly one window.__APP_RELEASE__ marker.' ;;
+              served-sha-invalid)
+                why='production carries a window.__APP_RELEASE__ value that is not a full 40-character SHA'
+                todo='Check the production build: it must stamp the full lowercase commit SHA it was built from.' ;;
+              served-not-on-main)
+                why="production serves ${OBSERVED_SHA:-an unknown release}, which GitHub could not confirm is a commit on main"
+                todo='Investigate what production serves: only a release of a commit on main may be canaried.' ;;
+              *)
+                why='the served release binding did not report a reason'
+                todo='Open the read-only runtime migration readiness job log.' ;;
+            esac
+            echo "## HOLD — served release binding: $why; NO product qualification ran" >> "$GITHUB_STEP_SUMMARY"
+            echo "- $todo" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::CANARY HELD — $why. $todo"
+            exit 1
+          fi
+          if [ "$READINESS_RESULT" != 'success' ]; then
+            echo '::error::Canary migration readiness could not be established.'
+            exit 1
+          fi
+          if [ "$MIGRATION_READY" != 'true' ]; then
+            # NON-SUCCESS. A HOLD means canary-check executed ZERO product qualification, and this job is
+            # the run's terminal result. Concluding success here produced a green canary that had proven
+            # nothing — indistinguishable, to anyone reading the badge, from a passing product run. The
+            # summary keeps the three states separate so the failure is not mistaken for a product failure.
+            echo '## HOLD — runtime prerequisites not ready; NO product qualification ran' >> "$GITHUB_STEP_SUMMARY"
+            echo "- Terminal state: **HELD (non-success)** — this is NOT a product-canary failure." >> "$GITHUB_STEP_SUMMARY"
+            echo "- Readiness state: \`${MIGRATION_READINESS_STATE:-unknown}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo 'Daily active-trial product lane: produced no evidence (held).' >> "$GITHUB_STEP_SUMMARY"
+            if [ "$BILLING_QUALIFICATION_RAN" = 'true' ]; then
+              echo 'Weekly Stripe test-mode/test-clock billing qualification: produced no evidence (held).' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo 'Weekly billing qualification: not part of this run (daily active-trial cadence).' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo '::error::CANARY HELD — runtime prerequisites not ready; zero product qualification executed. This run proves nothing about the product.'
+            exit 1
+          fi
+          if [ "$PRODUCT_LANES_RESULT" != 'success' ]; then
+            if [ "$BILLING_QUALIFICATION_RAN" = 'true' ]; then
+              echo '::error::The active-trial product lane or the weekly Stripe test-mode/test-clock billing qualification failed.'
+            else
+              echo '::error::The required daily active-trial product lane failed.'
+            fi
+            exit 1
+          fi
+          echo '## Canary qualification passed' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Daily active-trial product journey: completed.' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$BILLING_QUALIFICATION_RAN" = 'true' ]; then
+            echo 'Weekly Stripe test-mode/test-clock billing qualification: completed (no live charge).' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Weekly billing qualification: not part of this run (runs automatically every Monday).' >> "$GITHUB_STEP_SUMMARY"
+          fi

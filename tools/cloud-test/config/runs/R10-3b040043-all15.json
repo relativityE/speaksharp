@@ -1,0 +1,339 @@
+{
+  "schema": "speaksharp.cloud-test.run-request.v2",
+  "runId": "R10-3b040043-smoke15",
+  "proposal": false,
+  "coverageMode": "smoke",
+  "sampleMode": "smoke",
+  "workflowVersion": "1.5.0",
+  "configVersion": "1.4.0",
+  "createdUtc": "2026-11-03T11:03:22Z",
+  "purpose": "Execute the bounded smoke assertion set for all 15 SpeakSharp live journeys against the deployed consolidated RCA release, retaining case-level PASS, FAIL, HOLD, transition timing and cleanup evidence without claiming full acceptance.",
+  "priority": "journey-smoke",
+  "targetedGaps": [
+    "GAP-01",
+    "GAP-02",
+    "GAP-03",
+    "GAP-04",
+    "GAP-05",
+    "GAP-06"
+  ],
+  "notTargeted": [],
+  "selection": [
+    {
+      "order": 1,
+      "case": "AHT-01",
+      "gaps": [
+        "GAP-01"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 350,
+      "startPressCap": 2,
+      "gate": null,
+      "reason": "smoke coverage: 15 bounded rows; diagnoses GAP-01 without claiming full acceptance"
+    },
+    {
+      "order": 2,
+      "case": "AHT-02",
+      "gaps": [
+        "GAP-02"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 190,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 13 bounded rows; diagnoses GAP-02; the two-take coaching comparison remains required by full-depth acceptance"
+    },
+    {
+      "order": 3,
+      "case": "AHT-03",
+      "gaps": [
+        "GAP-02"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 170,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 13 bounded rows; diagnoses GAP-02; the two-take coaching comparison remains required by full-depth acceptance"
+    },
+    {
+      "order": 4,
+      "case": "AHT-04",
+      "gaps": [
+        "GAP-06"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 100,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 8 bounded rows; diagnoses GAP-06 without claiming full acceptance"
+    },
+    {
+      "order": 5,
+      "case": "AHT-05",
+      "gaps": [],
+      "role": "coverage",
+      "needsCaptureDevice": true,
+      "plannedRequests": 170,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 8 bounded rows; regression signal only"
+    },
+    {
+      "order": 6,
+      "case": "AHT-06",
+      "gaps": [],
+      "role": "coverage",
+      "needsCaptureDevice": true,
+      "plannedRequests": 180,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 8 bounded rows; regression signal only"
+    },
+    {
+      "order": 7,
+      "case": "AHT-07",
+      "gaps": [],
+      "role": "coverage",
+      "needsCaptureDevice": true,
+      "plannedRequests": 190,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 8 bounded rows; regression signal only"
+    },
+    {
+      "order": 8,
+      "case": "AHT-08",
+      "gaps": [],
+      "role": "coverage",
+      "needsCaptureDevice": false,
+      "plannedRequests": 90,
+      "startPressCap": 0,
+      "gate": null,
+      "reason": "smoke coverage: 10 bounded rows; regression signal only"
+    },
+    {
+      "order": 9,
+      "case": "AHT-09",
+      "gaps": [],
+      "role": "coverage",
+      "needsCaptureDevice": true,
+      "plannedRequests": 210,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 10 bounded rows; regression signal only"
+    },
+    {
+      "order": 10,
+      "case": "AHT-10",
+      "gaps": [
+        "GAP-05"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 150,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 8 bounded rows; diagnoses GAP-05 without claiming full acceptance"
+    },
+    {
+      "order": 11,
+      "case": "AHT-11",
+      "gaps": [],
+      "role": "coverage",
+      "needsCaptureDevice": true,
+      "plannedRequests": 220,
+      "startPressCap": 3,
+      "gate": null,
+      "reason": "smoke coverage: 6 bounded rows; regression signal only"
+    },
+    {
+      "order": 12,
+      "case": "AHT-12",
+      "gaps": [
+        "GAP-03"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 100,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 6 bounded rows; diagnoses GAP-03 without claiming full acceptance"
+    },
+    {
+      "order": 13,
+      "case": "AHT-13",
+      "gaps": [
+        "GAP-06"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 115,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 6 bounded rows; diagnoses GAP-06 without claiming full acceptance"
+    },
+    {
+      "order": 14,
+      "case": "AHT-14",
+      "gaps": [
+        "GAP-06"
+      ],
+      "role": "target",
+      "needsCaptureDevice": true,
+      "plannedRequests": 125,
+      "startPressCap": 1,
+      "gate": null,
+      "reason": "smoke coverage: 6 bounded rows; diagnoses GAP-06 without claiming full acceptance"
+    },
+    {
+      "order": 15,
+      "case": "AHT-15",
+      "gaps": [
+        "GAP-04"
+      ],
+      "role": "target",
+      "needsCaptureDevice": false,
+      "plannedRequests": 130,
+      "startPressCap": 0,
+      "gate": null,
+      "reason": "smoke coverage: 14 bounded rows; diagnoses GAP-04 without claiming full acceptance"
+    }
+  ],
+  "evidenceScope": {
+    "maxDeliveries": 8,
+    "maxSupabaseRequests": 10,
+    "maxTelemetryReads": 2
+  },
+  "estimate": {
+    "requests": {
+      "planned": 2490,
+      "cleanupReserve": 150,
+      "pooledSlack": 689,
+      "runCap": 3329
+    },
+    "identityReads": 32,
+    "starts": 16,
+    "takes": 16,
+    "paidActionsAuthorizedUsd": 0,
+    "providerBillableRequests": {
+      "coachingCap": 20,
+      "basis": "16 smoke takes x 125% retry allowance; the guard denies a coaching request beyond the cap"
+    },
+    "githubRunnerMinutesMax": 60
+  },
+  "proposedLimits": {
+    "cumulativeCeilingRequests": 9518,
+    "ceilingIncreaseJustification": "The owner credits the period ceiling 4342 -> 6364 (approval-44afb4025abf41d717ca6e4194429b67) and 6364 -> 8386 (verified receipt approval-166190b6422a4064c8be6bf126998bf0) by runs 42284568156's and 42318728005's source-bounded over-charges (each 2032 settled at the cap - 10 preflight-bound); 8386 -> 9518 is the minimum that admits this run's sized 3350 run cap + 32 identity reads after 42386714252's capped settle (owner: minimum values enough for a 15-journey signal). This one attempt reserves its sized 3340 run cap plus 32 identity reads = 3372 (3350 lowered by the 10-request preflight charge of R10 run 42421801424, so the reservation fits the approved period headroom without new capacity) (the campaign-plus-identity reservation, not all outbound production HTTP: the same-job producer's 10 Supabase reads and 2 telemetry-reader invocations, each with its identity and family queries, are separately budgeted). One-run sufficient capacity (owner authorization, approval-d55ad6280012255a44d56a9f5c0497f3): INCREASED period ceilings with every prior charge retained, NOT a refund and NOT a measured-zero correction; R10 run 42423408284's settle (requests 11, identity 1, runner 60, capped starts 16 / takes 16 / coaching 20) and the ledger are unchanged. Starts 74 -> 80 and takes 64 -> 80 (headroom 10/0 -> 16/16), identity reads 128 -> 129, and run cap 3340 -> 3329 (pooled slack 700 -> 689; planned 2490 and cleanup 150 unchanged) so 3329 + 32 identity reads = 3361 fits the request headroom at journal head 3ad9de4f. Runner 60; shared identity boundaries stay off.",
+    "identityCap": 129,
+    "identityIncreaseJustification": "Period identity ceiling 32 -> 64 -> 96 -> 128 (minimum for this run after 42386714252's capped settle of 32: its A7 identity read is UNKNOWN, the helper returned no receipt and the read may have been sent; the other 31 were never dispatched), credited by runs 42284568156's and 42318728005's 32 never-dispatched identity reads each (approval-44afb4025abf41d717ca6e4194429b67; approval-166190b6422a4064c8be6bf126998bf0). This attempt still reserves and needs exactly 32.",
+    "startsCap": 80,
+    "startsIncreaseJustification": "Period ceiling 42 -> 58 -> 74, credited by runs 42284568156's and 42318728005's 16 never-used Starts each (approval-44afb4025abf41d717ca6e4194429b67; approval-166190b6422a4064c8be6bf126998bf0). This one attempt reserves only the 16-Start sum of its per-case caps, with no retry reserve.",
+    "takesCap": 80,
+    "takesIncreaseJustification": "Period ceiling 31 -> 47 -> 63 -> 64 (minimum for this run's 16 takes after 42386714252's capped settle), credited by runs 42284568156's and 42318728005's 16 never-used takes each (approval-44afb4025abf41d717ca6e4194429b67; approval-166190b6422a4064c8be6bf126998bf0). This one attempt reserves only its 16-take allowance, with no retry reserve.",
+    "runCapRequests": 3329,
+    "paidActionsUsd": 0,
+    "guardCaps": {
+      "coaching": 20
+    },
+    "startPressCaps": {
+      "AHT-01": 2,
+      "AHT-02": 1,
+      "AHT-03": 1,
+      "AHT-04": 1,
+      "AHT-05": 1,
+      "AHT-06": 1,
+      "AHT-07": 1,
+      "AHT-08": 0,
+      "AHT-09": 1,
+      "AHT-10": 1,
+      "AHT-11": 3,
+      "AHT-12": 1,
+      "AHT-13": 1,
+      "AHT-14": 1,
+      "AHT-15": 0
+    }
+  },
+  "approvedLimits": {
+    "cumulativeCeilingRequests": 9518,
+    "identityCap": 129,
+    "startsCap": 80,
+    "takesCap": 80,
+    "runCapRequests": 3329,
+    "approvalRef": "approval-6cc3ef433cd1cfc87d23c09e7b1919d1",
+    "approvedBy": "product-owner",
+    "startPressCaps": {
+      "AHT-01": 2,
+      "AHT-02": 1,
+      "AHT-03": 1,
+      "AHT-04": 1,
+      "AHT-05": 1,
+      "AHT-06": 1,
+      "AHT-07": 1,
+      "AHT-08": 0,
+      "AHT-09": 1,
+      "AHT-10": 1,
+      "AHT-11": 3,
+      "AHT-12": 1,
+      "AHT-13": 1,
+      "AHT-14": 1,
+      "AHT-15": 0
+    }
+  },
+  "window": {
+    "startUtc": "2026-11-03T11:30:00Z",
+    "endUtc": "2026-11-03T12:19:00Z",
+    "approvalRef": "approval-6cc3ef433cd1cfc87d23c09e7b1919d1"
+  },
+  "release": {
+    "testedSha": "5a7bf6a1cbd0fb2f4a1c2b363d891c8fcc462bd2",
+    "lastRunTestedSha": "5a7bf6a1cbd0fb2f4a1c2b363d891c8fcc462bd2",
+    "backend": {
+      "sha": "c32319f9121d4fef64dc48bb40fae5464dc6b65a",
+      "source": "cloud-verified-source-equivalent",
+      "verifiedAtUtc": "2026-11-02T20:32:12Z",
+      "evidenceRef": "https://github.com/relativityE/speaksharp/actions/runs/41519075645",
+      "sourceEquivalentToSha": "5a7bf6a1cbd0fb2f4a1c2b363d891c8fcc462bd2",
+      "functionsTreeSha": "09291193cdb63331cb9f3bd0d10e59aec35cbe1e"
+    }
+  },
+  "harness": {
+    "codeManifestSha256": "d2926261e3c6253168c694b306f4d0bbe8a7fc2ea2295a3c39a25f3635b3319c",
+    "packetManifestSha256": "09b602a3d94731ae9358aa4e58501dfe24326d99ba58b514a1ccf43bd6ee263f",
+    "ownerApprovalRef": "approval-6cc3ef433cd1cfc87d23c09e7b1919d1",
+    "offlineProofFile": "config/proofs/offline-proof-74d26870.json"
+  },
+  "priorRuns": [
+    {
+      "label": "R4C",
+      "bindingFile": "config/history/binding-R4C.json"
+    },
+    {
+      "label": "R5",
+      "bindingFile": "config/history/binding-R5.json"
+    }
+  ],
+  "selectionApprovalRef": "approval-6cc3ef433cd1cfc87d23c09e7b1919d1",
+  "ownerInputs": {
+    "prDocsCloseout": {
+      "status": "closed",
+      "evidence": "github:relativityE/speaksharp#1772@5a7bf6a1cbd0fb2f4a1c2b363d891c8fcc462bd2"
+    },
+    "r10Binding": {
+      "status": "closed",
+      "evidence": "approval-6cc3ef433cd1cfc87d23c09e7b1919d1"
+    },
+    "retainedInputs": {
+      "status": "closed",
+      "evidence": "github:relativityE/speaksharp#1772"
+    }
+  },
+  "deviations": [],
+  "cleanupConditions": "every owned page, process and fixture closed and verified; guard ledgers reconciled; no marked orphan",
+  "approvedOmissions": [],
+  "synthetic": false,
+  "executionRuntime": "GitHub Actions SpeakSharp"
+}
