@@ -159,7 +159,7 @@ describe('wiring in rwtFocusPointsJourney.ts', () => {
         const start = src.indexOf('await startBenchmarkRecording(page, suite, undefined, firstClick);');
         const window = src.indexOf('const markerWindow = new MarkerTimeline();');
         const sample = src.indexOf('const now = await sampleFocusRail(page, points.length);');
-        const record = src.indexOf('markerWindow.record(atMs - startedAt, now);');
+        const record = src.indexOf('markerWindow.record(atMs - markerStartedAt, now);'); // J3.a: timed from the cue-aligned render start
         const judge = src.indexOf('const nextMarker = nextPointMarkedVerdict(markerWindow.freeze());');
         const row = src.indexOf("receipt.row('next point marked', nextMarker.verdict, nextMarker.detail, nextMarker.evidence);");
         const stop = src.indexOf('await stopMonitoredTake(page, firstMonitor, () => confirmBenchmarkStopped(page, suite, 180_000))'); // #1897: the first take's atomic Stop

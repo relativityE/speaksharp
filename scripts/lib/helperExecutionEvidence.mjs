@@ -371,6 +371,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtSaveRetryAttempts.ts',testFile:'tests/unit/rwtSaveRetryAttempts.test.ts',
   callables:["parseCompletionAttempt","attemptEvidence","completionAttemptsVerdict","exactRetrySaveVerdict","reviewReopenVerdict","transcriptDigest"],
 }, {
+  // J8 (PO option B): the per-family analytics diagnostic, pure counting over tap events, through its own unit consumer.
+  helperFile:'tests/live/helpers/j8TelemetryDiagnostic.ts',testFile:'tests/unit/j8TelemetryDiagnostic.test.ts',
+  callables:["legDiagnostic","legBindingValid","j8TelemetryDiagnostic"],
+}, {
   helperFile:'tests/live/helpers/rwtJ3Evidence.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
   callables:["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],
 }, {

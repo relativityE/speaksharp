@@ -1,4 +1,4 @@
-import { injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackState, resetFixtureAudioToStart, swapFixtureAudio } from './fixtureAudioStream';
+import { finishFirstFixtureCue, injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackState, resetFixtureAudioToStart, swapFixtureAudio } from './fixtureAudioStream';
 /**
  * RWT Focus Points journey (PO script rows 8–12), shared by the two INDEPENDENT Focus Points specs — the PO corpus
  * (`rwt-focus-points-session.live.spec.ts`) and the partial Dev fixture (`rwt-focus-points-partial.live.spec.ts`).
@@ -216,7 +216,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     // then extend only the partial source, without resampling, to the same candidate eligibility floor.
     const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round((fixture.entry.speechSeconds + 4) * 1000);
     const cueAligned = fixtureKey === 'focus_points_partial_tts';
-    if (cueAligned) await injectAlignedFixtureAudio(page, fixture.path, { playback: 'cue-loop' });
+    const firstCueOnce = fixtureKey === 'focus_points_tts';
+    if (cueAligned || firstCueOnce) await injectAlignedFixtureAudio(page, fixture.path, { playback: firstCueOnce ? 'cue-once-first' : 'cue-loop' });
     const playAfterCue = async () => {
         const cue = page.getByTestId('live-session-header').getByText('Speak now', { exact: true });
         await expect(cue).toBeVisible({ timeout: 60_000 });
@@ -228,7 +229,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         const lo = rendered.onsetEarliestMs;
         const hi = rendered.onsetLatestMs;
         if (rendered.generation !== start.generation || !Number.isFinite(lo) || !Number.isFinite(hi)
-            || lo! < cueAtMs || hi! < lo! || hi! - lo! > 120) throw new Error('J3.b fixture playback clock is not bounded');
+            || lo! < cueAtMs || hi! < lo! || hi! - lo! > 120) throw new Error('Focus fixture playback clock is not bounded');
         return { cueAtMs, lo: lo!, hi: hi! };
     };
     const topic = fixture.entry.topic ?? '';
@@ -718,19 +719,21 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 try { await startBenchmarkRecording(page, suite, undefined, firstClick); } finally { firstPressedAt += firstClick.spentMs(); }
                 captureGate().recordPass();
             }
-            const playback = cueAligned ? await playAfterCue() : null;
-            startedAt = Date.now();
+            if (firstCueOnce) startedAt = Date.now(); // Preserve the original Start-to-Stop metrics boundary.
+            const playback = cueAligned || firstCueOnce ? await playAfterCue() : null;
+            if (!firstCueOnce) startedAt = Date.now();
             modelIdentityRow(receipt, run, await readSttIdentity(page), startedAt - acquisitionStarted, await readCpuRuntime(page));
 
-            const until = startedAt + Math.round((fixture.entry.speechSeconds + 4) * 1000);
+            const markerStartedAt = firstCueOnce ? playback!.lo : startedAt;
+            const until = (firstCueOnce ? playback!.hi : startedAt) + Math.round((fixture.entry.speechSeconds + 4) * 1000);
             while (Date.now() < until) {
                 // One atomic read per sample: the statuses and the "Still to cover" marker come from the same evaluation.
                 const now = await sampleFocusRail(page, points.length);
                 const atMs = Date.now();
-                markerWindow.record(atMs - startedAt, now);
+                markerWindow.record(atMs - markerStartedAt, now);
                 (now?.statuses ?? []).forEach((status, i) => {
                     if (!firstChange[i] && status !== 'pending' && status !== 'none' && status !== ABSENT_ROW) {
-                        firstChange[i] = { status: status as RailStatus, atSec: Math.round((atMs - startedAt) / 1000), atMs };
+                        firstChange[i] = { status: status as RailStatus, atSec: Math.round((atMs - markerStartedAt) / 1000), atMs };
                     }
                 });
                 await page.waitForTimeout(500);
@@ -822,6 +825,12 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 await waitForBenchmarkSaveCandidate(page, suite, 180_000);
                 await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 120_000 });
                 persistedId = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
+            }
+            if (firstCueOnce) {
+                if (!persistedId || firstOutcome?.kind !== 'saved' || firstOutcome.id !== persistedId) {
+                    throw new Error('FOCUS_JOURNEY:first_cue_save_unproven');
+                }
+                await finishFirstFixtureCue(page);
             }
             receipt.row('session saved', persistedId ? 'PASS' : 'FAIL', persistedId ? 'the take saved' : 'no persisted session id');
             // The first take must be live for the whole spoken fixture, measured from capture live (it is held past that).

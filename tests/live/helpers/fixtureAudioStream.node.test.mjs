@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
 import {
-  injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackState,
+  finishFirstFixtureCue, injectAlignedFixtureAudio, playFixtureAudioOnce, readFixturePlaybackState,
   resetFixtureAudioToStart, disposeFixtureAudio, waitForFixtureAudioEnd, getFixtureGetUserMediaCalls,
 } from './fixtureAudioStream.ts';
 
@@ -48,7 +48,9 @@ async function harness(t, playback = 'controlled-once', zeroPreroll = false) {
       return source;
     }
   }
+  const state = new Map();
   const browser = {
+    sessionStorage: { getItem: (k) => state.get(k) ?? null, setItem: (k,v) => state.set(k,v) },
     AudioContext, navigator: { mediaDevices: { getUserMedia: async () => null } },
     fetch: async () => ({ arrayBuffer: async () => {
       if (fetchBarrier) await fetchBarrier;
@@ -259,4 +261,33 @@ test('cue-loop zero negative leaves the stream without a pre-cue source', async 
   assert.equal(h.sources.length, 0);
   assert.equal((await readFixturePlaybackState(h.page)).phase, 'ready');
   await disposeFixtureAudio(h.page);
+});
+
+test('J3.a first cue warms without speech, renders one cycle and restores legacy mode only when explicitly released after save', async (t) => {
+  const h = await harness(t, 'cue-once-first');
+  await assert.rejects(finishFirstFixtureCue(h.page), /was not played/);
+  await h.capture();
+  assert.equal(h.sources.length, 1);
+  assert.ok(h.sources[0].buffer.getChannelData(0).every(x => Math.abs(x) < 0.003));
+  const first = await playFixtureAudioOnce(h.page);
+  assert.equal(h.sources[1].loop, false);
+  h.witnesses[0].onended();
+  assert.ok((await readFixturePlaybackState(h.page)).onsetLatestMs >= first.onsetEarliestMs);
+  await assert.rejects(playFixtureAudioOnce(h.page), /armed ready take/);
+  h.sources[1].onended();
+  assert.equal(h.sources.length, 2, 'no new speech source may start while the take is settling');
+  await finishFirstFixtureCue(h.page);
+  assert.equal(h.sources[2].loop, true);
+  await h.capture();
+  assert.equal(h.sources[3].loop, true);
+  await assert.rejects(playFixtureAudioOnce(h.page), /not installed/);
+});
+
+test('J3.a keeps the acquisition clock separate and releases cue mode only after exact persisted outcome', async () => {
+  const code = await fs.readFile(new URL('./rwtFocusPointsJourney.ts', import.meta.url), 'utf8');
+  assert.match(code, /const markerStartedAt = firstCueOnce \? playback!\.lo : startedAt/);
+  assert.match(code, /markerWindow\.record\(atMs - markerStartedAt, now\)/);
+  assert.match(code, /atSec: Math\.round\(\(atMs - markerStartedAt\)/);
+  assert.match(code, /firstOutcome\?\.kind !== 'saved' \|\| firstOutcome\.id !== persistedId[\s\S]{0,170}await finishFirstFixtureCue/);
+  assert.ok(code.indexOf('await awaitTakeOutcome(page, firstMonitor.token') < code.indexOf('await finishFirstFixtureCue(page)'));
 });
