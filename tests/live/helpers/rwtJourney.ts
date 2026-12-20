@@ -21,6 +21,7 @@ import { gunzipSync, inflateSync } from 'node:zlib';
 import { expect, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { COACHING_DEPENDENT_ANALYTICS_ROWS, guardReceiptOutput, humanWorksheet, receiptAcceptance, rowAfterHalt, runScopeMeta, runScopeVerdict, scopedAcceptance, type ReadbackActionBinding, type ReadbackActionStage, type ReceiptRow, type Verdict } from './rwtAcceptance';
+import { validateNextActionSignal } from '../../../frontend/src/contracts/nextActionSignal';
 import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
 import { documentTrackerOf, isPosthogControl } from './rwtDocumentIdentity';
 import {
@@ -2458,7 +2459,18 @@ export async function openProductsMenuInPlace(page: Page): Promise<boolean> {
     return opened;
 }
 
-export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof analyticsThroughActions>>, externalCoaching = false): void {
+/** What the take saved for its "From this session" line, as one fixed name (the app shows a line for a pace or filler measurement only). */
+export type SavedSignalState = 'saved-signal-unread' | 'saved-signal-none' | 'saved-signal-invalid' | 'saved-signal-without-a-line' | 'saved-signal-usable';
+export function savedSignalState(read: { error: unknown; data: { next_action_signal?: unknown } | null } | null): SavedSignalState {
+    if (!read || read.error || !read.data) return 'saved-signal-unread';
+    const signal = read.data.next_action_signal;
+    if (signal === null || signal === undefined) return 'saved-signal-none';
+    const checked = validateNextActionSignal(signal);
+    if (!checked.ok) return 'saved-signal-invalid';
+    return checked.value.metric === 'filler_rate' || checked.value.metric === 'wpm' ? 'saved-signal-usable' : 'saved-signal-without-a-line';
+}
+
+export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof analyticsThroughActions>>, externalCoaching = false, savedSignal?: SavedSignalState): void {
     receipt.row('Analytics action', a.actionClicked && a.listed ? 'PASS' : 'FAIL',
         a.actionClicked ? (a.listed ? 'the on-screen Analytics action opened Analytics and it lists this session' : 'Analytics opened but does not list this session')
             : 'the post-save Analytics action was not shown or did not open Analytics');
@@ -2485,7 +2497,7 @@ export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof 
         receipt.row('"From this session" evidence', after.evidenceShown && after.evidenceMatches ? 'PASS' : after.evidenceShown ? 'FAIL' : 'HOLD',
             after.evidenceShown ? (after.evidenceMatches ? 'a product-specific measured line is shown' : 'the evidence line is not this product\'s measurement')
                 : 'no evidence line (acceptable only when no truthful persisted signal exists; reviewed by PM)',
-            { evidenceShown: after.evidenceShown, evidenceMatches: after.evidenceMatches });
+            { evidenceShown: after.evidenceShown, evidenceMatches: after.evidenceMatches, ...(savedSignal ? { savedSignal } : {}) });
         receipt.row('one practice action', a.coachingBefore.oneAction && after.oneAction ? 'PASS' : 'FAIL',
             after.oneAction ? 'exactly one practice action, with no competing Progress sentence or button' : 'zero or several practice actions, or a competing Progress action');
     } else if (externalCoaching) {

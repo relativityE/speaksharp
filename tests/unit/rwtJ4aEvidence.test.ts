@@ -198,7 +198,7 @@ describe('J4.a bounds (Sam, Nov 19; PO: one take, coaching off): stop after the 
     it('fails before (Sam, Nov 19): J4.a returns right after its Retry readback, before the second take and the Analytics reopen', () => {
         const ret = spec.indexOf('            return;\n        }\n\n        // The next Start');
         expect(ret).toBeGreaterThan(spec.indexOf("receipt.row('J4.a: Retry Save saved one take for this account only'"));
-        expect(ret).toBeLessThan(spec.indexOf("await pressCaptureControl(page, ['verdict-practice-again']"));
+        expect(ret).toBeLessThan(spec.indexOf("await startBenchmarkRecording(page, `save-retry-${variant}-2`"));
         expect(ret).toBeLessThan(spec.indexOf('await reopenFromAnalytics('));
     });
     it('the one-take check runs at the final boundary (after every owned page closed), before cleanup', () => {
@@ -274,7 +274,7 @@ describe('#1835: J4.a and J4.b opt their own account in, and read it back at eve
     it('every capture-capable press reads consent back at its own click, and each confirmed capture records the row', () => {
         expect(spec).toContain("await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() });");
         expect(spec).toContain("await startBenchmarkRecording(page, `save-retry-${variant}-1`, undefined, { beforeClick: () => gate.confirm() });");
-        expect(spec).toContain("await pressCaptureControl(page, ['verdict-practice-again'], { waitMs: 120_000, beforeClick: () => gate.confirm() });");
+        expect(spec).toContain("await startBenchmarkRecording(page, `save-retry-${variant}-2`, undefined, { beforeClick: () => gate.confirm() });");
         expect(spec.match(/beforeClick: \(\) => gate\.confirm\(\)/g)?.length).toBe(3);
         expect(spec.match(/gate\.recordPass\(\);/g)?.length).toBe(2);
         // The first take's record follows both of its possible presses; the cleanup proof counts only a confirmed capture.
@@ -283,7 +283,7 @@ describe('#1835: J4.a and J4.b opt their own account in, and read it back at eve
         // Cleanup must prove the row gone once the prompt recorded it, even if a later Start is refused; never on a legacy build.
         expect(spec).toContain("choiceVerified = consent.build === 'includes_1835' && consent.choice !== null;");
         expect(spec.indexOf('choiceVerified = consent.build')).toBeGreaterThan(spec.indexOf('await settleFixedConsentOnPractice('));
-        expect(spec.lastIndexOf('gate.recordPass();')).toBeGreaterThan(spec.indexOf("await pressCaptureControl(page, ['verdict-practice-again']"));
+        expect(spec.lastIndexOf('gate.recordPass();')).toBeGreaterThan(spec.indexOf("await startBenchmarkRecording(page, `save-retry-${variant}-2`"));
         expect(spec.indexOf('await openProductsItem(page, \'open-mic\');')).toBeGreaterThan(spec.indexOf('const gate: CaptureConsentGate = await'));
     });
 });

@@ -61,7 +61,7 @@ export async function observeOwnedExpiryRefusals({
                             'phase', 'reason', 'provider_attempts', 'provider', 'outcome'].filter(k => has(d, k)).map(k => [k, d[k]]));
                     } else if (typeof parsed[key] === 'boolean') scrubbed[key] = parsed[key];
                     else if (typeof parsed[key] === 'string') {
-                        scrubbed[key] = ['trial_expired', 'access_denied'].includes(parsed[key] as string) ? parsed[key] : 'other';
+                        scrubbed[key] = ['trial_expired', 'access_denied', 'session_not_found'].includes(parsed[key] as string) ? parsed[key] : 'other';
                     }
                 }
                 return { status: r.status, body: scrubbed };

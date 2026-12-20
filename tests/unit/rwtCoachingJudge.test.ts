@@ -437,12 +437,12 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
         // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
         expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
-        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');", capture)).toBeGreaterThan(capture);
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);", capture)).toBeGreaterThan(capture);
         expect(spec).not.toContain(".select('transcript').eq('id', persistedId)");
         const stepAt = spec.indexOf("await steps.step('coaching review packet'");
         expect(stepAt).toBeGreaterThan(spec.indexOf("await steps.step('harness parity counts'"));
         const step = spec.slice(stepAt, spec.indexOf('}, 5_000);', stepAt));
-        expect(step).toContain("writeOpenMicReview(openMicReviewRubric, review, 'judged');");
+        expect(step).toContain("writeOpenMicReview(openMicReviewRubric, review, 'judged', aliveReceipt(receipt, alive).meta);");
         expect(step).not.toContain('receipt.row(');
         const writer = spec.slice(spec.indexOf('function writeOpenMicReview('), spec.indexOf('\n}\n', spec.indexOf('function writeOpenMicReview(')));
         expect(writer).toContain("stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : []");
@@ -652,7 +652,7 @@ describe('review of #2015 (privacy): exact-text evidence only for a checksum-ver
         const noAnswer = journey.slice(journey.indexOf('if (!two && packet) {'), journey.indexOf('    if (!two) {'));
         expect(noAnswer).toContain('await recordNoAnswerPacket(packet, failedInput, () => readReviewEvidence(admin as never,');
         expect(noAnswer).not.toMatch(/packet\.record\(/);
-        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
     });
 });
 

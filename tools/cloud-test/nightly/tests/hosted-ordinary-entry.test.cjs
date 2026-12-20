@@ -19,6 +19,7 @@ const hostedEnv = {
     GITHUB_RUN_ATTEMPT:'1', GITHUB_RUN_ID:'501', GITHUB_SHA:sha, PATH:'/usr/bin', LIVE_TEST_EMAIL_DOMAIN:domain,
     SUPABASE_URL:'https://'+readbackContract.host, SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret',
 };
+const { requiredRows } = require('./settled-files.cjs');
 async function fixture(t,id,cleanup='PASS') {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(),'hosted-browser-entry-'));
     t.after(()=>fs.rm(cwd,{recursive:true,force:true}));
@@ -43,7 +44,7 @@ async function fixture(t,id,cleanup='PASS') {
             await fs.writeFile(path.join(dir,suite+'.receipt.json'),JSON.stringify({suite,release:servedSha,meta:{},
                 testStatus:failed?'failed':'passed',rows:[
                     {step:'receipt content-free',verdict:'PASS'},
-                    {step:'product assertion',verdict:failed?'FAIL':'PASS'},
+                    {step:'product assertion',verdict:failed?'FAIL':'PASS'},...requiredRows(suite,['receipt content-free','run-owned cleanup']),
                     {step:'run-owned cleanup',verdict:cleanup},
                 ]}));
             return {code:failed?1:0,drained:true};

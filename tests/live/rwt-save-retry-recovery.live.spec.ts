@@ -28,7 +28,7 @@ import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, fina
 import { HarnessParityTap, type StartPressBudget } from './helpers/rwtHarnessParity';
 import { openProductsItem } from './helpers/productsMenu';
 import {
-    expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, pressCaptureControl, selectBenchmarkMode, startBenchmarkRecording,
+    expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecording,
     stopBenchmarkRecording, waitForPrivateEngineReady,
 } from './helpers/benchmark-utils';
 import {
@@ -37,7 +37,7 @@ import {
 } from './helpers/rwtSaveRetry';
 import {
     type CompletionAttempt, SAVED_ROW_COLUMNS, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict,
-    parseCompletionAttempt, j4aRetrySaveTake, NOT_REOPENED, type ReopenRead, detailRouteSessionId, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, transcriptDigest,
+    parseCompletionAttempt, awaitRetryReceipt, j4aRetrySaveTake, retryReceiptSighting, NOT_REOPENED, type ReopenRead, detailRouteSessionId, nextTakeOriginVerdict, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, savedTranscriptDigest, transcriptDigest,
 } from './helpers/rwtSaveRetryAttempts';
 import {
     J4A_COACHING_MAXIMUM, J4A_COACHING_ROUTE, J4A_START_PRESS_BUDGET, j4aCoachingBlockedRow, j4aCoachingGuard, j4aNoSecondTakeVerdict,
@@ -140,11 +140,12 @@ const persistedId = (page: Page) => page.evaluate(() => document.documentElement
  *   1. the faulted take — on a cold model `mic-download` (`preparePrivateModelIfPrompted`, helpers/benchmark-utils.ts:609, whose one
  *      press downloads AND starts the take), otherwise `mic-start` (`startBenchmarkRecording` at ready, helpers/benchmark-utils.ts:862);
  *      exactly one of the two, since the start helper is skipped when setup already started the take;
- *   2. the next take — the completed review's `verdict-practice-again` (`again.click()`, rwt-save-retry-recovery.live.spec.ts:227).
- * Retry Save (`session-retry-save`) is not a Start control. So: 2 presses in all; `mic-download` at most 1, `mic-start` at most 1,
- * `verdict-practice-again` at most 1, and no Retry press. Same for both variants.
+ *   2. the next take — `mic-start`, after the reopened Retry Save take's own Practice action (`saved-review-practice`) opens the
+ *      session page. That action navigates; it starts no recording.
+ * Retry Save (`session-retry-save`) is not a Start control. So: 2 presses in all; `mic-download` at most 1, `mic-start` at most 2
+ * (a model already on the device), and no other Start control. J4.a stops before the next take and keeps its own budget.
  */
-const SAVE_RETRY_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 1, 'verdict-practice-again': 1 } };
+const SAVE_RETRY_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
 
@@ -380,6 +381,7 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         // Codex P2 on f527a033: the injected failure was the FIRST save; Retry Save and everything after it are strict, so a
         // retry that fails again trips the watchdog instead of being excused as the injection.
         watch.setFaultPhase(false);
+        const retryFrom = tap.events.length;
         retryMarked = true;
         await page.getByTestId('session-retry-save').click();
         const resolved = await banner.waitFor({ state: 'detached', timeout: 120_000 }).then(() => true).catch(() => false);
@@ -410,15 +412,36 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
             receipt.row('J4.a: Retry Save saved one take for this account only', oneSave.status, oneSave.detail,
                 { reason: oneSave.reason, ownerRows: ownerRows?.length ?? null, anyAccountById: anyAccount?.byId.length ?? null,
                     anyAccountByKey: anyAccount?.byKey.length ?? null, startKeyRead: typeof startIdempotencyKey === 'string' });
+            // Its independent readback needs the receipt this Retry Save sends (run 50626502970 never received one). The settle before
+            // the page closes ends on ANY sent batch, and a close loses an event still queued. Watch, bounded, for the receipt that
+            // names THIS take. This sends nothing and writes no row: the readback alone still decides.
+            receipt.meta.retrySaveReceiptSeen = await awaitRetryReceipt(page,
+                () => retryReceiptSighting(tap.events, takeFrom ?? tap.events.length, retryFrom));
             // J4.a stops here, right after the exact Retry readback: no second take, no Analytics reopen (Sam, Nov 19).
             return;
         }
 
-        // The next Start, from the completed review's own repeat action, saves only itself.
-        // J4.b's second Start press reads consent back at its click too (pin, pause, re-check, readback, click).
-        await pressCaptureControl(page, ['verdict-practice-again'], { waitMs: 120_000, beforeClick: () => gate.confirm() });
+        // The next Start. First the ORIGINAL Retry Save take reopens, by its own saved id (Sam, Dec 15), while it is the newest
+        // take: the app keeps only the newest take's transcript, so after the next take there is nothing left to compare.
+        // It is judged on its own row below, once the next take's id is known.
+        const retryTranscript = savedId ? (await readSavedRows(owner.uid))?.find((r) => r.id === savedId)?.transcript : undefined;
+        const retryDigest = savedTranscriptDigest(retryTranscript);
+        const retryReopened = savedId && retryDigest ? await reopenFromAnalytics(page, savedId) : NOT_REOPENED;
+        // The next take starts as a person would from that saved take: its own Practice action, then the mic. J4.b's second
+        // Start press reads consent back at its click too.
+        if (!retryReopened.opened && savedId) await page.goto(`/progress/${savedId}`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        const practice = page.getByTestId('saved-review-practice');
+        await expect(practice).toBeEnabled({ timeout: 60_000 });
+        const origin = { route: detailRouteSessionId(page.url()), practiceEnabled: await practice.isEnabled(), sessionOpened: false,
+            pressesBefore: parity.startPresses, pressesAfter: 0 };
+        await practice.click();
+        await page.waitForURL('**/session', { timeout: 45_000 });
+        origin.sessionOpened = new URL(page.url()).pathname === '/session';
+        await waitForPrivateEngineReady(page, 600_000);
+        await startBenchmarkRecording(page, `save-retry-${variant}-2`, undefined, { beforeClick: () => gate.confirm() });
         gate.recordPass();
         await expectBenchmarkRecordingStarted(page, `save-retry-${variant}-2`);
+        origin.pressesAfter = parity.startPresses;
         await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
         await stopBenchmarkRecording(page, `save-retry-${variant}-2`, 180_000);
         // Wait for take 2's OWN saved identity — not merely "not take 1's", which the start-of-take clear satisfies at once.
@@ -426,29 +449,27 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         const nextId = await persistedId(page);
         if (nextId) takes.push(nextId);
         const rowsAfterNext = await readSessionRows(owner.uid);
-        const next = nextTakeRetentionVerdict(rowsAfterNext, savedId, nextId);
+        const next = nextTakeOriginVerdict(savedId, origin, nextTakeRetentionVerdict(rowsAfterNext, savedId, nextId));
         // Codex r4295679570: the next take's own completion call is tracked too — snapshot again so it is never omitted.
         receipt.row('next take saves only itself', next.status, next.detail,
             { rows: rowsAfterNext.length, completed: rowsAfterNext.filter((r) => r.status === 'completed').length,
-                completionOutcomes: await completions.evidence() });
+                fromSavedReview: savedId !== null && origin.route === savedId, practiceEnabled: origin.practiceEnabled, sessionOpened: origin.sessionOpened,
+                pressesBefore: origin.pressesBefore, pressesAfter: origin.pressesAfter, completionOutcomes: await completions.evidence() });
 
         // Harness `review-reopen` (runner L370 → saveReopen): the next take reopened from Analytics shows its saved transcript.
         const nextRows = nextId ? await readSavedRows(owner.uid) : null;
         const nextTranscript = nextRows?.find((r) => r.id === nextId)?.transcript;
-        const savedDigest = typeof nextTranscript === 'string' ? transcriptDigest(nextTranscript) : null;
+        const savedDigest = savedTranscriptDigest(nextTranscript);
         const reopened = nextId && savedDigest ? await reopenFromAnalytics(page, nextId) : NOT_REOPENED;
         const reopen = routeBoundReopenVerdict(nextId, reopened, reviewReopenVerdict(savedDigest, reopened.opened, reopened.before, reopened.after));
         receipt.row('review reopens the saved take', reopen.status, reopen.detail,
-            { opened: reopened.opened, beforeMatches: reopened.before === savedDigest, afterMatches: reopened.after === savedDigest,
+            { savedTranscriptRead: savedDigest !== null, opened: reopened.opened,
+                beforeMatches: savedDigest !== null && reopened.before === savedDigest, afterMatches: savedDigest !== null && reopened.after === savedDigest,
                 routeMatches: nextId !== null && reopened.routeBefore === nextId && reopened.routeAfter === nextId });
-        // Sam, Dec 15: the ORIGINAL Retry Save take reopens too, by its own saved id, on its own row.
-        const retryTranscript = savedId ? nextRows?.find((r) => r.id === savedId)?.transcript : undefined;
-        const retryDigest = typeof retryTranscript === 'string' ? transcriptDigest(retryTranscript) : null;
-        const retryReopened = savedId && retryDigest && savedId !== nextId
-            ? await reopenFromAnalytics(page, savedId) : NOT_REOPENED;
         const retryReopen = retrySaveReopenVerdict({ savedId, nextId, savedDigest: retryDigest, ...retryReopened });
         receipt.row('review reopens the Retry Save take', retryReopen.status, retryReopen.detail,
-            { opened: retryReopened.opened, beforeMatches: retryReopened.before === retryDigest, afterMatches: retryReopened.after === retryDigest,
+            { savedTranscriptRead: retryDigest !== null, opened: retryReopened.opened,
+                beforeMatches: retryDigest !== null && retryReopened.before === retryDigest, afterMatches: retryDigest !== null && retryReopened.after === retryDigest,
                 routeMatches: savedId !== null && retryReopened.routeBefore === savedId && retryReopened.routeAfter === savedId });
 
     } catch (error) {

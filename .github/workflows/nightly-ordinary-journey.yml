@@ -204,6 +204,17 @@ jobs:
           path: ${{ runner.temp }}/nightly-coaching-disposition.json
           if-no-files-found: warn
           retention-days: 14
+      # PO 12-20: what the PO reads and signs after the run (synthetic fixture only), kept 1 day. The folder exists only when every
+      # file is present and bound to this run (human-review-evidence.cjs); a missing one is a visible warning, never a verdict.
+      - name: Keep the two coaching results for the post-run reading (1 day)
+        if: ${{ always() && (inputs.coaching_dispatch == 'J1' || inputs.coaching_dispatch == 'J3.a') }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v6
+        with:
+          name: nightly-human-review-${{ inputs.coaching_dispatch }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-human-review/*
+          if-no-files-found: warn
+          retention-days: 1
       - name: Decide whether the next leg may start (shared next_safe proof)
         id: next-safe
         if: ${{ !cancelled() }}

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     type CompletionAttempt, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict, parseCompletionAttempt,
-    detailRouteSessionId, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, transcriptDigest,
+    detailRouteSessionId, nextTakeOriginVerdict, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, savedTranscriptDigest, transcriptDigest,
 } from '../live/helpers/rwtSaveRetryAttempts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -174,6 +174,40 @@ describe('retrySaveReopenVerdict (J4.b, Sam Dec 15: the original Retry Save take
         expect(retry).toBeGreaterThan(repeat);
         expect(spec.indexOf("// J4.a stops here")).toBeLessThan(retry);
     });
+    it('a blank saved transcript is never reopen evidence, for either take', () => {
+        for (const blank of ['', '   ', '\n\t ', null, undefined, 7]) expect(savedTranscriptDigest(blank)).toBeNull();
+        expect(savedTranscriptDigest(' hello there ')).toBe(transcriptDigest('hello there'));
+        // Two blank readings have equal digests, so without the null they would read as a match.
+        const blank = transcriptDigest('');
+        expect(reviewReopenVerdict(savedTranscriptDigest('  '), true, blank, blank).status).toBe('HOLD');
+        expect(spec).toContain('const savedDigest = savedTranscriptDigest(nextTranscript);');
+        expect(spec).toContain('const retryDigest = savedTranscriptDigest(retryTranscript);');
+    });
+    it('the next take counts only from the saved Retry take\'s enabled Practice action, with one Start press each', () => {
+        const pass = { status: 'PASS' as const, detail: 'ok' };
+        const o = { route: saved, practiceEnabled: true, sessionOpened: true, pressesBefore: 1, pressesAfter: 2 };
+        expect(nextTakeOriginVerdict(saved, o, pass)).toBe(pass);
+        for (const bad of [{ route: next }, { route: null }, { practiceEnabled: false }, { sessionOpened: false }, { pressesBefore: 0 },
+            { pressesBefore: 2 }, { pressesAfter: 1 }, { pressesAfter: 3 }]) {
+            expect(nextTakeOriginVerdict(saved, { ...o, ...bad }, pass).status).toBe('HOLD');
+        }
+        expect(nextTakeOriginVerdict(null, { ...o, route: null }, pass).status).toBe('HOLD');
+        // A next take that failed to save keeps its own FAIL.
+        expect(nextTakeOriginVerdict(saved, { ...o, route: null }, { status: 'FAIL', detail: 'x' }).status).toBe('FAIL');
+        expect(spec).toContain('nextTakeOriginVerdict(savedId, origin, nextTakeRetentionVerdict(rowsAfterNext, savedId, nextId))');
+    });
+    it('live run 50632588791: the Retry Save take is read and reopened BEFORE the next take, which clears its transcript', () => {
+        const read = spec.indexOf('const retryTranscript = savedId');
+        const reopen = spec.indexOf('await reopenFromAnalytics(page, savedId)');
+        const practise = spec.indexOf("page.getByTestId('saved-review-practice')");
+        const nextStart = spec.indexOf('await startBenchmarkRecording(page, `save-retry-${variant}-2`');
+        expect(read).toBeGreaterThan(spec.indexOf('// J4.a stops here'));
+        expect(reopen).toBeGreaterThan(read);
+        expect(practise).toBeGreaterThan(reopen);
+        expect(nextStart).toBeGreaterThan(practise);
+        // An unread transcript never reads as a match (null === null) in the evidence.
+        expect(spec).toContain('beforeMatches: retryDigest !== null && retryReopened.before === retryDigest');
+    });
 });
 
 describe('the AHT-05/06 spec wiring', () => {
@@ -222,6 +256,6 @@ describe('the AHT-05/06 spec wiring', () => {
         expect(spec.indexOf(row)).toBeLessThan(spec.indexOf('finalizeOwnedCleanup(steps'));
     });
     it('keeps the Start budget at the two designed presses (the reopen presses no Start)', () => {
-        expect(spec).toContain("{ total: 2, perControl: { 'mic-download': 1, 'mic-start': 1, 'verdict-practice-again': 1 } }");
+        expect(spec).toContain("{ total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } }");
     });
 });

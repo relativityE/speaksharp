@@ -203,3 +203,59 @@ export function repeatMetricWordingVerdict(expected: ExpectedLines, page: PanelO
     }
     return { verdict: 'FAIL', detail: 'a verified, settled comparison does not name the measured metric exactly as the contract requires', evidence };
 }
+
+/**
+ * J3.a only: its fixture speaks every point, so the designed repeat has no target and nothing to compare. This row replaces
+ * the two comparison rows there and proves the positive outcome: no attempt is stored and no comparison is shown. It is
+ * never credit for a comparison. J1.b and J3.b keep both comparison rows unchanged.
+ */
+export const NO_COMPARISON_ROW = 'no repeat comparison is shown or stored without a target';
+export interface NoComparisonInput {
+    /** The reason the same-target row recorded; only `no-target-correct` (a PASS there) establishes that no target exists. */
+    sameTargetReason: string | null;
+    linkage: Linkage;
+    /** Attempts bound to the repeat take, and attempts on the first take's recommendations; null = a read failed. */
+    stored: { boundToRepeat: number; onSource: number } | null;
+    page: { state: PanelObservation['state']; attemptLines: number; readsStable: boolean } | null;
+}
+
+/** One reading of the Progress panel: what is visible at that moment. */
+export interface PanelReading { loading: boolean; alert: boolean; eligible: boolean; insufficient: boolean; ineligible: boolean; attemptLines: number }
+/**
+ * The state one reading establishes. The eligible panel can also carry an alert (a failed action or a pending repeat), so an
+ * alert is never settled, whatever else is shown.
+ */
+export function panelReadingState(r: PanelReading): 'error' | 'not_settled' | 'eligible' | 'insufficient' | 'ineligible' {
+    if (r.alert) return 'error';
+    if (r.loading) return 'not_settled';
+    return r.eligible ? 'eligible' : r.insufficient ? 'insufficient' : r.ineligible ? 'ineligible' : 'not_settled';
+}
+/** Two readings judged together: stable only when both are the same state, in the journey's own document. */
+export function panelFromReadings(first: PanelReading, second: PanelReading, sameDocument: boolean): NonNullable<NoComparisonInput['page']> {
+    const [a, b] = [panelReadingState(first), panelReadingState(second)];
+    return { state: a === b ? a : b === 'error' || a === 'error' ? 'error' : 'not_settled',
+        attemptLines: Math.max(first.attemptLines, second.attemptLines), readsStable: a === b && sameDocument };
+}
+
+/** What must hold before the page is opened: a verified no-target repeat, a proven unlinked press and nothing stored. */
+export function noComparisonPrerequisite(input: Omit<NoComparisonInput, 'page'>): { verdict: 'FAIL' | 'HOLD'; detail: string; reason: string } | null {
+    if (input.sameTargetReason !== 'no-target-correct') return { verdict: 'HOLD', detail: 'the repeat was not verified as correctly having no target', reason: 'no_target_unverified' };
+    if (input.linkage.kind !== 'unlinked') return { verdict: 'HOLD', detail: 'the practice press was not proven unlinked', reason: 'press_not_unlinked' };
+    if (!input.stored) return { verdict: 'HOLD', detail: 'the stored attempts could not be read', reason: 'server_read_failed' };
+    if (input.stored.boundToRepeat > 0 || input.stored.onSource > 0) return { verdict: 'FAIL', detail: 'an attempt is stored although the repeat had no target', reason: 'attempt_stored' };
+    return null;
+}
+
+export function noComparisonVerdict(input: NoComparisonInput): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string; evidence: Record<string, string | number | boolean | null> } {
+    const { page } = input;
+    const evidence = { linkage: input.linkage.kind, boundToRepeat: input.stored?.boundToRepeat ?? null, onSource: input.stored?.onSource ?? null,
+        panelState: page?.state ?? 'not_read', attemptLines: page?.attemptLines ?? null };
+    const out = (verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, reason: string) => ({ verdict, detail, evidence: { ...evidence, reason } });
+    const blocked = noComparisonPrerequisite(input);
+    if (blocked) return out(blocked.verdict, blocked.detail, blocked.reason);
+    if (!page || !page.readsStable || !['eligible', 'insufficient', 'ineligible'].includes(page.state)) {
+        return out('HOLD', 'the Progress panel was not read in a settled state', 'panel_not_settled');
+    }
+    if (page.attemptLines > 0) return out('FAIL', 'the Progress panel shows a repeat comparison although the repeat had no target', 'comparison_shown');
+    return out('PASS', 'the repeat had no target, so no attempt is stored and no repeat comparison is shown', 'no-comparison-correct');
+}

@@ -110,8 +110,8 @@ import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusS
 import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import { FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, readTargetInPage, type FocusSet, type SessionRow, type TargetRead } from './rwtFocusSameTarget';
 import {
-    LEGACY_PHRASE, PROGRESS_FORMULA, REPEAT_METRIC_ROW, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
-    type PanelObservation, type ServerEvidence,
+    LEGACY_PHRASE, NO_COMPARISON_ROW, PROGRESS_FORMULA, REPEAT_METRIC_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
+    type PanelObservation, type PanelReading, type ServerEvidence,
 } from './repeatMetricWording';
 
 /** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
@@ -291,7 +291,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
                 suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input,
                 questions: { hold: 'advisory_pending' }, scores: null, rows: [], stage: 'base',
-            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }), undefined, receipt.meta);
         } };
     }
     if (coachingReviewMode({ key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.sha256 }, coachingRubric) === 'review_only') {
@@ -300,7 +300,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
                 suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: REVIEW_ONLY_RUBRIC, input,
                 questions: { none: true }, scores: null, rows: [], stage: 'base',
-            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+            }), (file, text) => writeFileSync(file, text, { mode: 0o600 }), undefined, receipt.meta);
         } };
     }
     page.on('request', (request) => {
@@ -344,6 +344,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let editedTakeId: string | null = null;
     // same-target-numeric: the /progress panel the repeat-metric step opened (read, then closed, by the numeric step) and the
     // one attempt that step bound to this repeat.
+    let sameTargetReason: string | null = null;
     let boundAttemptId: string | null = null;
     // #2055: the admitted page's ONE document, minted once at the Practice-again step. Every later read, route and press stays in
     // it (router moves, never goto/reload/a second tab); a change discards that read or refuses that press and stops the journey.
@@ -523,7 +524,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     onJudged: (judgedRun) => {
                         writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
                             suite, release: expectedReleaseSha() || 'unknown', fixture: fixtureKey, rubric: coachingRubric, input, ...judgedRun,
-                        }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+                        }), (file, text) => writeFileSync(file, text, { mode: 0o600 }), undefined, receipt.meta);
                     },
                 });
                 for (const r of rows) aliveReceipt(receipt, alive).row(r.step, r.verdict, r.detail, r.evidence);
@@ -1189,10 +1190,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             }
             const sameTarget = focusSameTargetVerdict({
                 ownerId: owner.uid, source: sameTargetSource, sourceFocus: sameTargetSet, reads: targetReads,
-                sourceFocusAfter: await readFocusSet(persistedId), repeatSessionId,
+                sourceFocusAfter: await readFocusSet(persistedId), repeatSessionId, everyPointSpoken: fixtureKey === 'focus_points_tts',
                 repeatFocus: repeatSessionId ? await readFocusSet(repeatSessionId).then((f) => f === 'error' || f === null ? f : { briefId: f.briefId, labels: f.labels }) : null,
             });
             receipt.row(FOCUS_SAME_TARGET_ROW, sameTarget.verdict, sameTarget.detail, sameTarget.evidence);
+            sameTargetReason = sameTarget.verdict === 'PASS' ? String(sameTarget.evidence.reason) : null;
         });
 
         await test.step('next Start without a hold', async () => {
@@ -1380,7 +1382,55 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // Shared pure parts (repeatMetricWording.ts), unchanged. The panel is read in THIS page (#2055: a second tab is refused),
         // after every take saved and every coaching request settled. The numeric step reads the same page; the Focus-only steps
         // below start from the Products menu and the persisted-id marker a real save sets, never from this route.
-        await test.step('the repeat result names the measured metric', async () => {
+        // J3.a speaks every point, so its repeat has no target and no comparison exists to name or match: it records the one
+        // no-comparison row instead. J3.b misses a point, has a target, and keeps both comparison rows.
+        const comparesRepeat = fixtureKey !== 'focus_points_tts';
+        if (!comparesRepeat) await test.step('no repeat comparison is shown or stored without a target', async () => {
+            try {
+                const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
+                let stored: { boundToRepeat: number; onSource: number } | null = null;
+                if (persistedId && repeatSessionId && persistedId !== repeatSessionId && owner.uid && admin) {
+                    const { data: bound, error: boundErr } = await admin.from('progress_recommendation_attempts').select('id')
+                        .eq('user_id', owner.uid).eq('practice_session_id', repeatSessionId).limit(2);
+                    const { data: recs, error: recsErr } = await admin.from('progress_recommendations').select('id')
+                        .eq('user_id', owner.uid).eq('source_session_id', persistedId);
+                    const { data: onSource, error: sourceErr } = recsErr || !recs || recs.length === 0 ? { data: [], error: recsErr }
+                        : await admin.from('progress_recommendation_attempts').select('id')
+                            .eq('user_id', owner.uid).in('recommendation_id', recs.map((r) => r.id)).limit(2);
+                    if (!boundErr && !recsErr && !sourceErr && bound && recs && onSource) stored = { boundToRepeat: bound.length, onSource: onSource.length };
+                }
+                const input = { sameTargetReason, linkage, stored };
+                let panelRead: Parameters<typeof noComparisonVerdict>[0]['page'] = null;
+                const route = `/progress/${persistedId}`;
+                if (!noComparisonPrerequisite(input) && await routeInJourneyDocument(page, route, journeyDoc)) {
+                    const panel = page.getByTestId('progress-panel');
+                    const settledAs = {
+                        eligible: panel.getByTestId('progress-direction'),
+                        insufficient: panel.getByText('More evidence is needed before a reliable comparison is available.'),
+                        ineligible: panel.getByText('Comparison is unavailable for this session.'),
+                    } as const;
+                    const alert = panel.getByRole('alert');
+                    const visible = async (l: typeof alert): Promise<boolean> => await l.filter({ visible: true }).count() > 0;
+                    const reading = async (): Promise<PanelReading> => ({
+                        loading: await panel.getByTestId('progress-loading').count() > 0, alert: await visible(alert),
+                        eligible: await visible(settledAs.eligible), insufficient: await visible(settledAs.insufficient), ineligible: await visible(settledAs.ineligible),
+                        attemptLines: await panel.locator('[data-testid^="progress-attempt-"]').count(),
+                    });
+                    await settledAs.eligible.or(settledAs.insufficient).or(settledAs.ineligible).or(alert).first()
+                        .waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
+                    const first = await reading();
+                    const second = await reading();
+                    panelRead = panelFromReadings(first, second, await stillInJourneyDocumentOn(page, journeyDoc, route));
+                }
+                const verdict = noComparisonVerdict({ ...input, page: panelRead });
+                receipt.row(NO_COMPARISON_ROW, verdict.verdict, verdict.detail, verdict.evidence);
+            } catch (error) {
+                // A Playwright message can carry the route's session id: only the error class is recorded.
+                const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
+                receipt.row(NO_COMPARISON_ROW, 'HOLD', `the no-comparison observation failed (${name})`);
+            }
+        });
+        if (comparesRepeat) await test.step('the repeat result names the measured metric', async () => {
             try {
                 const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
                 let server: ServerEvidence = { kind: 'read_failed' };
@@ -1476,7 +1526,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // G03 ACTIVE check (PO Option A, 2026-11-22): tests/live/helpers/rwtNumericActive.ts, parity-pinned to the sealed harness
         // check. The served release's four consumer files must equal one complete sealed set (git bytes, no trusted SHA), both saved
         // sessions must be this owner's focus_points sessions, and the attempt must be the one bound above; otherwise NOT RUN (HOLD).
-        await test.step('saved and displayed comparison numbers match', async () => {
+        if (comparesRepeat) await test.step('saved and displayed comparison numbers match', async () => {
             let result: NumericResult | null = null;
             let repeatEligibility: RepeatEligibility = { state: 'unread' };
             try {

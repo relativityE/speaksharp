@@ -168,14 +168,20 @@ export const alignFillers = (transcript: string, annotations: readonly FillerAnn
     return { instances, inserted };
 };
 
+/** The hesitation sounds the on-device model confuses with one another; "you know" is never one of them. */
+const HESITATION_KEYS: readonly ReferenceKey[] = ['um', 'uh', 'ah'];
 const HOLD_CLASSES: readonly InstanceClass[] = ['ANCHOR_MISSING', 'AMBIGUOUS', 'CONTESTED'];
 
 export interface WordVerdict { verdict: Verdict; detail: string; evidence: Record<string, number> }
 
 /**
  * The `filler "<word>" vs corpus` verdict. The exact expectation stays: PASS needs the reference count to equal the corpus
- * count with every instance matched and nothing inserted. A hold anywhere in the word's alignment is HOLD; an omission, an
- * insertion or a substitution is FAIL even when the total is conserved, on synthetic and human audio alike (PO 2026-11-11).
+ * count with every instance matched and nothing inserted. A hold anywhere in the word's alignment is HOLD; an omission or an
+ * insertion is FAIL even when the total is conserved.
+ *
+ * PO 2026-12-20 (replaces the 2026-11-11 rule for scripted speech only): the on-device model often writes one hesitation sound
+ * as another. On synthetic audio a scripted um/uh/ah caught in its own place as um, uh or ah therefore PASSes, and the label
+ * difference stays in the row's detail and counts as a known limit. Any other substitution, and every one on human audio, FAILs.
  */
 export const corpusWordVerdict = (
     word: string, expected: number, transcript: string, alignment: Alignment, fixtureKind: 'synthetic' | 'human',
@@ -185,6 +191,9 @@ export const corpusWordVerdict = (
     const own = alignment.instances.filter((i) => referenceKeyFor(i.word) === key);
     const into = alignment.instances.filter((i) => i.class === 'SUBSTITUTED' && i.observed === key);
     const count = (c: InstanceClass) => own.filter((i) => i.class === c).length;
+    const isHesitation = (k: ReferenceKey | null): boolean => k !== null && HESITATION_KEYS.includes(k);
+    const substituted = [...own.filter((i) => i.class === 'SUBSTITUTED'), ...into];
+    const labelOnly = fixtureKind === 'synthetic' && substituted.every((i) => isHesitation(referenceKeyFor(i.word)) && isHesitation(i.observed));
     const evidence = {
         expected, transcript: observed, matched: count('MATCH'), substitutedOut: count('SUBSTITUTED'), substitutedIn: into.length,
         omitted: count('OMITTED'), inserted: key ? alignment.inserted[key] : 0,
@@ -197,7 +206,11 @@ export const corpusWordVerdict = (
     if (evidence.omitted > 0 || evidence.inserted > 0) {
         return { verdict: 'FAIL', detail: 'the transcript omits or inserts instances', evidence };
     }
-    if (evidence.substitutedOut > 0 || evidence.substitutedIn > 0) {
+    if (substituted.length > 0) {
+        // Every scripted instance must be declared and accounted for in its own place; the total alone never earns this PASS.
+        if (labelOnly && own.length === expected && observed === evidence.matched + evidence.substitutedIn) {
+            return { verdict: 'PASS', detail: 'every scripted hesitation was caught in its place; um/uh/ah label differences are a known limit', evidence };
+        }
         return fixtureKind === 'synthetic'
             ? { verdict: 'FAIL', detail: 'a scripted hesitation was recognised as another', evidence }
             : { verdict: 'FAIL', detail: 'a spoken hesitation was recognised as another', evidence };
@@ -251,7 +264,8 @@ export const humanCountRows = (corpus: Readonly<Record<string, number>>, transcr
 
 /**
  * The spec's `filler "<word>" vs corpus` rows: one row per word over the full key union, "uh" included (PO 2026-11-11: no
- * suppression and no exemption). A substitution, omission or insertion FAILs; a missing, repeated or contested anchor HOLDs.
+ * suppression). An omission or insertion FAILs, a missing, repeated or contested anchor HOLDs, and a substitution follows
+ * `corpusWordVerdict` (an um/uh/ah label difference on synthetic audio is recorded, not failed).
  */
 export const corpusRows = (
     corpus: Readonly<Record<string, number>>, transcript: string, annotations: readonly FillerAnnotation[],
@@ -263,7 +277,7 @@ export const corpusRows = (
 
 /** Informational only: the hesitation total (um+uh+ah) against the corpus total. It never upgrades a per-word verdict. */
 export const hesitationTotals = (transcript: string, corpus: Readonly<Record<string, number>>) => {
-    const keys: ReferenceKey[] = ['um', 'uh', 'ah'];
+    const keys = HESITATION_KEYS;
     return {
         expected: keys.reduce((sum, k) => sum + (corpus[k] ?? 0), 0),
         transcript: keys.reduce((sum, k) => sum + referenceCount(transcript, k), 0),

@@ -127,8 +127,11 @@ describe('live CLI entry point (fake transport)', () => {
         expect(verdicts.order).toEqual(planned);
         expect(verdicts.stopped).toBe(null);
         // Reached scoring: a dispatched leg's verdict came from its receipt, not from a stop.
-        expect(verdicts.verdicts['J4.a'].outcome).toBe('PASS');
-        expect(verdicts.verdicts['J1.a'].outcome).toBe('PASS');
+        // The fake settlement never answers, so the required rows were never checked: a clean raw receipt holds, never passes.
+        for (const leg of ['J4.a', 'J1.a', 'J5.a']) {
+            expect(verdicts.verdicts[leg].outcome).toBe('HOLD');
+            expect(verdicts.verdicts[leg].reason).toContain('the required rows were not proven');
+        }
         expect(fs.existsSync(path.join(workDir, 'report.md'))).toBe(true);
         // Exactly one dispatch per planned step, each through the fake `gh`; production was read only through the fake fetch.
         expect(calls.filter((c) => c.kind === 'gh' && c.args[0] === 'workflow')).toHaveLength(planned.length);

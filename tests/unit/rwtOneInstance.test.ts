@@ -357,20 +357,25 @@ describe('requestInstance', () => {
         const plan = makeTrialRefusalPlan({ origin: 'https://yxlapjuovrsvjswkwnrk.supabase.co', expectedRelease: 'a'.repeat(40), ownedAccount: A,
             saveRequestId: randomUUID(), coachingRequestId: randomUUID(), ownedSavedTake: randomUUID() });
         const sent: [string, string | undefined][] = [];
+        let answered = 'session_not_found';
         vi.stubGlobal('location', { origin: 'https://speaksharp-public.vercel.app' });
         vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ access_token: 't', user: { id: A } }) });
         vi.stubGlobal('fetch', async (url: string, init: { headers: Record<string, string> }) => {
             sent.push([url.split('/').pop()!, init.headers['x-speaksharp-app-instance']]);
-            return { status: 200, json: async () => ({ can_start: false, error: 'trial_expired' }) };
+            return { status: 200, json: async () => ({ can_start: false, error: 'trial_expired', code: answered }) };
         });
         const page = { evaluate: (run: (arg: unknown) => unknown, arg: unknown) => run(arg) } as never;
         const observe = (appInstance: string | null) => observeOwnedExpiryRefusals({ page, plan, anonKey: 'k', appInstance,
             saveAuthorized: true, coachingAuthorized: true });
         try {
             expect(await observe(null)).toMatchObject({ start: { status: 200 }, save: null, coaching: null });
-            expect(await observe(OTHER)).toMatchObject({ save: { status: 200 }, coaching: { status: 200 } });
+            // PO 12-20: the wall's "session not found" keeps its own code; any other code stays unnamed.
+            expect(await observe(OTHER)).toMatchObject({ save: { status: 200 }, coaching: { status: 200, body: { code: 'session_not_found' } } });
+            answered = 'a planted code';
+            expect(await observe(OTHER)).toMatchObject({ coaching: { body: { code: 'other' } } });
         } finally { vi.unstubAllGlobals(); }
         expect(sent).toEqual([['check_usage_limit', undefined], ['check_usage_limit', undefined],
+            ['create_session_and_update_usage', OTHER], ['get-ai-suggestions', OTHER], ['check_usage_limit', undefined],
             ['create_session_and_update_usage', OTHER], ['get-ai-suggestions', OTHER]]);
     });
 });

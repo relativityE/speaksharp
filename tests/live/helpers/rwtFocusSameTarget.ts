@@ -10,7 +10,9 @@
  * What the row proves, in order (first failing step decides):
  *  1. the first take is this owner's saved Focus take and its Focus set and per-point results are readable;
  *  2. the expected action follows from those results. With no missed point there is no action: the repeat must show and store
- *     no target (an invented one is FAIL) and the row is HOLD, because there is no target to keep;
+ *     no target (an invented one is FAIL). On the full fixture, which speaks every point, that is the designed outcome and the row
+ *     PASSes as `no-target-correct` once every point is saved `detected`, the page settled on no target, those results are kept and
+ *     the repeat saved under the same set. On any other fixture a saved action was expected, so the row stays HOLD;
  *  3. while the Practice-again take records, the page shows exactly that action as the practice target, and the stored open
  *     attempt binds this owner, this source session, product `focus_points`, criterion `repeat_saved_action_v1`, the hash of that
  *     action, and the same brief, project and set hash (`ss_progress_open_attempt_v1`). A target under the legacy AI-sentence
@@ -92,6 +94,8 @@ export interface FocusSameTargetInput {
     repeatSessionId: string | null;
     /** The repeat take's brief id and ordered labels; 'error' = a read failed; null = no objective session. */
     repeatFocus: { briefId: string; labels: readonly string[] } | null | 'error';
+    /** True only for the fixture that speaks every point (J3.a), where no saved action is the designed result. */
+    everyPointSpoken?: boolean;
 }
 
 type StoredTarget = { version?: unknown; criterion?: unknown; product?: unknown; instructionHash?: unknown; focus?: { briefId?: unknown; projectId?: unknown; setHash?: unknown } };
@@ -137,7 +141,22 @@ export function focusSameTargetVerdict(input: FocusSameTargetInput): FocusRowRes
             evidence.targetMatches = false;
             return out('FAIL', 'a practice target was shown or stored although the first take\'s saved results call for no action', 'invented-target');
         }
-        return out('HOLD', 'every point was detected in the first take, so it has no saved action to practise', 'no-saved-action');
+        if (!input.everyPointSpoken) return out('HOLD', 'every point was detected in the first take, so it has no saved action to practise', 'no-saved-action');
+        if (sourceFocus.verdicts.some((v) => v !== 'detected')) return out('HOLD', 'not every point of the first take has a saved detected result', 'not-all-detected');
+        if (deciding.kind !== 'absent' || input.reads.some((r) => r.kind === 'unavailable')) {
+            return out('HOLD', 'the page did not settle on showing no practice target while the repeat recorded', 'no-target-unsettled');
+        }
+        const later = input.sourceFocusAfter;
+        if (later === 'error' || !later) return out('HOLD', 'the first take\'s saved results could not be re-read after the repeat', 'source-after-unread');
+        const unchanged = later.briefId === sourceFocus.briefId && pointHash(later.labels) === pointHash(sourceFocus.labels)
+            && later.verdicts.length === later.labels.length && later.verdicts.every((v) => v === 'detected');
+        evidence.actionKept = unchanged;
+        if (!unchanged) return out('FAIL', 'the first take\'s saved results changed after the repeat', 'saved-action-changed');
+        if (input.repeatFocus === 'error') return out('HOLD', 'the repeat take\'s Focus set could not be read', 'repeat-set-unread');
+        const sameFocus = !!input.repeatFocus && input.repeatFocus.briefId === sourceFocus.briefId && pointHash(input.repeatFocus.labels) === pointHash(sourceFocus.labels);
+        evidence.sameSet = sameFocus;
+        if (!sameFocus) return out('FAIL', 'the repeat take was not saved under the same Focus set', 'set-changed');
+        return out('PASS', 'every point was detected, so the repeat correctly showed and stored no target and saved under the same Focus set', 'no-target-correct');
     }
     if (deciding.kind === 'absent') return out('HOLD', 'no practice target was shown while the Practice-again take recorded', 'no-target-shown');
     if (deciding.kind === 'pending') return out('HOLD', 'the practice target was still being checked for the whole take', 'target-pending');
