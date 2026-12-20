@@ -44,12 +44,19 @@ const LEAVE_KEYS = Object.freeze([...LEAVE_COUNTS, 'g0LeaveTo']);
 // field must carry all three, validated together. A partial extension is rejected.
 const LEGACY_TRACE_GAP_KEYS = Object.freeze(['g0TraceOverflow', ...GAP_COUNTS, ...DRAIN_KEYS]);
 const TRACE_GAP_KEYS = Object.freeze([...LEGACY_TRACE_GAP_KEYS, ...LEAVE_KEYS]);
+// #2262 review item 4: each unanswered close labelled by its transport. The sign-out's direct keepalive close carries no
+// `X-Client-Info` header; the SDK's close (the lease release) does. Both counts or neither, after the leave fields, summing
+// to the unanswered-close total. Receipts without them keep their earlier exact shapes.
+const TRANSPORT_KEYS = Object.freeze(['g0UnansweredCloseDirect', 'g0UnansweredCloseSdk']);
+const TRANSPORT_TRACE_GAP_KEYS = Object.freeze([...TRACE_GAP_KEYS, ...TRANSPORT_KEYS]);
 
 function instanceTraceGaps(value, fromEvidence = false) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
     const leaveFields = LEAVE_KEYS.filter(k => Object.hasOwn(value, k)).length;
     if (leaveFields !== 0 && leaveFields !== LEAVE_KEYS.length) return null;
-    const keys = leaveFields === 0 ? LEGACY_TRACE_GAP_KEYS : TRACE_GAP_KEYS;
+    const transportFields = TRANSPORT_KEYS.filter(k => Object.hasOwn(value, k)).length;
+    if (transportFields !== 0 && (transportFields !== TRANSPORT_KEYS.length || leaveFields === 0)) return null;
+    const keys = leaveFields === 0 ? LEGACY_TRACE_GAP_KEYS : transportFields === 0 ? TRACE_GAP_KEYS : TRANSPORT_TRACE_GAP_KEYS;
     if ((!fromEvidence && Object.keys(value).length !== keys.length)
         || !keys.every(k => Object.hasOwn(value, k))
         || typeof value.g0TraceOverflow !== 'boolean'
@@ -57,7 +64,9 @@ function instanceTraceGaps(value, fromEvidence = false) {
     const bounded = k => Number.isInteger(value[k]) && value[k] >= 0 && value[k] <= TRACE_GAP_CAP;
     const unanswered = UNANSWERED_GAPS.reduce((sum, k) => sum + value[k], 0);
     if (!GAP_COUNTS.every(bounded) || unanswered > TRACE_GAP_CAP) return null;
-    if (keys === TRACE_GAP_KEYS && (!LEAVE_COUNTS.every(bounded)
+    if (keys === TRANSPORT_TRACE_GAP_KEYS && (!TRANSPORT_KEYS.every(bounded)
+        || value.g0UnansweredCloseDirect + value.g0UnansweredCloseSdk !== value.g0UnansweredClose)) return null;
+    if (keys !== LEGACY_TRACE_GAP_KEYS && (!LEAVE_COUNTS.every(bounded)
         || value.g0UnansweredAfterLoadSeen + value.g0UnansweredNoLoadSeen !== unanswered
         || !LEAVE_KINDS.includes(value.g0LeaveTo) || (value.g0LeaveTo === 'none') !== (value.g0UnansweredAfterLoadSeen === 0))) return null;
     return Object.fromEntries(keys.map(k => [k, value[k]]));

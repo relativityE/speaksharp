@@ -92,6 +92,7 @@ import {
     stopIfPageTornDown,
     JOURNEY_STOPPED_ROW,
     RwtJourneyStopped,
+    stopOnPrivateModelStartFailure,
 } from './rwtJourney';
 import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
@@ -113,6 +114,7 @@ import {
     LEGACY_PHRASE, NO_COMPARISON_ROW, PROGRESS_FORMULA, REPEAT_METRIC_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
     type PanelObservation, type PanelReading, type ServerEvidence,
 } from './repeatMetricWording';
+import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
 
 /** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
 const FEEDBACK_FENCE_STEP_MS = 10_000;
@@ -336,6 +338,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     // page sent (takeStartedAfter), independently of whether their saves arrive.
     let firstTakeFrom = 0;
     let repeatWindow: [number, number] | null = null;
+    let repeatSentFrom: number | null = null;
     // The Practice-again pass's saved take: the coaching evidence's repeat take.
     let repeatSessionId: string | null = null;
     // AHT-02 probe-save-isolation (Sam, #1811 RETURN on d1487bdb): the full journey's later saved takes, captured where each
@@ -571,6 +574,24 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             receipt.row('receipt content-free', leaks.length === 0 ? 'PASS' : 'FAIL', leaks.length === 0 ? 'no point text, topic or credential in the receipt' : 'the receipt carried a forbidden value');
         });
         steps.report(receipt);
+        // J3.b evidence only (Sam, Dec 20): what this run observed for the interrupted take's coaching request. No verdict.
+        if (repeatWindow) {
+            const seen = interruptedCoachingRequestOrigin(tap.events, repeatWindow[0], tap.undecodable === 0 && tap.blindBeacons === 0,
+                repeatSentFrom === null ? null : generations.sentLog.slice(repeatSentFrom),
+                repeatSessionId === null ? null : generations.exchanges
+                    .filter((x) => x.sent.sessionId === repeatSessionId && typeof x.status === 'number' && x.status >= 200 && x.status < 300)
+                    .map((x) => x.sent.requestId));
+            receipt.meta.interruptedCoachingRequestOrigin = seen.origin;
+            receipt.meta.interruptedCoachingProducerOrder = seen.producerOrder;
+            receipt.meta.interruptedCoachingHttp = seen.http;
+            receipt.meta.interruptedCoachingOwn = seen.counts.own;
+            receipt.meta.interruptedCoachingOther = seen.counts.other;
+            receipt.meta.interruptedCoachingBlank = seen.counts.blank;
+            receipt.meta.interruptedCoachingOutOfScope = seen.counts.outOfScope;
+            receipt.meta.interruptedCoachingOwnObservedAfterSave = seen.ownObservedAfterSave;
+            receipt.meta.interruptedCoachingRequestCorrelation = seen.requestCorrelation;
+            receipt.meta.interruptedCoachingOwnOriginJourney = seen.ownOriginJourney;
+        }
         receipt.write(testInfo,
             bindReadbackJourneys(tap.events, {
                 recording: ['session_during', 'session_after_focus_points', 'analytics_inventory'],
@@ -709,7 +730,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // J3 consent gate (#1916 hold): the cold model helper can itself start the take, so it reads consent back
             // immediately before its one cold click; if it did not click (warm cache), the ordinary Start reads it back
             // immediately before its click. PASS is recorded once capture began, only after a confirm at that click.
-            const setup = await preparePrivateModelIfPrompted(page, 900_000, atClick());
+            const setup = await stopOnPrivateModelStartFailure(receipt, 'first take model acquisition', () => preparePrivateModelIfPrompted(page, 900_000, atClick()));
             if (setup.recordingAlreadyStarted) {
                 captureGate().recordPass();
             } else {
@@ -1132,6 +1153,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const sameTargetSource = await readFocusSource(persistedId);
             const sameTargetSet = await readFocusSet(persistedId);
             const repeatFrom = tap.events.length;
+            repeatSentFrom = generations.sentLog.length;
             let saveTakeEnd = -1;
             // Hosted run 46964120028 (Sam's preflight): the Practice-again take plays the repeat recording, so it is bound to that
             // recording's pinned name and hash, never to the first take's.

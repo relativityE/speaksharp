@@ -176,6 +176,18 @@ test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 res
         const out=await run('FAIL',partial);
         assert.equal('traceGaps' in out.diagnostics.byOwner.J6.notPassing[0],false);
     }
+    // #2262 review item 4: unanswered closes labelled by transport (direct keepalive vs SDK) publish together, summing to the total.
+    const labelled={...leftBehind,g0UnansweredCloseDirect:1,g0UnansweredCloseSdk:1};
+    assert.deepEqual((await run('FAIL',labelled)).diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL',traceGaps:labelled}]);
+    for (const bad of [{g0UnansweredCloseDirect:2,g0UnansweredCloseSdk:1},{g0UnansweredCloseDirect:1},{g0UnansweredCloseSdk:2},
+        {g0UnansweredCloseDirect:-1,g0UnansweredCloseSdk:3},{g0UnansweredCloseDirect:'1',g0UnansweredCloseSdk:1}]) {
+        const partial={...leftBehind};
+        for (const k of ['g0UnansweredCloseDirect','g0UnansweredCloseSdk']) delete partial[k];
+        const out=await run('FAIL',{...partial,...bad});
+        assert.equal('traceGaps' in out.diagnostics.byOwner.J6.notPassing[0],false, JSON.stringify(bad));
+    }
+    // Transport labels on a legacy (no leave fields) receipt are refused, not trimmed.
+    assert.equal('traceGaps' in (await run('FAIL',{...legacyGaps,g0UnansweredCloseDirect:2,g0UnansweredCloseSdk:0})).diagnostics.byOwner.J6.notPassing[0],false);
     for (const verdict of ['FAIL','HOLD']) {
         const out=await run(verdict,{...gaps, unknown:PLANTED[2]});
         assert.deepEqual(out.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict,traceGaps:gaps}]);

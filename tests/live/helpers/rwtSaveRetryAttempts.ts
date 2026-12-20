@@ -292,6 +292,24 @@ export function retryReceiptSighting(events: readonly SightedEvent[], takeFrom: 
 }
 
 /**
+ * J4.a diagnostic (#2262, runs 50678081753 and 50687470855): the browser sent a `retry_full_save` receipt naming the take, yet
+ * the readback, which selects by the ENVELOPE `journey_id`, received none. Which envelope journey did the receipts naming this
+ * take go out under? `same-journey` (all under the take's journey), `other-journey` (all under another), `mixed`, `none` (no
+ * receipt names the take) or `take-unidentified`. Closed words only; never a verdict.
+ */
+export const RECEIPT_ENVELOPE_JOURNEYS = Object.freeze(['same-journey', 'other-journey', 'mixed', 'none', 'take-unidentified'] as const);
+export function retryReceiptEnvelopeJourney(events: readonly SightedEvent[], takeFrom: number, retryFrom: number): typeof RECEIPT_ENVELOPE_JOURNEYS[number] {
+    const starts = events.slice(Math.max(0, takeFrom)).filter((e) => e.event === 'session_started');
+    const take = starts.length === 1 ? starts[0] : null;
+    if (!take?.journeyId || !take.attemptId || !take.bootId) return 'take-unidentified';
+    const mine = events.slice(Math.max(0, retryFrom)).filter((r) => r.event === 'model_attribution_receipt'
+        && r.subjectAttemptId === take.attemptId && r.subjectJourneyId === take.journeyId && r.bootId === take.bootId);
+    if (mine.length === 0) return 'none';
+    const same = mine.filter((r) => r.journeyId === take.journeyId).length;
+    return same === mine.length ? 'same-journey' : same === 0 ? 'other-journey' : 'mixed';
+}
+
+/**
  * J4.a diagnostic (Sam, 20 Dec; PO 12-20 "every finding a measurable result"): the receipts naming the ONE take started since
  * `takeFrom`, counted by their closed `receipt_path` (`first_try`, `retry_attribution`, `retry_full_save`, anything else
  * `other`), plus receipts naming another take. One closed string for the receipt's meta; `take-unidentified` when no single

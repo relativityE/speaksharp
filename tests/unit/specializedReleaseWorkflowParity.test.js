@@ -93,6 +93,21 @@ describe('specialized release proofs consolidated without running on ordinary CI
                 expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache unknown');
                 expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
             }
+            // #2262 review items 2–3: a settled model start failure is a FAIL stage; unsettled setup and a missing cold witness
+            // are named HOLD codes. Each is reported by its fixed code only.
+            for (const [message, line] of [['FAIL private benchmark: cache/model-start-failed', 'cache model-start-failed'],
+                ['FAIL private benchmark: longform/model-start-failed', 'cache unknown'],
+                ['HOLD private benchmark: setup-deadline', 'cache setup-deadline'], ['HOLD private benchmark: setup-unobserved', 'cache setup-unobserved'],
+                ['HOLD private benchmark: setup-ambiguous', 'cache setup-ambiguous'], ['HOLD private benchmark: cold-unproven', 'cache cold-unproven'],
+                ['HOLD private benchmark: setup-PLANTED', 'cache unknown']]) {
+                setFailure(cacheResult, message);
+                const result = execute(failed, '1');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC ' + line);
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+            setFailure(longformResult, 'FAIL private benchmark: longform/model-start-failed');
+            expect(execute(failed, '1').stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC longform model-start-failed');
+            setFailure(longformResult, 'FAIL private benchmark: longform/coverage');
             // A coded raw error stays unknown when the raw error is missing or more than one error was recorded.
             const coded = 'Error: FAIL private benchmark: cache/cold-save';
             for (const shape of [(r) => { delete r.error; }, (r) => { r.error = {stack:'MUST_NOT_PRINT'}; },

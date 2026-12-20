@@ -558,7 +558,7 @@ describe('the AHT-07 spec wiring (source order)', () => {
         const install = at('await installFeedbackWriteRoute(page, ledger, feedbackFence);', olderStart);
         // #1811 (Sam, #1859 review): no route, and so no feedback write, without a confirmed-open fence.
         expect([ready < make, make < open, open < hold, hold < install]).toEqual([true, true, true, true]);
-        expect(install).toBeLessThan(at('createSavedOpenMicTake(page, 1, true)', olderStart));
+        expect(install).toBeLessThan(at('createSavedOpenMicTake(receipt, page, 1, true)', olderStart));
         expect(spec).toContain('await page.context().route(FEEDBACK_INSERT_URL, async (route: Route) => {');
         // The fence cap is the route's distinct-key cap, so the route always refuses first.
         expect(spec).toContain('const AHT07_FENCE_KEY_CAP = 4;');

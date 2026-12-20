@@ -19,6 +19,7 @@ import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { awaitParentTakeWitness } from './helpers/rwtParentWitness';
 import {
     AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, loadRwtFixture, rwtLaunchArgs, suppressPageSnapshot, telemetryClassRows,
+    stopOnPrivateModelStartFailure,
 } from './helpers/rwtJourney';
 import { type RunOwner, prepareRunOwnedAccount } from './helpers/rwtDisposableAccount';
 import { bindReadbackJourneys } from './helpers/rwtOracles';
@@ -37,7 +38,7 @@ import {
 } from './helpers/rwtSaveRetry';
 import {
     type CompletionAttempt, SAVED_ROW_COLUMNS, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict,
-    parseCompletionAttempt, awaitRetryReceipt, j4aRetrySaveTake, retryReceiptPathCounts, retryReceiptSighting, NOT_REOPENED, type ReopenRead, detailRouteSessionId, nextTakeOriginVerdict, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, savedTranscriptDigest, transcriptDigest,
+    parseCompletionAttempt, awaitRetryReceipt, j4aRetrySaveTake, retryReceiptEnvelopeJourney, retryReceiptPathCounts, retryReceiptSighting, NOT_REOPENED, type ReopenRead, detailRouteSessionId, nextTakeOriginVerdict, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, savedTranscriptDigest, transcriptDigest,
 } from './helpers/rwtSaveRetryAttempts';
 import {
     J4A_COACHING_MAXIMUM, J4A_COACHING_ROUTE, J4A_START_PRESS_BUDGET, j4aCoachingBlockedRow, j4aCoachingGuard, j4aNoSecondTakeVerdict,
@@ -336,7 +337,7 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         // The faulted take's Start: the cold model helper reads consent back at its own Download click; when it did not record,
         // the ordinary Start reads it back at its click. The confirmed capture records the privacy row PASS.
         takeFrom = tap.events.length;
-        const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() });
+        const setup = await stopOnPrivateModelStartFailure(receipt, 'model acquisition', () => preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() }));
         if (!setup.recordingAlreadyStarted) {
             await waitForPrivateEngineReady(page, 600_000);
             await startBenchmarkRecording(page, `save-retry-${variant}-1`, undefined, { beforeClick: () => gate.confirm() });
@@ -420,6 +421,8 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
                 () => retryReceiptSighting(tap.events, takeFrom ?? tap.events.length, retryFrom, 'retry_full_save'));
             // Diagnostic only: the declared take's receipts by closed path, a SNAPSHOT when that wait ended (not proof of no later path).
             receipt.meta.retryReceiptPathsSnapshot = retryReceiptPathCounts(tap.events, takeFrom ?? tap.events.length);
+            // #2262: the readback selects by envelope journey; record which one the receipts naming this take went out under.
+            receipt.meta.retryReceiptEnvelopeJourney = retryReceiptEnvelopeJourney(tap.events, takeFrom ?? tap.events.length, retryFrom);
             // J4.a stops here, right after the exact Retry readback: no second take, no Analytics reopen (Sam, Nov 19).
             return;
         }

@@ -149,14 +149,25 @@ const deployedCoachingFixture = Object.freeze({
 // loader and the page audio swap (the two actual readers) and binds the manifest that pins its sha256.
 const rwtRepeatAudioFixture = Object.freeze({
   fixtureFile:'tests/fixtures/rwt/focus_points_partial_repeat_tts.wav', testFile:'tests/unit/rwtRepeatAudioFixtureExecution2039.test.ts', protocol:'rwt-repeat-audio',
+  key:'focus_points_partial_repeat_tts',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'db886f51ddf44f5ed9f2d6a495fb86779332e8fedfa16008b393df6205bf50e9',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'3235f19d3aa583b44b9c2f430d963a4b43dbefa0868f1d294355f975c0b674e0'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'dfc4db3637789cedc524e85d5e2505f5850f9708424817cdb9f5f298de1c3cb0'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'adb90fe21f0c7d6e7f011f6709f09e5e1b426a3b6f666668b198c764276f1149'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'a4cf5b20bf06ea9bb4465320156faa69f90b1246dd8d5afeea0a65d246ee685e'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'dfc4db3637789cedc524e85d5e2505f5850f9708424817cdb9f5f298de1c3cb0'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'a9d419c07f053d662fc98607a5ca2ed11b23535e8f8f6bab20890ef094aefa50'}],
+});
+// J1.b D2 (PO 2026-12-20 condition 2): the Open Mic review-repeat recording, same protocol; its readers are the
+// checksum-verified loader and the repeat mic source that serves it beneath the acquisition counter.
+const openMicRepeatAudioFixture = Object.freeze({
+  fixtureFile:'tests/fixtures/rwt/open_mic_repeat_tts.wav', testFile:'tests/unit/rwtOpenMicRepeatAudioFixtureExecution.test.ts', protocol:'rwt-repeat-audio',
+  key:'open_mic_repeat_tts',
+  assertion:'open-mic repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
+  sha256:'3e83b18e7c3d4b1d1fc3963fcb3580665cf9f3de60d5a9bb71033dff0825c396', consumerSha256:'1289f262bc63255adf0fb4eff24f7c257e37b697e8c4cb287530bf36f2f706e4',
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'a4cf5b20bf06ea9bb4465320156faa69f90b1246dd8d5afeea0a65d246ee685e'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'a9d419c07f053d662fc98607a5ca2ed11b23535e8f8f6bab20890ef094aefa50'}],
 });
 export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
   : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture
     : file === deployedCoachingFixture.fixtureFile ? deployedCoachingFixture
-      : file === rwtRepeatAudioFixture.fixtureFile ? rwtRepeatAudioFixture : null;
+      : file === rwtRepeatAudioFixture.fixtureFile ? rwtRepeatAudioFixture
+        : file === openMicRepeatAudioFixture.fixtureFile ? openMicRepeatAudioFixture : null;
 
 export function fixturePackageManagerIdentity(root, env=process.env) {
   const pin=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')).packageManager;
@@ -242,7 +253,7 @@ export function validateFixtureWitness(raw,binding,root,report,envelope) {
     if(raw?.schemaVersion!==4 || raw.phaseId!==binding.phaseId || raw.bindingSha256!==hash(JSON.stringify(binding))
       || raw.fixtureFile!==contract.fixtureFile || raw.fixtureSha256!==contract.sha256 || raw.assertion!==contract.assertion
       || JSON.stringify(positive?.reads)!==JSON.stringify([contract.fixtureFile,contract.fixtureFile])
-      || positive?.key!=='focus_points_partial_repeat_tts'
+      || positive?.key!==contract.key
       || positive?.manifestSha256!==contract.sha256 || positive?.servedSha256!==contract.sha256
       || raw.changedRejected!==true) {
       throw new Error('Missing or invalid actual repeat audio consumption witness');

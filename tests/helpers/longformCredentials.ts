@@ -5,11 +5,30 @@ import { APPROVED_ORIGIN, RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdenti
 import { HarnessParityTap } from '../live/helpers/rwtHarnessParity';
 import { cleanupRunOwnedAccount, type StoppedTakeProof } from '../live/helpers/runOwnedCleanup';
 import { trialGrantRow } from '../live/helpers/rwtTrialGrant';
+import { PrivateModelReadinessError } from '../live/helpers/benchmark-utils';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
 type PrivateBenchmarkProof = 'cache' | 'longform';
-const PROOF_STAGES = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network"],"longform":["session","start","partial","save","timing","coverage"]} as const;
+const PROOF_STAGES = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]} as const;
 type PrivateBenchmarkStage = typeof PROOF_STAGES[PrivateBenchmarkProof][number];
+/**
+ * #2262 review items 2–3 (Sam's mapping): explicit HOLD codes a proof body may end in. `setup-*` are the shared readiness
+ * helper's unsettled outcomes; `cold-unproven` is a cold stage with no positive cold witness (no cold CTA or no successful
+ * pinned model weight fetch). A settled model start failure is the FAIL stage `model-start-failed` instead.
+ */
+export const PRIVATE_BENCHMARK_HOLDS = ['setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven'] as const;
+export class PrivateBenchmarkHold extends Error {
+    constructor(readonly code: typeof PRIVATE_BENCHMARK_HOLDS[number]) { super(code); this.name = 'PrivateBenchmarkHold'; }
+}
+/** The fixed message for an error ending the proof body: null when it is not one of the mapped outcomes. */
+export function privateProofStop(proof: PrivateBenchmarkProof, error: unknown): string | null {
+    if (error instanceof PrivateModelReadinessError) {
+        if (error.code === 'model-init-failed') return `FAIL private benchmark: ${proof}/model-start-failed`;
+        return (PRIVATE_BENCHMARK_HOLDS as readonly string[]).includes(error.code) ? `HOLD private benchmark: ${error.code}` : null;
+    }
+    if (error instanceof PrivateBenchmarkHold && (PRIVATE_BENCHMARK_HOLDS as readonly string[]).includes(error.code)) return `HOLD private benchmark: ${error.code}`;
+    return null;
+}
 const SHA = /^[a-f0-9]{40}$/;
 const SAFE_DOMAIN = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$/;
 
@@ -98,8 +117,9 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                     stage = 'final-release';
                     await assertSurface();
                     receipt = { proof, data };
-                } catch {
-                    throw new Error(stage === proof ? `FAIL private benchmark: ${proof}/${substage}` : `HOLD private benchmark: ${stage}`);
+                } catch (error) {
+                    const mapped = stage === proof ? privateProofStop(proof, error) : null;
+                    throw new Error(mapped ?? (stage === proof ? `FAIL private benchmark: ${proof}/${substage}` : `HOLD private benchmark: ${stage}`));
                 }
             });
         } finally {

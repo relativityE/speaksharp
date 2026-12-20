@@ -25,7 +25,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/feedbackNoSessionCleanup.ts','tests/unit/feedbackNoSessionCleanup.test.ts',["noSessionWriteUncertainty"]],
   ['tests/live/helpers/feedbackRecoveryInventory.ts','tests/unit/feedbackBoundedWrites.test.ts',["verifyRecoveryStore","recoveryFileName","recordDurably","settleRecoveryInventory","readRecoveryInventory","unresolvedAttempts","recoverFromInventory"]],
   ['tests/live/helpers/feedbackReportCleanup.ts','tests/unit/feedbackBoundedWrites.test.ts',["mergeCapture","captureRunReports","writeUncertainty","zeroResidueVerdict","cleanupRunReports","zeroResidueNotRun"]],
-  ['tests/live/helpers/rwtAdverseRecovery.ts','tests/unit/rwtAdverseRecovery.test.ts',["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reviewReopenVerdict","betweenFilesFailureVerdict",
+  ['tests/live/helpers/rwtAdverseRecovery.ts','tests/unit/rwtAdverseRecovery.test.ts',["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reopenProgressTake","reviewReopenVerdict","betweenFilesFailureVerdict",
     "bytesCounted","betweenFilesGate","attemptPhase","phaseAcrossPendingStart","runBetweenFilesFault","offlineNotExercisedVerdict","coldTakeSettledVerdict","unprovenRestoreVerdict","faultUnprovenRecoveryVerdict",
     "shownFailureVerdict","shownFailureSettled","pollShownFailure","worstVerdict"]],
   // AHT-14 (#1868; J7.c option B): the attempt's model files and the held next file behind the offline gate.
@@ -57,8 +57,11 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtJ4aEvidence.ts','tests/unit/rwtJ4aEvidence.test.ts',["j4aRequestNeverReachedVerdict","j4aOneSaveForAccountVerdict","saveRetryPrivacyVerdict","j4aNoSecondTakeVerdict","j4aPrivacyCleanupVerdict","j4aCoachingGuard","j4aCoachingBlockedVerdict","j4aCoachingBlockedRow"]],
   ['tests/live/helpers/rwtTwoPlaces.ts','tests/unit/rwtTwoPlaces.test.ts',["sameBrowserRefusedVerdict","displacedFenceVerdict"]],
   ['tests/live/helpers/rwtAbandonTakeover.ts','tests/unit/rwtAbandonTakeover1258.test.ts',["pressPrivateStartForLease","releasedVerdict","answerLeaveDialog","leavePromptVerdict","returnStartVerdict","classifyRecoveryClaim","newRowsSince","priorTakeSaved","leftTakeSavedOnce","leftTakeSavedVerdict","recoveryNoticeVerdict","nextTakeOnlyItselfVerdict","modelWorkBeforeRefusal","secondTabBlockedVerdict","leaseRefusalWindowVerdict","takeOverVerdict","noCloudVerdict","takeOverRowsVerdict"]],
+  // J1.b D2 (PO 2026-12-20): retention succession and the repeat's audio source, through one unit consumer.
+  ['tests/live/helpers/rwtRetentionSuccession.ts','tests/unit/rwtRetentionSuccession.test.ts',["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict"]],
+  ['tests/live/helpers/rwtRepeatMicSource.ts','tests/unit/rwtRetentionSuccession.test.ts',["armRepeatMicSource","disarmRepeatMicSource","repeatAudioOf"]],
   // J8 (PO option B): the per-family analytics diagnostic and its own unit consumer.
-  ['tests/live/helpers/j8TelemetryDiagnostic.ts','tests/unit/j8TelemetryDiagnostic.test.ts',["legDiagnostic","legBindingValid","j8TelemetryDiagnostic"]],
+  ['tests/live/helpers/j8TelemetryDiagnostic.ts','tests/unit/j8TelemetryDiagnostic.test.ts',["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"]],
 ];
 test('AHT-02 through AHT-15 helpers select exact offline callable consumers on helper-only changes',()=>{
   for(const [helperFile,testFile,callables] of AHT1811_HELPERS) {

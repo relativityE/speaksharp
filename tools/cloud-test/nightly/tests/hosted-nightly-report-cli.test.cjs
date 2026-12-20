@@ -232,7 +232,30 @@ test('#10: a non-PASS J8 leg names its first fixed reason label; free text and u
         legReasons:{'J8.a':['readback-missing','receipt-step-failed'],'J8.b':['free text a@b.example','not-a-label'],'J8.c':['readback-missing']}});
     const v=await reportFromHostedArtifacts({root:f.root,binding});
     const sub=id=>v.journeys.find(j=>j.journey==='J8').subtests.find(s=>s.id===id);
+    assert.deepEqual(sub('J8.a').j8Reasons,['receipt-step-failed','readback-missing']);
+    assert.equal(sub('J8.b').j8Reasons,undefined);
+    assert.equal(sub('J8.c').j8Reasons,undefined);
     assert.deepEqual(['J8.a','J8.b','J8.c'].map(id=>[sub(id).outcome,sub(id).reason]),[
         ['FAIL','receipt-step-failed'],['HOLD','named-browser-check-observed'],['PASS','named-browser-check-observed']]);
     assert.ok(!JSON.stringify(v).includes('example')&&!JSON.stringify(v).includes('not-a-label'));
+});
+
+test('report revalidates J8 count-only diagnostics, removes binding, and leaves outcomes unchanged',async t=>{
+    const f=await fixture(t);
+    const diagnostic={attempted:'unknown',blindBeaconsRun:'not-written',
+        legs:Object.fromEntries(['J8.a','J8.b','J8.c'].map(id=>[id,{browser:'not-written',readback:'not-read'}]))};
+    const envelope={runId:binding.runId,attempt:1,release:binding.servedSha,diagnostic};
+    const base={binding,executed:true,admitted:true,qualification:'nightly-only',stop:false,
+        executedLegs:['J8.a','J8.b','J8.c'],legs:{'J8.a':'HOLD','J8.b':'HOLD','J8.c':'HOLD'}};
+    for(const [report,expected] of [[{...base,j8Diagnostic:envelope},diagnostic],
+        [{...base,j8Diagnostic:{...envelope,attempt:2}},undefined],
+        [{...base,j8Diagnostic:{...envelope,diagnostic:{...diagnostic,unknown:'PLANTED'}}},undefined],
+        [{...base,executedLegs:[],j8Diagnostic:envelope},undefined],
+        [{...base,executedLegs:['J8.a'],j8Diagnostic:envelope},undefined],
+        [{...base,binding:{...binding,servedSha:'c'.repeat(40)},j8Diagnostic:envelope},undefined]]){
+        await f.write('nightly-coaching-J8-126-1','nightly-j8-disposition.json',report);
+        const v=await reportFromHostedArtifacts({root:f.root,binding});
+        assert.deepEqual(v.supplemental.j8Telemetry,expected);
+        assert.equal(v.journeys.find(j=>j.journey==='J8').subtests[0].outcome,report.executedLegs.length&&report.binding===binding?'HOLD':'NOT RUN');
+    }
 });

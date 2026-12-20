@@ -55,12 +55,23 @@ function browserLeg(v) {
 
 /** The spec's file, validated whole against this run's binding: `{ attempted, blindBeaconsRun, legs }` or null. */
 function validBrowserDiagnostic(file, { release, runnerAttempt }) {
-    if (!exactKeys(file, ['suite', 'release', 'runnerAttempt', 'attempted', 'blindBeaconsRun', 'legs'])) return null;
+    // #2262 review item 5: `lastSend2xxAt` (test-clock ms or null) is optional, for files written before it; never printed itself.
+    const timed = plain(file) && Object.hasOwn(file, 'lastSend2xxAt');
+    if (!exactKeys(file, ['suite', 'release', 'runnerAttempt', 'attempted', 'blindBeaconsRun', 'legs', ...(timed ? ['lastSend2xxAt'] : [])])) return null;
+    if (timed && file.lastSend2xxAt !== null && !(Number.isSafeInteger(file.lastSend2xxAt) && file.lastSend2xxAt > 0)) return null;
     if (file.suite !== SUITE || file.release !== release || typeof runnerAttempt !== 'string' || file.runnerAttempt !== runnerAttempt) return null;
     if (file.attempted !== 'unknown' || !count(file.blindBeaconsRun) || !exactKeys(file.legs, LEGS)) return null;
     const legs = {};
     for (const leg of LEGS) { const l = browserLeg(file.legs[leg]); if (l === null) return null; legs[leg] = l; }
-    return { attempted: 'unknown', blindBeaconsRun: file.blindBeaconsRun, legs };
+    return { attempted: 'unknown', blindBeaconsRun: file.blindBeaconsRun, legs, ...(timed ? { lastSend2xxAt: file.lastSend2xxAt } : {}) };
+}
+
+// #2262 review item 5: seconds from the last 2xx analytics send to the start of the analytics query, as a closed bucket only.
+const SEND_TO_QUERY = Object.freeze(['under-30s', '30-60s', '60-120s', '120-300s', '300s-plus', 'unknown']);
+function sendToQueryBucket(lastSend, queryStartedAt) {
+    if (!Number.isSafeInteger(lastSend) || !Number.isSafeInteger(queryStartedAt) || queryStartedAt < lastSend) return 'unknown';
+    const s = (queryStartedAt - lastSend) / 1000;
+    return s < 30 ? 'under-30s' : s < 60 ? '30-60s' : s < 120 ? '60-120s' : s < 300 ? '120-300s' : '300s-plus';
 }
 
 /** Reads the spec's file (written by THIS spec run: not before `notBeforeMs`), or null. Never throws. */
@@ -102,7 +113,7 @@ function validReadbackLeg(v) {
  * The printed object: `{ attempted, blindBeaconsRun, legs: { leg: { browser, readback } } }`. `browser` null -> every leg's browser
  * side is `not-written`. `readback` must name every leg once; anything else -> null (nothing printed).
  */
-function telemetryDiagnostic(browser, readback) {
+function telemetryDiagnostic(browser, readback, timing) {
     if (!exactKeys(readback, LEGS)) return null;
     const legs = {};
     for (const leg of LEGS) {
@@ -110,10 +121,46 @@ function telemetryDiagnostic(browser, readback) {
         if (r === null) return null;
         legs[leg] = { browser: browser ? browser.legs[leg] : 'not-written', readback: r };
     }
-    return { attempted: 'unknown', blindBeaconsRun: browser ? browser.blindBeaconsRun : 'not-written', legs };
+    const out = { attempted: 'unknown', blindBeaconsRun: browser ? browser.blindBeaconsRun : 'not-written', legs };
+    // Only when the runner passes its query start: the bucket, never either timestamp.
+    if (timing && Object.hasOwn(timing, 'queryStartedAt')) out.sendToQuery = sendToQueryBucket(browser?.lastSend2xxAt ?? null, timing.queryStartedAt);
+    return out;
 }
 
+// Optional diagnostics are copied only after strict whole-object and exact binding validation.
+function projectTelemetryEnvelope(payload, expected) {
+    if (!expected || !exactKeys(payload, ['runId', 'attempt', 'release', 'diagnostic'])
+        || typeof expected.runId !== 'string' || !/^[1-9]\d{0,15}$/.test(expected.runId)
+        || expected.attempt !== 1 || !/^[a-f0-9]{40}$/.test(expected.release)
+        || payload.runId !== expected.runId || payload.attempt !== expected.attempt || payload.release !== expected.release) return null;
+    const d = payload.diagnostic;
+    // #2262 review item 5: `sendToQuery` is optional and, when present, one word of the closed bucket set.
+    const timed = plain(d) && Object.hasOwn(d, 'sendToQuery');
+    if (timed && !SEND_TO_QUERY.includes(d.sendToQuery)) return null;
+    if (!exactKeys(d, ['attempted', 'blindBeaconsRun', 'legs', ...(timed ? ['sendToQuery'] : [])]) || d.attempted !== 'unknown'
+        || (d.blindBeaconsRun !== 'not-written' && !count(d.blindBeaconsRun)) || !exactKeys(d.legs, LEGS)) return null;
+    const legs = {};
+    for (const leg of LEGS) {
+        const row = d.legs[leg];
+        if (!exactKeys(row, ['browser', 'readback'])) return null;
+        const browser = row.browser === 'not-written' ? 'not-written' : browserLeg(row.browser);
+        const readback = validReadbackLeg(row.readback);
+        if (browser === null || readback === null
+            || ((browser === 'not-written') !== (d.blindBeaconsRun === 'not-written'))) return null;
+        legs[leg] = { browser, readback };
+    }
+    return { runId: expected.runId, attempt: expected.attempt, release: expected.release,
+        diagnostic: { attempted: 'unknown', blindBeaconsRun: d.blindBeaconsRun, legs, ...(timed ? { sendToQuery: d.sendToQuery } : {}) } };
+}
+
+function parseTelemetryLine(stdout, expected) {
+    const lines = stdout.split(/\r?\n/).filter(line => line.startsWith(LINE_PREFIX));
+    if (lines.length !== 1 || Buffer.byteLength(lines[0]) > FILE_MAX_BYTES) return null;
+    try { return projectTelemetryEnvelope(JSON.parse(lines[0].slice(LINE_PREFIX.length)), expected); }
+    catch { return null; }
+}
 module.exports = {
-    COUNT_CAP, FAMILIES, FEEDBACK_KEYS, FILE_NAME, LEGS, LINE_PREFIX,
+    parseTelemetryLine, projectTelemetryEnvelope,
+    COUNT_CAP, FAMILIES, FEEDBACK_KEYS, FILE_NAME, LEGS, LINE_PREFIX, SEND_TO_QUERY, sendToQueryBucket,
     readBrowserDiagnostic, readbackFamilyStates, telemetryDiagnostic, validBrowserDiagnostic,
 };

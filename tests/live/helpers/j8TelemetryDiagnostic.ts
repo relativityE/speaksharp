@@ -33,7 +33,7 @@ export interface DiagnosticEvent {
     event: string; at: number; capturedAt?: number; batch?: number; batchIndex?: number;
     journeyId?: string; bootId?: string; releaseSha?: string; trafficType?: string; fields?: Readonly<Record<string, string | number | boolean>>;
 }
-export interface DiagnosticTransport { batches: readonly number[]; outcome: string }
+export interface DiagnosticTransport { batches: readonly number[]; outcome: string; readonly answeredAt?: number }
 
 export type FamilyCount = { envelope: number; transport2xx: number } | 'boot-unbound';
 export interface FeedbackCounts {
@@ -76,6 +76,20 @@ export function legDiagnostic(
 export interface J8TelemetryDiagnosticFile {
     suite: string; release: string; runnerAttempt: string; attempted: 'unknown'; blindBeaconsRun: number;
     legs: Record<string, LegDiagnostic>;
+    /** #2262 review item 5: test-clock ms of the last 2xx answer to a request carrying this release's canary events, or null. */
+    lastSend2xxAt: number | null;
+}
+
+/** The latest 2xx answer time of any request that carried a canary event of `release`; null when none is known. */
+export function lastSend2xxAt(events: readonly DiagnosticEvent[], transports: readonly DiagnosticTransport[], release: string): number | null {
+    const mine = new Set(events.filter((e) => e.trafficType === 'canary' && release.length > 0 && e.releaseSha === release && typeof e.batch === 'number')
+        .map((e) => e.batch as number));
+    let last: number | null = null;
+    for (const t of transports) {
+        if (t.outcome !== '2xx' || !Number.isSafeInteger(t.answeredAt) || !t.batches.some((b) => mine.has(b))) continue;
+        if (last === null || (t.answeredAt as number) > last) last = t.answeredAt as number;
+    }
+    return last;
 }
 
 /** True when no journey is bound to more than one leg (or twice in one leg). */
@@ -94,5 +108,6 @@ export function j8TelemetryDiagnostic(
     return {
         suite: input.suite, release: input.release, runnerAttempt: input.runnerAttempt, attempted: 'unknown', blindBeaconsRun: input.blindBeacons,
         legs: Object.fromEntries(input.legs.map((leg) => [leg, legDiagnostic(input.events, input.transports, input.legJourneys[leg] ?? [], input.release)])),
+        lastSend2xxAt: lastSend2xxAt(input.events, input.transports, input.release),
     };
 }

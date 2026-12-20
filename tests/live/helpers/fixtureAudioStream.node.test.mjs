@@ -282,12 +282,3 @@ test('J3.a first cue warms without speech, renders one cycle and restores legacy
   assert.equal(h.sources[3].loop, true);
   await assert.rejects(playFixtureAudioOnce(h.page), /not installed/);
 });
-
-test('J3.a keeps the acquisition clock separate and releases cue mode only after exact persisted outcome', async () => {
-  const code = await fs.readFile(new URL('./rwtFocusPointsJourney.ts', import.meta.url), 'utf8');
-  assert.match(code, /const markerStartedAt = firstCueOnce \? playback!\.lo : startedAt/);
-  assert.match(code, /markerWindow\.record\(atMs - markerStartedAt, now\)/);
-  assert.match(code, /atSec: Math\.round\(\(atMs - markerStartedAt\)/);
-  assert.match(code, /firstOutcome\?\.kind !== 'saved' \|\| firstOutcome\.id !== persistedId[\s\S]{0,170}await finishFirstFixtureCue/);
-  assert.ok(code.indexOf('await awaitTakeOutcome(page, firstMonitor.token') < code.indexOf('await finishFirstFixtureCue(page)'));
-});

@@ -37,7 +37,7 @@ test.describe('Private long-form timing branch proof @live', () => {
       await account.assertSurface();
       account.markStage('start');
       await selectBenchmarkMode(page, 'private');
-      const setup = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture, awaitPrivateSetupState: true });
+      const setup = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture });
       if (!setup.recordingAlreadyStarted) {
         await startBenchmarkRecording(page, 'private-longform', 30_000, { beforeClick: account.beforeCapture });
       }

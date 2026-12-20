@@ -355,7 +355,7 @@ describe('J3 runner source: every capture-capable press reads back at its click'
     const nextStartHook = /const next = await nextStartEvidence\(page, `\$\{suite\}-next`, async \(\) => \{\s*await captureGate\(\)\.confirm\(\);\s*await pressFence\('the next Start'\);\s*\}, \{ openSession: \(\) => openFreshSessionInJourneyDocument\(page, journeyDoc\) \}\);/;
     it('the cold model helper and each of the four direct Starts pass the click-time readback, and nothing confirms outside it', () => {
         for (const press of [
-            'const setup = await preparePrivateModelIfPrompted(page, 900_000, atClick());',
+            'const setup = await stopOnPrivateModelStartFailure(receipt, \'first take model acquisition\', () => preparePrivateModelIfPrompted(page, 900_000, atClick()));',
             'try { await startBenchmarkRecording(page, suite, undefined, firstClick); } finally { firstPressedAt += firstClick.spentMs(); }',
             'await startBenchmarkRecording(page, `${suite}-switch-openmic`, undefined, atClick());',
             'await startBenchmarkRecording(page, `${suite}-switch-focus`, undefined, switchClick);',

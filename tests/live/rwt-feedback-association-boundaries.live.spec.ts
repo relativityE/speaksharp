@@ -15,6 +15,7 @@ import {
     installMicAcquisitionCounter, loadRwtFixture, markRunOwnedAccountCanary, newDisposableEmail,
     requireApprovedSurface, rwtLaunchArgs, rwtPreconditionFailures, runOwnedIdentityFailures, suppressPageSnapshot,
     signUpDisposableAccount, telemetryClassRows,
+    stopOnPrivateModelStartFailure,
 } from './helpers/rwtJourney';
 import { bindReadbackJourneys } from './helpers/rwtOracles';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
@@ -149,6 +150,7 @@ async function settleJ8PracticeConsent(page: Page, ownerUid: string, anonKey: st
 }
 
 async function createSavedOpenMicTake(
+    receipt: RwtReceipt,
     page: Page,
     index: number,
     first: boolean,
@@ -156,7 +158,7 @@ async function createSavedOpenMicTake(
     const previousSessionId = first ? null : await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
     if (first) {
         await selectBenchmarkMode(page, 'private');
-        const setup = await preparePrivateModelIfPrompted(page, 900_000);
+        const setup = await stopOnPrivateModelStartFailure(receipt, 'model acquisition', () => preparePrivateModelIfPrompted(page, 900_000));
         if (!setup.recordingAlreadyStarted) {
             await waitForPrivateEngineReady(page, 600_000);
             await startBenchmarkRecording(page, `feedback-boundary-${index}`);
@@ -784,8 +786,8 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
             await page.goto('/practice');
             await openProductsItem(page, 'open-mic');
             await page.waitForURL(/\/session/, { timeout: 45_000 });
-            const olderId = await createSavedOpenMicTake(page, 1, true);
-            const newerId = await createSavedOpenMicTake(page, 2, false);
+            const olderId = await createSavedOpenMicTake(receipt, page, 1, true);
+            const newerId = await createSavedOpenMicTake(receipt, page, 2, false);
             takes.push(olderId, newerId);
             await generations.settle();
             receipt.row('two saved takes', olderId !== newerId ? 'PASS' : 'FAIL',
@@ -998,8 +1000,8 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
             const confirmed = await settled.gate.confirm().then(() => null, (e: unknown) =>
                 /^HOLD practice consent: ([a-z0-9_]+)/.exec(e instanceof Error ? e.message : '')?.[1] ?? 'not_confirmed');
             if (confirmed) { receipt.halt('practice privacy choice', `HOLD before the first take: ${confirmed}`); return; }
-            const olderId = await createSavedOpenMicTake(page, 1, true);
-            const newerId = await createSavedOpenMicTake(page, 2, false);
+            const olderId = await createSavedOpenMicTake(receipt, page, 1, true);
+            const newerId = await createSavedOpenMicTake(receipt, page, 2, false);
             takes.push(olderId, newerId);
             await generations.settle();
             b.row('two saved takes', olderId !== newerId ? 'PASS' : 'FAIL',

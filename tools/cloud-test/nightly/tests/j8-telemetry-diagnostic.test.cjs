@@ -121,6 +121,33 @@ describe('J8 telemetry diagnostic: the printed object', () => {
         for (const s of ['PLANTED', RELEASE, 'boot-PLANTED', 'journey-PLANTED']) expect(out).not.toContain(s);
     });
 
+    it('#2262 item 5: send-to-query is a closed bucket from the runner\'s query start; neither timestamp is printed', () => {
+        const T = 1_800_000_000_000;
+        const timed = d.validBrowserDiagnostic(file({ lastSend2xxAt: T }), bind);
+        for (const [ms, bucket] of [[0, 'under-30s'], [29_999, 'under-30s'], [30_000, '30-60s'], [60_000, '60-120s'], [120_000, '120-300s'], [300_000, '300s-plus']]) {
+            const out = d.telemetryDiagnostic(timed, allLegs(states), { queryStartedAt: T + ms });
+            expect(out.sendToQuery).toBe(bucket);
+            expect(d.SEND_TO_QUERY.includes(out.sendToQuery)).toBe(true);
+            expect(JSON.stringify(out)).not.toContain(String(T).slice(0, 6));
+        }
+        // Unknown: no file, a file without the field, a null send, a query before the send (clock disagreement).
+        expect(d.telemetryDiagnostic(null, allLegs('not-read'), { queryStartedAt: T }).sendToQuery).toBe('unknown');
+        expect(d.telemetryDiagnostic(d.validBrowserDiagnostic(file(), bind), allLegs(states), { queryStartedAt: T }).sendToQuery).toBe('unknown');
+        expect(d.telemetryDiagnostic(d.validBrowserDiagnostic(file({ lastSend2xxAt: null }), bind), allLegs(states), { queryStartedAt: T }).sendToQuery).toBe('unknown');
+        expect(d.telemetryDiagnostic(timed, allLegs(states), { queryStartedAt: T - 1 }).sendToQuery).toBe('unknown');
+        // Without the runner's query start the key is absent (the earlier printed shape).
+        expect('sendToQuery' in d.telemetryDiagnostic(timed, allLegs(states))).toBe(false);
+        // A malformed send time rejects the whole browser file (negative controls).
+        for (const bad of [0, -1, 1.5, '1800000000000', true, {}]) expect(d.validBrowserDiagnostic(file({ lastSend2xxAt: bad }), bind)).toBe(null);
+        // The report envelope keeps a valid bucket and refuses any other word (whole object dropped).
+        const exp = { runId: '234', attempt: 1, release: 'c'.repeat(40) };
+        const diag = d.telemetryDiagnostic(timed, allLegs(states), { queryStartedAt: T + 45_000 });
+        expect(d.projectTelemetryEnvelope({ ...exp, diagnostic: diag }, exp).diagnostic.sendToQuery).toBe('30-60s');
+        for (const word of ['45s', 'PLANTED', null, 45]) expect(d.projectTelemetryEnvelope({ ...exp, diagnostic: { ...diag, sendToQuery: word } }, exp)).toBe(null);
+        const untimed = d.telemetryDiagnostic(timed, allLegs(states));
+        expect('sendToQuery' in d.projectTelemetryEnvelope({ ...exp, diagnostic: untimed }, exp).diagnostic).toBe(false);
+    });
+
     it('no effect: the runner summary is identical with and without the diagnostic', () => {
         const r = { exitCode: 78, caseResult: { assertions: [{ leg: 'J8.a', result: 'HOLD', causes: [] }, { leg: 'J8.b', result: 'PASS' }] },
             cleanup: { result: 'complete' }, createJournal: 'resolved', stepDeadline: 'clear' };

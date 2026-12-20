@@ -8,7 +8,7 @@
  * sent in the take's window. Anything else is a named miss, so the readback stays unverified and the leg HOLDs.
  */
 import { describe, expect, it } from 'vitest';
-import { awaitRetryReceipt, j4aRetrySaveTake, retryReceiptPathCounts, retryReceiptSighting, type J4aTakeEvidence } from '../live/helpers/rwtSaveRetryAttempts';
+import { awaitRetryReceipt, j4aRetrySaveTake, retryReceiptEnvelopeJourney, retryReceiptPathCounts, retryReceiptSighting, type J4aTakeEvidence } from '../live/helpers/rwtSaveRetryAttempts';
 import { bindReadbackJourneys } from '../live/helpers/rwtOracles';
 
 const S = '11111111-1111-4111-8111-111111111111';
@@ -163,5 +163,19 @@ describe('bindReadbackJourneys: the J4.a retrySave binding', () => {
 
     it('UNCHANGED-LEG CONTROL: a plan without retrySave (J4.b, J5–J7) reads exactly as before', () => {
         expect(bindReadbackJourneys(events, { recording: [], feedback: false })).toEqual({ journeys: [], reportedJourneyIds: ['j-1'], missingBindings: [] });
+    });
+    it('#2262 J4.a diagnostic: the envelope journey the receipts naming the take went out under (closed words; negative controls)', () => {
+        const began = { ...start('att-1'), bootId: 'b-1' };
+        const r = (journeyId: string | undefined, over = {}) => ({ event: 'model_attribution_receipt', bootId: 'b-1', journeyId,
+            subjectJourneyId: 'j-1', subjectAttemptId: 'att-1', receiptPath: 'retry_full_save', ...over });
+        expect(retryReceiptEnvelopeJourney([began, r('j-1')], 0, 1)).toBe('same-journey');
+        expect(retryReceiptEnvelopeJourney([began, r('j-2')], 0, 1)).toBe('other-journey');
+        expect(retryReceiptEnvelopeJourney([began, r(undefined)], 0, 1)).toBe('other-journey');
+        expect(retryReceiptEnvelopeJourney([began, r('j-1'), r('j-2')], 0, 1)).toBe('mixed');
+        // Receipts naming another take, another boot, or sent before the retry are not this take's.
+        expect(retryReceiptEnvelopeJourney([began, r('j-1', { subjectAttemptId: 'att-2' }), r('j-1', { bootId: 'b-2' })], 0, 1)).toBe('none');
+        expect(retryReceiptEnvelopeJourney([began, r('j-2')], 0, 2)).toBe('none');
+        expect(retryReceiptEnvelopeJourney([r('j-1')], 0, 0)).toBe('take-unidentified');
+        expect(retryReceiptEnvelopeJourney([began, { ...began }, r('j-1')], 0, 2)).toBe('take-unidentified');
     });
 });

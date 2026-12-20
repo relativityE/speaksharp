@@ -34,6 +34,7 @@ import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
     AUDIO_ARGS,
+    PrivateModelReadinessError,
     confirmBenchmarkStopped,
     expectBenchmarkRecordingStarted,
     startBenchmarkRecording,
@@ -131,7 +132,7 @@ const COACHING_PHRASE_TARGET_WORDS = 10;
 /** #1258 (Codex r4188372867): the target is ABOUT 8-10 words; a shorter phrase is not within it. */
 const COACHING_PHRASE_TARGET_MIN_WORDS = 8;
 
-export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
+export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts' | 'open_mic_repeat_tts';
 
 const FIXTURE_DIR = fileURLToPath(new URL('../../fixtures/rwt/', import.meta.url));
 const MANIFEST = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'rwt-fixtures.manifest.json'), 'utf8')) as {
@@ -615,11 +616,18 @@ export async function installMicAcquisitionCounter(page: Page): Promise<void> {
         const media = navigator.mediaDevices;
         if (!media?.getUserMedia) return;
         const original = media.getUserMedia.bind(media);
+        // J1.b (PO 12-20 condition 2; Sam): a test-only audio SOURCE beneath this counter. When armed (rwtRepeatMicSource.ts) it
+        // serves an audio acquisition instead of the device, so the count, IDs, outcomes and stream references above stay exact.
+        // Each acquisition records which source served it; unarmed, behaviour is unchanged.
+        const src = window as unknown as { __rwtMicSource__?: (c?: MediaStreamConstraints) => Promise<MediaStream>; __rwtMicSourceLog__?: string[] };
+        const sources: string[] = [];
+        src.__rwtMicSourceLog__ = sources;
         media.getUserMedia = (constraints?: MediaStreamConstraints) => {
             const audio = Boolean(constraints && (constraints as { audio?: unknown }).audio);
             const entry = audio ? { id: log.length, outcome: 'pending' } : null;
-            if (entry) { marks.push(Date.now()); log.push(entry); }
-            return original(constraints).then((stream) => { if (entry) { streams.push(stream); entry.outcome = 'granted'; } return stream; }, (error: unknown) => {
+            const fixture = audio && typeof src.__rwtMicSource__ === 'function' ? src.__rwtMicSource__ : null;
+            if (entry) { marks.push(Date.now()); log.push(entry); sources.push(fixture ? 'fixture' : 'device'); }
+            return (fixture ? fixture(constraints) : original(constraints)).then((stream) => { if (entry) { streams.push(stream); entry.outcome = 'granted'; } return stream; }, (error: unknown) => {
                 if (entry) {
                     const name = (error as { name?: unknown } | null)?.name;
                     entry.outcome = typeof name === 'string' && NAMES.includes(name) ? name : 'other';
@@ -628,6 +636,11 @@ export async function installMicAcquisitionCounter(page: Page): Promise<void> {
             });
         };
     });
+}
+
+/** Which source served each audio acquisition, by invocation order (`device` or `fixture`); [] when unreadable. */
+export async function micAcquisitionSources(page: Page): Promise<string[]> {
+    return page.evaluate(() => ((window as unknown as { __rwtMicSourceLog__?: string[] }).__rwtMicSourceLog__ ?? []).slice()).catch(() => []);
 }
 
 /** Audio tracks the page acquired that are still live. Zero means the microphone is really off. */
@@ -662,12 +675,13 @@ export interface SentEvent {
     batch?: number;
     batchIndex?: number;
     /**
-     * #1258 R11 (PM RETURN 6144366004): `ai_coaching_diagnostic` only — the opaque request id and the closed outcome, so a
+     * #1258 R11 (PM RETURN 6144366004): `ai_coaching_diagnostic` — the opaque request id and the closed outcome, so a
      * later `practice_loop_review_failed` can be bound to ITS request. In memory like `journeyId`; never in OUTCOME_FIELDS,
      * whose keys can reach receipt evidence.
      */
     diagnosticRequestId?: string;
     diagnosticOutcome?: string;
+    // J3.b diagnostic (Sam, Dec 20): `ai_coaching_lifecycle` rows also carry `diagnosticRequestId`; every reader filters by event.
     /**
      * #1258 (Codex P2 r4286195504, PM 6198278021): `model_attribution_receipt` only — the take it SETTLED (`subject_*`).
      * A Retry Save can settle take A while take B is current, so the envelope names B; the subject names A
@@ -677,6 +691,11 @@ export interface SentEvent {
     subjectAttemptId?: string;
     /** `model_attribution_receipt` only: its governed closed `receipt_path` enum. Memory only; counted, never written raw. */
     receiptPath?: string;
+    /** `ai_coaching_lifecycle` only (J3.b diagnostic, Sam Dec 20): the take and boot the request names. Memory only, never written. */
+    originAttemptId?: string;
+    originBootId?: string;
+    /** The page's own producer time (`producer_ts`, epoch ms), apart from observation order. Memory only. */
+    producerTs?: number;
     journeyId?: string;
     attemptId?: string;
     bootId?: string;
@@ -792,6 +811,8 @@ export type TransportBody = 'events' | 'eventless' | 'undecodable' | 'opaque';
 export interface BatchTransport {
     /** Every decoded batch number taken from this request (a repeated attach decodes the same request again). */
     batches: number[]; names: string[]; blind: boolean; body: TransportBody; outcome: TransportOutcome;
+    /** #2262 review item 5: the test clock when the response arrived (non-enumerable; diagnostic timing only). */
+    readonly answeredAt?: number;
 }
 export function statusClass(status: number | null | undefined): TransportOutcome {
     if (typeof status !== 'number' || !Number.isInteger(status)) return 'other_status';
@@ -819,6 +840,13 @@ export { DocumentProvenance, trackDocuments, type DocumentRef } from './rwtDocum
 
 /** The most one analytics body may expand to. A larger one does not decode, so it counts as undecodable. */
 const DECODE_BOUND = { maxOutputLength: 8 * 1024 * 1024 } as const;
+
+/** Same reading as the readback's producer time: a finite number, or a plain numeric string. Anything else is absent. */
+export function producerTsOf(v: unknown): number | undefined {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+    if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())) return Number(v);
+    return undefined;
+}
 
 export class AnalyticsTap {
     /** #1258 smoke item 2: every event-carrying PostHog request and its outcome, in send order (retries are new entries). */
@@ -879,7 +907,11 @@ export class AnalyticsTap {
             const transport = this.transportByRequest.get(request);
             if (!transport || !live()) return;
             // The response may resolve after capture closed: only a still-open capture may write it.
-            void request.response().then((response) => { if (live()) transport.outcome = response ? statusClass(response.status()) : 'unobservable'; })
+            void request.response().then((response) => {
+                if (!live()) return;
+                transport.outcome = response ? statusClass(response.status()) : 'unobservable';
+                if (response) Object.defineProperty(transport, 'answeredAt', { value: Date.now(), enumerable: false, configurable: true });
+            })
                 .catch(() => { if (live()) transport.outcome = 'unobservable'; });
         };
         const onFailed = (request: Request) => {
@@ -947,6 +979,8 @@ export class AnalyticsTap {
                 ...(record.event === 'ai_coaching_diagnostic' ? { diagnosticRequestId: text('diagnostic_request_id'), diagnosticOutcome: text('outcome') } : {}),
                 ...(record.event === 'model_attribution_receipt'
                     ? { subjectJourneyId: text('subject_journey_id'), subjectAttemptId: text('subject_attempt_id'), receiptPath: text('receipt_path') } : {}),
+                ...(record.event === 'ai_coaching_lifecycle' ? { originAttemptId: text('origin_attempt_id'), originBootId: text('origin_boot_id'), diagnosticRequestId: text('diagnostic_request_id') } : {}),
+                ...(producerTsOf(props.producer_ts) === undefined ? {} : { producerTs: producerTsOf(props.producer_ts) }),
                 journeyId: text('journey_id'),
                 attemptId: text('attempt_id'),
                 bootId: text('boot_id'),
@@ -1695,6 +1729,34 @@ export function stopIfPageTornDown(receipt: RwtReceipt, page: Page, afterStep: s
 }
 
 /**
+ * #2262 review items 1–2 (Sam's mapping): what preparing the on-device model ended in, as the journey's stop row.
+ * - `model-init-failed`: the app reported a settled terminal model failure. A PRODUCT FAIL with the fixed reason
+ *   `private-model-start-failed`, never a harness INVALID_SETUP.
+ * - `setup-deadline` / `setup-unobserved` / `setup-ambiguous`: the harness could not establish a settled state. An explicit
+ *   HOLD with that reason, so it is never read as a pass or as a product failure.
+ * Either way the journey stops so its `finally` still writes the receipt and runs run-owned cleanup. Other errors pass through.
+ */
+export const PRIVATE_MODEL_STOP_REASONS = Object.freeze({
+    'model-init-failed': { verdict: 'FAIL', reason: 'private-model-start-failed' },
+    'setup-deadline': { verdict: 'HOLD', reason: 'private-setup-deadline' },
+    'setup-unobserved': { verdict: 'HOLD', reason: 'private-setup-unobserved' },
+    'setup-ambiguous': { verdict: 'HOLD', reason: 'private-setup-ambiguous' },
+} as const);
+export async function stopOnPrivateModelStartFailure<T>(receipt: RwtReceipt, step: string, run: () => Promise<T>): Promise<T> {
+    try {
+        return await run();
+    } catch (error) {
+        if (!(error instanceof PrivateModelReadinessError) || !Object.prototype.hasOwnProperty.call(PRIVATE_MODEL_STOP_REASONS, error.code)) throw error;
+        const { verdict, reason } = PRIVATE_MODEL_STOP_REASONS[error.code];
+        receipt.row(JOURNEY_STOPPED_ROW, verdict, verdict === 'FAIL'
+            ? `the on-device model did not start, so "${step}" and the steps after it did not run`
+            : `the on-device model's setup state could not be established (${error.code}), so "${step}" and the steps after it did not run`,
+            { afterStep: step, reason });
+        throw new RwtJourneyStopped(step);
+    }
+}
+
+/**
  * One entitlement row from the first `check-usage-limit` verdict the page received. `requiredSeconds` is the
  * recording time this journey needs; no observed verdict is a HOLD (the gate proves nothing), never a pass.
  */
@@ -1896,6 +1958,9 @@ export async function practiceAgainEvidence(
         onSaveTakeRecording?: () => Promise<void>;
         /** J1 option B: hold the repeated take past the 5 s save minimum before its Stop (default: Stop at once). */
         holdRepeatPastSaveMinimum?: boolean;
+        /** J1.b D2 (PO 2026-12-20): awaited once the repeat action is enabled (after the save take's Stop), before the press's
+         *  timers and its consent readback, so it never moves press → recording or the readback away from the click. */
+        beforeRepeatPress?: () => Promise<void>;
         /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. PO
          *  12-20: the repeat keeps recording until the check settles, never past `closesAt` (45 s). Awaited after the Stop, on every path. */
         duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number; saveTakeStoppedAt: number | null }) => Promise<void>;
@@ -2009,6 +2074,7 @@ export async function practiceAgainEvidence(
         await expect(again).toBeEnabled({ timeout: 15_000 });
         ev.afterActionEnabledMs = Date.now() - offeredAt;
         ev.saveToGateClearMs = savedAtForGate !== null ? Math.max(0, Date.now() - savedAtForGate) : null;
+        await opts.beforeRepeatPress?.();
         // The product's own controller trace, armed just before the press, times press → warm-up done.
         const pressPerf = await Promise.resolve().then(() => page.evaluate(() => {
             const w = window as unknown as { __NATIVE_BROWSER_TRACE__?: unknown[] };

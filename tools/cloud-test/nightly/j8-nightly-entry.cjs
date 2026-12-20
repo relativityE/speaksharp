@@ -528,11 +528,13 @@ async function runJ8Nightly({ evidenceDir, runDir, runId, runAttempt, configured
         else if (outcome.exitCode === 1 && !read.receipt.rows.some((r) => r?.verdict === 'FAIL')) caseResult = holdAll('the spec failed but its receipt shows no failing row');
         else {
             receipt = read.receipt;
+            // #2262 review item 5: the test clock (shared with the spec on this runner) when the analytics readbacks begin.
+            const queryStartedAt = Date.now();
             readback = await j8ReadbackVerdicts(receipt, deps, { binding: { runId: String(runId), runAttempt: String(runAttempt), createAttempt: admission.attemptId }, deadlines, state: readbackState, startable });
             // PO option B: the content-free per-family diagnostic. Read after the readbacks, never by anything that decides a result.
             try {
                 telemetry = telemetryDiagnostic(readBrowserDiagnostic(fs, path.join(path.dirname(receiptFile), TELEMETRY_DIAGNOSTIC_FILE),
-                    { release: expectedRelease, runnerAttempt: admission.attemptId, notBeforeMs: specStart }), readbackState.legReadback);
+                    { release: expectedRelease, runnerAttempt: admission.attemptId, notBeforeMs: specStart }), readbackState.legReadback, { queryStartedAt });
             } catch { telemetry = null; }
             // Sam on f07fea31: the evaluation starts its own process, so it runs only once every readback and coaching process is
             // confirmed stopped, and it sits behind the same cleanup gate: an evaluation past its deadline, one that throws, or one
@@ -560,7 +562,7 @@ async function runJ8Nightly({ evidenceDir, runDir, runId, runAttempt, configured
     const exitCode = results.includes('FAIL') ? 1
         : results.every((r) => r === 'PASS') && cleanup.cleanup === 'complete' && createJournal === 'resolved' ? 0 : 78;
     return { exitCode, caseResult, readback, cleanup: { result: cleanup.cleanup, reasons: cleanup.incompleteReasons }, createJournal, blocks,
-        stepDeadline: stepHeld || readback?.cutOff === STEP_CUT_OFF ? 'held' : 'clear', ...(telemetry ? { telemetry } : {}) };
+        stepDeadline: stepHeld || readback?.cutOff === STEP_CUT_OFF ? 'held' : 'clear', ...(telemetry ? { telemetry: { runId: String(runId), attempt: Number(runAttempt), release: expectedRelease, diagnostic: telemetry } } : {}) };
 }
 
 /**

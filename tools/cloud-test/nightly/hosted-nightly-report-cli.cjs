@@ -9,6 +9,7 @@ const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {cleanupProven,cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
+const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -69,6 +70,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         executed:true,outcome:x.outcome,cleanupVerified:x.cleanup==='verified',reason:x.reason,
         ...(x.product!==undefined?{product:x.product}:{}),...(x.telemetry!==undefined?{telemetry:x.telemetry}:{}),
         ...(x.reopen!==undefined?{reopen:x.reopen}:{}),...(x.rows!==undefined?{rows:x.rows}:{})}));
+    let j8Telemetry=null;
     for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const bytes=await exactFile(root,'nightly-coaching-'+dispatch+'-'+suffix,dispatch==='J8'?
             'nightly-j8-disposition.json':'nightly-coaching-disposition.json');
@@ -80,14 +82,19 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
             report.qualification!=='nightly-only'||!Array.isArray(report.executedLegs)||
             new Set(report.executedLegs).size!==report.executedLegs.length||
             report.executedLegs.some(id=>!owned.includes(id)))continue;
+        if(dispatch==='J8'&&report.executedLegs.length===owned.length){
+            j8Telemetry=projectTelemetryEnvelope(report.j8Diagnostic,{runId:binding.runId,attempt:binding.attempt,release:binding.servedSha})?.diagnostic??null;
+        }
         for(const id of report.executedLegs){
             const outcome=report.legs?.[id];
             if(!['PASS','FAIL','HOLD'].includes(outcome))continue;
             // #10: a non-PASS J8 leg names its first fixed reason label (closed set) instead of the generic observation.
-            const label=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
-                J8_REASON_CODES.find(c=>report.legReasons[id].includes(c)):undefined;
+            const j8Reasons=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
+                J8_REASON_CODES.filter(c=>report.legReasons[id].includes(c)):[];
+            const label=j8Reasons[0];
             rows.push({binding,id,scope:'deployed-product',executed:true,outcome,
-                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven'});
+                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven',
+                ...(j8Reasons.length?{j8Reasons}:{})});
         }
     }
     let trialBrowser=null;
@@ -187,7 +194,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         }
     }
     const plan=await readPlan(root,binding.runId,planDigest);
-    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows,closedTabRetention}};
+    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows,closedTabRetention,...(j8Telemetry?{j8Telemetry}:{})}};
 }
 if(require.main===module){
     const root=process.env.NIGHTLY_DISPOSITIONS_DIRECTORY;

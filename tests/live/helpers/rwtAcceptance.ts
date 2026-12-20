@@ -522,6 +522,9 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'coaching request bound to this take',
     // Ordinary saved/reopened persistence only; this row does not qualify the separate after-B causal case.
     'interrupted take coaching saved and shown in its saved review',
+    // PO 2026-12-20 (J1.b D2, condition 1): REQUIRED. B retained before the repeat's save began, expired on the first read
+    // after that save's own acknowledgement (rwtRetentionSuccession.ts).
+    'retention expired the earlier take as designed',
     // J1.a (Sam on run 45014809858): the new account's own 30-day trial, read from its profile.
     'new account starts a 30-day trial',
     'filler display matches saved (all words)', 'coachable filler headline', 'Products menu opened in the session',

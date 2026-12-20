@@ -266,7 +266,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["mergeCapture","captureRunReports","writeUncertainty","zeroResidueVerdict","cleanupRunReports","zeroResidueNotRun"],
 }, {
   helperFile:'tests/live/helpers/rwtAdverseRecovery.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
-  callables:["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reviewReopenVerdict","betweenFilesFailureVerdict",
+  callables:["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reopenProgressTake","reviewReopenVerdict","betweenFilesFailureVerdict",
     "bytesCounted","betweenFilesGate","attemptPhase","phaseAcrossPendingStart","runBetweenFilesFault","offlineNotExercisedVerdict","coldTakeSettledVerdict","unprovenRestoreVerdict","faultUnprovenRecoveryVerdict",
     "shownFailureVerdict","shownFailureSettled","pollShownFailure","worstVerdict"],
 }, {
@@ -371,9 +371,16 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtSaveRetryAttempts.ts',testFile:'tests/unit/rwtSaveRetryAttempts.test.ts',
   callables:["parseCompletionAttempt","attemptEvidence","completionAttemptsVerdict","exactRetrySaveVerdict","reviewReopenVerdict","transcriptDigest"],
 }, {
+  // J1.b D2 (PO 2026-12-20): retention succession, the scripted-change precondition and the repeat's audio source.
+  helperFile:'tests/live/helpers/rwtRetentionSuccession.ts',testFile:'tests/unit/rwtRetentionSuccession.test.ts',
+  callables:["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict"],
+}, {
+  helperFile:'tests/live/helpers/rwtRepeatMicSource.ts',testFile:'tests/unit/rwtRetentionSuccession.test.ts',
+  callables:["armRepeatMicSource","disarmRepeatMicSource","repeatAudioOf"],
+}, {
   // J8 (PO option B): the per-family analytics diagnostic, pure counting over tap events, through its own unit consumer.
   helperFile:'tests/live/helpers/j8TelemetryDiagnostic.ts',testFile:'tests/unit/j8TelemetryDiagnostic.test.ts',
-  callables:["legDiagnostic","legBindingValid","j8TelemetryDiagnostic"],
+  callables:["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"],
 }, {
   helperFile:'tests/live/helpers/rwtJ3Evidence.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
   callables:["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],

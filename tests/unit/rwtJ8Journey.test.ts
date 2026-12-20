@@ -699,7 +699,7 @@ describe('J8.b explicit privacy opt-in, read back as the signed-in owner (Jack o
         const at = (needle: string) => j8.indexOf(needle);
         const settleAt = at('settleJ8PracticeConsent(page, owner.uid, backendApiKey)');
         const confirmAt = at('settled.gate.confirm()');
-        const firstTake = at('createSavedOpenMicTake(page, 1, true)');
+        const firstTake = at('createSavedOpenMicTake(receipt, page, 1, true)');
         expect(settleAt).toBeGreaterThan(-1);
         expect(confirmAt).toBeGreaterThan(settleAt);
         expect(firstTake).toBeGreaterThan(confirmAt);

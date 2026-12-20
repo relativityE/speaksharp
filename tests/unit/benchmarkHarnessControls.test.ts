@@ -385,12 +385,12 @@ describe('acquisition drives the state-specific CTA', () => {
         await expect(preparePrivateModelIfPrompted(page, 5_000)).rejects.toThrow(/must leave download-required/);
     });
 
-    it('Private proof opt-in waits for a delayed cold CTA and keeps its pinned consent just before the only press', async () => {
+    it('Private setup waits for a delayed cold CTA and keeps its pinned consent just before the only press', async () => {
         renderState('loading');
         const beforeClick = vi.fn(async () => { expect(clicked).toEqual([]); });
         const delayed = setTimeout(() => renderState('download-required'), 15);
         try {
-            await expect(preparePrivateModelIfPrompted(page, 500, { beforeClick, awaitPrivateSetupState: true }))
+            await expect(preparePrivateModelIfPrompted(page, 500, { beforeClick }))
                 .resolves.toEqual({ recordingAlreadyStarted: true });
             expect(beforeClick).toHaveBeenCalledTimes(1);
             expect(clicked).toEqual(['[data-testid="mic-download"]']);
@@ -398,48 +398,74 @@ describe('acquisition drives the state-specific CTA', () => {
         } finally { clearTimeout(delayed); }
     });
 
-    it('Private proof opt-in waits for delayed warm readiness without pressing a control', async () => {
+    it('Private setup waits for delayed warm readiness without pressing a control', async () => {
         renderState('loading');
         const beforeClick = vi.fn(async () => undefined);
         const delayed = setTimeout(() => renderState('ready'), 15);
         try {
-            await expect(preparePrivateModelIfPrompted(page, 500, { beforeClick, awaitPrivateSetupState: true }))
+            await expect(preparePrivateModelIfPrompted(page, 500, { beforeClick }))
                 .resolves.toEqual({ recordingAlreadyStarted: false });
             expect(clicked).toEqual([]);
             expect(beforeClick).not.toHaveBeenCalled();
         } finally { clearTimeout(delayed); }
     });
 
-    it('Private proof opt-in refuses ready plus a visible first-run note; default behavior is unchanged', async () => {
+    it('Private setup refuses ready plus a visible first-run note', async () => {
         renderState('ready');
         document.body.insertAdjacentHTML('beforeend', '<span data-testid="private-first-run-note">Download the model</span>');
-        await expect(preparePrivateModelIfPrompted(page, 500, { awaitPrivateSetupState: true })).rejects.toThrow(/MODEL_SETUP_AMBIGUOUS/);
-        await expect(preparePrivateModelIfPrompted(page, 500)).rejects.toThrow(/CTA_NOT_RENDERED/);
+        await expect(preparePrivateModelIfPrompted(page, 500)).rejects.toThrow(/setup-ambiguous/);
         expect(clicked).toEqual([]);
     });
 
-    it('Private proof opt-in cannot activate the pinned CTA after consent used its remaining deadline', async () => {
+    it('Private setup cannot activate the pinned CTA after consent used its remaining deadline', async () => {
         renderState('download-required');
         let now = 1000;
         const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
         try {
             const beforeClick = vi.fn(async () => { now = 1101; });
-            await expect(preparePrivateModelIfPrompted(page, 100, { beforeClick, awaitPrivateSetupState: true }))
-                .rejects.toThrow(/MODEL_SETUP_DEADLINE/);
+            await expect(preparePrivateModelIfPrompted(page, 100, { beforeClick }))
+                .rejects.toThrow(/setup-deadline/);
             expect(beforeClick).toHaveBeenCalledTimes(1);
             expect(clicked).toEqual([]);
         } finally { clock.mockRestore(); }
     });
 
-    it('Private proof opt-in refuses terminal error and budget exhaustion; default callers do not wait', async () => {
+    it('Private setup separates terminal product initialization failure from setup deadline', async () => {
         renderState('loading');
-        await expect(preparePrivateModelIfPrompted(page, 20)).resolves.toEqual({ recordingAlreadyStarted: false });
-        expect(waitTimeouts).toEqual([]);
-        await expect(preparePrivateModelIfPrompted(page, 25, { awaitPrivateSetupState: true })).rejects.toThrow(/deadline exceeded/);
+        await expect(preparePrivateModelIfPrompted(page, 25)).rejects.toThrow(/setup-deadline/);
         expect(waitTimeouts[0]).toBeLessThanOrEqual(25);
         renderState('init-failed');
-        await expect(preparePrivateModelIfPrompted(page, 500, { awaitPrivateSetupState: true })).rejects.toThrow(/MODEL_SETUP_NOT_READY/);
+        await expect(preparePrivateModelIfPrompted(page, 500)).rejects.toThrow(/model-init-failed/);
         expect(clicked).toEqual([]);
+    });
+
+    it('cold cache counts only successful pinned weight requests begun after the consent boundary', async () => {
+        const { observeColdPrivateModelFetch } = await import('../live/helpers/zeroHuggingFaceAudit.mjs');
+        const { EventEmitter } = await import('node:events');
+        const context = new EventEmitter();
+        const weight = 'https://example.test/models/model/encoder.onnx';
+        const observer = observeColdPrivateModelFetch(context as never, [weight, 'https://example.test/models/model/config.json']);
+        const req = (url: string) => ({ method: () => 'GET', url: () => url });
+        const resp = (request: ReturnType<typeof req>, status = 200, worker = false) => ({ request: () => request, status: () => status, fromServiceWorker: () => worker });
+        const early = req(weight);
+        context.emit('request', early);
+        observer.arm();
+        context.emit('response', resp(early));
+        for (const [url, status, worker] of [
+            [weight, 404, false], [weight, 200, true],
+            ['https://example.test/models/other.onnx', 200, false], ['https://example.test/models/model/config.json', 200, false],
+        ] as const) {
+            const request = req(url);
+            context.emit('request', request);
+            context.emit('response', resp(request, status, worker));
+        }
+        expect(observer.successfulWeightFetches()).toBe(0);
+        const good = req(weight);
+        context.emit('request', good);
+        context.emit('response', resp(good));
+        expect(observer.successfulWeightFetches()).toBe(1);
+        observer.stop();
+        expect(context.listenerCount('request') + context.listenerCount('response')).toBe(0);
     });
 
     it('a warm cache skips setup without clicking anything, and reports no take running', async () => {

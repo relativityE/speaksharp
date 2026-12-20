@@ -92,7 +92,7 @@ describe('J7.a: the journey checks exactly the agreed scope', () => {
         const live = branch.indexOf('liveTrack = await boundLiveMicTracks(page);');
         const boundAfter = branch.indexOf('const boundAfterPress = recoveryRead !== null && sameDocument(expectedDocument, liveTrack ? [recoveryRead, liveTrack] : [recoveryRead]);');
         const savedRow = branch.indexOf('receipt.row(MIC_RECOVERY_SAVED_ROW, recovery.status, recovery.detail,');
-        const reopen = branch.indexOf('await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null });');
+        const reopen = branch.indexOf('await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null }, true);');
         const meta = branch.indexOf('receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });');
         const order = [denied, noTakeRow, unforbid, allow, allowRead, probe, boundBefore, plan, gated, ownIndex, recovery, settled, live, boundAfter, savedRow, reopen, meta];
         expect(order.every((i) => i > 0)).toBe(true);

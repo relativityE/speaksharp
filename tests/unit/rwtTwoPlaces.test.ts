@@ -203,7 +203,7 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(first).toBeLessThan(product);
     });
     it('the first take: the readback runs inside the cold model helper\'s press and inside the ordinary Start, at each click; only a confirmed capture records PASS', () => {
-        expect(firstTake).toMatch(/\n\s*const setup = await preparePrivateModelIfPrompted\(page, 900_000, \{ beforeClick: \(\) => gate\.confirm\(\) \}\);\n\s*if \(setup\.recordingAlreadyStarted\) \{\n\s*gate\.recordPass\(\);\n\s*return;\n\s*\}/);
+        expect(firstTake).toMatch(/\n\s*const setup = await stopOnPrivateModelStartFailure\(receipt, 'model acquisition', \(\) => preparePrivateModelIfPrompted\(page, 900_000, \{ beforeClick: \(\) => gate\.confirm\(\) \}\)\);\n\s*if \(setup\.recordingAlreadyStarted\) \{\n\s*gate\.recordPass\(\);\n\s*return;\n\s*\}/);
         expect(firstTake).toMatch(/\n\s*await startBenchmarkRecording\(page, label, undefined, \{ beforeClick: \(\) => gate\.confirm\(\) \}\);\n\s*gate\.recordPass\(\);\n\}/);
         expect(firstTake).not.toMatch(/await gate\.confirm\(\)/);
         expect(spec.match(/preparePrivateModelIfPrompted\(/g)).toHaveLength(1);
@@ -220,7 +220,7 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     it('J5.b/c: the first Practice visit settles it after the claim; every Start press, first take included, is confirmed first', () => {
         const claimed = abandon.indexOf('if (!claimed) return;');
         const open = abandon.indexOf('await openOpenMic(page, async () => { consentGate = await settleRunConsent(page, receipt, owner); });');
-        const take = abandon.indexOf('await startFirstPrivateTake(page, `abandon-${variant}-1`, requireGate(consentGate));');
+        const take = abandon.indexOf('await startFirstPrivateTake(receipt, page, `abandon-${variant}-1`, requireGate(consentGate));');
         expect(claimed).toBeGreaterThan(0);
         expect(claimed).toBeLessThan(open);
         expect(open).toBeLessThan(take);
@@ -240,7 +240,7 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     it('J6: tab A\'s first visit settles it; tab A\'s take, the same-browser press, both other-device presses are confirmed first', () => {
         const claimed = test11.indexOf('if (!claimed) return;');
         const open = test11.indexOf('await openOpenMic(tabA, async () => { consentGate = await settleRunConsent(tabA, receipt, owner); });');
-        const take = test11.indexOf("await startFirstPrivateTake(tabA, 'two-tab-a', requireGate(consentGate));");
+        const take = test11.indexOf("await startFirstPrivateTake(receipt, tabA, 'two-tab-a', requireGate(consentGate));");
         expect(claimed).toBeGreaterThan(0);
         expect(claimed).toBeLessThan(open);
         expect(open).toBeLessThan(take);
@@ -264,7 +264,7 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     it('J6 strict: tab A\'s first visit settles it and A\'s one take is confirmed first; no refused place ever presses a capture control', () => {
         const claimed = strictJ6.indexOf('if (!claimed) return;');
         const open = strictJ6.indexOf('await openOpenMic(tabA, async () => { consentGate = await settleRunConsent(tabA, receipt, owner); });');
-        const take = strictJ6.indexOf("await startFirstPrivateTake(tabA, 'one-instance-a', requireGate(consentGate));");
+        const take = strictJ6.indexOf("await startFirstPrivateTake(receipt, tabA, 'one-instance-a', requireGate(consentGate));");
         expect(claimed).toBeGreaterThan(0);
         expect(claimed).toBeLessThan(open);
         expect(open).toBeLessThan(take);

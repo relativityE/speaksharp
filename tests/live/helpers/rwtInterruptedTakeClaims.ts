@@ -100,6 +100,8 @@ export function coachingSaveTiming(o: { timing: TimingObservation; settledAt: nu
 /** In-page, one DOM snapshot: the exact Open Mic card's shown pair and the detail's transcript presentation. Never throws. */
 export function readInterruptedReviewInPage(sessionId: string): {
     onRoute: boolean; cards: number; reviewState: string | null; pair: ShownPair | null;
+    /** Sam's D2 review: visible non-empty coaching phrases on the card, complete pair or not (well, AI step, saved action). */
+    coachingPhrases: number;
     transcript: 'available' | 'expired' | 'other' | 'none'; transcriptText: string | null;
 } {
     const shown = (el: HTMLElement): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
@@ -107,7 +109,11 @@ export function readInterruptedReviewInPage(sessionId: string): {
     const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="saved-review"]')]
         .filter((el) => el.getAttribute('data-session-id') === sessionId && shown(el));
     let pair: ShownPair | null = null;
+    let coachingPhrases = 0;
     if (cards.length === 1) {
+        for (const id of ['review-what-went-well', 'review-try-next', 'review-next-action']) {
+            coachingPhrases += [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter((el) => shown(el) && el.innerText.trim() !== '').length;
+        }
         const all = (id: string) => [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
         const phrase = (id: string): string => {
             const m = all(id);
@@ -132,7 +138,7 @@ export function readInterruptedReviewInPage(sessionId: string): {
         : expired.length === 1 && available.length === 0 && other === 0 ? 'expired'
             : available.length + expired.length + other === 0 ? 'none' : 'other';
     return { onRoute, cards: cards.length, reviewState: cards.length === 1 ? cards[0].getAttribute('data-review-state') : null,
-        pair, transcript, transcriptText: transcript === 'available' ? available[0].innerText : null };
+        pair, coachingPhrases, transcript, transcriptText: transcript === 'available' ? available[0].innerText : null };
 }
 
 /**
@@ -201,6 +207,8 @@ export async function interruptedVisibleClaim(o: {
         if (view.transcript !== 'expired') return view.transcript === 'available'
             ? out('HOLD', 'window-changed') : out('FAIL', 'expiry-not-presented');
         if (view.pair) return out('FAIL', 'expired-pair-shown');
+        // Sam's D2 review: ANY leftover coaching phrase on an expired take fails, not only a complete pair.
+        if (view.coachingPhrases > 0) return out('FAIL', 'expired-coaching-phrase-shown');
         if (!o.requirePairShown) return out('PASS', 'expired-presented');
         // PO 12-20 (J1.b): newest-one retention removed the pair before it could be shown. The row passes on what is still
         // provable: claim 1 saw the pair saved in time (combine still requires its PASS), and this exact card reopened with the

@@ -2,7 +2,7 @@
  * PO option B (2026-12-20): the J8 per-family analytics diagnostic, browser side. Pure counting over synthetic tap events.
  */
 import { describe, expect, it } from 'vitest';
-import { J8_DIAGNOSTIC_FAMILIES, j8TelemetryDiagnostic, legBindingValid, legDiagnostic, type DiagnosticEvent } from '../live/helpers/j8TelemetryDiagnostic';
+import { J8_DIAGNOSTIC_FAMILIES, j8TelemetryDiagnostic, lastSend2xxAt, legBindingValid, legDiagnostic, type DiagnosticEvent } from '../live/helpers/j8TelemetryDiagnostic';
 
 const J = 'journey-PLANTED-1';
 const R = 'release-sha-1'; // the file carries the release by design (the runner binds it and never prints it)
@@ -82,5 +82,19 @@ describe('J8 telemetry diagnostic (browser side)', () => {
         expect(j8TelemetryDiagnostic({ ...base, legJourneys: { 'J8.a': [J, J], 'J8.b': [], 'J8.c': [] } })).toBeNull();
         expect(legBindingValid(['J8.a', 'J8.b'], { 'J8.a': [J], 'J8.b': ['journey-PLANTED-2'] })).toBe(true);
         expect(j8TelemetryDiagnostic({ ...base, legJourneys: { 'J8.a': [J], 'J8.b': [], 'J8.c': [] } })).not.toBeNull();
+    });
+    it('#2262 item 5: lastSend2xxAt is the latest 2xx answer that carried this release\'s canary events; nothing else counts', () => {
+        const events = [ev('feedback_field', { batch: 1 }), ev('feedback_submit', { batch: 2 }), ev('feedback_field', { batch: 3, trafficType: 'user' }),
+            ev('feedback_field', { batch: 4, releaseSha: 'other-release' })];
+        const t = (batches: number[], outcome: string, answeredAt?: number) => ({ batches, outcome, ...(answeredAt === undefined ? {} : { answeredAt }) });
+        expect(lastSend2xxAt(events, [t([1], '2xx', 100), t([2], '2xx', 200)], R)).toBe(200);
+        // Negative controls: a non-2xx answer, user traffic, another release, a missing time.
+        expect(lastSend2xxAt(events, [t([1], '2xx', 100), t([2], '5xx', 900)], R)).toBe(100);
+        expect(lastSend2xxAt(events, [t([1], '2xx', 100), t([3], '2xx', 900), t([4], '2xx', 900)], R)).toBe(100);
+        expect(lastSend2xxAt(events, [t([1], '2xx')], R)).toBe(null);
+        expect(lastSend2xxAt([], [t([1], '2xx', 100)], R)).toBe(null);
+        const file = j8TelemetryDiagnostic({ suite: 's', release: R, runnerAttempt: 'a', blindBeacons: 0, legs: ['J8.a'], legJourneys: { 'J8.a': [J] },
+            events, transports: [t([2], '2xx', 300)] });
+        expect(file?.lastSend2xxAt).toBe(300);
     });
 });

@@ -12,6 +12,7 @@ import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import {
     AnalyticsTap, RwtReceipt, expectedReleaseSha, firstTakeSavedExactlyOnce, loadRwtFixture, requireApprovedSurface, rwtLaunchArgs,
     signOutThroughProduct, waitForNewPersistedSession,
+    stopOnPrivateModelStartFailure,
 } from './helpers/rwtJourney';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from './helpers/rwtPracticeConsent';
 import { openProductsItem } from './helpers/productsMenu';
@@ -197,7 +198,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 await openProductsItem(page, 'open-mic');
                 await page.waitForURL(/\/session/, { timeout: 45_000 });
                 await selectBenchmarkMode(page, 'private');
-                const ready = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: () => capture.confirm() });
+                const ready = await stopOnPrivateModelStartFailure(receipt, 'model acquisition', () => preparePrivateModelIfPrompted(page, 180_000, { beforeClick: () => capture.confirm() }));
                 if (!ready.recordingAlreadyStarted) {
                     await waitForPrivateEngineReady(page);
                     await startBenchmarkRecording(page, suite, undefined, { beforeClick: () => capture.confirm() });

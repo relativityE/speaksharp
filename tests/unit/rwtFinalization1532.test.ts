@@ -408,7 +408,9 @@ describe('product-row inventory: a receipt missing any product outcome can never
             // J3.a/b (#1904): the privacy, saved-timing and repeat rows are named in their own case-only helper.
             'live/helpers/rwtJ3Evidence.ts',
             // J1.a (Sam on run 45014809858): the new account's 30-day trial row is named in its own helper.
-            'live/helpers/rwtTrialGrant.ts'].map(src).join('\n');
+            'live/helpers/rwtTrialGrant.ts',
+            // J1.b D2 (PO 2026-12-20): the retention-succession row is named in its own helper.
+            'live/helpers/rwtRetentionSuccession.ts'].map(src).join('\n');
         for (const s of SUITES) for (const step of requiredAutomatedRows(s.suite)!.product) {
             expect({ step, written: writers.includes(`'${step}'`) }).toEqual({ step, written: true });
         }
