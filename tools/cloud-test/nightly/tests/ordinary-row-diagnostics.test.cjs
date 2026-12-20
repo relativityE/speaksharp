@@ -160,7 +160,22 @@ test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 res
         assert.doesNotMatch(JSON.stringify(out),new RegExp(PLANTED.map(p=>p.slice(0,8)).join('|')+'|traceA|open:200'));
     }
     const gaps = {g0FirstDrain:'timeout',g0FinalDrain:'settled',g0TraceOverflow:false,g0UnreadBodies:0,g0UnansweredOpen:0,g0UnansweredRenew:0,
-        g0UnansweredClose:0,g0UnansweredRelease:0,g0UnansweredHandoff:0};
+        g0UnansweredClose:0,g0UnansweredRelease:0,g0UnansweredHandoff:0,g0UnansweredAfterLoadSeen:0,g0UnansweredNoLoadSeen:0,g0LeaveTo:'none'};
+    // J6 G0 diagnostic (Sam, 20 Dec): a SYNTHETIC two-close shape whose closes saw a sign-in load publishes as is. It is not
+    // run 50672132865's navigation history, which is unproven.
+    const leftBehind={...gaps,g0UnansweredClose:2,g0UnansweredAfterLoadSeen:2,g0LeaveTo:'signin'};
+    assert.deepEqual((await run('FAIL',leftBehind)).diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL',traceGaps:leftBehind}]);
+    // Old-shape replay: run 50672132865's receipt predates the leave fields; its exact legacy gap counts still publish unchanged.
+    const legacyGaps={g0FirstDrain:'timeout',g0FinalDrain:'timeout',g0TraceOverflow:false,g0UnreadBodies:0,g0UnansweredOpen:0,g0UnansweredRenew:0,
+        g0UnansweredClose:2,g0UnansweredRelease:0,g0UnansweredHandoff:0};
+    assert.deepEqual((await run('FAIL',legacyGaps)).diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict:'FAIL',traceGaps:legacyGaps}]);
+    // A partial extension (one or two of the three leave fields) is rejected, not trimmed back to the legacy shape.
+    for (const keep of [['g0UnansweredAfterLoadSeen'],['g0LeaveTo'],['g0UnansweredAfterLoadSeen','g0UnansweredNoLoadSeen'],['g0UnansweredNoLoadSeen','g0LeaveTo']]) {
+        const partial={...legacyGaps};
+        for (const k of keep) partial[k]=leftBehind[k];
+        const out=await run('FAIL',partial);
+        assert.equal('traceGaps' in out.diagnostics.byOwner.J6.notPassing[0],false);
+    }
     for (const verdict of ['FAIL','HOLD']) {
         const out=await run(verdict,{...gaps, unknown:PLANTED[2]});
         assert.deepEqual(out.diagnostics.byOwner.J6.notPassing,[{id:'enforcement-on-for-this-run',verdict,traceGaps:gaps}]);
@@ -168,7 +183,11 @@ test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 res
     }
     for (const invalid of [{g0UnreadBodies:-1},{g0UnreadBodies:1.5},{g0UnreadBodies:'1'},
         {g0UnansweredOpen:25},{g0UnansweredOpen:24,g0UnansweredRenew:2},{g0TraceOverflow:0},
-        {g0FirstDrain:PLANTED[2]},{g0FinalDrain:null}]) {
+        {g0FirstDrain:PLANTED[2]},{g0FinalDrain:null},
+        // The leave fields: closed words only, counts that add up to the unanswered total, `none` exactly when nothing left.
+        {g0UnansweredClose:1,g0UnansweredAfterLoadSeen:1,g0LeaveTo:PLANTED[2]},{g0UnansweredClose:1,g0UnansweredAfterLoadSeen:1,g0LeaveTo:'/auth/signin'},{g0UnansweredNoLoadSeen:1},{g0UnansweredClose:1},
+        {g0UnansweredClose:1,g0UnansweredAfterLoadSeen:1},{g0UnansweredClose:1,g0UnansweredNoLoadSeen:1,g0LeaveTo:'signin'},
+        {g0UnansweredAfterLoadSeen:-1},{g0LeaveTo:undefined}]) {
         const out=await run('FAIL',{...gaps,...invalid});
         assert.equal('traceGaps' in out.diagnostics.byOwner.J6.notPassing[0],false);
     }

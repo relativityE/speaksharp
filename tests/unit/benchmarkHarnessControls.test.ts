@@ -385,6 +385,63 @@ describe('acquisition drives the state-specific CTA', () => {
         await expect(preparePrivateModelIfPrompted(page, 5_000)).rejects.toThrow(/must leave download-required/);
     });
 
+    it('Private proof opt-in waits for a delayed cold CTA and keeps its pinned consent just before the only press', async () => {
+        renderState('loading');
+        const beforeClick = vi.fn(async () => { expect(clicked).toEqual([]); });
+        const delayed = setTimeout(() => renderState('download-required'), 15);
+        try {
+            await expect(preparePrivateModelIfPrompted(page, 500, { beforeClick, awaitPrivateSetupState: true }))
+                .resolves.toEqual({ recordingAlreadyStarted: true });
+            expect(beforeClick).toHaveBeenCalledTimes(1);
+            expect(clicked).toEqual(['[data-testid="mic-download"]']);
+            expect(waitTimeouts[0]).toBeLessThanOrEqual(500);
+        } finally { clearTimeout(delayed); }
+    });
+
+    it('Private proof opt-in waits for delayed warm readiness without pressing a control', async () => {
+        renderState('loading');
+        const beforeClick = vi.fn(async () => undefined);
+        const delayed = setTimeout(() => renderState('ready'), 15);
+        try {
+            await expect(preparePrivateModelIfPrompted(page, 500, { beforeClick, awaitPrivateSetupState: true }))
+                .resolves.toEqual({ recordingAlreadyStarted: false });
+            expect(clicked).toEqual([]);
+            expect(beforeClick).not.toHaveBeenCalled();
+        } finally { clearTimeout(delayed); }
+    });
+
+    it('Private proof opt-in refuses ready plus a visible first-run note; default behavior is unchanged', async () => {
+        renderState('ready');
+        document.body.insertAdjacentHTML('beforeend', '<span data-testid="private-first-run-note">Download the model</span>');
+        await expect(preparePrivateModelIfPrompted(page, 500, { awaitPrivateSetupState: true })).rejects.toThrow(/MODEL_SETUP_AMBIGUOUS/);
+        await expect(preparePrivateModelIfPrompted(page, 500)).rejects.toThrow(/CTA_NOT_RENDERED/);
+        expect(clicked).toEqual([]);
+    });
+
+    it('Private proof opt-in cannot activate the pinned CTA after consent used its remaining deadline', async () => {
+        renderState('download-required');
+        let now = 1000;
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const beforeClick = vi.fn(async () => { now = 1101; });
+            await expect(preparePrivateModelIfPrompted(page, 100, { beforeClick, awaitPrivateSetupState: true }))
+                .rejects.toThrow(/MODEL_SETUP_DEADLINE/);
+            expect(beforeClick).toHaveBeenCalledTimes(1);
+            expect(clicked).toEqual([]);
+        } finally { clock.mockRestore(); }
+    });
+
+    it('Private proof opt-in refuses terminal error and budget exhaustion; default callers do not wait', async () => {
+        renderState('loading');
+        await expect(preparePrivateModelIfPrompted(page, 20)).resolves.toEqual({ recordingAlreadyStarted: false });
+        expect(waitTimeouts).toEqual([]);
+        await expect(preparePrivateModelIfPrompted(page, 25, { awaitPrivateSetupState: true })).rejects.toThrow(/deadline exceeded/);
+        expect(waitTimeouts[0]).toBeLessThanOrEqual(25);
+        renderState('init-failed');
+        await expect(preparePrivateModelIfPrompted(page, 500, { awaitPrivateSetupState: true })).rejects.toThrow(/MODEL_SETUP_NOT_READY/);
+        expect(clicked).toEqual([]);
+    });
+
     it('a warm cache skips setup without clicking anything, and reports no take running', async () => {
         renderState('ready');
         await expect(preparePrivateModelIfPrompted(page, 5_000)).resolves.toEqual({ recordingAlreadyStarted: false });

@@ -173,14 +173,27 @@ describe('claim 2 — visible: the exact card in the admitted document after the
         expect(window.location.pathname).toBe(`/progress/${ID}`);
         expect(h.refused).toEqual([]);
     });
-    it('Sam\'s control: the API saw the pair in the window, the page now shows only expiry → timing PASS, shown HOLD', async () => {
+    it('PO 12-20 (J1.b): the pair was saved in time, then the take expired; its exact card reopens with no new send → PASS', async () => {
         const h = admittedPage({ transcript: 'expired', pair: null });
         const v = await visible(h, row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
-        expect(v).toEqual({ claim: { verdict: 'HOLD', reason: 'visible-after-expiry' }, shownPair: null });
+        expect(v).toEqual({ claim: { verdict: 'PASS', reason: 'expired-after-saved-pair' }, shownPair: null });
         const both = combineInterruptedClaims({ verdict: 'PASS', reason: 'saved-in-window' }, v.claim);
-        expect(both).toEqual({ verdict: 'HOLD', evidence: { timingClaim: 'PASS', timingReason: 'saved-in-window', visibleClaim: 'HOLD', visibleReason: 'visible-after-expiry' } });
+        expect(both).toEqual({ verdict: 'PASS', evidence: { timingClaim: 'PASS', timingReason: 'saved-in-window', visibleClaim: 'PASS', visibleReason: 'expired-after-saved-pair' } });
         // The in-window API pair never becomes a UI witness.
         expect(v.shownPair).toBeNull();
+    });
+    it('PO 12-20 negative controls: no pair saved in time, a new send, a shown pair or an untruthful presentation never PASS', async () => {
+        const noPair = await visible(admittedPage({ transcript: 'expired', pair: null }), row({ state: 'expired' }), { requirePairShown: true, timingPair: null });
+        expect(noPair.claim).toEqual({ verdict: 'HOLD', reason: 'visible-after-expiry' });
+        const sent = await visible(admittedPage({ transcript: 'expired', pair: null }), row({ state: 'expired' }),
+            { requirePairShown: true, timingPair: PAIR, sendDuringReopen: [{ sessionId: ID }] });
+        expect(sent.claim.verdict).toBe('FAIL');
+        const shown = await visible(admittedPage({ transcript: 'expired', pair: PAIR }), row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+        expect(shown.claim).toEqual({ verdict: 'FAIL', reason: 'expired-pair-shown' });
+        const notExpired = await visible(admittedPage({ pair: null }), row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+        expect(notExpired.claim.verdict).not.toBe('PASS');
+        // The timing claim still has to pass on its own: a held timing claim holds the row.
+        expect(combineInterruptedClaims({ verdict: 'HOLD', reason: 'not-saved-in-window' }, { verdict: 'PASS', reason: 'expired-after-saved-pair' }).verdict).toBe('HOLD');
     });
     it('retained take: transcript digest and the shown pair equal the account\'s read → PASS, the shown pair is the witness', async () => {
         const h = admittedPage({ pair: PAIR });

@@ -1238,7 +1238,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                     await coachingCapture.sample(interruptedId, { version: 'gemini_coaching_v1', ...visible.shownPair }).catch(() => undefined);
                 }
                 lateCoaching.sink.row(LATE_COACHING_ROW, both.verdict,
-                    both.verdict === 'PASS' ? 'the interrupted take\'s coaching was saved to its own session in the repeat window and its exact saved review in this document shows exactly that pair'
+                    both.verdict === 'PASS' ? (visible.claim.reason === 'expired-after-saved-pair'
+                        ? 'the interrupted take\'s coaching was saved to its own session in the repeat window; retention then expired it, and its exact saved review reopened in this document truthfully expired, with no new coaching send'
+                        : 'the interrupted take\'s coaching was saved to its own session in the repeat window and its exact saved review in this document shows exactly that pair')
                         : both.verdict === 'FAIL' ? 'the interrupted take\'s saved coaching or its saved review contradicted the take'
                             : 'the interrupted take\'s saved coaching or its visible saved review was not proven',
                     { ...both.evidence, ...interruptedSave });

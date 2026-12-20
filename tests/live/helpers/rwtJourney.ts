@@ -675,6 +675,8 @@ export interface SentEvent {
      */
     subjectJourneyId?: string;
     subjectAttemptId?: string;
+    /** `model_attribution_receipt` only: its governed closed `receipt_path` enum. Memory only; counted, never written raw. */
+    receiptPath?: string;
     journeyId?: string;
     attemptId?: string;
     bootId?: string;
@@ -944,7 +946,7 @@ export class AnalyticsTap {
                 ...(capturedAt === undefined ? {} : { capturedAt }),
                 ...(record.event === 'ai_coaching_diagnostic' ? { diagnosticRequestId: text('diagnostic_request_id'), diagnosticOutcome: text('outcome') } : {}),
                 ...(record.event === 'model_attribution_receipt'
-                    ? { subjectJourneyId: text('subject_journey_id'), subjectAttemptId: text('subject_attempt_id') } : {}),
+                    ? { subjectJourneyId: text('subject_journey_id'), subjectAttemptId: text('subject_attempt_id'), receiptPath: text('receipt_path') } : {}),
                 journeyId: text('journey_id'),
                 attemptId: text('attempt_id'),
                 bootId: text('boot_id'),

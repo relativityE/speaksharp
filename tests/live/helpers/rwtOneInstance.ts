@@ -588,6 +588,39 @@ export function g0RefusalKind(calls: readonly InstanceCall[], complete = true): 
     return 'g0-refused-unclassified';
 }
 
+/** J6 G0 diagnostic (Sam, 20 Dec): the closed words a newly loaded main-frame document is published as. */
+export const G0_PAGE_KINDS = Object.freeze(['signin', 'signup', 'session', 'home', 'other'] as const);
+export type G0PageKind = typeof G0_PAGE_KINDS[number];
+/** The page kind of a document's address: its path only, never the query, hash or origin's value. */
+export function g0PageKind(url: string): G0PageKind {
+    try {
+        const path = new URL(url).pathname.replace(/\/+$/, '') || '/';
+        return path === '/auth/signin' ? 'signin' : path === '/auth/signup' ? 'signup' : path === '/session' ? 'session'
+            : path === '/' ? 'home' : 'other';
+    } catch {
+        return 'other';
+    }
+}
+/**
+ * J6 G0 diagnostic only (Sam, 20 Dec: diagnostic first, existing completeness and admission unchanged). For each call still
+ * unanswered, `sentAt` is how many main-frame documents tab A had loaded when the call was sent; `loaded` is how many it has
+ * loaded now and `kinds` their page kinds in load order (capped). A call counts as after-load-seen when a new document's load was
+ * OBSERVED after it was sent, otherwise no-load-seen. No-load-seen is not proof the page stayed: an interrupted or unobserved
+ * load still counts there (Sam, 20 Dec). `g0LeaveTo` is the kind of the first document observed loading after the EARLIEST
+ * unanswered call, or `none` when no new-document load was observed after any unanswered call (not "no navigation").
+ * Counts and fixed words only; nothing here decides or changes a verdict.
+ */
+export function g0UnansweredLeave(sentAt: readonly number[], loaded: number, kinds: readonly G0PageKind[]):
+    { g0UnansweredAfterLoadSeen: number; g0UnansweredNoLoadSeen: number; g0LeaveTo: G0PageKind | 'none' } {
+    const left = sentAt.filter((n) => n < loaded);
+    const first = left.length ? Math.min(...left) : null;
+    return {
+        g0UnansweredAfterLoadSeen: left.length,
+        g0UnansweredNoLoadSeen: sentAt.length - left.length,
+        g0LeaveTo: first === null ? 'none' : (kinds[first] ?? 'other'),
+    };
+}
+
 /** A handoff's target (`p_to_instance_id`), or null. Same rules as requestInstance. */
 export function requestHandoffTarget(postData: string | null): string | null {
     try {

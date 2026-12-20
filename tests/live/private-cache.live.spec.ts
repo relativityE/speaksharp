@@ -125,7 +125,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         account.markStage('cold-model');
         await selectBenchmarkMode(page, 'private');
         const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
-        const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture });
+        const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture, awaitPrivateSetupState: true });
         await waitForPrivateReady(page);
         account.markStage('cache-witness');
         const firstReady = await getCacheSnapshot(page);

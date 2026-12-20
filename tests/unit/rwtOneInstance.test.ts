@@ -12,6 +12,7 @@ import {
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
     bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
+    G0_PAGE_KINDS, g0PageKind, g0UnansweredLeave,
 } from '../live/helpers/rwtOneInstance';
 import { admittedInstance, observeOwnedExpiryRefusals } from '../live/helpers/rwtTrialRefusalBrowser';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
@@ -506,5 +507,41 @@ describe('G0 trace drain', () => {
         let time = 0;
         expect(await settleG0Trace(() => time < 65, 60, () => time, async ms => { time += ms + 50; })).toBe(false);
         expect(time).toBe(75);
+    });
+});
+
+describe('G0 diagnostic (Sam, 20 Dec): did tab A load a new document after an unanswered call was sent', () => {
+    it('classes a document by its path only, from the closed set', () => {
+        expect(g0PageKind('https://app.test/auth/signin?next=/session#x')).toBe('signin');
+        expect(g0PageKind('https://app.test/auth/signup/')).toBe('signup');
+        expect(g0PageKind('https://app.test/session')).toBe('session');
+        expect(g0PageKind('https://app.test/')).toBe('home');
+        expect(g0PageKind('https://app.test/account')).toBe('other');
+        expect(g0PageKind('not a url')).toBe('other');
+        for (const u of ['https://a.test/auth/signin', 'https://a.test/x/y', 'about:blank']) expect(G0_PAGE_KINDS).toContain(g0PageKind(u));
+    });
+    it('synthetic: two closes sent on the signed-out page, then the sign-in page loaded, are after-load-seen, to signin', () => {
+        // SYNTHETIC history shaped like run 50672132865's two unanswered closes; that run's navigation history is unproven.
+        // signup (1) loaded, then two closes sent on it, then /auth/signin (2) and /session (3) loaded.
+        expect(g0UnansweredLeave([1, 1], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 2, g0UnansweredNoLoadSeen: 0, g0LeaveTo: 'signin' });
+    });
+    it('control: calls sent on the document still loaded are no-load-seen, and no observed load is none', () => {
+        expect(g0UnansweredLeave([3, 3], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 0, g0UnansweredNoLoadSeen: 2, g0LeaveTo: 'none' });
+        expect(g0UnansweredLeave([], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 0, g0UnansweredNoLoadSeen: 0, g0LeaveTo: 'none' });
+    });
+    it('a mix counts each call once, and names the document after the EARLIEST call that saw one', () => {
+        expect(g0UnansweredLeave([2, 1, 3], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 2, g0UnansweredNoLoadSeen: 1, g0LeaveTo: 'signin' });
+        // A document past the capped kinds list is published as other, never as a guess.
+        expect(g0UnansweredLeave([5], 7, ['signup'])).toEqual({ g0UnansweredAfterLoadSeen: 1, g0UnansweredNoLoadSeen: 0, g0LeaveTo: 'other' });
+    });
+    it('is diagnostic only: an incomplete capture is still not an admission, whatever the leave status says', () => {
+        const refused = [call('open', false, randomUUID(), 'a'), call('release', true, randomUUID(), 'a'), call('handoff', true, randomUUID(), 'a')];
+        expect(g0HandoffAdmitted(refused, false)).toBe(false);
+        expect(g0RefusalKind(refused, false)).toBe('g0-trace-incomplete');
+        expect(g0Verdict(ok(false), refused, false, true).status).not.toBe('PASS');
     });
 });

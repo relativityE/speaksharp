@@ -34,18 +34,33 @@ const TRACE_GAP_CAP = 2 * INSTANCE_TIMELINE_CAP;
 const UNANSWERED_GAPS = Object.freeze(['g0UnansweredOpen', 'g0UnansweredRenew', 'g0UnansweredClose', 'g0UnansweredRelease', 'g0UnansweredHandoff']);
 const GAP_COUNTS = Object.freeze(['g0UnreadBodies', ...UNANSWERED_GAPS]);
 const DRAIN_KEYS = Object.freeze(['g0FirstDrain', 'g0FinalDrain']);
-const TRACE_GAP_KEYS = Object.freeze(['g0TraceOverflow', ...GAP_COUNTS, ...DRAIN_KEYS]);
+// J6 G0 diagnostic (Sam, 20 Dec): of the unanswered calls, how many were followed by an OBSERVED new-document load in tab A, and
+// the first such document's page kind, from a closed set. No-load-seen is not proof the page stayed (an interrupted or unobserved
+// load counts there). Counts must add up to the unanswered total; `none` exactly when no load was observed after any of them.
+const LEAVE_COUNTS = Object.freeze(['g0UnansweredAfterLoadSeen', 'g0UnansweredNoLoadSeen']);
+const LEAVE_KINDS = Object.freeze(['signin', 'signup', 'session', 'home', 'other', 'none']);
+const LEAVE_KEYS = Object.freeze([...LEAVE_COUNTS, 'g0LeaveTo']);
+// Receipts written before the leave fields (e.g. run 50672132865) keep their exact legacy shape; a receipt carrying any leave
+// field must carry all three, validated together. A partial extension is rejected.
+const LEGACY_TRACE_GAP_KEYS = Object.freeze(['g0TraceOverflow', ...GAP_COUNTS, ...DRAIN_KEYS]);
+const TRACE_GAP_KEYS = Object.freeze([...LEGACY_TRACE_GAP_KEYS, ...LEAVE_KEYS]);
 
 function instanceTraceGaps(value, fromEvidence = false) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-    if ((!fromEvidence && Object.keys(value).length !== TRACE_GAP_KEYS.length)
-        || !TRACE_GAP_KEYS.every(k => Object.hasOwn(value, k))
+    const leaveFields = LEAVE_KEYS.filter(k => Object.hasOwn(value, k)).length;
+    if (leaveFields !== 0 && leaveFields !== LEAVE_KEYS.length) return null;
+    const keys = leaveFields === 0 ? LEGACY_TRACE_GAP_KEYS : TRACE_GAP_KEYS;
+    if ((!fromEvidence && Object.keys(value).length !== keys.length)
+        || !keys.every(k => Object.hasOwn(value, k))
         || typeof value.g0TraceOverflow !== 'boolean'
         || !DRAIN_KEYS.every(k => value[k] === 'settled' || value[k] === 'timeout')) return null;
     const bounded = k => Number.isInteger(value[k]) && value[k] >= 0 && value[k] <= TRACE_GAP_CAP;
-    if (!GAP_COUNTS.every(bounded)
-        || UNANSWERED_GAPS.reduce((sum, k) => sum + value[k], 0) > TRACE_GAP_CAP) return null;
-    return Object.fromEntries(TRACE_GAP_KEYS.map(k => [k, value[k]]));
+    const unanswered = UNANSWERED_GAPS.reduce((sum, k) => sum + value[k], 0);
+    if (!GAP_COUNTS.every(bounded) || unanswered > TRACE_GAP_CAP) return null;
+    if (keys === TRACE_GAP_KEYS && (!LEAVE_COUNTS.every(bounded)
+        || value.g0UnansweredAfterLoadSeen + value.g0UnansweredNoLoadSeen !== unanswered
+        || !LEAVE_KINDS.includes(value.g0LeaveTo) || (value.g0LeaveTo === 'none') !== (value.g0UnansweredAfterLoadSeen === 0))) return null;
+    return Object.fromEntries(keys.map(k => [k, value[k]]));
 }
 
 module.exports = { INSTANCE_TIMELINE_CAP, instanceTimeline, instanceTraceGaps };

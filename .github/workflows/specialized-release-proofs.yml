@@ -257,7 +257,10 @@ jobs:
                 recorded++;
                 if (result.status !== 'failed') continue;
                 const proof = pin.prefix === 'LIVE_PRIVATE_CACHE_EVIDENCE ' ? 'cache' : 'longform';
-                const message = result.errors?.length === 1 ? result.errors[0]?.message : undefined;
+                // `errors[].message` is Playwright's formatted text (message, snippet, stack). The raw structured
+                // `error.message` is compared instead, exactly, still only when there is exactly one error.
+                // Nothing from either is ever printed.
+                const message = result.errors?.length === 1 ? result.error?.message : undefined;
                 const normalized = typeof message === 'string' ? message.replace(/^Error: /, '') : undefined;
                 const stage = proofStages[proof].find(code => normalized === 'FAIL private benchmark: ' + proof + '/' + code)
                   ?? holdStages.find(code => normalized === 'HOLD private benchmark: ' + code) ?? 'unknown';

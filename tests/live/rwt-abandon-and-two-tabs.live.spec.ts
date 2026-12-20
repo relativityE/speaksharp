@@ -57,6 +57,7 @@ import {
     REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleG0Trace, settleWithin, requestHandoffTarget, requestLogin,
+    type G0PageKind, g0PageKind, g0UnansweredLeave,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
@@ -505,6 +506,17 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     // J6 G0 (Sam, 12-18): every instance call tab A SENT while tracing, until its answer or failure arrives. A call still
     // unanswered at G0 makes the capture incomplete; the set is bounded by the same cap (beyond it, also incomplete).
     const unanswered = new Map<Request, InstanceCall['op']>();
+    // J6 G0 diagnostic (Sam, 20 Dec): how many main-frame document loads tab A had OBSERVED when each unanswered call was sent,
+    // and each observed document's page kind (capped). A load that never reached domcontentloaded is not observed. Reported on a
+    // non-passing G0 only; never part of completeness or admission.
+    const sentOnDocument = new Map<Request, number>();
+    const documentKinds: G0PageKind[] = [];
+    let documentsLoaded = 0;
+    page.on('domcontentloaded', () => {
+        if (!tracing) return;
+        documentsLoaded += 1;
+        if (documentKinds.length < G0_ORDER_CAP) documentKinds.push(g0PageKind(page.url()));
+    });
     const g0Drains: Partial<Record<'first' | 'final', 'settled' | 'timeout'>> = {};
     const order = (slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead }) => {
         if (!tracing) return;
@@ -538,6 +550,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         const into = bucket(response.url());
         if (into) {
             unanswered.delete(response.request());
+            sentOnDocument.delete(response.request());
             // J6 G0 (Sam, 12-18): the same answer, also kept in arrival order with its op and login (compared in memory only).
             const slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead } = {
                 op: opOf(into), login: requestLogin(response.request().headers()['authorization']),
@@ -559,13 +572,14 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         const into = bucket(request.url());
         if (tracing && into) {
             if (unanswered.size >= G0_ORDER_CAP) overflowed = true;
-            else unanswered.set(request, opOf(into));
+            else { unanswered.set(request, opOf(into)); sentOnDocument.set(request, documentsLoaded); }
         }
     });
     page.on('requestfailed', (request) => {
         const into = bucket(request.url());
         if (!into) return;
         unanswered.delete(request);
+        sentOnDocument.delete(request);
         const read: RpcRead = { state: 'unobserved', reason: 'the request failed without an answer', instance: instanceOf(into, request.postData()) };
         into.push(read);
         if (into === log.opens) failedOpens.push(read);
@@ -590,6 +604,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
                 g0UnansweredOpen: unansweredByOp.open, g0UnansweredRenew: unansweredByOp.renew,
                 g0UnansweredClose: unansweredByOp.close, g0UnansweredRelease: unansweredByOp.release,
                 g0UnansweredHandoff: unansweredByOp.handoff,
+                ...g0UnansweredLeave([...unanswered.keys()].map((r) => sentOnDocument.get(r) ?? documentsLoaded), documentsLoaded, documentKinds),
             };
         },
         waits,
@@ -601,7 +616,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
          */
         traceComplete: (): boolean => tracing && !overflowed && !waits.has('g0-settle-timeout') && unanswered.size === 0 && log.ordered.every((c) => c.read !== undefined),
         /** After G0: stop capturing and drop the held logins, instances and in-flight requests from memory. */
-        endTrace: (): void => { tracing = false; log.ordered.length = 0; unanswered.clear(); },
+        endTrace: (): void => { tracing = false; log.ordered.length = 0; unanswered.clear(); sentOnDocument.clear(); documentKinds.length = 0; },
         latestOpen: (): RpcRead | null => newestOpen(answeredOpens, failedOpens),
     };
 }

@@ -41,8 +41,9 @@ import {
     j8bFinalSentFeedbackVerdict, j8cSessionChoices, legReadback, legReceipt, legSink, mergeLegReadback, readTakeDigests, takesReadComplete, takesUnchangedVerdict, writerDrainedVerdict,
     type StartPressCounts, legStartPressVerdict, startPressSnapshot,
 } from './helpers/rwtJ8Journey';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import { type J8TelemetryDiagnosticFile, j8TelemetryDiagnostic } from './helpers/j8TelemetryDiagnostic';
 import { captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate } from './helpers/rwtPracticeConsent';
 import { currentRunBinding } from './helpers/runBinding';
 import { openProductsItem } from './helpers/productsMenu';
@@ -607,6 +608,24 @@ async function finishJ8Receipt(
         oneEach ? 'each leg is bound to exactly one journey of its own' : 'a leg has no journey of its own bound (see readback journey binding)',
         Object.fromEntries(J8_LEGS.map((leg) => [leg, merged.legJourneys[leg].join(',')])));
     receipt.write(testInfo, merged, tap.trafficTypes());
+    writeJ8TelemetryDiagnostic(receipt, tap, merged.legJourneys);
+}
+
+/**
+ * PO option B (2026-12-20): the per-family analytics diagnostic beside the receipt — see `j8TelemetryDiagnostic`. Diagnostic
+ * only: written after the receipt, never a row, and a failure here is swallowed so it can never change the receipt or the run.
+ */
+function writeJ8TelemetryDiagnostic(receipt: RwtReceipt, tap: AnalyticsTap, legJourneys: Readonly<Record<string, readonly string[]>>): void {
+    try {
+        const runnerAttempt = receipt.meta.runnerAttempt;
+        if (typeof runnerAttempt !== 'string') return;
+        const out: J8TelemetryDiagnosticFile | null = j8TelemetryDiagnostic({ suite: J8_SUITE, release: expectedReleaseSha(), runnerAttempt,
+            blindBeacons: tap.blindBeacons, legs: J8_LEGS, legJourneys, events: tap.events, transports: tap.transports });
+        if (out === null) return;
+        const dir = resolvePath('test-results', 'rwt');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(resolvePath(dir, `${J8_SUITE}.telemetry-diagnostic.json`), JSON.stringify(out));
+    } catch { /* diagnostic only: absence is reported by the runner as not written */ }
 }
 
 /** #1593 (live case 12): the journey's finalization must survive a test timeout — see `JourneyFinalizer`. */

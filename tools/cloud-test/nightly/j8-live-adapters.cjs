@@ -27,6 +27,7 @@
 // comes from a client the caller builds. Every malformed input is refused before a process starts (HOLD), never guessed.
 const path = require('node:path');
 const { enumerateUsers, exactEmailLookup } = require('./account-lookup.cjs');
+const { readbackFamilyStates } = require('./j8-telemetry-diagnostic.cjs');
 
 const SPEC = 'tests/live/rwt-feedback-association-boundaries.live.spec.ts';
 const LIVE_CONFIG = 'playwright.deployed-live.config.ts';
@@ -413,7 +414,9 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
             if (r?.unconfirmed === true) return { status: 1, evidence: null, unconfirmed: true };
             const status = typeof r?.status === 'number' ? r.status : 1;
             const cause = readbackHoldCause(r?.stdout ?? '', status, { release, journeyId });
-            return { status, evidence: readbackEvidence(r?.stdout ?? '', status), ...(cause ? { cause } : {}) };
+            // PO option B (diagnostic only, see j8-telemetry-diagnostic.cjs): closed family states from the same bound line.
+            const familyStates = readbackFamilyStates(oneLine(r?.stdout ?? '', EVIDENCE_PREFIX), status, { release, journeyId, stages, attemptIds });
+            return { status, evidence: readbackEvidence(r?.stdout ?? '', status), ...(cause ? { cause } : {}), ...(familyStates ? { familyStates } : {}) };
         },
         async coaching({ journeyId, expectation, release }) {
             if (!SHA.test(String(release)) || !ID.test(String(journeyId)) || !expectation || typeof expectation !== 'object') return null;

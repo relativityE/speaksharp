@@ -13,7 +13,8 @@ import { REPEAT_HOLD_MAX_MS, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS } from './rwtS
  *  2. VISIBLE (after the Stop, in the journey's ONE admitted document): a router move to the take's own route, the exact card
  *     loaded, a presentation that agrees with the account's read made after it rendered, and zero new coaching sends. Newest-one
  *     retention may already have expired the take (transcript AND coaching) when the repeat saved: then the truthful expired
- *     presentation can pass an app-only claim, while a row that needs the pair visibly shown HOLDs `visible-after-expiry`.
+ *     presentation can pass an app-only claim. A row that needs the pair passes `expired-after-saved-pair` only when claim 1 saw
+ *     the pair saved in time (PO 12-20, J1.b); otherwise it HOLDs `visible-after-expiry`.
  *
  * A second tab or a goto would be a second instance (refused, or racing the account's one slot). IDs, digests and pair text
  * stay in memory; claims carry fixed verdicts and reasons only.
@@ -200,7 +201,11 @@ export async function interruptedVisibleClaim(o: {
         if (view.transcript !== 'expired') return view.transcript === 'available'
             ? out('HOLD', 'window-changed') : out('FAIL', 'expiry-not-presented');
         if (view.pair) return out('FAIL', 'expired-pair-shown');
-        return o.requirePairShown ? out('HOLD', 'visible-after-expiry') : out('PASS', 'expired-presented');
+        if (!o.requirePairShown) return out('PASS', 'expired-presented');
+        // PO 12-20 (J1.b): newest-one retention removed the pair before it could be shown. The row passes on what is still
+        // provable: claim 1 saw the pair saved in time (combine still requires its PASS), and this exact card reopened with the
+        // truthful expired presentation, no pair shown and no new coaching send. Without the in-window pair it stays HOLD.
+        return o.timingPair ? out('PASS', 'expired-after-saved-pair') : out('HOLD', 'visible-after-expiry');
     }
     if (c.kind !== 'available') return out('HOLD', c.kind === 'inconsistent' ? 'target-inconsistent' : 'nonblank-ambiguous');
     if (view.transcript === 'expired') return out('FAIL', 'expiry-presented-while-available');
