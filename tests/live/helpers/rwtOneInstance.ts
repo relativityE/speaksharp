@@ -478,6 +478,20 @@ const SETTLE_MS = 15_000;
 export const settleWithin = async (pending: readonly Promise<unknown>[], ms = SETTLE_MS): Promise<boolean> =>
     await within(Promise.allSettled(pending), ms) !== LATE;
 
+/** Drain late responses and body reads against one fixed deadline. */
+export async function settleG0Trace(
+    hasPending: () => boolean, ms = SETTLE_MS, now = () => performance.now(),
+    pause: (ms: number) => Promise<void> = delay => new Promise(resolve => setTimeout(resolve, delay)),
+): Promise<boolean> {
+    const deadline = now() + ms;
+    while (hasPending()) {
+        const remaining = deadline - now();
+        if (remaining <= 0) return false;
+        await pause(Math.min(25, remaining));
+    }
+    return now() <= deadline;
+}
+
 /**
  * The newest open that was ANSWERED, whether or not its body has been read: an unread one stands as unobserved (HOLD) and never
  * gives way to an older accepted open. A request that failed without an answer counts only when nothing was answered.

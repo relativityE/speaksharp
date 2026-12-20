@@ -115,16 +115,19 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
     await withPrivateBenchmarkAccount(page, 'cache', async (account) => {
       const modelEvidence = [];
       for (const modelCase of PRIVATE_MODEL_CASES) {
+        account.markStage('session');
         await clearPrivateModelStorage(page);
         await page.getByTestId('practice-card-freeform').click();
         await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
         await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
 
         await account.assertSurface();
+        account.markStage('cold-model');
         await selectBenchmarkMode(page, 'private');
         const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
         const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture });
         await waitForPrivateReady(page);
+        account.markStage('cache-witness');
         const firstReady = await getCacheSnapshot(page);
 
         expect(isPrivateReadySnapshot(firstReady), JSON.stringify({ modelCase, firstReady })).toBe(true);
@@ -139,10 +142,12 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
         }
 
+        account.markStage('cold-save');
         const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, coldStarted);
 
         // Start blocking before a new document and its worker can initialize. The app and save API
         // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
+        account.markStage('warm-ready');
         const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
         const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
         let secondReady: CacheSnapshot;
@@ -160,10 +165,12 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
             expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
               .toBe(modelCase.expectedV2ModelKey);
           }
+          account.markStage('warm-save');
           await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId);
         } finally {
           await warmNetwork.stop();
         }
+        account.markStage('warm-network');
         expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
         const zeroHfResult = zeroHfAudit
           ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })

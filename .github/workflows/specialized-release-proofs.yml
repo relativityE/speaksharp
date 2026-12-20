@@ -244,6 +244,26 @@ jobs:
             }
             if (browserExit !== '0') {
               reason = 'execution-failed';
+              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network"],"longform":["session","start","partial","save","timing","coverage"]};
+              const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable'];
+              let recorded = 0;
+              for (const [file, pin] of expected) {
+                const matching = specs.filter(spec => spec.file === file && spec.title === pin.title);
+                if (matching.length !== 1 || matching[0].tests.length !== 1) continue;
+                const [test] = matching[0].tests;
+                if (test.projectName !== 'deployed-live-chromium' || test.expectedStatus !== 'passed' || test.results.length !== 1) continue;
+                const [result] = test.results;
+                if (result.retry !== 0 || !['passed', 'failed', 'interrupted'].includes(result.status)) continue;
+                recorded++;
+                if (result.status !== 'failed') continue;
+                const proof = pin.prefix === 'LIVE_PRIVATE_CACHE_EVIDENCE ' ? 'cache' : 'longform';
+                const message = result.errors?.length === 1 ? result.errors[0]?.message : undefined;
+                const normalized = typeof message === 'string' ? message.replace(/^Error: /, '') : undefined;
+                const stage = proofStages[proof].find(code => normalized === 'FAIL private benchmark: ' + proof + '/' + code)
+                  ?? holdStages.find(code => normalized === 'HOLD private benchmark: ' + code) ?? 'unknown';
+                console.error('PRIVATE_BENCHMARK_DIAGNOSTIC ' + proof + ' ' + stage);
+              }
+              console.error('PRIVATE_BENCHMARK_RECORDED ' + recorded + '/' + expected.size);
               throw new Error('unqualified');
             }
             require(Array.isArray(report.errors) && report.errors.length === 0
