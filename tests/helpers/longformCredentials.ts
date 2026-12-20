@@ -8,6 +8,8 @@ import { trialGrantRow } from '../live/helpers/rwtTrialGrant';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
 type PrivateBenchmarkProof = 'cache' | 'longform';
+const PROOF_STAGES = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network"],"longform":["session","start","partial","save","timing","coverage"]} as const;
+type PrivateBenchmarkStage = typeof PROOF_STAGES[PrivateBenchmarkProof][number];
 const SHA = /^[a-f0-9]{40}$/;
 const SAFE_DOMAIN = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$/;
 
@@ -41,6 +43,7 @@ export interface PrivateBenchmarkAccount {
     uid: string;
     release: string;
     assertSurface(): Promise<void>;
+    markStage(stage: PrivateBenchmarkStage): void;
     beforeCapture(): Promise<void>;
     recordCapture(): void;
 }
@@ -65,6 +68,7 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                     { auth: { autoRefreshToken: false, persistSession: false } });
                 const assertSurface = () => requirePrivateBenchmarkSurface(page, release);
                 let stage = 'release';
+                let substage: PrivateBenchmarkStage | 'unknown' = 'unknown';
                 try {
                     await parity.attach(page.context());
                     await page.goto('/auth/signup');
@@ -85,7 +89,9 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                     const consent = await settleFixedConsentOnPractice({ page, ...choice, migrationFiles: readdirSync('backend/supabase/migrations') });
                     const gate = captureConsentGate({ consent, ...choice });
                     stage = proof;
-                    const data = await body({ admin, uid, release, assertSurface, beforeCapture: async () => {
+                    const data = await body({ admin, uid, release, assertSurface, markStage: (value) => {
+                        substage = (PROOF_STAGES[proof] as readonly string[]).includes(value) ? value : 'unknown';
+                    }, beforeCapture: async () => {
                         await assertSurface();
                         await gate.confirm();
                     }, recordCapture: () => gate.recordPass() });
@@ -93,7 +99,7 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                     await assertSurface();
                     receipt = { proof, data };
                 } catch {
-                    throw new Error((stage === proof ? 'FAIL' : 'HOLD') + ' private benchmark: ' + stage);
+                    throw new Error(stage === proof ? `FAIL private benchmark: ${proof}/${substage}` : `HOLD private benchmark: ${stage}`);
                 }
             });
         } finally {

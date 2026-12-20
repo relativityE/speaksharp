@@ -67,6 +67,37 @@ describe('specialized release proofs consolidated without running on ordinary CI
             residue.suites[0].specs[0].tests[0].results[0].stdout.shift();
             expect(execute(residue, '1').stderr).toContain('failed: cleanup-unproven');
             expect(execute(fixtures, '1').stderr).toContain('failed: execution-failed');
+            const failed = structuredClone(fixtures);
+            const [cacheSpec, longformSpec] = failed.suites[0].specs;
+            const [cacheTest] = cacheSpec.tests;
+            const [cacheResult] = cacheTest.results;
+            const [longformResult] = longformSpec.tests[0].results;
+            const setFailure = (result, message) => {
+                result.status = 'failed';
+                result.errors = [{message, stack:'MUST_NOT_PRINT'}];
+            };
+            setFailure(cacheResult, 'Error: FAIL private benchmark: cache/cold-save');
+            setFailure(longformResult, 'FAIL private benchmark: longform/coverage');
+            const known = execute(failed, '1');
+            expect(known.status).toBe(1);
+            expect(known.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache cold-save');
+            expect(known.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC longform coverage');
+            expect(known.stderr).toContain('PRIVATE_BENCHMARK_RECORDED 2/2');
+            expect(known.stdout + known.stderr).not.toContain('MUST_NOT_PRINT');
+            for (const bad of ['FAIL private benchmark: longform/coverage', 'FAIL private benchmark: cache/unknown', 'FAIL private benchmark: cache/cold-save\nMUST_NOT_PRINT']) {
+                setFailure(cacheResult, bad);
+                const result = execute(failed, '1');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache unknown');
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+            cacheTest.projectName = 'other';
+            expect(execute(failed, '1').stderr).not.toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache');
+            cacheTest.projectName = 'deployed-live-chromium';
+            failed.suites[0].specs.push(structuredClone(cacheSpec));
+            expect(execute(failed, '1').stderr).not.toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache');
+            failed.suites[0].specs.pop();
+            cacheTest.results = [];
+            expect(execute(failed, '1').stderr).toContain('PRIVATE_BENCHMARK_RECORDED 1/2');
             for (const mutate of [
                 x => { x.stats.skipped = 1; },
                 x => { x.suites[0].specs[0].tests[0].results[0].stdout[1].text = cache.replace('"warmPersistedPrivateTakeWithWords":true','"warmPersistedPrivateTakeWithWords":false'); }, x => { x.suites[0].specs.pop(); },

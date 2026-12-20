@@ -11,7 +11,7 @@ import {
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
-    bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleWithin, instanceTrace, requestLogin,
+    bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
 } from '../live/helpers/rwtOneInstance';
 import { admittedInstance, observeOwnedExpiryRefusals } from '../live/helpers/rwtTrialRefusalBrowser';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
@@ -458,5 +458,34 @@ describe('pins against the product', () => {
         const sequence = read('tools/cloud-test/nightly/regression-sequence.cjs');
         expect(sequence).toContain(`'${ONE_INSTANCE_SUITE}': ['J6']`);
         expect(sequence).toContain(`key: '${ONE_INSTANCE_META_KEY}', value: '${STRICT_ENFORCED}'`);
+    });
+});
+
+describe('G0 trace drain', () => {
+    const testClock = () => {
+        let time = 0;
+        const sleeps: number[] = [];
+        return { now: () => time, sleeps, pause: async (ms: number) => { time += ms; sleeps.push(ms); } };
+    };
+    it('does not wait for an already complete trace', async () => {
+        const { now, sleeps, pause } = testClock();
+        expect(await settleG0Trace(() => false, 100, now, pause)).toBe(true);
+        expect(sleeps).toEqual([]);
+    });
+    it('drains an unanswered request and its body, including work arriving during the drain', async () => {
+        const { now, pause } = testClock();
+        const pending = () => now() < 50 || (now() >= 25 && now() < 75) || (now() >= 50 && now() < 125);
+        expect(await settleG0Trace(pending, 150, now, pause)).toBe(true);
+        expect(now()).toBe(125);
+    });
+    it('does not extend its deadline for a request that does not settle', async () => {
+        const { now, sleeps, pause } = testClock();
+        expect(await settleG0Trace(() => true, 60, now, pause)).toBe(false);
+        expect(sleeps).toEqual([25, 25, 10]);
+    });
+    it('refuses a clock overshoot even when the final request then appears settled', async () => {
+        let time = 0;
+        expect(await settleG0Trace(() => time < 65, 60, () => time, async ms => { time += ms + 50; })).toBe(false);
+        expect(time).toBe(75);
     });
 });

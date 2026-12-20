@@ -56,7 +56,7 @@ import {
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
     REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
-    type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleWithin, requestHandoffTarget, requestLogin,
+    type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleG0Trace, settleWithin, requestHandoffTarget, requestLogin,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
@@ -504,7 +504,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     const waits = new Set<G0Wait>();
     // J6 G0 (Sam, 12-18): every instance call tab A SENT while tracing, until its answer or failure arrives. A call still
     // unanswered at G0 makes the capture incomplete; the set is bounded by the same cap (beyond it, also incomplete).
-    const unanswered = new Set<Request>();
+    const unanswered = new Map<Request, InstanceCall['op']>();
     const order = (slot: { op: InstanceCall['op']; login: string | null; read?: RpcRead }) => {
         if (!tracing) return;
         if (log.ordered.length >= G0_ORDER_CAP) { overflowed = true; return; }
@@ -555,9 +555,10 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         const at = path.indexOf('/auth/v1/');
         const apikey = request.headers()['apikey'];
         if (at >= 0 && apikey) log.auth = { base: new URL(request.url()).origin + path.slice(0, at), apikey };
-        if (tracing && bucket(request.url())) {
+        const into = bucket(request.url());
+        if (tracing && into) {
             if (unanswered.size >= G0_ORDER_CAP) overflowed = true;
-            else unanswered.add(request);
+            else unanswered.set(request, opOf(into));
         }
     });
     page.on('requestfailed', (request) => {
@@ -572,7 +573,22 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     return {
         opens: log.opens, renews: log.renews, closes: log.closes, logouts: log.logouts, refreshes: log.refreshes,
         auth: () => log.auth,
-        settle: async () => { if (!await settleWithin(log.pending)) waits.add('g0-settle-timeout'); },
+        settle: async () => {
+            const settled = tracing
+                ? await settleG0Trace(() => unanswered.size > 0 || log.ordered.some(c => c.read === undefined))
+                : await settleWithin(log.pending);
+            if (!settled) waits.add('g0-settle-timeout');
+        },
+        traceGaps: () => {
+            const unansweredByOp = { open: 0, renew: 0, close: 0, release: 0, handoff: 0 };
+            for (const op of unanswered.values()) unansweredByOp[op]++;
+            return {
+                g0TraceOverflow: overflowed, g0UnreadBodies: log.ordered.filter(c => c.read === undefined).length,
+                g0UnansweredOpen: unansweredByOp.open, g0UnansweredRenew: unansweredByOp.renew,
+                g0UnansweredClose: unansweredByOp.close, g0UnansweredRelease: unansweredByOp.release,
+                g0UnansweredHandoff: unansweredByOp.handoff,
+            };
+        },
         waits,
         /** Tab A's G0 only: every answered call in arrival order (logins and instances stay in memory, never published). */
         calls: (): InstanceCall[] => log.ordered.flatMap((c) => (c.read ? [{ op: c.op, read: c.read, login: c.login }] : [])),
@@ -580,7 +596,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
          * The capture holds every call since the page opened: none dropped at the cap, none sent but still unanswered (an
          * open/release/handoff in flight at G0's decision), and every answer's body read.
          */
-        traceComplete: (): boolean => tracing && !overflowed && unanswered.size === 0 && log.ordered.every((c) => c.read !== undefined),
+        traceComplete: (): boolean => tracing && !overflowed && !waits.has('g0-settle-timeout') && unanswered.size === 0 && log.ordered.every((c) => c.read !== undefined),
         /** After G0: stop capturing and drop the held logins, instances and in-flight requests from memory. */
         endTrace: (): void => { tracing = false; log.ordered.length = 0; unanswered.clear(); },
         latestOpen: (): RpcRead | null => newestOpen(answeredOpens, failedOpens),
@@ -1322,7 +1338,9 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             receipt.meta[ONE_INSTANCE_META_KEY] = g0.mode;
             // On a non-passing G0 only, the capped content-free trace of A's calls, and on FAIL its one fixed class.
             receipt.row('one-instance enforcement is on for this run', g0.status, g0.detail, { mode: g0.mode, opensSeenA: rpcA.opens.length,
-                admittedBy: g0.admittedBy, ...proof, ...(rpcA.waits.size ? { g0Wait: [...rpcA.waits][0] } : {}) });
+                admittedBy: g0.admittedBy, ...proof,
+                ...(g0.status !== 'PASS' && !rpcA.traceComplete() ? rpcA.traceGaps() : {}),
+                ...(rpcA.waits.size ? { g0Wait: [...rpcA.waits][0] } : {}) });
             rpcA.endTrace();
             if (g0.mode !== 'STRICT_ENFORCED') return; // OFF or unverified: the strict rule cannot be judged; the runner HOLDs J6.
 
