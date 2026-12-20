@@ -170,7 +170,11 @@ describe('bindReadbackJourneys: the J4.a retrySave binding', () => {
             subjectJourneyId: 'j-1', subjectAttemptId: 'att-1', receiptPath: 'retry_full_save', ...over });
         expect(retryReceiptEnvelopeJourney([began, r('j-1')], 0, 1)).toBe('same-journey');
         expect(retryReceiptEnvelopeJourney([began, r('j-2')], 0, 1)).toBe('other-journey');
-        expect(retryReceiptEnvelopeJourney([began, r(undefined)], 0, 1)).toBe('other-journey');
+        // Sam (6cd2a664): a missing or blank envelope journey is unresolved, never inferred to be another journey.
+        expect(retryReceiptEnvelopeJourney([began, r(undefined)], 0, 1)).toBe('envelope-unknown');
+        expect(retryReceiptEnvelopeJourney([began, r('  ')], 0, 1)).toBe('envelope-unknown');
+        expect(retryReceiptEnvelopeJourney([began, r('j-1'), r(undefined)], 0, 1)).toBe('envelope-unknown');
+        expect(retryReceiptEnvelopeJourney([began, r('j-2'), r('')], 0, 1)).toBe('envelope-unknown');
         expect(retryReceiptEnvelopeJourney([began, r('j-1'), r('j-2')], 0, 1)).toBe('mixed');
         // Receipts naming another take, another boot, or sent before the retry are not this take's.
         expect(retryReceiptEnvelopeJourney([began, r('j-1', { subjectAttemptId: 'att-2' }), r('j-1', { bootId: 'b-2' })], 0, 1)).toBe('none');

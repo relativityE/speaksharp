@@ -213,6 +213,9 @@ function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage
 const fixture = loadRwtFixture(OPEN_MIC_FIXTURE_KEY);
 // J1.b (PO 2026-12-20 condition 2): the review's repeat take C hears the scripted filler-free repeat, checksum-gated like A's.
 const repeatFixture = loadRwtFixture('open_mic_repeat_tts');
+/** J1.b D2: the scripted repeat recording C plays, as the coaching collector names it (synthetic, pinned). */
+const repeatCoachingFixture = { key: repeatFixture.key, kind: repeatFixture.entry.kind,
+    sha256: repeatFixture.entry.kind === 'synthetic' ? repeatFixture.entry.sha256 : undefined };
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 const admin = SUPABASE_URL && SERVICE_ROLE
@@ -1159,9 +1162,14 @@ test.describe('RWT — Open Mic first session @live', () => {
                 let repeatArmed = false;
                 let sourcesAtArm: string[] | null = null;
                 let saveTakeEnd = -1;
+                // Sam (6cd2a664): C alone is bound to the scripted repeat recording, and only once its source is proven; A and B keep
+                // A's recording; any other session has no proven audio (HOLD). Never "every take but A".
+                let repeatAudioProof: ReturnType<typeof repeatAudioOf> = 'unknown';
                 coachingCapture = createCoachingTakeCapture({
                     page, admin: admin as never, tap: generations,
                     fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.kind === 'synthetic' ? fixture.entry.sha256 : undefined },
+                    exactRepeat: { fixture: repeatCoachingFixture, sessionId: () => repeatTakeId, sourceProven: () => repeatAudioProof === 'fixture',
+                        firstAudio: () => [persistedId, interruptedId] },
                     suiteId: SUITE, product: 'open_mic', userId: capturedUid,
                 });
                 // Witness A while its saved inputs still exist. B is observed passively during the unchanged rapid
@@ -1214,6 +1222,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // J1.b condition 2: C's audio, from the acquisition counter's own source log between arm and disarm.
                 const served = repeatArmed && sourcesAtArm ? await disarmRepeatMicSource(page) : null;
                 const repeatAudio = repeatArmed && sourcesAtArm ? repeatAudioOf(sourcesAtArm, await micAcquisitionSources(page), served) : 'unknown';
+                repeatAudioProof = repeatAudio;
                 // C: the repeat take's own persisted id, a NEW session (not A, not B), read once C's save lands.
                 repeatTakeId = again.stopped && interruptedId
                     ? await page.waitForFunction(([a, b]) => {
@@ -1235,7 +1244,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     before: retentionBefore, completions: completions.exchanges(), after: retentionAfter });
                 completions.dispose();
                 receipt.row(RETENTION_ROW, retention.verdict,
-                    retention.verdict === 'PASS' ? 'the save take was retained after its own save and before the repeat\'s save began, and expired on the first read after the repeat\'s save was acknowledged: newest-only retention as designed'
+                    retention.verdict === 'PASS' ? 'the save take was retained after its own save and before the repeat\'s save began, and expired on this witness\'s own first read after the repeat\'s save was acknowledged (other readers may read in between): newest-only retention as designed'
                         : retention.verdict === 'FAIL' ? (retention.reason === 'deleted-before-successor-save'
                             ? 'the save take was already expired before the repeat\'s save began, losing a take the user still had'
                             : 'the save take was still retained after the repeat\'s save was acknowledged')
@@ -1341,6 +1350,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 await coachingPromptBindingRow({
                     receipt, page, admin: admin as never, exchanges: generations.exchanges,
                     fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.kind === 'synthetic' ? fixture.entry.sha256 : undefined },
+                    repeatFixture: repeatCoachingFixture,
                     suiteId: SUITE, product: 'open_mic', userId: capturedUid, firstSessionId: persistedId, repeatSessionId: repeatTakeId,
                     firstRendered: persistedId ? renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId) : null,
                     releaseSha: expectedReleaseSha(), outputDirs: [testInfo.outputDir, testInfo.project.outputDir],

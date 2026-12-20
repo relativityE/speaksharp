@@ -285,10 +285,12 @@ async function loadParentOps(repoRoot) {
     return tsImport(require('node:url').pathToFileURL(path.join(repoRoot, OPS_SCRIPT)).href, __filename);
 }
 
-function readbackSession({ run, sleep, repoRoot, baseEnv, held = [] }) {
+function readbackSession({ run, sleep, repoRoot, baseEnv, held = [], clock = Date.now }) {
     let waited = false;
     let unconfirmed = false;
-    return async function readback(release, journeyId, extraEnv) {
+    // Sam (6cd2a664): the host-clock time the FIRST bound readback query process actually starts, after the ingestion wait.
+    let firstQueryAt = null;
+    const readback = async function readback(release, journeyId, extraEnv) {
         if (unconfirmed) return UNCONFIRMED;
         if (!waited) { waited = true; await sleep(INGESTION_WAIT_MS); }
         let last = { status: null, stdout: '' };
@@ -296,6 +298,7 @@ function readbackSession({ run, sleep, repoRoot, baseEnv, held = [] }) {
             const env = { ...baseEnv, ...extraEnv };
             // A held credential in the readback's env: nothing is started, and the answer is not final (HOLD).
             if (carriesHeld(env, held)) return { status: null, stdout: '' };
+            if (firstQueryAt === null) { const t = clock(); firstQueryAt = Number.isSafeInteger(t) ? t : null; }
             try { last = await run('pnpm', readbackArgs(release, journeyId), { env, cwd: repoRoot, timeout: READBACK_TIMEOUT_MS }); }
             catch { last = null; }
             if (last?.drained !== true) { unconfirmed = true; return UNCONFIRMED; }
@@ -305,6 +308,8 @@ function readbackSession({ run, sleep, repoRoot, baseEnv, held = [] }) {
         }
         return last;
     };
+    readback.firstQueryAt = () => firstQueryAt;
+    return readback;
 }
 
 /** Exactly one prefixed JSON line, or null. */
@@ -363,8 +368,10 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
     startOps = startParentOps, readAdmission = undefined } = {}) {
     const held = heldValues(heldEnv);
     if (!listUsers && admin?.auth?.admin && typeof admin.auth.admin.listUsers === 'function') listUsers = (args) => admin.auth.admin.listUsers(args);
-    const readback = readbackSession({ run, sleep, repoRoot, baseEnv, held });
+    const readback = readbackSession({ run, sleep, repoRoot, baseEnv, held, clock });
     const adapters = {
+        /** Diagnostic only: when the first bound readback query started (null before one starts). Never read by a verdict. */
+        firstReadbackQueryAt: () => readback.firstQueryAt(),
         /**
          * Where the spec writes its receipt: Playwright runs with `cwd: repoRoot` and the receipt writer resolves `test-results/rwt`
          * against its working directory. The entry admits a run only when its run directory is this one (Codex on 4a5d718a).

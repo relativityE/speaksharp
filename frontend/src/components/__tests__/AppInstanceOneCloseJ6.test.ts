@@ -94,6 +94,46 @@ describe('J6: one close per sign-out', () => {
         expect(closes(`doc-direct-${answer}`) + 1).toBe(total);
     });
 
+    // Sam (6cd2a664): only an exact, timely, affirmative answer counts. Every malformed or non-OK direct answer keeps the fallback.
+    it.each([
+        ['500 with body true', () => new Response('true', { status: 500 })],
+        ['409 with body true', () => new Response('true', { status: 409 })],
+        ['200 with a string "true"', () => new Response('"true"', { status: 200 })],
+        ['200 with 1', () => new Response('1', { status: 200 })],
+        ['200 with an object', () => new Response('{"ok":true}', { status: 200 })],
+        ['200 with malformed JSON', () => new Response('tru', { status: 200 })],
+        ['200 with an empty body', () => new Response('', { status: 200 })],
+        ['204 with no body', () => new Response(null, { status: 204 })],
+    ] as const)('direct close: a %s is not a confirmation, so the lease release still follows', async (label, answer) => {
+        vi.useFakeTimers();
+        const { rpc, closes } = recordingRpc();
+        const client = {};
+        const send = vi.fn(async () => answer());
+        registerExactInstanceClose(client, 'https://project.example', 'anon', send as unknown as typeof fetch);
+        const instance = `doc-direct-${label.replace(/[^a-z0-9]+/gi, '-')}`;
+        const lease = await admitted(rpc, instance);
+        await closeActiveAppInstance(rpc, { client, bearer: 'token' });
+        lease.stop();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(closes(instance)).toBe(1);
+    });
+
+    it('direct close: a rejected request (network failure) is not a confirmation, and sign-out still settles', async () => {
+        vi.useFakeTimers();
+        const { rpc, closes } = recordingRpc();
+        const client = {};
+        const send = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+        registerExactInstanceClose(client, 'https://project.example', 'anon', send as unknown as typeof fetch);
+        const lease = await admitted(rpc, 'doc-direct-rejected');
+        const signOut = closeActiveAppInstance(rpc, { client, bearer: 'token' });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(signOut).resolves.toBeUndefined();
+        lease.stop();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(closes('doc-direct-rejected')).toBe(1);
+    });
+
     it('a confirmation that lands AFTER the 1 s bound never suppresses the fallback (Sam: late success)', async () => {
         vi.useFakeTimers();
         const { rpc, closes } = recordingRpc('late');

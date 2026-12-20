@@ -75,6 +75,9 @@ export function retentionSuccessionVerdict(i: RetentionSuccessionInput): Retenti
         residue: i.after?.kind === 'expired-with-residue' ? i.after.residue : i.before?.kind === 'expired-with-residue' ? i.before.residue : null,
         successorAcknowledged: acked !== null, beforePrecedesSuccessorSave: i.before && firstRequest !== null ? i.before.at < firstRequest : null,
         afterFollowsAck: i.after && acked ? i.after.at > acked.respondedAt! : null,
+        // Sam (6cd2a664): these are THIS witness's own bound reads. Other readers (the passive coaching collector) may read the
+        // same row in between, so no claim is made that `after` is the first server read of all.
+        readOrder: 'retention-witness-own-reads' as const,
     };
     const v = (verdict: RetentionVerdict['verdict'], reason: string): RetentionVerdict => ({ verdict, reason, evidence });
     if (!i.predecessorId || !successor) return v('HOLD', 'takes-not-identified');
@@ -83,7 +86,11 @@ export function retentionSuccessionVerdict(i: RetentionSuccessionInput): Retenti
     if (!i.before || i.before.kind === 'unreadable') return v('HOLD', 'before-unreadable');
     if (i.before.kind === 'identity-contradiction') return v('HOLD', 'before-identity-mismatch');
     if (firstRequest !== null && !(i.before.at < firstRequest)) return v('HOLD', 'before-not-before-successor-save');
-    if (i.before.kind === 'expired' || i.before.kind === 'expired-with-residue') return v('FAIL', 'deleted-before-successor-save');
+    // Sam (6cd2a664): early deletion is a FAIL only on COMPLETE known save order: C's own save request observed, and the
+    // before read resolved ahead of it. With no observed save request the order is unknown, so an expired read HOLDs.
+    if (i.before.kind === 'expired' || i.before.kind === 'expired-with-residue') {
+        return firstRequest === null ? v('HOLD', 'save-order-unknown') : v('FAIL', 'deleted-before-successor-save');
+    }
     if (i.before.kind !== 'present') return v('HOLD', 'before-inconsistent');
     // Acknowledgement: C's own successful completion response, the same id the page persisted.
     if (!acked) return v('HOLD', own.length ? 'successor-save-unconfirmed' : 'successor-save-not-observed');

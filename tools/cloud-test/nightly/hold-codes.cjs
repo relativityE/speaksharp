@@ -9,7 +9,7 @@ const SUITES=new Set(['open-mic-first-session','focus-points-session','focus-poi
 const UNLISTED='reason-unlisted';
 const set=list=>new Set(list);
 const TAKE=set(['private_evidence_destination_not_configured','private_evidence_destination_not_absolute',
-    'private_evidence_destination_inside_forbidden_tree','collector_synthetic_only','capture_disposed','saved_take_not_witnessed',
+    'private_evidence_destination_inside_forbidden_tree','collector_synthetic_only','take_fixture_unproven','capture_disposed','saved_take_not_witnessed',
     'saved_take_identity_unavailable','saved_evidence_read_timeout','saved_evidence_query_error','shown_witness_after_hold_window',
     'no_successful_generation_observed','saved_prompt_inputs_unavailable','server_authority_readback_unavailable','rendered_pair_unavailable',
     'saved_inputs_query_error','saved_inputs_missing','saved_inputs_expired','saved_inputs_malformed']);
@@ -44,7 +44,7 @@ const SCRIPTED=set(['repeat-audio-device','repeat-audio-mixed','repeat-audio-non
 const RETENTION=set(['takes-not-identified','successor-is-predecessor','before-unreadable','before-identity-mismatch',
     'before-not-before-successor-save','deleted-before-successor-save','before-inconsistent','successor-save-unconfirmed',
     'successor-save-not-observed','after-unreadable','after-identity-mismatch','after-not-after-ack','retained-after-successor-save',
-    'after-inconsistent','residue-after-expiry']);
+    'after-inconsistent','residue-after-expiry','save-order-unknown']);
 const {READBACK_HOLD_CAUSES}=require('./j8-receipt-mapping.cjs');
 /** The readback settles this row, so its reasons come from the readback's own verdict file, not from the receipt. */
 const RECEIVED='journey telemetry received',RECEIVED_CODES=set([...READBACK_HOLD_CAUSES,'readback-result-missing','readback-binding-missing']);

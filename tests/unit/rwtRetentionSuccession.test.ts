@@ -35,6 +35,20 @@ describe('retentionSuccessionVerdict (condition 1)', () => {
         expect(retentionSuccessionVerdict({ ...base, after: residue(300) })).toMatchObject({ verdict: 'FAIL', reason: 'residue-after-expiry', evidence: { residue: 'coaching' } });
         expect(retentionSuccessionVerdict({ ...base, before: residue(100) })).toMatchObject({ verdict: 'FAIL', reason: 'deleted-before-successor-save' });
     });
+    it('Sam (6cd2a664): early deletion FAILs only on complete known save order; with no observed successor save it HOLDs', () => {
+        const residue = (at: number) => ({ at, kind: 'expired-with-residue' as const, residue: 'inputs' as const });
+        for (const before of [expired(100), residue(100)]) {
+            expect(retentionSuccessionVerdict({ ...base, before, completions: [] })).toMatchObject({ verdict: 'HOLD', reason: 'save-order-unknown' });
+            // Another session's save POST is not C's: still unknown order.
+            expect(retentionSuccessionVerdict({ ...base, before, completions: [save({ sessionId: B })] })).toMatchObject({ verdict: 'HOLD', reason: 'save-order-unknown' });
+            // An expired read that resolved AFTER C's save request began is not early: HOLD, never FAIL.
+            expect(retentionSuccessionVerdict({ ...base, before: { ...before, at: 250 } })).toMatchObject({ verdict: 'HOLD', reason: 'before-not-before-successor-save' });
+        }
+    });
+    it('Sam (6cd2a664): the reads are this witness\'s own, and the evidence says so (no all-reader firstness claim)', () => {
+        expect(retentionSuccessionVerdict(base).evidence).toMatchObject({ readOrder: 'retention-witness-own-reads' });
+        expect(retentionSuccessionVerdict({ ...base, before: null }).evidence).toMatchObject({ readOrder: 'retention-witness-own-reads' });
+    });
     it('HOLD: the successor save is not proven (no POST, a failed response, no response)', () => {
         expect(retentionSuccessionVerdict({ ...base, completions: [] }).reason).toBe('successor-save-not-observed');
         expect(retentionSuccessionVerdict({ ...base, completions: [save({ httpStatus: 500 })] }).reason).toBe('successor-save-unconfirmed');

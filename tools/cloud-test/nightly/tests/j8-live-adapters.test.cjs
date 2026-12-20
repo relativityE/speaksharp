@@ -54,6 +54,30 @@ describe('J8 live adapters', () => {
         expect(c.cwd).toBe('/repo');
     });
 
+    it('Sam (6cd2a664): the first readback query time is sampled AFTER the ingestion wait, at the first bound query, once', async () => {
+        let t = 1_000;
+        const order = [];
+        const answers = [{ status: 0, stdout: evidenceLine({ verdict: 'QUALIFIED' }) }, { status: 0, stdout: evidenceLine({ verdict: 'QUALIFIED' }) }];
+        const run = () => { order.push(['query', t]); return { drained: true, ...answers.shift() }; };
+        const adapters = live.j8LiveAdapters({ repoRoot: '/repo', baseEnv: {}, run, clock: () => t,
+            sleep: async (ms) => { order.push(['wait', ms]); t += ms; }, startOps: async () => ({ url: 'http://127.0.0.1:1/op', stop: async () => {} }),
+            readAdmission: () => '{}', opsAdmin: OPS_ADMIN });
+        expect(adapters.firstReadbackQueryAt()).toBe(null);
+        await adapters.qualify(qualifyArgs());
+        expect(order).toEqual([['wait', live.INGESTION_WAIT_MS], ['query', 1_000 + live.INGESTION_WAIT_MS]]);
+        expect(adapters.firstReadbackQueryAt()).toBe(1_000 + live.INGESTION_WAIT_MS);
+        t += 50_000;
+        await adapters.qualify(qualifyArgs());
+        expect(adapters.firstReadbackQueryAt()).toBe(1_000 + live.INGESTION_WAIT_MS);
+    });
+
+    it('NEGATIVE (6cd2a664): a readback that never starts a query (held credential) leaves the first query time unknown', async () => {
+        const h = harness([], { heldEnv: { HELD: 'secret-value' }, baseEnv: { HELD: 'secret-value' } });
+        await h.adapters.qualify(qualifyArgs());
+        expect(h.calls.length).toBe(0);
+        expect(h.adapters.firstReadbackQueryAt()).toBe(null);
+    });
+
     it('PO 12-20: a held readback names its missing part by a fixed cause from its own bound line; anything else names none', async () => {
         const held = (o) => ({ status: 1, stdout: evidenceLine({ verdict: 'HOLD', missing: [], stage_reasons: [], ...o }) });
         for (const [answer, cause] of [

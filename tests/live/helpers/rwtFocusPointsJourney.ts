@@ -576,7 +576,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         steps.report(receipt);
         // J3.b evidence only (Sam, Dec 20): what this run observed for the interrupted take's coaching request. No verdict.
         if (repeatWindow) {
-            const seen = interruptedCoachingRequestOrigin(tap.events, repeatWindow[0], tap.undecodable === 0 && tap.blindBeacons === 0,
+            const seen = interruptedCoachingRequestOrigin(tap.events, repeatWindow, tap.undecodable === 0 && tap.blindBeacons === 0,
                 repeatSentFrom === null ? null : generations.sentLog.slice(repeatSentFrom),
                 repeatSessionId === null ? null : generations.exchanges
                     .filter((x) => x.sent.sessionId === repeatSessionId && typeof x.status === 'number' && x.status >= 200 && x.status < 300)

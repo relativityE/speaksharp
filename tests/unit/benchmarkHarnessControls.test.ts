@@ -98,7 +98,7 @@ vi.mock('@playwright/test', () => {
 
 // Transcript-surface helpers are exercised in benchmarkHarnessSurface.test.tsx, which mounts the REAL
 // SessionDuringState rather than hand-written markup. This file covers the mic/recorder controls.
-const { preparePrivateModelIfPrompted, expectMicControlForState, expectBenchmarkRecordingStarted, stopBenchmarkRecording, startBenchmarkRecording, assertPreStartMode, pressCaptureControl } =
+const { preparePrivateModelIfPrompted, PrivateModelReadinessError, expectMicControlForState, expectBenchmarkRecordingStarted, stopBenchmarkRecording, startBenchmarkRecording, assertPreStartMode, pressCaptureControl } =
     await import('../live/helpers/benchmark-utils');
 
 interface FakeLocator {
@@ -377,6 +377,23 @@ describe('acquisition drives the state-specific CTA', () => {
         document.body.innerHTML = `<button data-testid="${RETIRED_COMBINED_CONTROL}">c</button>`;
         await expect(preparePrivateModelIfPrompted(page, 5_000)).rejects.toThrow(/CTA_NOT_RENDERED/);
         expect(clicked, 'nothing may be clicked when the real CTA is absent').toEqual([]);
+    });
+
+    it('Sam (6cd2a664): a model still loading after the CTA when the bounded wait ends is the typed setup-deadline', async () => {
+        renderState('download-required');
+        onDownloadClick = 'loading';
+        const error = await preparePrivateModelIfPrompted(page, 400).then(() => null, (e: unknown) => e);
+        expect(error).toBeInstanceOf(PrivateModelReadinessError);
+        expect((error as PrivateModelReadinessError).code).toBe('setup-deadline');
+        // Both classifiers map this typed code: rwtPrivateModelStop.test.ts (journey wrapper and Private proof stop).
+        expect(clicked.filter((c) => c.includes(MIC_CONTROL_BY_STATUS['download-required']))).toHaveLength(1);
+    });
+
+    it('CONTROL (6cd2a664): a terminal failure after the CTA stays a product FAIL, not the deadline', async () => {
+        renderState('download-required');
+        onDownloadClick = 'init-failed';
+        const error = await preparePrivateModelIfPrompted(page, 400).then(() => null, (e: unknown) => e);
+        expect((error as PrivateModelReadinessError).code).toBe('model-init-failed');
     });
 
     it('a CTA that does not move the state FAILS — the "button does nothing" outcome', async () => {

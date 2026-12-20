@@ -768,11 +768,19 @@ export async function preparePrivateModelIfPrompted(page: Page, timeout = 600_00
     await logBenchmarkPhase(page, `SETUP_MODEL_STATE_AFTER_CTA_${String(afterClick).toUpperCase()}`);
 
     // Now wait for acquisition to COMPLETE (or fail with a named state) within the full budget.
+    // Sam (6cd2a664): a model still loading when this bounded wait ends is the setup DEADLINE (a typed HOLD), never a
+    // generic assertion that a wrapper would report as a product failure. Only a terminal failure state is a product FAIL.
+    const TERMINAL = ['ready', 'init-failed', 'error'];
+    let terminalWait: unknown = null;
     await expect(async () => {
         const status = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
-        expect(['ready', 'init-failed', 'error'], `terminal model state (got ${String(status)})`)
-            .toContain(String(status));
-    }).toPass({ timeout: remaining(), intervals: [1_000, 2_000, 5_000] });
+        expect(TERMINAL, `terminal model state (got ${String(status)})`).toContain(String(status));
+    }).toPass({ timeout: remaining(), intervals: [1_000, 2_000, 5_000] }).catch((error: unknown) => { terminalWait = error; });
+    if (terminalWait !== null) {
+        const stuck = await page.evaluate(() => document.documentElement.getAttribute('data-model-status')).catch(() => undefined);
+        if (stuck !== undefined && !TERMINAL.includes(String(stuck))) throw new PrivateModelReadinessError('setup-deadline');
+        throw terminalWait;
+    }
 
     const finalStatus = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
     if (finalStatus === 'init-failed' || finalStatus === 'error') throw new PrivateModelReadinessError('model-init-failed');

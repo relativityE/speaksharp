@@ -67,10 +67,10 @@ function validBrowserDiagnostic(file, { release, runnerAttempt }) {
 }
 
 // #2262 review item 5: seconds from the last 2xx analytics send to the start of the analytics query, as a closed bucket only.
-const SEND_TO_QUERY = Object.freeze(['under-30s', '30-60s', '60-120s', '120-300s', '300s-plus', 'unknown']);
-function sendToQueryBucket(lastSend, queryStartedAt) {
-    if (!Number.isSafeInteger(lastSend) || !Number.isSafeInteger(queryStartedAt) || queryStartedAt < lastSend) return 'unknown';
-    const s = (queryStartedAt - lastSend) / 1000;
+const SEND_TO_FIRST_READBACK_QUERY = Object.freeze(['under-30s', '30-60s', '60-120s', '120-300s', '300s-plus', 'unknown']);
+function sendToFirstReadbackQueryBucket(lastSend, firstReadbackQueryAt) {
+    if (!Number.isSafeInteger(lastSend) || !Number.isSafeInteger(firstReadbackQueryAt) || firstReadbackQueryAt < lastSend) return 'unknown';
+    const s = (firstReadbackQueryAt - lastSend) / 1000;
     return s < 30 ? 'under-30s' : s < 60 ? '30-60s' : s < 120 ? '60-120s' : s < 300 ? '120-300s' : '300s-plus';
 }
 
@@ -123,7 +123,7 @@ function telemetryDiagnostic(browser, readback, timing) {
     }
     const out = { attempted: 'unknown', blindBeaconsRun: browser ? browser.blindBeaconsRun : 'not-written', legs };
     // Only when the runner passes its query start: the bucket, never either timestamp.
-    if (timing && Object.hasOwn(timing, 'queryStartedAt')) out.sendToQuery = sendToQueryBucket(browser?.lastSend2xxAt ?? null, timing.queryStartedAt);
+    if (timing && Object.hasOwn(timing, 'firstReadbackQueryAt')) out.sendToFirstReadbackQuery = sendToFirstReadbackQueryBucket(browser?.lastSend2xxAt ?? null, timing.firstReadbackQueryAt);
     return out;
 }
 
@@ -134,10 +134,10 @@ function projectTelemetryEnvelope(payload, expected) {
         || expected.attempt !== 1 || !/^[a-f0-9]{40}$/.test(expected.release)
         || payload.runId !== expected.runId || payload.attempt !== expected.attempt || payload.release !== expected.release) return null;
     const d = payload.diagnostic;
-    // #2262 review item 5: `sendToQuery` is optional and, when present, one word of the closed bucket set.
-    const timed = plain(d) && Object.hasOwn(d, 'sendToQuery');
-    if (timed && !SEND_TO_QUERY.includes(d.sendToQuery)) return null;
-    if (!exactKeys(d, ['attempted', 'blindBeaconsRun', 'legs', ...(timed ? ['sendToQuery'] : [])]) || d.attempted !== 'unknown'
+    // #2262 review item 5: `sendToFirstReadbackQuery` is optional and, when present, one word of the closed bucket set.
+    const timed = plain(d) && Object.hasOwn(d, 'sendToFirstReadbackQuery');
+    if (timed && !SEND_TO_FIRST_READBACK_QUERY.includes(d.sendToFirstReadbackQuery)) return null;
+    if (!exactKeys(d, ['attempted', 'blindBeaconsRun', 'legs', ...(timed ? ['sendToFirstReadbackQuery'] : [])]) || d.attempted !== 'unknown'
         || (d.blindBeaconsRun !== 'not-written' && !count(d.blindBeaconsRun)) || !exactKeys(d.legs, LEGS)) return null;
     const legs = {};
     for (const leg of LEGS) {
@@ -150,7 +150,7 @@ function projectTelemetryEnvelope(payload, expected) {
         legs[leg] = { browser, readback };
     }
     return { runId: expected.runId, attempt: expected.attempt, release: expected.release,
-        diagnostic: { attempted: 'unknown', blindBeaconsRun: d.blindBeaconsRun, legs, ...(timed ? { sendToQuery: d.sendToQuery } : {}) } };
+        diagnostic: { attempted: 'unknown', blindBeaconsRun: d.blindBeaconsRun, legs, ...(timed ? { sendToFirstReadbackQuery: d.sendToFirstReadbackQuery } : {}) } };
 }
 
 function parseTelemetryLine(stdout, expected) {
@@ -161,6 +161,6 @@ function parseTelemetryLine(stdout, expected) {
 }
 module.exports = {
     parseTelemetryLine, projectTelemetryEnvelope,
-    COUNT_CAP, FAMILIES, FEEDBACK_KEYS, FILE_NAME, LEGS, LINE_PREFIX, SEND_TO_QUERY, sendToQueryBucket,
+    COUNT_CAP, FAMILIES, FEEDBACK_KEYS, FILE_NAME, LEGS, LINE_PREFIX, SEND_TO_FIRST_READBACK_QUERY, sendToFirstReadbackQueryBucket,
     readBrowserDiagnostic, readbackFamilyStates, telemetryDiagnostic, validBrowserDiagnostic,
 };

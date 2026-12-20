@@ -9,6 +9,7 @@ import { PrivateModelReadinessError } from '../live/helpers/benchmark-utils';
 import {
     JOURNEY_STOPPED_ROW, PRIVATE_MODEL_STOP_REASONS, RwtJourneyStopped, stopOnPrivateModelStartFailure,
 } from '../live/helpers/rwtJourney';
+import { privateProofStop } from '../helpers/longformCredentials';
 
 type Row = { step: string; verdict: string; detail: string; evidence?: Record<string, unknown> };
 const fakeReceipt = () => {
@@ -47,5 +48,16 @@ describe('stopOnPrivateModelStartFailure', () => {
         await expect(stopOnPrivateModelStartFailure(receipt, 's', async () => { throw unknownCode; })).rejects.toBe(unknownCode);
         await expect(stopOnPrivateModelStartFailure(receipt, 's', async () => ({ recordingAlreadyStarted: true }))).resolves.toEqual({ recordingAlreadyStarted: true });
         expect(rows).toEqual([]);
+    });
+    it('Sam (6cd2a664): the post-click loading-forever deadline is a HOLD in both classifiers, a terminal failure a FAIL', async () => {
+        const deadline = new PrivateModelReadinessError('setup-deadline');
+        expect(privateProofStop('cache', deadline)).toBe('HOLD private benchmark: setup-deadline');
+        expect(privateProofStop('longform', deadline)).toBe('HOLD private benchmark: setup-deadline');
+        const { receipt, rows } = fakeReceipt();
+        await expect(stopOnPrivateModelStartFailure(receipt as never, 'model acquisition', async () => { throw deadline; }))
+            .rejects.toBeInstanceOf(RwtJourneyStopped);
+        expect(rows.map((r) => [r.step, r.verdict, r.evidence?.reason])).toEqual([[JOURNEY_STOPPED_ROW, 'HOLD', 'private-setup-deadline']]);
+        expect(privateProofStop('cache', new PrivateModelReadinessError('model-init-failed'))).toBe('FAIL private benchmark: cache/model-start-failed');
+        expect(privateProofStop('cache', new Error('generic playwright assertion'))).toBeNull();
     });
 });

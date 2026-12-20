@@ -81,14 +81,15 @@ const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim() 
 
 /**
  * @param events the whole analytics tap, in observation order
- * @param fromIndex the tap index where the interrupted take's window opens (before its own Start)
+ * @param takeWindow the repeat take's own BOUNDED window [open, close) (Sam, 6cd2a664): its one canary Start must be found
+ *   inside it, so a later take's Start can never stand in for it. Observation continues past `close` (late flushes).
  * @param captureComplete false when the tap could not read every analytics body (undecodable or blind): window-unproven
  * @param sent the coaching tap's send log from the same window start (null when it cannot be read)
  * @param answered request ids of the exact-session ANSWERED coaching exchanges (2xx), null when unreadable; [] when none
  */
 export function interruptedCoachingRequestOrigin(
     events: readonly OriginTapEvent[],
-    fromIndex: number | null,
+    takeWindow: readonly [number, number] | null,
     captureComplete: boolean,
     sent: readonly { readonly attemptId: string | null }[] | null,
     answered: readonly (string | null)[] | null = null,
@@ -96,11 +97,15 @@ export function interruptedCoachingRequestOrigin(
     const empty = { own: 0, other: 0, blank: 0, outOfScope: 0 };
     const http = httpWord(sent, null);
     const na = { requestCorrelation: 'not-applicable', ownOriginJourney: 'not-applicable' } as const;
-    if (fromIndex === null || !Number.isInteger(fromIndex) || fromIndex < 0 || fromIndex > events.length) {
+    const [open, close] = takeWindow ?? [NaN, NaN];
+    if (takeWindow === null || !Number.isInteger(open) || !Number.isInteger(close) || open < 0 || close < open || close > events.length) {
         return { origin: 'window-unproven', counts: empty, producerOrder: 'not-applicable', ownObservedAfterSave: 0, http, ...na };
     }
-    const windowed = events.slice(fromIndex);
-    const start = windowed.find((e) => e.event === 'session_started' && e.trafficType === 'canary');
+    const starts = events.slice(open, close).filter((e) => e.event === 'session_started' && e.trafficType === 'canary');
+    // More than one canary Start inside the take's own window is ambiguous: unproven, never the first one by precedence.
+    if (starts.length > 1) return { origin: 'window-unproven', counts: empty, producerOrder: 'not-applicable', ownObservedAfterSave: 0, http, ...na };
+    const windowed = events.slice(open);
+    const start = starts[0];
     if (!start || !nonBlank(start.attemptId) || !nonBlank(start.bootId) || !nonBlank(start.releaseSha)) {
         return { origin: 'take-unidentified', counts: empty, producerOrder: 'not-applicable', ownObservedAfterSave: 0, http, ...na };
     }
@@ -110,7 +115,8 @@ export function interruptedCoachingRequestOrigin(
         return { origin: 'window-unproven', counts: empty, producerOrder: 'not-applicable', ownObservedAfterSave: 0, http: takeHttp, ...na };
     }
     const requested = windowed.filter((e) => e.event === 'ai_coaching_lifecycle' && e.stage === 'requested');
-    const inScope = requested.filter((e) => e.bootId === start.bootId && e.releaseSha === start.releaseSha);
+    // In scope: the take's traffic class, boot and release (Sam, 6cd2a664). Anything else is counted apart, never own/other.
+    const inScope = requested.filter((e) => e.trafficType === 'canary' && e.bootId === start.bootId && e.releaseSha === start.releaseSha);
     const own = inScope.filter((e) => e.originAttemptId === take);
     const blank = inScope.filter((e) => !nonBlank(e.originAttemptId));
     const other = inScope.filter((e) => nonBlank(e.originAttemptId) && e.originAttemptId !== take);

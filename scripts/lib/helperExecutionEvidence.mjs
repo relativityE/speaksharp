@@ -378,6 +378,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtRepeatMicSource.ts',testFile:'tests/unit/rwtRetentionSuccession.test.ts',
   callables:["armRepeatMicSource","disarmRepeatMicSource","repeatAudioOf"],
 }, {
+  // J3.b (Sam): the interrupted repeat's coaching request origin, bounded to its own take window, through its own unit consumer.
+  helperFile:'tests/live/helpers/rwtInterruptedCoachingOrigin.ts',testFile:'tests/unit/rwtInterruptedCoachingOrigin.test.ts',
+  callables:["interruptedCoachingRequestOrigin"],
+}, {
   // J8 (PO option B): the per-family analytics diagnostic, pure counting over tap events, through its own unit consumer.
   helperFile:'tests/live/helpers/j8TelemetryDiagnostic.ts',testFile:'tests/unit/j8TelemetryDiagnostic.test.ts',
   callables:["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"],

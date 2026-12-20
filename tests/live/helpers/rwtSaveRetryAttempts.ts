@@ -297,7 +297,8 @@ export function retryReceiptSighting(events: readonly SightedEvent[], takeFrom: 
  * take go out under? `same-journey` (all under the take's journey), `other-journey` (all under another), `mixed`, `none` (no
  * receipt names the take) or `take-unidentified`. Closed words only; never a verdict.
  */
-export const RECEIPT_ENVELOPE_JOURNEYS = Object.freeze(['same-journey', 'other-journey', 'mixed', 'none', 'take-unidentified'] as const);
+// Sam (6cd2a664): a receipt whose envelope names no journey is `envelope-unknown`, never inferred to be another journey.
+export const RECEIPT_ENVELOPE_JOURNEYS = Object.freeze(['same-journey', 'other-journey', 'mixed', 'envelope-unknown', 'none', 'take-unidentified'] as const);
 export function retryReceiptEnvelopeJourney(events: readonly SightedEvent[], takeFrom: number, retryFrom: number): typeof RECEIPT_ENVELOPE_JOURNEYS[number] {
     const starts = events.slice(Math.max(0, takeFrom)).filter((e) => e.event === 'session_started');
     const take = starts.length === 1 ? starts[0] : null;
@@ -305,6 +306,7 @@ export function retryReceiptEnvelopeJourney(events: readonly SightedEvent[], tak
     const mine = events.slice(Math.max(0, retryFrom)).filter((r) => r.event === 'model_attribution_receipt'
         && r.subjectAttemptId === take.attemptId && r.subjectJourneyId === take.journeyId && r.bootId === take.bootId);
     if (mine.length === 0) return 'none';
+    if (mine.some((r) => typeof r.journeyId !== 'string' || r.journeyId.trim() === '')) return 'envelope-unknown';
     const same = mine.filter((r) => r.journeyId === take.journeyId).length;
     return same === mine.length ? 'same-journey' : same === 0 ? 'other-journey' : 'mixed';
 }

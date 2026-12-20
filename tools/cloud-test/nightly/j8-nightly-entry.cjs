@@ -528,13 +528,14 @@ async function runJ8Nightly({ evidenceDir, runDir, runId, runAttempt, configured
         else if (outcome.exitCode === 1 && !read.receipt.rows.some((r) => r?.verdict === 'FAIL')) caseResult = holdAll('the spec failed but its receipt shows no failing row');
         else {
             receipt = read.receipt;
-            // #2262 review item 5: the test clock (shared with the spec on this runner) when the analytics readbacks begin.
-            const queryStartedAt = Date.now();
             readback = await j8ReadbackVerdicts(receipt, deps, { binding: { runId: String(runId), runAttempt: String(runAttempt), createAttempt: admission.attemptId }, deadlines, state: readbackState, startable });
+            // Sam (6cd2a664): the time the first bound readback query actually started (after the ingestion wait), on the same host
+            // clock as the page's 2xx send times. Not sampled before the readbacks; null when no query started (bucket `unknown`).
+            const firstReadbackQueryAt = typeof deps.firstReadbackQueryAt === 'function' ? deps.firstReadbackQueryAt() : null;
             // PO option B: the content-free per-family diagnostic. Read after the readbacks, never by anything that decides a result.
             try {
                 telemetry = telemetryDiagnostic(readBrowserDiagnostic(fs, path.join(path.dirname(receiptFile), TELEMETRY_DIAGNOSTIC_FILE),
-                    { release: expectedRelease, runnerAttempt: admission.attemptId, notBeforeMs: specStart }), readbackState.legReadback, { queryStartedAt });
+                    { release: expectedRelease, runnerAttempt: admission.attemptId, notBeforeMs: specStart }), readbackState.legReadback, { firstReadbackQueryAt });
             } catch { telemetry = null; }
             // Sam on f07fea31: the evaluation starts its own process, so it runs only once every readback and coaching process is
             // confirmed stopped, and it sits behind the same cleanup gate: an evaluation past its deadline, one that throws, or one

@@ -17,12 +17,14 @@ const REQ = 'req-answered';
 const start: OriginTapEvent = { event: 'session_started', trafficType: 'canary', journeyId: JOURNEY, attemptId: TAKE, bootId: BOOT, releaseSha: REL, producerTs: 1_000 };
 const saved = (ts = 5_000): OriginTapEvent => ({ event: 'session_saved', attemptId: TAKE, bootId: BOOT, releaseSha: REL, producerTs: ts });
 const req = (origin: string | undefined, o: Partial<OriginTapEvent> = {}): OriginTapEvent => ({
-    event: 'ai_coaching_lifecycle', stage: 'requested', journeyId: JOURNEY, bootId: BOOT, releaseSha: REL, originAttemptId: origin,
+    event: 'ai_coaching_lifecycle', stage: 'requested', trafficType: 'canary', journeyId: JOURNEY, bootId: BOOT, releaseSha: REL, originAttemptId: origin,
     diagnosticRequestId: REQ, producerTs: 4_000, ...o,
 });
 const before: OriginTapEvent[] = [{ event: 'session_started', trafficType: 'canary', attemptId: 'att-earlier', bootId: BOOT, releaseSha: REL }];
-const run = (events: OriginTapEvent[], opts: { from?: number | null; complete?: boolean; sent?: { attemptId: string | null }[] | null; answered?: (string | null)[] | null } = {}) =>
-    interruptedCoachingRequestOrigin([...before, ...events], opts.from === undefined ? before.length : opts.from, opts.complete ?? true,
+// The take's bounded window covers the events under test unless a test narrows it.
+const win = (events: OriginTapEvent[]): [number, number] => [before.length, before.length + events.length];
+const run = (events: OriginTapEvent[], opts: { window?: [number, number] | null; complete?: boolean; sent?: { attemptId: string | null }[] | null; answered?: (string | null)[] | null } = {}) =>
+    interruptedCoachingRequestOrigin([...before, ...events], opts.window === undefined ? win(events) : opts.window, opts.complete ?? true,
         opts.sent === undefined ? [{ attemptId: TAKE }] : opts.sent, opts.answered === undefined ? [REQ] : opts.answered);
 
 describe('J3.b interrupted-take coaching request origin (evidence only)', () => {
@@ -35,7 +37,7 @@ describe('J3.b interrupted-take coaching request origin (evidence only)', () => 
     it('Sam (1): the window opens at the take start, not the save, so a request produced before the save is seen', () => {
         expect(run([start, req(TAKE), saved()]).origin).toBe('own-take');
         // Opening at the save would have missed it: the same rows read from the save index see nothing.
-        expect(interruptedCoachingRequestOrigin([...before, start, req(TAKE), saved()], before.length + 2, true, []).origin).toBe('take-unidentified');
+        expect(interruptedCoachingRequestOrigin([...before, start, req(TAKE), saved()], [before.length + 2, before.length + 3], true, []).origin).toBe('take-unidentified');
     });
 
     it('Sam (1): producer order is reported apart from observation order (a late flush stays before-save by producer time)', () => {
@@ -73,7 +75,7 @@ describe('J3.b interrupted-take coaching request origin (evidence only)', () => 
     });
 
     it('NEGATIVE: an unrelated earlier take before the window is not the take, and its request is not counted', () => {
-        const r = interruptedCoachingRequestOrigin([...before, req('att-earlier'), start, saved()], before.length + 1, true, []);
+        const r = interruptedCoachingRequestOrigin([...before, req('att-earlier'), start, saved()], [before.length + 1, before.length + 3], true, []);
         expect(r.origin).toBe('none-observed');
         expect(r.counts.other).toBe(0);
     });
@@ -84,11 +86,28 @@ describe('J3.b interrupted-take coaching request origin (evidence only)', () => 
 
     it('NEGATIVE: unreadable capture or an unknown window is window-unproven; an unidentified take is take-unidentified', () => {
         expect(run([start, req(TAKE), saved()], { complete: false }).origin).toBe('window-unproven');
-        expect(run([start, req(TAKE), saved()], { from: null }).origin).toBe('window-unproven');
-        expect(run([start, req(TAKE), saved()], { from: -1 }).origin).toBe('window-unproven');
-        expect(run([start, req(TAKE), saved()], { from: 99 }).origin).toBe('window-unproven');
+        expect(run([start, req(TAKE), saved()], { window: null }).origin).toBe('window-unproven');
+        expect(run([start, req(TAKE), saved()], { window: [-1, 2] }).origin).toBe('window-unproven');
+        expect(run([start, req(TAKE), saved()], { window: [3, 2] }).origin).toBe('window-unproven');
+        expect(run([start, req(TAKE), saved()], { window: [1, 99] }).origin).toBe('window-unproven');
         expect(run([{ ...start, bootId: undefined }, req(TAKE), saved()]).origin).toBe('take-unidentified');
         expect(run([{ ...start, trafficType: 'organic' }, req(TAKE), saved()]).origin).toBe('take-unidentified');
+    });
+
+    it('Sam (6cd2a664): the take is the ONE canary Start inside its own bounded window; two are ambiguous, never first-wins', () => {
+        const later: OriginTapEvent = { ...start, attemptId: 'att-later' };
+        expect(run([start, later, req(TAKE), saved()]).origin).toBe('window-unproven');
+        // A later take's Start AFTER the bounded window cannot stand in for it, and the window still observes late rows.
+        const events = [start, saved(), later, req(TAKE)];
+        expect(interruptedCoachingRequestOrigin([...before, ...events], [before.length, before.length + 2], true, [], [REQ]).origin).toBe('own-take');
+        // A window holding only the later take's Start binds THAT take: this take's request is then another take's, never its own.
+        expect(interruptedCoachingRequestOrigin([...before, ...events], [before.length + 2, before.length + 3], true, [], [REQ]).origin).toBe('other-take');
+    });
+
+    it('NEGATIVE (6cd2a664): a requested row of another traffic class is out of scope', () => {
+        const r = run([start, req(TAKE, { trafficType: 'organic' }), req(TAKE, { trafficType: undefined }), saved()]);
+        expect(r.origin).toBe('none-observed');
+        expect(r.counts.outOfScope).toBe(2);
     });
 
     it('Sam (2): HTTP is observation only: own, other, mixed, not observed, unreadable', () => {

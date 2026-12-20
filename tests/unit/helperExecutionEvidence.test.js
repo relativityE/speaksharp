@@ -60,6 +60,8 @@ const AHT1811_HELPERS=[
   // J1.b D2 (PO 2026-12-20): retention succession and the repeat's audio source, through one unit consumer.
   ['tests/live/helpers/rwtRetentionSuccession.ts','tests/unit/rwtRetentionSuccession.test.ts',["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict"]],
   ['tests/live/helpers/rwtRepeatMicSource.ts','tests/unit/rwtRetentionSuccession.test.ts',["armRepeatMicSource","disarmRepeatMicSource","repeatAudioOf"]],
+  // J3.b (Sam): the interrupted repeat's coaching request origin and its own unit consumer.
+  ['tests/live/helpers/rwtInterruptedCoachingOrigin.ts','tests/unit/rwtInterruptedCoachingOrigin.test.ts',["interruptedCoachingRequestOrigin"]],
   // J8 (PO option B): the per-family analytics diagnostic and its own unit consumer.
   ['tests/live/helpers/j8TelemetryDiagnostic.ts','tests/unit/j8TelemetryDiagnostic.test.ts',["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"]],
 ];
