@@ -64,6 +64,7 @@ const runOwnedRecoveryRepin = '20261217140000';
 const runOwnedRecoveryRepinTyped = '20261217180000';
 const canaryRefresh = '20261219020000';
 const j1eRecovery = '20261219210000';
+const refusedSave = '20261219235500';
 
 test('successor delta covers every source-defined function and changed table exactly', () => {
   const source = readFileSync(new URL('20261110173548_account_coaching_local_retirement.sql', directory), 'utf8');
@@ -78,11 +79,11 @@ test('successor delta covers every source-defined function and changed table exa
 test('installed retirement profile replays exact128 then retirement, withholding billing129', () => {
   assert.equal(parseMainProofArguments([`--profile=${profile}`]).profile, profile);
   const plan = buildMainU1ReplayPlan(rows, profile);
-  assert.equal(plan.repositoryMigrations, 158);
+  assert.equal(plan.repositoryMigrations, 159);
   assert.equal(plan.migrations, 129);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]),
     [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'], [abandonment, 'NOT REPLAYED'], [feedbackFence, 'NOT REPLAYED'],
-      [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED']]);
+      [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED'], [refusedSave, 'NOT REPLAYED']]);
   assert.equal(plan.stages.at(-1).name, 'coaching-local-retirement');
   assert.equal(plan.stages.at(-2).name, 'content-free-retention');
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, retirement]);
@@ -93,7 +94,7 @@ test('installed retirement profile replays exact128 then retirement, withholding
 
 test('historical billing129 stays unchanged and retirement bytes remain separately withheld', () => {
   const historical = buildMainU1ReplayPlan(rows, 'main-completion-billing-129');
-  assert.deepEqual(historical.withheld.map(row => row.version), [retirement, refund, abandonment, feedbackFence, paymentWall, practicePrivacy, repeatTip, saveJournalCleanup, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery]);
+  assert.deepEqual(historical.withheld.map(row => row.version), [retirement, refund, abandonment, feedbackFence, paymentWall, practicePrivacy, repeatTip, saveJournalCleanup, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave]);
   assert.equal(historical.stages.at(-1).name, 'completion-billing');
   assert.ok(historical.stages.every(stage => !stage.versions.includes(retirement)));
 });
@@ -124,7 +125,7 @@ test('installed abandonment profile replays retirement then 20261112133000, with
   assert.equal(plan.migrations, 130);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]),
     [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'], [feedbackFence, 'NOT REPLAYED'], [paymentWall, 'NOT REPLAYED'],
-      [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED']]);
+      [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED'], [refusedSave, 'NOT REPLAYED']]);
   assert.equal(plan.stages.at(-1).name, 'start-abandonment');
   assert.equal(plan.stages.at(-2).name, 'coaching-local-retirement');
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, abandonment]);
@@ -161,7 +162,7 @@ test('installed feedback-fence profile replays the abandonment then 202611141000
   const plan = buildMainU1ReplayPlan(rows, feedbackFenceProfile);
   assert.equal(plan.migrations, 131);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED']]);
+    [paymentWall, 'NOT REPLAYED'], [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED'], [refusedSave, 'NOT REPLAYED']]);
   assert.equal(plan.stages.at(-1).name, 'feedback-fence');
   assert.equal(plan.stages.at(-2).name, 'start-abandonment');
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, feedbackFence]);
@@ -212,7 +213,7 @@ test('installed payment-wall profile replays the feedback fence then 20261114170
   const plan = buildMainU1ReplayPlan(rows, paymentWallProfile);
   assert.equal(plan.migrations, 132);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED']]);
+    [practicePrivacy, 'NOT REPLAYED'], [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED'], [refusedSave, 'NOT REPLAYED']]);
   assert.deepEqual(plan.stages.slice(-3).map(stage => stage.name), ['start-abandonment', 'feedback-fence', 'payment-wall']);
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, paymentWall]);
   assert.deepEqual(plan.stages.at(-2).versions, buildMainU1ReplayPlan(rows, feedbackFenceProfile).stages.at(-1).versions);
@@ -226,7 +227,7 @@ test('installed practice-privacy profile replays the payment wall then 202611171
   const plan = buildMainU1ReplayPlan(rows, practicePrivacyProfile);
   assert.equal(plan.migrations, 133);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED']]);
+    [repeatTip, 'NOT REPLAYED'], [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED'], [refusedSave, 'NOT REPLAYED']]);
   assert.ok(plan.stages.every(stage => ![repeatTip, saveJournalCleanup].some(v => stage.versions.includes(v))));
   assert.deepEqual(plan.stages.slice(-3).map(stage => stage.name), ['feedback-fence', 'payment-wall', 'practice-privacy']);
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, practicePrivacy]);
@@ -256,7 +257,7 @@ test('installed repeat-tip profile replays practice privacy then 20261119120000,
   const plan = buildMainU1ReplayPlan(rows, repeatTipProfile);
   assert.equal(plan.migrations, 134);
   assert.deepEqual(plan.withheld.map(row => [row.version, row.status]), [[billing, 'NOT REPLAYED'], [refund, 'NOT REPLAYED'],
-    [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED']]);
+    [saveJournalCleanup, 'NOT REPLAYED'], [coachingReadiness, 'NOT REPLAYED'], [coachingChecks, 'NOT REPLAYED'], [focusPartial, 'NOT REPLAYED'], [qualification, 'NOT REPLAYED'], [reviewEvidence, 'NOT REPLAYED'], [claudeProvider, 'NOT REPLAYED'], [terminalEmail, 'NOT REPLAYED'], [strictAppInstance, 'NOT REPLAYED'], [coachingFallback, 'NOT REPLAYED'], [takeCrossesExpiry, 'NOT REPLAYED'], [atCapLease, 'NOT REPLAYED'], [atCapFirstCompletion, 'NOT REPLAYED'], [closedTabCheckpoint, 'NOT REPLAYED'], [canaryObserver, 'NOT REPLAYED'], [j6ReloadGrace, 'NOT REPLAYED'], [feedbackFenceOpenLock, 'NOT REPLAYED'], [runOwnedRecovery, 'NOT REPLAYED'], [runOwnedRecoveryRepin, 'NOT REPLAYED'], [runOwnedRecoveryRepinTyped, 'NOT REPLAYED'], [canaryRefresh, 'NOT REPLAYED'], [j1eRecovery, 'NOT REPLAYED'], [refusedSave, 'NOT REPLAYED']]);
   assert.ok(plan.stages.every(stage => !stage.versions.includes(saveJournalCleanup)));
   assert.deepEqual(plan.stages.slice(-3).map(stage => stage.name), ['payment-wall', 'practice-privacy', 'repeat-tip']);
   assert.deepEqual(plan.stages.at(-1).versions, [...plan.stages.at(-2).versions, repeatTip]);
@@ -283,7 +284,7 @@ test('completion-settlement rehearsal replays the save-journal plan and keeps 12
   assert.equal(parseMainProofArguments([`--profile=${profile}`]).profile, profile);
   assert.deepEqual(plan.stages, saveJournal.stages);
   assert.equal(plan.migrations, saveJournal.migrations);
-  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery]);
+  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave]);
   assert.ok(plan.stages.every(stage => !stage.versions.includes(billing)), '129 is never a version-sorted plan stage');
 });
 
@@ -295,7 +296,7 @@ test('save-journal release stage appends exactly the reviewed cleanup to the rep
   assert.equal(plan.migrations, 135);
   assert.deepEqual(plan.stages.at(-2).versions, before);
   assert.deepEqual(plan.stages.at(-1), { name: 'save-journal-cleanup', versions: [...before, saveJournalCleanup] });
-  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery]);
+  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave]);
   assert.throws(() => buildMainU1ReplayPlan(rows.map(row => row.version === saveJournalCleanup
     ? { ...row, sha256: '0'.repeat(64) } : row), profile), /digest changed/);
 });
@@ -313,7 +314,7 @@ test('#1900 release stage appends exactly 20261205030000 to the save-journal led
   assert.equal(plan.migrations, 136);
   assert.deepEqual(plan.stages.slice(0, -1), saveJournal.stages);
   assert.deepEqual(plan.stages.at(-1), { name: 'take-crosses-expiry', versions: [...saveJournal.stages.at(-1).versions, takeCrossesExpiry] });
-  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery]);
+  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, atCapLease, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave]);
   assert.ok(plan.stages.every(stage => !stage.versions.includes(billing) && !stage.versions.includes(qualification)));
   for (const other of [profile, abandonmentProfile, feedbackFenceProfile, paymentWallProfile, practicePrivacyProfile, repeatTipProfile,
     'main-save-journal-cleanup-135', 'main-completion-settlement-136', 'main-completion-qualification-137', 'main-completion-billing-129']) {
@@ -361,7 +362,7 @@ test('#2079 release stage appends exactly 20261205160000 to the #1900 ledger, an
   assert.equal(plan.migrations, take.migrations + 1);
   assert.deepEqual(plan.stages.slice(0, -1), take.stages);
   assert.deepEqual(plan.stages.at(-1), { name: 'at-cap-lease', versions: [...take.stages.at(-1).versions, atCapLease] });
-  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery]);
+  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, atCapFirstCompletion, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave]);
   assert.ok(plan.stages.every(stage => !stage.versions.includes(billing) && !stage.versions.includes(qualification)));
   for (const other of [profile, abandonmentProfile, feedbackFenceProfile, paymentWallProfile, practicePrivacyProfile, repeatTipProfile,
     'main-save-journal-cleanup-135', 'main-completion-settlement-136', 'main-completion-qualification-137', 'main-completion-billing-129',
@@ -416,7 +417,7 @@ test('#2090 release stage appends exactly 20261207140000 to the #2079 ledger, an
   assert.equal(plan.migrations, lease.migrations + 1);
   assert.deepEqual(plan.stages.slice(0, -1), lease.stages);
   assert.deepEqual(plan.stages.at(-1), { name: 'at-cap-first-completion', versions: [...lease.stages.at(-1).versions, atCapFirstCompletion] });
-  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery]);
+  assert.deepEqual(plan.withheld.map(row => row.version), [billing, refund, coachingReadiness, coachingChecks, focusPartial, qualification, reviewEvidence, claudeProvider, terminalEmail, strictAppInstance, coachingFallback, closedTabCheckpoint, canaryObserver, j6ReloadGrace, feedbackFenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave]);
   assert.ok(plan.stages.every(stage => !stage.versions.includes(billing) && !stage.versions.includes(qualification)));
   for (const other of [profile, abandonmentProfile, feedbackFenceProfile, paymentWallProfile, practicePrivacyProfile, repeatTipProfile,
     'main-save-journal-cleanup-135', 'main-completion-settlement-136', 'main-completion-qualification-137', 'main-completion-billing-129',

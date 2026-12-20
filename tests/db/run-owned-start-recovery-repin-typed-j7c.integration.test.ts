@@ -32,7 +32,7 @@ const DIR = resolve(process.cwd(), 'backend', 'supabase', 'migrations');
 const REPAIR = '20261217140000_repin_run_owned_start_recovery_j7c.sql';
 const CANDIDATE = '20261217180000_repin_j7c_typed_window_constants.sql';
 const WITHOUT = process.env.REPIN_TYPED_WITHOUT === '1';
-const CHAIN = readdirSync(DIR).filter(isProductReplayMigration).filter((f) => !WITHOUT || f !== CANDIDATE).sort();
+const CHAIN = readdirSync(DIR).filter(isProductReplayMigration).filter((f) => f <= CANDIDATE && (!WITHOUT || f !== CANDIDATE)).sort();
 /** md5(prosrc) of the reviewed 20261217140000 body (its postflight's value) and of the typed body (the new postflight's). */
 const REPAIR_BODY_MD5 = '26a6df635370e4040ca10d2332f3ffc9';
 const TYPED_BODY_MD5 = '0d4007fc827881d6dcedf6c5b24a6aa0';
@@ -345,7 +345,15 @@ describe('J7.c recovery pin repair (20261217140000), as replaced by its typed fo
         // on this disposable clone, preserve the historical target, and prove an unpinned request cannot delete.
         const historical = await row();
         const usersBefore = await one<number>('SELECT count(*)::integer AS r FROM auth.users');
-        await consume('backend/supabase/migrations/20261219210000_recover_j1e_completed_take.sql', (text) => db.exec(text));
+        // One dispatch applies the pair in order; its postflight refuses until both are recorded and installed.
+        await db.exec('CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY)');
+        const j1ePostflight = readFileSync('scripts/j1e-recovery-db-postflight.sql', 'utf8');
+        for (const file of ['20261219210000_recover_j1e_completed_take.sql', '20261219235500_refused_save_leaves_no_obligation.sql']) {
+            await assert.rejects(db.exec(j1ePostflight), /ledger is not exactly both migrations/);
+            await db.exec('ROLLBACK');
+            await consume(`backend/supabase/migrations/${file}`, (text) => db.exec(text));
+            await db.query('INSERT INTO supabase_migrations.schema_migrations(version) VALUES ($1)', [file.slice(0, 14)]);
+        }
         await consume('scripts/j1e-recovery-db-postflight.sql', (text) => db.exec(text));
         assert.deepEqual(await asService(() => one<Record<string, unknown>>(
             'SELECT public.recover_run_owned_j1e_completed_take_v1($1) AS r', ['b'.repeat(64)])),

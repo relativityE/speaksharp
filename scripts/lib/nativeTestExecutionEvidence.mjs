@@ -44,6 +44,7 @@ export const SQL_CONTRACTS=Object.freeze([
     files:Object.freeze(['backend/supabase/migrations/20261217180000_repin_j7c_typed_window_constants.sql',
       'scripts/run-owned-start-recovery-repin-typed-db-postflight.sql',
       'backend/supabase/migrations/20261219210000_recover_j1e_completed_take.sql',
+      'backend/supabase/migrations/20261219235500_refused_save_leaves_no_obligation.sql',
       'scripts/j1e-recovery-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',

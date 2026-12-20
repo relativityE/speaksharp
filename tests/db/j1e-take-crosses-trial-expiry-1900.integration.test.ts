@@ -23,13 +23,16 @@ import { isProductReplayMigration } from '../helpers/productReplayMigrations.mjs
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const { makeTrialRefusalPlan } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/trial-refusal-call-plan.cjs');
 const DIR = resolve(process.cwd(), 'backend/supabase/migrations');
+// The operations-only recovery of J1.e's one leftover account; 20261219235500 replaces it, so this chain installs both in order.
+const J1E_RECOVERY = '20261219210000_recover_j1e_completed_take.sql';
+const J1E_TARGET = '2026-12-19-run-50509789181/J1.e';
 const CONTRACT = readFileSync(resolve(process.cwd(), 'tests/db/trial-read-access-current-chain.integration.test.ts'), 'utf8');
 const BOOTSTRAP = CONTRACT.split('const BOOTSTRAP = `')[1].split('`;')[0];
 const NEXT_ACTION = JSON.stringify({
@@ -62,7 +65,8 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         db = new PGlite();
         await db.exec(BOOTSTRAP);
         await db.exec(SIGN_IN);
-        for (const file of readdirSync(DIR).filter(isProductReplayMigration).sort()) {
+        await db.exec("ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS raw_app_meta_data jsonb DEFAULT '{}'::jsonb");
+        for (const file of readdirSync(DIR).filter(f => isProductReplayMigration(f) || f === J1E_RECOVERY).sort()) {
             await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
         }
         await db.exec('GRANT SELECT ON public.user_profiles TO authenticated');
@@ -304,6 +308,19 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         expect(await sessions(uid)).toBe(before);
     });
 
+    const obligations = async (uid: string) => (await db.query(
+        'SELECT to_jsonb(o) AS r FROM public.account_save_obligations o WHERE user_id=$1 ORDER BY lease_id', [uid])).rows;
+    /** The nightly's refused-save probe: a signed-in save that carries no lease. */
+    const saveWithoutLease = (uid: string) => one(uid, 'SELECT public.create_session_and_update_usage(p_session_data => $1::jsonb, '
+        + "p_engine_type => 'private', p_idempotency_key => $2::uuid) AS r",
+    [JSON.stringify({ save_only: true, duration: 42, total_words: 1, product: 'open_mic' }), randomUUID()]);
+    /** Runs `work` as the service, then rolls everything it did back. */
+    const undone = async <T>(work: () => Promise<T>): Promise<T> => {
+        await db.query("SELECT set_config('request.jwt.claim.sub','',false), set_config('request.jwt.claim.role','service_role',false), set_config('request.jwt.claim.session_id','',false), set_config('request.headers','{}',false)");
+        await db.exec('BEGIN');
+        try { return await work(); } finally { await db.exec('ROLLBACK'); }
+    };
+
     it('refused: an old client with no lease after expiry, and a second row under the admitted lease', async () => {
         const { uid, lease, session } = await startedTake('second-row');
         await expire(uid);
@@ -316,6 +333,52 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         expect(await sessions(uid)).toBe(before);
         // The admitted take itself is untouched by the refused attempts and still completes.
         expect(await complete(uid, session)).toMatchObject({ success: true });
+
+        // A refused save changes no save record, so the account can still be deleted. It used to leave an `admitted` record
+        // that no take could settle, and the Auth delete guard then refused (nightly J1.e, 2026-12-19).
+        const settled = await obligations(uid);
+        expect(settled).toHaveLength(1);
+        expect(await saveWithoutLease(uid)).toMatchObject({ new_session: null, usage_exceeded: true, error: 'trial_expired' });
+        expect(await obligations(uid)).toEqual(settled);
+        const remove = () => db.query('DELETE FROM auth.users WHERE id=$1', [uid]);
+        await undone(remove);
+
+        // The one account it already happened to: the recovery removes exactly that refused record besides the saved take's own.
+        const target = (await db.query<Json>('SELECT * FROM public.run_owned_start_recovery_targets WHERE target_key=$1', [J1E_TARGET])).rows[0];
+        await db.query('UPDATE auth.users SET email=$2, raw_app_meta_data=$3::jsonb WHERE id=$1', [uid,
+            'rwt-journey-trial-crossing-1797697800000-50509789181@speaksharp.test', JSON.stringify({ ct_run: target.run_binding, canary: true })]);
+        const digest = createHash('sha256').update(['speaksharp-nightly-leg-account/v1', target.run_id, target.run_attempt, 'J1.e', uid].join('\n')).digest('hex');
+        await db.query('UPDATE public.run_owned_start_recovery_targets SET owner_digest=$1, pinned_at=now() WHERE target_key=$2', [digest, J1E_TARGET]);
+        await db.query("UPDATE public.active_app_instance SET deadline=now()-interval '1 second' WHERE user_id=$1", [uid]);
+        await db.query("UPDATE public.active_recording_lease SET heartbeat_at=now()-interval '2 minutes' WHERE user_id=$1", [uid]);
+        const extra = randomUUID();
+        const bystander = await account('bystander');
+        const ADD = `INSERT INTO public.account_save_obligations(user_id,lease_id,session_id,phase,lease_started_at)`;
+        const REFUSED = `${ADD} VALUES('${uid}','${extra}','${extra}','admitted',NULL)`;
+        const recoverAfter = (leftover: string) => undone(async () => {
+            await db.exec(leftover);
+            const result = (await db.query<{ r: Json }>('SELECT public.recover_run_owned_j1e_completed_take_v1($1) AS r', [digest])).rows[0].r;
+            const left = (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM auth.users WHERE id=$1', [uid])).rows[0].n;
+            return [result.status, result.reason ?? null, left, (await obligations(uid)).length];
+        });
+        await expect(undone(async () => { await db.exec(REFUSED); await remove(); })).rejects.toThrow(/account admitted save unsettled/);
+        expect(await recoverAfter(REFUSED)).toEqual(['CLEARED', null, 0, 0]);
+        const held = (records: number) => ['HOLD_SHAPE', 'writer_not_settled', 1, records];
+        // Anything that could still be unfinished work is refused, and nothing is removed.
+        const own = `WHERE user_id='${uid}' AND lease_id='${extra}'`;
+        for (const [records, leftover] of [
+            [2, `${REFUSED}; UPDATE public.account_save_obligations SET session_id=NULL ${own}`],
+            [2, `${REFUSED}; UPDATE public.account_save_obligations SET lease_id=gen_random_uuid() ${own}`],
+            [2, `${REFUSED}; UPDATE public.account_save_obligations SET lease_started_at=now() ${own}`],
+            [3, `${REFUSED}; ${REFUSED.replaceAll(extra, randomUUID())}`],
+            [3, `${REFUSED}; ${REFUSED.replaceAll(extra, randomUUID()).replace("'admitted'", "'completed'")}`],
+            // A lease that still names the record, idle or beating; and a take that still carries it, with no lease left.
+            [2, `${REFUSED}; DELETE FROM public.active_recording_lease WHERE user_id='${uid}'; INSERT INTO public.active_recording_lease(user_id,lease_id,heartbeat_at) VALUES('${uid}','${extra}',now()-interval '2 minutes')`],
+            [2, `${REFUSED}; DELETE FROM public.active_recording_lease WHERE user_id='${uid}'; INSERT INTO public.active_recording_lease(user_id,lease_id,heartbeat_at) VALUES('${uid}','${extra}',now())`],
+            [2, `${REFUSED}; DELETE FROM public.active_recording_lease WHERE user_id='${uid}'; UPDATE public.sessions SET lease_id='${extra}' WHERE id='${session}'`],
+            // Even a lease held under another account's name.
+            [2, `${REFUSED}; INSERT INTO public.active_recording_lease(user_id,lease_id,heartbeat_at) VALUES('${bystander}','${extra}',now())`],
+        ] as const) expect([leftover, await recoverAfter(leftover)]).toEqual([leftover, held(records)]);
     });
 
     // Superuser fixture only: the take began this many minutes before the instant (the lease is not client-writable).

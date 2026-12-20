@@ -1,10 +1,22 @@
--- Read-only verification of the exact post-migration state, before any protected pin or deletion.
+-- Read-only verification of the exact state after the 20261219210000 + 20261219235500 dispatch, before any protected pin
+-- or deletion: both ledger entries, both corrected functions, the retention pins, and a dormant recovery target.
 DO $$
 DECLARE fn oid := to_regprocedure('public.recover_run_owned_j1e_completed_take_v1(text)');
+  save oid := to_regprocedure('public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)');
 BEGIN
+  IF (SELECT array_agg(version ORDER BY version) FROM supabase_migrations.schema_migrations
+      WHERE version IN ('20261219210000', '20261219235500')) IS DISTINCT FROM ARRAY['20261219210000', '20261219235500']
+  THEN RAISE EXCEPTION 'J1.e recovery ledger is not exactly both migrations'; END IF;
+  IF save IS NULL OR NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc WHERE oid = save AND prosecdef
+      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') = '9c3622dbf840914b30821914734bb76c924fbe7d135b8ee76dcb374252b2d926'
+  ) THEN RAISE EXCEPTION 'refused-save routine differs'; END IF;
+  IF has_function_privilege('anon',save,'EXECUTE') OR NOT has_function_privilege('authenticated',save,'EXECUTE')
+  THEN RAISE EXCEPTION 'refused-save grants differ'; END IF;
+  IF NOT public.retention_content_free_compatible() THEN RAISE EXCEPTION 'retention pins differ'; END IF;
   IF fn IS NULL OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc WHERE oid = fn AND prosecdef AND proconfig = ARRAY['search_path=""']
-      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') = '454e95c877657d2cf570545ebba28f29024e049acd4626061c570f9412709df5'
+      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') = '70e874e831cb9dd62fd912028155c50f32d8abbbc111a5e560a76d9df2dce184'
   ) THEN RAISE EXCEPTION 'J1.e recovery routine differs'; END IF;
   IF has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE')
      OR NOT has_function_privilege('service_role',fn,'EXECUTE')
@@ -17,4 +29,4 @@ BEGIN
         AND owner_digest IS NULL AND completed_at IS NULL)
   THEN RAISE EXCEPTION 'J1.e recovery target not exact and dormant'; END IF;
 END $$;
-SELECT 'J1.e recovery installed; no account was pinned or changed';
+SELECT 'refused-save fix and J1.e recovery installed; no account was pinned or changed';

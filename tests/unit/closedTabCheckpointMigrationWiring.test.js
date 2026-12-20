@@ -14,7 +14,7 @@ import {
     assertTerminalOutcome,
     CLOSED_TAB_CHECKPOINT_MIGRATION,
     COACHING_CHAIN,
-    EXACT_MIGRATION_ALLOWLIST,
+    SELECTABLE_MIGRATION_TARGETS, EXACT_MIGRATION_ALLOWLIST,
     expectedAuthorizationPhrase,
     resolveExactMigrationConfig,
     TARGET_POSTFLIGHT_GATES,
@@ -33,6 +33,7 @@ const REPIN = '20261217140000';
 const TYPED = '20261217180000';
 const CANARY_REFRESH = '20261219020000';
 const J1E_RECOVERY = '20261219210000';
+const REFUSED_SAVE = '20261219235500';
 const CLOSED_TAB_FILE = '20261208010000_closed_tab_take_checkpoint_j5c.sql';
 const APP_INSTANCE = '20261203180000';
 const AT_CAP_FIRST_COMPLETION = '20261207140000';
@@ -72,9 +73,9 @@ describe('closed-tab checkpoint migration in the exact allowlist', () => {
         expect(order.indexOf(TYPED)).toBe(order.indexOf(REPIN) + 1);
         expect(order.indexOf(CANARY_REFRESH)).toBe(order.indexOf(TYPED) + 1);
         expect(order.indexOf(J1E_RECOVERY)).toBe(order.indexOf(CANARY_REFRESH) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(J1E_RECOVERY) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUSED_SAVE) + 1);
         // It sorts after every applied version, so `supabase db push` takes it without --include-all.
-        expect(order.filter(version => version > CLOSED_TAB)).toEqual([CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY]);
+        expect(order.filter(version => version > CLOSED_TAB)).toEqual([CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE]);
         expect(config).toMatchObject({ targetVersion: CLOSED_TAB, targetFile: CLOSED_TAB_FILE, requiresIncludeAll: false,
             targetSha256: CLOSED_TAB_CHECKPOINT_MIGRATION.sha256 });
         expect(expectedAuthorizationPhrase('a'.repeat(40), config))
@@ -89,16 +90,16 @@ describe('closed-tab checkpoint migration in the exact allowlist', () => {
             expect(config.requiredAppliedVersions).not.toContain(version);
         }
         expect(config.excludedMigrations.map(({ version, mustRemainPending }) => [version, Boolean(mustRemainPending)])).toEqual([
-            [CANARY_OBSERVER, false], [J6_HANDOFF, false], [FENCE_OPEN_LOCK, false], [RECOVERY, false], [REPIN, false], [TYPED, false], [CANARY_REFRESH, false], [J1E_RECOVERY, false], [ACTIVATION, false], [BILLING, false], [QUALIFICATION, false], [RETENTION, false], [REFUND, true],
+            [CANARY_OBSERVER, false], [J6_HANDOFF, false], [FENCE_OPEN_LOCK, false], [RECOVERY, false], [REPIN, false], [TYPED, false], [CANARY_REFRESH, false], [J1E_RECOVERY, false], [REFUSED_SAVE, false], [ACTIVATION, false], [BILLING, false], [QUALIFICATION, false], [RETENTION, false], [REFUND, true],
         ]);
     });
 
     it('accepts the real Production pending set, pushes only its own file, and moves only its own row', () => {
         const before = ledger(productionInstalled());
-        expect(assertBeforeApply(before, config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUND]);
+        expect(assertBeforeApply(before, config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, REFUND]);
         expect(assertExactDryRun(`Would push these migrations:\n • ${CLOSED_TAB_FILE}`, config)).toEqual({ files: [CLOSED_TAB_FILE] });
         const after = applied(before, CLOSED_TAB);
-        expect(assertAfterApply(before, after, config)).toEqual({ pending: [BILLING, QUALIFICATION, RETENTION, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUND],
+        expect(assertAfterApply(before, after, config)).toEqual({ pending: [BILLING, QUALIFICATION, RETENTION, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, REFUND],
             appliedDelta: `${CLOSED_TAB}:pending->applied` });
         for (const other of [BILLING, QUALIFICATION, RETENTION]) expect(() => assertAfterApply(before, applied(after, other), config)).toThrow();
         expect(() => assertAfterApply(before, before, config)).toThrow();
@@ -108,14 +109,14 @@ describe('closed-tab checkpoint migration in the exact allowlist', () => {
         for (const extra of [[BILLING], [BILLING, QUALIFICATION], [BILLING, QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [BILLING, QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, REFUND]);
             expect(assertAfterApply(before, applied(before, CLOSED_TAB), config).appliedDelta).toBe(`${CLOSED_TAB}:pending->applied`);
         }
         // Activation pending (it sorts last in the allowlist) is left as it is too.
         const noActivation = productionInstalled(); noActivation.delete(ACTIVATION);
         const before = ledger(noActivation);
-        expect(assertBeforeApply(before, config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, ACTIVATION, REFUND]);
-        expect(assertAfterApply(before, applied(before, CLOSED_TAB), config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, ACTIVATION, REFUND]);
+        expect(assertBeforeApply(before, config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, ACTIVATION, REFUND]);
+        expect(assertAfterApply(before, applied(before, CLOSED_TAB), config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, ACTIVATION, REFUND]);
     });
 
     it('refuses to run before strict app-instance or any of the recording chain, after the refund follow-up, twice, or with another file', () => {
@@ -133,9 +134,9 @@ describe('closed-tab checkpoint migration in the exact allowlist', () => {
     });
 
     it('only the later canary observer, the J6 handoff and the #2223 fence lock require it; another apply cannot pull it in', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== CLOSED_TAB)) {
+        for (const target of SELECTABLE_MIGRATION_TARGETS.filter(row => row.version !== CLOSED_TAB)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
-            expect(other.requiredAppliedVersions.includes(CLOSED_TAB)).toBe([CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY].includes(target.version));
+            expect(other.requiredAppliedVersions.includes(CLOSED_TAB)).toBe([CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE].includes(target.version));
             expect(other.excludedMigrations.filter(row => row.version === CLOSED_TAB && row.mustRemainPending === true)).toEqual([]);
         }
     });
