@@ -1,0 +1,90 @@
+name: Affected-test selector proof
+
+# Proof only, on Linux, for the draft lane's test selection and its result-reuse pilot (#8). It decides nothing about
+# any other run: no secrets, no production access, no merge status. A pull request that edits ci.yml takes the full
+# lane, so the draft lane cannot show the pilot on that pull request; this runs the same script instead.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/affected-test-trace-proof.yml
+      - scripts/ci-affected-tests-proof.mjs
+      - scripts/ci-affected-tests-dirfd-proof.mjs
+      - scripts/ci/draft-test-reuse.sh
+      - scripts/lib/affectedTestSelection.mjs
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: affected-test-trace-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reuse-pilot:
+    name: Result-reuse pilot (Linux, proof only)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-environment
+        with:
+          install-native-deps: 'true'
+      - name: Reuse or run the pilot tests, as the draft lane does
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PILOT_PR: ${{ github.event.pull_request.number }}
+          PILOT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PILOT_PROOF_CAPTURES: '3' # this proof only; the draft lane runs each test once
+        run: |
+          set -euo pipefail
+          node -e "import('./scripts/lib/affectedTestSelection.mjs').then((m) => console.log(m.REUSE_PILOT.join('\n')))" > "$RUNNER_TEMP/pilot-tests.txt"
+          bash scripts/ci/draft-test-reuse.sh affected-test-trace-proof.yml "$RUNNER_TEMP/pilot-tests.txt" | tee "$RUNNER_TEMP/pilot.log"
+          { echo '### Result-reuse pilot'; echo '```'; grep -E '^(REUSED|RAN|TRACED AGAIN|NO RECEIPT|NOT TRACED|Reuse pilot|Earlier runs)' "$RUNNER_TEMP/pilot.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [[ ! -s "$RUNNER_TEMP/pilot-tests.txt" ]] || { echo "::error::the tracer did not handle every pilot test on this runner"; exit 1; }
+          ! grep '^NO RECEIPT' "$RUNNER_TEMP/pilot.log" || { echo "::error::a pilot test passed but its result could never be reused"; exit 1; }
+      - name: Seven recorder controls (reads, probes, listings, deletes, late starts, unplaced paths)
+        run: node scripts/ci-affected-tests-dirfd-proof.mjs
+      - name: Keep this run's per-test receipts
+        uses: actions/upload-artifact@v6
+        with:
+          name: draft-test-receipts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/draft-receipts-fresh/*.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+  trace-proof:
+    name: Whole-selector proof (Linux, proof only, by hand)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-environment
+        with:
+          install-native-deps: 'true'
+      - name: Install strace
+        run: sudo timeout -k 30 300 apt-get install -y --no-install-recommends strace
+      - name: Trace every unit test on its own
+        run: node scripts/ci-affected-tests-proof.mjs trace "$RUNNER_TEMP/affected-trace" --jobs 4
+      - name: Check every path a change could touch against the selector
+        run: |
+          set -euo pipefail
+          node scripts/ci-affected-tests-proof.mjs check "$RUNNER_TEMP/affected-trace" | tee "$RUNNER_TEMP/affected-check.txt"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Affected-test selector proof'
+            echo '```'
+            grep -v 'VITEST-CONFIG' "$RUNNER_TEMP/affected-check.txt" 2>/dev/null | head -120 || echo 'The check did not run.'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

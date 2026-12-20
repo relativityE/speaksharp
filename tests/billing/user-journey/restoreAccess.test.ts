@@ -721,6 +721,65 @@ describe('the J9 observer reads the heading of the price card from the same samp
     expect(read((doc) => { leaf(doc, 'SpeakSharp Pro').textContent = 'Another product'; }).pass).toBe(false);
   });
 
+  it('passes the "Active plans" list item that holds this run\'s product and $10.00 monthly, and no other', () => {
+    // The layout run 50552469140 recorded: h2 "Active plans", then a list item that is a link, with product, price and cadence.
+    const html = `<main><h1>Billing</h1><h2>Active plans</h2><ul><li id="plan"><a href="#"><div><span id="name">SpeakSharp Pro</span>
+      <span id="price">$10.00</span> <span id="per">per month</span></div><p id="note">Renews on January 19, 2027</p></a></li></ul>
+      <h2>Payment method</h2><p>Visa</p><h2>Invoice history</h2><ul><li id="invoice"><a href="#">Dec 19, 2026 <span>$10.00</span> Paid SpeakSharp Pro</a></li></ul></main>`;
+    const read = (change: (at: (id: string) => HTMLElement, doc: Document) => void = () => undefined) => {
+      const window = new Window({ url: 'https://billing.stripe.com/p/session/test_x' });
+      try {
+        const doc = window.document as unknown as Document;
+        doc.body.innerHTML = html;
+        change((id) => doc.getElementById(id)!, doc);
+        const prices = Array.from(doc.querySelectorAll('body *'))
+          .filter((e) => Array.from(e.childNodes).some((n) => n.nodeType === 3 && /\$\s?10\.00/.test(n.nodeValue ?? '')));
+        const section = currentSubscriptionSection(prices, sectionArgs('SpeakSharp Pro', false, 'sub_x'));
+        return { section, verdict: portalPlanVerdict(visiblePlanSample(prices), section),
+          layout: portalPriceLayoutCheckpoints(portalPriceLayout(prices, sectionArgs('SpeakSharp Pro'))) };
+      } finally { void window.happyDOM.close(); }
+    };
+    const good = read();
+    expect(good.layout).toEqual(['portal_layout_heading_active_plans', 'portal_layout_heading_level_h2', 'portal_layout_heading_order_before',
+      'portal_layout_price_card_list_item', 'portal_layout_price_control_yes', 'portal_layout_product_at_line']);
+    expect(good.section).toEqual({ pass: true, miss: null, text: null });
+    expect(good.verdict).toBeNull();
+    expect(read((at) => { at('name').textContent = 'SpeakSharp Pro × 1'; }).section.pass).toBe(true);
+
+    const heading = (doc: Document) => doc.querySelector('h2')!;
+    const refused: Record<string, [Parameters<typeof read>[0], string]> = {
+      'only the invoice shows $10.00': [(at) => at('plan').remove(), 'no_line'],
+      'invoice made to look monthly': [(at) => { at('plan').remove(); at('invoice').append(' per month'); }, 'line_before_caption'],
+      'plan under another heading': [(_at, doc) => { heading(doc).textContent = 'Available plans'; }, 'no_caption'],
+      'another heading between them': [(_at, doc) => heading(doc).insertAdjacentHTML('afterend', '<h3>Past plans</h3>'), 'line_before_caption'],
+      'styled caption of another section between them': [(_at, doc) => heading(doc).insertAdjacentHTML('afterend', '<p>Invoice history</p>'), 'other_section_inside'],
+      'two such headings': [(_at, doc) => heading(doc).after(heading(doc).cloneNode(true)), 'caption_not_unique'],
+      'heading hidden': [(_at, doc) => heading(doc).setAttribute('hidden', ''), 'no_caption'],
+      'not in a list item': [(at, doc) => { at('plan').querySelector('a')!.remove(); at('plan').parentElement!.insertAdjacentHTML('beforebegin',
+        '<p>SpeakSharp Pro <b>$10.00</b> per month</p>'); void doc; }, 'not_list_item'],
+      'second active plan, same price': [(at) => at('plan').after(at('plan').cloneNode(true)), 'cadence_not_unique'],
+      'second active plan, yearly': [(at) => at('plan').insertAdjacentHTML('afterend', '<li>Team $99.00 per year</li>'), 'cadence_not_unique'],
+      'yearly beside monthly': [(at) => at('per').append(', billed yearly'), 'cadence_not_unique'],
+      'yearly price': [(at) => { at('per').textContent = 'per year'; }, 'no_line'],
+      'other amount beside it': [(at) => at('price').insertAdjacentHTML('afterend', ' <s>$12.00</s>'), 'other_amount'],
+      'other product': [(at) => { at('name').textContent = 'SpeakSharp Team'; }, 'product_not_unique'],
+      'longer product name': [(at) => { at('name').textContent = 'SpeakSharp Pro Max'; }, 'product_not_unique'],
+      'product named twice': [(at) => at('name').after(at('name').cloneNode(true)), 'product_not_unique'],
+      'price shown twice': [(at) => at('price').after(at('price').cloneNode(true)), 'other_amount'],
+      'cadence shown twice': [(at) => at('per').append(' per month'), 'cadence_not_unique'],
+      'product hidden': [(at) => at('name').setAttribute('hidden', ''), 'product_not_unique'],
+      'price hidden': [(at) => at('price').setAttribute('hidden', ''), 'line_before_caption'],
+      ...Object.fromEntries(['Cancels January 19, 2027', 'Canceled', 'Ends on January 19, 2027', 'Past due', 'Unpaid', 'Renew subscription']
+        .map((note) => [note, [(at: (id: string) => HTMLElement) => { at('note').textContent = note; }, 'not_current']])),
+    };
+    for (const [name, [change, miss]] of Object.entries(refused)) {
+      const { section, verdict } = read(change);
+      expect({ name, pass: section.pass, miss: section.miss }).toEqual({ name, pass: false, miss });
+      expect({ name, passed: verdict === null }).toEqual({ name, passed: false });
+      expect(progressLine('checkpoint', `portal_plan_section_${miss}`, 0)).not.toContain('=invalid');
+    }
+  });
+
   it('passes on Stripe\'s real saved portal page, with the same texts Chrome printed, and fails each real-page variant', () => {
     expect(realPortal).not.toMatch(/secret=test_(?!REDACTED)|sub_(?!REDACTED)[A-Za-z0-9]|acct_(?!REDACTED)[A-Za-z0-9]|cus_[A-Za-z0-9]|@(?!example\.com)|Itera|Oyster/);
     // #1976's rule alone misses this page exactly as run 45652762097 did; the section rule is what passes it.

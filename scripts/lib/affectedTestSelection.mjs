@@ -17,6 +17,7 @@
  */
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { decodeString, splitCall } from '../ci-build-trace.mjs';
 
 /** Documentation contracts: they read every doc and check each linked path, so any file can change their result. */
 export const ALWAYS_RUN = Object.freeze([
@@ -218,21 +219,292 @@ export function selectAffectedTests({ changed, index, wholeSuiteTriggers = new S
 }
 
 /**
+ * Format of a per-test proof trace (scripts/ci-affected-tests-proof.mjs). A saved trace from any other parser is
+ * never reused: the earlier parser joined every relative path onto the repository root, so a file opened through a
+ * directory handle (`openat(3</repo/A>, "fixture.json")`) was recorded as `fixture.json` and a change to
+ * `A/fixture.json` did not make the trace stale.
+ */
+export const TRACE_PARSER = 'dirfd-v4';
+
+/** What the per-test proof traces (strace -e): every call summariseTrace understands, and the cwd changes it follows. */
+export const PROOF_TRACE_FILTER = 'trace=openat,execve,getdents64,newfstatat,statx,access,faccessat2,chdir,fchdir,connect';
+
+// The directory an fd names, from strace -y: `AT_FDCWD</cwd>` or `7</a/dir>`. A bare fd, a socket or pipe, or a
+// decoration with escaped bytes cannot be placed, so it resolves to nothing and every use of it fails closed.
+const fdPath = (arg) => {
+    const path = /^(?:AT_FDCWD|\d+)<(.*)>$/s.exec(arg ?? '')?.[1] ?? null;
+    return path !== null && path.startsWith('/') && /^[\x20-\x7e]*$/.test(path) && !path.includes('\\') ? path : null;
+};
+// Traced calls that name a path: [dirfd argument index, or null for the caller's cwd; path argument index].
+const PATH_CALLS = {
+    openat: [0, 1], newfstatat: [0, 1], statx: [0, 1], faccessat2: [0, 1], execve: [null, 0], access: [null, 0], chdir: [null, 0],
+};
+
+/**
+ * Names what a connect() reached, or null when nothing could answer. Vite looks up `localhost` whenever it starts; to
+ * order the two addresses, the C library connects a datagram socket to each on port 0 (no service has that port) and
+ * resets it with AF_UNSPEC, and it first asks the name-service cache. Every other address, port 0 elsewhere included, is
+ * a connection.
+ */
+export function connectionKind(address) {
+    if (/^\{sa_family=AF_UNSPEC\b/.test(address) || /sun_path="\/(?:var\/)?run\/nscd\/socket"/.test(address)) return null;
+    const family = /^\{sa_family=(AF_[A-Z0-9]+)/.exec(address)?.[1];
+    if (family !== 'AF_INET' && family !== 'AF_INET6') return family ?? 'unreadable address';
+    const port = /\bsin6?_port=htons\((\d+)\)/.exec(address)?.[1];
+    const loopback = family === 'AF_INET'
+        ? /\bsin_addr=inet_addr\("127\.0\.0\.1"\)(?:,|\})/.test(address)
+        : /\binet_pton\(AF_INET6, "::1", &sin6_addr\)(?:,|\})/.test(address);
+    return port === '0' && loopback ? null : `${family} port ${port ?? 'unreadable'}`;
+}
+
+/**
+ * Summarise one test's `strace -f -qq -y` output into the repository paths it read, executed, probed or listed.
+ * Every relative path is resolved against the directory its call was relative to: the dirfd's decoration for an
+ * `*at` call, or the caller's cwd (taken from its AT_FDCWD decorations, per process and per chdir) otherwise.
+ * Anything that cannot be placed that way (an undecorated fd, an unknown cwd, a line or call this cannot split) is
+ * listed in `unresolved`, and a trace with any unresolved entry is never reused (staleTraces).
+ */
+export function summariseTrace(traceText, { root, test }) {
+    const reads = new Set(), probes = new Set(), lists = new Set(), execs = new Set(), unresolved = [];
+    const local = (path) => posix.relative(root, posix.normalize(path));
+    const connections = new Set(); // what it connected to: an answer from there is not a traced input
+    let index = false; // asked git for the tracked files (git ls-files and friends read .git/index)
+    const inRepo = (path) => path && !path.startsWith('..') && !path.startsWith('/') && !path.split('/').includes('node_modules') && !path.startsWith('.git/') && path !== '.git';
+    // Rejoin calls strace split across other processes' lines: `<unfinished ...>` then `<... name resumed>`.
+    const calls = [], pending = new Map();
+    for (const raw of traceText.split('\n')) {
+        if (!raw) continue;
+        const m = /^(\d+) +(.*)$/.exec(raw);
+        if (!m) { unresolved.push(`unparsed line: ${raw.slice(0, 120)}`); continue; }
+        const [, pid, rest] = m;
+        if (rest.startsWith('+++ ') || rest.startsWith('--- ')) continue;
+        if (rest.endsWith(' <unfinished ...>')) {
+            if (pending.has(pid)) unresolved.push(`nested unfinished call in ${pid}`);
+            pending.set(pid, rest.slice(0, -' <unfinished ...>'.length));
+            continue;
+        }
+        const resumed = /^<\.\.\. ([a-z0-9_]+) resumed>(.*)$/.exec(rest);
+        if (resumed) {
+            const head = pending.get(pid);
+            pending.delete(pid);
+            if (head === undefined || !head.startsWith(`${resumed[1]}(`)) { unresolved.push(`orphan resume in ${pid}`); continue; }
+            calls.push({ pid, text: head + resumed[2] });
+        } else calls.push({ pid, text: rest });
+    }
+    // A process that exited inside a call still asked for the path: keep the request, result unknown.
+    for (const [pid, head] of pending) calls.push({ pid, text: `${head}) = ?` });
+
+    // The cwd of each (process, chdir epoch), from its AT_FDCWD decorations; decorations that disagree fail closed.
+    const parsed = [], epoch = new Map(), cwd = new Map(), conflicted = new Set();
+    for (const { pid, text } of calls) {
+        const call = splitCall(text);
+        if (!call) { unresolved.push(`unparsed call: ${text.slice(0, 120)}`); continue; }
+        const key = `${pid}:${epoch.get(pid) ?? 0}`;
+        for (const arg of call.args) {
+            if (!arg.startsWith('AT_FDCWD')) continue;
+            const dir = fdPath(arg);
+            if (dir === null) continue; // an undecorated AT_FDCWD leaves this epoch's cwd unknown unless another call names it
+            if (cwd.has(key) && cwd.get(key) !== dir) conflicted.add(key);
+            cwd.set(key, dir);
+        }
+        parsed.push({ pid, key, call });
+        if ((call.name === 'chdir' || call.name === 'fchdir') && !/^= -1\b/.test(call.result)) epoch.set(pid, (epoch.get(pid) ?? 0) + 1);
+    }
+
+    for (const { pid, key, call } of parsed) {
+        const { name, args, result } = call;
+        const failed = /^= (?:-1\b|\?)/.test(result);
+        if (name === 'connect') {
+            const kind = connectionKind(args[1] ?? '');
+            if (kind) connections.add(kind);
+            continue;
+        }
+        if (name === 'fchdir') continue; // only moves the cwd, which the next epoch's decorations show
+        if (name === 'getdents64') {
+            const dir = fdPath(args[0]);
+            if (dir === null) { unresolved.push(`getdents64 on an undecorated fd in ${pid}: ${args[0]}`); continue; }
+            if (dir === root) lists.add('.');
+            else if (inRepo(local(dir))) lists.add(local(dir));
+            continue;
+        }
+        const spec = PATH_CALLS[name];
+        if (!spec) { unresolved.push(`untraced call ${name} in ${pid}`); continue; }
+        const [dirIndex, pathIndex] = spec;
+        const text = decodeString(args[pathIndex] ?? '');
+        let path;
+        if (text === null) { unresolved.push(`unreadable path in ${name} in ${pid}: ${(args[pathIndex] ?? '').slice(0, 80)}`); continue; }
+        if (text === '' && dirIndex !== null && /AT_EMPTY_PATH/.test(args.join(','))) path = fdPath(args[dirIndex]);
+        else if (text.startsWith('/')) path = text;
+        else {
+            const base = dirIndex === null || args[dirIndex].startsWith('AT_FDCWD')
+                ? (conflicted.has(key) ? null : cwd.get(key) ?? null)
+                : fdPath(args[dirIndex]);
+            path = base === null ? null : posix.join(base, text);
+            // `B/../A` names A only while B is a real directory (a link would lead elsewhere), so each directory a
+            // `..` steps back out of was looked up too: record it, as the build tracer does.
+            if (path !== null && text.split('/').includes('..')) {
+                const parts = `${base}/${text}`.split('/');
+                parts.forEach((part, index) => {
+                    if (part !== '..' || index === 0) return;
+                    const stepped = local(parts.slice(0, index).join('/') || '/');
+                    if (inRepo(stepped)) probes.add(stepped);
+                });
+            }
+        }
+        if (path === null) { unresolved.push(`${name} relative to an fd or cwd that cannot be placed in ${pid}: ${args.slice(0, 2).join(', ').slice(0, 120)}`); continue; }
+        const repoPath = local(path);
+        if (repoPath === '.git/index' && name === 'openat') index = true;
+        if (!inRepo(repoPath)) continue;
+        if (name === 'openat') ((args[2] ?? '').includes('O_DIRECTORY') ? lists : failed ? probes : reads).add(repoPath);
+        else if (name === 'execve') execs.add(repoPath);
+        else probes.add(repoPath);
+    }
+    for (const path of reads) probes.delete(path);
+    return { test, parser: TRACE_PARSER, reads: [...reads].sort(), probes: [...probes].sort(), lists: [...lists].sort(), execs: [...execs].sort(), index, connections: [...connections].sort(), unresolved };
+}
+
+/**
  * Identity of the sources one proof trace observed, so a saved trace is reused only while they are unchanged.
- * Read and executed files count by content (the test file always does), probed paths by existence (a probe that
- * starts to find its file can add a read), and listed directories by their entry names (a new file can join a glob).
- * `io.readBytes(path)` returns a Buffer or null; `io.listDir(dir)` returns entry names or null.
+ * Read and executed files count by content (the test file always does), probed paths by being absent, a file or
+ * a directory (a probe that starts to find its path, or finds a directory where a file was, can add a read), and listed
+ * directories by their entry names (a new file can join a glob). `io.readBytes(path)` returns a Buffer or null;
+ * `io.kindOf(path)` returns 'file', 'directory', 'other' or null; `io.listDir(dir)` returns entry names or null.
  */
 export function traceFingerprint(summary, io) {
     const hash = createHash('sha256');
     const add = (tag, path, value) => hash.update(`${tag}\0${path}\0`).update(value ?? '\u0000missing').update('\0');
     for (const path of [...new Set([summary.test, ...(summary.reads || []), ...(summary.execs || [])])].sort()) add('content', path, io.readBytes(path));
-    for (const path of [...(summary.probes || [])].sort()) add('exists', path, io.readBytes(path) === null ? '0' : '1');
+    for (const path of [...(summary.probes || [])].sort()) add('kind', path, io.kindOf(path));
     for (const dir of [...(summary.lists || [])].sort()) add('entries', dir, JSON.stringify(io.listDir(dir)));
+    if (summary.index) add('entries', '.git/index', JSON.stringify(io.tracked?.() ?? null));
     return hash.digest('hex');
 }
 
-/** Tests whose saved trace has no fingerprint or no longer matches the files it observed. */
+/**
+ * Tests whose saved trace cannot be reused: the traced run did not pass (exit code 0), the trace came from another
+ * parser, it has a path it could not place (summariseTrace's `unresolved`), it has no fingerprint, or it no longer
+ * matches the files it observed.
+ */
 export function staleTraces(traces, io) {
-    return traces.filter((trace) => trace.fingerprint !== traceFingerprint(trace, io)).map((trace) => trace.test).sort();
+    const trusted = (trace) => trace.exitCode === 0 && trace.parser === TRACE_PARSER && Array.isArray(trace.unresolved) && trace.unresolved.length === 0;
+    return traces.filter((trace) => !trusted(trace) || trace.fingerprint !== traceFingerprint(trace, io)).map((trace) => trace.test).sort();
+}
+
+/**
+ * Everything Vitest resolved for a project (setup files, environment, pool, aliases, plugins), bar the config file's own
+ * path, a random token and the reporters: those only print, and a traced run uses a silent one. Self-contained: the
+ * traced runner gets this function as source text.
+ */
+export const setupOf = (project) => JSON.stringify([{ ...project.config, config: '', reporters: [], api: { ...project.config.api, token: '' } },
+    project.vite.config.resolve.alias, project.vite.config.define, project.vite.config.plugins.map((plugin) => plugin.name)],
+(_key, value) => (typeof value === 'function' || value instanceof RegExp ? String(value) : value));
+
+/**
+ * Draft-lane pilot (#8): tests whose earlier pass may stand in for a new run. Named by hand, because a trace cannot see
+ * a test read the clock or draw a random number: each one only reads repository files and computes.
+ */
+export const REUSE_PILOT = Object.freeze([
+    'tests/unit/ciSupersededRunConcurrency.test.js',
+    'tests/unit/liveTypecheckGateContract.test.js',
+    'tests/unit/retentionPolicyScan.test.js',
+]);
+
+/** What kind of trace line could not be used: a traced call's name or fixed words, never text from the line itself. */
+function unresolvedClass(line) {
+    const traced = new Set(PROOF_TRACE_FILTER.slice('trace='.length).split(','));
+    for (const pattern of [/^([a-z][a-z0-9_]*) relative to an fd or cwd that cannot be placed in \d+\b/, /^unreadable path in ([a-z][a-z0-9_]*) in \d+\b/,
+        /^(getdents64) on an undecorated fd in \d+\b/, /^unparsed call: ([a-z][a-z0-9_]*)\(/]) {
+        const name = pattern.exec(line)?.[1];
+        if (traced.has(name)) return name;
+    }
+    if (/^unparsed call: (?:<\.\.\. )?\?{4}/.test(line)) return 'unnamed call';
+    return ['unparsed call', 'untraced call', 'unparsed line', 'nested unfinished call', 'orphan resume'].find((kind) => String(line).startsWith(kind)) ?? 'unclassified';
+}
+
+/** Why a trace with unusable lines is refused, as fixed kinds and counts. */
+export function incompleteTrace({ unresolved }) {
+    const counts = new Map();
+    for (const line of unresolved) counts.set(unresolvedClass(line), (counts.get(unresolvedClass(line)) ?? 0) + 1);
+    return `the trace is incomplete (${unresolved.length}: ${[...counts].map(([kind, count]) => `${kind} ${count}`).join(', ')})`;
+}
+
+/**
+ * Why a saved receipt cannot stand in for running its test now, or null when it can. A receipt is a passing trace plus
+ * the identity it ran under (repository, pull request, verifier version, runner image, Node, lockfile, resolved Vitest
+ * setup, fixed environment) and its source. `producer` is the run whose artifact held it: a receipt counts only in the
+ * run that made it, so a reused result is never passed on. Anything missing, different, unplaced or reached over a
+ * connection means the test runs.
+ */
+export function receiptRefusal(receipt, { test, identity, names, io, producer }) {
+    if (!receipt) return 'no receipt from an earlier run';
+    if (receipt.test !== test) return 'the receipt is for another test';
+    if (!/^\d+-\d+$/.test(receipt.source?.run ?? '') || !/^[0-9a-f]{40}$/.test(receipt.source?.head ?? '')) return 'the receipt names no source run';
+    if (receipt.source.run !== producer) return 'the receipt was not made by the run that supplied it';
+    for (const key of Object.keys(identity)) if (!identity[key] || receipt.identity?.[key] !== identity[key]) return `different ${key}`;
+    if (!names?.length || JSON.stringify(receipt.names) !== JSON.stringify(names)) return 'different tests in the file';
+    if (!Array.isArray(receipt.connections) || receipt.connections.length) return `the run used a connection (${receipt.connections?.join(', ') || 'not recorded'})`;
+    if (Array.isArray(receipt.unresolved) && receipt.unresolved.length) return incompleteTrace(receipt);
+    if (receipt.exitCode !== 0 || receipt.parser !== TRACE_PARSER || !Array.isArray(receipt.unresolved)) return 'not a passing trace in the current format';
+    if (staleTraces([receipt], io).length) return 'an input changed';
+    return null;
+}
+
+const parentOf = (path) => { const at = path.lastIndexOf('/'); return at < 0 ? '.' : path.slice(0, at); };
+
+/**
+ * Every change to one path that could alter a traced run, checked against the tests `select` picks for that path.
+ *   - editing or deleting a tracked file: every test that read, ran or probed it; and, because a deletion also
+ *     changes listings, every test that listed its directory (or, for the last file in a directory, probed or
+ *     listed that directory or listed the one above it), or asked git for the tracked files;
+ *   - adding a path some test probed and did not find, as a file and as a directory;
+ *   - adding a file, or a directory with a file in it, to a directory some test listed, and anywhere for a test that
+ *     asked git for the tracked files.
+ * No path is excused for being common. `select(path)` returns the Set of tests picked, or a string saying why every
+ * test runs (a whole-suite trigger, or a path that never reaches the draft lane). `ignored` holds paths git ignores,
+ * which a pull request cannot add. Returns the misses, and how each path most tests share is covered.
+ */
+export function traceCoverage({ traces, tracked, ignored = new Set(), select }) {
+    const known = new Set(tracked), filesUnder = new Map();
+    for (const file of tracked) for (let dir = parentOf(file); ; dir = parentOf(dir)) { filesUnder.set(dir, (filesUnder.get(dir) || 0) + 1); if (dir === '.') break; }
+    const users = new Map(), listers = new Map(), asksGit = new Set();
+    const note = (map, path, test) => { if (!map.has(path)) map.set(path, new Set()); map.get(path).add(test); };
+    for (const t of traces) {
+        for (const path of [...t.reads, ...t.execs, ...t.probes]) note(users, path, t.test);
+        for (const dir of t.lists) { note(listers, dir, t.test); note(users, dir, t.test); }
+        if (t.index) asksGit.add(t.test);
+    }
+    const changes = new Map(); // changed path -> { kind, needs }
+    const need = (path, kind, ...groups) => {
+        if (!changes.has(path)) changes.set(path, { kind, needs: new Set() });
+        for (const group of groups) for (const test of group || []) changes.get(path).needs.add(test);
+    };
+    for (const file of tracked) {
+        need(file, 'edit or delete', users.get(file), asksGit);
+        let dir = parentOf(file);
+        need(file, 'edit or delete', listers.get(dir));
+        while (dir !== '.' && filesUnder.get(dir) === 1) { need(file, 'edit or delete', users.get(dir), listers.get(parentOf(dir))); dir = parentOf(dir); }
+    }
+    const usable = (path) => !ignored.has(path);
+    for (const [path, tests] of users) {
+        if (known.has(path) || filesUnder.has(path) || !usable(path)) continue;
+        need(path, 'add', tests, asksGit);
+        need(`${path}/zz-new-entry.txt`, 'add', tests, asksGit);
+    }
+    for (const [dir, tests] of listers) {
+        if (!usable(dir)) continue;
+        const base = dir === '.' ? '' : `${dir}/`;
+        need(`${base}zz-new-entry.txt`, 'add', tests, asksGit);
+        need(`${base}zz-new-dir/zz-new-entry.txt`, 'add', tests, asksGit);
+    }
+    const misses = [], wholeSuite = new Map(), shared = { byWholeSuite: 0, bySelection: 0, missed: 0 };
+    for (const [path, { kind, needs }] of changes) {
+        const picked = select(path);
+        const whole = typeof picked === 'string';
+        if (whole) wholeSuite.set(picked, (wholeSuite.get(picked) || 0) + 1);
+        const missed = whole ? [] : [...needs].filter((test) => !picked.has(test)).sort();
+        if (missed.length) misses.push({ path, kind, missed });
+        if (traces.length && needs.size >= 0.9 * traces.length) shared[whole ? 'byWholeSuite' : missed.length ? 'missed' : 'bySelection']++;
+    }
+    const count = (kind) => [...changes.values()].filter((c) => c.kind === kind).length;
+    return { misses, edited: count('edit or delete'), added: count('add'), listed: listers.size, asksGit: asksGit.size, wholeSuite, shared };
 }
