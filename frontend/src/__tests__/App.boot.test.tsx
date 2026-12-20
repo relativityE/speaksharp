@@ -8,6 +8,12 @@ import { speechRuntimeController } from '@/services/SpeechRuntimeController';
 import { __resetTakeLeaseForTests, acquireTakeLease, releaseTakeLease, TAKE_LEASE_RELEASE_WAIT_MS } from '@/services/recordingLease';
 import { useSessionStore } from '@/stores/useSessionStore';
 
+// These tests load no speech model, and CI's isolated copy may not serve the packaged WASM files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+  TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/',
+  TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 const nav = vi.hoisted(() => ({ go: (_to: string, _opts?: { replace: boolean }): void => undefined }));
 vi.mock('../components/Navigation', async () => {
   const { useNavigate } = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
