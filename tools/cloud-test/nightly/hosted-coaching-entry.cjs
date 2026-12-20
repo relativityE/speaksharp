@@ -7,6 +7,7 @@ const {scoreDispatch}=require('./regression-run.cjs');
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
 /** Binds a protected launch and scores settled receipts; there is intentionally no credential or provider default. */
 async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) {
@@ -64,7 +65,8 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // #10: the J8 parent runner's fixed reason labels for each non-PASS leg (closed set only; never verdict-changing).
         const legReasons=Object.fromEntries([...score.legs].map(([id,row])=>[id,J8_REASON_CODES.filter(c=>
             Array.isArray(row.labels)&&row.labels.includes(c))]).filter(([,labels])=>labels.length>0));
-        return {admitted:true,executed:true,qualification:'nightly-only',stop:score.stop!==null,executedLegs,
+        const j8Diagnostic=dispatch==='J8'?projectTelemetryEnvelope(launched.j8Diagnostic,{runId:reservation.runId,attempt:1,release:servedSha}):null;
+        return {admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),qualification:'nightly-only',stop:score.stop!==null,executedLegs,
             ...(hasDiagnostics(diagnostics)?{diagnostics}:{}),
             ...(Object.keys(legReasons).length?{legReasons}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),

@@ -136,3 +136,25 @@ export async function blockPrivateModelNetwork(context, pinnedAssetUrls = []) {
     stop: () => context.unroute(isModelAsset, block),
   };
 }
+
+/** A new successful pinned weight response to a request begun after the cold consent/activation boundary. */
+export function observeColdPrivateModelFetch(context, pinnedAssetUrls) {
+  const weights = new Set(pinnedAssetUrls.filter(url => /\.(?:onnx|ort)(?:_data)?$/i.test(new globalThis.URL(url).pathname)));
+  const requests = new Set();
+  const successful = new Set();
+  let armed = false;
+  const onRequest = request => {
+    if (armed && request.method() === 'GET' && weights.has(request.url())) requests.add(request);
+  };
+  const onResponse = response => {
+    const request = response.request();
+    if (requests.has(request) && response.status() === 200 && !response.fromServiceWorker()) successful.add(request.url());
+  };
+  context.on('request', onRequest);
+  context.on('response', onResponse);
+  return {
+    arm() { armed = true; },
+    successfulWeightFetches() { return successful.size; },
+    stop() { context.off('request', onRequest); context.off('response', onResponse); },
+  };
+}

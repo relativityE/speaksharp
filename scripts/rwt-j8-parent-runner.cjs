@@ -61,6 +61,8 @@ async function liveMain(argv, env = process.env, inject = {}) {
 if (require.main === module) liveMain(process.argv.slice(2)).then((r) => {
     if (r.reason) console.error(r.reason);
     console.log(`J8_RUNNER_RESULT ${JSON.stringify(entry.j8RunSummary(r))}`);
+    // PO option B: the diagnostic line, separate from the result line the launcher checks exactly. Absent when not built.
+    if (r.telemetry) console.log(`${require(path.join(NIGHTLY, 'j8-telemetry-diagnostic.cjs')).LINE_PREFIX}${JSON.stringify(r.telemetry)}`);
     process.exitCode = r.exitCode;
 });
 

@@ -8,8 +8,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CANDIDATES, candidateForRuntime, type Candidate } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
-import { blockPrivateModelNetwork } from './helpers/zeroHuggingFaceAudit.mjs';
-import { privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
+import { blockPrivateModelNetwork, observeColdPrivateModelFetch } from './helpers/zeroHuggingFaceAudit.mjs';
+import { PrivateBenchmarkHold, privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 import { holdThenStop } from './helpers/rwtSaveHold';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
@@ -125,8 +125,22 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         account.markStage('cold-model');
         await selectBenchmarkMode(page, 'private');
         const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
-        const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture });
-        await waitForPrivateReady(page);
+        const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
+        const cold = observeColdPrivateModelFetch(page.context(), pinnedUrls);
+        let coldModelFetches: number;
+        try {
+          const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, {
+            beforeClick: async () => { await account.beforeCapture(); cold.arm(); },
+          });
+          // #2262 review item 3 (Sam's mapping): without a positive cold witness (the cold download CTA started the first
+          // recording AND a pinned model weight fetch succeeded) the cold stage is unproven: an explicit HOLD, never a pass.
+          if (!coldStarted) throw new PrivateBenchmarkHold('cold-unproven');
+          await waitForPrivateReady(page);
+          coldModelFetches = cold.successfulWeightFetches();
+          if (!(coldModelFetches > 0)) throw new PrivateBenchmarkHold('cold-unproven');
+        } finally {
+          cold.stop();
+        }
         account.markStage('cache-witness');
         const firstReady = await getCacheSnapshot(page);
 
@@ -143,12 +157,11 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         }
 
         account.markStage('cold-save');
-        const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, coldStarted);
+        const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, true);
 
         // Start blocking before a new document and its worker can initialize. The app and save API
         // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
         account.markStage('warm-ready');
-        const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
         const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
         let secondReady: CacheSnapshot;
         try {
@@ -184,6 +197,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           secondCacheKeys: secondReady.transformerCacheKeyCount,
           cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
           secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
+          coldModelFetches,
           warmModelRequests: warmNetwork.attemptedPaths.length,
           coldPersistedPrivateTakeWithWords: true,
           warmPersistedPrivateTakeWithWords: true,

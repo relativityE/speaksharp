@@ -559,3 +559,71 @@ describe('J3.b: each take is bound to the recording it played', () => {
         await c.dispose();
     });
 });
+
+/**
+ * J1.b D2 (Sam on 6cd2a664): C plays the scripted repeat; A and B play A's recording. `exactRepeat` binds C ALONE, and only
+ * once its source is proven. Never "every take but A": B, a decoy session, or C before its proof is never labelled repeat.
+ */
+describe('J1.b D2: only the proven repeat take C is bound to the repeat recording', () => {
+    const OPEN = { key: 'open_mic_tts', kind: 'synthetic', sha256: manifest.fixtures.open_mic_tts.sha256 };
+    const REPEAT = { key: 'open_mic_repeat_tts', kind: 'synthetic', sha256: manifest.fixtures.open_mic_repeat_tts.sha256 };
+    const make = (takes: ReturnType<typeof fixture>[], state: { c: string | null; proven: boolean }, repeatFixture = REPEAT) => {
+        const db = database(takes);
+        return createCoachingTakeCapture({ page: {} as never, admin: db.admin as never,
+            tap: { exchanges: takes.map((t) => t.exchange), inFlight: () => [] }, fixture: OPEN,
+            exactRepeat: { fixture: repeatFixture, sessionId: () => state.c, sourceProven: () => state.proven, firstAudio: () => [takes[0].id.sessionId, takes[1].id.sessionId] },
+            suiteId: 'open-mic-first-session', product: 'open_mic', userId: USER, readRendered: vi.fn(async () => null) });
+    };
+    const named = (got: ReturnType<ReturnType<typeof make>['get']>) => ('take' in got ? [got.take.fixtureName, got.take.fixtureSha256] : got);
+
+    it('A and B keep the first recording; C, proven, is bound to the repeat recording', async () => {
+        const a = fixture(1); const b = fixture(2); const c = fixture(3);
+        const cap = make([a, b, c], { c: c.id.sessionId, proven: true });
+        for (const t of [a, b, c]) await cap.sample(t.id.sessionId, t.rendered);
+        expect(named(cap.get(a.id.sessionId))).toEqual([OPEN.key, OPEN.sha256]);
+        expect(named(cap.get(b.id.sessionId))).toEqual([OPEN.key, OPEN.sha256]);
+        expect(named(cap.get(c.id.sessionId))).toEqual([REPEAT.key, REPEAT.sha256]);
+        await cap.dispose();
+    });
+
+    it('NEGATIVE: C with an unproven microphone source HOLDs, then binds once its source is proven', async () => {
+        const a = fixture(1); const b = fixture(2); const c = fixture(3);
+        const state = { c: c.id.sessionId, proven: false };
+        const cap = make([a, b, c], state);
+        await cap.sample(c.id.sessionId, c.rendered);
+        expect(cap.get(c.id.sessionId)).toEqual({ hold: 'take_fixture_unproven' });
+        state.proven = true;
+        await cap.sample(c.id.sessionId, c.rendered);
+        expect(named(cap.get(c.id.sessionId))).toEqual([REPEAT.key, REPEAT.sha256]);
+        await cap.dispose();
+    });
+
+    it('NEGATIVE: C not yet identified, or a decoy session that is none of A/B/C, has no proven audio (HOLD), never A\'s or the repeat', async () => {
+        const a = fixture(1); const b = fixture(2); const c = fixture(3); const decoy = fixture(4);
+        const state = { c: null as string | null, proven: true };
+        const cap = make([a, b, c, decoy], state);
+        await cap.sample(c.id.sessionId, c.rendered);
+        expect(cap.get(c.id.sessionId)).toEqual({ hold: 'take_fixture_unproven' });
+        state.c = c.id.sessionId;
+        await cap.sample(decoy.id.sessionId, decoy.rendered);
+        expect(cap.get(decoy.id.sessionId)).toEqual({ hold: 'take_fixture_unproven' });
+        await cap.dispose();
+    });
+
+    it('NEGATIVE: B is never relabelled as the repeat, even when C is proven', async () => {
+        const a = fixture(1); const b = fixture(2); const c = fixture(3);
+        const cap = make([a, b, c], { c: c.id.sessionId, proven: true });
+        await cap.sample(b.id.sessionId, b.rendered);
+        expect(named(cap.get(b.id.sessionId))).toEqual([OPEN.key, OPEN.sha256]);
+        await cap.dispose();
+    });
+
+    it('NEGATIVE: a wrong (non-synthetic or unpinned) repeat fixture holds the whole collector', async () => {
+        const a = fixture(1); const b = fixture(2); const c = fixture(3);
+        for (const wrong of [{ key: 'open_mic_repeat_tts', kind: 'human' }, { key: 'open_mic_repeat_tts', kind: 'synthetic' }]) {
+            const cap = make([a, b, c], { c: c.id.sessionId, proven: true }, wrong as typeof REPEAT);
+            expect(cap.get(c.id.sessionId)).toEqual({ hold: 'collector_synthetic_only' });
+            await cap.dispose();
+        }
+    });
+});

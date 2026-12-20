@@ -244,8 +244,8 @@ jobs:
             }
             if (browserExit !== '0') {
               reason = 'execution-failed';
-              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network"],"longform":["session","start","partial","save","timing","coverage"]};
-              const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable'];
+              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]};
+              const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable', 'setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven'];
               let recorded = 0;
               for (const [file, pin] of expected) {
                 const matching = specs.filter(spec => spec.file === file && spec.title === pin.title);
@@ -257,7 +257,10 @@ jobs:
                 recorded++;
                 if (result.status !== 'failed') continue;
                 const proof = pin.prefix === 'LIVE_PRIVATE_CACHE_EVIDENCE ' ? 'cache' : 'longform';
-                const message = result.errors?.length === 1 ? result.errors[0]?.message : undefined;
+                // `errors[].message` is Playwright's formatted text (message, snippet, stack). The raw structured
+                // `error.message` is compared instead, exactly, still only when there is exactly one error.
+                // Nothing from either is ever printed.
+                const message = result.errors?.length === 1 ? result.error?.message : undefined;
                 const normalized = typeof message === 'string' ? message.replace(/^Error: /, '') : undefined;
                 const stage = proofStages[proof].find(code => normalized === 'FAIL private benchmark: ' + proof + '/' + code)
                   ?? holdStages.find(code => normalized === 'HOLD private benchmark: ' + code) ?? 'unknown';

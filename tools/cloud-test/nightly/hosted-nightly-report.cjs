@@ -33,6 +33,7 @@ const {selectionCatalog,uncoveredDesignRows}=require('./receipt-subtests.cjs');
  * A whole requested leg's rows take its PASS (one test asserts every row); an individually requested subtest needs its
  * own receipt. `jobResults`: GitHub's result per job (toJSON(needs)).
  */
+const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const NOT_SET='NOT_SET';
 const ROW_ID=/^[a-z0-9][a-z0-9-]{0,79}$/;
 const rowsValid=rows=>rows!==null&&typeof rows==='object'&&!Array.isArray(rows)&&Object.keys(rows).length<=64&&
@@ -160,10 +161,13 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
         if(!proof?.executed)return {id,journey,required:true,executed:false,outcome:'NOT RUN',
             reason:proof===null?'duplicate-same-attempt-receipts':'no-exact-hosted-execution-receipt'};
         const deployed=proof.scope==='deployed-product';
+        const j8Reasons=journey==='J8'&&proof.outcome!=='PASS'&&Array.isArray(proof.j8Reasons)?
+            J8_REASON_CODES.filter(c=>proof.j8Reasons.includes(c)):[];
         return {id,journey,required:true,scope:proof.scope,executed:deployed,
             outcome:deployed?(proof.cleanupVerified?proof.outcome:proof.outcome==='FAIL'?'FAIL':id==='J1.e'?'NOT RUN':'HOLD'):'NOT RUN',
             reason:deployed?(proof.cleanupVerified?proof.reason:'run-owned-cleanup-not-proven'):'sandbox-only-no-deployed-credit',
-            ...(!deployed?{sandboxOutcome:proof.outcome}:{}),cleanupVerified:deployed&&proof.cleanupVerified};
+            ...(!deployed?{sandboxOutcome:proof.outcome}:{}),cleanupVerified:deployed&&proof.cleanupVerified,
+            ...(j8Reasons.length?{j8Reasons}:{})};
     });
     // Track execution in the prescribed lane without granting deployed-product
     // credit to sandbox runs or converting partial observations into execution.

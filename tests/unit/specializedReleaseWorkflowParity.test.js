@@ -72,9 +72,12 @@ describe('specialized release proofs consolidated without running on ordinary CI
             const [cacheTest] = cacheSpec.tests;
             const [cacheResult] = cacheTest.results;
             const [longformResult] = longformSpec.tests[0].results;
+            // The real Playwright 1.57 JSON shape (run 50674045781): `errors[0].message` is formatted with a snippet and
+            // stack; the raw structured `error.message` is the bare message.
             const setFailure = (result, message) => {
                 result.status = 'failed';
-                result.errors = [{message, stack:'MUST_NOT_PRINT'}];
+                result.errors = [{message: message + '\n\n  1 | MUST_NOT_PRINT\n    at MUST_NOT_PRINT'}];
+                result.error = {message, stack:'MUST_NOT_PRINT', snippet:'MUST_NOT_PRINT'};
             };
             setFailure(cacheResult, 'Error: FAIL private benchmark: cache/cold-save');
             setFailure(longformResult, 'FAIL private benchmark: longform/coverage');
@@ -84,12 +87,38 @@ describe('specialized release proofs consolidated without running on ordinary CI
             expect(known.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC longform coverage');
             expect(known.stderr).toContain('PRIVATE_BENCHMARK_RECORDED 2/2');
             expect(known.stdout + known.stderr).not.toContain('MUST_NOT_PRINT');
-            for (const bad of ['FAIL private benchmark: longform/coverage', 'FAIL private benchmark: cache/unknown', 'FAIL private benchmark: cache/cold-save\nMUST_NOT_PRINT']) {
+            for (const bad of ['FAIL private benchmark: longform/coverage', 'FAIL private benchmark: cache/unknown', 'FAIL private benchmark: cache/cold-save MUST_NOT_PRINT', 'FAIL private benchmark: cache/cold-save\nMUST_NOT_PRINT']) {
                 setFailure(cacheResult, bad);
                 const result = execute(failed, '1');
                 expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache unknown');
                 expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
             }
+            // #2262 review items 2–3: a settled model start failure is a FAIL stage; unsettled setup and a missing cold witness
+            // are named HOLD codes. Each is reported by its fixed code only.
+            for (const [message, line] of [['FAIL private benchmark: cache/model-start-failed', 'cache model-start-failed'],
+                ['FAIL private benchmark: longform/model-start-failed', 'cache unknown'],
+                ['HOLD private benchmark: setup-deadline', 'cache setup-deadline'], ['HOLD private benchmark: setup-unobserved', 'cache setup-unobserved'],
+                ['HOLD private benchmark: setup-ambiguous', 'cache setup-ambiguous'], ['HOLD private benchmark: cold-unproven', 'cache cold-unproven'],
+                ['HOLD private benchmark: setup-PLANTED', 'cache unknown']]) {
+                setFailure(cacheResult, message);
+                const result = execute(failed, '1');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC ' + line);
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+            setFailure(longformResult, 'FAIL private benchmark: longform/model-start-failed');
+            expect(execute(failed, '1').stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC longform model-start-failed');
+            setFailure(longformResult, 'FAIL private benchmark: longform/coverage');
+            // A coded raw error stays unknown when the raw error is missing or more than one error was recorded.
+            const coded = 'Error: FAIL private benchmark: cache/cold-save';
+            for (const shape of [(r) => { delete r.error; }, (r) => { r.error = {stack:'MUST_NOT_PRINT'}; },
+                (r) => { r.errors.push({message: coded}); }, (r) => { r.errors = []; }]) {
+                setFailure(cacheResult, coded);
+                shape(cacheResult);
+                const result = execute(failed, '1');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache unknown');
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+            setFailure(cacheResult, coded);
             cacheTest.projectName = 'other';
             expect(execute(failed, '1').stderr).not.toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache');
             cacheTest.projectName = 'deployed-live-chromium';

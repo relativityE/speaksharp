@@ -20,7 +20,7 @@ export interface FixturePlaybackState {
 
 export interface FixtureAudioOptions {
   /** Default preserves legacy looping. Cue-loop warms with non-speech PCM, then loops from position zero on demand. */
-  playback?: 'legacy-loop' | 'controlled-once' | 'cue-loop';
+  playback?: 'legacy-loop' | 'controlled-once' | 'cue-loop' | 'cue-once-first';
   /** Negative control: no warm-up PCM even when the cue loop is configured. */
   zeroPreroll?: boolean;
 }
@@ -47,7 +47,12 @@ export async function injectAlignedFixtureAudio(
     route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }),
   );
 
-  await page.addInitScript(({ fixtureUrlPath, controlled, cueLoop, zeroPreroll }) => {
+  await page.addInitScript(({ fixtureUrlPath, mode, zeroPreroll }) => {
+    const firstOnly = mode === 'cue-once-first';
+    const cueLoop = mode === 'cue-loop';
+    const firstFinished = '__ss_fixture_first_cue_finished__';
+    let cueBound = cueLoop || (firstOnly && sessionStorage.getItem(firstFinished) !== '1');
+    let controlled = mode === 'controlled-once' || cueBound;
     const md = navigator.mediaDevices;
     if (!md || typeof md.getUserMedia !== 'function') return;
 
@@ -69,6 +74,7 @@ export async function injectAlignedFixtureAudio(
       __ss_playFixtureOnce__?: () => Promise<FixturePlaybackState>;
       __ss_fixturePlaybackState__?: () => FixturePlaybackState;
       __ss_disposeFixtureAudio__?: () => Promise<void>;
+      __ss_finishFirstFixtureCue__?: () => void;
       __ss_swapFixtureAudio__?: (url: string) => Promise<number>;
     };
     w.__ss_fixtureEntries__ = w.__ss_fixtureEntries__ ?? [];
@@ -89,7 +95,7 @@ export async function injectAlignedFixtureAudio(
       phase, generation, startedAtMs, endedAtMs,
       durationSeconds: decoded?.duration ?? null,
       activeStreams: activeEntries().length,
-      ...(cueLoop ? { onsetEarliestMs, onsetLatestMs } : {}),
+      ...(cueBound ? { onsetEarliestMs, onsetLatestMs } : {}),
     });
     const stopSources = () => {
       for (const entry of w.__ss_fixtureEntries__ ?? []) {
@@ -116,7 +122,7 @@ export async function injectAlignedFixtureAudio(
     // Nonzero quiet PCM lets the real mic readiness gate settle without giving it speech.
     // Peak 0.001 is below both the 0.003 speech floor and the leading-trim anchor.
     const warm = (entry: FixtureEntry) => {
-      if (!cueLoop || zeroPreroll || !ctx) return;
+      if (!cueBound || zeroPreroll || !ctx) return;
       const preroll = ctx.createBufferSource();
       const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const data = buffer.getChannelData(0);
@@ -181,6 +187,15 @@ export async function injectAlignedFixtureAudio(
       return buffer.duration;
     };
 
+    w.__ss_finishFirstFixtureCue__ = () => {
+      if (!firstOnly || !cueBound || (phase !== 'playing' && phase !== 'ended')) throw new Error('First fixture cue was not played');
+      stopSources();
+      generation += 1;
+      sessionStorage.setItem(firstFinished, '1');
+      cueBound = controlled = false;
+      // Restore exactly the legacy source for any later capture that reuses this stream.
+      activeEntries().forEach((entry) => startAtZero(entry));
+    };
     w.__ss_fixturePlaybackState__ = snapshot;
     w.__ss_playFixtureOnce__ = async () => {
       if (!controlled) throw new Error('Fixture was not installed in controlled-once mode');
@@ -198,7 +213,7 @@ export async function injectAlignedFixtureAudio(
       const take = generation;
       phase = 'playing';
       startedAtMs = performance.now();
-      if (cueLoop) {
+      if (cueBound) {
         // Both sources share the audio render clock and destination. A zero-valued
         // one-quantum witness does not modify the recorded WAV. Its end bounds
         // the render start from above; the scheduling call bounds it below.
@@ -278,8 +293,7 @@ export async function injectAlignedFixtureAudio(
         throw error;
       }
     };
-  }, { fixtureUrlPath: FIXTURE_URL_PATH, controlled: options.playback === 'controlled-once' || options.playback === 'cue-loop',
-    cueLoop: options.playback === 'cue-loop', zeroPreroll: options.zeroPreroll === true });
+  }, { fixtureUrlPath: FIXTURE_URL_PATH, mode: options.playback, zeroPreroll: options.zeroPreroll === true });
 }
 
 /** Call only after the product has acknowledged capture readiness. This never presses Start or injects a transcript. */
@@ -330,7 +344,8 @@ export async function swapFixtureAudio(page: Page, fixturePath: string): Promise
   const wav = await readFile(fixturePath);
   await page.route(SWAP_ROUTE_GLOB, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }));
   return page.evaluate(async (url) => {
-    const swap = (window as unknown as { __ss_swapFixtureAudio__?: (u: string) => Promise<number> }).__ss_swapFixtureAudio__;
+    const swap = (window as unknown as { __ss_finishFirstFixtureCue__?: () => void;
+      __ss_swapFixtureAudio__?: (u: string) => Promise<number> }).__ss_swapFixtureAudio__;
     if (!swap) throw new Error('Fixture audio is not installed');
     return swap(url);
   }, SWAP_URL_PATH);
@@ -348,4 +363,11 @@ export async function getFixtureGetUserMediaCalls(page: Page): Promise<number> {
   return page.evaluate(
     () => (window as unknown as { __ss_fixtureGumCalls__?: number }).__ss_fixtureGumCalls__ ?? 0,
   );
+}
+
+/** After the product's first exact persisted save, restore legacy playback for all later J3.a takes. */
+export async function finishFirstFixtureCue(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    (window as unknown as { __ss_finishFirstFixtureCue__: () => void }).__ss_finishFirstFixtureCue__();
+  });
 }

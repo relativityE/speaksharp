@@ -101,14 +101,16 @@ describe('claim 1 — timing: the account\'s own reads inside the repeat window,
 // ── claim 2: a stand-in admitted page (jsdom) whose router renders the detail for a route; goto/reload/second page refused ──
 type Detail = { card?: string | null; pair?: typeof PAIR | null; transcript?: 'available' | 'expired' | 'none'; text?: string;
     /** #2187: the take's saved action, bound to this session (or another); `withAiStep` also shows the AI's step beside it. */
-    action?: { for: string; withAiStep?: boolean } };
+    action?: { for: string; withAiStep?: boolean };
+    /** Sam's D2 review controls: extra markup inside the card (e.g. one leftover coaching phrase without its pair). */
+    extra?: string };
 function render(d: Detail): void {
     const action = d.action ? `<div data-testid="review-next-action" data-next-action-session="${d.action.for}">
         <p data-testid="review-next-action-title">Lift pace toward 130 words per minute.</p></div>` : '';
     const step = d.pair && (!d.action || d.action.withAiStep) ? `<p data-testid="review-try-next">${d.pair.what_to_try_next}</p>` : '';
     const pair = d.pair ? `<div data-testid="saved-review-pair">${action}<p data-testid="review-what-went-well">${d.pair.what_worked}</p>
         ${step}</div>` : '';
-    const card = d.card === null ? '' : `<section data-testid="saved-review" data-session-id="${d.card ?? ID}" data-review-state="review">${pair}</section>`;
+    const card = d.card === null ? '' : `<section data-testid="saved-review" data-session-id="${d.card ?? ID}" data-review-state="review">${pair}${d.extra ?? ''}</section>`;
     const tr = d.transcript === 'expired'
         ? '<div data-testid="session-detail-transcript-expired">This transcript is no longer available; session metrics are unaffected.</div>'
         : d.transcript === 'none' ? '' : `<div data-testid="session-detail-transcript">${d.text ?? TEXT}</div>`;
@@ -173,14 +175,37 @@ describe('claim 2 — visible: the exact card in the admitted document after the
         expect(window.location.pathname).toBe(`/progress/${ID}`);
         expect(h.refused).toEqual([]);
     });
-    it('Sam\'s control: the API saw the pair in the window, the page now shows only expiry → timing PASS, shown HOLD', async () => {
+    it('PO 12-20 (J1.b): the pair was saved in time, then the take expired; its exact card reopens with no new send → PASS', async () => {
         const h = admittedPage({ transcript: 'expired', pair: null });
         const v = await visible(h, row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
-        expect(v).toEqual({ claim: { verdict: 'HOLD', reason: 'visible-after-expiry' }, shownPair: null });
+        expect(v).toEqual({ claim: { verdict: 'PASS', reason: 'expired-after-saved-pair' }, shownPair: null });
         const both = combineInterruptedClaims({ verdict: 'PASS', reason: 'saved-in-window' }, v.claim);
-        expect(both).toEqual({ verdict: 'HOLD', evidence: { timingClaim: 'PASS', timingReason: 'saved-in-window', visibleClaim: 'HOLD', visibleReason: 'visible-after-expiry' } });
+        expect(both).toEqual({ verdict: 'PASS', evidence: { timingClaim: 'PASS', timingReason: 'saved-in-window', visibleClaim: 'PASS', visibleReason: 'expired-after-saved-pair' } });
         // The in-window API pair never becomes a UI witness.
         expect(v.shownPair).toBeNull();
+    });
+    it('PO 12-20 negative controls: no pair saved in time, a new send, a shown pair or an untruthful presentation never PASS', async () => {
+        const noPair = await visible(admittedPage({ transcript: 'expired', pair: null }), row({ state: 'expired' }), { requirePairShown: true, timingPair: null });
+        expect(noPair.claim).toEqual({ verdict: 'HOLD', reason: 'visible-after-expiry' });
+        const sent = await visible(admittedPage({ transcript: 'expired', pair: null }), row({ state: 'expired' }),
+            { requirePairShown: true, timingPair: PAIR, sendDuringReopen: [{ sessionId: ID }] });
+        expect(sent.claim.verdict).toBe('FAIL');
+        const shown = await visible(admittedPage({ transcript: 'expired', pair: PAIR }), row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+        expect(shown.claim).toEqual({ verdict: 'FAIL', reason: 'expired-pair-shown' });
+        // Sam D2 review: ANY leftover phrase fails, not only a complete pair: the "went well" line alone, or the step alone.
+        for (const extra of ['<p data-testid="review-what-went-well">You paused well.</p>', '<p data-testid="review-try-next">Drop the um.</p>',
+            '<div data-testid="review-next-action"><p data-testid="review-next-action-title">Slow down.</p></div>']) {
+            const leftover = await visible(admittedPage({ transcript: 'expired', pair: null, extra }), row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+            expect(leftover.claim).toEqual({ verdict: 'FAIL', reason: 'expired-coaching-phrase-shown' });
+        }
+        // An empty placeholder element is not a phrase.
+        const empty = await visible(admittedPage({ transcript: 'expired', pair: null, extra: '<p data-testid="review-try-next">  </p>' }),
+            row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+        expect(empty.claim).toEqual({ verdict: 'PASS', reason: 'expired-after-saved-pair' });
+        const notExpired = await visible(admittedPage({ pair: null }), row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+        expect(notExpired.claim.verdict).not.toBe('PASS');
+        // The timing claim still has to pass on its own: a held timing claim holds the row.
+        expect(combineInterruptedClaims({ verdict: 'HOLD', reason: 'not-saved-in-window' }, { verdict: 'PASS', reason: 'expired-after-saved-pair' }).verdict).toBe('HOLD');
     });
     it('retained take: transcript digest and the shown pair equal the account\'s read → PASS, the shown pair is the witness', async () => {
         const h = admittedPage({ pair: PAIR });
@@ -329,7 +354,8 @@ describe('the J1 spec wires the two claims in one admitted document (structural 
         const body = spec.slice(start, spec.indexOf('const again = await practiceAgainEvidence(', start));
         expect(body).toContain('interruptedTimingClaim({');
         expect(body).not.toMatch(/routeInJourneyDocument|interruptedVisibleClaim|evaluate\(/);
-        expect(spec).toContain('duringRepeatHold: timingWitness });');
+        // J1.b D2 (PO 2026-12-20): the repeat's scripted source is the one other key, armed before the press (never in the window).
+        expect(spec).toContain('duringRepeatHold: timingWitness,\n                        beforeRepeatPress: armRepeatSource });');
         expect(spec).toContain('openDetail: (route) => routeInJourneyDocument(page, route, journeyDoc)');
     });
     it('#2106 (Sam e4c715a8): ONE token minted once and passed everywhere; Repeat and next Start fenced; sends counted at the request', () => {

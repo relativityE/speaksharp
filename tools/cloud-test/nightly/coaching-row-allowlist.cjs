@@ -71,6 +71,8 @@ const OPEN_MIC = [
     ['next Start', 'next-start', 'J1.b'],
     ['next take stopped, microphone off', 'next-take-stopped', 'J1.b'],
     ['interrupted take coaching saved and shown in its saved review', 'interrupted-take-coaching', 'J1.b'],
+    // PO 2026-12-20 (J1.b D2): newest-only retention retires the save take exactly at the repeat's acknowledged save.
+    ['retention expired the earlier take as designed', 'retention-expired-earlier-take', 'J1.b'],
     ['coaching prompt binding', 'coaching-prompt-binding', 'J1.b'],
     ['repeat result names the measured metric', 'repeat-names-metric', 'J1.b'],
     ['saved and displayed comparison numbers match', 'comparison-numbers-match', 'J1.b'],

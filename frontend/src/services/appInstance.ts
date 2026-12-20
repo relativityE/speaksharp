@@ -21,6 +21,13 @@ const HEARTBEAT_MS = 15_000;
 const LOCAL_DEADLINE_MS = 90_000;
 const HEADER = 'x-speaksharp-app-instance';
 let activeInstance: string | null = null;
+/**
+ * J6: the lease lifecycle that currently holds `activeInstance`, and the one lifecycle whose sign-out close the server
+ * CONFIRMED inside the close's own bound. Only that exact lifecycle's `stop()` may skip its second close; a late, stale
+ * or other-lifecycle confirmation never counts.
+ */
+let activeLifecycle: symbol | null = null;
+let closeConfirmedFor: symbol | null = null;
 let activeClaim: { instance: string; validUntil: number; renew: () => Promise<void> } | null = null;
 const RECONNECT_BUDGET_MS = 2_000;
 /** A first admission the server has not answered is asked again soon, a few times, instead of on the next heartbeat. */
@@ -67,13 +74,24 @@ export async function closeActiveAppInstance(
         const directClose = captured ? exactCloseTransports.get(captured.client) : undefined;
         // Queue the exact close before the caller clears Auth and the next navigation can interrupt
         // the SDK's asynchronous session lookup. Only this single close uses the captured bearer.
-        const release = captured && directClose
-            ? directClose(activeInstance, captured.bearer)
-            : rpc('close_app_instance', activeInstance);
+        // J6: one close per sign-out when this close is CONFIRMED in time (the server answered `true`: it removed this row). Only
+        // then does the unmount's lease stop skip its own release. A lost, failed or slow close leaves that release as the
+        // fallback, so a queued-but-unconfirmed close can never lock the account out.
+        const instance = activeInstance;
+        const lifecycle = activeLifecycle;
+        let inBound = true;
+        const release = (captured && directClose
+            ? directClose(instance, captured.bearer).then(async (response) => response.ok && (await response.json().catch(() => null)) === true)
+            : rpc('close_app_instance', instance).then((result) => !result.error && result.data === true))
+            .then((confirmed) => {
+                // Counted only inside the bound, and only for the lifecycle that held this instance when sign-out began.
+                if (confirmed && inBound && lifecycle !== null && activeLifecycle === lifecycle) closeConfirmedFor = lifecycle;
+            });
         await Promise.race([
             release,
-            new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); }),
+            new Promise<void>((resolve) => { timer = setTimeout(() => { inBound = false; resolve(); }, 1_000); }),
         ]);
+        inBound = false;
     } catch { /* a lost connection falls back to expiry */ }
     finally { clearTimeout(timer); }
 }
@@ -135,8 +153,10 @@ export function ownAppInstance(
     let inFlight: Promise<void> | undefined;
     let terminal = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    const lifecycle = Symbol('app-instance-lease');
     const release = () => { void Promise.resolve().then(() => rpc('close_app_instance', instance)).catch(() => undefined); };
     const forget = () => {
+        if (activeLifecycle === lifecycle) activeLifecycle = null;
         if (activeInstance === instance) activeInstance = null;
         if (activeClaim?.instance === instance) activeClaim = null;
     };
@@ -215,6 +235,7 @@ export function ownAppInstance(
             waiting = false;
             held = true;
             activeInstance = instance;
+            activeLifecycle = lifecycle;
             clearTimeout(deadline);
             // Uncertainty isn't revocation. Keep the generation (so the same take can recover), but don't
             // offer entry to the idle app until renewal succeeds. The server remains the authority on writes.
@@ -246,8 +267,11 @@ export function ownAppInstance(
             clearInterval(timer);
             clearTimeout(firstRetry);
             clearTimeout(deadline);
+            // Read and spend this lifecycle's own confirmation before forgetting it.
+            const closeConfirmed = closeConfirmedFor === lifecycle;
+            if (closeConfirmed) closeConfirmedFor = null;
             forget();
-            if (held && !(unloading && closeOnHide?.())) release();
+            if (held && !closeConfirmed && !(unloading && closeOnHide?.())) release();
         },
     };
 }

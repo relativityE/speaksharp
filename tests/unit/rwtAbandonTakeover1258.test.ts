@@ -858,7 +858,7 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         expect(close).toContain('recoveryFacts.checkpointBeforeLeave = preClose.checkpoint;');
         // Sam (Dec 8 07:04Z): the left take is the one its own Start created (phase A, armed before that Start), and the
         // checkpoint is read on THAT take's row, never on whichever new row holds one.
-        expect(spec.indexOf("creations.arm('A');")).toBeLessThan(spec.indexOf('await startFirstPrivateTake(page, `abandon-${variant}-1`'));
+        expect(spec.indexOf("creations.arm('A');")).toBeLessThan(spec.indexOf('await startFirstPrivateTake(receipt, page, `abandon-${variant}-1`'));
         const wait = spec.slice(spec.indexOf('async function waitForCheckpoint('), spec.indexOf('/** J5.c: the left take\'s own billing beats'));
         expect(wait).toContain("creations.binding('A')");
         expect(wait).toContain('all.find((r) => r.id === id)');

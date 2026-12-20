@@ -15,6 +15,7 @@ const MAX_BYTES=1024*1024;
 const repo='relativityE/speaksharp';
 const runQuietly=spawnRunner({stderr:'ignore'});
 const LEGS=['J8.a','J8.b','J8.c'];
+const {parseTelemetryLine}=require('./j8-telemetry-diagnostic.cjs');
 function safeSummary(r,status){
     if(r?.exitCode!==status)return false;
     if(r.refused===true)return isDeepStrictEqual(r,{exitCode:78,refused:true});
@@ -102,7 +103,8 @@ async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietl
         if(receipt?.release!==reservation.servedSha||receipt.suite!==J8_SUITE||
             !Array.isArray(receipt.rows)||!receipt.rows.some(r=>r.step==='receipt content-free'&&r.verdict==='PASS'))
             return {...fail('j8-receipt-binding-unverified'),executed};
-        return {executed,drained:true,reservation,files:new Map([[receiptName,raw],[J8_RUNNER_LOG,resultLines[0]+'\n']])};
+        const j8Diagnostic=parseTelemetryLine(proc.stdout,{runId:reservation.runId,attempt:1,release:reservation.servedSha});
+        return {executed,drained:true,reservation,...(j8Diagnostic?{j8Diagnostic}:{}),files:new Map([[receiptName,raw],[J8_RUNNER_LOG,resultLines[0]+'\n']])};
     } catch{return {...fail('j8-parent-runtime-unreadable'),executed};}
 }
 /** Connect the credential-holding implementation only after the parent verifies interrupted-run recovery coverage. */

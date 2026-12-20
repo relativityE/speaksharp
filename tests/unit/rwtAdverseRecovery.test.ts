@@ -11,7 +11,7 @@ import {
     type ReopenObservation, type ShownFailure, attemptPhase, betweenFilesFailureVerdict, betweenFilesGate, coldTakeSettledVerdict,
     isRecoveryControl, offlineNotExercisedVerdict, phaseAcrossPendingStart, runBetweenFilesFault, SETUP_RUNTIME_STATE, shownFailureVerdict, unprovenRestoreVerdict,
     waitForColdStartDebtZero, guardColdStartCleanup,
-    faultUnprovenRecoveryVerdict, worstVerdict, pollShownFailure, shownFailureSettled, shownToastTexts, recoverySavedVerdict, retrySetupOutcome, reviewReopenVerdict, savedTranscriptDigest,
+    faultUnprovenRecoveryVerdict, worstVerdict, pollShownFailure, shownFailureSettled, shownToastTexts, recoverySavedVerdict, retrySetupOutcome, reopenProgressTake, reviewReopenVerdict, savedTranscriptDigest,
 } from '../live/helpers/rwtAdverseRecovery';
 import { mapToRuntimeState } from '../../frontend/src/lib/forensicAnchors';
 import { createProgressAggregator } from '../../frontend/src/services/transcription/engines/progressAggregator';
@@ -213,6 +213,43 @@ describe('reviewReopenVerdict — the recovery take reopens from Analytics with 
         const page = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text.trim()))))
             .map((b) => b.toString(16).padStart(2, '0')).join('');
         expect(savedTranscriptDigest({ transcript_state: 'available', transcript: text })).toBe(page);
+    });
+});
+
+describe('J7.a normal post-save Progress reopen', () => {
+    const savedDigest = 'a'.repeat(64);
+    const detail = `/progress/${ID}`;
+    function fixture(routes = ['/progress', detail, detail], listed = true, after = savedDigest, action = true) {
+        const path = [...routes];
+        let reloaded = false;
+        return {
+            clickProgress: vi.fn(async () => action),
+            waitRoute: vi.fn(async (matches: (pathname: string) => boolean) => matches(path.shift() ?? '')),
+            clickSavedRow: vi.fn(async () => listed),
+            readDetail: vi.fn(async () => ({ shown: true, digest: reloaded ? after : savedDigest })),
+            reload: vi.fn(async () => { reloaded = true; }),
+        };
+    }
+    const score = async (io: ReturnType<typeof fixture>) =>
+        reviewReopenVerdict({ ...await reopenProgressTake(ID, io), savedId: ID, savedDigest }).status;
+    it('uses one Progress action, the exact listed take and a genuine reload before PASS', async () => {
+        const io = fixture();
+        expect(await score(io)).toBe('PASS');
+        expect([io.clickProgress, io.clickSavedRow, io.reload].map(f => f.mock.calls.length)).toEqual([1, 1, 1]);
+        expect(io.readDetail).toHaveBeenCalledTimes(2);
+    });
+    it.each([
+        ['missing action', ['/progress', detail, detail], true, savedDigest, false, 0, 0],
+        ['wrong list route', ['/signin'], true, savedDigest, true, 0, 0],
+        ['missing exact row', ['/progress'], false, savedDigest, true, 1, 0],
+        ['wrong detail route', ['/progress', '/progress/other'], true, savedDigest, true, 1, 0],
+        ['wrong route after reload', ['/progress', detail, '/signin'], true, savedDigest, true, 1, 1],
+        ['digest differs after reload', ['/progress', detail, detail], true, 'b'.repeat(64), true, 1, 1],
+    ] as const)('fails closed: %s', async (_why, routes, listed, digest, action, clicks, reloads) => {
+        const io = fixture([...routes], listed, digest, action);
+        expect(await score(io)).toBe('FAIL');
+        expect(io.clickSavedRow).toHaveBeenCalledTimes(clicks);
+        expect(io.reload).toHaveBeenCalledTimes(reloads);
     });
 });
 

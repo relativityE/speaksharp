@@ -523,7 +523,7 @@ test('PO 12-20: a held J1 check publishes only its fixed reason codes, and never
 test('every hold code is a literal its producer still writes, and every HOLD those producers write has a code', () => {
     const { HOLD_CODES, UNLISTED } = require('../hold-codes.cjs');
     const read = f => fs.readFileSync(path.join(__dirname, '../../../../', f), 'utf8');
-    const helpers = ['rwtCoachingCollector', 'rwtCoachingEvidence', 'rwtCoachingConsistency', 'rwtInterruptedTakeClaims', 'rwtNumericActive', 'rwtHarnessParity', 'rwtJourney', 'rwtFocusTakesDiffer', 'rwtCoachingOff']
+    const helpers = ['rwtCoachingCollector', 'rwtCoachingEvidence', 'rwtCoachingConsistency', 'rwtInterruptedTakeClaims', 'rwtNumericActive', 'rwtHarnessParity', 'rwtJourney', 'rwtFocusTakesDiffer', 'rwtCoachingOff', 'rwtRetentionSuccession']
         .map(f => read(`tests/live/helpers/${f}.ts`));
     const spec = read('tests/live/rwt-open-mic-first-session.live.spec.ts');
     const all = [...helpers, spec, read('tools/cloud-test/harness/draft-adapters/progress-numeric.cjs')].join('\n');
@@ -531,8 +531,8 @@ test('every hold code is a literal its producer still writes, and every HOLD tho
     const { DIFFERS } = require('../hold-codes.cjs');
     const unescaped = all.replace(/\\'/g, "'");
     assert.deepEqual([...DIFFERS.keys()].filter(text => !unescaped.includes(`'${text}'`)), []);
-    const bare = [...new Set([...HOLD_CODES].map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded):/, '')))];
-    const derived = /^(?:saved_inputs_|two-saved-pairs-needed|saved-evidence-did-not-differ|take-binding-unproven|coaching-step-did-not-settle|later-sends-withheld|coaching-provider-unavailable|two-saved-takes-needed|repeat-not-a-distinct-take|no-coaching-witness|readback-)/;
+    const bare = [...new Set([...HOLD_CODES].map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded|scripted):/, '')))];
+    const derived = /^(?:saved_inputs_|repeat-behaviour-change-unproven|two-saved-pairs-needed|saved-evidence-did-not-differ|take-binding-unproven|coaching-step-did-not-settle|later-sends-withheld|coaching-provider-unavailable|two-saved-takes-needed|repeat-not-a-distinct-take|no-coaching-witness|readback-)/;
     assert.deepEqual(bare.filter(c => c !== UNLISTED && !derived.test(c) && !all.includes(`'${c}'`)), []);
     // The other direction, from the producers' own HOLD literals.
     const holds = [...helpers[3].matchAll(/(?:hold\(|'HOLD', (?:c\.kind === 'inconsistent' \? )?|last = )'([a-z-]+)'/g), ...helpers[4].matchAll(/answer\('NOT RUN', '([a-z-]+)'/g),

@@ -484,7 +484,8 @@ describe('wiring: J1 checks the save take inside the repeat\'s hold and writes t
         // Stop (rwtInterruptedTakeClaims2106.test.ts). B is witnessed only from the page's own shown pair, never from the API.
         const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
         expect(spec).not.toMatch(/lateCoachingSavedRow\(|witnessShownTake\(|reopenWithinCutoff\(/);
-        expect(spec).toContain('duringRepeatHold: timingWitness });');
+        // J1.b D2 (PO 2026-12-20): the repeat's scripted source is the one other key, armed before the press (never in the window).
+        expect(spec).toContain('duringRepeatHold: timingWitness,\n                        beforeRepeatPress: armRepeatSource });');
         expect(spec.match(/lateCoaching\.sink\.row\(LATE_COACHING_ROW, both\.verdict,/g)).toHaveLength(1);
         expect(spec).toContain('lateCoaching.flush(answerOrder(latestAnsweredAt(aExchanges), repeatRecordingAt));');
         expect(spec.indexOf('duringRepeatHold:')).toBeLessThan(spec.indexOf('lateCoaching.sink.row(LATE_COACHING_ROW'));

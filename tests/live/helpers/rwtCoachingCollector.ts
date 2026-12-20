@@ -358,6 +358,13 @@ export function createCoachingTakeCapture(input: {
     fixture: { key: string; kind: string; sha256?: string };
     /** J3.b: every take other than `firstSessionId` played this recording (the Practice-again repeat), so it is bound to it. */
     repeat?: { firstSessionId: string; fixture: { key: string; kind: string; sha256?: string } };
+    /**
+     * J1.b D2 (Sam, 6cd2a664): an EXACT binding instead of `repeat`. Only the one session the journey proved is its repeat C,
+     * with its scripted source proven, plays `fixture`; the sessions listed by `firstAudio` (A and B) play the first take's
+     * recording; any other session, or C before its source is proven, has no proven audio and HOLDs (`take_fixture_unproven`).
+     */
+    exactRepeat?: { fixture: { key: string; kind: string; sha256?: string }; sessionId: () => string | null; sourceProven: () => boolean;
+        firstAudio: () => readonly (string | null)[] };
     suiteId: string;
     product: Product;
     userId: string;
@@ -371,9 +378,17 @@ export function createCoachingTakeCapture(input: {
     const activeReads = new Set<Promise<void>>();
     const cancellations = new Set<() => void>();
     const runId = `${process.env.GITHUB_RUN_ID ?? 'local'}-${process.env.GITHUB_RUN_ATTEMPT ?? '1'}`;
-    const synthetic = [input.fixture, ...(input.repeat ? [input.repeat.fixture] : [])]
+    const synthetic = [input.fixture, ...(input.repeat ? [input.repeat.fixture] : []), ...(input.exactRepeat ? [input.exactRepeat.fixture] : [])]
         .every((f) => f.kind === 'synthetic' && Boolean(f.sha256));
-    const fixtureOf = (sessionId: string) => input.repeat && sessionId !== input.repeat.firstSessionId ? input.repeat.fixture : input.fixture;
+    const fixtureOf = (sessionId: string): { key: string; kind: string; sha256?: string } | null => {
+        const exact = input.exactRepeat;
+        if (exact) {
+            const repeatId = exact.sessionId();
+            if (repeatId !== null && sessionId === repeatId) return exact.sourceProven() ? exact.fixture : null;
+            return exact.firstAudio().some((id) => id !== null && id === sessionId) ? input.fixture : null;
+        }
+        return input.repeat && sessionId !== input.repeat.firstSessionId ? input.repeat.fixture : input.fixture;
+    };
     let stopped = false;
     let disposed = false;
     let started = false;
@@ -421,11 +436,13 @@ export function createCoachingTakeCapture(input: {
                     : !authority?.ai_suggestions ? { hold: 'server_authority_readback_unavailable' }
                         : unchangedPair ? previous : { fail: 'saved_evidence_changed' };
             } else {
+                const takeFixture = fixtureOf(sessionId);
+                if (!takeFixture) return { hold: 'take_fixture_unproven' };
                 const shown = rendered === undefined ? await (input.readRendered?.() ?? readLiveCoachingPair(input.page, input.product)) : null;
                 if (!active || disposed) return { hold: 'saved_evidence_read_timeout' };
                 return captureCoachingTake({
-                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: fixtureOf(sessionId).key,
-                    fixtureSha256: fixtureOf(sessionId).sha256!, sessionId, userId: input.userId },
+                identity: { runId, suiteId: input.suiteId, product: input.product, fixtureName: takeFixture.key,
+                    fixtureSha256: takeFixture.sha256!, sessionId, userId: input.userId },
                 exchanges: input.tap.exchanges, observed, authority,
                 rendered: rendered === undefined ? (shown?.sessionId === sessionId ? shown.pair : null) : rendered,
                 });

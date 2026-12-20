@@ -33,3 +33,9 @@ export function blockPrivateModelNetwork(context: import('playwright').BrowserCo
   attemptedPaths: string[];
   stop: () => Promise<void>;
 }>;
+
+export function observeColdPrivateModelFetch(context: import('playwright').BrowserContext, pinnedAssetUrls: readonly string[]): {
+  arm(): void;
+  successfulWeightFetches(): number;
+  stop(): void;
+};

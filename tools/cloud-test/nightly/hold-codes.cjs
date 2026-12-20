@@ -9,7 +9,7 @@ const SUITES=new Set(['open-mic-first-session','focus-points-session','focus-poi
 const UNLISTED='reason-unlisted';
 const set=list=>new Set(list);
 const TAKE=set(['private_evidence_destination_not_configured','private_evidence_destination_not_absolute',
-    'private_evidence_destination_inside_forbidden_tree','collector_synthetic_only','capture_disposed','saved_take_not_witnessed',
+    'private_evidence_destination_inside_forbidden_tree','collector_synthetic_only','take_fixture_unproven','capture_disposed','saved_take_not_witnessed',
     'saved_take_identity_unavailable','saved_evidence_read_timeout','saved_evidence_query_error','shown_witness_after_hold_window',
     'no_successful_generation_observed','saved_prompt_inputs_unavailable','server_authority_readback_unavailable','rendered_pair_unavailable',
     'saved_inputs_query_error','saved_inputs_missing','saved_inputs_expired','saved_inputs_malformed']);
@@ -35,7 +35,16 @@ const DIFFERS=new Map([
     ['two saved takes (the first and the Practice-again take) are needed to compare','two-saved-takes-needed'],
     ['the Practice-again take is not a distinct saved take','repeat-not-a-distinct-take'],
     ['no coaching witness was captured for the takes','no-coaching-witness'],
+    // J1.b D2 (PO 2026-12-20): the repeat's scripted change in coached behaviour, unproven (its reason is in SCRIPTED).
+    ['the repeat\'s change in coached behaviour was not proven','repeat-behaviour-change-unproven'],
 ]);
+// rwtRetentionSuccession.ts: scriptedChangeVerdict reasons, and retentionSuccessionVerdict reasons for the J1.b retention row.
+const SCRIPTED=set(['repeat-audio-device','repeat-audio-mixed','repeat-audio-none','repeat-audio-unknown','filler-totals-unread',
+    'behaviour-not-changed','first-coaching-not-on-fillers']);
+const RETENTION=set(['takes-not-identified','successor-is-predecessor','before-unreadable','before-identity-mismatch',
+    'before-not-before-successor-save','deleted-before-successor-save','before-inconsistent','successor-save-unconfirmed',
+    'successor-save-not-observed','after-unreadable','after-identity-mismatch','after-not-after-ack','retained-after-successor-save',
+    'after-inconsistent','residue-after-expiry','save-order-unknown']);
 const {READBACK_HOLD_CAUSES}=require('./j8-receipt-mapping.cjs');
 /** The readback settles this row, so its reasons come from the readback's own verdict file, not from the receipt. */
 const RECEIVED='journey telemetry received',RECEIVED_CODES=set([...READBACK_HOLD_CAUSES,'readback-result-missing','readback-binding-missing']);
@@ -46,7 +55,9 @@ const READERS=new Map([
     ['coaching prompt binding',e=>e?.reason!==undefined
         ?[named(TAKE,e.reason,['first','repeat'].includes(e.take)?e.take+':':'')]
         :['first','repeat'].filter(t=>e?.[t+'Binding']==='HOLD').map(t=>named(BINDING,e[t+'Reason'],t+':'))],
-    ['coaching differs between takes',(e,detail)=>[DIFFERS.get(detail)??UNLISTED]],
+    ['coaching differs between takes',(e,detail)=>[DIFFERS.get(detail)??UNLISTED,
+        ...(DIFFERS.get(detail)==='repeat-behaviour-change-unproven'?[named(SCRIPTED,e?.scripted,'scripted:')]:[])]],
+    ['retention expired the earlier take as designed',e=>[named(RETENTION,e?.reason)]],
     // Each take's witness says why it has no saved pair, when that is the reason.
     ['Focus coaching differs between takes',(e,detail)=>[DIFFERS.get(detail)??UNLISTED,...['first','repeat'].flatMap(t=>
         String(e?.[t+'Witness']??'').startsWith('hold:')?[named(TAKE,e[t+'Witness'].slice(5),t+':')]:[])]],
@@ -60,7 +71,8 @@ const READERS=new Map([
 /** Every code this module can publish, for the disposition's own re-check. */
 const HOLD_CODES=new Set([UNLISTED,...RECEIVED_CODES,...TAKE,...CLAIM,...NUMERIC,...SIGNAL,...DIFFERS.values(),
     ...['first','repeat'].flatMap(t=>[...TAKE,...BINDING].map(v=>t+':'+v)),...['timing','visible'].flatMap(c=>[...CLAIM].map(v=>c+':'+v)),
-    ...[...ELIGIBILITY].map(v=>'repeat:'+v),...[...EXCLUSION].map(v=>'repeat-excluded:'+v)]);
+    ...[...ELIGIBILITY].map(v=>'repeat:'+v),...[...EXCLUSION].map(v=>'repeat-excluded:'+v),
+    ...[...SCRIPTED].map(v=>'scripted:'+v),...RETENTION]);
 
 /** The codes of one held J1 check, from its single matching receipt row; null for any other suite, check or verdict. */
 function observedHoldCodes(row,raw,suite,readback){

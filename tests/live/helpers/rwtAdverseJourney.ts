@@ -43,7 +43,7 @@ import {
     type AttemptPhase, type BetweenFilesSnapshot, type ShownFailure, attemptPhase, coldTakeSettledVerdict, betweenFilesFailureVerdict,
     betweenFilesGate, faultUnprovenRecoveryVerdict, offlineNotExercisedVerdict, phaseAcrossPendingStart, runBetweenFilesFault, shownFailureVerdict, unprovenRestoreVerdict,
     worstVerdict, NOT_SUPPORTED_WORDING, pollShownFailure, shownToastTexts,
-    recoverySavedVerdict, retrySetupOutcome, reviewReopenVerdict, savedTranscriptDigest, waitForColdStartDebtZero, guardColdStartCleanup, coldStartDebtSettled,
+    recoverySavedVerdict, retrySetupOutcome, reopenProgressTake, reviewReopenVerdict, savedTranscriptDigest, waitForColdStartDebtZero, guardColdStartCleanup, coldStartDebtSettled,
 } from './rwtAdverseRecovery';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -429,9 +429,9 @@ export async function reopenSavedTake(page: Page, sessionId: string): Promise<Re
 }
 
 /** The review-reopen row for the recovery take; HOLD without navigating when there is no saved take or saved transcript. */
-async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: string | null; savedDigest: string | null }): Promise<void> {
+async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: string | null; savedDigest: string | null }, useProgressAction = false): Promise<void> {
     const seen = recovered.savedId && recovered.savedDigest
-        ? await reopenSavedTake(page, recovered.savedId)
+        ? await (useProgressAction ? reopenMicRecoveryTake : reopenSavedTake)(page, recovered.savedId)
         : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
     const verdict = reviewReopenVerdict({ ...seen, savedId: recovered.savedId, savedDigest: recovered.savedDigest });
     receipt.row('the recovered take reopens from Analytics', verdict.status, verdict.detail, {
@@ -691,7 +691,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                 modeBefore, modeAfter, recorded, liveTracks: liveTrack?.value ?? null, newSessionRows: fresh.rows.length,
             });
             // G6: the recovered take reopens from Analytics by its own saved id (HOLD without navigating when nothing saved).
-            await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null });
+            await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null }, true);
             // G7: EXERCISED (the press's own acquisition was granted after a verified allow) is recorded apart from PASS.
             receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });
             if (receipt.meta.samePageRecovery === 'NOT_EXERCISED') receipt.meta.samePageRecoveryReason = recovery.detail;
@@ -894,4 +894,25 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
     } finally {
         await finish();
     }
+}
+
+/** Follow the same post-save Progress affordance as the normal journey, with no direct-route fallback. */
+async function reopenMicRecoveryTake(page: Page, sessionId: string): Promise<ReopenObservation> {
+    const progress = page.getByTestId('post-save-review-session-link').or(page.getByTestId('saved-session-return-see-all')).first();
+    const open = page.getByTestId(`open-session-detail-${sessionId}`).or(page.getByTestId(`open-session-detail-mobile-${sessionId}`)).first();
+    const detail = page.getByTestId('session-detail-transcript');
+    return reopenProgressTake(sessionId, {
+        clickProgress: () => progress.click({ timeout: 45_000 }).then(() => true, () => false),
+        waitRoute: matches => page.waitForURL(url => matches(url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname), { timeout: 30_000 }).then(() => true, () => false),
+        clickSavedRow: async () => {
+            if (!await open.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true, () => false)) return false;
+            await open.click();
+            return true;
+        },
+        readDetail: async () => {
+            const shown = await detail.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true, () => false);
+            return { shown, digest: shown ? await detailTranscriptDigest(page) : null };
+        },
+        reload: async () => { await page.reload({ waitUntil: 'domcontentloaded', timeout: 45_000 }); },
+    });
 }

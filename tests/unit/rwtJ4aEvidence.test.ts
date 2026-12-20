@@ -272,7 +272,7 @@ describe('#1835: J4.a and J4.b opt their own account in, and read it back at eve
         expect(spec).not.toContain('await again.click();');
     });
     it('every capture-capable press reads consent back at its own click, and each confirmed capture records the row', () => {
-        expect(spec).toContain("await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() });");
+        expect(spec).toContain("await stopOnPrivateModelStartFailure(receipt, 'model acquisition', () => preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() }));");
         expect(spec).toContain("await startBenchmarkRecording(page, `save-retry-${variant}-1`, undefined, { beforeClick: () => gate.confirm() });");
         expect(spec).toContain("await startBenchmarkRecording(page, `save-retry-${variant}-2`, undefined, { beforeClick: () => gate.confirm() });");
         expect(spec.match(/beforeClick: \(\) => gate\.confirm\(\)/g)?.length).toBe(3);
