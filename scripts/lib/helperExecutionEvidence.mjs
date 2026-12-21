@@ -408,6 +408,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["enforcementOf","enforcementVerdict","sameBrowserTabVerdict","refusedAtBoundaryVerdict","admittedAfterCloseVerdict",
     "staysSignedInVerdict","revokedCodeOf","serverSignOutVerdict","readRpc","requestInstance"],
 }, {
+  // #2272: the Private warm-failure observation line (bounded count + closed readiness category), through its own unit consumer.
+  helperFile:'tests/live/helpers/privateWarmObservation.ts',testFile:'tests/unit/privateWarmObservation.test.ts',
+  callables:["warmObservationLine"],
+}, {
   // #1835 (J5.b/c, J6): the lease press reads consent back at the click; its verdicts and that press run offline.
   helperFile:'tests/live/helpers/rwtAbandonTakeover.ts',testFile:'tests/unit/rwtAbandonTakeover1258.test.ts',
   callables:["pressPrivateStartForLease","releasedVerdict","answerLeaveDialog","leavePromptVerdict","returnStartVerdict","classifyRecoveryClaim","newRowsSince","priorTakeSaved","leftTakeSavedOnce","leftTakeSavedVerdict","recoveryNoticeVerdict","nextTakeOnlyItselfVerdict","modelWorkBeforeRefusal","secondTabBlockedVerdict","leaseRefusalWindowVerdict","takeOverVerdict","noCloudVerdict","takeOverRowsVerdict"],
