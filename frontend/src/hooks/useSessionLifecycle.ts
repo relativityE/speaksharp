@@ -27,7 +27,8 @@ import { MIN_SESSION_DURATION_SECONDS } from '@/config/env';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
 import { buildPolicyForUser, type TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
-import { publishPageModelStatus } from '@/services/transcription/pageModelStatus';
+import { lastPageModelAvailabilityAnswer, publishPageModelStatus } from '@/services/transcription/pageModelStatus';
+import { presentPrivateModelStatus } from '@/services/transcription/privateAvailability';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { SttStatus } from '@/types/transcription';
 import { ENV } from '@/config/TestFlags';
@@ -264,10 +265,18 @@ export const useSessionLifecycle = ({
         if (typeof document === 'undefined') return 'idle';
         return document.documentElement.getAttribute('data-model-status') || 'idle';
     });
+    // J5.b: the last status that answered Private availability, and whether this page's availability check (the warm-up
+    // pulse below) has finished. The control is presented from these (`privateAvailability`); `privateModelStatus` stays
+    // the published value. The check itself bounds the wait: no separate timer.
+    const [privateAvailabilityAnswer, setPrivateAvailabilityAnswer] = useState<string | null>(() => lastPageModelAvailabilityAnswer());
+    const [privateAvailabilityCheckSettled, setPrivateAvailabilityCheckSettled] = useState(false);
+    const presentedPrivateModelStatus = effectiveMode === 'private'
+        ? presentPrivateModelStatus(privateModelStatus, privateAvailabilityAnswer, privateAvailabilityCheckSettled)
+        : privateModelStatus;
     // #1306: the list lives in `privateModelStartBlock`, beside the reasoning for what is and is not on
     // it. `download-required` is deliberately absent — the cold press IS the start, and disabling it
     // sealed every first-run account into a state whose only exit is that press.
-    const isPrivateStartBlockedByModelState = isPrivateModelBlockingStart(effectiveMode, privateModelStatus);
+    const isPrivateStartBlockedByModelState = isPrivateModelBlockingStart(effectiveMode, presentedPrivateModelStatus);
 
     const [showAnalyticsPrompt, setShowAnalyticsPrompt] = useState(false);
     // Return during save (Sam, Dec 14): whether a Start was accepted on THIS page. A page the person returns to while the
@@ -1312,6 +1321,7 @@ export const useSessionLifecycle = ({
         const root = document.documentElement;
         const syncModelStatus = () => {
             setPrivateModelStatus(root.getAttribute('data-model-status') || 'idle');
+            setPrivateAvailabilityAnswer(lastPageModelAvailabilityAnswer());
         };
         syncModelStatus();
 
@@ -1448,7 +1458,11 @@ export const useSessionLifecycle = ({
             warmUpTriggered.current = sttMode;
             pushE2EEvent('SESSION_LIFECYCLE_WARMUP', { mode: sttMode });
             logger.info(`[useSessionLifecycle] Mode set to ${sttMode} - triggering warm-up`);
-            void speechRuntimeController.warmUp(sttMode);
+            // J5.b: this pulse IS the availability check. Once it has finished, an availability still unanswered is
+            // presented as the conditional cold control instead of waiting on an answer that will not come.
+            void Promise.resolve(speechRuntimeController.warmUp(sttMode))
+                .catch(() => undefined)
+                .finally(() => setPrivateAvailabilityCheckSettled(true));
         }
     }, [effectiveMode, sttMode, isListening, profileReadyForStt, shouldPromoteNativeDefaultToPrivate]);
 
@@ -1550,7 +1564,8 @@ export const useSessionLifecycle = ({
         metrics,
         sttStatus,
         modelLoadingProgress,
-        privateModelStatus,
+        // J5.b: what the Start control may claim (Private availability presented); the published value stays internal.
+        privateModelStatus: presentedPrivateModelStatus,
         activeMode,
         mode: effectiveMode,
         setMode: (m: TranscriptionMode) => {

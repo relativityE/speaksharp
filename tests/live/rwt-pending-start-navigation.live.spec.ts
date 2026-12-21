@@ -426,7 +426,9 @@ test('leaving during a cold Start does not leave a recording or session behind @
             // unobserved press HOLDs; none of them earns recovery credit.
             const pressed = await driveRecoveryPress({
                 recorderPresent: () => page.getByTestId(RECORDER_STOP).count().then((n) => n > 0),
-                offeredControl: () => page.evaluate(() => document.documentElement.getAttribute('data-model-status')).then(micControlFor),
+                // J5.b: the control the card offers follows the card's PRESENTED status (availability-aware), not the raw
+                // <html> signal: after a cold teardown <html> reads `idle` while the card truthfully offers Download & start.
+                offeredControl: () => page.getByTestId('mic-card').getAttribute('data-model-status').then(micControlFor),
                 pressOnce: (control, beforeClick) => pressRecoveryControl(page, control, beforeClick),
                 recordingAfterPress: (control) => isRecording(page, control === 'mic-download' ? 900_000 : 600_000),
                 confirmConsent: () => consentGate.confirm(),
