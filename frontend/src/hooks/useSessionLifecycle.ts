@@ -270,6 +270,9 @@ export const useSessionLifecycle = ({
     const isPrivateStartBlockedByModelState = isPrivateModelBlockingStart(effectiveMode, privateModelStatus);
 
     const [showAnalyticsPrompt, setShowAnalyticsPrompt] = useState(false);
+    // Return during save (Sam, Dec 14): whether a Start was accepted on THIS page. A page the person returns to while the
+    // take they left is still saving has accepted none, so that take's STOPPING/finalizing state is not its own take's.
+    const [startedATakeHere, setStartedATakeHere] = useState(false);
     const isProcessingRef = useRef(false);
     /** #1476: set once the current take reaches RECORDING, so the lease is released when that take ends by any path. */
     const takeReachedRecordingRef = useRef(false);
@@ -758,6 +761,7 @@ export const useSessionLifecycle = ({
             // once the take is RECORDING it stays until capture is live on real frames (SessionPage clears it then).
             // #1258 C10 (PM 6207105255): this press's own identity; settled only when THIS invocation returns (finally).
             const { attempt: startAttempt, settle: settleStartAttempt } = beginStartAttempt();
+            setStartedATakeHere(true);
             let failureContext: RecordingFailureContext | null = null;
             let failureLoginEpoch = authEpoch();
             useSessionStore.getState().setStartupWaitStartedAt(Date.now());
@@ -1580,6 +1584,7 @@ export const useSessionLifecycle = ({
         recordingIntent: isRecordingIntent,
         elapsedTime,
         handleStartStop,
+        startedATakeHere,
         showAnalyticsPrompt,
         setShowAnalyticsPrompt,
         settleReviewLatency,
