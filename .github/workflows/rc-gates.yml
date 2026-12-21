@@ -583,6 +583,10 @@ jobs:
           receipts=(test-results/rwt/*.receipt.json)
           if [ ${#receipts[@]} -eq 0 ]; then echo "::error::HOLD: no RWT receipt was written"; exit 1; fi
           sleep 120
+          # One shared re-read budget for every canary journey in this step (not per journey, so several bindings cannot
+          # outrun the step timeout): a HOLD keeps re-reading until this deadline, never fewer than three reads and never more
+          # than fifteen. RWT_READBACK_WINDOW_S exists for the workflow contract test; the run itself uses the 600 s default.
+          readback_deadline=$(( $(date +%s) + ${RWT_READBACK_WINDOW_S:-600} ))
           status=0
           for receipt in "${receipts[@]}"; do
             # A receipt this step cannot parse is a HOLD, never "not applicable". (`require(<relative path>)` resolved the
@@ -610,12 +614,20 @@ jobs:
               ok=1
               # #1258 (#1563, Codex r4197007854): exit 3 = an OBSERVED received failure. Received rows do not un-happen, so
               # it is recorded as FAIL at once — never retried and never reported as missing evidence (HOLD).
-              for attempt in 1 2 3; do
+              # Received rows can take several minutes to become queryable: on 1edc9654 a captured model_attribution_receipt
+              # (J4.a) and a captured session_saved (Focus Points partial) were each absent from every readback for ~5 min after
+              # capture, then present to the identical query. A HOLD is therefore re-read until readback_deadline (at least three
+              # reads); QUALIFIED and FAIL stop at once.
+              attempt=0
+              while :; do
+                attempt=$((attempt + 1))
                 log="test-results/rwt/$(basename "$receipt" .receipt.json).$journey.readback.log"
                 rc=0
                 TELEMETRY_READBACK_ACQUISITION_RECEIPT="$first_download" QUALIFICATION_ATTEMPT_IDS="$attempts" QUALIFICATION_STAGES="$stages" pnpm -s telemetry:readback-qualification --release-sha "$RELEASE_SHA" --journey-id "$journey" --traffic-type canary 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
                 if [ "$rc" -eq 0 ]; then ok=0; break; fi
                 if [ "$rc" -eq 3 ]; then ok=3; break; fi
+                if [ "$attempt" -ge 15 ]; then break; fi
+                if [ "$attempt" -ge 3 ] && [ "$(date +%s)" -ge "$readback_deadline" ]; then break; fi
                 sleep 60
               done
               if [ $ok -eq 0 ]; then v=QUALIFIED

@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from '@playwright/test';
 import type { SavedRead } from '../live/helpers/rwtLateCoaching';
-import { coachingSaveTiming, combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim } from '../live/helpers/rwtInterruptedTakeClaims';
+import { SAVED_NEXT_ACTION_HEADING, coachingSaveTiming, combineInterruptedClaims, expiredNextActionBinding, interruptedTimingClaim, interruptedVisibleClaim } from '../live/helpers/rwtInterruptedTakeClaims';
 
 const ID = '00000000-0000-4000-8000-0000000000a2';
 const OTHER = '00000000-0000-4000-8000-0000000000b3';
@@ -116,9 +116,11 @@ function render(d: Detail): void {
         : d.transcript === 'none' ? '' : `<div data-testid="session-detail-transcript">${d.text ?? TEXT}</div>`;
     document.body.innerHTML = card + tr;
     for (const el of document.body.querySelectorAll<HTMLElement>('*')) {
-        el.style.visibility = 'visible';
+        // `data-test-hidden` models an element the browser does not render (no boxes, not visible).
+        const hidden = el.hasAttribute('data-test-hidden');
+        el.style.visibility = hidden ? 'hidden' : 'visible';
         Object.defineProperty(el, 'innerText', { configurable: true, get: () => el.textContent });
-        vi.spyOn(el, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+        vi.spyOn(el, 'getClientRects').mockReturnValue((hidden ? [] : [new DOMRect()]) as unknown as DOMRectList);
     }
 }
 function admittedPage(detail: Detail, o: { newDocument?: boolean } = {}) {
@@ -193,11 +195,15 @@ describe('claim 2 — visible: the exact card in the admitted document after the
         const shown = await visible(admittedPage({ transcript: 'expired', pair: PAIR }), row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
         expect(shown.claim).toEqual({ verdict: 'FAIL', reason: 'expired-pair-shown' });
         // Sam D2 review: ANY leftover phrase fails, not only a complete pair: the "went well" line alone, or the step alone.
-        for (const extra of ['<p data-testid="review-what-went-well">You paused well.</p>', '<p data-testid="review-try-next">Drop the um.</p>',
-            '<div data-testid="review-next-action"><p data-testid="review-next-action-title">Slow down.</p></div>']) {
+        for (const extra of ['<p data-testid="review-what-went-well">You paused well.</p>', '<p data-testid="review-try-next">Drop the um.</p>']) {
             const leftover = await visible(admittedPage({ transcript: 'expired', pair: null, extra }), row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
             expect(leftover.claim).toEqual({ verdict: 'FAIL', reason: 'expired-coaching-phrase-shown' });
         }
+        // #2272 option B: a saved action that names no take is unbound guidance and still FAILs (its own reason code).
+        const unboundAction = await visible(admittedPage({ transcript: 'expired', pair: null,
+            extra: '<div data-testid="review-next-action"><p data-testid="review-next-action-title">Slow down.</p></div>' }),
+        row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
+        expect(unboundAction.claim).toEqual({ verdict: 'FAIL', reason: 'expired-next-action-unbound' });
         // An empty placeholder element is not a phrase.
         const empty = await visible(admittedPage({ transcript: 'expired', pair: null, extra: '<p data-testid="review-try-next">  </p>' }),
             row({ state: 'expired' }), { requirePairShown: true, timingPair: PAIR });
@@ -388,5 +394,76 @@ describe('the J1 spec wires the two claims in one admitted document (structural 
         expect(guard).toBeGreaterThan(spec.indexOf("await test.step('saved and displayed comparison numbers match'"));
         expect(guard).toBeLessThan(spec.indexOf("await test.step('J1.c — a short Stop saves nothing'"));
         expect(spec.slice(guard, guard + 600)).toMatch(/receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]*throw new RwtJourneyStopped\(/);
+    });
+});
+
+describe('#2272 option B: on an expired take, only the take\'s OWN saved metrics action may show; AI prose and unbound guidance never pass', () => {
+    // The saved signal the app turns into this take's action (copy lives in code): 172 wpm → "Slow toward 150 words per minute."
+    const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+    const BASELINE = { reasonCode: 'ESTABLISH_BASELINE', actionCode: 'RECORD_BASELINE', metric: 'none', value: 0, comparator: 'no_baseline', templateVersion: 'rec_v1' };
+    const TITLE = 'Slow toward 150 words per minute.';
+    const MEASURE = 'This take: 172 words per minute.';
+    const expiredWith = (signal?: unknown): SavedRead => {
+        const base = row({ state: 'expired' });
+        return base.ok ? { ok: true, row: { ...base.row, ...(signal === undefined ? {} : { next_action_signal: signal }) } } : base;
+    };
+    // Mirrors SavedNextActionBlock as the saved review renders it (no children): the fixed heading, the title, the measure.
+    const actionHtml = (o: { session?: string | null; kind?: string; title?: string; measure?: string; heading?: string; before?: string; inside?: string; after?: string } = {}) =>
+        `<div data-testid="review-next-action"${o.session === null ? '' : ` data-next-action-session="${o.session ?? ID}"`} data-next-action-kind="${o.kind ?? 'pace'}">`
+        + `${o.before ?? ''}<h4>${o.heading ?? 'Try this next run'}</h4>`
+        + `<p data-testid="review-next-action-title">${o.title ?? TITLE}${o.inside ?? ''}</p><p data-testid="review-next-action-measure">${o.measure ?? MEASURE}</p>${o.after ?? ''}</div>`;
+    const claimFor = async (extra: string, read: SavedRead, requirePairShown = true) =>
+        (await visible(admittedPage({ transcript: 'expired', pair: null, extra }), read, { requirePairShown, timingPair: PAIR })).claim;
+
+    it('the take\'s own action, exactly the copy derived from its saved signal, is the designed metrics guidance: the row passes on', async () => {
+        expect(await claimFor(actionHtml(), expiredWith(FAST))).toEqual({ verdict: 'PASS', reason: 'expired-after-saved-pair' });
+        expect(await claimFor(actionHtml(), expiredWith(FAST), false)).toEqual({ verdict: 'PASS', reason: 'expired-presented' });
+    });
+    it('NEGATIVE: another take\'s action, no binding, wrong kind, wrong or missing copy, or two actions FAIL as unbound', async () => {
+        for (const extra of [actionHtml({ session: OTHER }), actionHtml({ session: null }), actionHtml({ kind: 'focus_coverage' }),
+            actionHtml({ title: 'Slow toward 140 words per minute.' }), actionHtml({ measure: 'This take: 171 words per minute.' }),
+            actionHtml({ title: '' }), actionHtml() + actionHtml()]) {
+            expect(await claimFor(extra, expiredWith(FAST))).toEqual({ verdict: 'FAIL', reason: 'expired-next-action-unbound' });
+        }
+    });
+    // Sam's review of bd4d0dfe: the WHOLE visible block must hold only the approved metrics guidance, not just a matching title and
+    // measure. Any other visible copy anywhere in it (untagged prose, a changed heading, text inside the title) is unbound.
+    it('NEGATIVE: unexpected visible copy ANYWHERE in the saved-action block FAILs as unbound, tagged or not', async () => {
+        for (const extra of [actionHtml({ after: '<p>Drop the um and pause before key points.</p>' }),
+            actionHtml({ before: '<span>Your coach says:</span>' }), actionHtml({ heading: 'Coach tip' }),
+            actionHtml({ inside: '<span> You rushed the opening.</span>' }), actionHtml({ after: '<div><div><em>x</em></div></div>' })]) {
+            expect(await claimFor(extra, expiredWith(FAST))).toEqual({ verdict: 'FAIL', reason: 'expired-next-action-unbound' });
+        }
+        // Copy that is present but not visible is not shown copy: the block still binds.
+        expect(await claimFor(actionHtml({ after: '<p data-test-hidden>hidden</p>' }), expiredWith(FAST)))
+            .toEqual({ verdict: 'PASS', reason: 'expired-after-saved-pair' });
+    });
+    it('the fixed heading the binding expects is the one SavedNextActionBlock renders', () => {
+        const block = readFileSync('frontend/src/components/review/PracticeLoopReviewPair.tsx', 'utf8');
+        expect(block).toContain(`>${SAVED_NEXT_ACTION_HEADING}</h4>`);
+    });
+    it('NEGATIVE: AI prose beside a perfectly bound action still FAILs as a leftover coaching phrase', async () => {
+        expect(await claimFor(actionHtml() + '<p data-testid="review-try-next">Drop the um.</p>', expiredWith(FAST)))
+            .toEqual({ verdict: 'FAIL', reason: 'expired-coaching-phrase-shown' });
+        // The "went well" line beside the take's own action IS a complete shown pair (#2187): it fails earlier, as a shown pair.
+        expect(await claimFor(actionHtml() + '<p data-testid="review-what-went-well">You paused well.</p>', expiredWith(FAST)))
+            .toEqual({ verdict: 'FAIL', reason: 'expired-pair-shown' });
+    });
+    it('UNKNOWN stays HOLD: a bound-looking action whose saved signal was not read, is empty, invalid or yields no action', async () => {
+        for (const read of [expiredWith(), expiredWith(null), expiredWith({ metric: 'made_up' }), expiredWith(BASELINE)]) {
+            expect(await claimFor(actionHtml(), read)).toEqual({ verdict: 'HOLD', reason: 'next-action-unverified' });
+        }
+    });
+    it('the binding check alone: session first, then the saved signal, then exact copy; unread copy never matches', () => {
+        const r = (signal?: unknown) => { const x = expiredWith(signal); if (!x.ok) throw new Error('row'); return x.row; };
+        const action = { session: ID, kind: 'pace', title: TITLE, measure: MEASURE, lines: [SAVED_NEXT_ACTION_HEADING, TITLE, MEASURE] };
+        expect(expiredNextActionBinding(1, action, ID, r(FAST))).toBe('bound');
+        expect(expiredNextActionBinding(2, action, ID, r(FAST))).toBe('unbound');
+        expect(expiredNextActionBinding(1, null, ID, r(FAST))).toBe('unbound');
+        expect(expiredNextActionBinding(1, { ...action, session: OTHER }, ID, r())).toBe('unbound');
+        expect(expiredNextActionBinding(1, action, ID, r())).toBe('unverified');
+        expect(expiredNextActionBinding(1, { ...action, title: '', measure: '' }, ID, r(FAST))).toBe('unbound');
+        expect(expiredNextActionBinding(1, { ...action, lines: [...action.lines, 'Drop the um.'] }, ID, r(FAST))).toBe('unbound');
+        expect(expiredNextActionBinding(1, { ...action, lines: [TITLE, MEASURE] }, ID, r(FAST))).toBe('unbound');
     });
 });

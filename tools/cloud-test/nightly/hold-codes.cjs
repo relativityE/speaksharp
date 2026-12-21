@@ -16,7 +16,9 @@ const TAKE=set(['private_evidence_destination_not_configured','private_evidence_
 const BINDING=set(['authoritative_prompt_inputs_or_generation_receipt_unavailable','generation_receipt_shape_unavailable']);
 const CLAIM=set(['window-not-observed','no-session','not-saved-in-window','owner-read-failed','target-expired','pair-not-saved-in-window',
     'target-inconsistent','nonblank-ambiguous','visible-claim-failed','journey-document-changed','reopen-window-not-isolated','route-not-opened',
-    'identity-unread','view-unread','window-changed','visible-after-expiry','transcript-unread','pair-not-saved']);
+    'identity-unread','view-unread','window-changed','visible-after-expiry','transcript-unread','pair-not-saved',
+    // #2272 option B: an expired take showed a saved action, but its saved signal was not read or yields no action to compare.
+    'next-action-unverified']);
 const NUMERIC=set(['not-observed','unknown','numeric-source-not-run','source-recommendation-unavailable','source-recommendation-evidence-unavailable',
     'linked-attempt-unavailable','latest-attempt-order-ambiguous','completed-comparable-repeat-unavailable','source-evaluation-unavailable',
     'source-evaluation-ineligible-or-incomplete','saved-session-unavailable','numeric-panel-not-settled','numeric-ui-observation-unavailable',

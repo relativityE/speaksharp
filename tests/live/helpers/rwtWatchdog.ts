@@ -908,6 +908,9 @@ export class JourneyWatchdog {
         // A conflicting candidate pairing or a request never joined to the browser's record also blocks a clean finish.
         const provenance = [...this.watchedPages].map((page) => documentTrackerIfAny(page)).filter((p) => p !== undefined);
         const unprovenPages = provenance.filter((p) => !p.proven).length;
+        // Report-only: why each unproven page is unproven, sorted and comma-joined (a receipt value is a scalar). Present only
+        // when one is; never read by the verdict below.
+        const unprovenCauses = provenance.flatMap((p) => p.unprovenCause ?? []).sort();
         const unattributedRequests = provenance.reduce((n, p) => n + p.unattributed, 0);
         const provenanceConflicts = provenance.reduce((n, p) => n + p.conflicts, 0);
         // Codex P1 r4314310162: a body neither Playwright nor the page's CDP session stated stays blind, so a watched page's blind beacon
@@ -916,6 +919,7 @@ export class JourneyWatchdog {
         const observation = {
             watchedEvents: this.watchedSeen, foreignIgnored: this.foreignIgnored, domReads: this.domOk, domUnreadable: this.domUnreadable,
             unresolvedIdentity, unprovenPages, unattributedRequests, provenanceConflicts, blindBeacons,
+            ...(unprovenCauses.length > 0 ? { unprovenCauses: unprovenCauses.join(',') } : {}),
             releaseUnattested: this.releaseUnattested,
             lastDisplayedModelProgressPct: displayedModelProgress(this.lastDom),
             ...(this.o.profile.bindLatePresentation === true ? { provenPairRedeliveries: this.provenPairRedeliveries } : {}),

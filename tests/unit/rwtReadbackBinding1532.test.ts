@@ -87,20 +87,20 @@ describe('rc-gates RWT readback step', () => {
     const step = Object.values(workflow.jobs as Record<string, { steps?: Array<{ name?: string; run?: string }> }>)
         .flatMap((job) => job.steps ?? []).find((s) => s.name === 'RWT telemetry readback (PostHog, per journey)');
 
-    const runStep = (readback: unknown, hold = '', fail = '') => {
+    const runStep = (readback: unknown, hold = '', fail = '', extraEnv: Record<string, string> = {}) => {
         const dir = mkdtempSync(join(tmpdir(), 'rwt-readback-'));
         const bin = join(dir, 'bin');
         mkdirSync(join(dir, 'test-results', 'rwt'), { recursive: true });
         mkdirSync(bin);
         writeFileSync(join(dir, 'test-results', 'rwt', 'suite.receipt.json'), JSON.stringify({ suite: 'suite', readback }));
-        writeFileSync(join(bin, 'pnpm'), '#!/usr/bin/env bash\nj=""; t=""; while [ $# -gt 0 ]; do case "$1" in --journey-id) j="$2"; shift;; --traffic-type) t="$2"; shift;; esac; shift; done\necho "$t|$j|${QUALIFICATION_STAGES:-}" >> "$STUB_LOG"\necho "$j|${TELEMETRY_READBACK_ACQUISITION_RECEIPT:-}|${QUALIFICATION_ATTEMPT_IDS:-}" >> "$STUB_LOG.acq"\ncase " ${STUB_FAIL:-} " in *" $j "*) exit 3;; esac\ncase " ${STUB_HOLD:-} " in *" $j "*) exit 1;; esac\n');
+        writeFileSync(join(bin, 'pnpm'), '#!/usr/bin/env bash\nj=""; t=""; while [ $# -gt 0 ]; do case "$1" in --journey-id) j="$2"; shift;; --traffic-type) t="$2"; shift;; esac; shift; done\necho "$t|$j|${QUALIFICATION_STAGES:-}" >> "$STUB_LOG"\necho "$j|${TELEMETRY_READBACK_ACQUISITION_RECEIPT:-}|${QUALIFICATION_ATTEMPT_IDS:-}" >> "$STUB_LOG.acq"\ncase " ${STUB_FAIL:-} " in *" $j "*) exit 3;; esac\ncase " ${STUB_HOLD:-} " in *" $j "*) exit 1;; esac\nif [ -n "${STUB_LATE:-}" ] && [ "$j" = "${STUB_LATE%%:*}" ] && [ "$(grep -c "^$t|$j|" "$STUB_LOG")" -le "${STUB_LATE##*:}" ]; then exit 1; fi\n');
         writeFileSync(join(bin, 'sleep'), '#!/usr/bin/env bash\nexit 0\n');
         chmodSync(join(bin, 'pnpm'), 0o755); chmodSync(join(bin, 'sleep'), 0o755);
         const log = join(dir, 'calls.log');
         writeFileSync(log, '');
         let exit = 0;
         try {
-            execFileSync('bash', ['-c', step!.run!], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, STUB_HOLD: hold, STUB_FAIL: fail, RELEASE_SHA: 'a'.repeat(40) }, stdio: 'pipe' });
+            execFileSync('bash', ['-c', step!.run!], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, STUB_HOLD: hold, STUB_FAIL: fail, RELEASE_SHA: 'a'.repeat(40), RWT_READBACK_WINDOW_S: '0', ...extraEnv }, stdio: 'pipe' });
         } catch (e) { exit = (e as { status?: number }).status ?? 1; }
         const verdictPath = join(dir, 'test-results', 'rwt', 'suite.readback-verdicts.json');
         let verdicts: unknown = null;
@@ -186,6 +186,28 @@ describe('rc-gates RWT readback step', () => {
                 { journeyId: 'C', stages: ['practice_again'], verdict: 'HOLD' },
             ],
         });
+    });
+
+    // 12-21 (runs 50733287698 J4.a, 50735093426 / 50712646993 / 50733135937 Focus Points): every "never observed" HOLD was a
+    // row PostHog had already received, absent from three reads over ~4 min and present to the identical query later.
+    const LATE = { suite: 'suite', journeys: [{ journeyId: 'C', stages: ['practice_again'] }], reportedJourneyIds: [], missingBindings: [], userStageJourneyIds: [] };
+    it('LATE ROWS: a journey that HOLDs on its first five reads is QUALIFIED once its rows land inside the window', () => {
+        const { calls, exit, verdicts } = runStep(LATE, '', '', { RWT_READBACK_WINDOW_S: '600', STUB_LATE: 'C:5' });
+        expect(calls.filter((c) => c.startsWith('canary|C|'))).toHaveLength(6);
+        expect(exit).toBe(0);
+        expect(verdicts).toMatchObject({ journeys: [{ journeyId: 'C', verdict: 'QUALIFIED' }] });
+    });
+    it('CONTROL: with no re-read window (the old three reads) the same late journey stays HOLD', () => {
+        const { calls, exit, verdicts } = runStep(LATE, '', '', { STUB_LATE: 'C:5' });
+        expect(calls.filter((c) => c.startsWith('canary|C|'))).toHaveLength(3);
+        expect(exit).not.toBe(0);
+        expect(verdicts).toMatchObject({ journeys: [{ journeyId: 'C', verdict: 'HOLD' }] });
+    });
+    it('rows that never arrive still HOLD, and the re-reads stop at fifteen even inside the window', () => {
+        const { calls, exit, verdicts } = runStep(LATE, 'C', '', { RWT_READBACK_WINDOW_S: '600' });
+        expect(calls.filter((c) => c.startsWith('canary|C|'))).toHaveLength(15);
+        expect(exit).not.toBe(0);
+        expect(verdicts).toMatchObject({ journeys: [{ journeyId: 'C', verdict: 'HOLD' }] });
     });
 
     it('a receipt with no bindings and none missing is not applicable (the navigation suite)', () => {
