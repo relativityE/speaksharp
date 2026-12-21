@@ -73,7 +73,6 @@ vi.mock('@/hooks/useProfile', () => ({
 import { useProfile } from '@/hooks/useProfile';
 import { TranscriptionProvider } from '@/providers/TranscriptionProvider';
 import { publishPageModelStatus, resetPageModelStatusForTests } from '@/services/transcription/pageModelStatus';
-import { PRIVATE_AVAILABILITY_CHECK_BOUND_MS } from '@/services/transcription/privateAvailability';
 
 vi.mock('@/providers/useTranscriptionContext', () => ({
     useTranscriptionContext: vi.fn(() => ({
@@ -1769,17 +1768,62 @@ describe('useSessionLifecycle - Private availability before Start (J5.b)', () =>
         expect(shown()).toMatchObject({ control: 'mic-start', disabled: false });
     });
 
-    it('TIMEOUT: availability that never resolves becomes an honest conditional Download & start, never a dead button', async () => {
+    // The bound is the page's existing availability check (the warm-up pulse), not a timer of its own.
+    const signedInWithPulse = (pulse: () => Promise<void>) => {
+        vi.mocked(useProfile).mockReturnValue({ profile: { id: 'test-user', subscription_status: 'pro' } as UserProfile, isVerified: true } as never);
+        vi.mocked(speechRuntimeController.warmUp).mockImplementation(pulse);
+    };
+
+    it('CHECK RUNNING: while the availability check runs, the control stays checking however long it takes (no timer)', async () => {
         vi.useFakeTimers();
+        signedInWithPulse(() => new Promise<void>(() => undefined));
         renderPage();
+        await act(async () => { await Promise.resolve(); });
+        expect(speechRuntimeController.warmUp).toHaveBeenCalledWith('private');
+        act(() => { vi.advanceTimersByTime(60_000); });
         expect(shown()).toMatchObject({ control: 'mic-checking', disabled: true });
-        act(() => { vi.advanceTimersByTime(PRIVATE_AVAILABILITY_CHECK_BOUND_MS - 1); });
-        expect(shown().control).toBe('mic-checking');
-        act(() => { vi.advanceTimersByTime(1); });
-        expect(shown()).toMatchObject({ control: 'mic-download', disabled: false });
+    });
+
+    it('CHECK ENDED WITHOUT AN ANSWER: an honest conditional Download & start, never a dead button', async () => {
+        signedInWithPulse(async () => undefined);
+        renderPage();
+        await waitFor(() => expect(shown().control).toBe('mic-download'));
+        expect(shown().disabled).toBe(false);
         expect(shown().card).toContain('If the model isn’t on this device yet');
         await publish('ready');
         expect(shown()).toMatchObject({ control: 'mic-start', disabled: false });
+    });
+
+    it('CHECK ANSWERED: the check\'s own answer decides the control, never the conditional fallback', async () => {
+        signedInWithPulse(async () => { publishPageModelStatus('download-required'); });
+        renderPage();
+        await waitFor(() => expect(shown().control).toBe('mic-download'));
+        expect(shown().card).toContain('One-time download needed');
+        expect(shown().card).not.toContain('If the model isn’t on this device yet');
+    });
+
+    it.each(['init-failed', 'error'])('MODEL INVALID (%s): after a ready answer, a setup failure means a later idle is never a warm Start', async (failure) => {
+        renderPage();
+        await publish('ready');
+        await publish(failure);
+        expect(shown().control).toBe('mic-retry');
+        await publish('idle');
+        expect(shown().control).not.toBe('mic-start');
+        expect(shown().card).not.toContain('Mic ready on this device');
+        await publish('ready');
+        await publish('idle');
+        expect(shown()).toMatchObject({ control: 'mic-start', disabled: false });
+    });
+
+    it('PAGE LOAD: a new page load starts unanswered, whatever the previous page knew', async () => {
+        const first = renderPage();
+        await publish('ready');
+        first.view.unmount();
+        // A reload: a fresh module and a fresh document, so neither the answer nor the <html> signal survives.
+        resetPageModelStatusForTests();
+        document.documentElement.removeAttribute('data-model-status');
+        renderPage();
+        expect(shown()).toMatchObject({ control: 'mic-checking', disabled: true });
     });
 
     it('CACHE GONE: once availability reports a missing model, a later idle never claims ready', async () => {

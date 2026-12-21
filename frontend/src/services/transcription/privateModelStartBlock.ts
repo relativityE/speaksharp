@@ -29,8 +29,8 @@ import type { TranscriptionMode } from './TranscriptionPolicy';
  *     unconditionally enabled (#1258), so this never strands the user.
  *
  *   - `checking`  — J5.b: Private availability is not known yet (`privateAvailability`). The control may not claim
- *     "ready" or start anything; the page resolves it to Start or Download & start, or after a bound to the
- *     conditional Download & start, so it is never a permanent dead end.
+ *     "ready" or start anything; the page's availability check resolves it to Start or Download & start, or, when
+ *     the check ends without an answer, to the conditional Download & start, so it is never a permanent dead end.
  *
  * This is a MODEL-READINESS question only. The durable Progress start gate (#1354) is a separate,
  * still-enforced input to the same `disabled` prop, and `startRecording` re-reads the durable queue
