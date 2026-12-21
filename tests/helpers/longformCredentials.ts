@@ -9,7 +9,7 @@ import { PrivateModelReadinessError } from '../live/helpers/benchmark-utils';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
 type PrivateBenchmarkProof = 'cache' | 'longform';
-const PROOF_STAGES = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]} as const;
+const PROOF_STAGES = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-start","warm-recording","warm-stop","warm-readback","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]} as const;
 type PrivateBenchmarkStage = typeof PROOF_STAGES[PrivateBenchmarkProof][number];
 /**
  * #2262 review items 2–3 (Sam's mapping): explicit HOLD codes a proof body may end in. `setup-*` are the shared readiness

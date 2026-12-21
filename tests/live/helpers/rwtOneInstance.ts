@@ -169,9 +169,34 @@ export interface CloseThenAdmitObservation {
 
 const isTrue200 = (r: RpcRead): r is Extract<RpcRead, { state: 'observed' }> => r.state === 'observed' && r.status === 200 && r.body === true;
 
+/**
+ * Report-only observation categories (#2272 item 4). They describe what the run OBSERVED, not the first browser's state at
+ * sign-out, carry no instance, timing or body detail, and are never a verdict input: `missing` or `unverified` establishes
+ * neither success nor a product failure.
+ * - firstBrowserLastSlotAnswer: the last open/renew answer the first browser was observed to receive — `verified` (exact
+ *   200 `true`), `refused` (exact 200 `false`), `unverified` (an answer that was not exact) or `missing` (none observed).
+ * - firstBrowserClose: the close answer observed for the first browser — `verified` (its own close confirmed), `unverified`
+ *   (a close observed but not confirmed) or `missing` (no close observed).
+ */
+export const SLOT_ANSWER_OBSERVATIONS = ['verified', 'refused', 'unverified', 'missing'] as const;
+export const CLOSE_OBSERVATIONS = ['verified', 'unverified', 'missing'] as const;
+export type SlotAnswerObservation = typeof SLOT_ANSWER_OBSERVATIONS[number];
+export type CloseObservation = typeof CLOSE_OBSERVATIONS[number];
+
+export function lastSlotAnswerObservation(held: readonly RpcRead[]): SlotAnswerObservation {
+    if (held.length === 0) return 'missing';
+    // An untimed entry is an answer whose body could not be read (readRpc's catch). Its place in time is unknown, so it may
+    // be the latest answer: conservatively report unverified rather than let an earlier success stand as verified.
+    if (held.some((r) => typeof r.at !== 'number')) return 'unverified';
+    const last = held.reduce((a, b) => ((b.at as number) >= (a.at as number) ? b : a));
+    if (last.state !== 'observed' || last.status !== 200) return 'unverified';
+    return last.body === true ? 'verified' : last.body === false ? 'refused' : 'unverified';
+}
+
 export type CloseEvidence = {
     instanceKnown: boolean; closeAnswers: number; unauthenticatedCloses: number; closeConfirmed: boolean;
     openedBeforeClose: number; admittingOpens: number; lapseMarginMs: number;
+    firstBrowserLastSlotAnswer: SlotAnswerObservation; firstBrowserClose: CloseObservation;
 };
 
 /**
@@ -193,6 +218,9 @@ export function admittedAfterCloseVerdict(o: CloseThenAdmitObservation): Verdict
         instanceKnown: instance !== null, closeAnswers: mine.length,
         unauthenticatedCloses: mine.filter((r) => r.state === 'observed' && r.status === 401).length,
         closeConfirmed: closed !== null, openedBeforeClose: early, admittingOpens: admits.length, lapseMarginMs,
+        // Report-only: computed after the verdict inputs above and never read by the decisions below.
+        firstBrowserLastSlotAnswer: lastSlotAnswerObservation(o.held),
+        firstBrowserClose: closed !== null ? 'verified' : o.closes.length > 0 ? 'unverified' : 'missing',
     };
     if (instance === null) return { status: 'HOLD', detail: 'the first browser\'s admitted instance is unknown, so its close cannot be bound to it', evidence };
     if (closed && early > 0) return { status: 'FAIL', detail: 'the other device was admitted before the first browser\'s close was confirmed', evidence };
