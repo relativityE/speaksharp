@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, SAME_BROWSER_COPY, OPEN_RPC, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, STRICT_ENFORCED,
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
+    CLOSE_OBSERVATIONS, SLOT_ANSWER_OBSERVATIONS, lastSlotAnswerObservation,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
     bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
@@ -297,6 +298,75 @@ describe('G4 entry only after a confirmed close of A\'s own instance, never on a
     it('FAIL: server admitted but the page stayed on the admission screen; HOLD if unreadable', () => {
         expect(admittedAfterCloseVerdict({ ...good, admitted: false }).status).toBe('FAIL');
         expect(admittedAfterCloseVerdict({ ...good, admitted: null }).status).toBe('HOLD');
+    });
+});
+
+describe('G4 report-only observation categories (#2272 item 4): never a verdict input, no instance/timing detail', () => {
+    const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+    const good = { held, closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
+    const verdictOnly = (v: ReturnType<typeof admittedAfterCloseVerdict>) => {
+        const rest: Partial<typeof v.evidence> = { ...v.evidence };
+        delete rest.firstBrowserLastSlotAnswer;
+        delete rest.firstBrowserClose;
+        return { status: v.status, detail: v.detail, evidence: rest };
+    };
+
+    it.each([
+        ['missing: no slot answer observed', [] as RpcRead[], 'missing'],
+        ['verified: the last observed answer is an exact 200 true', held, 'verified'],
+        ['refused: the last observed answer is an exact 200 false', [...held, http(200, false, 16_000)], 'refused'],
+        ['unverified: the last observed answer was a 401', [...held, http(401, { code: 'PGRST301' }, 16_000)], 'unverified'],
+        ['unverified: the last observed answer was a string "true"', [...held, http(200, 'true', 16_000)], 'unverified'],
+        ['unverified: the last answer arrived without its body', [...held, { state: 'unobserved', reason: 'gone', instance: A, at: 16_000 } as RpcRead], 'unverified'],
+        ['the LAST observed answer decides, not the order received', [http(200, false, 16_000), ...held], 'refused'],
+    ])('slot answer %s', (_label, h, expected) => {
+        expect(lastSlotAnswerObservation(h)).toBe(expected);
+        expect(admittedAfterCloseVerdict({ ...good, held: h }).evidence.firstBrowserLastSlotAnswer).toBe(expected);
+    });
+
+    it('an unreadable later answer (readRpc\'s untimed result) makes the last answer unverified, never an earlier verified', async () => {
+        const unreadable = await readRpc({ status: () => 200, text: async () => { throw new Error('gone'); } }, () => 16_000, A);
+        expect(unreadable.state).toBe('unobserved');
+        for (const h of [[...held, unreadable], [unreadable, ...held], [as(ok(false, 0), A), unreadable]]) {
+            expect(lastSlotAnswerObservation(h)).toBe('unverified');
+            expect(admittedAfterCloseVerdict({ ...good, held: h }).evidence.firstBrowserLastSlotAnswer).toBe('unverified');
+        }
+        const notJson = await readRpc({ status: () => 200, text: async () => 'not json' }, () => 16_000, A);
+        expect(lastSlotAnswerObservation([...held, notJson])).toBe('unverified');
+    });
+
+    it.each([
+        ['verified: the first browser\'s own close confirmed', good.closes, 'verified'],
+        ['unverified: only a 401 close observed', [http(401, { code: 'PGRST301' }, 20_000)], 'unverified'],
+        ['unverified: a true close of ANOTHER instance', [http(200, true, 20_000, OLD)], 'unverified'],
+        ['missing: no close observed', [] as RpcRead[], 'missing'],
+    ])('close %s', (_label, closes, expected) => {
+        expect(admittedAfterCloseVerdict({ ...good, closes }).evidence.firstBrowserClose).toBe(expected);
+    });
+
+    it('negative control: a later refused/unverified slot answer changes ONLY the report field; status, detail and every prior evidence field are identical', () => {
+        for (const base of [good, { ...good, closes: [] }, { ...good, opens: [ok(true, 19_999)] }, { ...good, held: [as(ok(true, 0), null)] }]) {
+            const before = admittedAfterCloseVerdict(base);
+            for (const extra of [http(200, false, 16_000), http(401, { code: 'PGRST301' }, 16_000), http(500, true, 16_000)]) {
+                const after = admittedAfterCloseVerdict({ ...base, held: [...base.held, extra] });
+                expect(verdictOnly(after)).toEqual(verdictOnly(before));
+            }
+        }
+    });
+
+    it('negative control: missing/unverified observations never turn a HOLD into a FAIL or a PASS', () => {
+        const noClose = admittedAfterCloseVerdict({ ...good, closes: [], held: [...held, http(200, false, 16_000)] });
+        expect(noClose.status).toBe('HOLD');
+        expect(noClose.evidence).toMatchObject({ firstBrowserLastSlotAnswer: 'refused', firstBrowserClose: 'missing' });
+    });
+
+    it('the receipt carries only the fixed category words: no instance id, timestamp or body', () => {
+        const v = admittedAfterCloseVerdict({ ...good, held: [...held, http(200, false, 16_000)] });
+        expect(SLOT_ANSWER_OBSERVATIONS).toContain(v.evidence.firstBrowserLastSlotAnswer);
+        expect(CLOSE_OBSERVATIONS).toContain(v.evidence.firstBrowserClose);
+        const text = JSON.stringify({ a: v.evidence.firstBrowserLastSlotAnswer, c: v.evidence.firstBrowserClose });
+        expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/i);
+        expect(text).not.toMatch(/\d/);
     });
 });
 

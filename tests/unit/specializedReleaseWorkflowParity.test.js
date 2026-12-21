@@ -105,6 +105,39 @@ describe('specialized release proofs consolidated without running on ordinary CI
                 expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC ' + line);
                 expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
             }
+            // #2272 item 3: the warm take reports which of its own steps ended the proof, by fixed code only. The retired
+            // coarse `warm-save`, a warm step under the wrong proof, and any other text stay `unknown`.
+            for (const [message, line] of [['FAIL private benchmark: cache/warm-start', 'cache warm-start'],
+                ['FAIL private benchmark: cache/warm-recording', 'cache warm-recording'], ['FAIL private benchmark: cache/warm-stop', 'cache warm-stop'],
+                ['FAIL private benchmark: cache/warm-readback', 'cache warm-readback'], ['FAIL private benchmark: cache/warm-save', 'cache unknown'],
+                ['FAIL private benchmark: longform/warm-start', 'cache unknown'], ['FAIL private benchmark: cache/warm-readback MUST_NOT_PRINT', 'cache unknown']]) {
+                setFailure(cacheResult, message);
+                const result = execute(failed, '1');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC ' + line);
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+            // #2272: after a warm-stage failure, the spec's one content-free warm observation is surfaced exactly; any
+            // malformed, duplicated, missing or extended line reads `unknown`, and it never appears for a non-warm stage.
+            const cacheStdout = structuredClone(cacheResult.stdout);
+            const withWarmNotes = (...notes) => { cacheResult.stdout = [...structuredClone(cacheStdout), ...notes.map(text => ({ text: text + '\n' }))]; };
+            setFailure(cacheResult, 'FAIL private benchmark: cache/warm-start');
+            for (const [notes, line] of [[['PRIVATE_WARM_OBSERVATION attempted=3 readiness=download-required'], 'attempted=3 readiness=download-required'],
+                [['PRIVATE_WARM_OBSERVATION attempted=0 readiness=ready'], 'attempted=0 readiness=ready'],
+                [['PRIVATE_WARM_OBSERVATION attempted=unknown readiness=missing'], 'attempted=unknown readiness=missing'],
+                [[], 'unknown'], [['PRIVATE_WARM_OBSERVATION attempted=1 readiness=ready', 'PRIVATE_WARM_OBSERVATION attempted=2 readiness=ready'], 'unknown'],
+                [['PRIVATE_WARM_OBSERVATION attempted=1 readiness=ready MUST_NOT_PRINT'], 'unknown'], [['PRIVATE_WARM_OBSERVATION attempted=1000 readiness=ready'], 'unknown'],
+                [['PRIVATE_WARM_OBSERVATION attempted=01 readiness=ready'], 'unknown'], [['PRIVATE_WARM_OBSERVATION attempted=1 readiness=MUST_NOT_PRINT'], 'unknown'],
+                [['PRIVATE_WARM_OBSERVATION attempted=/models/MUST_NOT_PRINT readiness=ready'], 'unknown']]) {
+                withWarmNotes(...notes);
+                const result = execute(failed, '1');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache warm-start');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_WARM_OBSERVATION ' + line + '\n');
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+            setFailure(cacheResult, 'FAIL private benchmark: cache/cold-save');
+            withWarmNotes('PRIVATE_WARM_OBSERVATION attempted=3 readiness=ready');
+            expect(execute(failed, '1').stderr).not.toContain('PRIVATE_BENCHMARK_WARM_OBSERVATION');
+            cacheResult.stdout = cacheStdout;
             setFailure(longformResult, 'FAIL private benchmark: longform/model-start-failed');
             expect(execute(failed, '1').stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC longform model-start-failed');
             setFailure(longformResult, 'FAIL private benchmark: longform/coverage');
@@ -213,5 +246,20 @@ describe('specialized release proofs consolidated without running on ordinary CI
         expect(refused.status).toBe(1);
         expect(refused.stdout).toContain('Select one exact-release proof.');
 
+    });
+});
+
+describe('Private benchmark stage codes stay identical in the proof and its qualifier', () => {
+    it('the workflow matches exactly the stage codes the proof fixture can emit (#2272 item 3)', () => {
+        const stagesIn = (file, pattern) => {
+            const found = pattern.exec(readFileSync(file, 'utf8'))?.[1];
+            if (!found) throw new Error(file + ': stage list not found');
+            return JSON.parse(found);
+        };
+        const proof = stagesIn('tests/helpers/longformCredentials.ts', /const PROOF_STAGES = (\{.*?\}) as const;/);
+        const qualifier = stagesIn('.github/workflows/specialized-release-proofs.yml', /const proofStages = (\{.*?\});/);
+        expect(qualifier).toEqual(proof);
+        expect(proof.cache).toEqual(expect.arrayContaining(['warm-start', 'warm-recording', 'warm-stop', 'warm-readback']));
+        expect(proof.cache).not.toContain('warm-save');
     });
 });

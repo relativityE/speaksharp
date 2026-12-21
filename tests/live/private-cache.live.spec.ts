@@ -11,6 +11,7 @@ import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
 import { blockPrivateModelNetwork, observeColdPrivateModelFetch } from './helpers/zeroHuggingFaceAudit.mjs';
 import { PrivateBenchmarkHold, privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 import { holdThenStop } from './helpers/rwtSaveHold';
+import { warmObservationLine } from './helpers/privateWarmObservation';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
 const privateSttConfig = JSON.parse(readFileSync(
@@ -178,8 +179,12 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
             expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
               .toBe(modelCase.expectedV2ModelKey);
           }
-          account.markStage('warm-save');
           await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId);
+        } catch (error) {
+          // #2272: the blocked-download list is only asserted after the warm take, so a warm failure used to lose it.
+          // Report it here, content-free, then rethrow the original error unchanged (no assertion changes).
+          console.log(await warmFailureObservation(page, warmNetwork.attemptedPaths.length));
+          throw error;
         } finally {
           await warmNetwork.stop();
         }
@@ -275,20 +280,42 @@ async function waitForPrivateReady(page: Page) {
   }, undefined, { timeout: 180_000 });
 }
 
+async function warmFailureObservation(page: Page, attempted: number): Promise<string> {
+  // Bounded: a hung page must not turn the original failure into a timeout. Unreadable is reported as `missing`.
+  const status = await Promise.race([
+    page.evaluate(() => document.documentElement.getAttribute('data-model-status')).catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000)),
+  ]);
+  return warmObservationLine(attempted, status);
+}
+
 async function recordAndStopPrivateTake(page: Page, label: string, account: PrivateBenchmarkAccount, previousTakeId: string | null, started = false) {
+  // #2272 item 3: the warm take (the one after the cold take) names which of its own steps ended the proof. Only the stage
+  // code is finer; no assertion, wait or order changes, and the cold take keeps its single `cold-save` stage.
+  //   warm-start: Start was not accepted within its bound (including the pre-capture surface check);
+  //   warm-recording: the rendered recorder was not proven, or the pinned hold itself threw;
+  //   warm-stop: the hold did not survive or Stop was not clicked;
+  //   warm-readback: the persisted warm take (with words, after the cold take) was not read back.
+  const step = (value: 'start' | 'recording' | 'stop' | 'readback') => {
+    if (previousTakeId !== null) account.markStage(`warm-${value}`);
+  };
   // A cold Download & start press already owns its recording. Do not add a second Start.
   if (started) {
     await expect(page.getByTestId(RECORDER_STOP), label + ': cold press starts recording')
       .toBeVisible({ timeout: 120_000 });
   } else {
+    step('start');
     await startBenchmarkRecording(page, label, 30_000, { beforeClick: account.beforeCapture });
     // A pinned Start confirms the click, not that the async recording has mounted.
     // Start the save-minimum clock only after the rendered recorder is proven.
+    step('recording');
     await expectBenchmarkRecordingStarted(page, label);
   }
   account.recordCapture();
   const stop = await holdThenStop(page, Date.now());
+  step('stop');
   if (!stop.hold.ok || !stop.clicked) throw new Error('recording did not survive the save hold');
+  step('readback');
   const take = await readPrivateBenchmarkTake(page, account, previousTakeId);
   return take.takeId;
 }
