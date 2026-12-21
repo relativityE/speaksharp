@@ -106,7 +106,7 @@ export function readInterruptedReviewInPage(sessionId: string): {
     /** #2272 option B: the same phrases counted per kind (well, AI step, saved action), so the verdict can tell AI prose from the action. */
     shown: { well: number; tryNext: number; nextAction: number };
     /** The ONE visible saved action's binding and copy, read only when exactly one is shown; compared in memory, never reported. */
-    action: { session: string | null; kind: string | null; title: string; measure: string } | null;
+    action: { session: string | null; kind: string | null; title: string; measure: string; lines: readonly string[] } | null;
     transcript: 'available' | 'expired' | 'other' | 'none'; transcriptText: string | null;
 } {
     const shown = (el: HTMLElement): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
@@ -116,7 +116,7 @@ export function readInterruptedReviewInPage(sessionId: string): {
     let pair: ShownPair | null = null;
     let coachingPhrases = 0;
     const shownCounts = { well: 0, tryNext: 0, nextAction: 0 };
-    let action: { session: string | null; kind: string | null; title: string; measure: string } | null = null;
+    let action: { session: string | null; kind: string | null; title: string; measure: string; lines: readonly string[] } | null = null;
     if (cards.length === 1) {
         const phrases = (id: string) => [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter((el) => shown(el) && el.innerText.trim() !== '');
         shownCounts.well = phrases('review-what-went-well').length;
@@ -129,8 +129,16 @@ export function readInterruptedReviewInPage(sessionId: string): {
                 const m = [...actionEls[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
                 return m.length === 1 ? m[0].innerText.trim() : '';
             };
+            // Sam's review of bd4d0dfe: EVERY visible piece of copy in the block, in order, tagged or not, so the verdict can
+            // require the whole block to be exactly the approved guidance. A text node counts when its element is shown.
+            const lines: string[] = [];
+            const walk = document.createTreeWalker(actionEls[0], NodeFilter.SHOW_TEXT);
+            for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+                const t = (n.textContent ?? '').trim();
+                if (t !== '' && n.parentElement && shown(n.parentElement)) lines.push(t);
+            }
             action = { session: actionEls[0].getAttribute('data-next-action-session'), kind: actionEls[0].getAttribute('data-next-action-kind'),
-                title: text('review-next-action-title'), measure: text('review-next-action-measure') };
+                title: text('review-next-action-title'), measure: text('review-next-action-measure'), lines };
         }
         const all = (id: string) => [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
         const phrase = (id: string): string => {
@@ -168,17 +176,24 @@ export function readInterruptedReviewInPage(sessionId: string): {
  * #2272 option B: whether the ONE saved action shown on an expired take is positively this take's own metrics guidance. Unbound
  * (FAIL) when more than one is shown or it names another take; unverified (HOLD) when the take's saved signal was not read or
  * yields no action to compare; bound only when its kind and its exact title and measure equal the copy the app derives from the
- * take's saved signal. Unread copy is never a match.
+ * take's saved signal, and the block's whole visible copy is exactly the fixed heading, that title and that measure. Unread copy
+ * is never a match.
  */
-export function expiredNextActionBinding(count: number, action: { session: string | null; kind: string | null; title: string; measure: string } | null,
+/** The fixed heading SavedNextActionBlock renders above the take's saved action (pinned to the component by a unit test). */
+export const SAVED_NEXT_ACTION_HEADING = 'Try this next run';
+
+export function expiredNextActionBinding(count: number, action: { session: string | null; kind: string | null; title: string; measure: string; lines: readonly string[] } | null,
     sessionId: string, row: TargetRow): 'bound' | 'unbound' | 'unverified' {
     if (count !== 1 || !action || action.session !== sessionId) return 'unbound';
     if (!('next_action_signal' in row)) return 'unverified';
     const expected = openMicNextAction(row.next_action_signal);
     if (!expected) return 'unverified';
     const copy = savedNextActionCopy(expected);
+    // The whole visible block must be exactly the heading, the title and the measure (Sam's review of bd4d0dfe): any other shown
+    // copy anywhere in it, a changed heading or extra text inside the title is unbound, never passed as guidance.
+    const exact = [SAVED_NEXT_ACTION_HEADING, copy.title, copy.measure];
     return action.kind === expected.kind && action.title !== '' && action.title === copy.title && action.measure === copy.measure
-        ? 'bound' : 'unbound';
+        && action.lines.length === exact.length && action.lines.every((line, i) => line === exact[i]) ? 'bound' : 'unbound';
 }
 
 export async function interruptedVisibleClaim(o: {
