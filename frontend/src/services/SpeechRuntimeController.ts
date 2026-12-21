@@ -5589,7 +5589,18 @@ export class SpeechRuntimeController {
         this.releaseRefusedStartLock();
 
         if (this.state === 'RECORDING' || this.state === 'STOPPING' || this.state === 'FAILED' || this.state === 'FAILED_VISIBLE') {
-            await within(this.stopRecording());
+            const stopping = this.stopRecording();
+            // Return during save (Sam, Dec 14): past the bound this retirement fences the stop's publications (the lifecycle
+            // bump below), but the save it started is still out. If that save then fails, the stop arms Retry Save where
+            // nothing tells the page: Start stays enabled and is refused ("Finish saving your previous recording…") with no
+            // Retry Save on screen. When that stop settles, publish the lock the controller holds: its own lock predicate
+            // and resolution kind, and nothing of the stop's (no status, runtime or latch).
+            if (await within(stopping) === 'timeout') {
+                const publishHeldRetry = (): void => {
+                    if (this.pendingFullSaveRetry || this.pendingAttributionRetry) this.publishLockState();
+                };
+                void stopping.then(publishHeldRetry, publishHeldRetry);
+            }
         }
         // Sam 1792467541: an earlier retirement whose engine was never proven off is still outstanding. A repeated cleanup with
         // nothing attached has nothing of its own to retire, so it must not churn the lifecycle (which would make that debt
