@@ -10,6 +10,8 @@
  * @vitest-environment happy-dom
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 vi.unmock('../PrivateWhisper');
 
@@ -40,9 +42,21 @@ vi.mock('../../engines/PrivateSTT', () => {
 import PrivateWhisper from '../PrivateWhisper';
 import { Result } from '../types';
 
-/** The release-surface guards' own patterns (longformCredentials.ts final surface; rwtJourney.ts approvedSurfaceFailures). */
-const FINAL_SURFACE_TEST_KEY = /^(?:__E2E|__MOCK|__MSW|__FORCE_TRANSFORMERS_JS__|TEST_MODE)/i;
-const RWT_SURFACE_TEST_KEY = /__E2E|__MOCK|__MSW|TEST_MODE/i;
+/**
+ * The release-surface guards' OWN patterns, read from their source rather than copied, so a guard change (or a future
+ * marker under another name) cannot drift past this test: longformCredentials.ts `final-surface-mock-flag` and
+ * rwtJourney.ts approvedSurfaceFailures `injected`. Fails closed if either pattern can no longer be found.
+ */
+const REPO_ROOT = path.resolve(__dirname, '../../../../../..');
+function guardPattern(file: string, shape: RegExp): RegExp {
+  const found = shape.exec(readFileSync(path.join(REPO_ROOT, file), 'utf8'))?.[1];
+  if (!found) throw new Error(`${file}: the release-surface guard pattern could not be read`);
+  return new RegExp(found, 'i');
+}
+const FINAL_SURFACE_TEST_KEY = guardPattern('tests/helpers/longformCredentials.ts',
+  /Object\.keys\(w\)\.some\(key => \/(\^\(\?:__E2E[^/]*)\/i\.test\(key\)\)\) return 'final-surface-mock-flag'/);
+const RWT_SURFACE_TEST_KEY = guardPattern('tests/live/helpers/rwtJourney.ts',
+  /injected: Object\.keys\(w\)\.some\(\(k\) => \/([^/]*__E2E[^/]*)\/i\.test\(k\)\)/);
 const READY_FLAG = '__e2e_stt_engine_ready_fired__';
 
 async function initReady(): Promise<{ events: number; onReadyCalls: number }> {
@@ -89,7 +103,9 @@ describe('Private readiness signal on a production page', () => {
     expect(READY_FLAG in window).toBe(false);
   });
 
-  it('control: the guards do read the former flag as a test surface (so the first test can fail)', () => {
+  it('control: the guards\' own source patterns read the former flag as a test surface (so the first test can fail)', () => {
+    expect(FINAL_SURFACE_TEST_KEY.source).toContain('__E2E');
+    expect(RWT_SURFACE_TEST_KEY.source).toContain('__E2E');
     expect(FINAL_SURFACE_TEST_KEY.test(READY_FLAG)).toBe(true);
     expect(RWT_SURFACE_TEST_KEY.test(READY_FLAG)).toBe(true);
   });
