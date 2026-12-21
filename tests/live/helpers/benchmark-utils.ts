@@ -920,15 +920,29 @@ export async function startBenchmarkRecording(page: Page, label: string, modelRe
         await logBenchmarkPhase(page, `${label.toUpperCase()}_TAKE_ALREADY_RUNNING_FROM_SETUP`);
         return;
     }
-    let status = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
-    if (status === 'loading') {
+    // J5.b (#2276): the control follows the status the mic card PRESENTS, which is availability-aware. <html> keeps the
+    // published value: `idle` there can be a card still `checking`, the cold control after a missing-model answer, or
+    // the conditional cold control once the availability check ended unanswered. Read <html> only with no card mounted.
+    const readPresentedStatus = () => page.evaluate(() =>
+        document.querySelector('[data-testid="mic-card"]')?.getAttribute('data-model-status')
+        ?? document.documentElement.getAttribute('data-model-status'));
+    let status = await readPresentedStatus();
+    if (status === 'loading' || status === 'checking') {
         // #1593 case2: loading deliberately disables Start. A product switch may still be warming the model, so one
         // snapshot cannot prove a missing control. Bound this wait; never press Retry/Download to hide its terminal.
+        // J5.b: `checking` (availability not answered yet) holds the control the same way and gets the same bounded wait.
+        const waitedOn = status;
         const budget = Math.min(modelReadinessTimeoutMs, 30_000);
         await logBenchmarkPhase(page, `${label.toUpperCase()}_MODEL_READINESS_WAIT_START`);
         try {
-            await page.waitForFunction((stopId) => document.querySelector(`[data-testid="${stopId}"]`) !== null
-                || document.documentElement.getAttribute('data-model-status') !== 'loading', RECORDER_STOP, { timeout: budget });
+            // From `checking` a warm device usually passes through `loading` (model init) on its way to `ready`.
+            const held = waitedOn === 'checking' ? ['checking', 'loading'] : ['loading'];
+            await page.waitForFunction(({ stopId, heldStates }) => {
+                if (document.querySelector(`[data-testid="${stopId}"]`) !== null) return true;
+                const presented = document.querySelector('[data-testid="mic-card"]')?.getAttribute('data-model-status')
+                    ?? document.documentElement.getAttribute('data-model-status');
+                return !heldStates.includes(presented ?? '');
+            }, { stopId: RECORDER_STOP, heldStates: held }, { timeout: budget });
         } catch (error) {
             const timeout = error !== null && typeof error === 'object' && 'name' in error && error.name === 'TimeoutError';
             const reason = timeout ? 'MODEL_READINESS_TIMEOUT' : 'MODEL_READINESS_OBSERVATION_FAILED';
@@ -939,8 +953,11 @@ export async function startBenchmarkRecording(page: Page, label: string, modelRe
             await logBenchmarkPhase(page, `${label.toUpperCase()}_TAKE_ALREADY_RUNNING_DURING_MODEL_WAIT`);
             return;
         }
-        status = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
-        if (status !== 'ready') {
+        status = await readPresentedStatus();
+        // From `loading` only `ready` is a start. From `checking`, a start is Start or Download & start (the cold or the
+        // conditional cold control); a setup failure is a terminal to report, never a Retry pressed to hide it.
+        const startControls: ReadonlyArray<string | null> = [MIC_CONTROL_BY_STATUS.ready, MIC_CONTROL_BY_STATUS['download-required']];
+        if (waitedOn === 'loading' ? status !== 'ready' : (status === 'init-failed' || status === 'error' || !startControls.includes(micControlFor(status)))) {
             const reason = status === null ? 'MODEL_READINESS_OBSERVATION_FAILED' : 'MODEL_READINESS_FAILED';
             const snapshot = await collectBenchmarkPreconditionSnapshot(page, `${label}-model-not-ready`);
             throw new Error(`Benchmark start precondition failed for ${label}: ${reason} terminal status '${String(status)}'\n${JSON.stringify(snapshot, null, 2)}`);

@@ -90,12 +90,15 @@ export function evaluateStartGate(
     return { allowed: true };
 }
 
+/** The last session is still being saved: the Progress gate's in-flight notice, and the returned page's while a take it left saves. */
+export const FINISHING_LAST_SESSION = 'Finishing up your last session — one moment.';
+
 /** Content-free, actionable copy. Never names a session, an account, or an error body. */
 export function startGateMessage(verdict: StartGateVerdict): string | null {
     if (verdict.allowed) return null;
     switch (verdict.reason) {
         case 'in_flight':
-            return 'Finishing up your last session — one moment.';
+            return FINISHING_LAST_SESSION;
         case 'queued_debt':
             return 'Finishing up your last session — this will retry automatically. You can start again once it completes.';
         // #1354: both of these mean the same thing to the user — we cannot PROVE the last session's

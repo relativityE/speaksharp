@@ -33,7 +33,7 @@ import { estimateFinalizeSeconds } from '@/services/transcription/finalizeRateSt
 import { reconciliationStatusCopy } from '@/utils/finalizedSessionAnalysis';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AISuggestions from '@/components/session/AISuggestions';
-import { progressGateNotice } from '@/services/progress/progressStartGate';
+import { FINISHING_LAST_SESSION, progressGateNotice } from '@/services/progress/progressStartGate';
 import { useSession } from '@/hooks/useSession';
 import { useQueryClient } from '@tanstack/react-query';
 import { resolveTranscriptView } from '@/lib/storage';
@@ -97,6 +97,7 @@ export const SessionPage: React.FC = () => {
     // #1033 Part-2b: authoritative engine-selection lock + pending recovery, published by the controller.
     const engineSelectionLocked = useSessionStore(state => state.engineSelectionLocked);
     const pendingResolutionKind = useSessionStore(state => state.pendingResolutionKind);
+    const leftTakeSaving = useSessionStore(state => state.leftTakeSaving);
     const sessionSaved = useSessionStore(state => state.sessionSaved);
     const isTranscriptFinalizing = useSessionStore(state => state.isTranscriptFinalizing);
     // #1089: the duration of the session under review. Falls back to the live timer while recording
@@ -268,6 +269,7 @@ export const SessionPage: React.FC = () => {
         mode,
         elapsedTime,
         handleStartStop,
+        startedATakeHere,
         showAnalyticsPrompt,
         // #1407 P1: the terminal analytics prompt is LIFECYCLE-owned, not store state, so clearing the
         // store left the page in its `after` projection and showed a brand-new brief through
@@ -689,6 +691,19 @@ export const SessionPage: React.FC = () => {
     // (idle: not recording, not finalizing, no post-save prompt). During/after it recedes so the live
     // workflow owns the frame — matching the PO's G1 mockup.
     const beforeState = !isListening && !showAnalyticsPrompt && !isTranscriptFinalizing;
+    /**
+     * Return during save (Sam, Dec 14). The person left this page while a take recorded and came back while that take is
+     * still saving: the runtime is STOPPING with the take's finalization latch armed, and Start is disabled. This page
+     * never started that take, yet the latch put it in the after-state, showing the review of a take it does not hold
+     * ("Finalizing your transcript locally…", "Practice again?") over no Start and no reason. While that save runs, the
+     * page stays in its before-state and says why Start waits; once it lands the page is ready, and if it fails the
+     * controller's Retry Save shows (pendingResolutionKind). Only for a page that has not accepted a Start of its own
+     * (`=== false`: a lifecycle that does not report it keeps today's behaviour).
+     */
+    // Past the retirement's bound the runtime reads IDLE while that save is still out (Sam, Dec 21): the controller says so.
+    const leftTakeStillSaving = !isListening && !showAnalyticsPrompt && (leftTakeSaving
+        || (startedATakeHere === false && (isTranscriptFinalizing || runtimeState === 'STOPPING')));
+    const leftTakeNotice = leftTakeStillSaving ? FINISHING_LAST_SESSION : null;
     // Trial time and the trial-ended screen come ONLY from the server's check_usage_limit answer (the same one
     // the start gate reads), never from the browser clock. The ended screen replaces the recorder only in the
     // at-rest before state: a take that is starting, recording, finalizing or showing its review keeps its
@@ -814,7 +829,7 @@ export const SessionPage: React.FC = () => {
                 the left, the "How Rough Drafts works" help entry aligned top-right. The subtitle is derived
                 from real history (session number + baseline date), so the page states its progress up front.
                 During/after this block is gone and the live workflow owns the frame. */}
-            {beforeState && !restoreId && (
+            {(beforeState || leftTakeStillSaving) && !restoreId && (
                 <div className="px-6 pt-4 max-w-7xl mx-auto">
                     <div className="mb-[34px] flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4" data-testid="session-title-block">
                         <div>
@@ -1011,7 +1026,7 @@ export const SessionPage: React.FC = () => {
                     onDownloadModel={() => {
                         void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private'));
                     }}
-                    isButtonDisabled={isButtonDisabled}
+                    isButtonDisabled={isButtonDisabled || leftTakeStillSaving}
                     fillerData={metrics.fillerData}
                     wpm={metrics.wpm}
                     practiceLoopReview={(
@@ -1094,7 +1109,8 @@ export const SessionPage: React.FC = () => {
                     onSeeAllSessions={() => navigate('/progress')}
                     beforeProgress={beforeProgress}
                     interimTranscript={interimTranscript}
-                    isFinalizing={isTranscriptFinalizing}
+                    isFinalizing={isTranscriptFinalizing && !leftTakeStillSaving}
+                    startBlockedNotice={leftTakeNotice}
                     finalizeEstimateSeconds={finalizeEstimateSeconds}
                     objectivePoints={activeObjectiveBrief?.points ?? null}
                     objectiveTopic={activeObjectiveBrief?.topic ?? null}
@@ -1175,7 +1191,7 @@ export const SessionPage: React.FC = () => {
             {!restoreId && !trialEnded && <MobileActionBar
                 isListening={isListening}
                 starting={startupWaiting}
-                isButtonDisabled={isButtonDisabled}
+                isButtonDisabled={isButtonDisabled || leftTakeStillSaving}
                 modelLoadingProgress={visibleModelLoadingProgress}
                 onStartStop={() => {
                     // Confidence check pilot (flag default OFF, session-only): the mobile bar starts takes without the
@@ -1190,7 +1206,7 @@ export const SessionPage: React.FC = () => {
                 mode={mode}
                 privateModelStatus={privateModelStatus}
                 onDownloadModel={() => { void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private')); }}
-                blockedReason={mobileStartBlockedReason}
+                blockedReason={leftTakeNotice ?? mobileStartBlockedReason}
             />}
 
         </main>

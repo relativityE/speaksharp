@@ -17,6 +17,11 @@ let useSessionStore: Store;
 type IntentApi = typeof import('../recordingIntent');
 let intentApi: IntentApi;
 
+// Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn(), trace: vi.fn() },
 }));
@@ -260,15 +265,19 @@ describe('#1476 — unmount retires the engine before the account lease is relea
             };
             const view = render(React.createElement(ReturnedCard));
             unmountView = view.unmount;
-            expect(view.getByTestId('mic-card').getAttribute('data-model-status')).toBe('idle');
-            expect(view.getByTestId('mic-start').getAttribute('aria-label')).toBe('Start recording');
-            expect((view.getByTestId('mic-start') as HTMLButtonElement).disabled).toBe(true);
-            expect(view.getByTestId('mic-status-row').textContent).toContain('Mic ready on this device');
+            // J5.b: this engine never had the model (modelCached = false), and availability answered
+            // `download-required` before the teardown published `idle`. The returned card is the cold control and
+            // never reads "Mic ready on this device"; it stays disabled while the retirement is incomplete, as before.
+            expect(view.getByTestId('mic-card').getAttribute('data-model-status')).toBe('download-required');
+            expect(view.getByTestId('mic-download').getAttribute('aria-label')).toBe('Download & start recording');
+            expect((view.getByTestId('mic-download') as HTMLButtonElement).disabled).toBe(true);
+            expect(view.getByTestId('mic-status-row').textContent).toContain('One-time download needed');
+            expect(view.getByTestId('mic-status-row').textContent).not.toContain('Mic ready on this device');
             if (repeat === 0) {
                 // The live caller waits two seconds after model idle before navigating back; this signature survives it.
                 await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2_100)); });
             }
-            expect((view.getByTestId('mic-start') as HTMLButtonElement).disabled).toBe(true);
+            expect((view.getByTestId('mic-download') as HTMLButtonElement).disabled).toBe(true);
         } finally {
             await act(async () => {
                 finishTermination();
@@ -280,7 +289,7 @@ describe('#1476 — unmount retires the engine before the account lease is relea
         expect(controller.getState()).toBe('IDLE');
         expect(useSessionStore.getState().runtimeState).toBe('IDLE');
         expect(controller.isEngineTerminal()).toBe(true);
-        expect((document.querySelector('[data-testid="mic-start"]') as HTMLButtonElement).disabled).toBe(false);
+        expect((document.querySelector('[data-testid="mic-download"]') as HTMLButtonElement).disabled).toBe(false);
         unmountView?.();
     });
 
@@ -329,7 +338,8 @@ describe('#1476 — unmount retires the engine before the account lease is relea
         expect(onLateTerminal).toHaveBeenCalledTimes(1);
         await controller.warmUp('private');
         const view = await renderReturnedCard();
-        expect((view.getByTestId('mic-start') as HTMLButtonElement).disabled, 'no forced enable: the runtime is genuinely IDLE').toBe(false);
+        // J5.b: the model never landed (modelCached = false), so the enabled control is the honest cold one.
+        expect((view.getByTestId('mic-download') as HTMLButtonElement).disabled, 'no forced enable: the runtime is genuinely IDLE').toBe(false);
         view.unmount();
     });
 
