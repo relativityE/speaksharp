@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import {
-  AUDIO_ARGS, preparePrivateModelIfPrompted, selectBenchmarkMode,
+  AUDIO_ARGS, expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, selectBenchmarkMode,
   startBenchmarkRecording,
 } from './helpers/benchmark-utils';
 import { RECORDER_STOP } from '../helpers/micControls';
@@ -282,6 +282,9 @@ async function recordAndStopPrivateTake(page: Page, label: string, account: Priv
       .toBeVisible({ timeout: 120_000 });
   } else {
     await startBenchmarkRecording(page, label, 30_000, { beforeClick: account.beforeCapture });
+    // A pinned Start confirms the click, not that the async recording has mounted.
+    // Start the save-minimum clock only after the rendered recorder is proven.
+    await expectBenchmarkRecordingStarted(page, label);
   }
   account.recordCapture();
   const stop = await holdThenStop(page, Date.now());

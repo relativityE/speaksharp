@@ -174,6 +174,12 @@ describe('wiring: J1 holds takes 3 and 4; Focus and the J1.c short Stop do not',
         const shortStop = journey.slice(journey.indexOf('export async function shortStopEvidence('), journey.indexOf('export async function shortStopEvidence(') + 4_000);
         expect(shortStop).not.toContain('holdThenStop');
     });
+    it('Private warm cache proves the rendered recorder before marking capture and timing its pinned hold', () => {
+        const spec = src('tests/live/private-cache.live.spec.ts');
+        const capture = spec.slice(spec.indexOf('async function recordAndStopPrivateTake('));
+        expect(capture).toMatch(/await startBenchmarkRecording\(page, label, 30_000, \{ beforeClick: account.beforeCapture \}\);[\s\S]*?await expectBenchmarkRecordingStarted\(page, label\);\s*\}\s*account.recordCapture\(\);\s*const stop = await holdThenStop\(page, Date.now\(\)\);/);
+    });
+
     it('only J1 opts in; Focus calls both helpers without a hold; J1 still designs four saves', () => {
         expect(j1).toContain('holdRepeatPastSaveMinimum: true');
         expect(j1).toMatch(/nextStartEvidence\(page, `\$\{SUITE\}-next`, async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('the next Start'\); \},\s*\{ holdPastSaveMinimum: true, openSession: /);

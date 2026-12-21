@@ -253,6 +253,54 @@ export async function signOutThroughProduct(page: { getByTestId(id: string): Sig
 }
 
 /**
+ * J6 (run 50698025460 on d5399fd4): sign out the way a person does. The product's sign-out sends this document's app-instance
+ * closes (the direct close, and the SDK close when the lease unmounts); the harness used to leave the document the instant the
+ * login was cleared, so neither answer could reach the page. A person reads the signed-out page before choosing Sign in. This
+ * waits until no close from this page is in flight for `quietMs`, at most `limitMs`. It never throws and hides nothing: a close
+ * still unfinished at the bound stays unanswered in the journey's own strict trace.
+ */
+type CloseWatchRequest = { url(): string };
+type CloseWatchPage = {
+    on(event: 'request' | 'requestfinished' | 'requestfailed', fn: (request: CloseWatchRequest) => void): unknown;
+    off(event: 'request' | 'requestfinished' | 'requestfailed', fn: (request: CloseWatchRequest) => void): unknown;
+};
+const SIGN_OUT_CLOSE_PATH = /\/rest\/v1\/rpc\/close_app_instance$/;
+export function watchSignOutCloses(page: CloseWatchPage) {
+    const inFlight = new Set<CloseWatchRequest>();
+    let seen = 0;
+    const isClose = (request: CloseWatchRequest) => { try { return SIGN_OUT_CLOSE_PATH.test(new URL(request.url()).pathname); } catch { return false; } };
+    const onRequest = (request: CloseWatchRequest) => { if (isClose(request)) { inFlight.add(request); seen += 1; } };
+    const onDone = (request: CloseWatchRequest) => { inFlight.delete(request); };
+    page.on('request', onRequest);
+    page.on('requestfinished', onDone);
+    page.on('requestfailed', onDone);
+    return {
+        settle: async ({ quietMs = 1_000, limitMs = 10_000, now = Date.now,
+            pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }) }: {
+            quietMs?: number; limitMs?: number; now?: () => number; pause?: (ms: number) => Promise<void>;
+        } = {}): Promise<{ seen: number; unfinished: number; settled: boolean }> => {
+            const end = now() + limitMs;
+            let quietSince: number | null = null;
+            let settled = false;
+            try {
+                while (now() < end) {
+                    if (inFlight.size === 0) {
+                        quietSince ??= now();
+                        if (now() - quietSince >= quietMs) { settled = true; break; }
+                    } else quietSince = null;
+                    await pause(50);
+                }
+            } finally {
+                page.off('request', onRequest);
+                page.off('requestfinished', onDone);
+                page.off('requestfailed', onDone);
+            }
+            return { seen, unfinished: inFlight.size, settled };
+        },
+    };
+}
+
+/**
  * Fresh disposable signup through the real form. The generated password exists only inside the returned
  * `signInAgain` closure (trace, video and screenshots are off in both suites, so no artifact can hold it); the UID
  * is captured from the session the moment it exists, so cleanup has authority even if a later step fails.
@@ -288,8 +336,10 @@ export async function signUpDisposableAccount(page: Page, email: string): Promis
     const uid = (await readUid()) ?? '';
     const signupMs = Date.now() - startedAt;
     const signOutAndSignIn = async () => {
+        const closes = watchSignOutCloses(page as never);
         await signOutThroughProduct(page as never);
         await expect.poll(readUid, { timeout: 30_000, message: 'sign-out must clear the session' }).toBeFalsy();
+        await closes.settle();
         const signinStarted = Date.now();
         await page.goto('/auth/signin');
         await expect(page.getByTestId('auth-form')).toBeVisible({ timeout: 30_000 });
