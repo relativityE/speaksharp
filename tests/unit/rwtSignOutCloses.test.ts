@@ -75,4 +75,13 @@ describe('watchSignOutCloses', () => {
         expect(await watch.settle({ now: c.now, pause: c.pause })).toEqual({ seen: 0, unfinished: 0, settled: true });
         expect(c.now()).toBeLessThan(1_200);
     });
+
+    it('dispose (the sign-out itself failed) removes every listener at once, without waiting', () => {
+        const page = fakePage();
+        const watch = watchSignOutCloses(page);
+        page.emit('request', req(CLOSE));
+        expect(page.count()).toBe(3);
+        watch.dispose();
+        expect(page.count()).toBe(0);
+    });
 });

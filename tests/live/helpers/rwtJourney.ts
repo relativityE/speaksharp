@@ -274,7 +274,14 @@ export function watchSignOutCloses(page: CloseWatchPage) {
     page.on('request', onRequest);
     page.on('requestfinished', onDone);
     page.on('requestfailed', onDone);
+    const dispose = () => {
+        page.off('request', onRequest);
+        page.off('requestfinished', onDone);
+        page.off('requestfailed', onDone);
+    };
     return {
+        /** Remove the listeners without waiting (the sign-out itself failed). */
+        dispose,
         settle: async ({ quietMs = 1_000, limitMs = 10_000, now = Date.now,
             pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }) }: {
             quietMs?: number; limitMs?: number; now?: () => number; pause?: (ms: number) => Promise<void>;
@@ -291,9 +298,7 @@ export function watchSignOutCloses(page: CloseWatchPage) {
                     await pause(50);
                 }
             } finally {
-                page.off('request', onRequest);
-                page.off('requestfinished', onDone);
-                page.off('requestfailed', onDone);
+                dispose();
             }
             return { seen, unfinished: inFlight.size, settled };
         },
@@ -337,8 +342,13 @@ export async function signUpDisposableAccount(page: Page, email: string): Promis
     const signupMs = Date.now() - startedAt;
     const signOutAndSignIn = async () => {
         const closes = watchSignOutCloses(page as never);
-        await signOutThroughProduct(page as never);
-        await expect.poll(readUid, { timeout: 30_000, message: 'sign-out must clear the session' }).toBeFalsy();
+        try {
+            await signOutThroughProduct(page as never);
+            await expect.poll(readUid, { timeout: 30_000, message: 'sign-out must clear the session' }).toBeFalsy();
+        } catch (error) {
+            closes.dispose();
+            throw error;
+        }
         await closes.settle();
         const signinStarted = Date.now();
         await page.goto('/auth/signin');
