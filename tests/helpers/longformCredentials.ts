@@ -48,13 +48,31 @@ export function privateBenchmarkRelease(env: NodeJS.ProcessEnv = process.env): s
     return release;
 }
 
-async function requirePrivateBenchmarkSurface(page: Page, release: string): Promise<void> {
-    const valid = await page.evaluate(({ expected, origin }) => {
+const FINAL_SURFACE_HOLDS = ['final-surface-origin', 'final-surface-release', 'final-surface-test-mode', 'final-surface-mock-flag', 'final-surface-unreadable'] as const;
+type FinalSurfaceHold = typeof FINAL_SURFACE_HOLDS[number];
+class PrivateBenchmarkSurfaceHold extends Error {
+    constructor(readonly code: FinalSurfaceHold) { super('HOLD private benchmark: exact production surface not proven'); }
+}
+
+/** Same two-sided guard as before; never moves the page or returns a raw origin, SHA, or flag name. */
+export async function requirePrivateBenchmarkSurface(page: Page, release: string): Promise<void> {
+    const observed = await page.evaluate(({ expected, origin }) => {
         const w = window as typeof window & { __APP_RELEASE__?: string; __APP_RUNTIME_CONFIG__?: { testMode?: boolean } };
-        return location.origin === origin && w.__APP_RELEASE__ === expected && w.__APP_RUNTIME_CONFIG__?.testMode !== true
-            && !Object.keys(w).some(key => /^(?:__E2E|__MOCK|__MSW|__FORCE_TRANSFORMERS_JS__|TEST_MODE)/i.test(key));
-    }, { expected: release, origin: APPROVED_ORIGIN });
-    if (!valid) throw new Error('HOLD private benchmark: exact production surface not proven');
+        if (location.origin !== origin) return 'final-surface-origin';
+        if (w.__APP_RELEASE__ !== expected) return 'final-surface-release';
+        if (w.__APP_RUNTIME_CONFIG__?.testMode === true) return 'final-surface-test-mode';
+        if (Object.keys(w).some(key => /^(?:__E2E|__MOCK|__MSW|__FORCE_TRANSFORMERS_JS__|TEST_MODE)/i.test(key))) return 'final-surface-mock-flag';
+        return 'exact';
+    }, { expected: release, origin: APPROVED_ORIGIN }).catch(() => null);
+    if (observed === 'exact') return;
+    const fixed = FINAL_SURFACE_HOLDS.find(code => code === observed) ?? 'final-surface-unreadable';
+    throw new PrivateBenchmarkSurfaceHold(fixed);
+}
+
+export function privateFinalSurfaceStop(error: unknown): string {
+    const code = error instanceof PrivateBenchmarkSurfaceHold && FINAL_SURFACE_HOLDS.includes(error.code)
+        ? error.code : 'final-surface-unreadable';
+    return `HOLD private benchmark: ${code}`;
 }
 
 export interface PrivateBenchmarkAccount {
@@ -118,7 +136,8 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                     await assertSurface();
                     receipt = { proof, data };
                 } catch (error) {
-                    const mapped = stage === proof ? privateProofStop(proof, error) : null;
+                    const mapped = stage === 'final-release' ? privateFinalSurfaceStop(error)
+                        : stage === proof ? privateProofStop(proof, error) : null;
                     throw new Error(mapped ?? (stage === proof ? `FAIL private benchmark: ${proof}/${substage}` : `HOLD private benchmark: ${stage}`));
                 }
             });

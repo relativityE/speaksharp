@@ -118,6 +118,17 @@ describe('specialized release proofs consolidated without running on ordinary CI
                 expect(result.stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache unknown');
                 expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
             }
+            for (const stage of ['origin', 'release', 'test-mode', 'mock-flag', 'unreadable']) {
+                setFailure(longformResult, `Error: HOLD private benchmark: final-surface-${stage}`);
+                const result = execute(failed, '1');
+                expect(result.status).toBe(1);
+                expect(result.stderr).toContain(`PRIVATE_BENCHMARK_DIAGNOSTIC longform final-surface-${stage}`);
+                expect(result.stdout + result.stderr).not.toContain('PRIVATE_BENCHMARK_QUALIFIED');
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
+            setFailure(longformResult, 'HOLD private benchmark: final-surface-origin PLANTED');
+            expect(execute(failed, '1').stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC longform unknown');
+            expect(execute(failed, '1').stderr).not.toContain('PLANTED');
             setFailure(cacheResult, coded);
             cacheTest.projectName = 'other';
             expect(execute(failed, '1').stderr).not.toContain('PRIVATE_BENCHMARK_DIAGNOSTIC cache');

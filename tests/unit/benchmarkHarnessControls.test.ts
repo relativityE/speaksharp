@@ -507,6 +507,19 @@ describe('every desktop state resolves to its own rendered control', () => {
 });
 
 describe('recording is proven through rendered state, not a dead attribute', () => {
+    it('Private warm cache waits for the recorder after the accepted Start before beginning the pinned save hold', async () => {
+        renderState('ready');
+        await startBenchmarkRecording(page, 'private-cache-warm');
+        expect(clicked).toEqual(['[data-testid="mic-start"]']);
+        expect(document.querySelector(`[data-testid="${RECORDER_BAR}"]`)).toBeNull();
+        const mounted = setTimeout(renderRecording, 25);
+        try {
+            await expectBenchmarkRecordingStarted(page, 'private-cache-warm');
+            expect(asked).toContain(RECORDER_BAR);
+            expect(clicked).toEqual(['[data-testid="mic-start"]']);
+        } finally { clearTimeout(mounted); }
+    });
+
     it('accepts the recorder bar + stop control and rejects a still-showing start control', async () => {
         renderRecording();
         await expectBenchmarkRecordingStarted(page, 'r1');
@@ -523,6 +536,7 @@ describe('recording is proven through rendered state, not a dead attribute', () 
     it('FALSIFICATION: a page with only the retired control never counts as recording', async () => {
         document.body.innerHTML = `<button data-testid="${RETIRED_COMBINED_CONTROL}" data-recording="true">c</button>`;
         await expect(expectBenchmarkRecordingStarted(page, 'r1')).rejects.toThrow(/recording precondition failed/);
+        expect(clicked).toEqual([]);
     });
 
     it('stop clicks recorder-stop and requires the recorder to DISAPPEAR', async () => {

@@ -4,12 +4,12 @@
  * A settled terminal model failure is a product FAIL with a fixed reason; an unsettled setup is an explicit HOLD; anything
  * else passes through untouched. Every stop throws RwtJourneyStopped so the journey's `finally` still runs cleanup.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PrivateModelReadinessError } from '../live/helpers/benchmark-utils';
 import {
-    JOURNEY_STOPPED_ROW, PRIVATE_MODEL_STOP_REASONS, RwtJourneyStopped, stopOnPrivateModelStartFailure,
+    APPROVED_ORIGIN, JOURNEY_STOPPED_ROW, PRIVATE_MODEL_STOP_REASONS, RwtJourneyStopped, stopOnPrivateModelStartFailure,
 } from '../live/helpers/rwtJourney';
-import { privateProofStop } from '../helpers/longformCredentials';
+import { privateFinalSurfaceStop, privateProofStop, requirePrivateBenchmarkSurface } from '../helpers/longformCredentials';
 
 type Row = { step: string; verdict: string; detail: string; evidence?: Record<string, unknown> };
 const fakeReceipt = () => {
@@ -59,5 +59,32 @@ describe('stopOnPrivateModelStartFailure', () => {
         expect(rows.map((r) => [r.step, r.verdict, r.evidence?.reason])).toEqual([[JOURNEY_STOPPED_ROW, 'HOLD', 'private-setup-deadline']]);
         expect(privateProofStop('cache', new PrivateModelReadinessError('model-init-failed'))).toBe('FAIL private benchmark: cache/model-start-failed');
         expect(privateProofStop('cache', new Error('generic playwright assertion'))).toBeNull();
+    });
+});
+
+describe('Private final browser surface keeps exact release and mock-free requirements', () => {
+    it('allows only the same exact surface as before and reports closed reasons without raw values', async () => {
+        const release = 'a'.repeat(40);
+        const page = { evaluate: async (fn: (input: unknown) => unknown, input: unknown) => fn(input) } as never;
+        const check = async (origin: string, w: Record<string, unknown>) => {
+            vi.stubGlobal('location', { origin });
+            vi.stubGlobal('window', w);
+            try {
+                return await requirePrivateBenchmarkSurface(page, release).then(() => 'exact', privateFinalSurfaceStop);
+            } finally { vi.unstubAllGlobals(); }
+        };
+        const exact = { __APP_RELEASE__: release };
+        expect(await check(APPROVED_ORIGIN, exact)).toBe('exact');
+        expect(await check('https://planted.example', exact)).toBe('HOLD private benchmark: final-surface-origin');
+        expect(await check(APPROVED_ORIGIN, { __APP_RELEASE__: 'PLANTED' })).toBe('HOLD private benchmark: final-surface-release');
+        expect(await check(APPROVED_ORIGIN, {})).toBe('HOLD private benchmark: final-surface-release');
+        expect(await check(APPROVED_ORIGIN, { ...exact, __APP_RUNTIME_CONFIG__: { testMode: true } })).toBe('HOLD private benchmark: final-surface-test-mode');
+        for (const key of ['__e2e_PLANTED', '__MOCK_PLANTED', '__MSW_PLANTED', '__FORCE_TRANSFORMERS_JS__', 'TEST_MODE_PLANTED']) {
+            expect(await check(APPROVED_ORIGIN, { ...exact, [key]: false })).toBe('HOLD private benchmark: final-surface-mock-flag');
+        }
+        const unreadable = { evaluate: async () => { throw new Error('PLANTED'); } } as never;
+        expect(await requirePrivateBenchmarkSurface(unreadable, release).then(() => 'exact', privateFinalSurfaceStop))
+            .toBe('HOLD private benchmark: final-surface-unreadable');
+        expect(privateFinalSurfaceStop(new Error('PLANTED'))).toBe('HOLD private benchmark: final-surface-unreadable');
     });
 });
