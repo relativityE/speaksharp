@@ -852,7 +852,13 @@ const coachingClaudeSecondProfiles=coachingViteSecurityProfiles.map(item=>({...i
     'backend/supabase/functions/get-ai-suggestions/index.ts':'6885b4b0b3c643c76d641136ae942db30338b2c2f04194564c27daddb83b606e',
     [coachingTest]:'0de494c27d22e350e593bd10372df4a8fc489935d864bbb740c4a934e01968da',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles];
+// PO 2026-12-21 (Option A): in Auto the selected Gemini's attempt is cut at 8 s instead of the shared 15 s cap. Only the handler
+// and its test change; the selection record and the Auto pair are the same. Admit exactly those bytes; inherit the rest.
+const coachingSelectedGeminiCapProfiles=coachingClaudeSecondProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'c99a2b59c7c245243e7ba9295956abeb4f93e06a85dcac87c0c24ff8283fa45f',
+    [coachingTest]:'0b70d92d3214c7567fe197805186f52cac27564e34b7f4c0e0b9680e129dd3ce',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
