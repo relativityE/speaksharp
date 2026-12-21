@@ -23,6 +23,11 @@ vi.mock('../../../../config/TestFlags', async (importOriginal) => {
 });
 
 vi.mock('@xenova/transformers', () => ({}));
+// Decoder assets are not used here; keep Vite from resolving WASM in the isolated evidence copy (as PrivateWhisper.test.ts).
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+  TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+  TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 const mocks = vi.hoisted(() => ({ init: vi.fn(), checkAvailability: vi.fn() }));
 
