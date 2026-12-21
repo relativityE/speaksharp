@@ -39,6 +39,8 @@ export const NON_ACTIONABLE_STATUS = 'loading';
  * answers null for it.
  */
 export const CHECKING_STATUS = 'checking';
+/** J5.b: the MicCard root; its `data-model-status` is the status the card presents. */
+export const MIC_CARD = 'mic-card';
 export const CHECKING_CONTROL = 'mic-checking';
 
 /** The `during` (recording) slot. RecorderBar REPLACES MicCard; it does not toggle it. */
@@ -124,6 +126,11 @@ export function parseHeaderMetaWords(text: string | null | undefined): number | 
 export const PROOF_SESSION_SURFACE = {
     /** MicCard, keyed by the model status that must render each control. */
     before: MIC_CONTROL_BY_STATUS,
+    /**
+     * J5.b (#2276): the MicCard root, whose `data-model-status` is the PRESENTED status (availability-aware). The Start
+     * helpers read the control to press from it, never from the published status on <html>.
+     */
+    card: MIC_CARD,
     /** SessionDuringState -> RecorderBar + TranscriptCard + LiveTranscript. */
     during: [
         SESSION_SHELL, SESSION_SLOT_B, TRANSCRIPT_CARD, TRANSCRIPT_LIVE_INDICATOR,
