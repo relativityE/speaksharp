@@ -27,7 +27,8 @@ import { MIN_SESSION_DURATION_SECONDS } from '@/config/env';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
 import { buildPolicyForUser, type TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
-import { publishPageModelStatus } from '@/services/transcription/pageModelStatus';
+import { lastPageModelAvailabilityAnswer, publishPageModelStatus } from '@/services/transcription/pageModelStatus';
+import { PRIVATE_AVAILABILITY_CHECKING, PRIVATE_AVAILABILITY_CHECK_BOUND_MS, presentPrivateModelStatus } from '@/services/transcription/privateAvailability';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { SttStatus } from '@/types/transcription';
 import { ENV } from '@/config/TestFlags';
@@ -264,10 +265,23 @@ export const useSessionLifecycle = ({
         if (typeof document === 'undefined') return 'idle';
         return document.documentElement.getAttribute('data-model-status') || 'idle';
     });
+    // J5.b: the last status that answered Private availability, and whether an unanswered check has run past its bound.
+    // The control is presented from these (`privateAvailability`); `privateModelStatus` stays the published value.
+    const [privateAvailabilityAnswer, setPrivateAvailabilityAnswer] = useState<string | null>(() => lastPageModelAvailabilityAnswer());
+    const [privateAvailabilityCheckTimedOut, setPrivateAvailabilityCheckTimedOut] = useState(false);
+    const presentedPrivateModelStatus = effectiveMode === 'private'
+        ? presentPrivateModelStatus(privateModelStatus, privateAvailabilityAnswer, privateAvailabilityCheckTimedOut)
+        : privateModelStatus;
+    const privateAvailabilityChecking = presentedPrivateModelStatus === PRIVATE_AVAILABILITY_CHECKING;
+    useEffect(() => {
+        if (!privateAvailabilityChecking || privateAvailabilityCheckTimedOut) return undefined;
+        const bound = setTimeout(() => setPrivateAvailabilityCheckTimedOut(true), PRIVATE_AVAILABILITY_CHECK_BOUND_MS);
+        return () => clearTimeout(bound);
+    }, [privateAvailabilityChecking, privateAvailabilityCheckTimedOut]);
     // #1306: the list lives in `privateModelStartBlock`, beside the reasoning for what is and is not on
     // it. `download-required` is deliberately absent — the cold press IS the start, and disabling it
     // sealed every first-run account into a state whose only exit is that press.
-    const isPrivateStartBlockedByModelState = isPrivateModelBlockingStart(effectiveMode, privateModelStatus);
+    const isPrivateStartBlockedByModelState = isPrivateModelBlockingStart(effectiveMode, presentedPrivateModelStatus);
 
     const [showAnalyticsPrompt, setShowAnalyticsPrompt] = useState(false);
     const isProcessingRef = useRef(false);
@@ -1308,6 +1322,7 @@ export const useSessionLifecycle = ({
         const root = document.documentElement;
         const syncModelStatus = () => {
             setPrivateModelStatus(root.getAttribute('data-model-status') || 'idle');
+            setPrivateAvailabilityAnswer(lastPageModelAvailabilityAnswer());
         };
         syncModelStatus();
 
@@ -1546,7 +1561,8 @@ export const useSessionLifecycle = ({
         metrics,
         sttStatus,
         modelLoadingProgress,
-        privateModelStatus,
+        // J5.b: what the Start control may claim (Private availability presented); the published value stays internal.
+        privateModelStatus: presentedPrivateModelStatus,
         activeMode,
         mode: effectiveMode,
         setMode: (m: TranscriptionMode) => {

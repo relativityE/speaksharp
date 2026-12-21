@@ -25,10 +25,21 @@ export const MIC_CONTROL_BY_STATUS = {
     error: 'mic-retry',
     ready: 'mic-start',
     idle: 'mic-start',
+    // J5.b: the mic card's PRESENTED status (`data-model-status` on mic-card) when Private availability never answered
+    // within its bound: the cold control, worded as conditional. Never a status on <html>.
+    'availability-unknown': 'mic-download',
 } as const;
 
 /** The one state with NO actionable primary control: the mic is disabled for the whole download. */
 export const NON_ACTIONABLE_STATUS = 'loading';
+
+/**
+ * J5.b: the mic card's presented status while Private availability is not known yet. The card renders `mic-checking`,
+ * disabled, and claims nothing; it is not a Start control and never in a press list. Like `loading`, `micControlFor`
+ * answers null for it.
+ */
+export const CHECKING_STATUS = 'checking';
+export const CHECKING_CONTROL = 'mic-checking';
 
 /** The `during` (recording) slot. RecorderBar REPLACES MicCard; it does not toggle it. */
 export const RECORDER_BAR = 'recorder-bar';

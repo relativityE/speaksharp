@@ -72,6 +72,8 @@ vi.mock('@/hooks/useProfile', () => ({
 
 import { useProfile } from '@/hooks/useProfile';
 import { TranscriptionProvider } from '@/providers/TranscriptionProvider';
+import { publishPageModelStatus, resetPageModelStatusForTests } from '@/services/transcription/pageModelStatus';
+import { PRIVATE_AVAILABILITY_CHECK_BOUND_MS } from '@/services/transcription/privateAvailability';
 
 vi.mock('@/providers/useTranscriptionContext', () => ({
     useTranscriptionContext: vi.fn(() => ({
@@ -1659,7 +1661,18 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         it('keeps the mic ENABLED for a returning Private user at post-session idle (model cached)', () => {
             // The regression an earlier fix caused: gating on transient status locked this out. The
             // durable idle state (model still cached) must remain startable — no reload required.
-            expect(renderWithModelStatus('idle', 'private', 'READY').current.isButtonDisabled).toBe(false);
+            // J5.b: "model cached" is an answer the service published (`ready`) before the take ended at `idle`.
+            publishPageModelStatus('ready');
+            try {
+                expect(renderWithModelStatus('idle', 'private', 'READY').current.isButtonDisabled).toBe(false);
+            } finally { resetPageModelStatusForTests(); }
+        });
+
+        it('J5.b: BLOCKS start at a fresh-page idle, before Private availability has been answered', () => {
+            resetPageModelStatusForTests();
+            const lifecycle = renderWithModelStatus('idle', 'private', 'READY').current;
+            expect(lifecycle.privateModelStatus).toBe('checking');
+            expect(lifecycle.isButtonDisabled).toBe(true);
         });
 
         it('keeps the mic ENABLED when the Private model is ready', () => {
@@ -1689,6 +1702,106 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         // #1184: a plain 'native' session is now promoted to Private (Private is the only engine), so
         // "native stays selectable" is no longer a real user state — the private-model gate above governs
         // the mic. Native persisting only happens under the E2E force-native bridge, covered separately.
+    });
+});
+
+// J5.b (run 50711321071, start-control-flipped) — A FRESH DEVICE NEVER SEES START BEFORE PRIVATE AVAILABILITY IS KNOWN.
+//
+// The page seeded its model status as `idle` until the background availability pulse reported, and `idle` rendered an
+// enabled `mic-start` reading "Mic ready on this device". On a fresh device the pulse then reported `download-required`
+// and the same button became `Download & start recording`: a control that said "ready" and would have pulled the
+// one-time model. These render the REAL hook into the REAL MicCard and drive the status the way the service does
+// (`publishPageModelStatus`), so the control a person sees is the assertion.
+describe('useSessionLifecycle - Private availability before Start (J5.b)', () => {
+    const shown = () => {
+        const card = screen.getByTestId('mic-card');
+        const button = card.querySelector('button') as HTMLButtonElement;
+        return { control: button.getAttribute('data-testid'), disabled: button.disabled, card: card.textContent ?? '' };
+    };
+    const renderPage = (sttMode: 'private' | 'cloud' = 'private') => {
+        vi.mocked(useTranscriptionContext).mockReturnValue({ service: { getTranscriptionService: vi.fn() }, runtimeState: 'READY' } as never);
+        const store = createTestSessionStore({ isListening: false, runtimeState: 'READY', sttMode } as never);
+        (useSessionStore as unknown as Mock).mockImplementation(store);
+        (useSessionStore as unknown as { getState: typeof store.getState }).getState = store.getState;
+        (useSessionStore as unknown as { setState: typeof store.setState }).setState = store.setState;
+        const onStart = vi.fn();
+        const Page = () => {
+            const lifecycle = useSessionLifecycle();
+            return <MicCard onStart={onStart} privateModelStatus={lifecycle.privateModelStatus} disabled={lifecycle.isButtonDisabled} />;
+        };
+        return { onStart, view: render(<TranscriptionProvider><Page /></TranscriptionProvider>) };
+    };
+    // The page learns a status through a MutationObserver on <html>, as in the browser: flush it inside act.
+    const publish = (status: string) => act(async () => { publishPageModelStatus(status); await Promise.resolve(); });
+    beforeEach(() => {
+        resetPageModelStatusForTests();
+        document.documentElement.removeAttribute('data-model-status');
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+        resetPageModelStatusForTests();
+        document.documentElement.removeAttribute('data-model-status');
+    });
+
+    it('COLD: a fresh device shows an honest checking state, then Download & start, and never Start first', async () => {
+        renderPage();
+        expect(shown()).toMatchObject({ control: 'mic-checking', disabled: true });
+        expect(shown().card).toContain('Checking private transcription');
+        expect(shown().card).not.toContain('Mic ready on this device');
+        await publish('download-required');
+        expect(shown()).toMatchObject({ control: 'mic-download', disabled: false });
+    });
+
+    it('WARM: a fresh page on a cached device shows checking, then Start once the model is ready', async () => {
+        renderPage();
+        expect(shown().control).toBe('mic-checking');
+        await publish('loading');
+        await publish('ready');
+        expect(shown()).toMatchObject({ control: 'mic-start', disabled: false });
+    });
+
+    it('RESTART: after a take the post-take idle is a warm Start, on this mount and on a remount', async () => {
+        const first = renderPage();
+        for (const status of ['loading', 'ready', 'ready', 'idle']) await publish(status);
+        expect(shown()).toMatchObject({ control: 'mic-start', disabled: false });
+        first.view.unmount();
+        renderPage();
+        expect(shown()).toMatchObject({ control: 'mic-start', disabled: false });
+    });
+
+    it('TIMEOUT: availability that never resolves becomes an honest conditional Download & start, never a dead button', async () => {
+        vi.useFakeTimers();
+        renderPage();
+        expect(shown()).toMatchObject({ control: 'mic-checking', disabled: true });
+        act(() => { vi.advanceTimersByTime(PRIVATE_AVAILABILITY_CHECK_BOUND_MS - 1); });
+        expect(shown().control).toBe('mic-checking');
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(shown()).toMatchObject({ control: 'mic-download', disabled: false });
+        expect(shown().card).toContain('If the model isn’t on this device yet');
+        await publish('ready');
+        expect(shown()).toMatchObject({ control: 'mic-start', disabled: false });
+    });
+
+    it('CACHE GONE: once availability reports a missing model, a later idle never claims ready', async () => {
+        renderPage();
+        await publish('ready');
+        await publish('download-required');
+        expect(shown().control).toBe('mic-download');
+        await publish('idle');
+        expect(shown()).toMatchObject({ control: 'mic-download', disabled: false });
+        expect(shown().card).not.toContain('Mic ready on this device');
+    });
+
+    it('CLOUD: a Cloud session never waits on a Private availability check', () => {
+        vi.mocked(useTranscriptionContext).mockReturnValue({ service: { getTranscriptionService: vi.fn() }, runtimeState: 'READY' } as never);
+        const store = createTestSessionStore({ isListening: false, runtimeState: 'READY', sttMode: 'cloud' } as never);
+        (useSessionStore as unknown as Mock).mockImplementation(store);
+        (useSessionStore as unknown as { getState: typeof store.getState }).getState = store.getState;
+        (useSessionStore as unknown as { setState: typeof store.setState }).setState = store.setState;
+        const { result } = renderHook(() => useSessionLifecycle(), { wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider> });
+        expect(result.current.mode).toBe('cloud');
+        expect(result.current.privateModelStatus).toBe('idle');
+        expect(result.current.isButtonDisabled).toBe(false);
     });
 });
 

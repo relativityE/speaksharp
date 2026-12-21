@@ -9,9 +9,20 @@
  */
 let status: string | null = null;
 let generation = 0;
+/**
+ * J5.b — the last status that ANSWERED whether the Private model is usable on this device. `idle` answers nothing: it is
+ * both the page's seed before the availability pulse reports and the at-rest state after a take or a teardown. So a
+ * presented `idle` is only a warm Start when the last answer was `ready` (see `privateAvailability`). Kept for the page's
+ * lifetime, so a return to the session page after a take is still a warm Start without waiting for a new check.
+ */
+const AVAILABILITY_ANSWERS = new Set(['ready', 'download-required', 'init-failed', 'error']);
+let lastAvailabilityAnswer: string | null = null;
 
 /** The page's current model status (null before anything was published). */
 export const pageModelStatus = (): string | null => status;
+
+/** The last published status that answered Private availability (null before any did). */
+export const lastPageModelAvailabilityAnswer = (): string | null => lastAvailabilityAnswer;
 
 /** Increments on every publication, by any writer: a snapshot of it tells whether anything was published since. */
 export const pageModelStatusGeneration = (): number => generation;
@@ -20,6 +31,7 @@ export const pageModelStatusGeneration = (): number => generation;
 export function publishPageModelStatus(next: string): void {
     status = next;
     generation += 1;
+    if (AVAILABILITY_ANSWERS.has(next)) lastAvailabilityAnswer = next;
     if (typeof document !== 'undefined') document.documentElement.setAttribute('data-model-status', next);
 }
 
@@ -27,4 +39,5 @@ export function publishPageModelStatus(next: string): void {
 export function resetPageModelStatusForTests(): void {
     status = null;
     generation = 0;
+    lastAvailabilityAnswer = null;
 }

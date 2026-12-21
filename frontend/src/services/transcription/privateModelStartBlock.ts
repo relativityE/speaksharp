@@ -28,11 +28,15 @@ import type { TranscriptionMode } from './TranscriptionPolicy';
  *   - `init-failed` / `error` — setup failed. These render `mic-retry`, which `MicCard` keeps
  *     unconditionally enabled (#1258), so this never strands the user.
  *
+ *   - `checking`  — J5.b: Private availability is not known yet (`privateAvailability`). The control may not claim
+ *     "ready" or start anything; the page resolves it to Start or Download & start, or after a bound to the
+ *     conditional Download & start, so it is never a permanent dead end.
+ *
  * This is a MODEL-READINESS question only. The durable Progress start gate (#1354) is a separate,
  * still-enforced input to the same `disabled` prop, and `startRecording` re-reads the durable queue
  * on every attempt regardless of what is rendered.
  */
-export const PRIVATE_MODEL_STATUSES_BLOCKING_START = ['loading', 'init-failed', 'error'] as const;
+export const PRIVATE_MODEL_STATUSES_BLOCKING_START = ['loading', 'init-failed', 'error', 'checking'] as const;
 
 /** The one control that must never be disabled by model readiness, because pressing it is the fix. */
 export const PRIVATE_MODEL_STATUS_STARTED_BY_THE_USER = 'download-required';
