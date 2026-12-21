@@ -324,6 +324,17 @@ describe('G4 report-only observation categories (#2272 item 4): never a verdict 
         expect(admittedAfterCloseVerdict({ ...good, held: h }).evidence.firstBrowserLastSlotAnswer).toBe(expected);
     });
 
+    it('an unreadable later answer (readRpc\'s untimed result) makes the last answer unverified, never an earlier verified', async () => {
+        const unreadable = await readRpc({ status: () => 200, text: async () => { throw new Error('gone'); } }, () => 16_000, A);
+        expect(unreadable.state).toBe('unobserved');
+        for (const h of [[...held, unreadable], [unreadable, ...held], [as(ok(false, 0), A), unreadable]]) {
+            expect(lastSlotAnswerObservation(h)).toBe('unverified');
+            expect(admittedAfterCloseVerdict({ ...good, held: h }).evidence.firstBrowserLastSlotAnswer).toBe('unverified');
+        }
+        const notJson = await readRpc({ status: () => 200, text: async () => 'not json' }, () => 16_000, A);
+        expect(lastSlotAnswerObservation([...held, notJson])).toBe('unverified');
+    });
+
     it.each([
         ['verified: the first browser\'s own close confirmed', good.closes, 'verified'],
         ['unverified: only a 401 close observed', [http(401, { code: 'PGRST301' }, 20_000)], 'unverified'],

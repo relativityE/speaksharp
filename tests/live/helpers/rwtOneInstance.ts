@@ -185,8 +185,10 @@ export type CloseObservation = typeof CLOSE_OBSERVATIONS[number];
 
 export function lastSlotAnswerObservation(held: readonly RpcRead[]): SlotAnswerObservation {
     if (held.length === 0) return 'missing';
-    const timed = held.filter((r) => typeof r.at === 'number');
-    const last = timed.length ? timed.reduce((a, b) => ((b.at as number) >= (a.at as number) ? b : a)) : held[held.length - 1];
+    // An untimed entry is an answer whose body could not be read (readRpc's catch). Its place in time is unknown, so it may
+    // be the latest answer: conservatively report unverified rather than let an earlier success stand as verified.
+    if (held.some((r) => typeof r.at !== 'number')) return 'unverified';
+    const last = held.reduce((a, b) => ((b.at as number) >= (a.at as number) ? b : a));
     if (last.state !== 'observed' || last.status !== 200) return 'unverified';
     return last.body === true ? 'verified' : last.body === false ? 'refused' : 'unverified';
 }
