@@ -76,7 +76,12 @@ export const MicCard: React.FC<MicCardProps> = ({
     const deviceList = devices ?? [];
     const hasPicker = deviceList.length > 0;
 
-    const downloadRequired = privateModelStatus === 'download-required';
+    // J5.b — `checking`: Private availability is not known yet, so the card claims nothing and the control is held.
+    // `availability-unknown`: the check never answered within its bound, so the control is the cold one, worded as
+    // conditional. Both come from `privateAvailability`; neither is ever a published model status.
+    const checking = privateModelStatus === 'checking';
+    const availabilityUnknown = privateModelStatus === 'availability-unknown';
+    const downloadRequired = privateModelStatus === 'download-required' || availabilityUnknown;
     const loading = privateModelStatus === 'loading';
     const modelError = privateModelStatus === 'init-failed' || privateModelStatus === 'error';
     // #1491 6238566653 — the prop is already a PERCENT. Reading it as a 0..1 fraction made every value from 1 upwards
@@ -101,6 +106,10 @@ export const MicCard: React.FC<MicCardProps> = ({
     const isBlockedFromStart = !!blockedReason && !modelError;
     const status = isBlockedFromStart
         ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: 'Finishing your last session' }
+        : checking
+        ? { dot: 'var(--brand-neutral-secondary)', text: 'var(--brand-neutral-secondary)', label: 'Checking private transcription…' }
+        : availabilityUnknown
+        ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: 'Couldn’t confirm the private model on this device' }
         : downloadRequired
         ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: 'One-time download needed' }
         : loading
@@ -164,15 +173,20 @@ export const MicCard: React.FC<MicCardProps> = ({
     //
     // The retry stays unconditionally enabled: a failed model setup must never be a dead end, and
     // retrying setup starts no recording.
-    const primaryDisabled = starting || (isRetryAction ? false : (!!disabled || loading));
+    const primaryDisabled = starting || (isRetryAction ? false : (!!disabled || loading || checking));
     const primaryTitle = starting ? 'Starting…' : isBlockedFromStart
         ? 'Just a moment…'
+        : checking ? 'Checking…'
         : isColdStart
         ? 'Download & start recording'
         : modelError ? 'Retry Private setup'
         : loading ? 'Downloading…' : 'Start recording';
     const primarySub = isBlockedFromStart
         ? blockedReason
+        : checking ? 'Checking whether the private model is already on this device'
+        : availabilityUnknown
+        // J5.b: the disclosure for a check that never answered. It must not promise a download that may not happen.
+        ? 'If the model isn’t on this device yet, it downloads once, then recording starts automatically'
         : isColdStart
         // The disclosure. It names the one-time download, says it stays on the device, AND says
         // recording follows automatically — so no part of what the press does is a surprise.
@@ -188,12 +202,13 @@ export const MicCard: React.FC<MicCardProps> = ({
                     onClick={primaryHandler}
                     disabled={primaryDisabled}
                     aria-disabled={primaryDisabled}
-                    aria-label={starting ? 'Starting…' : isColdStart
+                    aria-label={starting ? 'Starting…' : checking && !isBlockedFromStart ? 'Start recording — checking private transcription'
+                        : isColdStart
                         ? 'Download & start recording'
                         : modelError ? 'Retry Private setup'
                         : isBlockedFromStart ? 'Start recording — unavailable while your last session finishes'
                         : 'Start recording'}
-                    data-testid={isColdStart ? 'mic-download' : modelError ? 'mic-retry' : 'mic-start'}
+                    data-testid={checking ? 'mic-checking' : isColdStart ? 'mic-download' : modelError ? 'mic-retry' : 'mic-start'}
                     className="flex min-w-0 flex-[1_1_16rem] items-center gap-4 rounded-lg text-left disabled:opacity-60"
                 >
                     <span

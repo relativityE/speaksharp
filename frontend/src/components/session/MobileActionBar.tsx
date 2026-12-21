@@ -44,7 +44,9 @@ export const MobileActionBar: React.FC<MobileActionBarProps> = ({
 }) => {
     // First-run Private: the primary control downloads the on-device model (never starts a model-less
     // engine). Mirrors the desktop mic. Every other state uses the durable isButtonDisabled gate.
-    const isPrivateDownloadRequired = mode === 'private' && privateModelStatus === 'download-required' && !isListening;
+    // J5.b: `availability-unknown` is the conditional cold control; `checking` claims nothing until availability is known.
+    const isPrivateDownloadRequired = mode === 'private' && (privateModelStatus === 'download-required' || privateModelStatus === 'availability-unknown') && !isListening;
+    const isPrivateChecking = mode === 'private' && privateModelStatus === 'checking' && !isListening;
     // #1258: after a Private setup FAILURE the control becomes an actionable "Retry Private setup" — always
     // enabled and routed to the same setup entry point, so a failed model setup is never a dead end.
     const isPrivateRetry = mode === 'private' && (privateModelStatus === 'init-failed' || privateModelStatus === 'error') && !isListening;
@@ -108,6 +110,8 @@ export const MobileActionBar: React.FC<MobileActionBarProps> = ({
                     <>
                         <Download className="w-5 h-5 mr-2" /> Retry Private setup
                     </>
+                ) : isPrivateChecking ? (
+                    <>Checking private transcription…</>
                 ) : isPrivateDownloadRequired ? (
                     <>
                         {/* Truthful about BOTH things the press does — the same words as the desktop
