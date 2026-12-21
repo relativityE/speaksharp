@@ -226,6 +226,34 @@ describe('return during save: the runtime the returned page renders from', () =>
         expect(complete).toHaveBeenCalledTimes(2);
     });
 
+    // A held Retry Save belongs to the identity it was armed under.
+    it('identity change: a held Retry Save is retired when the identity changes and is never offered or sent', async () => {
+        const storage = await import('../../lib/storage');
+        const complete = vi.mocked(storage.completeSession);
+        const login = await import('../loginSessionLog');
+        login.setCurrentLogin('owner-a', 1_000);
+        const { leaving } = await leaveWhileRecording(300);
+        await leaving;
+        await settle(10);
+        save.release?.({ success: false, error: 'network' });
+        await settle(40);
+        expect(snapshot().fullSaveRetry, 'precondition: held for A').toBe(true);
+        expect(snapshot().resolution).toBe('full_save');
+        expect(complete).toHaveBeenCalledTimes(1);
+        // The identity changes.
+        login.setCurrentLogin(null, null);
+        login.setCurrentLogin('owner-b', 2_000);
+        await settle(10);
+        const forB = snapshot();
+        report('after the account changed', forB);
+        expect(forB.fullSaveRetry, 'the slot is retired').toBe(false);
+        expect(forB.resolution, 'not offered').toBeNull();
+        expect(forB.locked, 'not locking').toBe(false);
+        expect(await controller.retryRecordingSave()).toBe(true);
+        expect(complete, 'nothing sent').toHaveBeenCalledTimes(1);
+        login.setCurrentLogin(null, null);
+    });
+
     it('lost-take fix control: a hard reset (sign-out, account change) after the bound still never re-arms the old take', async () => {
         const { leaving } = await leaveWhileRecording(300);
         await leaving;

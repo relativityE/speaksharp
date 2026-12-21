@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
+import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease } from './recordingLease';
 import { analyticsBuffer } from './AnalyticsBuffer';
 import { captureRecordingSubject, sanitizeRecordingSubject, type RecordingSubject } from './telemetry/recordingSubject';
@@ -982,6 +982,8 @@ export class SpeechRuntimeController {
 
     private constructor() {
         this.lock = new DistributedLock();
+        // A held Retry Save belongs to one identity; retire it when the identity changes.
+        subscribeToIdentityChange(() => this.retireFullSaveRetryFromAnotherIdentity());
 
         // Authoritative Signal Reset
         syncSTTReady(false);
@@ -1386,6 +1388,8 @@ export class SpeechRuntimeController {
         completeArgs: CompleteSessionOptions & { status: 'completed' };
         /** A draft from before drafts named their product (#1541) may name a row older than the #1476 write fence. */
         mayPredateWriteFence?: true;
+        /** The identity (`authEpoch`) this retry was armed under. It is retired when that identity is no longer current. */
+        authEpoch: number;
         // The original Stop page's receiver, never a new page attached on Retry. It owns its own
         // lifetime fence. No transcript copy is kept here, and durable recovery never gets a receiver.
         localReview?: {
@@ -1695,6 +1699,8 @@ export class SpeechRuntimeController {
             logger.info({ sessionId: discard.sessionId }, '[controller] discarded take settled on retry → unlocked (G5)');
             return true;
         }
+        // Only a retry armed under the current identity is ever sent.
+        this.retireFullSaveRetryFromAnotherIdentity();
         const fullSave = this.pendingFullSaveRetry;
         if (fullSave) {
             let targetSessionId = fullSave.sessionId;
@@ -2043,6 +2049,7 @@ export class SpeechRuntimeController {
             const initialSave = sessionId ? undefined : (this.pendingInitialSaveContext ?? undefined);
             this.pendingFullSaveRetry = {
                 sessionId,
+                authEpoch: authEpoch(),
                 ...(initialSave ? { initialSave } : {}),
                 completeArgs: {
                     status: 'completed',
@@ -2166,6 +2173,7 @@ export class SpeechRuntimeController {
         this.recordingStartedUnresolved = true;
         this.pendingFullSaveRetry = {
             sessionId: draft.sessionId,
+            authEpoch: authEpoch(),
             completeArgs: {
                 status: 'completed',
                 duration: Math.round(draft.durationSeconds),
@@ -2196,6 +2204,26 @@ export class SpeechRuntimeController {
         this.publishLockState();
         logger.info({ sessionId: draft.sessionId }, '[controller] rehydrated FINALIZED unresolved recording for same user (#1306/#1033 C)');
         return true;
+    }
+
+    /**
+     * A HELD RETRY SAVE BELONGS TO ONE IDENTITY. The in-memory slot is kept only while the identity it was armed under is
+     * current; otherwise it is retired: not offered, not locking Start, never sent. The content-free durable draft is
+     * untouched, so the same identity returning rehydrates it, as `retireRehydratedRecoveryFor` does.
+     */
+    private retireFullSaveRetryFromAnotherIdentity(): void {
+        const slot = this.pendingFullSaveRetry;
+        // Every production arm site sets `authEpoch` (the field is required); only a recorded, different identity retires.
+        if (!slot || typeof slot.authEpoch !== 'number' || slot.authEpoch === authEpoch()) return;
+        this.pendingFullSaveRetry = null;
+        // A take still in its own lifecycle keeps its session fields; only the other identity's retry is dropped.
+        if (!SpeechRuntimeController.RECORDING_LIFECYCLE_STATES.has(this.state)
+            && !this.pendingAttributionRetry && !this.pendingDiscardSettlement) {
+            this.recordingStartedUnresolved = false;
+            this.sessionId = null;
+        }
+        this.publishLockState();
+        logger.info('[controller] retired a held Retry Save on identity change; it is never offered to another account');
     }
 
     /**
@@ -5903,6 +5931,8 @@ export class SpeechRuntimeController {
             // G5 (#1880): the take THIS accepted stop resolves; its outcome is recorded against it.
             const stopRecordingId = this.currentRecordingId;
             const stopOwnerId = this.capturedUserId;
+            // The identity this take's save belongs to, for any Retry Save it leaves held.
+            const stopAuthEpoch = authEpoch();
             const stopSnapshotStore = useSessionStore.getState();
             const frozenAtStop = this.freezeTranscriptLifecycleAtStop();
             pushTranscriptLifecycleTrace('lifecycle:stop', {
@@ -6650,6 +6680,7 @@ export class SpeechRuntimeController {
                                 if (!this.pendingFullSaveRetry || this.pendingFullSaveRetry.sessionId === sessionId) {
                                     this.pendingFullSaveRetry = {
                                         sessionId,
+                                        authEpoch: stopAuthEpoch,
                                         completeArgs,
                                         localReview: options?.onLocalTranscriptReview && stopRecordingId && stopOwnerId
                                             && userId === stopOwnerId
@@ -6660,6 +6691,8 @@ export class SpeechRuntimeController {
                                         progressContext,
                                         progressMetrics: { payload: richMetricsPayload, persisted: false },
                                     };
+                                    // Armed after the account already changed (a save outliving sign-out): retire it at once.
+                                    this.retireFullSaveRetryFromAnotherIdentity();
                                 } else {
                                     logger.error({ existing: this.pendingFullSaveRetry.sessionId, sessionId }, '[controller] full-save retry slot held by another session — failing closed, not overwriting (#1033)');
                                 }
