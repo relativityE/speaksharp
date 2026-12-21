@@ -27,6 +27,12 @@ const REPO_ROOT = (() => {
 import { render, screen, cleanup } from '../../../../tests/support/test-utils';
 import { MicCard } from '../MicCard';
 import { SessionDuringState } from '../SessionDuringState';
+// The decoder's wasm asset URLs can't load in the evidence copy (Vite "Denied ID"), and nothing here
+// reads them; mock only those URLs, as unmountEngineRetirement1476 and useSessionLifecycle tests do.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import {
     PROOF_SESSION_SURFACE, PROOF_SELECTOR_EXEMPTIONS, RETIRED_TRANSCRIPT_IDS,
     RETIRED_COMBINED_CONTROL,
