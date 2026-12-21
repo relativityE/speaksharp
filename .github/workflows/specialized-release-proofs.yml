@@ -244,7 +244,7 @@ jobs:
             }
             if (browserExit !== '0') {
               reason = 'execution-failed';
-              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]};
+              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-start","warm-recording","warm-stop","warm-readback","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]};
               const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable', 'setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven',
                 'final-surface-origin', 'final-surface-release', 'final-surface-test-mode', 'final-surface-mock-flag', 'final-surface-unreadable'];
               let recorded = 0;
@@ -266,6 +266,13 @@ jobs:
                 const stage = proofStages[proof].find(code => normalized === 'FAIL private benchmark: ' + proof + '/' + code)
                   ?? holdStages.find(code => normalized === 'HOLD private benchmark: ' + code) ?? 'unknown';
                 console.error('PRIVATE_BENCHMARK_DIAGNOSTIC ' + proof + ' ' + stage);
+                // #2272 report-only: after a warm-stage failure, surface the spec's one content-free warm observation, only if
+                // it is exactly one line of closed values; anything else is `unknown`. Never a qualification input.
+                if (proof === 'cache' && stage.startsWith('warm-')) {
+                  const notes = linesOf(result).filter(line => line.startsWith('PRIVATE_WARM_OBSERVATION '));
+                  const warm = notes.length === 1 && /^PRIVATE_WARM_OBSERVATION (attempted=(?:[0-9]|[1-9][0-9]{1,2}|unknown) readiness=(?:ready|idle|loading|download-required|init-failed|error|missing|other))$/.exec(notes[0]);
+                  console.error('PRIVATE_BENCHMARK_WARM_OBSERVATION ' + (warm ? warm[1] : 'unknown'));
+                }
               }
               console.error('PRIVATE_BENCHMARK_RECORDED ' + recorded + '/' + expected.size);
               throw new Error('unqualified');
