@@ -13,6 +13,7 @@ import {
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
   deadlineHooks,
+  AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG, geminiRequestBody } from './providers/gemini.ts';
@@ -4274,11 +4275,11 @@ async function fallbackRun(opts: {
   }
 }
 
-Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s hang reaches Claude in the SAME request, saved as Claude', async (t) => {
+Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or hang reaches Claude in the SAME request, saved as Claude', async (t) => {
   for (const [label, step, moveReason] of [
     ['503', { status: 503 }, 'provider_http_5xx'],
     ['429', { status: 429 }, 'provider_429'],
-    ['15 s hang', { hang: true }, 'provider_timeout'],
+    ['8 s hang', { hang: true }, 'provider_timeout'],
   ] as const) {
     await t.step(label, async () => {
       const r = await fallbackRun({ gemini: [step] });
@@ -4287,8 +4288,10 @@ Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s ha
       // One try on the selected Gemini, then Claude — reserved against the monthly cap BEFORE it is sent, settled after.
       assertEquals(r.calls, [`gemini:${INCUMBENT}:${geminiOutcome}`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
       assertEquals(r.sleeps, [], 'a move is to a DIFFERENT model: no backoff before it');
-      assertEquals(r.timeouts, [15_000, 15_000], 'the selected Gemini is cut at 15 s and Claude gets its full 15 s');
-      assertEquals(r.elapsed, 'hang' in step ? 15_000 : 0);
+      // PO 2026-12-21 (Option A): the selected Gemini is cut at 8 s, so a hung Gemini costs the user 8 s, not 15 s.
+      assertEquals(r.timeouts, [AUTO_SELECTED_GEMINI_CAP_MS, 15_000], 'the selected Gemini is cut at 8 s and Claude gets its full 15 s');
+      assertEquals(AUTO_SELECTED_GEMINI_CAP_MS, 8_000);
+      assertEquals(r.elapsed, 'hang' in step ? 8_000 : 0);
       // Every answer records the model that answered.
       assertEquals([r.saved?.p_provider, r.saved?.p_model], ['anthropic_claude', SONNET]);
       assertEquals([r.d.provider, r.d.observed_model, r.d.fallback_mode, r.d.fallback_path, r.d.fallback_moved, r.d.fallback_claude, r.d.fallback_override],
@@ -4342,7 +4345,7 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
       ['google_gemini', HYDROGEN, 'selected_gemini>claude>other_gemini', 'reserved', 'none']);
     assertEquals(r.rpc('settle_coaching_fallback_spend_v1')[0].p_cause, 'overloaded');
     assertEquals(r.rpc('set_coaching_fallback_override_v1').length, 0, 'only a Claude ANSWER starts the override');
-    assertEquals(r.timeouts, [15_000, 15_000, 15_000]);
+    assertEquals(r.timeouts, [8_000, 15_000, 15_000], 'only the selected Gemini is cut at 8 s; the later Gemini keeps the shared 15 s cap');
   });
   await t.step('an Anthropic spend-limit 429 (never retried on Claude) still moves on to the free Gemini', async () => {
     const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], state: ranked,
@@ -4393,7 +4396,7 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
     const lastOrder = { enabled: () => true, plan: () => ({ ...FALLBACK_PLAN, order: ['selected_gemini', 'other_gemini', 'claude'] as const }) };
     const r = await fallbackRun({ gemini: [{ hang: true }, { hang: true }], state: ranked, fallback: lastOrder });
     assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, `gemini:${HYDROGEN}:hang`]);
-    assertEquals([r.status, r.d.fallback_claude, r.anthropicBodies.length, r.elapsed], [502, 'no_time', 0, 30_000]);
+    assertEquals([r.status, r.d.fallback_claude, r.anthropicBodies.length, r.elapsed], [502, 'no_time', 0, 23_000]);
     // Control: with time left, the same order reaches Claude third.
     const ok = await fallbackRun({ gemini: [{ status: 503 }, { status: 503 }], state: ranked, fallback: lastOrder });
     assertEquals(ok.calls, [`gemini:${INCUMBENT}:503`, `gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
