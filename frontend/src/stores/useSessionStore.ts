@@ -76,6 +76,9 @@ export interface SessionState {
     engineSelectionLocked: boolean;
     /** #1033 Part-2b: which recovery the user can act on, or null. Drives Retry Save / Discard UI. */
     pendingResolutionKind: 'initial_save' | 'full_save' | 'attribution' | 'discard' | null;
+    /** Return during save (Sam, Dec 21): TRUE while a take the person left is still saving past the retirement's bound.
+     *  Start waits for that answer (then Retry Save on failure, or free). Published with the lock, by the controller. */
+    leftTakeSaving: boolean;
     isLockHeldByOther: boolean;
     isListening: boolean;
     /**
@@ -244,7 +247,7 @@ interface SessionActions {
     setRuntimeState: (state: RuntimeState) => void;
     setStartupWaitStartedAt: (startedAt: number | null) => void;
     setCaptureLive: (captureLive: boolean) => void;
-    setEngineSelectionLock: (locked: boolean, pendingResolutionKind: 'initial_save' | 'full_save' | 'attribution' | 'discard' | null) => void;
+    setEngineSelectionLock: (locked: boolean, pendingResolutionKind: 'initial_save' | 'full_save' | 'attribution' | 'discard' | null, leftTakeSaving?: boolean) => void;
     startSession: () => void;
     stopSession: () => void;
     setReady: (ready: boolean) => void;
@@ -325,6 +328,7 @@ const initialState: SessionState = {
     runtimeState: 'IDLE',
     engineSelectionLocked: false,
     pendingResolutionKind: null,
+    leftTakeSaving: false,
     isLockHeldByOther: false,
     isListening: false,
     startupWaitStartedAt: null,
@@ -410,11 +414,12 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     return {
     ...initialState,
 
-    setEngineSelectionLock: (engineSelectionLocked, pendingResolutionKind) => {
+    setEngineSelectionLock: (engineSelectionLocked, pendingResolutionKind, leftTakeSaving = false) => {
         set((state) => (
             state.engineSelectionLocked === engineSelectionLocked && state.pendingResolutionKind === pendingResolutionKind
+                && state.leftTakeSaving === leftTakeSaving
                 ? state
-                : { ...state, engineSelectionLocked, pendingResolutionKind }
+                : { ...state, engineSelectionLocked, pendingResolutionKind, leftTakeSaving }
         ));
     },
     setStartupWaitStartedAt: (startupWaitStartedAt) => set({ startupWaitStartedAt }),

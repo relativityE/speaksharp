@@ -151,8 +151,9 @@ describe('G5 INTEGRATED — page Stop under the minimum → real controller → 
         expect(completions('completed')).toHaveLength(0);
         expect(controller.pendingResolutionKind(), 'the take is an explicit unsettled discard').toBe('discard');
         const lockCalls = vi.mocked(store.getState().setEngineSelectionLock).mock.calls;
+        // Third value: no LEFT take's save is outstanding, so the hold is the discard's own Try again, not a finishing notice.
         expect(lockCalls[lockCalls.length - 1], 'the page is told to show Try again')
-            .toEqual([true, 'discard']);
+            .toEqual([true, 'discard', false]);
         expect(statusesShown().some((m) => /couldn't finish clearing it/i.test(m))).toBe(true);
         expect(statusesShown().some((m) => /Minimum 5s required/i.test(m)), 'no clean-discard message').toBe(false);
         expect(controller.getState()).toBe('READY');

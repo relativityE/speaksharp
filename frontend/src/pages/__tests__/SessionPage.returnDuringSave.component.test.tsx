@@ -15,6 +15,17 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import * as SessionLifecycleHook from '@/hooks/useSessionLifecycle';
 import * as RecoveryHook from '@/hooks/useUnresolvedRecovery';
 
+// This suite does not run a Private engine. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('@/hooks/useSessionLifecycle', async (orig) => ({ ...(await orig<typeof import('@/hooks/useSessionLifecycle')>()), useSessionLifecycle: vi.fn() }));
 vi.mock('@/hooks/useUnresolvedRecovery', () => ({ useUnresolvedRecovery: vi.fn() }));
 vi.mock('@/components/session/LiveTranscriptPanel', () => ({ LiveTranscriptPanel: () => <div /> }));
@@ -157,6 +168,56 @@ describe('return during save: what the returned page says', () => {
         expect(shown.retrySave).toBe(true);
         expect(shown.page).not.toContain(FINISHING);
         expect(shown.page).not.toMatch(LEFT_TAKES_REVIEW);
+    });
+
+    /**
+     * Past the retirement's bound (Sam, Dec 21): the runtime reads IDLE and the lifecycle would enable Start, but the take
+     * the person left is still saving. The controller publishes that (leftTakeSaving); the page keeps the finishing notice
+     * over a disabled Start, then frees it when the save lands, or shows Retry Save when it fails.
+     */
+    const pastBoundWhileLeftTakeSaves = async () => {
+        await act(async () => { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); });
+        await act(async () => {
+            const st = useSessionStore.getState();
+            st.setRuntimeState('IDLE');
+            st.setTranscriptFinalizing(false);
+            st.setEngineSelectionLock(true, null, true);
+            await Promise.resolve();
+        });
+    };
+
+    it('past the bound with the save still out: the finishing notice over a disabled Start, even though the runtime is idle', async () => {
+        mockLifecycle.mockReturnValue(lifecycle({ isButtonDisabled: false }) as never);
+        const view = render(<SessionPage />);
+        await pastBoundWhileLeftTakeSaves();
+        const shown = screenOf(view.container);
+        expect(shown.mic).toMatch(/ disabled /);
+        expect(shown.page).toContain(FINISHING);
+        expect(shown.mobileReason).toEqual([FINISHING]);
+        expect(shown.retrySave).toBe(false);
+        expect(shown.page).not.toMatch(LEFT_TAKES_REVIEW);
+    });
+
+    it('past the bound, then the save lands: Start is enabled and the notice is gone', async () => {
+        mockLifecycle.mockReturnValue(lifecycle({ isButtonDisabled: false }) as never);
+        const view = render(<SessionPage />);
+        await pastBoundWhileLeftTakeSaves();
+        expect(screenOf(view.container).mic, 'precondition').toMatch(/ disabled /);
+        await act(async () => { useSessionStore.getState().setEngineSelectionLock(false, null, false); await Promise.resolve(); });
+        const shown = screenOf(view.container);
+        expect(shown.mic).toMatch(/ enabled /);
+        expect(shown.page).not.toContain(FINISHING);
+        expect(shown.retrySave).toBe(false);
+    });
+
+    it('past the bound, then the save fails: Retry Save is on the page and the notice is gone', async () => {
+        mockLifecycle.mockReturnValue(lifecycle({ isButtonDisabled: false }) as never);
+        const view = render(<SessionPage />);
+        await pastBoundWhileLeftTakeSaves();
+        await act(async () => { useSessionStore.getState().setEngineSelectionLock(true, 'full_save', false); await Promise.resolve(); });
+        const shown = screenOf(view.container);
+        expect(shown.retrySave).toBe(true);
+        expect(shown.page).not.toContain(FINISHING);
     });
 
     it('control: a take this page recorded keeps its own finalizing review', async () => {

@@ -97,6 +97,7 @@ export const SessionPage: React.FC = () => {
     // #1033 Part-2b: authoritative engine-selection lock + pending recovery, published by the controller.
     const engineSelectionLocked = useSessionStore(state => state.engineSelectionLocked);
     const pendingResolutionKind = useSessionStore(state => state.pendingResolutionKind);
+    const leftTakeSaving = useSessionStore(state => state.leftTakeSaving);
     const sessionSaved = useSessionStore(state => state.sessionSaved);
     const isTranscriptFinalizing = useSessionStore(state => state.isTranscriptFinalizing);
     // #1089: the duration of the session under review. Falls back to the live timer while recording
@@ -699,8 +700,9 @@ export const SessionPage: React.FC = () => {
      * controller's Retry Save shows (pendingResolutionKind). Only for a page that has not accepted a Start of its own
      * (`=== false`: a lifecycle that does not report it keeps today's behaviour).
      */
-    const leftTakeStillSaving = startedATakeHere === false && !isListening && !showAnalyticsPrompt
-        && (isTranscriptFinalizing || runtimeState === 'STOPPING');
+    // Past the retirement's bound the runtime reads IDLE while that save is still out (Sam, Dec 21): the controller says so.
+    const leftTakeStillSaving = !isListening && !showAnalyticsPrompt && (leftTakeSaving
+        || (startedATakeHere === false && (isTranscriptFinalizing || runtimeState === 'STOPPING')));
     const leftTakeNotice = leftTakeStillSaving ? FINISHING_LAST_SESSION : null;
     // Trial time and the trial-ended screen come ONLY from the server's check_usage_limit answer (the same one
     // the start gate reads), never from the browser clock. The ended screen replaces the recorder only in the
@@ -1024,7 +1026,7 @@ export const SessionPage: React.FC = () => {
                     onDownloadModel={() => {
                         void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private'));
                     }}
-                    isButtonDisabled={isButtonDisabled}
+                    isButtonDisabled={isButtonDisabled || leftTakeStillSaving}
                     fillerData={metrics.fillerData}
                     wpm={metrics.wpm}
                     practiceLoopReview={(
@@ -1189,7 +1191,7 @@ export const SessionPage: React.FC = () => {
             {!restoreId && !trialEnded && <MobileActionBar
                 isListening={isListening}
                 starting={startupWaiting}
-                isButtonDisabled={isButtonDisabled}
+                isButtonDisabled={isButtonDisabled || leftTakeStillSaving}
                 modelLoadingProgress={visibleModelLoadingProgress}
                 onStartStop={() => {
                     // Confidence check pilot (flag default OFF, session-only): the mobile bar starts takes without the

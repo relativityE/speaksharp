@@ -13,6 +13,17 @@ import type { Result } from '../transcription/modes/types';
 type Store = typeof import('@/stores/useSessionStore').useSessionStore;
 let useSessionStore: Store;
 
+// This suite does not run a Private engine. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn(), trace: vi.fn() },
 }));
@@ -225,6 +236,122 @@ describe('return during save: the runtime the returned page renders from', () =>
         const after = snapshot();
         expect(after.fullSaveRetry).toBe(false);
         expect(after.resolution).toBeNull();
+    });
+
+    /**
+     * Start while the left take is still saving past the bound (Sam, Dec 21). The retirement has stood down and the runtime
+     * reads IDLE, but that take's save is still unanswered: a new take must not start over it. Start is refused with the
+     * finishing notice until that save answers; then it fails into Retry Save for the SAME take, or lands and frees Start.
+     */
+    const startRefusedWhileLeftSaveOut = async () => {
+        const storage = await import('../../lib/storage');
+        await controller.startRecording(POLICY as never, []).catch(() => undefined);
+        await settle(10);
+        expect(controller.getState(), 'no new take over an unanswered save').not.toBe('RECORDING');
+        expect(vi.mocked(storage.saveSession), 'no second session row').toHaveBeenCalledTimes(1);
+        const meanwhile = snapshot();
+        expect(meanwhile.statusMessage).toBe('Finish saving your previous recording before starting a new one.');
+        expect(meanwhile.locked, 'the page keeps Start unavailable while the save is out').toBe(true);
+        expect(useSessionStore.getState().leftTakeSaving, 'the page is told why Start waits').toBe(true);
+        // Nothing to retry yet: the save has not answered.
+        expect(meanwhile.resolution).toBeNull();
+        // The refused press minted no Start intent, so nothing can resume it once the save answers.
+        const { pendingRecordingIntent } = await import('../recordingIntent');
+        expect(pendingRecordingIntent(), 'the refused press leaves no intent behind').toBeNull();
+    };
+
+    it('Start before the late save answers, then the save fails: Start was refused, the original take is held for Retry Save and saves once', async () => {
+        const storage = await import('../../lib/storage');
+        const complete = vi.mocked(storage.completeSession);
+        const { leaving } = await leaveWhileRecording(300);
+        await leaving;
+        await settle(10);
+        await startRefusedWhileLeftSaveOut();
+        save.release?.({ success: false, error: 'network' });
+        await settle(40);
+        const after = snapshot();
+        report('start attempted, then save failed after the bound', after);
+        expect(after.fullSaveRetry, 'the original take is held for Retry Save').toBe(true);
+        expect(after.resolution).toBe('full_save');
+        expect(after.locked).toBe(true);
+        const [firstId, firstArgs] = complete.mock.calls[0] as [string, Record<string, unknown>];
+        const retrying = controller.retryRecordingSave();
+        await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+        save.release?.({ success: true });
+        expect(await retrying).toBe(true);
+        await settle(20);
+        const [retryId, retryArgs] = complete.mock.calls[1] as [string, Record<string, unknown>];
+        expect(retryId).toBe(firstId);
+        expect(retryArgs).toEqual(firstArgs);
+        expect(vi.mocked(storage.saveSession)).toHaveBeenCalledTimes(1);
+        expect(snapshot()).toMatchObject({ fullSaveRetry: false, resolution: null, locked: false });
+    });
+
+    it('Start before the late save answers, then the save lands: Start was refused meanwhile and is available afterwards', async () => {
+        const { leaving } = await leaveWhileRecording(300);
+        await leaving;
+        await settle(10);
+        await startRefusedWhileLeftSaveOut();
+        save.release?.({ success: true });
+        await settle(40);
+        expect(snapshot()).toMatchObject({ fullSaveRetry: false, resolution: null, locked: false });
+        expect(useSessionStore.getState().leftTakeSaving).toBe(false);
+        // The press refused earlier did not start a recording on its own once the save landed.
+        await settle(20);
+        expect(controller.getState(), 'the refused press never starts later').not.toBe('RECORDING');
+        expect(vi.mocked((await import('../../lib/storage')).saveSession)).toHaveBeenCalledTimes(1);
+        // What still waits now is that take's Progress evaluation, under the Progress gate's own self-retrying notice
+        // (queued_debt), never the left-take hold. Once that evidence drains, the next take starts.
+        await controller.startRecording(POLICY as never, []).catch(() => undefined);
+        await settle(10);
+        expect(useSessionStore.getState().sttStatus?.message).not.toBe('Finish saving your previous recording before starting a new one.');
+        localStorage.clear();
+        useSessionStore.getState().setProgressGate(null);
+        await controller.startRecording(POLICY as never, []);
+        await vi.waitFor(() => expect(controller.getState()).toBe('RECORDING'), { timeout: 5_000 });
+    });
+
+    it('Start before the late save answers, then the save answers with no usable confirmation: the take is held for Retry Save, never a dead Start', async () => {
+        const { leaving } = await leaveWhileRecording(300);
+        await leaving;
+        await settle(10);
+        await startRefusedWhileLeftSaveOut();
+        // No confirmation: null is exactly what the 30 s save-confirmation deadline yields (completeSessionWithinConfirmationBudget),
+        // so this is the timeout's own path. The completion is uncertain: the take is held for Retry Save, Discard available.
+        save.release?.(null);
+        await settle(40);
+        const after = snapshot();
+        expect(after.fullSaveRetry).toBe(true);
+        expect(after.resolution).toBe('full_save');
+        // Held by Retry Save (which the person can act on), not by a fence that outlived its save.
+        expect(useSessionStore.getState().leftTakeSaving).toBe(false);
+        expect(controller.getState(), 'the refused press never starts later').not.toBe('RECORDING');
+        // Retry Save completes that same take, once: same row, same payload, no new session.
+        const storage = await import('../../lib/storage');
+        const complete = vi.mocked(storage.completeSession);
+        const [firstId, firstArgs] = complete.mock.calls[0] as [string, Record<string, unknown>];
+        const retrying = controller.retryRecordingSave();
+        await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+        save.release?.({ success: true });
+        expect(await retrying).toBe(true);
+        await settle(20);
+        expect(complete.mock.calls[1]).toEqual([firstId, firstArgs]);
+        expect(vi.mocked(storage.saveSession)).toHaveBeenCalledTimes(1);
+        expect(snapshot()).toMatchObject({ fullSaveRetry: false, resolution: null, locked: false });
+    });
+
+    it('Start before the late save answers, then a hard reset (sign-out, account change): the left-take hold goes with it', async () => {
+        const { leaving } = await leaveWhileRecording(300);
+        await leaving;
+        await settle(10);
+        await startRefusedWhileLeftSaveOut();
+        await controller.hardResetAwaited('test: account change while the left take saves');
+        await settle(10);
+        expect(useSessionStore.getState().leftTakeSaving, 'no stale hold on Start').toBe(false);
+        save.release?.({ success: false, error: 'network' });
+        await settle(40);
+        expect(snapshot()).toMatchObject({ fullSaveRetry: false, resolution: null });
+        expect(useSessionStore.getState().leftTakeSaving).toBe(false);
     });
 
     it('the save outlasts the retirement bound and then lands: nothing is left to resolve', async () => {
