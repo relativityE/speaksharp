@@ -245,7 +245,8 @@ jobs:
             if (browserExit !== '0') {
               reason = 'execution-failed';
               const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-save","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]};
-              const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable', 'setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven'];
+              const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable', 'setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven',
+                'final-surface-origin', 'final-surface-release', 'final-surface-test-mode', 'final-surface-mock-flag', 'final-surface-unreadable'];
               let recorded = 0;
               for (const [file, pin] of expected) {
                 const matching = specs.filter(spec => spec.file === file && spec.title === pin.title);
