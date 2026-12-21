@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
-import { classifyTarget, sha256Hex, type SavedRead } from './rwtLateCoaching';
+import { classifyTarget, sha256Hex, type SavedRead, type TargetRow } from './rwtLateCoaching';
+import { openMicNextAction, savedNextActionCopy } from '../../../frontend/src/services/review/savedNextAction';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 import { routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
 import { REPEAT_HOLD_MAX_MS, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS } from './rwtSaveHold';
@@ -102,6 +103,10 @@ export function readInterruptedReviewInPage(sessionId: string): {
     onRoute: boolean; cards: number; reviewState: string | null; pair: ShownPair | null;
     /** Sam's D2 review: visible non-empty coaching phrases on the card, complete pair or not (well, AI step, saved action). */
     coachingPhrases: number;
+    /** #2272 option B: the same phrases counted per kind (well, AI step, saved action), so the verdict can tell AI prose from the action. */
+    shown: { well: number; tryNext: number; nextAction: number };
+    /** The ONE visible saved action's binding and copy, read only when exactly one is shown; compared in memory, never reported. */
+    action: { session: string | null; kind: string | null; title: string; measure: string } | null;
     transcript: 'available' | 'expired' | 'other' | 'none'; transcriptText: string | null;
 } {
     const shown = (el: HTMLElement): boolean => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
@@ -110,9 +115,22 @@ export function readInterruptedReviewInPage(sessionId: string): {
         .filter((el) => el.getAttribute('data-session-id') === sessionId && shown(el));
     let pair: ShownPair | null = null;
     let coachingPhrases = 0;
+    const shownCounts = { well: 0, tryNext: 0, nextAction: 0 };
+    let action: { session: string | null; kind: string | null; title: string; measure: string } | null = null;
     if (cards.length === 1) {
-        for (const id of ['review-what-went-well', 'review-try-next', 'review-next-action']) {
-            coachingPhrases += [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter((el) => shown(el) && el.innerText.trim() !== '').length;
+        const phrases = (id: string) => [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter((el) => shown(el) && el.innerText.trim() !== '');
+        shownCounts.well = phrases('review-what-went-well').length;
+        shownCounts.tryNext = phrases('review-try-next').length;
+        const actionEls = phrases('review-next-action');
+        shownCounts.nextAction = actionEls.length;
+        coachingPhrases = shownCounts.well + shownCounts.tryNext + shownCounts.nextAction;
+        if (actionEls.length === 1) {
+            const text = (id: string) => {
+                const m = [...actionEls[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
+                return m.length === 1 ? m[0].innerText.trim() : '';
+            };
+            action = { session: actionEls[0].getAttribute('data-next-action-session'), kind: actionEls[0].getAttribute('data-next-action-kind'),
+                title: text('review-next-action-title'), measure: text('review-next-action-measure') };
         }
         const all = (id: string) => [...cards[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
         const phrase = (id: string): string => {
@@ -138,7 +156,7 @@ export function readInterruptedReviewInPage(sessionId: string): {
         : expired.length === 1 && available.length === 0 && other === 0 ? 'expired'
             : available.length + expired.length + other === 0 ? 'none' : 'other';
     return { onRoute, cards: cards.length, reviewState: cards.length === 1 ? cards[0].getAttribute('data-review-state') : null,
-        pair, coachingPhrases, transcript, transcriptText: transcript === 'available' ? available[0].innerText : null };
+        pair, coachingPhrases, shown: shownCounts, action, transcript, transcriptText: transcript === 'available' ? available[0].innerText : null };
 }
 
 /**
@@ -146,6 +164,23 @@ export function readInterruptedReviewInPage(sessionId: string): {
  * so a page showing expiry while that read still holds the take is a contradiction (expiry never reverses), while a page
  * showing the take that has since expired is the window moving (HOLD).
  */
+/**
+ * #2272 option B: whether the ONE saved action shown on an expired take is positively this take's own metrics guidance. Unbound
+ * (FAIL) when more than one is shown or it names another take; unverified (HOLD) when the take's saved signal was not read or
+ * yields no action to compare; bound only when its kind and its exact title and measure equal the copy the app derives from the
+ * take's saved signal. Unread copy is never a match.
+ */
+export function expiredNextActionBinding(count: number, action: { session: string | null; kind: string | null; title: string; measure: string } | null,
+    sessionId: string, row: TargetRow): 'bound' | 'unbound' | 'unverified' {
+    if (count !== 1 || !action || action.session !== sessionId) return 'unbound';
+    if (!('next_action_signal' in row)) return 'unverified';
+    const expected = openMicNextAction(row.next_action_signal);
+    if (!expected) return 'unverified';
+    const copy = savedNextActionCopy(expected);
+    return action.kind === expected.kind && action.title !== '' && action.title === copy.title && action.measure === copy.measure
+        ? 'bound' : 'unbound';
+}
+
 export async function interruptedVisibleClaim(o: {
     page: Page; sessionId: string | null; expectedUid: string; readSaved: () => Promise<SavedRead>;
     /** The journey's ONE document identity, minted once by the journey (never here): any other document HOLDs. */
@@ -207,8 +242,15 @@ export async function interruptedVisibleClaim(o: {
         if (view.transcript !== 'expired') return view.transcript === 'available'
             ? out('HOLD', 'window-changed') : out('FAIL', 'expiry-not-presented');
         if (view.pair) return out('FAIL', 'expired-pair-shown');
-        // Sam's D2 review: ANY leftover coaching phrase on an expired take fails, not only a complete pair.
-        if (view.coachingPhrases > 0) return out('FAIL', 'expired-coaching-phrase-shown');
+        // Sam's D2 review: ANY leftover coaching phrase on an expired take fails, not only a complete pair. AI prose (the "went well"
+        // line or the AI step) always fails. #2272 option B: the take's own saved action is designed to show in every state
+        // (SavedPracticeLoopReview R3 #2176); it is metrics guidance, not coaching, and is allowed ONLY when positively bound.
+        if (view.shown.well > 0 || view.shown.tryNext > 0) return out('FAIL', 'expired-coaching-phrase-shown');
+        if (view.shown.nextAction > 0) {
+            const bound = expiredNextActionBinding(view.shown.nextAction, view.action, id, saved.row);
+            if (bound === 'unbound') return out('FAIL', 'expired-next-action-unbound');
+            if (bound === 'unverified') return out('HOLD', 'next-action-unverified');
+        }
         if (!o.requirePairShown) return out('PASS', 'expired-presented');
         // PO 12-20 (J1.b): newest-one retention removed the pair before it could be shown. The row passes on what is still
         // provable: claim 1 saw the pair saved in time (combine still requires its PASS), and this exact card reopened with the

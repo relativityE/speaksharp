@@ -57,7 +57,11 @@ export interface LateCoachingSink {
 }
 
 /** A's own row as read by the owner (raw fields; classified by `classifyTarget`). */
-export interface TargetRow { id: unknown; user_id: unknown; status: unknown; transcript_state: unknown; transcript: unknown; created_at: unknown; ai_suggestions: unknown }
+export interface TargetRow {
+    id: unknown; user_id: unknown; status: unknown; transcript_state: unknown; transcript: unknown; created_at: unknown; ai_suggestions: unknown;
+    /** #2272 option B: the take's saved metrics signal, read in the same owner read; absent means not read (unknown, never a value). */
+    next_action_signal?: unknown;
+}
 export type SavedRead = { ok: true; row: TargetRow } | { ok: false };
 export interface ReopenedReview {
     /** The reopened page's path, after navigation settled. */
@@ -448,10 +452,11 @@ export function ownerSessionReader(page: Pick<Page, 'evaluate'>, o: OwnerOpts & 
         const owner = await ownerClient(page, o);
         if (!owner) return { ok: false };
         const { data, error } = await owner.from('sessions')
-            .select('id, user_id, status, transcript_state, transcript, created_at, ai_suggestions').eq('id', o.sessionId).maybeSingle();
+            .select('id, user_id, status, transcript_state, transcript, created_at, ai_suggestions, next_action_signal').eq('id', o.sessionId).maybeSingle();
         if (error || !data) return { ok: false };
         const r = data as Partial<TargetRow>;
-        return { ok: true, row: { id: r.id, user_id: r.user_id, status: r.status, transcript_state: r.transcript_state, transcript: r.transcript, created_at: r.created_at, ai_suggestions: r.ai_suggestions ?? null } };
+        return { ok: true, row: { id: r.id, user_id: r.user_id, status: r.status, transcript_state: r.transcript_state, transcript: r.transcript, created_at: r.created_at, ai_suggestions: r.ai_suggestions ?? null,
+            ...('next_action_signal' in r ? { next_action_signal: r.next_action_signal } : {}) } };
     };
 }
 

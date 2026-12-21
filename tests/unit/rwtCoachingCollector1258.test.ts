@@ -26,9 +26,11 @@ const saved: SavedPromptInputs = {
     metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
     promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } },
 };
+// Take 2 is J1's Practice-again take, which plays its own pinned repeat recording (#2262).
+const fixtureKeyFor = (n: string) => (n === '2' ? 'open_mic_repeat_tts' : 'open_mic_tts');
 const identity = (n: string): TakeIdentity => ({
-    runId: 'rwt-run-7-1', suiteId: 'open-mic-first-session', product: 'open_mic', fixtureName: 'open_mic_tts',
-    fixtureSha256: manifest.fixtures.open_mic_tts.sha256, sessionId: `10000000-0000-4000-8000-${n.padStart(12, '0')}`, userId: USER,
+    runId: 'rwt-run-7-1', suiteId: 'open-mic-first-session', product: 'open_mic', fixtureName: fixtureKeyFor(n),
+    fixtureSha256: manifest.fixtures[fixtureKeyFor(n)].sha256, sessionId: `10000000-0000-4000-8000-${n.padStart(12, '0')}`, userId: USER,
 });
 const exchangeFor = (id: TakeIdentity, over: Record<string, unknown> = {}): CoachingExchange => {
     const requestId = `30000000-0000-4000-8000-${id.sessionId.slice(-12)}`;

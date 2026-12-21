@@ -239,7 +239,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // #2106 (#2055): J1's interrupted take — the in-window timing claim and the after-Stop visible claim in the admitted document.
   helperFile:'tests/live/helpers/rwtInterruptedTakeClaims.ts',testFile:'tests/unit/rwtInterruptedTakeClaims2106.test.ts',
-  callables:['combineInterruptedClaims','interruptedTimingClaim','interruptedVisibleClaim'],
+  callables:['combineInterruptedClaims','interruptedTimingClaim','interruptedVisibleClaim','expiredNextActionBinding'],
 }, {
   helperFile:'tests/live/helpers/rwtWatchdog.ts',testFile:'tests/unit/rwtCleanupExecution1812.test.ts',
   callables:['OwnedCleanup#run','OwnedCleanup#settle','finalizeOwnedCleanup'],

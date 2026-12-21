@@ -16,8 +16,10 @@ import { switchIsolationVerdict, type SwitchIsolationObservation } from '../live
 const RELEASE = 'c'.repeat(40);
 const USER = '20000000-0000-4000-8000-000000000001';
 const pair = (n = 1): CoachingSuggestionPair => ({ version: 'gemini_coaching_v1', what_worked: `Synthetic opening ${n} was clear.`, what_to_try_next: `Pause before synthetic example ${n}.` });
+// Take 2 is J1's Practice-again take, which plays its own pinned repeat recording (#2262).
+const fixtureKeyFor = (n: number) => (n === 2 ? 'open_mic_repeat_tts' : 'open_mic_tts');
 const identity = (n: number): TakeIdentity => ({ runId: 'retention-run', suiteId: 'open-mic-first-session', product: 'open_mic',
-    fixtureName: 'open_mic_tts', fixtureSha256: manifest.fixtures.open_mic_tts.sha256,
+    fixtureName: fixtureKeyFor(n), fixtureSha256: manifest.fixtures[fixtureKeyFor(n)].sha256,
     sessionId: `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`, userId: USER });
 const saved = (): SavedPromptInputs => ({ transcript: 'Synthetic um opening and one example.',
     metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
@@ -58,9 +60,13 @@ function database(fixtures: Fixture[]) {
     }, rpc: vi.fn(async (_fn: string, args: { p_session_ids: string[] }) => ({ data: args.p_session_ids.flatMap((id) => authorities.get(id) ?? []), error: null })) };
     return { rows, authorities, read, admin };
 }
-const observer = (db: ReturnType<typeof database>, fixtures: Fixture[], readRendered = vi.fn(async () => null as { sessionId: string; pair: CoachingSuggestionPair } | null)) => createCoachingTakeCapture({
+const observer = (db: ReturnType<typeof database>, fixtures: Fixture[], readRendered = vi.fn(async () => null as { sessionId: string; pair: CoachingSuggestionPair } | null),
+    repeat?: { first: Fixture; repeat: Fixture }) => createCoachingTakeCapture({
     page: {} as never, admin: db.admin as never, tap: { exchanges: fixtures.map((f) => f.exchange), inFlight: () => [] },
     fixture: { key: 'open_mic_tts', kind: 'synthetic', sha256: manifest.fixtures.open_mic_tts.sha256 }, suiteId: 'open-mic-first-session',
+    // As J1 binds it (#2262): the Practice-again take plays its own pinned repeat recording, the first take the first recording.
+    ...(repeat ? { exactRepeat: { fixture: { key: 'open_mic_repeat_tts', kind: 'synthetic', sha256: manifest.fixtures.open_mic_repeat_tts.sha256 },
+        sessionId: () => repeat.repeat.id.sessionId, sourceProven: () => true, firstAudio: () => [repeat.first.id.sessionId] } } : {}),
     product: 'open_mic', userId: USER, readRendered,
 });
 
@@ -257,7 +263,7 @@ describe('J1.b: the interrupted take is witnessed from its own saved review befo
     });
     it('witnessed in the window from B\'s own saved review, B survives the repeat\'s expiry and the takes compare', async () => {
         const a = fixture(1, 100); const b = fixture(2, 30); const db = database([a, b]);
-        const c = observer(db, [a, b], vi.fn(async () => null)); const k = clock();
+        const c = observer(db, [a, b], vi.fn(async () => null), { first: a, repeat: b }); const k = clock();
         await c.sample(a.id.sessionId, a.rendered);
         await c.sample(b.id.sessionId);
         await witnessShownTake(c, b.id.sessionId, b.rendered, CLOSES, k);
@@ -370,7 +376,7 @@ describe('J1.b: the interrupted take is witnessed from its own saved review befo
 
 describe('saved coaching witnesses survive lawful retention, never absence', () => {
     it('positive independent A/B witnesses remain usable after both rows expire', async () => {
-        const a = fixture(1, 100); const b = fixture(2, 30); const db = database([a, b]); const c = observer(db, [a, b]);
+        const a = fixture(1, 100); const b = fixture(2, 30); const db = database([a, b]); const c = observer(db, [a, b], undefined, { first: a, repeat: b });
         await c.sample(a.id.sessionId, a.rendered); await c.sample(b.id.sessionId, b.rendered);
         for (const f of [a, b]) { db.rows.set(f.id.sessionId, { ...f.row, transcript_state: 'expired', transcript: null }); db.authorities.delete(f.id.sessionId); }
         await c.sample(a.id.sessionId); await c.sample(b.id.sessionId);
