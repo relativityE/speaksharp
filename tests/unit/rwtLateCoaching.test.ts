@@ -271,6 +271,21 @@ describe('ownerSessionReader — the account\'s OWN read, never admin (RETURN: o
         expect(seen.apikey).toBe('anon-public');
         expect(seen.table).toBe('/rest/v1/sessions');
     });
+    it('#2272 option B: the same owner read names next_action_signal; a returned signal is carried, an absent one stays absent (unknown)', async () => {
+        const seen: { auth?: string; apikey?: string; table?: string } = {};
+        let selected = '';
+        const capture = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            selected = new URL(String(input)).searchParams.get('select') ?? '';
+            return postgrest({ ...rowOf(), next_action_signal: { metric: 'wpm' } }, seen)(input, init);
+        }) as typeof fetch;
+        const read = await ownerSessionReader(pageWith(jwt(UID)), { url: 'https://abcdefghijklmnopqrst.supabase.co', anonKey: 'anon-public',
+            expectedUid: UID, sessionId: A, fetch: capture })();
+        expect(selected.split(',').map((c) => c.trim())).toContain('next_action_signal');
+        expect(read).toEqual({ ok: true, row: { ...rowOf(), next_action_signal: { metric: 'wpm' } } });
+        expect(seen.auth).toBe(`Bearer ${jwt(UID)}`);
+        const absent = await reader({})();
+        expect(absent.ok && 'next_action_signal' in absent.row).toBe(false);
+    });
     it('CASUALTY: another account\'s token, no token, no anon key or no row is unreadable (HOLD); a returned row of another owner/session is handed on and FAILs as a contradiction', async () => {
         expect(await reader({ token: jwt('someone-else') })()).toEqual({ ok: false });
         expect(await reader({ token: null })()).toEqual({ ok: false });

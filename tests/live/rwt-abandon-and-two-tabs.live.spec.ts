@@ -596,6 +596,8 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     });
     return {
         opens: log.opens, renews: log.renews, closes: log.closes, logouts: log.logouts, refreshes: log.refreshes,
+        // Each handoff answer names the instance it moved the slot to (requestHandoffTarget); G4 binds A's current slot by it.
+        handoffs: log.handoffs,
         auth: () => log.auth,
         settle: async (phase?: 'first' | 'final') => {
             const settled = tracing
@@ -1449,6 +1451,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             await rpcB.settle();
             const g4 = admittedAfterCloseVerdict({
                 held: [...rpcA.opens, ...rpcA.renews],
+                handoffs: rpcA.handoffs,
                 closes: rpcA.closes.filter((r) => r.state !== 'observed' || r.at >= closedFrom),
                 opens: rpcB.opens.filter((r) => r.state !== 'observed' || r.at >= retryAt),
                 admitted,

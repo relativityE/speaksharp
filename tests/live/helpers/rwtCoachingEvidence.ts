@@ -55,11 +55,13 @@ const FIXTURES = (JSON.parse(readFileSync(
 )) as { fixtures: Record<string, { sha256: string; kind: string }> }).fixtures;
 
 /**
- * J3.b (#2039): the Practice-again take of `focus_points_partial_tts` plays its own pinned repeat recording. That is the only
- * pair whose takes may name different fixtures; every other first and repeat take must name the same fixture.
+ * The Practice-again take of these first fixtures plays its own pinned repeat recording: J3.b (#2039) for
+ * `focus_points_partial_tts`, J1 (#2262) for `open_mic_tts`. These are the only pairs whose takes may name different
+ * fixtures; every other first and repeat take must name the same fixture.
  */
 export const RWT_REPEAT_FIXTURE_FOR: Readonly<Record<string, string>> = Object.freeze({
   focus_points_partial_tts: 'focus_points_partial_repeat_tts',
+  open_mic_tts: 'open_mic_repeat_tts',
 });
 /** The fixture the repeat take must name: the first take's own, or its pinned repeat recording. */
 export function expectedRepeatFixtureName(firstFixtureName: string): string {

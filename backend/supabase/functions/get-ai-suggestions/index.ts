@@ -55,6 +55,13 @@ function coachingFallbackEnabled(): boolean {
  */
 export const FALLBACK_CLAUDE_MIN_MS = 15_000;
 /**
+ * PO 2026-12-21 (Option A): in Auto the first, readiness-selected Gemini is still tried first, but its attempt is cut at 8 s,
+ * not the shared 15 s cap, so a failing Gemini costs the user at most 8 s before Claude answers. Measured over 45 days of
+ * coaching diagnostics, a healthy single Gemini answer took 1.7 s at the median and 7.0 s at p90. Only that step changes:
+ * Claude keeps its 15 s, the later Gemini keeps the shared cap, and Off, pinned and Fixed requests are exactly as before.
+ */
+export const AUTO_SELECTED_GEMINI_CAP_MS = 8_000;
+/**
  * Sam on #2059 (second review; Elon agrees): in Auto the 45 s run from the first fallback call to the handler's RESPONSE, so the
  * database calls the answer still waits for are on the same clock, each with its own bound (never more than what is left):
  * the consent read before each provider call and before the save, the entitlement re-check, an authorized run's review
@@ -1560,7 +1567,8 @@ export async function handler(
       // is cut where the after-answer window starts (Sam on #2059, second review). Off: today's timeout.
       const attemptTimeout = retryRuntime.timeout(!auto ? attemptTimeoutMs(retryRuntime.now() - budgetStartedAt)
         : currentStep === 'claude' ? FALLBACK_CLAUDE_MIN_MS
-        : Math.max(0, Math.min(PROVIDER_ATTEMPT_CAP_MS, budgetLeft() - AUTO_AFTER_ANSWER_MS)));
+        : Math.max(0, Math.min(currentStep === 'selected_gemini' ? AUTO_SELECTED_GEMINI_CAP_MS : PROVIDER_ATTEMPT_CAP_MS,
+          budgetLeft() - AUTO_AFTER_ANSWER_MS)));
       // Each attempt states its own outcome; the reason reported is the last attempt's.
       suggestions = null;
       failureReason = null;

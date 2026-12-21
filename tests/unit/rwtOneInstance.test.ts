@@ -259,12 +259,41 @@ const http = (status: number, body: unknown, at: number, instance: string | null
 
 describe('G4 entry only after a confirmed close of A\'s own instance, never on a lapse', () => {
     const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
-    const good = { held, closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
+    const good = { held, handoffs: [] as RpcRead[], closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
     it('passes: an authenticated true close of A\'s instance (after a 401), entry after it and well before the lapse', () => {
         const v = admittedAfterCloseVerdict(good);
         expect(v.status).toBe('PASS');
         expect(v.evidence).toMatchObject({ instanceKnown: true, closeAnswers: 2, unauthenticatedCloses: 1, closeConfirmed: true, openedBeforeClose: 0, admittingOpens: 1 });
         expect(v.evidence.lapseMarginMs).toBe(15_000 + SLOT_DEADLINE_MS - 21_000);
+    });
+    // Hosted J6 run 50745118765 on 2d64f091: the reopen-by-id reload gave A a new instance, refused on open while its
+    // predecessor held the slot and then admitted by A's own same-login handoff. A's sign-out closed that CURRENT instance.
+    describe('after a reload, the handoff names A\'s current instance', () => {
+        const NEW = '33333333-3333-4333-8333-333333333333';
+        const reloaded = {
+            held: [as(ok(true, 0), A), as(ok(true, 15_000), A), as(ok(false, 30_000), NEW)],
+            handoffs: [as(ok(true, 30_500), NEW)],
+            closes: [http(200, true, 40_000, NEW)], opens: [ok(false, 10_000), ok(true, 41_000)], admitted: true,
+        };
+        it('passes: A\'s close of the handed-off instance is the release', () => {
+            const v = admittedAfterCloseVerdict(reloaded);
+            expect(v.status).toBe('PASS');
+            expect(v.evidence).toMatchObject({ closeAnswers: 1, closeConfirmed: true, openedBeforeClose: 0, firstBrowserLastSlotAnswer: 'verified', firstBrowserClose: 'verified' });
+            expect(v.evidence.lapseMarginMs).toBe(30_500 + SLOT_DEADLINE_MS - 41_000);
+        });
+        it('control: ignoring the handoff reproduces the hosted HOLD exactly', () => {
+            const v = admittedAfterCloseVerdict({ ...reloaded, handoffs: [] });
+            expect(v.status).toBe('HOLD');
+            expect(v.evidence).toMatchObject({ instanceKnown: true, closeAnswers: 0, unauthenticatedCloses: 0, closeConfirmed: false,
+                openedBeforeClose: 1, admittingOpens: 1, lapseMarginMs: -1, firstBrowserLastSlotAnswer: 'refused', firstBrowserClose: 'unverified' });
+        });
+        it('control: a refused handoff does not move the slot, and a close of the predecessor alone still does not count', () => {
+            expect(admittedAfterCloseVerdict({ ...reloaded, handoffs: [as(ok(false, 30_500), NEW)] }).status).toBe('HOLD');
+            expect(admittedAfterCloseVerdict({ ...reloaded, closes: [http(200, true, 40_000, A)] }).status).toBe('HOLD');
+        });
+        it('control: entry before the close of the handed-off instance is still FAIL', () => {
+            expect(admittedAfterCloseVerdict({ ...reloaded, opens: [ok(true, 39_999)] }).status).toBe('FAIL');
+        });
     });
     it('FAIL: admitted before the close was confirmed', () => {
         expect(admittedAfterCloseVerdict({ ...good, opens: [ok(true, 19_999)] }).status).toBe('FAIL');
@@ -303,7 +332,7 @@ describe('G4 entry only after a confirmed close of A\'s own instance, never on a
 
 describe('G4 report-only observation categories (#2272 item 4): never a verdict input, no instance/timing detail', () => {
     const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
-    const good = { held, closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
+    const good = { held, handoffs: [] as RpcRead[], closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
     const verdictOnly = (v: ReturnType<typeof admittedAfterCloseVerdict>) => {
         const rest: Partial<typeof v.evidence> = { ...v.evidence };
         delete rest.firstBrowserLastSlotAnswer;

@@ -159,6 +159,12 @@ export function refusedAtBoundaryVerdict(place: string, o: RefusalObservation): 
 export interface CloseThenAdmitObservation {
     /** Every `open_app_instance` and `renew_app_instance` answer the first browser received, with the instance it named. */
     held: readonly RpcRead[];
+    /**
+     * Every `handoff_app_instance` answer the first browser received, with the instance it moved the slot to. A reload gives
+     * the page a new instance whose open is refused while its own predecessor still holds the slot; the app then admits it by
+     * the same-login handoff (AccountAppInstance.tsx), so a true handoff is how the first browser came to hold its CURRENT slot.
+     */
+    handoffs: readonly RpcRead[];
     /** Every `close_app_instance` answer the first browser received during its sign-out, with the instance it named. */
     closes: readonly RpcRead[];
     /** Every `open_app_instance` answer the other device received from its Try again onward. */
@@ -206,7 +212,9 @@ export type CloseEvidence = {
  * have expired on its own, and a lapse is not a close.
  */
 export function admittedAfterCloseVerdict(o: CloseThenAdmitObservation): Verdict & { evidence: CloseEvidence } {
-    const heldTrue = o.held.filter(isTrue200).sort((x, y) => x.at - y.at);
+    // A's slot is named by its latest true open, renew OR handoff: after a reload only the handoff names the current instance.
+    const slotAnswers = [...o.held, ...o.handoffs];
+    const heldTrue = slotAnswers.filter(isTrue200).sort((x, y) => x.at - y.at);
     const instance = heldTrue.length ? heldTrue[heldTrue.length - 1].instance ?? null : null;
     const mine = o.closes.filter((r) => instance !== null && r.instance === instance);
     const closed = mine.filter(isTrue200).sort((x, y) => x.at - y.at)[0] ?? null;
@@ -219,7 +227,7 @@ export function admittedAfterCloseVerdict(o: CloseThenAdmitObservation): Verdict
         unauthenticatedCloses: mine.filter((r) => r.state === 'observed' && r.status === 401).length,
         closeConfirmed: closed !== null, openedBeforeClose: early, admittingOpens: admits.length, lapseMarginMs,
         // Report-only: computed after the verdict inputs above and never read by the decisions below.
-        firstBrowserLastSlotAnswer: lastSlotAnswerObservation(o.held),
+        firstBrowserLastSlotAnswer: lastSlotAnswerObservation(slotAnswers),
         firstBrowserClose: closed !== null ? 'verified' : o.closes.length > 0 ? 'unverified' : 'missing',
     };
     if (instance === null) return { status: 'HOLD', detail: 'the first browser\'s admitted instance is unknown, so its close cannot be bound to it', evidence };

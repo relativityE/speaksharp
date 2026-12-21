@@ -107,6 +107,10 @@ const unresolvedRef = (ambiguous: boolean): DocumentRef =>
 /** Who sent a request, frozen when the browser reported it — including the browser's monotonic→wall mapping then (ms). */
 export interface BrowserRecord { loaderId: string; known: boolean; replaced: boolean; offsetMs: number | null }
 
+/** Report-only: why a page's document provenance is not proven (`DocumentProvenance.unprovenCause`). */
+export type UnprovenCause = 'never-live' | 'source-lost' | 'detach-awaiting-close' | 'continuation-unacknowledged'
+    | 'continuation-refused' | 'continuation-settled-after-close' | 'closed-with-continuation-pending';
+
 export class DocumentProvenance {
     /** A CDP source was given for the page. */
     attached = false;
@@ -151,10 +155,30 @@ export class DocumentProvenance {
         return this.live && !this.lost && !this.detachPending && this.pendingContinuations === 0;
     }
 
+    /** The first way this source was lost, for report-only evidence. Never read by a verdict. */
+    private lostCause: UnprovenCause | null = null;
+    private loseAs(cause: UnprovenCause): void {
+        this.lostCause ??= cause;
+    }
+    /**
+     * Report-only (J5.c/J6 12-21 HOLD, `unprovenPages` 1): why `proven` is false, so a hosted receipt can tell a source
+     * that was never live from one lost at a planned close with a paused analytics request still unacknowledged. Null
+     * when proven. Never changes `proven` or any verdict.
+     */
+    get unprovenCause(): UnprovenCause | null {
+        if (this.proven) return null;
+        if (!this.live) return 'never-live';
+        if (this.lost) return this.lostCause ?? 'source-lost';
+        if (this.detachPending) return 'detach-awaiting-close';
+        return 'continuation-unacknowledged';
+    }
+
     /** Terminal acceptance cannot outrun a continuation the browser has not acknowledged. */
     beginContinuation(): void { this.pendingContinuations += 1; }
     settleContinuation(ok: boolean): void {
         this.pendingContinuations -= 1;
+        if (this.ended) this.loseAs('continuation-settled-after-close');
+        else if (!ok) this.loseAs('continuation-refused');
         if (!ok || this.ended) this.onSourceGone(false);
     }
 
@@ -282,8 +306,10 @@ export class DocumentProvenance {
 
     /** The source is gone. A closed page ends it normally; otherwise provenance is lost. Unjoined requests stay unattributed. */
     onSourceGone(pageClosed: boolean): void {
-        if (pageClosed) { this.ended = true; this.detachPending = false; if (this.pendingContinuations > 0) this.lost = true; }
-        else this.lost = true;
+        if (pageClosed) {
+            this.ended = true; this.detachPending = false;
+            if (this.pendingContinuations > 0) { this.loseAs('closed-with-continuation-pending'); this.lost = true; }
+        } else { this.loseAs('source-lost'); this.lost = true; }
         this.releaseHidden();
         for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
     }
