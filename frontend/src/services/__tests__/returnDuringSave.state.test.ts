@@ -184,6 +184,49 @@ describe('return during save: the runtime the returned page renders from', () =>
         expect(useSessionStore.getState().sttStatus?.message).toBe('Finish saving your previous recording before starting a new one.');
     });
 
+    it('lost-take fix: after a late failure past the bound, Retry Save saves that same take exactly once and uploads nothing new', async () => {
+        const storage = await import('../../lib/storage');
+        const complete = vi.mocked(storage.completeSession);
+        const { leaving } = await leaveWhileRecording(300);
+        await leaving;
+        await settle(10);
+        save.release?.({ success: false, error: 'network' });
+        await settle(40);
+        expect(snapshot().fullSaveRetry, 'held for Retry Save').toBe(true);
+        expect(complete).toHaveBeenCalledTimes(1);
+        const [firstId, firstArgs] = complete.mock.calls[0] as [string, Record<string, unknown>];
+        // Retry Save replays the exact completion of the same take: same session id, same payload, nothing added.
+        const retrying = controller.retryRecordingSave();
+        await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+        save.release?.({ success: true });
+        expect(await retrying).toBe(true);
+        await settle(20);
+        const [retryId, retryArgs] = complete.mock.calls[1] as [string, Record<string, unknown>];
+        expect(retryId).toBe(firstId);
+        expect(retryArgs).toEqual(firstArgs);
+        expect(JSON.stringify(retryArgs)).not.toMatch(/audio|blob|wav|pcm/i);
+        expect(vi.mocked(storage.saveSession)).toHaveBeenCalledTimes(1);
+        const after = snapshot();
+        expect(after.fullSaveRetry).toBe(false);
+        expect(after.resolution).toBeNull();
+        expect(after.locked).toBe(false);
+        // Saved once: a second Retry Save has nothing to do and sends nothing.
+        expect(await controller.retryRecordingSave()).toBe(true);
+        expect(complete).toHaveBeenCalledTimes(2);
+    });
+
+    it('lost-take fix control: a hard reset (sign-out, account change) after the bound still never re-arms the old take', async () => {
+        const { leaving } = await leaveWhileRecording(300);
+        await leaving;
+        await settle(10);
+        await controller.hardResetAwaited('test: account change after leaving');
+        save.release?.({ success: false, error: 'network' });
+        await settle(40);
+        const after = snapshot();
+        expect(after.fullSaveRetry).toBe(false);
+        expect(after.resolution).toBeNull();
+    });
+
     it('the save outlasts the retirement bound and then lands: nothing is left to resolve', async () => {
         const { leaving } = await leaveWhileRecording(300);
         await leaving;
