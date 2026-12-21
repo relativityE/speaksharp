@@ -736,6 +736,15 @@ export class SpeechRuntimeController {
      * warn-and-continue checked, and it does not catch a successor that reused the same version with
      * a new service generation.
      */
+    /** True only when the sole thing that fenced this take's stop is the unmount retirement that outlasted it (see leaveFence). */
+    private onlyLeaveFenced(recordingId: string | null): boolean {
+        const fence = this.leaveFence;
+        return fence !== null && recordingId !== null && fence.recordingId === recordingId
+            && fence.lifecycleVersion === this.lifecycleVersion
+            && fence.startAcceptanceGeneration === this.startAcceptanceGeneration
+            && fence.authEpoch === authEpoch();
+    }
+
     private stopStillOwnsSharedState(authority: StopAuthority, token: { cancelled: boolean; version: number }): boolean {
         if (token.cancelled) return false;
         if (token.version !== this.lifecycleVersion) return false;
@@ -930,6 +939,13 @@ export class SpeechRuntimeController {
      * until an explicit hard reset, so a Start meanwhile is refused truthfully rather than absorbed or given a replacement.
      */
     private unresolvedRetirement: { retired: TranscriptionService | null; retirement: RetirementOwnership } | null = null;
+    /**
+     * Lost-take fix (Jay, Dec 21): the take whose Stop and save outlasted an unmount retirement's bound. That retirement
+     * fences the stop (cancels its token, advances the lifecycle), so a late, uncertain save failure would otherwise
+     * throw without arming Retry Save, and the take would be lost silently. Only THIS fence, with nothing after it
+     * (same lifecycle, no new Start, same auth epoch), lets the stop still hold its own take for Retry Save.
+     */
+    private leaveFence: { recordingId: string; lifecycleVersion: number; startAcceptanceGeneration: number; authEpoch: number } | null = null;
     /**
      * #1258 — services that have been admitted to a take. A service runs ONE take: the next Start never
      * reuses one, whatever path left it attached (see `startRecording`). Weak, so a retired service is not
@@ -5588,6 +5604,7 @@ export class SpeechRuntimeController {
         retireRecordingIntent('navigated');
         this.releaseRefusedStartLock();
 
+        let stopOutlastedBound: string | null = null;
         if (this.state === 'RECORDING' || this.state === 'STOPPING' || this.state === 'FAILED' || this.state === 'FAILED_VISIBLE') {
             const stopping = this.stopRecording();
             // Return during save (Sam, Dec 14): past the bound this retirement fences the stop's publications (the lifecycle
@@ -5596,6 +5613,7 @@ export class SpeechRuntimeController {
             // Retry Save on screen. When that stop settles, publish the lock the controller holds: its own lock predicate
             // and resolution kind, and nothing of the stop's (no status, runtime or latch).
             if (await within(stopping) === 'timeout') {
+                stopOutlastedBound = this.stopAcceptedForRecordingId;
                 const publishHeldRetry = (): void => {
                     if (this.pendingFullSaveRetry || this.pendingAttributionRetry) this.publishLockState();
                 };
@@ -5627,6 +5645,9 @@ export class SpeechRuntimeController {
 
         logger.warn({ state: this.state }, '[SpeechRuntimeController] retiring the engine for unmount');
         this.lifecycleVersion++;
+        this.leaveFence = stopOutlastedBound
+            ? { recordingId: stopOutlastedBound, lifecycleVersion: this.lifecycleVersion, startAcceptanceGeneration: this.startAcceptanceGeneration, authEpoch: authEpoch() }
+            : null;
         this.activeTasks.forEach((t) => { t.cancelled = true; });
         this.activeTasks.clear();
         this.commandQueue = Promise.resolve();
@@ -6582,7 +6603,7 @@ export class SpeechRuntimeController {
                                 // (completeSession + attribution), not just the attribution write. The recovery
                                 // draft remains content-free. Never overwrite a different session's retry.
                                 const uncertain = completion?.completionNotSent !== true;
-                                if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token)) {
+                                if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token) && !this.onlyLeaveFenced(stopRecordingId)) {
                                     // The old operation can settle server-side; do not re-arm a recovery
                                     // slot after reset or write failed over the unconfirmed completion.
                                     throw new SaveConfirmationUncertainError(completion === null);
