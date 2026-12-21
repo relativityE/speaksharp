@@ -65,7 +65,6 @@ declare global {
     __e2eProfileLoaded__?: boolean;
     __E2E_PLAYWRIGHT__?: boolean;
     __PrivateWhisper_INT_TEST__?: PrivateWhisper;
-    __e2e_stt_engine_ready_fired__?: boolean;
     __PRIVATE_TRANSCRIPT_TRACE__?: boolean;
     __PRIVATE_INFERENCE_AUDIO_CHUNKS__?: PrivateInferenceAudioCapture[];
     __PRIVATE_UTTERANCE_AUDIO_CHUNKS__?: PrivateInferenceAudioCapture[];
@@ -1133,9 +1132,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
       logger.info({ sId: this.serviceId, rId: this.instanceId }, '[PrivateWhisper] Model ready! Using on-device CPU mode.');
 
-      // ✅ EXPLICIT READINESS SIGNAL FOR TESTS
+      // ✅ EXPLICIT READINESS SIGNAL. An event only: it leaves no page-visible key. A window flag written here (no reader)
+      // read as an injected test key to the strict release-surface guards on every production page once the model was ready.
       if (typeof window !== 'undefined' && window.dispatchEvent) {
-        window.__e2e_stt_engine_ready_fired__ = true;
         window.dispatchEvent(new CustomEvent('stt-engine-ready'));
       }
 
