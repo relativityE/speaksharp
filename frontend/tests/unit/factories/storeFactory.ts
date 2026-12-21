@@ -56,6 +56,7 @@ const initialState: SessionState = {
     isBooting: false,
     engineSelectionLocked: false,
     pendingResolutionKind: null,
+    leftTakeSaving: false,
     progressGate: null,
     progressGateResolvedFor: null,
 };

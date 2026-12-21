@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, type LoginIdentity } from './loginSessionLog';
+import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease } from './recordingLease';
 import { analyticsBuffer } from './AnalyticsBuffer';
 import { captureRecordingSubject, sanitizeRecordingSubject, type RecordingSubject } from './telemetry/recordingSubject';
@@ -736,6 +736,29 @@ export class SpeechRuntimeController {
      * warn-and-continue checked, and it does not catch a successor that reused the same version with
      * a new service generation.
      */
+    /** True only when the sole thing that fenced this take's stop is the unmount retirement that outlasted it (see leaveFence). */
+    private onlyLeaveFenced(recordingId: string | null): boolean {
+        const fence = this.leaveFence;
+        return fence !== null && recordingId !== null && fence.recordingId === recordingId
+            && fence.lifecycleVersion === this.lifecycleVersion
+            && fence.startAcceptanceGeneration === this.startAcceptanceGeneration
+            && fence.authEpoch === authEpoch();
+    }
+
+    /**
+     * Return during save, Start before the answer (Sam, Dec 21): the take the person left is still saving past the
+     * retirement's bound. The runtime reads IDLE, but a Start now would advance the start generation and void the fence
+     * that lets that save's late failure arm Retry Save, and the take would be lost. So until that stop settles, Start is
+     * refused and the lock holds. Self-limiting: the fence clears when the stop settles, and any hard reset, account change
+     * or other lifecycle advance stops it matching, so Start is never left disabled by a stale fence.
+     */
+    private leftTakeSaveOutstanding(): boolean {
+        const recordingId = this.leaveFence?.recordingId ?? null;
+        // Only while that take's completion is actually awaiting its answer, which the save-confirmation deadline bounds.
+        // A left stop stuck before its save (an engine stop that never returns) holds nothing: Start is never left dead.
+        return recordingId !== null && this.saveAwaitingConfirmationFor === recordingId && this.onlyLeaveFenced(recordingId);
+    }
+
     private stopStillOwnsSharedState(authority: StopAuthority, token: { cancelled: boolean; version: number }): boolean {
         if (token.cancelled) return false;
         if (token.version !== this.lifecycleVersion) return false;
@@ -931,6 +954,15 @@ export class SpeechRuntimeController {
      */
     private unresolvedRetirement: { retired: TranscriptionService | null; retirement: RetirementOwnership } | null = null;
     /**
+     * Lost-take fix (Jay, Dec 21): the take whose Stop and save outlasted an unmount retirement's bound. That retirement
+     * fences the stop (cancels its token, advances the lifecycle), so a late, uncertain save failure would otherwise
+     * throw without arming Retry Save, and the take would be lost silently. Only THIS fence, with nothing after it
+     * (same lifecycle, no new Start, same auth epoch), lets the stop still hold its own take for Retry Save.
+     */
+    private leaveFence: { recordingId: string; lifecycleVersion: number; startAcceptanceGeneration: number; authEpoch: number } | null = null;
+    /** The take whose `completeSession` is awaiting its answer right now (bounded by SAVE_CONFIRMATION_TIMEOUT_MS), or null. */
+    private saveAwaitingConfirmationFor: string | null = null;
+    /**
      * #1258 — services that have been admitted to a take. A service runs ONE take: the next Start never
      * reuses one, whatever path left it attached (see `startRecording`). Weak, so a retired service is not
      * kept alive by being remembered.
@@ -950,6 +982,8 @@ export class SpeechRuntimeController {
 
     private constructor() {
         this.lock = new DistributedLock();
+        // A held Retry Save belongs to one identity; retire it when the identity changes.
+        subscribeToIdentityChange(() => this.retireFullSaveRetryFromAnotherIdentity());
 
         // Authoritative Signal Reset
         syncSTTReady(false);
@@ -1354,6 +1388,8 @@ export class SpeechRuntimeController {
         completeArgs: CompleteSessionOptions & { status: 'completed' };
         /** A draft from before drafts named their product (#1541) may name a row older than the #1476 write fence. */
         mayPredateWriteFence?: true;
+        /** The identity (`authEpoch`) this retry was armed under. It is retired when that identity is no longer current. */
+        authEpoch: number;
         // The original Stop page's receiver, never a new page attached on Retry. It owns its own
         // lifetime fence. No transcript copy is kept here, and durable recovery never gets a receiver.
         localReview?: {
@@ -1501,7 +1537,8 @@ export class SpeechRuntimeController {
             || this.pendingAttributionRetry !== null
             || this.pendingFullSaveRetry !== null
             || this.pendingDiscardSettlement !== null
-            || this.recordingStartedUnresolved;
+            || this.recordingStartedUnresolved
+            || this.leftTakeSaveOutstanding();
     }
     /** G5 (#1861): true while a discarded take's `failed` mark is unconfirmed and awaits Try again — whatever else is pending. */
     public hasUnsettledDiscard(): boolean {
@@ -1662,6 +1699,8 @@ export class SpeechRuntimeController {
             logger.info({ sessionId: discard.sessionId }, '[controller] discarded take settled on retry → unlocked (G5)');
             return true;
         }
+        // Only a retry armed under the current identity is ever sent.
+        this.retireFullSaveRetryFromAnotherIdentity();
         const fullSave = this.pendingFullSaveRetry;
         if (fullSave) {
             let targetSessionId = fullSave.sessionId;
@@ -2010,6 +2049,7 @@ export class SpeechRuntimeController {
             const initialSave = sessionId ? undefined : (this.pendingInitialSaveContext ?? undefined);
             this.pendingFullSaveRetry = {
                 sessionId,
+                authEpoch: authEpoch(),
                 ...(initialSave ? { initialSave } : {}),
                 completeArgs: {
                     status: 'completed',
@@ -2133,6 +2173,7 @@ export class SpeechRuntimeController {
         this.recordingStartedUnresolved = true;
         this.pendingFullSaveRetry = {
             sessionId: draft.sessionId,
+            authEpoch: authEpoch(),
             completeArgs: {
                 status: 'completed',
                 duration: Math.round(draft.durationSeconds),
@@ -2163,6 +2204,26 @@ export class SpeechRuntimeController {
         this.publishLockState();
         logger.info({ sessionId: draft.sessionId }, '[controller] rehydrated FINALIZED unresolved recording for same user (#1306/#1033 C)');
         return true;
+    }
+
+    /**
+     * A HELD RETRY SAVE BELONGS TO ONE IDENTITY. The in-memory slot is kept only while the identity it was armed under is
+     * current; otherwise it is retired: not offered, not locking Start, never sent. The content-free durable draft is
+     * untouched, so the same identity returning rehydrates it, as `retireRehydratedRecoveryFor` does.
+     */
+    private retireFullSaveRetryFromAnotherIdentity(): void {
+        const slot = this.pendingFullSaveRetry;
+        // Every production arm site sets `authEpoch` (the field is required); only a recorded, different identity retires.
+        if (!slot || typeof slot.authEpoch !== 'number' || slot.authEpoch === authEpoch()) return;
+        this.pendingFullSaveRetry = null;
+        // A take still in its own lifecycle keeps its session fields; only the other identity's retry is dropped.
+        if (!SpeechRuntimeController.RECORDING_LIFECYCLE_STATES.has(this.state)
+            && !this.pendingAttributionRetry && !this.pendingDiscardSettlement) {
+            this.recordingStartedUnresolved = false;
+            this.sessionId = null;
+        }
+        this.publishLockState();
+        logger.info('[controller] retired a held Retry Save on identity change; it is never offered to another account');
     }
 
     /**
@@ -4312,7 +4373,7 @@ export class SpeechRuntimeController {
     }
 
     private publishLockState(): void {
-        useSessionStore.getState().setEngineSelectionLock(this.isEngineSelectionLocked(), this.pendingResolutionKind());
+        useSessionStore.getState().setEngineSelectionLock(this.isEngineSelectionLocked(), this.pendingResolutionKind(), this.leftTakeSaveOutstanding());
     }
 
     /**
@@ -4603,8 +4664,9 @@ export class SpeechRuntimeController {
             refuseStart(accessRefusalCopy(refusedAccess.reason).message);
             return;
         }
-        if (this.pendingAttributionRetry || this.pendingFullSaveRetry || this.pendingDiscardSettlement || this.recordingStartedUnresolved) {
-            logger.warn({ pendingSession: (this.pendingFullSaveRetry ?? this.pendingAttributionRetry ?? this.pendingDiscardSettlement)?.sessionId ?? null, kind: this.pendingResolutionKind(), unresolved: this.recordingStartedUnresolved }, '[controller] startRecording blocked: prior recording unresolved (#1033)');
+        if (this.pendingAttributionRetry || this.pendingFullSaveRetry || this.pendingDiscardSettlement || this.recordingStartedUnresolved
+            || this.leftTakeSaveOutstanding()) {
+            logger.warn({ pendingSession: (this.pendingFullSaveRetry ?? this.pendingAttributionRetry ?? this.pendingDiscardSettlement)?.sessionId ?? null, kind: this.pendingResolutionKind(), unresolved: this.recordingStartedUnresolved, leftTakeSaving: this.leftTakeSaveOutstanding() }, '[controller] startRecording blocked: prior recording unresolved (#1033)');
             refuseStart('Finish saving your previous recording before starting a new one.');
             return;
         }
@@ -5433,6 +5495,8 @@ export class SpeechRuntimeController {
         this.markRecordingResolved();
         this.pendingAttributionRetry = null;
         this.pendingFullSaveRetry = null;
+        // A hard reset retires the left take for good (never re-armed): its fence goes too, so it cannot hold Start.
+        this.leaveFence = null;
         this.pendingDiscardSettlement = null;
         // #1258 R1: a hard reset drops queued commands and starts a new lifecycle; no earlier Stop carries over.
         this.stopAcceptedForRecordingId = null;
@@ -5588,8 +5652,28 @@ export class SpeechRuntimeController {
         retireRecordingIntent('navigated');
         this.releaseRefusedStartLock();
 
+        let stopOutlastedBound: string | null = null;
+        let outlastingStopSettled = false;
         if (this.state === 'RECORDING' || this.state === 'STOPPING' || this.state === 'FAILED' || this.state === 'FAILED_VISIBLE') {
-            await within(this.stopRecording());
+            const stopping = this.stopRecording();
+            // Return during save (Sam, Dec 14): past the bound this retirement fences the stop's publications (the lifecycle
+            // bump below), but the save it started is still out. If that save then fails, the stop arms Retry Save where
+            // nothing tells the page: Start stays enabled and is refused ("Finish saving your previous recording…") with no
+            // Retry Save on screen. When that stop settles, publish the lock the controller holds: its own lock predicate
+            // and resolution kind, and nothing of the stop's (no status, runtime or latch).
+            if (await within(stopping) === 'timeout') {
+                stopOutlastedBound = this.stopAcceptedForRecordingId;
+                const leftRecordingId = stopOutlastedBound;
+                // Settled: the save has answered. Its own path has already armed Retry Save on failure (the fence let it),
+                // so the fence's job is done; drop it so Start is held by Retry Save alone, or freed when the save landed.
+                const publishHeldRetry = (): void => {
+                    outlastingStopSettled = true;
+                    const fenceWasThisTake = this.leaveFence?.recordingId === leftRecordingId;
+                    if (fenceWasThisTake) this.leaveFence = null;
+                    if (fenceWasThisTake || this.pendingFullSaveRetry || this.pendingAttributionRetry) this.publishLockState();
+                };
+                void stopping.then(publishHeldRetry, publishHeldRetry);
+            }
         }
         // Sam 1792467541: an earlier retirement whose engine was never proven off is still outstanding. A repeated cleanup with
         // nothing attached has nothing of its own to retire, so it must not churn the lifecycle (which would make that debt
@@ -5616,6 +5700,11 @@ export class SpeechRuntimeController {
 
         logger.warn({ state: this.state }, '[SpeechRuntimeController] retiring the engine for unmount');
         this.lifecycleVersion++;
+        // Only while that stop is still out: one that settled meanwhile has already armed (or not needed) Retry Save.
+        this.leaveFence = stopOutlastedBound && !outlastingStopSettled
+            ? { recordingId: stopOutlastedBound, lifecycleVersion: this.lifecycleVersion, startAcceptanceGeneration: this.startAcceptanceGeneration, authEpoch: authEpoch() }
+            : null;
+        if (this.leaveFence) this.publishLockState();
         this.activeTasks.forEach((t) => { t.cancelled = true; });
         this.activeTasks.clear();
         this.commandQueue = Promise.resolve();
@@ -5842,6 +5931,8 @@ export class SpeechRuntimeController {
             // G5 (#1880): the take THIS accepted stop resolves; its outcome is recorded against it.
             const stopRecordingId = this.currentRecordingId;
             const stopOwnerId = this.capturedUserId;
+            // The identity this take's save belongs to, for any Retry Save it leaves held.
+            const stopAuthEpoch = authEpoch();
             const stopSnapshotStore = useSessionStore.getState();
             const frozenAtStop = this.freezeTranscriptLifecycleAtStop();
             pushTranscriptLifecycleTrace('lifecycle:stop', {
@@ -6562,7 +6653,17 @@ export class SpeechRuntimeController {
                                 clarity_score: clarityScore,
                                 next_action_signal: finalNextAction,
                             };
-                            const completion = await completeSessionWithinConfirmationBudget(sessionId, completeArgs);
+                            // Return during save (Sam, Dec 21): while a LEFT take's completion awaits its answer, Start waits
+                            // for it (leftTakeSaveOutstanding). Published on both edges so the page shows and clears the notice.
+                            const awaitingFor = stopRecordingId ?? null;
+                            this.saveAwaitingConfirmationFor = awaitingFor;
+                            if (awaitingFor !== null && this.leaveFence?.recordingId === awaitingFor) this.publishLockState();
+                            let completion: Awaited<ReturnType<typeof completeSessionWithinConfirmationBudget>>;
+                            try {
+                                completion = await completeSessionWithinConfirmationBudget(sessionId, completeArgs);
+                            } finally {
+                                if (this.saveAwaitingConfirmationFor === awaitingFor) this.saveAwaitingConfirmationFor = null;
+                            }
                             if (!completion?.success) {
                                 // #1033 (item 2/3): durable FULL SAVE is not confirmed. It may already
                                 // have committed if the response was lost or unusable. Keep the
@@ -6571,7 +6672,7 @@ export class SpeechRuntimeController {
                                 // (completeSession + attribution), not just the attribution write. The recovery
                                 // draft remains content-free. Never overwrite a different session's retry.
                                 const uncertain = completion?.completionNotSent !== true;
-                                if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token)) {
+                                if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token) && !this.onlyLeaveFenced(stopRecordingId)) {
                                     // The old operation can settle server-side; do not re-arm a recovery
                                     // slot after reset or write failed over the unconfirmed completion.
                                     throw new SaveConfirmationUncertainError(completion === null);
@@ -6579,6 +6680,7 @@ export class SpeechRuntimeController {
                                 if (!this.pendingFullSaveRetry || this.pendingFullSaveRetry.sessionId === sessionId) {
                                     this.pendingFullSaveRetry = {
                                         sessionId,
+                                        authEpoch: stopAuthEpoch,
                                         completeArgs,
                                         localReview: options?.onLocalTranscriptReview && stopRecordingId && stopOwnerId
                                             && userId === stopOwnerId
@@ -6589,11 +6691,15 @@ export class SpeechRuntimeController {
                                         progressContext,
                                         progressMetrics: { payload: richMetricsPayload, persisted: false },
                                     };
+                                    // Armed after the account already changed (a save outliving sign-out): retire it at once.
+                                    this.retireFullSaveRetryFromAnotherIdentity();
                                 } else {
                                     logger.error({ existing: this.pendingFullSaveRetry.sessionId, sessionId }, '[controller] full-save retry slot held by another session — failing closed, not overwriting (#1033)');
                                 }
                                 throw uncertain ? new SaveConfirmationUncertainError(completion === null) : new Error('SESSION_COMPLETION_FAILED');
                             }
+                            // The left take's save landed: Start no longer waits on it, so tell the page now, not at settle.
+                            if (awaitingFor !== null && this.leaveFence?.recordingId === awaitingFor) this.publishLockState();
                             // #1033: persist the finalizing engine identity + attribution_status in ONE
                             // atomic update. The row was created 'pending' (DB default); a VERIFIED tuple
                             // (engine/engine_version/model_name/device_type) or an 'unverified' status is
