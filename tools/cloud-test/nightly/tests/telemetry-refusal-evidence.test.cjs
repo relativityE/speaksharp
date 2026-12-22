@@ -98,13 +98,51 @@ test('a contract leg that misses names its gap in reviewed ids and fixed labels;
     assert.equal(noReadbackContractGap({...full,id:'J4.a'}),null,'J4.a is not a contract leg');
     const {['scenario-execution']:_held,...ten}=full.rows;
     const gap=noReadbackContractGap({...full,rows:ten});
-    assert.deepEqual(gap,{absent:['scenario-execution'],failing:[],extra:[],conditions:[]});
+    assert.deepEqual(gap,{absent:['scenario-execution'],failing:[],extra:[],unknownExtra:0,conditions:[]});
     assert.deepEqual(noReadbackContractGap({...full,rows:{...full.rows,'no-cloud-stt-request':'FAIL'}}).failing,['no-cloud-stt-request']);
     assert.deepEqual(noReadbackContractGap({...full,rows:{...full.rows,'start-press-budget':'PASS'}}).extra,['start-press-budget']);
     const conditions=noReadbackContractGap({...full,scope:'stripe-test-mode-sandbox',executed:false,cleanupVerified:false,outcome:'FAIL',
         reason:'browser-assertion-failed',product:'HOLD',telemetry:'unverified',rows:null}).conditions;
     assert.deepEqual(conditions,[...CONTRACT_GAP_CONDITIONS]);
     assert.ok(conditions.every(c=>CONTRACT_GAP_CONDITIONS.includes(c)));
-    // Only reviewed-looking ids are ever echoed as extra.
-    assert.deepEqual(noReadbackContractGap({...full,rows:{...full.rows,'Has Spaces@x':'PASS'}}).extra,[]);
+    // Sam's review on 8f66a2d1: only REVIEWED row ids are ever echoed as extra; any other key, however well formed, is a count.
+    for(const key of ['Has Spaces@x','looks-like-a-reviewed-id','user-1234-take']){
+        const g=noReadbackContractGap({...full,rows:{...full.rows,[key]:'PASS'}});
+        assert.deepEqual([g.extra,g.unknownExtra],[[],1],key);
+        assert.doesNotMatch(JSON.stringify(g),new RegExp(key.replace(/[^\w]/g,'.')));
+    }
+    assert.deepEqual(noReadbackContractGap({...full,rows:{...full.rows,'start-press-budget':'PASS','made-up':'PASS','other':'FAIL'}}).unknownExtra,2);
+});
+
+// Sam's review on 8f66a2d1: the evidence-only change refuses exactly what the prior path refused. This is the prior verdict
+// predicate, copied as it stood on main, run over the same receipt shapes as the new path.
+test('the readback refuses exactly what it refused before: parity with the prior predicate', async () => {
+    const nonEmptyText=v=>typeof v==='string'&&v.length>0;
+    const priorRefuses=(raw)=>{
+        let r;
+        try{r=JSON.parse(raw);}catch{return true;}
+        const bindings=r?.readback?.journeys;
+        return r?.release!==servedSha||!Array.isArray(bindings)||bindings.length===0||bindings.length>16||
+            (r.readback.missingBindings??[]).length!==0||
+            bindings.some(j=>!nonEmptyText(j?.journeyId)||!Array.isArray(j.stages)||j.stages.length===0);
+    };
+    const one={journeyId:'j',stages:['retry_full_save_receipt'],attemptIds:['a']};
+    const shapes=[
+        receipt(),receipt({release:'c'.repeat(40)}),receipt({readback:null}),receipt({readback:{journeys:[one]}}),
+        receipt({readback:{journeys:[one],missingBindings:null}}),receipt({readback:{journeys:[one],missingBindings:''}}),
+        receipt({readback:{journeys:[one],missingBindings:{}}}),receipt({readback:{journeys:[one],missingBindings:{length:0}}}),
+        receipt({readback:{journeys:[one],missingBindings:'x'}}),receipt({readback:{journeys:[one],missingBindings:[]}}),
+        receipt({readback:{journeys:[one],missingBindings:['retry']}}),receipt({readback:{journeys:[],missingBindings:[]}}),
+        receipt({readback:{journeys:Array.from({length:17},()=>one),missingBindings:[]}}),
+        receipt({readback:{journeys:[{...one,journeyId:''}],missingBindings:[]}}),receipt({readback:{journeys:[{...one,stages:[]}],missingBindings:[]}}),
+        '{',
+    ];
+    const ok=settledWith({verified:true});
+    for(const raw of shapes){
+        const r=await port(ok)({identity,files:filesOf(raw)});
+        // The run-bound header/binding check comes after the prior predicate and is unchanged; a shape the prior predicate
+        // passed is judged by it exactly as before.
+        if(priorRefuses(raw))assert.equal(r.telemetryVerified,false,raw);
+        else assert.notEqual(['receipt-unreadable','release-mismatch','binding-empty','binding-missing','binding-malformed'].includes(r.telemetryRefusal),true,raw);
+    }
 });

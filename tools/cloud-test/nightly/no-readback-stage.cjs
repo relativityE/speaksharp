@@ -1,6 +1,6 @@
 "use strict";
 const {DISPATCHES}=require('./regression-sequence.cjs');
-const {REQUIRED_PRODUCT_STEPS}=require('./coaching-row-allowlist.cjs');
+const {REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS}=require('./coaching-row-allowlist.cjs');
 
 /**
  * Sam 12-17: the REVIEWED configuration of specs that declare no provider-readback stage (rwt-pending-start-navigation,
@@ -63,9 +63,12 @@ function meetsNoReadbackContract(proof) {
 /**
  * PO 2026-12-22 (evidence only): when a contract leg does NOT meet its contract, which part missed, so a HOLD names its gap.
  * `absent`: contract ids not among the leg's evaluated rows (held or never written); `failing`: contract ids evaluated FAIL;
- * `extra`: evaluated ids outside the contract; `conditions`: the other terms that failed, as closed labels. Only reviewed
- * contract ids and fixed labels are ever published. Null for a leg outside the contract, or one that meets it. Never a verdict input.
+ * `extra`: evaluated ids outside the contract that ARE reviewed row ids (coaching-row-allowlist.cjs REQUIRED_PRODUCT_IDS);
+ * `unknownExtra`: how many other keys there were, never their names (Sam's review on 8f66a2d1); `conditions`: the other terms
+ * that failed, as closed labels. Only reviewed ids, a count and fixed labels are ever published. Null for a leg outside the
+ * contract, or one that meets it. Never a verdict input.
  */
+const REVIEWED_ROW_IDS=Object.freeze(new Set([...REQUIRED_PRODUCT_IDS.values()].flat()));
 const CONTRACT_GAP_CONDITIONS=Object.freeze(['not-deployed-product','not-executed','cleanup-unverified','outcome-not-hold',
     'reason-not-telemetry-hold','product-not-pass','telemetry-not-not-declared','rows-unreadable']);
 function noReadbackContractGap(proof) {
@@ -79,8 +82,9 @@ function noReadbackContractGap(proof) {
         proof.telemetry!=='not-declared'&&'telemetry-not-not-declared', rows===null&&'rows-unreadable',
     ].filter(Boolean);
     const own=rows??{};
+    const outside=Object.keys(own).filter(r=>!contract.includes(r));
     return {absent:contract.filter(r=>!Object.hasOwn(own,r)),failing:contract.filter(r=>own[r]==='FAIL'),
-        extra:Object.keys(own).filter(r=>!contract.includes(r)&&/^[a-z0-9-]{1,80}$/.test(r)).sort().slice(0,20),conditions};
+        extra:outside.filter(r=>REVIEWED_ROW_IDS.has(r)).sort(),unknownExtra:outside.filter(r=>!REVIEWED_ROW_IDS.has(r)).length,conditions};
 }
 
 /**

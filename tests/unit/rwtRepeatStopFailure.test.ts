@@ -17,6 +17,7 @@ const { REPEAT_STOP_FAILURES, repeatStopFailure, REPEAT_NOT_STOPPED_REASON, MIC_
 const { practiceAgainRows, RwtReceipt } = await import('../live/helpers/rwtJourney');
 const require = createRequire(import.meta.url);
 const { REPEAT_STOP_KINDS } = require('../../tools/cloud-test/nightly/regression-run.cjs') as { REPEAT_STOP_KINDS: Set<string> };
+const { REPEAT_STOP_CODES } = require('../../tools/cloud-test/nightly/repeat-stop-codes.cjs') as { REPEAT_STOP_CODES: readonly string[] };
 const { projectReceipt } = require('../../tools/cloud-test/nightly/human-review-evidence.cjs') as {
     projectReceipt: (receipt: unknown, contract: string) => { rows: Array<{ step: string; verdict: string; detail: string; evidence: Record<string, unknown> }> } | null };
 
@@ -47,10 +48,10 @@ describe('repeatStopFailure: one closed code per failed predicate', () => {
     });
 
     it('the published kinds are exactly the codes a FAIL can carry (drift guard)', () => {
+        expect([...REPEAT_STOP_CODES]).toEqual([...REPEAT_STOP_FAILURES]);
         expect([...REPEAT_STOP_KINDS].sort()).toEqual(REPEAT_STOP_FAILURES.filter((c) => c !== 'none').sort());
         const allowlist = readFileSync(path.join(__dirname, '..', '..', 'tools', 'cloud-test', 'nightly', 'coaching-row-allowlist.cjs'), 'utf8');
-        const published = /\['repeat-take-stopped', new Set\(\[([^\]]*)\]\)\]/.exec(allowlist)?.[1] ?? '';
-        expect([...published.matchAll(/'([a-z-]+)'/g)].map((m) => m[1]).sort()).toEqual([...REPEAT_STOP_KINDS].sort());
+        expect(allowlist).toMatch(/\['repeat-take-stopped', new Set\(require\('\.\/repeat-stop-codes\.cjs'\)\.REPEAT_STOP_FAIL_CODES\)\]/);
     });
 });
 
@@ -94,11 +95,34 @@ describe('the kept receipt copy keeps the row\'s counters and code, never its de
         rows: [{ step: 'human: coaching is about this speech', verdict: 'HUMAN', detail: 'x', evidence: { observationId: 'open_mic_coaching_relevant',
             runbookRow: 'Product 1 row 5', passCriterion: 'each phrase relates to what was said in this take — not generic advice' } },
         { step: ROW, verdict: 'FAIL', detail: 'the recording was dropped or replaced during the hold', evidence }] });
-    it('keeps exactly the five scalar fields; a free-text value refuses the whole copy', () => {
+    it('keeps exactly the five fields, each by its own validator', () => {
         const evidence = { stopped: true, liveTracksAfterStop: 0, saveHeldMs: 51_000, saveHoldOk: false, stopFailure: 'hold-replaced', other: 'dropped' };
         const kept = projectReceipt(receiptWith(evidence), contract)!.rows.find((r) => r.step === ROW)!;
         expect(kept).toEqual({ step: ROW, verdict: 'FAIL', detail: '',
             evidence: { stopped: true, liveTracksAfterStop: 0, saveHeldMs: 51_000, saveHoldOk: false, stopFailure: 'hold-replaced' } });
-        expect(projectReceipt(receiptWith({ ...evidence, stopFailure: 'the recording was replaced' }), contract)).toBeNull();
+        expect(projectReceipt(receiptWith({ ...evidence, liveTracksAfterStop: null }), contract)!.rows.find((r) => r.step === ROW)!.evidence.liveTracksAfterStop).toBeNull();
+    });
+    // Sam's review on 8f66a2d1: a malformed Stop field is left out; the copy, the row's step and its verdict are kept as they are.
+    it.each([
+        ['stopFailure', 'the recording was replaced'], ['stopFailure', 'hold_replaced'], ['stopFailure', 7],
+        ['stopped', 'true'], ['stopped', 1], ['saveHoldOk', 'false'], ['saveHoldOk', null],
+        ['liveTracksAfterStop', -1], ['liveTracksAfterStop', 1.5], ['liveTracksAfterStop', 65], ['liveTracksAfterStop', '0'],
+        ['saveHeldMs', -1], ['saveHeldMs', 51_000.5], ['saveHeldMs', 600_001], ['saveHeldMs', null], ['saveHeldMs', '51000'],
+    ] as const)('malformed %s = %o is omitted, nothing else changes', (field, value) => {
+        const good = { stopped: true, liveTracksAfterStop: 0, saveHeldMs: 51_000, saveHoldOk: false, stopFailure: 'hold-replaced' };
+        const keptGood = projectReceipt(receiptWith(good), contract)!;
+        const kept = projectReceipt(receiptWith({ ...good, [field]: value }), contract)!;
+        expect(kept).not.toBeNull();
+        const row = kept.rows.find((r) => r.step === ROW)!;
+        expect([row.step, row.verdict, row.detail]).toEqual([ROW, 'FAIL', '']);
+        expect(row.evidence).toEqual(Object.fromEntries(Object.entries(good).filter(([k]) => k !== field)));
+        expect(kept.rows.filter((r) => r.step !== ROW)).toEqual(keptGood.rows.filter((r) => r.step !== ROW));
+    });
+    it('the Stop fields are kept on the repeated-take row only', () => {
+        const fields = { stopped: true, liveTracksAfterStop: 0, saveHeldMs: 51_000, saveHoldOk: true, stopFailure: 'none' };
+        const receipt = receiptWith(fields);
+        receipt.rows.push({ step: 'next take stopped, microphone off', verdict: 'PASS', detail: 'x', evidence: fields } as never);
+        const next = projectReceipt(receipt, contract)!.rows.find((r) => r.step === 'next take stopped, microphone off')!;
+        expect(next.evidence).toEqual({});
     });
 });

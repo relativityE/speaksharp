@@ -88,7 +88,8 @@ function ordinaryReadback({cwd,env={},inject={},suites}={}){
             const bindings=receipt?.readback?.journeys;
             if(receipt?.release!==identity.servedSha)return unverified('release-mismatch');
             if(!Array.isArray(bindings)||bindings.length===0)return unverified('binding-empty');
-            if(!Array.isArray(receipt.readback.missingBindings??[])||(receipt.readback.missingBindings??[]).length!==0)return unverified('binding-missing');
+            // Sam's review on 8f66a2d1: exactly the prior predicate, so this evidence-only change refuses nothing it did not before.
+            if((receipt.readback.missingBindings??[]).length!==0)return unverified('binding-missing');
             if(bindings.length>16||bindings.some(j=>!nonEmptyText(j?.journeyId)||!Array.isArray(j.stages)||j.stages.length===0))return unverified('binding-malformed');
             const suite=name.slice(0,-'.receipt.json'.length);
             if(!runBoundReceiptMatches(suite,receipt,identity))return unverified(runBoundHeaderMatches(suite,receipt,identity)?'run-binding-mismatch':'run-header-mismatch');

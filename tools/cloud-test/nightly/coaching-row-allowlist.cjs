@@ -390,8 +390,7 @@ const PUBLISHED_FAILURE_KINDS = new Map([
         'binding-saved-take-changed', 'binding-artifact-refused'])],
     ['coaching-request-budget', new Set(['claude-answer-without-grant', 'claude-answers-over-cap'])],
     // PO 2026-12-22 (evidence only): which Stop/hold predicate failed the repeated take (rwtSaveHold.ts REPEAT_STOP_FAILURES).
-    ['repeat-take-stopped', new Set(['hold-never-observed', 'hold-replaced', 'hold-not-stoppable', 'hold-below-minimum', 'stop-replaced',
-        'stop-not-stoppable', 'stop-unreadable', 'stop-not-confirmed', 'mic-live-after-stop', 'unlisted'])],
+    ['repeat-take-stopped', new Set(require('./repeat-stop-codes.cjs').REPEAT_STOP_FAIL_CODES)],
     ['enforcement-on-for-this-run', new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document',
         'g0-refused-held-prior-login', 'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch'])],
     ...['focus-coaching-differs-between-takes', 'coaching-differs-between-takes'].map(id => [id, new Set(['differs-saved-take-changed',

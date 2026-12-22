@@ -237,7 +237,7 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
         : id === 'J4.a' ? row(id, { telemetry: 'unverified', telemetryRefusal: 'readback-not-qualified', telemetryReadbackCause: 'readback-events-missing' })
             : row(id));
     const labelled = buildHostedNightlyReport({ binding: identity, receipts: gapReceipts, plan: full });
-    assert.deepEqual(leg(labelled, 'J6').contractGap, { absent: ['scenario-execution'], failing: [], extra: [], conditions: [] });
+    assert.deepEqual(leg(labelled, 'J6').contractGap, { absent: ['scenario-execution'], failing: [], extra: [], unknownExtra: 0, conditions: [] });
     assert.deepEqual([leg(labelled, 'J4.a').telemetryRefusal, leg(labelled, 'J4.a').telemetryReadbackCause], ['readback-not-qualified', 'readback-events-missing']);
     const bare = buildHostedNightlyReport({ binding: identity, receipts: gapReceipts.map(r => {
         const { telemetryRefusal: _r, telemetryReadbackCause: _c, ...rest } = r; return rest; }), plan: full });

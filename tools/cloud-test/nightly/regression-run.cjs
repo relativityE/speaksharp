@@ -152,10 +152,9 @@ function bindingFailureKind(e, detail) {
 const G0_WAITS = new Set(['g0-body-timeout', 'g0-settle-timeout', 'g0-page-read-timeout']);
 
 const CLAUDE_GUARD_KINDS = new Set(['claude-answer-without-grant', 'claude-answers-over-cap']);
-/** PO 2026-12-22 (evidence only): the repeated take's closed Stop/hold failure codes (rwtSaveHold.ts REPEAT_STOP_FAILURES, a FAIL never 'none'). */
+/** PO 2026-12-22 (evidence only): the repeated take's closed Stop/hold failure codes (repeat-stop-codes.cjs; a FAIL is never 'none'). */
 const REPEAT_STOP_ROW = 'repeated take stopped, microphone off';
-const REPEAT_STOP_KINDS = new Set(['hold-never-observed', 'hold-replaced', 'hold-not-stoppable', 'hold-below-minimum', 'stop-replaced',
-    'stop-not-stoppable', 'stop-unreadable', 'stop-not-confirmed', 'mic-live-after-stop', 'unlisted']);
+const REPEAT_STOP_KINDS = new Set(require('./repeat-stop-codes.cjs').REPEAT_STOP_FAIL_CODES);
 function observedFailureKind(row, raw) {
     if (row.verdict === 'HOLD' && row.step === G0_ROW) {
         const held = raw.filter(x => x?.step === row.step);
