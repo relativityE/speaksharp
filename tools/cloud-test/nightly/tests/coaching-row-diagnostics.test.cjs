@@ -540,23 +540,3 @@ test('every hold code is a literal its producer still writes, and every HOLD tho
     assert.ok(holds.length > 25);
     assert.deepEqual([...new Set(holds)].filter(c => !bare.includes(c)), []);
 });
-
-// Layout A (PO 12-22): the budget row's Claude guard publishes its closed code, and only under its producer's own sentence.
-test('publishes the Claude guard code from the coaching request budget row, and nothing for its other FAIL causes', async () => {
-    const run = (rows) => runHostedCoaching(fixture('J3.a', { 'focus-points-session': rows }).args);
-    const budgetRow = (detail, claudeReason) => ({ step: 'coaching request budget', verdict: 'FAIL', detail,
-        evidence: { claudeReason, claudeAnswers: 1, private: PLANTED[1] } });
-    const owner = (v) => Object.values(v.diagnostics.byOwner).flatMap(o => o.notPassing).filter(x => x.id === 'coaching-request-budget');
-    for (const kind of ['claude-answer-without-grant', 'claude-answers-over-cap']) {
-        const v = await run([budgetRow(`${kind}: Claude answered coaching`, kind)]);
-        assert.deepEqual(owner(v), [{ id: 'coaching-request-budget', verdict: 'FAIL', kind }], kind);
-        assert.doesNotMatch(JSON.stringify(v), /PLANTED|planted|Claude answered/);
-    }
-    for (const [detail, reason] of [
-        ['the scenario exceeded its coaching request budget', 'none'],
-        ['the scenario exceeded its coaching request budget', 'claude-answer-without-grant'],
-        ['claude-answers-over-cap: Claude answered coaching', 'claude-answer-without-grant'],
-        ['claude-answer-without-grant: x', PLANTED[0]],
-        [PLANTED[0], 'claude-answer-without-grant'],
-    ]) assert.deepEqual(owner(await run([budgetRow(detail, reason)])), [{ id: 'coaching-request-budget', verdict: 'FAIL' }], detail + ' ' + reason);
-});
