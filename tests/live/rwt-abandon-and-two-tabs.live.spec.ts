@@ -1439,7 +1439,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
 
             // G4: A signs out through the product (its close of its own instance is the release); only then does B enter, and
             // early enough that A's slot could not have lapsed by itself. B enters by its Try again, or by its own 15 s re-check
-            // when that lands first (nightly 50909366995: the button had already gone, so the click timed out).
+            // if that lands first. Hypothesis, not yet proven: in nightly 50909366995 the re-check won and the click timed out.
             const closedFrom = Date.now();
             const logoutsBefore = rpcA.logouts.length;
             const keptPriorLogin = await keepPriorLogin(tabA);

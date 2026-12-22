@@ -679,11 +679,12 @@ export function requestInstance(postData: string | null): string | null {
 
 /**
  * How the other device got in once the first browser's close was sent. A refused device asks again by itself every 15 s
- * (`HEARTBEAT_MS` in frontend/src/services/appInstance.ts), so it can be admitted before the spec reaches its Try again; that
- * is the product letting it in, not a failure of the journey. Click Try again only while the refusal screen still offers it.
- * This decides only the route: `admittedAfterCloseVerdict` still requires the admitting open to follow the confirmed close.
+ * (`HEARTBEAT_MS` in frontend/src/services/appInstance.ts), so it may be admitted before the spec reaches its Try again.
+ * Click Try again only while the refusal screen still offers it. `own-recheck` requires the screen to have DETACHED; a screen
+ * that is merely hidden is `unknown`. This decides only the route, never the verdict: `admittedAfterCloseVerdict` still
+ * requires the other device's admitting open to follow the first browser's confirmed close.
  */
-export type EntryPath = 'try-again' | 'own-recheck' | 'no-button';
+export type EntryPath = 'try-again' | 'own-recheck' | 'no-button' | 'unknown';
 export interface AdmissionScreen {
     waitFor(options: { state: 'detached'; timeout: number }): Promise<unknown>;
     isVisible(): Promise<boolean>;
@@ -704,8 +705,10 @@ export async function otherDeviceEntersAfterClose(admission: AdmissionScreen, ti
         await tryAgain.click({ timeout: timeoutMs });
         return 'try-again';
     } catch (error) {
-        // The button can unmount between being seen and being clicked when the device's own re-check admits it first.
-        if (!(await admission.isVisible().catch(() => true))) return 'own-recheck';
-        throw error;
+        // The button may unmount between being seen and being clicked if the device's own re-check admits it first; only a
+        // detached screen counts as that. A screen still shown means the click itself failed.
+        if (await admission.waitFor({ state: 'detached', timeout: 2_000 }).then(() => true, () => false)) return 'own-recheck';
+        if (await admission.isVisible().catch(() => true)) throw error;
+        return 'unknown';
     }
 }

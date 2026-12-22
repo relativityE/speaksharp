@@ -650,16 +650,17 @@ describe('G0 diagnostic (Sam, 20 Dec): did tab A load a new document after an un
 describe('G4 route: B enters by its Try again or by its own re-check, and the order rule is unchanged', () => {
     const never = () => new Promise<never>(() => undefined);
     const rejectAfter = (ms: number) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timeout')), ms));
-    const screen = (o: { button?: 'shown' | 'absent'; gone?: boolean; click?: 'ok' | 'unmounted' | 'blocked' }): AdmissionScreen & { clicks: number } => {
+    // `unmounted`: the click fails and the screen then detaches. `hidden`: the click fails and the screen stays attached but hidden.
+    const screen = (o: { button?: 'shown' | 'absent'; gone?: boolean; click?: 'ok' | 'unmounted' | 'hidden' | 'blocked' }): AdmissionScreen & { clicks: number } => {
         const s = {
             clicks: 0,
-            waitFor: () => (o.gone ? Promise.resolve() : rejectAfter(20)),
-            isVisible: async () => o.click !== 'unmounted',
+            waitFor: () => (o.gone || (s.clicks > 0 && o.click === 'unmounted') ? Promise.resolve() : rejectAfter(20)),
+            isVisible: async () => o.click === 'blocked',
             getByRole: () => ({
                 waitFor: () => (o.button === 'shown' ? Promise.resolve() : o.gone ? never() : rejectAfter(20)),
                 click: async () => {
                     s.clicks += 1;
-                    if (o.click === 'unmounted' || o.click === 'blocked') throw new Error('TimeoutError');
+                    if (o.click && o.click !== 'ok') throw new Error('TimeoutError');
                 },
             }),
         };
@@ -675,8 +676,11 @@ describe('G4 route: B enters by its Try again or by its own re-check, and the or
         expect(await otherDeviceEntersAfterClose(s, 50)).toBe('own-recheck');
         expect(s.clicks).toBe(0);
     });
-    it('a button that unmounts between being seen and clicked is the re-check winning, not a failure', async () => {
+    it('a button that unmounts between being seen and clicked, with the screen then detached, is the re-check winning', async () => {
         expect(await otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'unmounted' }), 50)).toBe('own-recheck');
+    });
+    it('a failed click with the screen merely hidden (still attached) is unknown, never own-recheck', async () => {
+        expect(await otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'hidden' }), 50)).toBe('unknown');
     });
     it('negative control: a click that fails while the refusal screen is still up still throws', async () => {
         await expect(otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'blocked' }), 50)).rejects.toThrow('TimeoutError');
