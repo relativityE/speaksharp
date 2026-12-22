@@ -636,6 +636,12 @@ export function t2ReleaseContract(root, installed, options = {}) {
     throw new Error(observerMessage);
   }
   const successors = OBSERVER_SUCCESSORS.slice(0, observedSuccessors.length);
+  // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
+  // release qualification refuses a ledger that ends between them.
+  if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)
+    && !successors.some(([migration]) => migration === REFUSED_SAVE_MIGRATION)) {
+    throw new Error(`T2 observer successor pair incomplete: ${J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version}`);
+  }
   if (canaryReadinessObserver) exactSource(observer, observerMessage);
   for (const [migration] of successors) {
     exactSource(migration, `T2 observer successor source mismatch: ${migration.version}`);

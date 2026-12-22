@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CLOSED_TAB_CHECKPOINT_CATALOG_DELTA, T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseContract, t2ReleaseSnapshotQuery,
-  assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
+  assertT2ReleaseSnapshot, assertT2Catalog } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CLAUDE_PROVIDER_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION,
   CANARY_READINESS_OBSERVER_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
   REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
@@ -95,7 +95,9 @@ it('admits only the pinned canary observer directly after the installed J5.c mig
   const save = 'function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)';
   expect(refreshed.expected[save]).toMatch(/^[a-f0-9]{32}$/);
   expect(production.expected).toEqual({ ...refreshed.expected, [save]: 'da7e198eeab5cfc5fd29d8a18ed00436' });
-  expect(t2EdgeReleaseContract(process.cwd(), [...withRefresh, J1E_PAIR[0].version]).expected).toEqual(refreshed.expected);
+  // The pair is approved only together: a ledger ending at the recovery alone refuses release qualification.
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...withRefresh, J1E_PAIR[0].version])).toThrow(
+    `T2 observer successor pair incomplete: ${J1E_PAIR[0].version}`);
   // Negative controls: the correction without the recovery, the pair without the refresh, and any unreviewed later row refuse.
   expect(() => t2EdgeReleaseContract(process.cwd(), [...withRefresh, REFUSED_SAVE_MIGRATION.version])).toThrow(/T2 /);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...fullLedger, ...J1E_PAIR.map(({ version }) => version)])).toThrow(/T2 /);
@@ -200,6 +202,13 @@ describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes wit
       await pg.exec(readFileSync(join(dir, migration.file), 'utf8'));
       await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [migration.version]);
       ledger.push(migration.version);
+      if (migration === J1E_PAIR[0]) {
+        // The intermediate state is replayed and its T2 catalog is unchanged, but release qualification refuses it.
+        expect(() => t2EdgeReleaseContract(process.cwd(), ledger)).toThrow(`T2 observer successor pair incomplete: ${migration.version}`);
+        const beforePair = t2EdgeReleaseContract(process.cwd(), ledger.slice(0, -1));
+        expect(assertT2Catalog((await t2(beforePair))[1], beforePair.expected).passed).toBe(true);
+        continue;
+      }
       const exactAfter = t2EdgeReleaseContract(process.cwd(), ledger);
       const snapshotAfter = await t2(exactAfter);
       expect(assertT2ReleaseSnapshot(exactAfter, snapshotAfter).passed).toBe(true);
