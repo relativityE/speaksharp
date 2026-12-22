@@ -13,7 +13,7 @@ const {readbackContract}=require('../../harness/draft-adapters/durable-save-orac
 const servedSha='a'.repeat(40), sourceSha='b'.repeat(40);
 const occurrence={repo:'relativityE/speaksharp',workflow:'.github/workflows/nightly-node.yml',name:'schedule',
     ref:'refs/heads/main',refProtected:true,attempt:1,runId:'129',slot:'2026-12-11T03:00:00Z',sha:sourceSha};
-async function fixture(t,id,approved=true,boundOccurrence=occurrence,manualGemini=false,fallbackGrant=null){
+async function fixture(t,id,approved=true,boundOccurrence=occurrence,manualGemini=false){
     const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coaching-browser-'));
     t.after(()=>fs.rm(dir,{recursive:true,force:true}));
     const cwd=await fs.mkdtemp(path.join(dir,'checkout-'));
@@ -24,7 +24,7 @@ async function fixture(t,id,approved=true,boundOccurrence=occurrence,manualGemin
     const calls=[];
     const jobEnv={PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+readbackContract.host,
         SUPABASE_SERVICE_ROLE_KEY:'not-real',LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid',OTHER_SECRET:'should-not-print'};
-    const port=makeCoachingBrowserPort({cwd,jobEnv,occurrence:boundOccurrence,clock:()=>1760000000000,readServedSha:async()=>servedSha,fallbackGrant,
+    const port=makeCoachingBrowserPort({cwd,jobEnv,occurrence:boundOccurrence,clock:()=>1760000000000,readServedSha:async()=>servedSha,
         verifyGrant:async()=>approved,launch:async ({args,env,timeout})=>{
             const record=env.RWT_J1D_RUNNER_ADMISSION?JSON.parse(await fs.readFile(env.RWT_J1D_RUNNER_ADMISSION,'utf8')):null;
             calls.push({args,env,timeout,record});
@@ -82,23 +82,4 @@ test('unreviewed launch gets no account; J3.a cannot inherit a Claude grant or J
     assert.equal((await f.port(f)).executed,true);
     assert.equal(f.calls[0].env.RWT_CLAUDE_GRANT,undefined);
     assert.equal(f.calls[0].record,null);
-});
-
-// Layout A (Sam's go 12-22): the bound J3.a fallback grant reaches the J3.a spec alone, beside the Gemini route; never a pin.
-test('J3.a alone carries its bound Claude fallback grant to the spec; any other leg refuses one before launch',async t=>{
-    const grant='0b6f3c2e-1d4a-4c8b-9e7f-2a5d8c1b3e4f';
-    const f=await fixture(t,'J3.a',true,occurrence,false,grant);
-    assert.equal(f.plan.provider,'gemini');
-    assert.equal((await f.port(f)).executed,true);
-    assert.equal(f.calls[0].env.RWT_CLAUDE_FALLBACK_GRANT,grant);
-    assert.equal(f.calls[0].env.RWT_CLAUDE_GRANT,undefined,'Gemini stays first: no Claude pin');
-    const none=await fixture(t,'J3.a');
-    await none.port(none);
-    assert.equal(none.calls[0].env.RWT_CLAUDE_FALLBACK_GRANT,undefined);
-    for(const id of ['J1','J3.b']){
-        const other=await fixture(t,id,true,occurrence,false,grant);
-        const r=await other.port(other);
-        assert.deepEqual([r.executed,r.reason],[false,'coaching-port-fallback-grant-unverified'],id);
-        assert.equal(other.calls.length,0,id);
-    }
 });

@@ -306,7 +306,6 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
       POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
-      NIGHTLY_J3A_CLAUDE_FALLBACK_GRANT: ${{ secrets.NIGHTLY_J3A_CLAUDE_FALLBACK_GRANT }}
 
   coaching-j3-b:
     if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.b') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.a') || needs.coaching-j3-a.outputs.next_safe == 'true') }}

@@ -43,16 +43,10 @@ function verifyStandingAdditionalWindow({ occurrence, servedSha, bytes, digest }
         const manualGemini=manual&&grants?.['J1.b']===null&&grants?.['J3.b']===null;
         if (!manualGemini&&(!DIGEST.test(grants?.['J1.b'] ?? '') || !DIGEST.test(grants?.['J3.b'] ?? '')))
             return no('standing-provider-review-unavailable');
-        // Layout A (PO 12-22; Sam's go 01:22Z): the J3.a Claude fallback grant's digest, when reviewed. Optional: a scope
-        // without it has no fallback grant, so any Claude answer on J3.a fails its budget row (rwtCoachingCollector.ts).
-        const fallback = policy.claudeFallbackDigests;
-        if (fallback !== undefined && !(fallback && typeof fallback === 'object' && Object.keys(fallback).length === 1 &&
-            (fallback['J3.a'] === null || DIGEST.test(fallback['J3.a'] ?? '')))) return no('standing-review-scope-mismatch');
         const exact = { schema: 'nightly-additional-standing/v2',
             orchestrationSha: occurrence.sha, servedSha, firstSlot: policy.firstSlot, lastSlot: policy.lastSlot,
             maximumSlots: policy.maximumSlots,
             claudeGrantDigests: { 'J1.b': grants['J1.b'], 'J3.b': grants['J3.b'] },
-            ...(fallback === undefined ? {} : { claudeFallbackDigests: { 'J3.a': fallback['J3.a'] } }),
             recoveryScope: 'first-attempt-exact-nightly-main',
             trialExpiry: { maxOwnedAccounts: 1, maxExpiryWrites: 1, maxSaveRefusalProbes: 1, maxCoachingProbes: 1 },
             sandbox: { mode: 'stripe-test-mode', lanes: ['conversion','account_deletion','paid_account_kept','weekly-billing'],

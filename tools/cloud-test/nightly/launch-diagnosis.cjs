@@ -9,7 +9,7 @@ const LAUNCH_REASONS=new Set([
     'run-owned-browser-input-unverified','run-owned-browser-process-tree-unverified','run-owned-browser-receipt-set-mismatch',
     'run-owned-browser-receipt-unreadable','run-owned-browser-receipt-unverified','run-owned-browser-reservation-refused',
     'run-owned-browser-serving-drift','run-owned-coaching-boundary-unverified',
-    'coaching-port-clock-invalid','coaching-port-email-domain-invalid','coaching-port-grant-unverified','coaching-port-fallback-grant-unverified',
+    'coaching-port-clock-invalid','coaching-port-email-domain-invalid','coaching-port-grant-unverified',
     'coaching-port-plan-unverified','coaching-port-runner-temp-invalid',
     'j8-checkout-not-fresh','j8-checkout-unreadable','j8-interrupted-run-recovery-not-verified','j8-parent-process-not-proven-drained','j8-parent-result-missing',
     'j8-parent-runtime-unreadable','j8-parent-summary-unverified','j8-private-directory-unverified',
