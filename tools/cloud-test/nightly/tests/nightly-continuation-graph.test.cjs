@@ -133,39 +133,133 @@ function guardFailures(nodeText, readChild = read) {
     return failures;
 }
 
-/** Run order: each chained leg needs exactly the legs before it (first leg, then the chain), so one serial path. */
-function chainOrder(jobs) {
-    const legs = chainedLegs(jobs).sort((a, b) => a.earlier.length - b.earlier.length);
-    return legs.length ? [...legs[0].earlier.slice(0, 1), ...legs.map(l => l.name)] : [];
+// ---- Layout A (PO 12-22 00:33Z, Sam's go 01:22Z): J1 → J1.e, then three lanes side by side, then J6 alone ----
+// Written out here, not read from nightly-job-gates.cjs, so an edit to either the table or the workflow that changes the
+// reviewed layout fails CI.
+const LAYOUT_A = Object.freeze({
+    prefix: ['coaching-j1', 'trial-j1-e'],
+    lanes: {
+        coaching: ['coaching-j3-a', 'coaching-j3-b', 'coaching-j8'],
+        ordinary: ['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c',
+            'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c'],
+        stripe: ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a'],
+    },
+    last: 'ordinary-j6',
+});
+const STRIPE_CHILD = 'billing-local-stack-journey.yml';
+const STRIPE_GROUP = 'stripe-commercial-lifecycle';
+const laneJobs = () => Object.values(LAYOUT_A.lanes).flat();
+const legJobs = jobs => Object.keys(jobs).filter(n => !NOT_LEGS.has(n) && selfLeg(jobs[n].if));
+const earlierOf = (jobs, name) => (jobs[name]?.needs ?? []).filter(n => n !== ISSUER);
+
+/** Every way the real graph can leave layout A. Empty means it is layout A, with the Stripe lane inside its group. */
+function layoutFailures(nodeText, readChild = read) {
+    const jobs = jobsOf(nodeText);
+    const f = [];
+    const placed = [...LAYOUT_A.prefix, ...laneJobs(), LAYOUT_A.last];
+    const legs = legJobs(jobs);
+    for (const n of placed) if (!legs.includes(n)) f.push(`dropped: ${n}`);
+    for (const n of legs) if (!placed.includes(n)) f.push(`unplaced: ${n}`);
+    const same = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+    LAYOUT_A.prefix.forEach((n, i) => {
+        if (jobs[n] && !same(earlierOf(jobs, n), LAYOUT_A.prefix.slice(0, i))) f.push(`${n}: prefix order`);
+    });
+    for (const [lane, list] of Object.entries(LAYOUT_A.lanes)) list.forEach((n, i) => {
+        if (!jobs[n]) return;
+        const got = earlierOf(jobs, n);
+        for (const p of LAYOUT_A.prefix) if (!got.includes(p)) f.push(`${n}: must wait on ${p}`);
+        for (const p of list.slice(0, i)) if (!got.includes(p)) f.push(`${n}: ${lane} lane order (must wait on ${p})`);
+        for (const p of got) if (!LAYOUT_A.prefix.includes(p) && !list.slice(0, i).includes(p))
+            f.push(`${n}: waits on ${p} outside its ${lane} lane`);
+    });
+    const j6 = earlierOf(jobs, LAYOUT_A.last);
+    if (jobs[LAYOUT_A.last]) for (const n of [...LAYOUT_A.prefix, ...laneJobs()]) if (!j6.includes(n)) f.push(`${LAYOUT_A.last}: overlaps ${n}`);
+    for (const n of legs) if (n !== LAYOUT_A.last && earlierOf(jobs, n).includes(LAYOUT_A.last)) f.push(`${n}: waits on ${LAYOUT_A.last}`);
+    // The Stripe lane is exactly the jobs that call the local-stack workflow, and that workflow keeps its one group.
+    for (const n of legs) {
+        const stripe = path.basename(jobs[n].uses ?? '') === STRIPE_CHILD;
+        if (stripe !== LAYOUT_A.lanes.stripe.includes(n)) f.push(`${n}: ${stripe ? 'calls the Stripe workflow outside' : 'is in the Stripe lane without'} the Stripe lane`);
+    }
+    const child = readChild(STRIPE_CHILD);
+    if (!new RegExp(`^concurrency:\\n(?:  #[^\\n]*\\n)*  group: ${STRIPE_GROUP}\\n  cancel-in-progress: false\\n`, 'm').test(child))
+        f.push(`stripe lane: ${STRIPE_CHILD} must stay in concurrency group ${STRIPE_GROUP} with cancel-in-progress false`);
+    return f;
+}
+
+/** A run order GitHub could use: every job after all it needs (Kahn's order, file order breaking ties). */
+function runOrder(jobs) {
+    const legs = legJobs(jobs);
+    const done = new Set([ISSUER]);
+    const order = [];
+    while (order.length < legs.length) {
+        const next = legs.find(n => !done.has(n) && jobs[n].needs.every(x => done.has(x) || !legs.includes(x) && x !== ISSUER));
+        assert.ok(next, 'the leg graph has a cycle or an unknown need');
+        done.add(next); order.push(next);
+    }
+    return order;
 }
 
 test('every chained nightly leg is gated on its predecessor\'s next_safe proof, with no success bypass', () => {
     assert.deepEqual(guardFailures(read('nightly-node.yml')), []);
 });
 
-test('the chain is the full serial order from J1 to J9.a (no leg left unchained or dropped)', () => {
+test('the graph is layout A: J1 → J1.e, three lanes in their order, J6 alone after every leg, Stripe lane in its group', () => {
+    assert.deepEqual(layoutFailures(read('nightly-node.yml')), []);
     const jobs = jobsOf(read('nightly-node.yml'));
-    const legs = chainedLegs(jobs);
-    const order = chainOrder(jobs);
-    assert.equal(order[0], 'coaching-j1');
-    assert.equal(order.at(-1), 'sandbox-j9-a');
-    assert.equal(order.length, legs.length + 1, 'every chained leg is on the single serial path');
-    for (const l of legs) assert.deepEqual(l.earlier, order.slice(0, order.indexOf(l.name)), `${l.name} needs every earlier leg`);
     // Every leg (the first included) is selected by its own plan leg, and each leg job has a distinct one.
-    const self = order.map(n => selfLeg(jobs[n].if));
-    assert.ok(self.every(Boolean), self.join(','));
+    const self = legJobs(jobs).map(n => selfLeg(jobs[n].if));
+    assert.equal(self.length, 17);
     assert.equal(new Set(self).size, self.length);
+    // The table the workflow is generated from is the same layout.
+    const { LAYOUT } = require('../nightly-job-gates.cjs');
+    assert.deepEqual(JSON.parse(JSON.stringify(LAYOUT)), JSON.parse(JSON.stringify(LAYOUT_A)));
+});
+
+test('negative controls: J6 overlapping a leg, a dropped leg, a lane out of order, a lost J1.e wait, a cross-lane wait and a Stripe job outside its group are all rejected', () => {
+    const text = read('nightly-node.yml');
+    // Several jobs share an identical needs line, so edit the one inside the named job's own block.
+    const editNeeds = (job, edit) => {
+        const at = text.indexOf(`\n  ${job}:\n`);
+        assert.ok(at >= 0, job);
+        const line = text.slice(at).split('\n').find(l => l.startsWith('    needs: ['));
+        assert.ok(line, job);
+        const pos = text.indexOf(line, at);
+        return text.slice(0, pos) + edit(line) + text.slice(pos + line.length);
+    };
+    const drop = (job, need) => editNeeds(job, l => { assert.ok(l.includes(`, ${need}`), `${job} needs ${need}`); return l.replace(`, ${need}`, ''); });
+    const add = (job, need) => editNeeds(job, l => l.replace(/\]$/, `, ${need}]`));
+    const has = (t, s, child) => layoutFailures(t, child).some(x => x.includes(s));
+    assert.ok(has(drop('ordinary-j6', 'coaching-j8'), 'ordinary-j6: overlaps coaching-j8'));
+    assert.ok(has(drop('ordinary-j6', 'sandbox-j9-a'), 'ordinary-j6: overlaps sandbox-j9-a'));
+    assert.ok(has(add('ordinary-j7-c', 'ordinary-j6'), 'ordinary-j7-c: waits on ordinary-j6'));
+    const j8 = text.indexOf('\n  coaching-j8:\n');
+    const afterJ8 = text.indexOf('\n  sandbox-j9-a:\n');
+    assert.ok(j8 > 0 && afterJ8 > j8);
+    assert.ok(has(text.slice(0, j8) + text.slice(afterJ8), 'dropped: coaching-j8'));
+    assert.ok(has(drop('coaching-j3-b', 'coaching-j3-a'), 'coaching-j3-b: coaching lane order (must wait on coaching-j3-a)'));
+    assert.ok(has(drop('ordinary-j7-a', 'ordinary-j5-c'), 'ordinary-j7-a: ordinary lane order'));
+    assert.ok(has(drop('sandbox-j9-a', 'sandbox-j2'), 'sandbox-j9-a: stripe lane order'));
+    assert.ok(has(drop('sandbox-deletion', 'trial-j1-e'), 'sandbox-deletion: must wait on trial-j1-e'));
+    assert.ok(has(drop('coaching-j3-a', 'trial-j1-e'), 'coaching-j3-a: must wait on trial-j1-e'));
+    assert.ok(has(add('coaching-j3-a', 'ordinary-j4-a'), 'coaching-j3-a: waits on ordinary-j4-a outside its coaching lane'));
+    const child = read(STRIPE_CHILD);
+    assert.ok(has(text, 'concurrency group', () => child.replace(`group: ${STRIPE_GROUP}`, 'group: some-other-group')));
+    assert.ok(has(text, 'concurrency group', () => child.replace('cancel-in-progress: false', 'cancel-in-progress: true')));
+    const j4 = text.indexOf('\n  ordinary-j4-a:\n');
+    const j4uses = text.slice(j4).split('\n').find(l => l.startsWith('    uses: '));
+    const moved = text.slice(0, j4) + text.slice(j4).replace(j4uses, `    uses: ./.github/workflows/${STRIPE_CHILD}`);
+    assert.ok(has(moved, 'ordinary-j4-a: calls the Stripe workflow outside the Stripe lane'));
 });
 
 test('negative control: dropping one earlier job from a gate, or using another job\'s leg, is rejected', () => {
     const text = read('nightly-node.yml');
-    const term = "(!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.b') || needs.coaching-j3-b.outputs.next_safe == 'true')";
-    const line = text.split('\n').find(l => l.startsWith('    if: ') && l.includes("'J4.a') && "));
+    const term = "(!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.a') || needs.coaching-j3-a.outputs.next_safe == 'true')";
+    const line = text.split('\n').find(l => l.startsWith('    if: ') && l.includes("'J3.b') && "));
     assert.ok(line && line.includes(term));
     const dropped = text.replace(line, line.replace(` && ${term}`, ''));
-    assert.ok(guardFailures(dropped).some(x => x.includes("ordinary-j4-a: must require needs.coaching-j3-b.outputs.next_safe == 'true'")));
-    const wrongLeg = text.replace(line, line.replace(term, term.replace("'J3.b'", "'J9.a'")));
-    assert.ok(guardFailures(wrongLeg).some(x => x.includes("must use coaching-j3-b's own leg")));
+    assert.ok(guardFailures(dropped).some(x => x.includes("coaching-j3-b: must require needs.coaching-j3-a.outputs.next_safe == 'true'")));
+    const wrongLeg = text.replace(line, line.replace(term, term.replace("'J3.a'", "'J9.a'")));
+    assert.ok(guardFailures(wrongLeg).some(x => x.includes("must use coaching-j3-a's own leg")));
     const extraOr = text.replace(line, line.replace(term, `${term} || needs.reviewed-browser-issuer.outputs.admitted == 'true'`));
     assert.ok(guardFailures(extraOr).some(x => x.includes('bypass')));
 });
@@ -273,15 +367,15 @@ function bindingFor(name) {
 
 /** Run the chain: each executed leg's next_safe comes from the real shared proof over its disposition. */
 const ALL_PLAN_LEGS = [...require('../schedule-node-contract.cjs').REQUIRED];
-function simulate(j1Disposition, { cancelled = false, planLegs = ALL_PLAN_LEGS } = {}) {
+function simulate(j1Disposition, { cancelled = false, planLegs = ALL_PLAN_LEGS, unproven = {} } = {}) {
     const jobs = jobsOf(read('nightly-node.yml'));
-    const order = chainOrder(jobs);
+    const order = runOrder(jobs);
     const outputs = { [ISSUER]: { admitted: 'true', run_mode: 'full-once', plan_legs: JSON.stringify(planLegs) } };
     const ran = [];
     for (const name of order) {
         if (!evaluate(jobs[name].if, { cancelled, inputs: { mode: 'full-once' }, outputs })) continue;
         ran.push(name);
-        const disposition = name === 'coaching-j1' ? j1Disposition : cleanFailure(name);
+        const disposition = name === 'coaching-j1' ? j1Disposition : unproven[name] ?? cleanFailure(name);
         const proof = legProof({ kind: kindOf(name), binding: bindingFor(name), testStep: 'failure',
             bytes: Buffer.from(JSON.stringify(disposition)) });
         outputs[name] = { next_safe: proof.nextSafe ? 'true' : 'false' };
@@ -293,6 +387,7 @@ test('end-to-end: J1 fails but proves cleanup → J1.e and every later leg still
     const { order, ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
         binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD', 'J1.d': 'HOLD' } });
     assert.deepEqual(ran, order);
+    assert.equal(ran.length, 17);
     assert.equal(ran[1], 'trial-j1-e');
 });
 
@@ -313,6 +408,28 @@ test('end-to-end, subset plan: J1 unproven stops a selected later leg; with J1 u
     assert.deepEqual(withJ1.ran, ['coaching-j1']);
     const j4Only = simulate(unproven, { planLegs: ['J4.a'] });
     assert.deepEqual(j4Only.ran, ['ordinary-j4-a'], 'an unselected job never runs and never gates');
+});
+
+test('end-to-end: an ordinary leg that leaves cleanup unproven stops the rest of its lane and J6; the other lanes finish', () => {
+    // Real legProof over a disposition with no cleanup proof: the ordinary child's own receipt says nothing was verified.
+    const bad = { qualification: 'nightly-only', admitted: true, executed: true, cleanup: 'unverified',
+        identity: { ...BIND, dispatchId: 'J5.b' }, legs: { 'J5.b': 'FAIL' } };
+    assert.equal(legProof({ kind: 'ordinary', binding: bindingFor('ordinary-j5-b'), testStep: 'failure',
+        bytes: Buffer.from(JSON.stringify(bad)) }).nextSafe, false, 'the fixture really is unsafe');
+    const { ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
+        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } },
+        { unproven: { 'ordinary-j5-b': bad } });
+    const stopped = ['ordinary-j5-c', 'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c', 'ordinary-j6'];
+    for (const n of stopped) assert.ok(!ran.includes(n), n);
+    for (const n of [...LAYOUT_A.lanes.coaching, ...LAYOUT_A.lanes.stripe, 'ordinary-j5-b']) assert.ok(ran.includes(n), n);
+});
+
+test('run order: J6 runs after every other leg; each lane keeps its own order', () => {
+    const { ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
+        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } });
+    assert.equal(ran.at(-1), 'ordinary-j6');
+    assert.deepEqual(ran.slice(0, 2), LAYOUT_A.prefix);
+    for (const list of Object.values(LAYOUT_A.lanes)) assert.deepEqual(ran.filter(n => list.includes(n)), list);
 });
 
 test('end-to-end: a cancelled run starts no further leg', () => {
@@ -358,4 +475,4 @@ test('negative control: an OR in a successor condition or in the output mapping 
     assert.ok(f.some(x => x.includes('no OR')));
 });
 
-module.exports = { jobsOf, callOutputsOf, guardFailures };
+module.exports = { jobsOf, callOutputsOf, guardFailures, layoutFailures };
