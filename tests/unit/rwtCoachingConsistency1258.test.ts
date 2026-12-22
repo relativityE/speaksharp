@@ -127,6 +127,19 @@ describe('guards — the journeys write every R4 row, and a provider outage sett
         }
         expect(src('tests/live/helpers/rwtFocusPointsJourney.ts')).toContain('coaching.openPoints = { labels: points, statuses: firstTakeRail };');
     });
+    it('J1.b (Codex P2 on #2282): the differs row awards PASS only after both captured takes pass their own coaching contract', () => {
+        const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
+        const at = spec.indexOf('const differ = contractFail');
+        expect(at).toBeGreaterThan(0);
+        // The contract is computed from C's capture and B's capture, and gates the pace verdict: a FAIL first, then C unproven HOLD.
+        expect(spec).toContain("coachingTakeContractVerdict(c.take, releaseSha)");
+        expect(spec).toContain('const cContract = contractOf(repeatCaptured);');
+        expect(spec).toContain('const bContract = contractOf(coachingCapture.get(interruptedId));');
+        const gate = spec.slice(at, spec.indexOf("pace.verdict === 'PASS'", at));
+        expect(gate).toContain('contractFail');
+        expect(gate).toContain("cContract.verdict !== 'PASS'");
+        expect(spec.slice(spec.indexOf('const contractFail'), at)).toContain("cContract.verdict === 'FAIL' || bContract.verdict === 'FAIL'");
+    });
     it('the Open Mic outage scope lists its R4 rows as provider-dependent', () => {
         const acceptance = src('tests/live/helpers/rwtAcceptance.ts');
         expect(acceptance).toContain("'coaching within the character ceiling', 'coaching consistent with saved fillers', 'coaching differs between takes',\n            ...COACHING_DEPENDENT_ANALYTICS_ROWS,");

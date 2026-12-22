@@ -58,7 +58,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtTwoPlaces.ts','tests/unit/rwtTwoPlaces.test.ts',["sameBrowserRefusedVerdict","displacedFenceVerdict"]],
   ['tests/live/helpers/rwtAbandonTakeover.ts','tests/unit/rwtAbandonTakeover1258.test.ts',["pressPrivateStartForLease","releasedVerdict","answerLeaveDialog","leavePromptVerdict","returnStartVerdict","classifyRecoveryClaim","newRowsSince","priorTakeSaved","leftTakeSavedOnce","leftTakeSavedVerdict","recoveryNoticeVerdict","nextTakeOnlyItselfVerdict","modelWorkBeforeRefusal","secondTabBlockedVerdict","leaseRefusalWindowVerdict","takeOverVerdict","noCloudVerdict","takeOverRowsVerdict"]],
   // J1.b D2 (PO 2026-12-20): retention succession and the repeat's audio source, through one unit consumer.
-  ['tests/live/helpers/rwtRetentionSuccession.ts','tests/unit/rwtRetentionSuccession.test.ts',["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict"]],
+  ['tests/live/helpers/rwtRetentionSuccession.ts','tests/unit/rwtRetentionSuccession.test.ts',["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict","paceChangeVerdict","savedEndingHeard"]],
   ['tests/live/helpers/rwtRepeatMicSource.ts','tests/unit/rwtRetentionSuccession.test.ts',["armRepeatMicSource","disarmRepeatMicSource","repeatAudioOf"]],
   // J3.b (Sam): the interrupted repeat's coaching request origin and its own unit consumer.
   ['tests/live/helpers/rwtInterruptedCoachingOrigin.ts','tests/unit/rwtInterruptedCoachingOrigin.test.ts',["interruptedCoachingRequestOrigin"]],

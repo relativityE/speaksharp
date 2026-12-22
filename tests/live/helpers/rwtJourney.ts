@@ -132,7 +132,8 @@ const COACHING_PHRASE_TARGET_WORDS = 10;
 /** #1258 (Codex r4188372867): the target is ABOUT 8-10 words; a shorter phrase is not within it. */
 const COACHING_PHRASE_TARGET_MIN_WORDS = 8;
 
-export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts' | 'open_mic_repeat_tts';
+export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts' | 'open_mic_repeat_tts'
+    | 'open_mic_save_fast_tts' | 'open_mic_repeat_slow_tts';
 
 const FIXTURE_DIR = fileURLToPath(new URL('../../fixtures/rwt/', import.meta.url));
 const MANIFEST = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'rwt-fixtures.manifest.json'), 'utf8')) as {
@@ -2024,6 +2025,9 @@ export async function practiceAgainEvidence(
         /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. PO
          *  12-20: the repeat keeps recording until the check settles, never past `closesAt` (45 s). Awaited after the Stop, on every path. */
         duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number; saveTakeStoppedAt: number | null }) => Promise<void>;
+        /** PO 2026-12-22 (J1.b pace proof): the repeat's own recording cap (default REPEAT_HOLD_MAX_MS). The side check's
+         *  `closesAt` stays at REPEAT_HOLD_MAX_MS, so the save take's claim window is unchanged; only the repeat records longer. */
+        repeatHoldMaxMs?: number;
         /** #2055 (J3.b): open the Analytics detail in the caller's admitted document (router move, no new document). false:
          *  the detail did not open there, and the take is never started. Default (every other caller): unchanged `page.goto`. */
         openDetail?: (route: string) => Promise<boolean> } = {},
@@ -2172,7 +2176,7 @@ export async function practiceAgainEvidence(
         : Promise.resolve();
     try {
         // J1 option B: the hold clicks the validated recorder's own Stop itself; a failed hold still stops whatever is recording.
-        const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt, () => checking) : null;
+        const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt, () => checking, opts.repeatHoldMaxMs) : null;
         ev.saveHold = held?.hold ?? null;
         if (ev.saveHold && !ev.saveHold.ok) ev.reason = ev.saveHold.reason;
         try {

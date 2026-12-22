@@ -9,6 +9,7 @@ import {
   buildRwtCoachingEvidenceArtifact,
   canonicalSuggestionSha256,
   coachingContract,
+  coachingTakeContractVerdict,
   coachingSessionBindingSha256,
   evaluateCoachingPromptBinding,
   recomputeCoachingPromptSha256,
@@ -86,11 +87,11 @@ const take = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingT
     renderedSuggestions: { ...phrase },
   });
 };
-/** J1's Practice-again take plays its own pinned Open Mic repeat recording (#2262). */
+/** J1's Practice-again take plays its own pinned Open Mic repeat recording (#2262; the ~0.85x slower copy since PO 2026-12-22). */
 const repeat = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingTakeEvidence => {
   const value = take(suffix, source);
-  value.fixtureName = 'open_mic_repeat_tts';
-  value.fixtureSha256 = manifest.fixtures.open_mic_repeat_tts.sha256;
+  value.fixtureName = 'open_mic_repeat_slow_tts';
+  value.fixtureSha256 = manifest.fixtures.open_mic_repeat_slow_tts.sha256;
   value.runOwnedBinding.fixtureSha256 = value.fixtureSha256;
   return value;
 };
@@ -202,8 +203,8 @@ describe('RWT restricted synthetic coaching evidence', () => {
   it('binds the J1 repeat take to its own pinned Open Mic repeat recording, and still refuses other pairings', () => {
     const release = 'a'.repeat(40);
     const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: release, firstTake: take('1'), repeatTake: repeat('2') });
-    expect(artifact).toMatchObject({ repeatFixture: { name: 'open_mic_repeat_tts', sha256: manifest.fixtures.open_mic_repeat_tts.sha256 } });
-    expect(artifact.repeatTake.fixtureName).toBe('open_mic_repeat_tts');
+    expect(artifact).toMatchObject({ repeatFixture: { name: 'open_mic_repeat_slow_tts', sha256: manifest.fixtures.open_mic_repeat_slow_tts.sha256 } });
+    expect(artifact.repeatTake.fixtureName).toBe('open_mic_repeat_slow_tts');
     // The first recording replayed as the repeat (the pairing #2262 replaced) is a wrong repeat fixture.
     expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release, firstTake: take('1'), repeatTake: take('2') }))
       .toThrow(/first and repeat take identities are inconsistent/);
@@ -672,4 +673,25 @@ it('accepts the selected Gemini 4 in the deployed-live runner and rejects differ
     response.observed_model = firstTake.authorityReceipt.model = 'gemini-4-hydrogen';
     response.configured_model = 'gemini-4-neon';
     expect(buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake }).firstTake.promptBinding.verdict).toBe('FAIL');
+});
+
+describe('coachingTakeContractVerdict (J1.b pace proof, Codex P2 on #2282): one take passes only its full contract', () => {
+  const release = 'a'.repeat(40);
+  it('PASS for a take whose saved pair, identity and generation binding are proven', () => {
+    expect(coachingTakeContractVerdict(repeat('2'), release)).toEqual({ verdict: 'PASS', reason: 'take-contract-proven' });
+  });
+  it('NEGATIVE: rendered coaching that disagrees with the saved authority pair FAILs (never a PASS on string compare)', () => {
+    const wrongRender = repeat('2');
+    wrongRender.renderedSuggestions.what_worked = 'Different text appeared in the card.';
+    expect(coachingTakeContractVerdict(wrongRender, release)).toEqual({ verdict: 'FAIL', reason: 'take-contract-failed' });
+  });
+  it('NEGATIVE: a changed saved input FAILs its generation binding; an unavailable receipt HOLDs', () => {
+    const changed = repeat('2');
+    changed.transcript = 'A substituted transcript with matching fake readback.';
+    changed.savedInputReadback.transcript = changed.transcript;
+    expect(coachingTakeContractVerdict(changed, release).verdict).toBe('FAIL');
+    const unproven = repeat('2');
+    unproven.promptGenerationReceipt = null as never;
+    expect(coachingTakeContractVerdict(unproven, release)).toEqual({ verdict: 'HOLD', reason: 'prompt-binding-unproven' });
+  });
 });
