@@ -333,3 +333,46 @@ export class StateSampler {
     }
     settled(): Promise<void> { return this.chain; }
 }
+
+/**
+ * J7.d (Sam's re-signup check, Dec 22): a deleted account cannot be reused to restart the trial. The original trial's start and
+ * expiry are read BEFORE deletion; after a verified deletion the same address signs up again (a new user id), and the new
+ * account must carry exactly those two timestamps, own no session (with or without coaching) and inherit none of the old
+ * account's, while the old password is refused and the new one accepted. Nothing is seeded: the timestamps come from the real
+ * signup trigger. Fixed reason words only; never a timestamp, address or id.
+ */
+export interface ReuseFacts {
+    /** The original account's trial, read before deletion; null when unreadable. */
+    before: { startedAtMs: number; expiresAtMs: number } | null;
+    /** The re-signup account's trial, read after it was created; null when unreadable. */
+    after: { startedAtMs: number; expiresAtMs: number } | null;
+    /** The re-signup produced a user id, and it is not the deleted one. */
+    newUserId: 'distinct' | 'same' | 'none';
+    /** Session rows (coaching lives on them) still owned by the deleted id, and owned by the new id; null when unread. */
+    oldSessions: number | null;
+    newSessions: number | null;
+    oldPasswordSignIn: SignInOutcome;
+    newPasswordSignIn: SignInOutcome;
+    /** The re-signup account's own cleanup, verified absent afterwards. */
+    cleanup: 'deleted' | 'residue' | 'failed' | 'not_run';
+}
+export type ReuseVerdict = { verdict: 'PASS' | 'FAIL' | 'HOLD'; reasons: string[] };
+export function reuseVerdict(f: ReuseFacts): ReuseVerdict {
+    const fail: string[] = [];
+    const hold: string[] = [];
+    if (!f.before) hold.push('trial_before_unread');
+    if (f.newUserId === 'none') hold.push('resignup_not_created');
+    else if (f.newUserId === 'same') fail.push('resignup_reused_deleted_id');
+    if (!f.after) { if (f.newUserId === 'distinct') hold.push('trial_after_unread'); }
+    if (f.before && f.after) {
+        if (f.after.startedAtMs !== f.before.startedAtMs) fail.push('trial_start_changed');
+        if (f.after.expiresAtMs !== f.before.expiresAtMs) fail.push('trial_expiry_changed');
+    }
+    if (f.oldSessions === null) hold.push('old_sessions_unread'); else if (f.oldSessions !== 0) fail.push('old_sessions_remain');
+    if (f.newSessions === null) hold.push('new_sessions_unread'); else if (f.newSessions !== 0) fail.push('new_account_inherited_sessions');
+    if (f.oldPasswordSignIn === 'accepted') fail.push('old_login_accepted'); else if (f.oldPasswordSignIn !== 'refused') hold.push('old_login_unread');
+    if (f.newPasswordSignIn === 'refused') fail.push('new_login_refused'); else if (f.newPasswordSignIn !== 'accepted') hold.push('new_login_unread');
+    if (f.cleanup === 'residue' || f.cleanup === 'failed') fail.push('resignup_cleanup_unverified');
+    else if (f.cleanup !== 'deleted') hold.push('resignup_cleanup_not_run');
+    return fail.length > 0 ? { verdict: 'FAIL', reasons: [...fail, ...hold] } : hold.length > 0 ? { verdict: 'HOLD', reasons: hold } : { verdict: 'PASS', reasons: [] };
+}

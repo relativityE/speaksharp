@@ -2,7 +2,9 @@
  * J1.f and J7.d on the DISPOSABLE billing local stack (protected billing-local-stack-journey, journey `account_deletion`): a real
  * person's deletion, end to end, from each entry point, on its own fresh account.
  *   J1.f: an account whose trial already ended meets the payment wall and opens "Delete account" there.
- *   J7.d: an account on an open trial opens "Delete account" from the Account page.
+ *   J7.d: an account on an open trial opens "Delete account" from the Account page. After the deletion is verified, the same
+ *         address signs up again (Sam's re-signup check): the new account keeps the original trial's exact start and expiry,
+ *         owns and inherits no session, the old password is refused and the new one accepted (reuseCheck / reuseVerdict).
  * Each: request the emailed verification link → open it from the stack's own Mailpit → confirm → (readiness, then completion when
  * the request is pending) → the page's terminal message. Then, READ-ONLY and before anything else: the closure attempt's phase,
  * whether the Auth user still exists, the shipped residue check (verify_account_closure_residue), every record type still tied
@@ -21,7 +23,7 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
-import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
+import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, reuseVerdict, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type ReuseFacts, type ReuseVerdict, type SignInOutcome } from './accountDeletionJourney';
 import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
@@ -249,6 +251,9 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     let beforeReplayExpiry: RetainedData | null = null;
     let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
     let oldAccess = { readDenied: false, recordingDenied: false };
+    // J7.d: the original trial, read before anything can change it (the real signup trigger wrote it; nothing is seeded).
+    const trialBefore = leg === 'J7.d' ? await readTrial(admin, account.uid) : null;
+    let reuse: ReuseVerdict | null = null;
     try {
         verifyExistingTab = await openExistingTab(admin, account);
         if (leg === 'J1.f') {
@@ -303,6 +308,9 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
             beforeReplayExpiry = facts.retainedData;
             facts.retainedData = expireDisposableReplay(account.uid, account.email);
         }
+        // J7.d, only after a verified deletion and after every read above: the same address signs up again.
+        if (leg === 'J7.d' && facts.authUser === 'absent' && facts.terminal === 'deleted')
+            reuse = await reuseCheck(admin, account, trialBefore).catch(() => ({ verdict: 'HOLD' as const, reasons: ['resignup_check_threw'] }));
         // Only now: the fallback, recorded, never a pass.
         if (facts.authUser !== 'absent') {
             try {
@@ -321,6 +329,8 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         // Each leg's own scorer record, on disk: the combined receipt is rebuilt from these even after a worker restart.
         if (scorerLeaks.length === 0) writeFileSync(join(OUT, `${leg === 'J1.f' ? 'j1f' : 'j7d'}-deletion-scorer.json`), scorerText, { mode: 0o600 });
         await test.info().attach('account-deletion-leg.json', { body: leaks.length === 0 ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
+        // Fixed words only (verdict and reason codes): never a timestamp, address or id.
+        if (reuse) await test.info().attach('account-reuse-check.json', { body: JSON.stringify(reuse), contentType: 'application/json' });
         expect([...leaks, ...scorerLeaks], 'the receipts carry no address, id, secret, token or link').toEqual([]);
     }
     // Both real entry points use these same post-completion proofs. Do not
@@ -335,7 +345,55 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         expect(beforeReplayExpiry.records.find((r) => r.type === 'public.account_completion_coverage.user_id')?.count ?? 0,
             'consumed coverage is already removed before expiry').toBe(0);
     }
-    return facts;
+    return { facts, reuse };
+}
+
+/** The account's own trial, from its profile row (written by the real signup trigger); null when unreadable. Never logged. */
+async function readTrial(admin: SupabaseClient, uid: string): Promise<{ startedAtMs: number; expiresAtMs: number } | null> {
+    const { data, error } = await admin.from('user_profiles').select('trial_started_at,trial_expires_at').eq('id', uid).maybeSingle();
+    if (error || !data) return null;
+    const startedAtMs = Date.parse(String(data.trial_started_at ?? ''));
+    const expiresAtMs = Date.parse(String(data.trial_expires_at ?? ''));
+    return Number.isFinite(startedAtMs) && Number.isFinite(expiresAtMs) ? { startedAtMs, expiresAtMs } : null;
+}
+
+/** Session rows (coaching lives on them) owned by `uid`; null when unread. */
+async function sessionRows(admin: SupabaseClient, uid: string): Promise<number | null> {
+    const { count, error } = await admin.from('sessions').select('id', { count: 'exact', head: true }).eq('user_id', uid);
+    return error || typeof count !== 'number' ? null : count;
+}
+
+/**
+ * J7.d (Sam's re-signup check): after a verified deletion the same address signs up again. The new account must keep the
+ * original trial's exact start and expiry (the trial is not restarted), own no session and inherit none, the old password must
+ * be refused and the new one accepted. The re-signup account is cleaned up here and verified absent. Nothing is seeded.
+ */
+async function reuseCheck(admin: SupabaseClient, account: Awaited<ReturnType<typeof freshAccount>>,
+    before: ReuseFacts['before']): Promise<ReuseVerdict> {
+    const facts: ReuseFacts = { before, after: null, newUserId: 'none', oldSessions: null, newSessions: null,
+        oldPasswordSignIn: 'unread', newPasswordSignIn: 'unread', cleanup: 'not_run' };
+    const password = randomBytes(18).toString('base64url');
+    let newUid: string | null = null;
+    try {
+        const { data, error } = await admin.auth.admin.createUser({ email: account.email, password, email_confirm: true });
+        newUid = !error && data.user?.id ? data.user.id : null;
+        facts.newUserId = newUid === null ? 'none' : newUid === account.uid ? 'same' : 'distinct';
+        if (newUid && newUid !== account.uid) {
+            facts.after = await readTrial(admin, newUid);
+            facts.oldSessions = await sessionRows(admin, account.uid);
+            facts.newSessions = await sessionRows(admin, newUid);
+            facts.oldPasswordSignIn = await signInAfterDeletion(account.email, account.password);
+            facts.newPasswordSignIn = await signInAfterDeletion(account.email, password);
+        }
+    } finally {
+        if (newUid && newUid !== account.uid) {
+            try {
+                await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: newUid, createdEmail: account.email, runOwnedPrefix: 'rwt-journey-' });
+                facts.cleanup = (await admin.auth.admin.getUserById(newUid)).data?.user ? 'residue' : 'deleted';
+            } catch { facts.cleanup = 'failed'; }
+        }
+    }
+    return reuseVerdict(facts);
 }
 
 // Each route runs on its own (Sam on run 45407419238): no serial mode, so a failure in J1.f never skips J7.d. One worker, in
@@ -356,7 +414,7 @@ test.afterAll(() => {
 for (const leg of ['J1.f', 'J7.d'] as const) {
     test(`billing account_deletion: ${leg} deletes its own account from ${ENTRY_ROUTE[leg] === 'trial_wall' ? 'the trial wall' : 'the Account page'}, leaving no residue`, async ({ browser }) => {
         test.setTimeout(420_000);
-        const facts = await runLeg(leg, browser);
+        const { facts, reuse } = await runLeg(leg, browser);
         // The spec's own floor; the authoritative scoring (with teardown and destruction proof) is deletionReceipt.mjs.
         // A retained-data GAP is reported by type (a code/policy disagreement), never hidden: it fails this floor as itself.
         expect({ entry: facts.entryReached, requested: facts.verificationRequested, link: facts.verificationLinkFound, terminal: facts.terminal,
@@ -364,5 +422,8 @@ for (const leg of ['J1.f', 'J7.d'] as const) {
             retained: facts.retainedData?.verdict ?? 'UNREAD', retainedGaps: retainedGaps(facts.retainedData), fallback: facts.fallbackCleanup })
             .toEqual({ entry: true, requested: true, link: true, terminal: 'deleted', phase: 'completed', authUser: 'absent', residueClear: true,
                 signIn: 'refused', retained: 'PASS', retainedGaps: [], fallback: 'not_run' });
+        // J7.d (Sam's re-signup check): the deleted account cannot restart its trial or reach its old sessions or login.
+        if (leg === 'J7.d') expect(reuse, 'J7.d re-signup keeps the original trial, inherits nothing, and refuses the old login')
+            .toEqual({ verdict: 'PASS', reasons: [] });
     });
 }
