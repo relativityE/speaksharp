@@ -63,7 +63,10 @@ const META=['runScope','diagnosticSpec','diagnosticGrepSha256','diagnosticReleas
 const ROW_FIELDS=['httpStatus','externalOutcome','providerStatus','failureReason','takeExchangeUnique','savedTakeProven','reviewState','unavailableShown',
     'retryEnabled','savedCoachingAbsent','visibleCoachingAbsent','boundFailureOutcome','firstTakeRequestProof','firstTakeRequestCount','cleanupOutcome',
     'reasons','expectedRequestSha256','expectedAttemptSha256','expectedProduct','expectedConfiguredModel','expectedOutcome','expectedFeedbackTraceSha256',
-    'receivedByStages','blindSinceStep'];
+    'receivedByStages','blindSinceStep',
+    // PO 2026-12-22 (evidence only): the repeated take's Stop/hold counters and its one closed failure code (rwtSaveHold.ts
+    // repeatStopFailure), so a kept "repeated take stopped, microphone off" row says which predicate failed. Scalars only.
+    'stopped','liveTracksAfterStop','saveHeldMs','saveHoldOk','stopFailure'];
 const scalar=v=>v===null||num(v)||bool(v)||code(v);
 /** The only human questions these two suites ask, word for word; "uh" carries its scripted count. */
 const HUMAN=Object.freeze({

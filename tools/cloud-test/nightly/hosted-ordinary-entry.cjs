@@ -6,6 +6,7 @@ const {DISPATCHES} = require('./regression-sequence.cjs');
 const {scoreDispatch} = require('./regression-run.cjs');
 const {launchDiagnosis} = require('./launch-diagnosis.cjs');
 const {BLOCKED_PHASE_LEGS} = require('./ordinary-take-witness.cjs');
+const {TELEMETRY_REFUSALS,READBACK_CAUSES} = require('./telemetry-refusals.cjs');
 
 const hold = (reason) => ({admitted:false, executed:false, reason, qualification:'nightly-only'});
 
@@ -52,6 +53,10 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
             telemetryVerified:settled.telemetryVerified===true,
             // Sam 12-17: the spec declared no readback stage (ordinary-readback.cjs); reported, never verified.
             ...(settled.telemetryVerified!==true&&settled.telemetry==='not-declared'?{telemetry:'not-declared'}:{}),
+            // PO 2026-12-22 (evidence only): which readback check refused, as closed labels (ordinary-readback.cjs); never read by a score.
+            ...(settled.telemetryVerified!==true&&TELEMETRY_REFUSALS.includes(settled.telemetryRefusal)?{telemetryRefusal:settled.telemetryRefusal,
+                ...(settled.telemetryRefusal==='readback-not-qualified'&&READBACK_CAUSES.includes(settled.telemetryReadbackCause)
+                    ?{telemetryReadbackCause:settled.telemetryReadbackCause}:{})}:{}),
             // Sam 12-17 19:52: J7.b's review-reopen booleans, evidence only (never read by the score or any verdict).
             ...(reopen ? {reopen} : {}),
             // Evidence only: carried beside the score, never read by it (ordinary-take-witness.cjs).

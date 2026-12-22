@@ -28,7 +28,7 @@ import {
     coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
-import { type SaveHold, REPEAT_HOLD_MAX_MS, holdThenStop } from './rwtSaveHold';
+import { type SaveHold, MIC_LIVE_AFTER_STOP_REASON, REPEAT_HOLD_MAX_MS, REPEAT_NOT_STOPPED_REASON, holdThenStop, repeatStopFailure } from './rwtSaveHold';
 import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
@@ -2184,12 +2184,12 @@ export async function practiceAgainEvidence(
             else await stopBenchmarkRecording(page, `${label}-again`);
         } catch {
             ev.liveTracksAfterStop = await boundedTeardown(page, `${label}-again`);
-            ev.reason = 'the repeated take could not be stopped';
+            ev.reason = REPEAT_NOT_STOPPED_REASON;
             return ev;
         }
         ev.stopped = true;
         ev.liveTracksAfterStop = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page));
-        if (ev.liveTracksAfterStop !== 0) ev.reason = 'the microphone stayed live after Stop';
+        if (ev.liveTracksAfterStop !== 0) ev.reason = MIC_LIVE_AFTER_STOP_REASON;
         return ev;
     } finally {
         await side;
@@ -2296,7 +2296,9 @@ export function practiceAgainRows(receipt: RwtReceipt, product: 'open_mic' | 'fo
     const offOk = ev.stopped && ev.liveTracksAfterStop === 0 && (ev.saveHold == null || ev.saveHold.ok);
     receipt.row('repeated take stopped, microphone off', offOk ? 'PASS' : 'FAIL',
         offOk ? 'the take stopped and every microphone track ended' : (ev.reason ?? 'the take could not be stopped'),
-        { stopped: ev.stopped, liveTracksAfterStop: ev.liveTracksAfterStop, ...(ev.saveHold ? { saveHeldMs: ev.saveHold.heldMs, saveHoldOk: ev.saveHold.ok } : {}) });
+        { stopped: ev.stopped, liveTracksAfterStop: ev.liveTracksAfterStop, ...(ev.saveHold ? { saveHeldMs: ev.saveHold.heldMs, saveHoldOk: ev.saveHold.ok } : {}),
+            // Evidence only (PO 2026-12-22): which predicate failed, as one closed code; offOk above is unchanged.
+            stopFailure: repeatStopFailure(ev) });
 }
 
 /** Two rows from one next-Start attempt: the Start itself, and the Stop with the microphone confirmed off. */

@@ -227,6 +227,32 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
         ...(sandbox.has(id) ? { scope: 'stripe-test-mode-sandbox' } : {}) })), full);
     assert.deepEqual([strictPass.verdict, strictPass.parents.J6.status, strictPass.parents['J1.a'].status], ['PASS', 'PASS', 'PASS']);
     assert.equal(strictPass.subtests['J1.a::AHT-01:saved-once'].status, 'NOT_SET', 'never painted from the leg');
+    // PO 2026-12-22 (evidence only): a contract leg that misses names its gap, and J4.a names its readback refusal. Stripping
+    // the three evidence keys leaves the report exactly as it was built without them: no outcome, reason or count moves.
+    const EVIDENCE_KEYS = ['contractGap', 'telemetryRefusal', 'telemetryReadbackCause'];
+    const strip = (report) => JSON.parse(JSON.stringify(report, (k, val) => (EVIDENCE_KEYS.includes(k) ? undefined : val)));
+    const leg = (report, id) => report.journeys.flatMap(j => j.subtests).find(l => l.id === id);
+    const { ['scenario-execution']: _held, ...tenRows } = allPass('J6').rows;
+    const gapReceipts = full.legs.map(id => id === 'J6' ? row(id, { rows: tenRows })
+        : id === 'J4.a' ? row(id, { telemetry: 'unverified', telemetryRefusal: 'readback-not-qualified', telemetryReadbackCause: 'readback-events-missing' })
+            : row(id));
+    const labelled = buildHostedNightlyReport({ binding: identity, receipts: gapReceipts, plan: full });
+    assert.deepEqual(leg(labelled, 'J6').contractGap, { absent: ['scenario-execution'], failing: [], extra: [], conditions: [] });
+    assert.deepEqual([leg(labelled, 'J4.a').telemetryRefusal, leg(labelled, 'J4.a').telemetryReadbackCause], ['readback-not-qualified', 'readback-events-missing']);
+    const bare = buildHostedNightlyReport({ binding: identity, receipts: gapReceipts.map(r => {
+        const { telemetryRefusal: _r, telemetryReadbackCause: _c, ...rest } = r; return rest; }), plan: full });
+    assert.deepEqual(strip(labelled), strip(bare));
+    assert.deepEqual([leg(labelled, 'J6').outcome, leg(labelled, 'J4.a').outcome, labelled.selection.verdict], ['HOLD', 'HOLD', 'NOT_SET']);
+    // A leg that meets its contract, a PASS leg, an unlisted label, or a subset plan publishes none.
+    assert.equal('contractGap' in leg(fullReport, 'J6'), false);
+    const junk = buildHostedNightlyReport({ binding: identity, receipts: full.legs.map(id => id === 'J4.a'
+        ? row(id, { telemetry: 'unverified', telemetryRefusal: 'free text 123' }) : row(id)), plan: full });
+    assert.equal('telemetryRefusal' in leg(junk, 'J4.a'), false);
+    const passed = buildHostedNightlyReport({ binding: identity, receipts: full.legs.map(id => id === 'J4.a'
+        ? row(id, { outcome: 'PASS', telemetry: 'verified', reason: 'scored-settled-receipts', telemetryRefusal: 'readback-not-qualified' }) : row(id)), plan: full });
+    assert.equal('telemetryRefusal' in leg(passed, 'J4.a'), false);
+    const subsetGap = buildHostedNightlyReport({ binding: identity, receipts: [row('J4.a'), row('J6', { rows: tenRows }), row('J7.b'), row('J7.c')], plan: subset });
+    assert.equal('contractGap' in leg(subsetGap, 'J6'), false);
 });
 
 test('J7.b review-reopen booleans (Sam 12-17 19:52): exactly five booleans, J7.b only, evidence only', () => {
