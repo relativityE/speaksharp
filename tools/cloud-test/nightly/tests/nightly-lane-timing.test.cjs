@@ -47,15 +47,32 @@ test('a job still running or with an unreadable time leaves its lane unavailable
 
 test('sent minutes come only from each suite\'s one budget row; anything malformed publishes none', () => {
     const t0 = Date.UTC(2026, 11, 22, 3, 10, 30);
-    const row = (timeline) => JSON.stringify({ rows: [{ step: 'coaching request budget', verdict: 'PASS', evidence: { exchangeTimeline: timeline } }] });
+    const count = (t) => (t === '' ? 0 : t.split(';').length);
+    const row = (timeline, inFlight = '', browserRequests = count(timeline) + count(inFlight)) => JSON.stringify({ rows: [{ step: 'coaching request budget',
+        verdict: 'PASS', evidence: { exchangeTimeline: timeline, inFlightTimeline: inFlight, browserRequests } }] });
     const rec = (sentAt) => ['answered', 200, sentAt, sentAt + 900, 900, 'a', 'b', 1].join('|');
-    const files = (timeline) => new Map([['s.receipt.json', row(timeline)]]);
+    const open = (sentAt) => ['in_flight', '-', sentAt, 5_000, 'a', 'b', 1].join('|');
+    const files = (...args) => new Map([['s.receipt.json', row(...args)]]);
     assert.deepEqual(sentMinutes(files(`${rec(t0)};${rec(t0 + 20_000)};${rec(t0 + 61_000)}`), ['s']),
         [Math.floor(t0 / 60000), Math.floor(t0 / 60000), Math.floor(t0 / 60000) + 1]);
     assert.deepEqual(sentMinutes(files(''), ['s']), []);
     assert.equal(sentMinutes(files(rec('-')), ['s']), null);
     assert.equal(sentMinutes(new Map([['s.receipt.json', '{"rows":[]}']]), ['s']), null);
     assert.equal(sentMinutes(files(Array.from({ length: 33 }, () => rec(t0)).join(';')), ['s']), null);
+    // Codex on 02f23b4c: a request still in flight when the row was written was SENT, so its minute counts.
+    assert.deepEqual(sentMinutes(files('', open(t0 + 61_000)), ['s']), [Math.floor(t0 / 60000) + 1]);
+    assert.deepEqual(sentMinutes(files(rec(t0), open(t0 + 61_000)), ['s']), [Math.floor(t0 / 60000), Math.floor(t0 / 60000) + 1]);
+    assert.equal(sentMinutes(files('', open('-')), ['s']), null);
+    // Negative controls: a sent count the timelines do not account for (the review's case: 1 sent, nothing recorded), a
+    // missing in-flight timeline or a missing or malformed sent count publish none, never an undercount.
+    assert.equal(sentMinutes(files('', '', 1), ['s']), null);
+    assert.equal(sentMinutes(files(rec(t0), '', 2), ['s']), null);
+    assert.equal(sentMinutes(new Map([['s.receipt.json', JSON.stringify({ rows: [{ step: 'coaching request budget',
+        evidence: { exchangeTimeline: rec(t0), browserRequests: 1 } }] })]]), ['s']), null);
+    for (const browserRequests of [undefined, '1', -1, 1.5]) {
+        assert.equal(sentMinutes(new Map([['s.receipt.json', JSON.stringify({ rows: [{ step: 'coaching request budget',
+            evidence: { exchangeTimeline: rec(t0), inFlightTimeline: '', browserRequests } }] })]]), ['s']), null);
+    }
 });
 
 test('reads every executed coaching disposition; a malformed one makes the peak unavailable', () => {

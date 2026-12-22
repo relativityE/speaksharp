@@ -11,16 +11,22 @@ const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
 /** Binds a protected launch and scores settled receipts; there is intentionally no credential or provider default. */
 const MAX_SENT=32;
-/** Whole epoch minutes of every sent coaching request, sorted; null unless every suite has exactly one readable budget row. */
+/**
+ * Whole epoch minutes of every SENT coaching request, sorted: the settled exchanges and the requests still in flight when the row
+ * was written (Codex on 02f23b4c: in-flight sends count too). Null (unavailable, never an undercount) unless every suite has
+ * exactly one readable budget row whose two timelines together account for exactly its `browserRequests`.
+ */
 function sentMinutes(files,suites){
     const out=[];
     for(const suite of suites){
         let receipt;
         try{receipt=JSON.parse(files.get(suite+'.receipt.json'));}catch{return null;}
         const rows=(Array.isArray(receipt?.rows)?receipt.rows:[]).filter(r=>r?.step==='coaching request budget');
-        if(rows.length!==1||typeof rows[0].evidence?.exchangeTimeline!=='string')return null;
-        const timeline=rows[0].evidence.exchangeTimeline;
-        for(const record of timeline===''?[]:timeline.split(';')){
+        const ev=rows.length===1?rows[0].evidence:null;
+        if(!ev||typeof ev.exchangeTimeline!=='string'||typeof ev.inFlightTimeline!=='string'||!Number.isSafeInteger(ev.browserRequests)||ev.browserRequests<0)return null;
+        const records=[ev.exchangeTimeline,ev.inFlightTimeline].flatMap(t=>t===''?[]:t.split(';'));
+        if(records.length!==ev.browserRequests)return null;
+        for(const record of records){
             const sentAt=Number(record.split('|')[2]);
             if(!Number.isSafeInteger(sentAt)||sentAt<1e12||sentAt>1e14)return null;
             out.push(Math.floor(sentAt/60000));
