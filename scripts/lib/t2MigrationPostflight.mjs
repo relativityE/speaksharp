@@ -597,7 +597,9 @@ const OBSERVER_SUCCESSORS = [
   }],
   // Never-billed deletion replaces exactly these six inventoried functions (the claim and the stage begin carry the superseded-
   // execution recheck); every other pin (the configuration table included)
-  // is unchanged. Fingerprints reproduced natively by replaying the checked-in chain, whose pre-candidate values equal the current pins.
+  // is unchanged. The first four fingerprints were reproduced natively by replaying the checked-in chain, whose pre-candidate
+  // values equal the current pins. The claim and stage-begin fingerprints are PostgreSQL WASM-derived (the same replay reproduces
+  // the four native values exactly) and stay labelled so until the hosted native replay confirms them.
   [NEVER_BILLED_DELETION_MIGRATION, {
     'function:public.begin_account_checkout(uuid)': 'ded6b407483522761dedb3fe9292a5e3',
     'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': '467ac480f6223269927a9313a293c01a',
