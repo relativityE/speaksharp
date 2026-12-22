@@ -241,6 +241,54 @@ test('never-billed deletion: native two-session serialization of payments, billi
       assert.equal(config(), 'false|null');
     });
 
+    await t.test('a worker killed inside the stage RPC: its transaction rolls back and the retry dispatches exactly once', async () => {
+      clean(); const {a, e} = claimed();
+      const stage = client('nb_killed', `BEGIN; ${beginSql(a, e, 'retain_trial')};`);
+      await waitFor(() => idle('nb_killed'));
+      assert.equal(sql("SELECT string_agg(pg_terminate_backend(pid)::text,',') FROM pg_stat_activity WHERE application_name='nb_killed' AND pid<>pg_backend_pid()"), 'true');
+      // psql only notices the lost connection on its next command; send one so the child exits.
+      stage.child.stdin.end('SELECT 1;\n');
+      const r = await stage.done; assert.notEqual(r.code, 0);
+      assert.equal(sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${e}'`), '0');
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'started');
+      assert.equal(sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${e}'`), '1');
+    });
+
+    await t.test('an interrupted completion is retained as unknown and stays fenced past expiry and deactivation; nothing reclaims it', () => {
+      clean(); const {a, e} = claimed();
+      const fin = outcome => json(service(`SELECT finish_account_completion_stage_v1(${g4(a, e)},'retain_trial','${outcome}')`));
+      const complete = () => json(service(`SELECT complete_account_pending_completion_v1(${g4(a, e)})`));
+      // The effect started and the worker vanished: the stage stays started, the grant runs out, then deletion is switched off.
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      assert.equal(deactivate()?.outcome, 'deactivated');
+      // No further irreversible step and no success claim: the expired, deactivated execution refuses every one.
+      assert.equal(begin(a, e, 'remove_storage'), null);
+      assert.equal(fin('completed'), null);
+      assert.equal(complete(), null);
+      // Uncertainty is still recordable after expiry and deactivation, exactly once.
+      assert.equal(fin('unknown')?.phase, 'unknown');
+      assert.equal(fin('unknown')?.phase, 'unknown');
+      assert.equal(sql(`SELECT string_agg(key||':'||phase,',' ORDER BY key) FROM account_completion_stages WHERE execution_id='${e}'`), 'retain_trial:unknown');
+      // Nothing reclaims the account: no second execution, the request stays processing and the billing fence stays closing.
+      assert.equal(claim(a), null);
+      assert.equal(sql(`SELECT count(*) FROM account_completion_executions WHERE user_id='${a.user}'`), '1');
+      assert.equal(sql(`SELECT phase FROM account_closure_attempts WHERE user_id='${a.user}'`), 'processing');
+      assert.equal(sql(`SELECT phase FROM account_billing_fences WHERE user_id='${a.user}' AND request_id='${a.request}'`), 'closing');
+      assert.throws(() => sql(`UPDATE user_profiles SET stripe_customer_id='cus_after' WHERE id='${a.user}'`), /account closure fences billing/);
+      assert.throws(() => sql(service(`SELECT begin_account_checkout('${a.user}')`)), /billing operation pending/);
+      assert.equal(sql(`SELECT count(*) FROM account_checkout_operations WHERE user_id='${a.user}'`), '0');
+      // Fail closed: while its coverage is unreconciled, deletion cannot be re-activated for anyone.
+      assert.deepEqual(propose(), {outcome: 'refused', reason: 'coverage_active'});
+      // After an operator reconciles the coverage, re-activation still does not revive it: the expired grant refuses the next stage.
+      sql(`UPDATE account_completion_coverage SET consumed_at=now() WHERE user_id='${a.user}' AND consumed_at IS NULL`);
+      activate();
+      assert.equal(begin(a, e, 'remove_storage'), null);
+      assert.equal(claim(a), null);
+      assert.equal(sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${e}'`), '1');
+    });
+
     await t.test('two concurrent proposals: the second waits and is refused; exactly one open activation', async () => {
       clean(); const d1 = drain(), d2 = drain();
       const first = client('nb_prop1', `BEGIN; ${proposeSql(d1)};`);
