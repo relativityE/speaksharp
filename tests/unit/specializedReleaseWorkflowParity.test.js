@@ -136,13 +136,14 @@ describe('specialized release proofs consolidated without running on ordinary CI
             }
             // Report-only cached-Start capture: surfaced exactly when it is one closed line; anything else reads `unknown`. It
             // never changes the verdict (still execution-failed, exit 1) and never prints outside a warm-stage failure.
-            const ok = 'PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=8to20s recording=no';
+            const ok = 'PRIVATE_WARM_START_OBSERVATION probe=ok control=start enabled=no notice=gate enabled_after=8to20s pressed=yes press_to_fail=lt8s recording=no';
             for (const [notes, line] of [[[ok], ok.slice('PRIVATE_WARM_START_OBSERVATION '.length)],
-                [['PRIVATE_WARM_START_OBSERVATION control=recording enabled=none notice=none enabled_after=lt8s recording=yes'],
-                    'control=recording enabled=none notice=none enabled_after=lt8s recording=yes'],
+                [['PRIVATE_WARM_START_OBSERVATION probe=unavailable control=recording enabled=none notice=none enabled_after=unavailable pressed=no press_to_fail=unavailable recording=yes'],
+                    'probe=unavailable control=recording enabled=none notice=none enabled_after=unavailable pressed=no press_to_fail=unavailable recording=yes'],
                 [[], 'unknown'], [[ok, ok], 'unknown'], [[ok + ' MUST_NOT_PRINT'], 'unknown'],
-                [['PRIVATE_WARM_START_OBSERVATION control=MUST_NOT_PRINT enabled=no notice=gate enabled_after=lt8s recording=no'], 'unknown'],
-                [['PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=12345 recording=no'], 'unknown']]) {
+                [[ok.replace('control=start', 'control=MUST_NOT_PRINT')], 'unknown'],
+                [[ok.replace('enabled_after=8to20s', 'enabled_after=12345')], 'unknown'],
+                [['PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=8to20s recording=no'], 'unknown']]) {
                 withWarmNotes('PRIVATE_WARM_OBSERVATION attempted=0 readiness=ready', ...notes);
                 const result = execute(failed, '1');
                 expect(result.stderr).toContain('PRIVATE_BENCHMARK_WARM_START ' + line + '\n');

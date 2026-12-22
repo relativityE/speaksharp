@@ -14,7 +14,9 @@ export function warmObservationLine(attempted: number, status: string | null): s
 // Printed only after the warm stage has failed, never read by an assertion, and the original error is rethrown unchanged.
 export const WARM_START_CONTROLS = ['start', 'download', 'checking', 'retry', 'recording', 'none', 'other'] as const;
 export const WARM_START_NOTICES = ['gate', 'checking', 'none', 'other'] as const;
-export const WARM_START_ENABLED_AFTER = ['lt8s', '8to20s', '20to40s', 'never'] as const;
+export const WARM_START_BUCKETS = ['lt8s', '8to20s', '20to40s', 'over40s'] as const;
+export const WARM_START_ENABLED_AFTER = [...WARM_START_BUCKETS, 'never', 'unavailable'] as const;
+export const WARM_START_PRESS_TO_FAIL = [...WARM_START_BUCKETS, 'none', 'unavailable'] as const;
 
 export interface WarmStartSnapshot {
   /** The mic card's primary control test id, or null when none is rendered. */
@@ -25,6 +27,19 @@ export interface WarmStartSnapshot {
   statusLabel: string | null;
   /** Whether the recorder's Stop control is present (recording began). */
   recording: boolean;
+}
+
+/**
+ * The in-page probe's own record, read in the same evaluate as the snapshot. All times are `performance.now()` of the warm
+ * document, so they count from that document's start (the reload). null means the probe was not installed or not readable.
+ */
+export interface WarmStartProbe {
+  /** When a pressable Start or Download control (or the recorder) was first seen; null = never seen. */
+  firstEnabledMs: number | null;
+  /** When the Start or Download control was pressed (capture-phase click); null = never pressed. */
+  pressedMs: number | null;
+  /** When this observation was read. */
+  nowMs: number;
 }
 
 const CONTROL_BY_TEST_ID: Readonly<Record<string, typeof WARM_START_CONTROLS[number]>> = {
@@ -44,18 +59,33 @@ export function warmStartNotice(label: string | null): typeof WARM_START_NOTICES
   return 'other';
 }
 
-/** `firstEnabledMs` = ms from the warm Start attempt until a pressable Start/Download control was first seen; null = never. */
-export function warmStartEnabledAfter(firstEnabledMs: number | null): typeof WARM_START_ENABLED_AFTER[number] {
-  if (firstEnabledMs === null || !Number.isFinite(firstEnabledMs) || firstEnabledMs < 0) return 'never';
-  if (firstEnabledMs < 8_000) return 'lt8s';
-  if (firstEnabledMs < 20_000) return '8to20s';
-  if (firstEnabledMs < 40_000) return '20to40s';
-  return 'never';
+const validMs = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+const bucket = (ms: number): typeof WARM_START_BUCKETS[number] =>
+  ms < 8_000 ? 'lt8s' : ms < 20_000 ? '8to20s' : ms < 40_000 ? '20to40s' : 'over40s';
+
+/** From the warm document's start until a pressable Start/Download was first seen. `never` only when the probe was read. */
+export function warmStartEnabledAfter(probe: WarmStartProbe | null): typeof WARM_START_ENABLED_AFTER[number] {
+  if (!probeReadable(probe)) return 'unavailable';
+  return probe.firstEnabledMs === null ? 'never' : bucket(probe.firstEnabledMs);
 }
 
-export function warmStartObservationLine(atFailure: WarmStartSnapshot, firstEnabledMs: number | null): string {
+/** The warm-start stage timed from the Start press itself until the failure was read; `none` when nothing was pressed. */
+export function warmStartPressToFail(probe: WarmStartProbe | null): typeof WARM_START_PRESS_TO_FAIL[number] {
+  if (!probeReadable(probe)) return 'unavailable';
+  if (probe.pressedMs === null) return 'none';
+  return probe.nowMs >= probe.pressedMs ? bucket(probe.nowMs - probe.pressedMs) : 'unavailable';
+}
+
+function probeReadable(probe: WarmStartProbe | null): probe is WarmStartProbe {
+  return probe !== null && validMs(probe.nowMs) && (probe.firstEnabledMs === null || validMs(probe.firstEnabledMs))
+    && (probe.pressedMs === null || validMs(probe.pressedMs));
+}
+
+export function warmStartObservationLine(atFailure: WarmStartSnapshot, probe: WarmStartProbe | null): string {
   const enabled = atFailure.disabled === null ? 'none' : atFailure.disabled ? 'no' : 'yes';
-  return `PRIVATE_WARM_START_OBSERVATION control=${warmStartControl(atFailure)} enabled=${enabled}`
-    + ` notice=${warmStartNotice(atFailure.statusLabel)} enabled_after=${warmStartEnabledAfter(firstEnabledMs)}`
+  const readable = probeReadable(probe);
+  return `PRIVATE_WARM_START_OBSERVATION probe=${readable ? 'ok' : 'unavailable'} control=${warmStartControl(atFailure)}`
+    + ` enabled=${enabled} notice=${warmStartNotice(atFailure.statusLabel)} enabled_after=${warmStartEnabledAfter(probe)}`
+    + ` pressed=${probeReadable(probe) && probe.pressedMs !== null ? 'yes' : 'no'} press_to_fail=${warmStartPressToFail(probe)}`
     + ` recording=${atFailure.recording ? 'yes' : 'no'}`;
 }

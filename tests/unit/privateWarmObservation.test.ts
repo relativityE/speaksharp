@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { WARM_MODEL_STATUSES, warmObservationLine, warmStartObservationLine, WARM_START_ENABLED_AFTER } from '../live/helpers/privateWarmObservation';
+import { WARM_MODEL_STATUSES, warmObservationLine, warmStartObservationLine, WARM_START_ENABLED_AFTER, WARM_START_PRESS_TO_FAIL } from '../live/helpers/privateWarmObservation';
+import type { WarmStartProbe } from '../live/helpers/privateWarmObservation';
 
 const qualifierPattern = (): RegExp => {
     const workflow = readFileSync('.github/workflows/specialized-release-proofs.yml', 'utf8');
@@ -42,38 +43,61 @@ const startPattern = (): RegExp => {
 describe('Private cached-Start capture is content-free and closed', () => {
     const snap = (controlTestId: string | null, disabled: boolean | null, statusLabel: string | null, recording = false) =>
         ({ controlTestId, disabled, statusLabel, recording });
+    const probe = (firstEnabledMs: number | null, pressedMs: number | null, nowMs: number): WarmStartProbe => ({ firstEnabledMs, pressedMs, nowMs });
     it.each([
-        [snap('mic-start', true, 'Finishing your last session'), 9_500,
-            'PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=8to20s recording=no'],
-        [snap('mic-start', false, 'Mic ready on this device'), 1_200,
-            'PRIVATE_WARM_START_OBSERVATION control=start enabled=yes notice=other enabled_after=lt8s recording=no'],
-        [snap('mic-checking', true, 'Checking private transcription…'), null,
-            'PRIVATE_WARM_START_OBSERVATION control=checking enabled=no notice=checking enabled_after=never recording=no'],
-        [snap('mic-download', false, null), 25_000,
-            'PRIVATE_WARM_START_OBSERVATION control=download enabled=yes notice=none enabled_after=20to40s recording=no'],
-        [snap(null, null, null, true), 3_000,
-            'PRIVATE_WARM_START_OBSERVATION control=recording enabled=none notice=none enabled_after=lt8s recording=yes'],
-        [snap('https://example.test/x', false, 'a transcript sentence'), 50_000,
-            'PRIVATE_WARM_START_OBSERVATION control=other enabled=yes notice=other enabled_after=never recording=no'],
-    ])('%o after %s ms', (s, ms, line) => {
-        expect(warmStartObservationLine(s, ms)).toBe(line);
+        [snap('mic-start', true, 'Finishing your last session'), probe(null, null, 31_000),
+            'PRIVATE_WARM_START_OBSERVATION probe=ok control=start enabled=no notice=gate enabled_after=never pressed=no press_to_fail=none recording=no'],
+        [snap('mic-start', false, 'Mic ready on this device'), probe(1_200, 2_000, 9_000),
+            'PRIVATE_WARM_START_OBSERVATION probe=ok control=start enabled=yes notice=other enabled_after=lt8s pressed=yes press_to_fail=lt8s recording=no'],
+        [snap('mic-checking', true, 'Checking private transcription…'), probe(9_500, 10_000, 31_000),
+            'PRIVATE_WARM_START_OBSERVATION probe=ok control=checking enabled=no notice=checking enabled_after=8to20s pressed=yes press_to_fail=20to40s recording=no'],
+        [snap('mic-download', false, null), probe(25_000, null, 26_000),
+            'PRIVATE_WARM_START_OBSERVATION probe=ok control=download enabled=yes notice=none enabled_after=20to40s pressed=no press_to_fail=none recording=no'],
+        [snap(null, null, null, true), probe(3_000, 3_500, 60_000),
+            'PRIVATE_WARM_START_OBSERVATION probe=ok control=recording enabled=none notice=none enabled_after=lt8s pressed=yes press_to_fail=over40s recording=yes'],
+        [snap('https://example.test/x', false, 'a transcript sentence'), probe(50_000, null, 51_000),
+            'PRIVATE_WARM_START_OBSERVATION probe=ok control=other enabled=yes notice=other enabled_after=over40s pressed=no press_to_fail=none recording=no'],
+    ])('%o with probe %o', (s, p, line) => {
+        expect(warmStartObservationLine(s, p)).toBe(line);
+    });
+
+    // Sam's findings on #2281: (2) a missing or unreadable probe is `unavailable`, never `never`; (4) the warm-start stage is
+    // timed from the Start press itself, so a long pre-click wait does not count, and pressed=yes|no is recorded.
+    it('an unavailable probe is reported apart from never, and the stage is timed from the press itself', () => {
+        const start = snap('mic-start', false, null);
+        expect(warmStartObservationLine(start, null))
+            .toBe('PRIVATE_WARM_START_OBSERVATION probe=unavailable control=start enabled=yes notice=none enabled_after=unavailable pressed=no press_to_fail=unavailable recording=no');
+        for (const bad of [probe(Number.NaN, null, 1), probe(null, -5, 10), probe(null, null, Number.POSITIVE_INFINITY)])
+            expect(warmStartObservationLine(start, bad)).toContain('probe=unavailable');
+        expect(warmStartObservationLine(start, probe(null, null, 40_000))).toContain('enabled_after=never');
+        // Enabled at 30 s after the reload, pressed at 30.5 s, failed at 33 s: 2.5 s from the press, not 33 s from the reload.
+        expect(warmStartObservationLine(start, probe(30_000, 30_500, 33_000))).toContain('enabled_after=20to40s pressed=yes press_to_fail=lt8s');
+        // A press read as later than "now" is not a time: unavailable, never a bucket.
+        expect(warmStartObservationLine(start, probe(1_000, 9_000, 8_000))).toContain('pressed=yes press_to_fail=unavailable');
     });
 
     it('every line the spec can emit is accepted by the workflow, and nothing else is', () => {
         const pattern = startPattern();
         const ids = ['mic-start', 'mic-download', 'mic-checking', 'mic-retry', 'other', null];
         const labels = ['Finishing your last session', 'Checking private transcription…', '', null, 'words the person said'];
+        const times = [0, 7_999, 8_000, 19_999, 39_999, 40_000, -1, Number.NaN, null];
+        const probes: (WarmStartProbe | null)[] = [null];
+        for (const first of times) for (const pressed of times) probes.push(probe(first, pressed, 45_000));
         for (const id of ids) for (const disabled of [true, false, null]) for (const label of labels) for (const recording of [true, false])
-            for (const ms of [0, 7_999, 8_000, 19_999, 39_999, 40_000, -1, Number.NaN, null]) {
-                expect(warmStartObservationLine(snap(id, disabled, label, recording), ms)).toMatch(pattern);
-            }
-        expect(WARM_START_ENABLED_AFTER).toEqual(['lt8s', '8to20s', '20to40s', 'never']);
+            for (const p of probes) expect(warmStartObservationLine(snap(id, disabled, label, recording), p)).toMatch(pattern);
+        expect(WARM_START_ENABLED_AFTER).toEqual(['lt8s', '8to20s', '20to40s', 'over40s', 'never', 'unavailable']);
+        expect(WARM_START_PRESS_TO_FAIL).toEqual(['lt8s', '8to20s', '20to40s', 'over40s', 'none', 'unavailable']);
+        const ok = 'PRIVATE_WARM_START_OBSERVATION probe=ok control=start enabled=no notice=gate enabled_after=lt8s pressed=yes press_to_fail=lt8s recording=no';
+        expect(ok).toMatch(pattern);
         for (const bad of [
-            'PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=lt8s recording=no extra',
-            'PRIVATE_WARM_START_OBSERVATION control=/x enabled=no notice=gate enabled_after=lt8s recording=no',
-            'PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=Finishing enabled_after=lt8s recording=no',
-            'PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=9123 recording=no',
-            'PRIVATE_WARM_START_OBSERVATION enabled=no control=start notice=gate enabled_after=lt8s recording=no',
+            ok + ' extra',
+            ok.replace('control=start', 'control=/x'),
+            ok.replace('notice=gate', 'notice=Finishing'),
+            ok.replace('enabled_after=lt8s', 'enabled_after=9123'),
+            ok.replace('pressed=yes', 'pressed=maybe'),
+            ok.replace('probe=ok', 'probe=broken'),
+            ok.replace('press_to_fail=lt8s ', ''),
+            'PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=lt8s recording=no',
         ]) expect(bad).not.toMatch(pattern);
     });
 });
