@@ -1,4 +1,4 @@
-import { assertEquals } from 'https://deno.land/std@0.168.0/testing/asserts.ts';
+import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { ACCOUNT_COMPLETION_ACTIVATION_PATH, handleAccountCompletionActivation, type ActivationPorts } from './accountClosureCompletionActivation.ts';
 import type { CompletionBinding } from './accountClosureCompletionAdapter.ts';
 
