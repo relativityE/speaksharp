@@ -82,7 +82,8 @@ test('the derived per-leg sets are the reviewed minimum', () => {
     const coaching = [...supabase, 'POSTHOG_PERSONAL_API_KEY', 'POSTHOG_PROJECT_ID'];
     const stripe = ['STRIPE_TEST_PRO_PRICE_ID', 'STRIPE_TEST_SECRET_KEY'];
     assert.deepEqual(sets['coaching-j1'], [...coaching, 'NIGHTLY_J1_CLAUDE_GRANT'].sort());
-    assert.deepEqual(sets['coaching-j3-a'], [...coaching].sort());
+    // Layout A (Sam's go 12-22): J3.a's Claude fallback grant, read only on its Gemini-first route (nightly-ordinary-journey.yml).
+    assert.deepEqual(sets['coaching-j3-a'], [...coaching, 'NIGHTLY_J3A_CLAUDE_FALLBACK_GRANT'].sort());
     assert.deepEqual(sets['coaching-j3-b'], [...coaching, 'NIGHTLY_J3B_CLAUDE_GRANT'].sort());
     for (const leg of ['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c', 'ordinary-j6',
         'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c']) {
