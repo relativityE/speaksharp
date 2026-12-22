@@ -134,9 +134,26 @@ describe('specialized release proofs consolidated without running on ordinary CI
                 expect(result.stderr).toContain('PRIVATE_BENCHMARK_WARM_OBSERVATION ' + line + '\n');
                 expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
             }
+            // Report-only cached-Start capture: surfaced exactly when it is one closed line; anything else reads `unknown`. It
+            // never changes the verdict (still execution-failed, exit 1) and never prints outside a warm-stage failure.
+            const ok = 'PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=8to20s recording=no';
+            for (const [notes, line] of [[[ok], ok.slice('PRIVATE_WARM_START_OBSERVATION '.length)],
+                [['PRIVATE_WARM_START_OBSERVATION control=recording enabled=none notice=none enabled_after=lt8s recording=yes'],
+                    'control=recording enabled=none notice=none enabled_after=lt8s recording=yes'],
+                [[], 'unknown'], [[ok, ok], 'unknown'], [[ok + ' MUST_NOT_PRINT'], 'unknown'],
+                [['PRIVATE_WARM_START_OBSERVATION control=MUST_NOT_PRINT enabled=no notice=gate enabled_after=lt8s recording=no'], 'unknown'],
+                [['PRIVATE_WARM_START_OBSERVATION control=start enabled=no notice=gate enabled_after=12345 recording=no'], 'unknown']]) {
+                withWarmNotes('PRIVATE_WARM_OBSERVATION attempted=0 readiness=ready', ...notes);
+                const result = execute(failed, '1');
+                expect(result.stderr).toContain('PRIVATE_BENCHMARK_WARM_START ' + line + '\n');
+                expect(result.stderr).toContain('Private benchmark receipt qualification failed: execution-failed');
+                expect(result.status).not.toBe(0);
+                expect(result.stdout + result.stderr).not.toContain('MUST_NOT_PRINT');
+            }
             setFailure(cacheResult, 'FAIL private benchmark: cache/cold-save');
-            withWarmNotes('PRIVATE_WARM_OBSERVATION attempted=3 readiness=ready');
+            withWarmNotes('PRIVATE_WARM_OBSERVATION attempted=3 readiness=ready', ok);
             expect(execute(failed, '1').stderr).not.toContain('PRIVATE_BENCHMARK_WARM_OBSERVATION');
+            expect(execute(failed, '1').stderr).not.toContain('PRIVATE_BENCHMARK_WARM_START');
             cacheResult.stdout = cacheStdout;
             setFailure(longformResult, 'FAIL private benchmark: longform/model-start-failed');
             expect(execute(failed, '1').stderr).toContain('PRIVATE_BENCHMARK_DIAGNOSTIC longform model-start-failed');

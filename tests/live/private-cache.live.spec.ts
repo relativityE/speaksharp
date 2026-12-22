@@ -11,7 +11,7 @@ import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
 import { blockPrivateModelNetwork, observeColdPrivateModelFetch } from './helpers/zeroHuggingFaceAudit.mjs';
 import { PrivateBenchmarkHold, privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 import { holdThenStop } from './helpers/rwtSaveHold';
-import { warmObservationLine } from './helpers/privateWarmObservation';
+import { warmObservationLine, warmStartObservationLine, type WarmStartSnapshot } from './helpers/privateWarmObservation';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
 const privateSttConfig = JSON.parse(readFileSync(
@@ -179,11 +179,14 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
             expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
               .toBe(modelCase.expectedV2ModelKey);
           }
+          await armWarmStartProbe(page);
           await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId);
         } catch (error) {
           // #2272: the blocked-download list is only asserted after the warm take, so a warm failure used to lose it.
           // Report it here, content-free, then rethrow the original error unchanged (no assertion changes).
           console.log(await warmFailureObservation(page, warmNetwork.attemptedPaths.length));
+          // Report-only cached-Start capture: what the warm Start offered, closed values only. Never an assertion.
+          console.log(await warmStartObservation(page));
           throw error;
         } finally {
           await warmNetwork.stop();
@@ -287,6 +290,52 @@ async function warmFailureObservation(page: Page, attempted: number): Promise<st
     new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000)),
   ]);
   return warmObservationLine(attempted, status);
+}
+
+// Report-only: a passive in-page observer, armed just before the warm take, that notes when a pressable Start or Download
+// control (or the recorder) first appears. It reads attributes only, never clicks, and never feeds a wait or an assertion.
+async function armWarmStartProbe(page: Page): Promise<void> {
+  await Promise.race([
+    page.evaluate((stopId) => {
+      const w = window as unknown as { __warmStartProbe?: { t0: number; firstEnabledMs: number | null } };
+      const probe = { t0: performance.now(), firstEnabledMs: null as number | null };
+      w.__warmStartProbe = probe;
+      const check = () => {
+        if (probe.firstEnabledMs !== null) return;
+        const control = document.querySelector<HTMLButtonElement>('[data-testid="mic-card"] [data-testid="mic-start"], [data-testid="mic-card"] [data-testid="mic-download"]');
+        if (document.querySelector(`[data-testid="${stopId}"]`) || (control && !control.disabled)) {
+          probe.firstEnabledMs = performance.now() - probe.t0;
+          observer.disconnect();
+        }
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'data-testid'] });
+      check();
+      setTimeout(() => observer.disconnect(), 60_000);
+    }, RECORDER_STOP).catch(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
+  ]);
+}
+
+async function warmStartObservation(page: Page): Promise<string> {
+  // Bounded like the warm observation: a hung page reports `none`/`never`, never a timeout in place of the original failure.
+  const read = page.evaluate((stopId) => {
+    const card = document.querySelector('[data-testid="mic-card"]');
+    const control = card?.querySelector<HTMLButtonElement>('[data-testid="mic-start"], [data-testid="mic-download"], [data-testid="mic-checking"], [data-testid="mic-retry"]') ?? null;
+    const probe = (window as unknown as { __warmStartProbe?: { firstEnabledMs: number | null } }).__warmStartProbe;
+    return {
+      snapshot: {
+        controlTestId: control?.getAttribute('data-testid') ?? null,
+        disabled: control ? control.disabled : null,
+        statusLabel: card?.querySelector('[data-testid="mic-status"]')?.textContent ?? null,
+        recording: document.querySelector(`[data-testid="${stopId}"]`) !== null,
+      },
+      firstEnabledMs: probe?.firstEnabledMs ?? null,
+    };
+  }, RECORDER_STOP).catch(() => null);
+  const result = await Promise.race([read, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000))]);
+  const none: WarmStartSnapshot = { controlTestId: null, disabled: null, statusLabel: null, recording: false };
+  return warmStartObservationLine(result?.snapshot ?? none, result?.firstEnabledMs ?? null);
 }
 
 async function recordAndStopPrivateTake(page: Page, label: string, account: PrivateBenchmarkAccount, previousTakeId: string | null, started = false) {
