@@ -1272,8 +1272,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // Rapid Retry and next Start have already finished and every sent coaching request has settled. B's late saved
             // reply may never have appeared on this page. Reopen only B's positively identified saved-review card in THIS page
             // (#2055: a second tab is refused), and let the unchanged collector check its exchanges, ownership, saved inputs and authority.
-            if (fixtureKey === 'focus_points_partial_tts' && coachingCapture && repeatSessionId
-                && repeatSessionId !== persistedId) {
+            // Nightly 50909366995: J3.a's repeat had a successful generation, saved inputs and server authority, and was held only
+            // because its pair never rendered on this page (repeat:rendered_pair_unavailable), so the comparison had one pair. The
+            // same read now applies to both Focus fixtures; it can only add a witness through the collector's ordinary checks.
+            if (coachingCapture && repeatSessionId && repeatSessionId !== persistedId) {
                 const current = coachingCapture.get(repeatSessionId);
                 if ('hold' in current && current.hold === 'rendered_pair_unavailable') {
                     const rendered = await readBoundReviewPairOnPage(page, repeatSessionId, journeyDoc, { loadMs: 15_000, pairMs: 15_000 });
