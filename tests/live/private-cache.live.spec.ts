@@ -170,6 +170,9 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           await installWarmStartProbe(page, RECORDER_STOP);
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
+          // The confirmed cold save wrote ?review=<cold take>, so this reload restores that saved take read-only
+          // (SavedSessionReturn: no mic card, no Start). Leave it the way a person does: its own "Practice again?".
+          await practiceAgainFromSavedReturn(page, coldTakeId);
           await account.assertSurface();
           await selectBenchmarkMode(page, 'private');
           await waitForPrivateReady(page);
@@ -281,6 +284,20 @@ async function waitForPrivateReady(page: Page) {
       modelStatus === 'ready'
     );
   }, undefined, { timeout: 180_000 });
+}
+
+// The warm reload lands on the saved cold take (`/session?review=<id>`, SessionPage restores SavedSessionReturn read-only).
+// Prove it is THAT take, then press its real "Practice again?" control, which opens a fresh /session in the same document:
+// the warm-start probe and the model-network block installed before the reload stay in force through Stop.
+async function practiceAgainFromSavedReturn(page: Page, coldTakeId: string): Promise<void> {
+  const saved = page.getByTestId('saved-session-return');
+  await expect(saved, 'the warm reload restores the saved cold take').toBeVisible({ timeout: 45_000 });
+  await expect(saved, 'the restored take is the cold take').toHaveAttribute('data-session-id', coldTakeId);
+  const practice = saved.getByTestId('saved-review-practice');
+  await expect(practice, 'the saved take offers Practice again').toHaveText('Practice again?', { timeout: 60_000 });
+  await expect(practice, 'Practice again is pressable').toBeEnabled({ timeout: 60_000 });
+  await practice.click();
+  await expect(saved, 'Practice again leaves the saved take for a fresh session').toBeHidden({ timeout: 30_000 });
 }
 
 // One bounded read (5 s): readiness, the Start snapshot and the probe come from the same evaluate, so the capture reflects
