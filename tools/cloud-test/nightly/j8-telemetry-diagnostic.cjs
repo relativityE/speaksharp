@@ -13,7 +13,8 @@
  *   traffic, declared stages and attempts the runner asked for, or `not-read`. Families are `family-present` only when the line's
  *   own `observed_families` names them (positive evidence; absence from `missing` is never used), else `unobserved`. The
  *   An unobserved family names where the line's `missing_family_scope` saw it (`unobserved-other-journey-same-boot`,
- *   `unobserved-other-boot`, `unobserved-not-seen`), or plain `unobserved` when the line carries no valid scope. The
+ *   `unobserved-other-boot`, `unobserved-unclassified`, `unobserved-not-seen`), or plain `unobserved` when the line carries no valid
+ *   scope. The
  *   `share_feedback` stage is `matched` only when the line is QUALIFIED with that stage declared (the one case the CLI positively
  *   evaluated it), `unmet` when the line holds a `share_feedback:` stage reason, else `unknown`.
  */
@@ -110,7 +111,7 @@ function readbackFamilyStates(o, status, ask) {
  * every key a family the line also names in `missing` and none it observed; anything else drops the whole scope (plain
  * `unobserved`). Diagnostic only, like everything here.
  */
-const MISSING_SCOPES = Object.freeze(['other-journey-same-boot', 'other-boot', 'not-seen']);
+const MISSING_SCOPES = Object.freeze(['other-journey-same-boot', 'other-boot', 'unclassified', 'not-seen']);
 function missingScope(o, observed) {
     if (!Object.hasOwn(o, 'missing_family_scope')) return null;
     const s = o.missing_family_scope;

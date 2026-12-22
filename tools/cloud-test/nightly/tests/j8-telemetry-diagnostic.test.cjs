@@ -82,6 +82,9 @@ describe('J8 telemetry diagnostic: readback family states', () => {
             missing_family_scope: { account_identified: 'other-boot', feedback_field: 'other-journey-same-boot', feedback_dialog_opened: 'not-seen' } }), 1, ask);
         expect(scoped.families).toEqual({ telemetry_positive_control: 'family-present', account_identified: 'unobserved-other-boot',
             feedback_dialog_opened: 'unobserved-not-seen', feedback_field: 'unobserved-other-journey-same-boot', feedback_submit: 'family-present' });
+        // Sam on 1bc7ef68: rows fetched but evidence of no place stay explicitly unclassified.
+        expect(d.readbackFamilyStates(line({ missing: ['account_identified'], missing_family_scope: { account_identified: 'unclassified' } }), 1, ask)
+            .families.account_identified).toBe('unobserved-unclassified');
         // The printed leg accepts the new closed states and nothing else.
         expect(d.telemetryDiagnostic(null, { 'J8.a': scoped, 'J8.b': 'not-read', 'J8.c': 'not-read' })).not.toBe(null);
         expect(d.telemetryDiagnostic(null, { 'J8.a': { ...scoped, families: { ...scoped.families, feedback_field: 'unobserved-PLANTED' } },
