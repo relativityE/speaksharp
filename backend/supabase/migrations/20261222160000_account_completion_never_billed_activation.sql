@@ -250,6 +250,13 @@ BEGIN
       PERFORM 1 FROM public.account_completion_coverage v
         WHERE v.request_id=p_request_id AND v.scope_digest=p_scope_digest AND v.legacy_producer_evidence LIKE 'general-activation:%';
     END IF;
+    -- Completion deletes the request's coverage (data minimization), so a finished general request is recognized by its
+    -- completed execution under a confirmed general activation of the same scope.
+    IF NOT FOUND THEN
+      PERFORM 1 FROM public.account_completion_executions x
+        WHERE x.request_id=p_request_id AND x.scope_digest=p_scope_digest AND x.phase='completed'
+          AND EXISTS(SELECT 1 FROM public.account_completion_activations v WHERE v.scope_digest=p_scope_digest AND v.confirmed_at IS NOT NULL);
+    END IF;
     IF NOT FOUND THEN RETURN NULL; END IF;
   END IF;
   SELECT * INTO c FROM public.account_completion_status_capabilities WHERE request_id=p_request_id AND token_hash=p_token_hash
@@ -290,9 +297,85 @@ BEGIN
   RETURN result||jsonb_build_object('expiresAt',floor(extract(epoch FROM c.expires_at)*1000));
 END $$;
 
+-- Recovery of an interrupted never-billed completion. Owner-only, under fresh drain authority, and it accepts identifiers only:
+-- no operator-entered outcome. Each in-flight stage is resolved solely from authoritative rows in this database. If every
+-- required stage is positively evidenced and residue verifies, it performs the same terminal completion as the worker would;
+-- otherwise it changes nothing and reports the blocking stage. It never dispatches, re-dispatches or releases a fence.
+CREATE FUNCTION public.reconcile_interrupted_account_completion_v1(p_execution_id uuid, p_scope_digest text,
+  p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.account_completion_executions; claimed_email text; s record;
+  required text[]:=ARRAY['retain_trial','remove_storage','delete_auth'];
+BEGIN
+  IF p_execution_id IS NULL OR p_scope_digest IS NULL OR p_scope_digest !~ '^[a-f0-9]{64}$' THEN
+    RETURN jsonb_build_object('outcome','refused','reason','input_invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  SELECT * INTO e FROM public.account_completion_executions WHERE execution_id=p_execution_id AND scope_digest=p_scope_digest;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','refused','reason','execution_unknown'); END IF;
+  -- Same lock order as the worker: profile, billing lock, then the execution.
+  PERFORM 1 FROM public.user_profiles WHERE id=e.user_id FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||e.user_id::text,0));
+  SELECT * INTO e FROM public.account_completion_executions WHERE execution_id=p_execution_id FOR UPDATE;
+  -- Only an interrupted execution: a live worker still owns its window, and a finished one has nothing to recover.
+  IF e.phase<>'processing' THEN RETURN jsonb_build_object('outcome','refused','reason','not_interrupted'); END IF;
+  IF e.expires_at>clock_timestamp() THEN RETURN jsonb_build_object('outcome','refused','reason','execution_live'); END IF;
+  SELECT a.claimed_email INTO claimed_email FROM public.account_closure_attempts a
+    WHERE a.user_id=e.user_id AND a.request_id=e.request_id AND a.phase='processing';
+  IF NOT FOUND
+    OR NOT EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=e.user_id AND request_id=e.request_id AND phase='closing')
+    OR NOT EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=e.user_id AND request_id=e.request_id
+      AND scope_digest=e.scope_digest AND consumed_at IS NULL AND legacy_producer_evidence LIKE 'general-activation:%')
+    OR NOT public._account_never_billed_v1(e.user_id,e.execution_id)
+    THEN RETURN jsonb_build_object('outcome','refused','reason','not_general_never_billed'); END IF;
+  BEGIN
+    PERFORM public.require_account_closure_drain(p_attestation_id,p_generation,p_binding_digest,p_context);
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('outcome','refused','reason','drain_authority_unavailable');
+  END;
+  -- A required stage that never started cannot be finished here: that would dispatch a new effect.
+  FOR s IN SELECT r.key FROM unnest(required) WITH ORDINALITY AS r(key,ord) WHERE NOT EXISTS(
+      SELECT 1 FROM public.account_completion_stages t WHERE t.execution_id=e.execution_id AND t.key=r.key) ORDER BY r.ord LOOP
+    RETURN jsonb_build_object('outcome','held','reason','stage_not_started','stage',s.key);
+  END LOOP;
+  -- Positive evidence for each in-flight stage, from authoritative rows only. Anything without it stays held.
+  FOR s IN SELECT t.key FROM public.account_completion_stages t WHERE t.execution_id=e.execution_id AND t.phase<>'completed'
+      ORDER BY t.key LOOP
+    IF NOT (CASE s.key
+        WHEN 'retain_trial' THEN EXISTS(SELECT 1 FROM public.trial_entitlements t WHERE t.email=claimed_email
+          AND (t.user_id IS NULL OR t.user_id=e.user_id))
+        WHEN 'remove_storage' THEN NOT EXISTS(SELECT 1 FROM public.list_account_closure_storage(e.user_id))
+          AND NOT EXISTS(SELECT 1 FROM storage.objects WHERE name LIKE e.user_id::text||'/%')
+        WHEN 'delete_auth' THEN NOT EXISTS(SELECT 1 FROM auth.users WHERE id=e.user_id)
+        ELSE false END)
+    THEN RETURN jsonb_build_object('outcome','held','reason','stage_unverified','stage',s.key); END IF;
+  END LOOP;
+  -- The worker's terminal preconditions, evaluated before any write.
+  IF EXISTS(SELECT 1 FROM auth.users WHERE id=e.user_id)
+    OR EXISTS(SELECT 1 FROM public.user_profiles WHERE id=e.user_id)
+    OR EXISTS(SELECT 1 FROM public.sessions WHERE user_id=e.user_id)
+    OR EXISTS(SELECT 1 FROM public.account_save_obligations WHERE user_id=e.user_id AND phase<>'completed')
+    OR EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE user_id=e.user_id AND phase<>'settled')
+    OR NOT EXISTS(SELECT 1 FROM public.trial_entitlements t WHERE t.email=claimed_email AND t.user_id IS NULL)
+    OR EXISTS(SELECT 1 FROM public.list_account_closure_storage(e.user_id))
+    OR EXISTS(SELECT 1 FROM storage.objects WHERE name LIKE e.user_id::text||'/%')
+    THEN RETURN jsonb_build_object('outcome','held','reason','residue_unverified'); END IF;
+  UPDATE public.account_completion_stages SET phase='completed' WHERE execution_id=e.execution_id AND phase<>'completed';
+  DELETE FROM public.account_checkout_operations WHERE user_id=e.user_id AND phase='settled';
+  DELETE FROM public.account_billing_fences WHERE user_id=e.user_id AND request_id=e.request_id;
+  DELETE FROM public.account_save_obligations WHERE user_id=e.user_id AND phase='completed';
+  IF public.verify_account_closure_residue(e.user_id,claimed_email) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'account completion residue remains' USING ERRCODE='55000';
+  END IF;
+  UPDATE public.account_completion_executions SET phase='completed' WHERE execution_id=e.execution_id;
+  UPDATE public.account_closure_attempts SET phase='completed',updated_at=clock_timestamp() WHERE user_id=e.user_id AND request_id=e.request_id;
+  UPDATE public.account_completion_coverage SET consumed_at=clock_timestamp()
+   WHERE user_id=e.user_id AND request_id=e.request_id AND scope_digest=e.scope_digest AND consumed_at IS NULL;
+  RETURN jsonb_build_object('outcome','completed','requestId',e.request_id);
+END $$;
+
 REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._account_completion_general_live_v1(text),
   public._account_completion_activation_refusal_v1(),
-  public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text)
+  public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text),
+  public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) TO service_role;

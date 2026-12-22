@@ -27,6 +27,15 @@ const applyChain = async (d: PGlite) => {
     await d.exec(completionBootstrap());
     await d.exec('ALTER ROLE closure_owner BYPASSRLS');
     for (const f of CHAIN) await d.exec(`SET ROLE closure_owner; ${readFileSync(`${MIG}/${f}`, 'utf8')} RESET ROLE;`);
+    // Production has the retention migration before this candidate (the apply gate requires it). It needs the real payment
+    // wall, narrowed to the functions and policy this disposable schema supports, exactly as its own integration test does.
+    const wall = readFileSync(`${MIG}/20261114170000_payment_wall_product_access_1863.sql`, 'utf8');
+    const productAccess = wall.slice(wall.indexOf('CREATE OR REPLACE FUNCTION public.account_has_product_access'),
+        wall.indexOf('DROP POLICY IF EXISTS "objective_action_select_own"'));
+    if (!productAccess.includes('CREATE POLICY "Users can read own sessions"')) throw new Error('shipped saved-session policy missing');
+    await d.exec(`SET ROLE closure_owner; ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
+        GRANT SELECT ON public.sessions TO authenticated; ${productAccess} RESET ROLE;`);
+    await d.exec(`SET ROLE closure_owner; ${readFileSync(`${MIG}/20261129233000_account_closure_terminal_email_minimization.sql`, 'utf8')} RESET ROLE;`);
 };
 const candidate = () => `SET ROLE closure_owner; ${readFileSync(CANDIDATE, 'utf8')} RESET ROLE;`;
 
@@ -288,6 +297,39 @@ describe('completion under general activation', () => {
         expect((await complete(a, exec))?.phase).toBe('completed');
         expect(await coverage(a)).toBe(0);
         expect(await config()).toEqual([{ enabled: true, scope_digest: scope }]);
+    });
+    it('owner reconciliation completes an interrupted request from database evidence; the owner then reads completed', async () => {
+        const { a, exec } = await claimed();
+        for (const key of ['retain_trial', 'remove_storage']) {
+            expect((await stage(a, exec, 'begin', key))?.phase).toBe('dispatch');
+            if (key === 'retain_trial') await owner(`SELECT preserve_account_trial_email('${a.user}');`);
+            expect((await stage(a, exec, 'finish', key))?.phase).toBe('completed');
+        }
+        expect((await stage(a, exec, 'begin', 'delete_auth'))?.phase).toBe('dispatch');
+        // The Auth delete landed, its reply was lost, the worker vanished, and deletion was switched off.
+        await rows('DELETE FROM auth.users WHERE id=$1', [a.user]);
+        await rows("UPDATE account_completion_executions SET expires_at=now()-interval '1 second' WHERE execution_id=$1", [exec]);
+        expect((await deactivate()).outcome).toBe('deactivated');
+        const status = async () => (await one('SELECT read_account_completion_status_v1($1,$2,$3)', [a.request, a.status, scope], 'service_role') as Record<string, unknown> | null)?.outcome;
+        expect(await status()).toBe('verification_pending');
+        const d = await drain();
+        const reconcile = () => one('SELECT reconcile_interrupted_account_completion_v1($1,$2,$3,$4,$5,$6::jsonb)',
+            [exec, scope, d.id, d.generation, BINDING, quote(CONTEXT)], 'closure_owner');
+        await expect(rows('SELECT reconcile_interrupted_account_completion_v1($1,$2,$3,$4,$5,$6::jsonb)',
+            [exec, scope, d.id, d.generation, BINDING, quote(CONTEXT)], 'service_role')).rejects.toThrow(/permission denied/);
+        expect(await reconcile()).toEqual({ outcome: 'completed', requestId: a.request });
+        expect(await status()).toBe('completed');
+        // Negative control: without a confirmed general activation for this scope, the finished request is not readable.
+        const confirmed = await rows<{ activation_id: string; confirmed_at: string }>(
+            'SELECT activation_id,confirmed_at FROM account_completion_activations WHERE scope_digest=$1 AND confirmed_at IS NOT NULL', [scope]);
+        await rows('ALTER TABLE account_completion_activations DISABLE TRIGGER USER');
+        await rows('UPDATE account_completion_activations SET confirmed_at=NULL WHERE scope_digest=$1', [scope]);
+        expect(await status()).toBeUndefined();
+        for (const r of confirmed) await rows('UPDATE account_completion_activations SET confirmed_at=$2 WHERE activation_id=$1', [r.activation_id, r.confirmed_at]);
+        await rows('ALTER TABLE account_completion_activations ENABLE TRIGGER USER');
+        expect(await status()).toBe('completed');
+        expect(await coverage(a)).toBe(0);
+        expect(await reconcile()).toEqual({ outcome: 'refused', reason: 'not_interrupted' });
     });
     it('refuses every irreversible step if a billing link appears after acknowledgement', async () => {
         const { a, exec } = await claimed();

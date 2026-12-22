@@ -601,7 +601,7 @@ const OBSERVER_SUCCESSORS = [
     'function:public.begin_account_checkout(uuid)': 'ded6b407483522761dedb3fe9292a5e3',
     'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': '467ac480f6223269927a9313a293c01a',
     'function:public.acknowledge_account_completion_status_v1(uuid, uuid, text, text)': '729dded9b4d14c6047204db387f52a2d',
-    'function:public.read_account_completion_status_v1(uuid, text, text)': '19c2ac8155366ebdf73851c292960ecb',
+    'function:public.read_account_completion_status_v1(uuid, text, text)': '5c334e4904dc230fe4ef4c6b8c45d6d5',
   }],
 ];
 

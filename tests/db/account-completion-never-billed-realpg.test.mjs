@@ -305,6 +305,69 @@ test('never-billed deletion: native two-session serialization of payments, billi
       assert.equal(sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${e}'`), '1');
     });
 
+    await t.test('owner reconciliation of an interrupted completion: positive database evidence only, nothing re-dispatched', () => {
+      clean(); const {a, e} = claimed();
+      const fin = (key, outcome) => json(service(`SELECT finish_account_completion_stage_v1(${g4(a, e)},'${key}','${outcome}')`));
+      const reconcileSql = (exec = e, sc = scope) => { const d = drain(); return `SELECT reconcile_interrupted_account_completion_v1('${exec}','${sc}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)})`; };
+      const reconcile = (...x) => json(`SET ROLE closure_owner; ${reconcileSql(...x)}`);
+      const snap = () => [
+        sql(`SELECT string_agg(key||':'||phase,',' ORDER BY key) FROM account_completion_stages WHERE execution_id='${e}'`),
+        sql(`SELECT phase FROM account_completion_executions WHERE execution_id='${e}'`),
+        sql(`SELECT phase FROM account_closure_attempts WHERE user_id='${a.user}'`),
+        sql(`SELECT coalesce(string_agg(phase,','),'none') FROM account_billing_fences WHERE user_id='${a.user}'`),
+        sql(`SELECT count(*) FROM account_completion_coverage WHERE request_id='${a.request}' AND consumed_at IS NULL`)].join('|');
+      const status = () => json(service(`SELECT read_account_completion_status_v1('${a.request}','${a.status}','${scope}')`));
+      // The worker finished retain_trial and remove_storage, dispatched the Auth delete, then vanished.
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
+      sql(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}')`);
+      assert.equal(fin('retain_trial', 'completed')?.phase, 'completed');
+      assert.equal(begin(a, e, 'remove_storage')?.phase, 'dispatch');
+      assert.equal(fin('remove_storage', 'completed')?.phase, 'completed');
+      assert.equal(begin(a, e, 'delete_auth')?.phase, 'dispatch');
+      // A live worker still owns its window.
+      assert.deepEqual(reconcile(), {outcome: 'refused', reason: 'execution_live'});
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      assert.equal(deactivate()?.outcome, 'deactivated');
+      // Owner-only, and only for this exact execution and scope.
+      assert.throws(() => sql(service(reconcileSql())), /permission denied/);
+      assert.deepEqual(reconcile(e, 'e'.repeat(64)), {outcome: 'refused', reason: 'execution_unknown'});
+      assert.deepEqual(reconcile('00000000-0000-4000-8000-000000000000'), {outcome: 'refused', reason: 'execution_unknown'});
+      const held = snap();
+      assert.equal(held, 'delete_auth:started,remove_storage:completed,retain_trial:completed|processing|processing|closing|1');
+      // No positive evidence that the Auth delete landed: held, and nothing written.
+      assert.deepEqual(reconcile(), {outcome: 'held', reason: 'stage_unverified', stage: 'delete_auth'});
+      assert.equal(snap(), held);
+      assert.equal(status()?.outcome, 'verification_pending');
+      assert.throws(() => sql(`UPDATE user_profiles SET stripe_customer_id='cus_after' WHERE id='${a.user}'`), /account closure fences billing/);
+      // The Auth delete did land (its reply was lost). A stray object under the account still holds it: residue is evidence too.
+      sql(`DELETE FROM auth.users WHERE id='${a.user}'`);
+      sql(`INSERT INTO storage.objects(bucket_id,name,owner_id) VALUES('fixture','${a.user}/late-object','${a.user}')`);
+      assert.equal(reconcile()?.outcome, 'held');
+      assert.equal(snap(), held);
+      sql(`DELETE FROM storage.objects WHERE name='${a.user}/late-object'`);
+      // Every in-flight stage positively evidenced and residue verified: the same terminal completion, once.
+      assert.deepEqual(reconcile(), {outcome: 'completed', requestId: a.request});
+      assert.equal(snap(), 'delete_auth:completed,remove_storage:completed,retain_trial:completed|completed|completed|none|0');
+      assert.deepEqual(reconcile(), {outcome: 'refused', reason: 'not_interrupted'});
+      // Nothing was dispatched again, and the consumed coverage no longer blocks re-activation.
+      assert.equal(sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${e}'`), '3');
+      assert.equal(propose()?.outcome, 'proposed');
+    });
+
+    await t.test('owner reconciliation never finishes a stage that did not start: held, nothing written', () => {
+      clean(); const {a, e} = claimed();
+      const d = drain();
+      const reconcile = () => json(`SET ROLE closure_owner; SELECT reconcile_interrupted_account_completion_v1('${e}','${scope}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)})`);
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      assert.deepEqual(reconcile(), {outcome: 'held', reason: 'stage_not_started', stage: 'remove_storage'});
+      assert.equal(sql(`SELECT string_agg(key||':'||phase,',') FROM account_completion_stages WHERE execution_id='${e}'`), 'retain_trial:started');
+      assert.equal(sql(`SELECT phase FROM account_billing_fences WHERE user_id='${a.user}'`), 'closing');
+      // Without fresh drain authority it refuses before reading any evidence.
+      sql(`UPDATE account_closure_attestation_state SET generation=generation+1`);
+      assert.deepEqual(reconcile(), {outcome: 'refused', reason: 'drain_authority_unavailable'});
+    });
+
     await t.test('two concurrent proposals: the second waits and is refused; exactly one open activation', async () => {
       clean(); const d1 = drain(), d2 = drain();
       const first = client('nb_prop1', `BEGIN; ${proposeSql(d1)};`);
