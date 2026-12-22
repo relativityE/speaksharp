@@ -676,3 +676,36 @@ export function requestInstance(postData: string | null): string | null {
         return null;
     }
 }
+
+/**
+ * How the other device got in once the first browser's close was sent. A refused device asks again by itself every 15 s
+ * (`HEARTBEAT_MS` in frontend/src/services/appInstance.ts), so it can be admitted before the spec reaches its Try again; that
+ * is the product letting it in, not a failure of the journey. Click Try again only while the refusal screen still offers it.
+ * This decides only the route: `admittedAfterCloseVerdict` still requires the admitting open to follow the confirmed close.
+ */
+export type EntryPath = 'try-again' | 'own-recheck' | 'no-button';
+export interface AdmissionScreen {
+    waitFor(options: { state: 'detached'; timeout: number }): Promise<unknown>;
+    isVisible(): Promise<boolean>;
+    getByRole(role: 'button', options: { name: 'Try again' }): {
+        waitFor(options: { state: 'visible'; timeout: number }): Promise<unknown>;
+        click(options: { timeout: number }): Promise<unknown>;
+    };
+}
+export async function otherDeviceEntersAfterClose(admission: AdmissionScreen, timeoutMs = 15_000): Promise<EntryPath> {
+    const tryAgain = admission.getByRole('button', { name: 'Try again' });
+    const first = await Promise.race([
+        tryAgain.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => 'button' as const),
+        admission.waitFor({ state: 'detached', timeout: timeoutMs }).then(() => 'gone' as const),
+    ]).catch(() => 'neither' as const);
+    if (first === 'gone') return 'own-recheck';
+    if (first === 'neither') return 'no-button';
+    try {
+        await tryAgain.click({ timeout: timeoutMs });
+        return 'try-again';
+    } catch (error) {
+        // The button can unmount between being seen and being clicked when the device's own re-check admits it first.
+        if (!(await admission.isVisible().catch(() => true))) return 'own-recheck';
+        throw error;
+    }
+}
