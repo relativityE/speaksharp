@@ -31,6 +31,13 @@
 //   `unmapped` (marked nonGating); FAIL, HUMAN or EXTERNAL on it still floors. The J8 spec writes `signup-stage telemetry received`
 //   HOLD on every run (telemetryClassRows), so without this no J8 run could PASS. The list mirrors the finalizer's closed list exactly
 //   (a test reads that list from its source); no other row, and no leg-scoped copy of one, is exempt.
+// - `journey telemetry received` is the finalizer's merge of the SAME per-journey readback each leg already rests on (READBACK),
+//   so a HOLD there held every leg on any one leg's miss: J8.a was held by J8.b's journey. A HOLD on it floors nothing only when
+//   the readback covers the legs exactly (`readbackCoversLegs`): this receipt's readback, exactly one PASS binding record naming
+//   the three legs, each bound once to a distinct journey of its own, no missing binding, and the receipt's and the readback's
+//   journeys exactly those three, once each, on the feedback stage; and the merge's own counts agree with the legs' outcomes, with
+//   at least one leg's own readback held (`mergeAgreesWithLegs`). Each leg's own received row then carries its own journey's
+//   verdict. Written FAIL, HUMAN or EXTERNAL, or with any other coverage or count, it floors as before.
 const { rowsForLeg } = require('./journey-plan.cjs');
 
 const J8_SUITE = 'feedback-association-boundaries-j8';
@@ -69,6 +76,8 @@ const READBACK_STAGES = Object.freeze(['share_feedback']);
 const DEFERRED_STEPS = Object.freeze(['feedback retention']);
 /** The finalizer's report-only rows (rwtAcceptance.ts `NON_GATING_ROWS`), by name: a HOLD on one of these floors nothing. */
 const NON_GATING_STEPS = Object.freeze(['base_q4 primary', 'signup-stage telemetry received']);
+/** The finalizer's merged received row: excused on HOLD only when the per-leg readback covers it exactly (see the rules above). */
+const PER_LEG_READBACK_STEP = 'journey telemetry received';
 
 const ACCOUNT = [J('run-owned signup'), J('canary claim in fresh login')];
 const NO_CLOUD_STT = [J('no Cloud speech-to-text request')];
@@ -216,6 +225,44 @@ function readbackOutcomes(receipt, readback) {
 }
 
 /**
+ * Whether the per-leg readback covers the merged `journey telemetry received` row exactly: every leg's readback outcome is bound
+ * (not missing, not unbound, not leg-unbound), neither the receipt nor the readback names a missing binding, and the receipt's
+ * bound journeys are exactly the three legs' single bound journeys. Anything else is false, so the merged row floors as before.
+ */
+function readbackCoversLegs(receipt, readback, received) {
+    if (!readback || typeof readback !== 'object' || !Array.isArray(readback.missingBindings) || readback.missingBindings.length !== 0) return false;
+    if (!Array.isArray(receipt.readback?.missingBindings) || receipt.readback.missingBindings.length !== 0) return false;
+    if (LEGS.some((l) => ['readback-missing', 'readback-unbound', 'readback-leg-unbound'].includes(received[l]?.code))) return false;
+    // Sam (J8 GO): exactly ONE binding record, PASS, naming exactly the three legs, each with one journey of its own.
+    const records = receipt.rows.filter((r) => r && r.step === BINDINGS_ROW);
+    if (records.length !== 1 || records[0].verdict !== 'PASS') return false;
+    const ev = records[0].evidence;
+    if (!ev || typeof ev !== 'object' || Array.isArray(ev) || !sameSet(Object.keys(ev), LEGS)) return false;
+    const legIds = LEGS.map((leg) => (typeof ev[leg] === 'string' ? ev[leg].split(',').filter(Boolean) : []));
+    if (legIds.some((ids) => ids.length !== 1)) return false;
+    const own = legIds.map((ids) => ids[0]);
+    if (new Set(own).size !== LEGS.length) return false;
+    // Exact receipt/readback correspondence: the receipt binds exactly those three journeys, once each, to the feedback stage,
+    // and the readback answers exactly those three, once each, with the same stage.
+    const once = (list) => Array.isArray(list) && list.length === LEGS.length && sameSet(list.map((j) => String(j?.journeyId)), own)
+        && list.every((j) => sameSet(readbackStages(j) ?? [], READBACK_STAGES));
+    return once(receipt.readback?.journeys) && once(readback.journeys);
+}
+
+/**
+ * Whether the finalizer's merged row is explained by the legs' own outcomes: written once, its merge counts (readbackJourneys,
+ * readbackQualified, readbackFailed, from applyReadback) say three journeys, none failed and exactly as many qualified as legs
+ * whose own readback PASSed, and at least one leg's own readback HOLDs. A HOLD the legs do not account for floors as before.
+ */
+function mergeAgreesWithLegs(rows, received) {
+    if (rows.length !== 1) return false;
+    const e = rows[0].evidence ?? {};
+    const passed = LEGS.filter((l) => received[l]?.outcome === 'PASS').length;
+    const held = LEGS.filter((l) => received[l]?.outcome === 'HOLD').length;
+    return e.readbackJourneys === LEGS.length && e.readbackFailed === 0 && e.readbackQualified === passed && held > 0 && passed + held === LEGS.length;
+}
+
+/**
  * The J8 invocation's case result from its receipt body. Throws on a receipt that is not J8's or is malformed (the runner then
  * records every J8 leg FAIL with the reason). Returns { caseId: 'J8', assertions: [{ id, leg, result, sources }], unmapped }.
  */
@@ -234,6 +281,8 @@ function mapJ8Receipt(receipt, readback) {
         written.set(r.step, [...(written.get(r.step) ?? []), r.verdict]);
     }
     const exemptHold = (step) => (DEFERRED_STEPS.includes(step) || NON_GATING_STEPS.includes(step)) && written.get(step).every((v) => v === 'HOLD');
+    const coveredHold = (step) => step === PER_LEG_READBACK_STEP && written.get(step).every((v) => v === 'HOLD')
+        && readbackCoversLegs(receipt, readback, received) && mergeAgreesWithLegs(receipt.rows.filter((r) => r && r.step === step), received);
     const legOf = (step) => LEGS.find((l) => step.startsWith(`${l}: `)) ?? null;
     const stepName = (leg, s) => (s.scope === 'journey' ? s.step : `${leg}: ${s.step}`);
     // A receipt row can never stand in for the readback: the readback outcome is read from `received`, not from `steps`.
@@ -246,6 +295,7 @@ function mapJ8Receipt(receipt, readback) {
     for (const [step, o] of steps) {
         if (consumed.has(step)) continue;
         if (exemptHold(step)) { unmapped.push({ step, outcome: o, ...(DEFERRED_STEPS.includes(step) ? { deferred: true } : { nonGating: true }) }); continue; }
+        if (coveredHold(step)) { unmapped.push({ step, outcome: o, perLegReadback: true }); continue; }
         unmapped.push({ step, outcome: o });
         if (o === 'PASS') continue;
         const key = legOf(step) ?? 'journey';
@@ -277,4 +327,5 @@ function mapJ8Receipt(receipt, readback) {
     return { caseId: 'J8', assertions, unmapped };
 }
 
-module.exports = { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };
+module.exports = { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS,
+    J8_PER_LEG_READBACK_STEP: PER_LEG_READBACK_STEP, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };
