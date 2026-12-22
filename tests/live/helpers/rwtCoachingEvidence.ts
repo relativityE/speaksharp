@@ -375,10 +375,14 @@ function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: un
 
 type CoachingPromptFormat = 'legacy' | 'aligned';
 
-/** Independently pinned candidate contract; never infer the served prompt from the checkout's Edge tree. */
+/** The independently pinned legacy template differs from the reviewed neutral format by exactly this output field.
+ * Do not read either a candidate checkout or a second unregistered fixture at runtime. A malformed legacy fixture fails closed.
+ */
+const LEGACY_VERSION_LINE = '        "version": "gemini_coaching_v1",\n';
 function readAlignedCoachingContract(): { promptTemplate: string } {
-  return JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),
-    './alignedCoachingContract.json'), 'utf8')) as { promptTemplate: string };
+  const pieces = coachingContract.promptTemplate.split(LEGACY_VERSION_LINE);
+  if (pieces.length !== 2) throw new Error('unreviewed coaching prompt template');
+  return { promptTemplate: pieces.join('') };
 }
 
 /** Independent renderer of the reviewed three-signal input contract. */
