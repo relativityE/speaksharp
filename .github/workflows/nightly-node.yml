@@ -664,6 +664,15 @@ jobs:
           set -euo pipefail
           node tools/cloud-test/nightly/hosted-nightly-report-cli.cjs > nightly-journey-report.json
           node -e 'const {renderHostedNightlySummary}=require("./tools/cloud-test/nightly/hosted-nightly-report.cjs"); console.log(renderHostedNightlySummary(require("./nightly-journey-report.json")))' >> "$GITHUB_STEP_SUMMARY"
+      # Layout A (PO 12-22): each lane's start and end, from GitHub's job list for this run, and the coaching peak per minute.
+      # Report only: it reads, never writes state, and never decides the verdict.
+      - name: Lane timing and coaching peak (report only)
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_DISPOSITIONS_DIRECTORY: ${{ runner.temp }}/nightly-dispositions
+        run: node tools/cloud-test/nightly/nightly-lane-timing-cli.cjs "$RUNNER_TEMP/nightly-lane-timing.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         with:
           name: nightly-journey-report-${{ github.run_id }}-1
