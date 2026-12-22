@@ -372,10 +372,56 @@ BEGIN
   RETURN jsonb_build_object('outcome','completed','requestId',e.request_id);
 END $$;
 
+-- Release of an interrupted completion that never began a stage. Owner-only, under fresh drain authority, identifiers only.
+-- A stage's intent row is written in the same transaction that grants its dispatch, so an execution with no stage row
+-- dispatched no effect. Only then, and only after its window expired, the claim's own three writes are undone: the
+-- execution row is removed and the attempt and fence return to pending. The account stays fenced and owner-bound, no
+-- coverage is consumed, nothing is dispatched, and the owner's ordinary acknowledged request claims afresh. Any stage row,
+-- in any phase, refuses: that request belongs to reconciliation.
+CREATE FUNCTION public.release_unstarted_account_completion_v1(p_execution_id uuid, p_scope_digest text,
+  p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.account_completion_executions;
+BEGIN
+  IF p_execution_id IS NULL OR p_scope_digest IS NULL OR p_scope_digest !~ '^[a-f0-9]{64}$' THEN
+    RETURN jsonb_build_object('outcome','refused','reason','input_invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  SELECT * INTO e FROM public.account_completion_executions WHERE execution_id=p_execution_id AND scope_digest=p_scope_digest;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','refused','reason','execution_unknown'); END IF;
+  -- Same lock order as the worker: profile, billing lock, then the execution.
+  PERFORM 1 FROM public.user_profiles WHERE id=e.user_id FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||e.user_id::text,0));
+  SELECT * INTO e FROM public.account_completion_executions WHERE execution_id=p_execution_id AND scope_digest=p_scope_digest FOR UPDATE;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','refused','reason','execution_unknown'); END IF;
+  IF e.phase<>'processing' THEN RETURN jsonb_build_object('outcome','refused','reason','not_interrupted'); END IF;
+  -- A live worker still owns its window; the stage lock refuses every step once the window has expired.
+  IF e.expires_at>clock_timestamp() THEN RETURN jsonb_build_object('outcome','refused','reason','execution_live'); END IF;
+  -- Read under the execution row lock that every stage begin also takes: no stage can appear after this check.
+  IF EXISTS(SELECT 1 FROM public.account_completion_stages WHERE execution_id=e.execution_id) THEN
+    RETURN jsonb_build_object('outcome','refused','reason','stage_recorded'); END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.account_closure_attempts WHERE user_id=e.user_id AND request_id=e.request_id AND phase='processing')
+    OR NOT EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=e.user_id AND request_id=e.request_id AND phase='closing')
+    OR NOT EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=e.user_id AND request_id=e.request_id
+      AND scope_digest=e.scope_digest AND consumed_at IS NULL AND legacy_producer_evidence LIKE 'general-activation:%')
+    OR NOT EXISTS(SELECT 1 FROM auth.users WHERE id=e.user_id)
+    OR NOT public._account_never_billed_v1(e.user_id,NULL)
+    THEN RETURN jsonb_build_object('outcome','refused','reason','not_general_never_billed'); END IF;
+  BEGIN
+    PERFORM public.require_account_closure_drain(p_attestation_id,p_generation,p_binding_digest,p_context);
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('outcome','refused','reason','drain_authority_unavailable');
+  END;
+  DELETE FROM public.account_completion_executions WHERE execution_id=e.execution_id;
+  UPDATE public.account_closure_attempts SET phase='pending',updated_at=clock_timestamp()
+   WHERE user_id=e.user_id AND request_id=e.request_id AND phase='processing';
+  UPDATE public.account_billing_fences SET phase='pending' WHERE user_id=e.user_id AND request_id=e.request_id AND phase='closing';
+  RETURN jsonb_build_object('outcome','released','requestId',e.request_id);
+END $$;
+
 REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._account_completion_general_live_v1(text),
   public._account_completion_activation_refusal_v1(),
   public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text),
-  public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)
+  public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
+  public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) TO service_role;

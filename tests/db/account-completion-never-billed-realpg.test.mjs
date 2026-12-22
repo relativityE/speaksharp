@@ -368,6 +368,39 @@ test('never-billed deletion: native two-session serialization of payments, billi
       assert.deepEqual(reconcile(), {outcome: 'refused', reason: 'drain_authority_unavailable'});
     });
 
+    await t.test('owner release of an interrupted completion that never began a stage: the claim is undone, a stale worker dispatches nothing', () => {
+      clean(); const {a, e} = claimed();
+      const release = (exec = e, sc = scope) => { const d = drain(); return json(`SET ROLE closure_owner; SELECT release_unstarted_account_completion_v1('${exec}','${sc}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)})`); };
+      const snap = () => [
+        sql(`SELECT count(*) FROM account_completion_executions WHERE user_id='${a.user}'`),
+        sql(`SELECT phase FROM account_closure_attempts WHERE user_id='${a.user}'`),
+        sql(`SELECT coalesce(string_agg(phase,','),'none') FROM account_billing_fences WHERE user_id='${a.user}'`),
+        sql(`SELECT count(*) FROM account_completion_stages`),
+        sql(`SELECT count(*) FROM account_completion_coverage WHERE request_id='${a.request}' AND consumed_at IS NULL`)].join('|');
+      // A live worker still owns its window.
+      assert.deepEqual(release(), {outcome: 'refused', reason: 'execution_live'});
+      assert.equal(snap(), '1|processing|closing|0|1');
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      assert.equal(claim(a), null);
+      assert.throws(() => service(`SELECT release_unstarted_account_completion_v1('${e}','${scope}',gen_random_uuid(),1,'${BINDING}',${q(CONTEXT)})`), /permission denied/);
+      assert.deepEqual(release(e, 'e'.repeat(64)), {outcome: 'refused', reason: 'execution_unknown'});
+      assert.equal(snap(), '1|processing|closing|0|1');
+      assert.deepEqual(release(), {outcome: 'released', requestId: a.request});
+      assert.equal(snap(), '0|pending|pending|0|1');
+      // The released grant can begin nothing; no stage row is written and the account stays fenced.
+      for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) assert.equal(begin(a, e, key), null);
+      assert.equal(snap(), '0|pending|pending|0|1');
+      assert.deepEqual(release(), {outcome: 'refused', reason: 'execution_unknown'});
+      // The same request claims afresh under a new execution.
+      const again = claim(a);
+      assert.ok(again?.executionId && again.executionId !== e);
+      assert.equal(begin(a, again.executionId, 'retain_trial')?.phase, 'dispatch');
+      // Once a stage is recorded the release refuses: that request belongs to reconciliation.
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${again.executionId}'`);
+      assert.deepEqual(release(again.executionId), {outcome: 'refused', reason: 'stage_recorded'});
+      assert.equal(snap(), '1|processing|closing|1|1');
+    });
+
     await t.test('two concurrent proposals: the second waits and is refused; exactly one open activation', async () => {
       clean(); const d1 = drain(), d2 = drain();
       const first = client('nb_prop1', `BEGIN; ${proposeSql(d1)};`);

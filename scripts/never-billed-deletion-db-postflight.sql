@@ -17,7 +17,8 @@ BEGIN
       ('public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb)', '4fdcfdb484e42ec6159c2873eadc23661a61aee4b59b105293eb09f770f97d7c', false),
       ('public.confirm_account_completion_activation_v1(uuid,text,text)', '08df7804117c29b3e997c0ca41b67c4000041d6c2e48d33be1092b0aa1ad8884', true),
       ('public.deactivate_account_completion_v1(text)', '341bafab12044d058ab06d8dc8bf4991aca724bf43ccd66bd402870c1d8abcd5', false),
-      ('public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', 'a9b31dc923967560eba432667d2da1710b074f8dab2a808079bf998112b1eb74', false)
+      ('public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', 'a9b31dc923967560eba432667d2da1710b074f8dab2a808079bf998112b1eb74', false),
+      ('public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', '947a4bc8f28bdc97346880892f4e866ffac7df5b37f11234140da21f8705a0c2', false)
     ) AS v(sig, src, service) LOOP
     IF to_regprocedure(r.sig) IS NULL OR NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(r.sig) AND prosecdef AND proconfig = ARRAY['search_path=""']

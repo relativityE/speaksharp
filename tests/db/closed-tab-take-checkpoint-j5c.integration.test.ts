@@ -1579,6 +1579,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'recover_run_owned_j1e_completed_take_v1(p_owner_digest text)',
                 'register_run_owned_start_recovery_pin_v1(p_target text, p_owner_digest text)',
                 'release_app_instance(p_instance_id uuid)',
+                'release_unstarted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
                 // The one J7.c recovery-pin repair: one more service-role-only function.
                 'repin_run_owned_start_recovery_j7c_v1(p_from text)']);
             // Never-billed deletion replaces exactly four account-completion functions; none of them is a recording or save function.

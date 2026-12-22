@@ -331,6 +331,98 @@ describe('completion under general activation', () => {
         expect(await coverage(a)).toBe(0);
         expect(await reconcile()).toEqual({ outcome: 'refused', reason: 'not_interrupted' });
     });
+    describe('release of an interrupted completion that never began a stage', () => {
+        const expire = (exec: string) => rows("UPDATE account_completion_executions SET expires_at=now()-interval '1 second' WHERE execution_id=$1", [exec]);
+        const release = async (exec: string, sc = scope, role = 'closure_owner') => {
+            const d = await drain();
+            return one('SELECT release_unstarted_account_completion_v1($1,$2,$3,$4,$5,$6::jsonb)',
+                [exec, sc, d.id, d.generation, BINDING, quote(CONTEXT)], role) as Promise<Record<string, unknown>>;
+        };
+        const state = async (a: Account) => ({
+            executions: await one('SELECT count(*)::int FROM account_completion_executions WHERE user_id=$1', [a.user]),
+            attempt: await one('SELECT phase FROM account_closure_attempts WHERE user_id=$1 AND request_id=$2', [a.user, a.request]),
+            fence: await one('SELECT phase FROM account_billing_fences WHERE user_id=$1 AND request_id=$2', [a.user, a.request]),
+            stages: await one('SELECT count(*)::int FROM account_completion_stages s JOIN account_completion_executions e USING(execution_id) WHERE e.user_id=$1', [a.user]),
+            coverage: await coverage(a),
+        });
+        const HELD = { executions: 1, attempt: 'processing', fence: 'closing', stages: 0, coverage: 1 };
+
+        it('undoes exactly the claim, keeps the account fenced, and the same request then completes once', async () => {
+            const { a, exec } = await claimed();
+            await expire(exec);
+            // Before the release the request is stuck: no second claim, and reconciliation cannot finish what never began.
+            expect(await claim(a)).toBeNull();
+            expect(await state(a)).toEqual(HELD);
+            expect(await release(exec)).toEqual({ outcome: 'released', requestId: a.request });
+            expect(await state(a)).toEqual({ executions: 0, attempt: 'pending', fence: 'pending', stages: 0, coverage: 1 });
+            // A stale worker holding the released grant can begin, finish and complete nothing.
+            for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) {
+                expect(await stage(a, exec, 'begin', key)).toBeNull();
+                expect(await stage(a, exec, 'finish', key)).toBeNull();
+            }
+            expect(await complete(a, exec)).toBeNull();
+            expect(await state(a)).toEqual({ executions: 0, attempt: 'pending', fence: 'pending', stages: 0, coverage: 1 });
+            // The second release finds nothing to release.
+            expect(await release(exec)).toEqual({ outcome: 'refused', reason: 'execution_unknown' });
+            // The owner's ordinary request claims afresh under a new execution and completes once.
+            const again = await claim(a);
+            expect(again?.executionId).toBeTruthy(); expect(again?.executionId).not.toBe(exec);
+            const next = again!.executionId as string;
+            for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) {
+                expect((await stage(a, next, 'begin', key))?.phase).toBe('dispatch');
+                if (key === 'retain_trial') await owner(`SELECT preserve_account_trial_email('${a.user}');`);
+                if (key === 'delete_auth') await rows('DELETE FROM auth.users WHERE id=$1', [a.user]);
+                expect((await stage(a, next, 'finish', key))?.phase).toBe('completed');
+            }
+            expect((await complete(a, next))?.phase).toBe('completed');
+            expect(await coverage(a)).toBe(0);
+        });
+        it('refuses a live execution: the worker still owns its window', async () => {
+            const { a, exec } = await claimed();
+            expect(await release(exec)).toEqual({ outcome: 'refused', reason: 'execution_live' });
+            expect(await state(a)).toEqual(HELD);
+            // Control: the same execution is released once its window has expired.
+            await expire(exec);
+            expect((await release(exec)).outcome).toBe('released');
+        });
+        const finishAs = (a: Account, exec: string, outcome: 'completed' | 'unknown') => one('SELECT finish_account_completion_stage_v1($1,$2,$3,$4,$5,$6)',
+            [a.user, a.request, exec, scope, 'retain_trial', outcome], 'service_role') as Promise<{ phase: string } | null>;
+        it.each<[string, (a: Account, exec: string) => Promise<unknown>]>([
+            ['started', async () => 'started'],
+            ['unknown', async (a, exec) => (await finishAs(a, exec, 'unknown'))?.phase],
+            ['completed', async (a, exec) => { await owner(`SELECT preserve_account_trial_email('${a.user}');`); return (await finishAs(a, exec, 'completed'))?.phase; }],
+        ])('refuses once a stage is recorded as %s: that request belongs to reconciliation', async (phase, advance) => {
+            const { a, exec } = await claimed();
+            expect((await stage(a, exec, 'begin', 'retain_trial'))?.phase).toBe('dispatch');
+            expect(await advance(a, exec)).toBe(phase);
+            expect(await one('SELECT phase FROM account_completion_stages WHERE execution_id=$1', [exec])).toBe(phase);
+            await expire(exec);
+            expect(await release(exec)).toEqual({ outcome: 'refused', reason: 'stage_recorded' });
+            expect(await state(a)).toEqual({ ...HELD, stages: 1 });
+        });
+        it.each<[string, (a: Account) => Promise<unknown>]>([
+            ['the fence is not closing', a => rows("UPDATE account_billing_fences SET phase='pending' WHERE user_id=$1", [a.user])],
+            ['the attempt is not processing', a => rows("UPDATE account_closure_attempts SET phase='pending' WHERE user_id=$1", [a.user])],
+            ['the coverage is consumed', a => rows('UPDATE account_completion_coverage SET consumed_at=now() WHERE user_id=$1', [a.user])],
+            ['the coverage is not from general activation', a => rows("UPDATE account_completion_coverage SET legacy_producer_evidence='qualification' WHERE user_id=$1", [a.user])],
+            ['a billing link appeared', a => rows("INSERT INTO account_checkout_operations(user_id,phase) VALUES($1,'settled')", [a.user])],
+        ])('refuses when %s, and leaves the execution in place', async (_name, breakIt) => {
+            const { a, exec } = await claimed();
+            await expire(exec);
+            await breakIt(a);
+            expect(await release(exec)).toEqual({ outcome: 'refused', reason: 'not_general_never_billed' });
+            expect(await one('SELECT count(*)::int FROM account_completion_executions WHERE execution_id=$1', [exec])).toBe(1);
+        });
+        it('refuses without current drain authority and changes nothing', async () => {
+            const { a, exec } = await claimed();
+            await expire(exec);
+            const d = await drain();
+            expect(await one('SELECT release_unstarted_account_completion_v1($1,$2,$3,$4,$5,$6::jsonb)',
+                [exec, scope, d.id, Number(d.generation) + 1, BINDING, quote(CONTEXT)], 'closure_owner'))
+                .toEqual({ outcome: 'refused', reason: 'drain_authority_unavailable' });
+            expect(await state(a)).toEqual(HELD);
+        });
+    });
     it('refuses every irreversible step if a billing link appears after acknowledgement', async () => {
         const { a, exec } = await claimed();
         await rows("INSERT INTO account_checkout_operations(user_id,phase) VALUES($1,'settled')", [a.user]);
