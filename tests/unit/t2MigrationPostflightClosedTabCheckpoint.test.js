@@ -15,7 +15,8 @@ import { AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CLAUDE_PROVI
   CANARY_READINESS_OBSERVER_MIGRATION, COACHING_FALLBACK_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_READINESS_MIGRATION, FOCUS_PARTIAL_MIGRATION,
   REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
   FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
-  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
+  REFUSED_SAVE_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const MINE = CLOSED_TAB_CHECKPOINT_MIGRATION.version;
 const FIRST = AT_CAP_FIRST_COMPLETION_MIGRATION.version;
@@ -33,6 +34,8 @@ const WITH = [...WITHOUT, MINE];
 const OBSERVER = CANARY_READINESS_OBSERVER_MIGRATION;
 const POST_OBSERVER = [APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION];
+// #2255 applied these two in one dispatch after the readiness refresh; production's release ledger ends with them.
+const J1E_PAIR = [J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION];
 const refused = /T2 closed-tab checkpoint migration source or predecessor mismatch/;
 
 it('J5.c T2: admitted only as the last ledger row, directly after #2090, with #2062 installed; no T2 expectation moves', () => {
@@ -82,6 +85,21 @@ it('admits only the pinned canary observer directly after the installed J5.c mig
   expect(refreshed.pins).toEqual([...beforeRefresh.pins, { version: refresh.version, sha256: refresh.sha256 }]);
   expect(refreshed.expected).toEqual(beforeRefresh.expected);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...fullLedger.slice(0, -1), refresh.version])).toThrow(/T2 /);
+  // Production's ledger after #2255: the refresh, then the J1.e recovery and its refused-save correction, in that order.
+  const withRefresh = [...fullLedger, refresh.version];
+  const current = [...withRefresh, ...J1E_PAIR.map(({ version }) => version)];
+  const production = t2EdgeReleaseContract(process.cwd(), current);
+  expect(production.ledger).toEqual(current);
+  expect(production.pins).toEqual([...refreshed.pins, ...J1E_PAIR.map(({ version, sha256 }) => ({ version, sha256 }))]);
+  // Only the save function moves, to its replayed refused-save digest (the PGlite case below re-derives it).
+  const save = 'function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)';
+  expect(refreshed.expected[save]).toMatch(/^[a-f0-9]{32}$/);
+  expect(production.expected).toEqual({ ...refreshed.expected, [save]: 'da7e198eeab5cfc5fd29d8a18ed00436' });
+  expect(t2EdgeReleaseContract(process.cwd(), [...withRefresh, J1E_PAIR[0].version]).expected).toEqual(refreshed.expected);
+  // Negative controls: the correction without the recovery, the pair without the refresh, and any unreviewed later row refuse.
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...withRefresh, REFUSED_SAVE_MIGRATION.version])).toThrow(/T2 /);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...fullLedger, ...J1E_PAIR.map(({ version }) => version)])).toThrow(/T2 /);
+  expect(() => t2EdgeReleaseContract(process.cwd(), [...current, '20261219235501'])).toThrow(/T2 /);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, POST_OBSERVER[1].version])).toThrow(/T2 /);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...WITH, ...POST_OBSERVER.map(({ version }) => version)])).toThrow(/T2 /);
   expect(() => t2EdgeReleaseContract(process.cwd(), [...ledger, ...POST_OBSERVER.map(({ version }) => version), '20261217180001'])).toThrow(/T2 /);
@@ -101,6 +119,13 @@ it('admits only the pinned canary observer directly after the installed J5.c mig
     writeFileSync(join(dir, first.file), '-- not the reviewed J6 migration');
     expect(() => t2EdgeReleaseContract(scratch, [...ledger, first.version])).toThrow(
       `T2 observer successor source mismatch: ${first.version}`);
+    // A byte-changed refused-save source refuses even when every earlier reviewed file is exact.
+    for (const migration of [...POST_OBSERVER, refresh, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION]) {
+      writeFileSync(join(dir, migration.file), readFileSync(join('backend/supabase/migrations', migration.file)));
+    }
+    writeFileSync(join(dir, REFUSED_SAVE_MIGRATION.file), '-- not the reviewed refused-save migration');
+    expect(() => t2EdgeReleaseContract(scratch, current)).toThrow(
+      `T2 observer successor source mismatch: ${REFUSED_SAVE_MIGRATION.version}`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -170,6 +195,23 @@ describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes wit
       expect(assertT2ReleaseSnapshot(exact, snapshot).passed).toBe(true);
       expect(JSON.parse(snapshot[0])).toEqual(ledger);
     }
+    // The readiness refresh, then #2255's pair, replayed exactly as production applied them.
+    for (const migration of [CANARY_READINESS_REFRESH_MIGRATION, ...J1E_PAIR]) {
+      await pg.exec(readFileSync(join(dir, migration.file), 'utf8'));
+      await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [migration.version]);
+      ledger.push(migration.version);
+      const exactAfter = t2EdgeReleaseContract(process.cwd(), ledger);
+      const snapshotAfter = await t2(exactAfter);
+      expect(assertT2ReleaseSnapshot(exactAfter, snapshotAfter).passed).toBe(true);
+      expect(JSON.parse(snapshotAfter[0])).toEqual(ledger);
+    }
+    // Negative control on production's current shape: a changed grant on the replaced save function refuses.
+    const saveFn = 'public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)';
+    await pg.exec(`GRANT EXECUTE ON FUNCTION ${saveFn} TO anon`);
+    const granted = await t2(t2EdgeReleaseContract(process.cwd(), ledger));
+    expect(() => assertT2ReleaseSnapshot(t2EdgeReleaseContract(process.cwd(), ledger), granted)).toThrow(/T2 (catalog|release C1) mismatch/);
+    await pg.exec(`REVOKE EXECUTE ON FUNCTION ${saveFn} FROM anon`);
+    expect(assertT2ReleaseSnapshot(t2EdgeReleaseContract(process.cwd(), ledger), await t2(t2EdgeReleaseContract(process.cwd(), ledger))).passed).toBe(true);
     const exact = t2EdgeReleaseContract(process.cwd(), ledger);
     await pg.exec('REVOKE EXECUTE ON FUNCTION public.handoff_app_instance(uuid, uuid) FROM authenticated');
     const changed = await t2(exact);
