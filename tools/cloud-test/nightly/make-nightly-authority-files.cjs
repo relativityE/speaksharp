@@ -30,7 +30,7 @@ const utcMs = (s) => (UTC.test(s ?? '') && new Date(Date.parse(s)).toISOString()
  * reader would reject later. Claude grant digests stay null for the manual Gemini-first path (Sam, 2026-12-14).
  */
 function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoot, domain, actorId, nonce, notBefore, notAfter,
-    claudeGrantDigests = { 'J1.b': null, 'J3.b': null }, selection = null } = {}) {
+    claudeGrantDigests = { 'J1.b': null, 'J3.b': null }, claudeFallbackDigests = null, selection = null } = {}) {
     const { servedSha, sourceSha, gitDiffSha256 } = reviewedSource ?? {};
     if (!SHA.test(servedSha ?? '') || !SHA.test(sourceSha ?? '') || !DIGEST.test(gitDiffSha256 ?? '')) throw Error('reviewed-source-invalid');
     if (!SHA.test(orchestrationSha ?? '')) throw Error('orchestration-sha-invalid');
@@ -44,6 +44,10 @@ function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoo
     const grants = { 'J1.b': claudeGrantDigests['J1.b'] ?? null, 'J3.b': claudeGrantDigests['J3.b'] ?? null };
     const geminiFirst = grants['J1.b'] === null && grants['J3.b'] === null;
     if (!geminiFirst && !(DIGEST.test(grants['J1.b'] ?? '') && DIGEST.test(grants['J3.b'] ?? ''))) throw Error('claude-grants-incomplete');
+    // Layout A (Sam's go 12-22 01:22Z): J3.a's Claude fallback grant digest, set only once Sam has verified the cap, J3.a
+    // scope and admission checks. Omitted by default, so the scope (and its pinned digest) is unchanged until then.
+    if (claudeFallbackDigests !== null && !(claudeFallbackDigests && Object.keys(claudeFallbackDigests).length === 1 &&
+        DIGEST.test(claudeFallbackDigests['J3.a'] ?? ''))) throw Error('claude-fallback-digest-invalid');
     const slot = `${notBefore.slice(0, 10)}T03:00:00Z`;
 
     const policy = Buffer.from(JSON.stringify({ schema: 'nightly-browser-standing-policy/v1', repository: REPOSITORY, workflow: WORKFLOW,
@@ -55,6 +59,7 @@ function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoo
     }))));
     const scope = Buffer.from(JSON.stringify({ schema: 'nightly-additional-standing/v2', orchestrationSha, servedSha,
         firstSlot: slot, lastSlot: slot, maximumSlots: 1, claudeGrantDigests: grants,
+        ...(claudeFallbackDigests === null ? {} : { claudeFallbackDigests: { 'J3.a': claudeFallbackDigests['J3.a'] } }),
         recoveryScope: 'first-attempt-exact-nightly-main',
         trialExpiry: { maxOwnedAccounts: 1, maxExpiryWrites: 1, maxSaveRefusalProbes: 1, maxCoachingProbes: 1 },
         sandbox: { mode: 'stripe-test-mode', lanes: ['conversion', 'account_deletion', 'paid_account_kept', 'weekly-billing'],
@@ -124,6 +129,7 @@ function publicSummary(built, dispatchPath) {
 if (require.main === module) {
     // node make-nightly-authority-files.cjs --served <sha> --approved-source <sha> --state-root <sha> --domain <d>
     //   --actor-id <n> --not-before <UTC> --not-after <UTC> --out <absolute new dir> --dispatch-out <absolute new file>
+    //   [--j3a-fallback-digest <sha256 of the J3.a Claude fallback grant>]
     // Run from a clean checkout of the orchestration commit (the main SHA the nightly will run).
     const arg = (k) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : undefined; };
     const { execFileSync } = require('node:child_process');
@@ -136,7 +142,7 @@ if (require.main === module) {
         : { request: JSON.parse(arg('selection')), authorized: JSON.parse(arg('authorized-legs')) };
     const built = buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoot: arg('state-root'), domain: arg('domain'),
         actorId: Number(arg('actor-id')), nonce: randomBytes(32).toString('hex'), notBefore: arg('not-before'), notAfter: arg('not-after'),
-        selection });
+        claudeFallbackDigests: arg('j3a-fallback-digest') === undefined ? null : { 'J3.a': arg('j3a-fallback-digest') }, selection });
     const dispatchOut = arg('dispatch-out');
     if (!path.isAbsolute(dispatchOut ?? '')) throw Error('dispatch-path-must-be-absolute');
     if (!path.isAbsolute(arg('out') ?? '')) throw Error('output-dir-must-be-absolute');

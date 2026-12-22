@@ -4,6 +4,7 @@ const {isDeepStrictEqual}=require('node:util');
 const {coachingPlan,admittedCoachingPlan,bindCoachingAdmission}=require('./hosted-coaching-plan.cjs');
 const {verifyStandingAdditionalWindow}=require('./standing-additional-window.cjs');
 const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
+const {CLAUDE_GRANT_ID}=require('./regression-sequence.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const CLAIM='speaksharp-nightly-claim/v1';
@@ -55,7 +56,10 @@ function additionalNightlyAdmission({state,occurrence,servedSha,reviewBytes,revi
         coaching:['J1','J3.a','J3.b','J8'].map(id=>coachingPlan(id,{
             manualGemini:review.claudeGrantDigests['J1.b']===null&&review.claudeGrantDigests['J3.b']===null})).map(plan=>({
             dispatch:plan.dispatch,claudeLeg:plan.claudeLeg,
-            grantDigest:plan.claudeLeg?review.claudeGrantDigests[plan.claudeLeg]:null,requests:plan.requests,maxOwnedAccounts:1})),
+            grantDigest:plan.claudeLeg?review.claudeGrantDigests[plan.claudeLeg]:null,
+            // Layout A: J3.a's reviewed Claude fallback digest (Gemini stays first); every other leg has none.
+            fallbackDigest:plan.dispatch==='J3.a'&&plan.provider==='gemini'?review.claudeFallbackDigests?.['J3.a']??null:null,
+            requests:plan.requests,maxOwnedAccounts:1})),
         trialExpiry:{...review.trialExpiry},sandbox:{...review.sandbox}};
     return {admitted:true,bytes:Buffer.from(JSON.stringify(result))};
 }
@@ -74,9 +78,11 @@ function inspectAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,
         if(matches.length!==1)return null;
         const row=matches[0];
         const plan=admittedCoachingPlan(dispatch,occurrence,servedSha,row.grantDigest===null?'gemini':'claude');
+        const fallbackDigest=row.fallbackDigest;
+        if(fallbackDigest!==null&&!(dispatch==='J3.a'&&plan.provider==='gemini'&&HEX.test(fallbackDigest??'')))return null;
         if((plan.claudeLeg?!HEX.test(row.grantDigest??''):row.grantDigest!==null)||!isDeepStrictEqual(row,{
-            dispatch,claudeLeg:plan.claudeLeg,grantDigest:row.grantDigest,requests:plan.requests,maxOwnedAccounts:1}))return null;
-        return {m,plan,grantDigest:row.grantDigest};
+            dispatch,claudeLeg:plan.claudeLeg,grantDigest:row.grantDigest,fallbackDigest,requests:plan.requests,maxOwnedAccounts:1}))return null;
+        return {m,plan,grantDigest:row.grantDigest,fallbackDigest};
     }catch{return null;}
 }
 
@@ -95,4 +101,16 @@ function bindAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,man
         return bindCoachingAdmission({occurrence,servedSha,dispatch,bytes,pinnedDigest:hash(bytes)});
     }catch{return null;}
 }
-module.exports={reviewedAdditionalScope,additionalNightlyAdmission,inspectAdditionalCoachingChild,bindAdditionalCoachingChild};
+/**
+ * Layout A: resolve J3.a's Claude fallback grant in-process, from the protected child environment. {grant:null} when the
+ * reviewed scope has no fallback digest and none was passed; {grant} only for a v4 grant whose digest is the reviewed one;
+ * null (refuse) for anything else, including a grant passed without a reviewed digest. It never pins the account to Claude.
+ */
+function bindFallbackGrant({occurrence,servedSha,dispatch,manifest,manifestDigest,fallbackGrant=null}={}){
+    const checked=inspectAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,manifestDigest});
+    if(!checked)return null;
+    if(checked.fallbackDigest===null)return fallbackGrant===null?{grant:null}:null;
+    return typeof fallbackGrant==='string'&&CLAUDE_GRANT_ID.test(fallbackGrant)&&hash(fallbackGrant)===checked.fallbackDigest
+        ?{grant:fallbackGrant}:null;
+}
+module.exports={reviewedAdditionalScope,additionalNightlyAdmission,inspectAdditionalCoachingChild,bindAdditionalCoachingChild,bindFallbackGrant};
