@@ -157,6 +157,28 @@ BEGIN
   RETURN jsonb_build_object('outcome','deactivated','activationId',a.activation_id);
 END $$;
 
+-- 4d. Operation-scoped rollback. The expected activation identity is enforced by this mutation itself, under the same locks
+--     as proposal and confirmation: it closes exactly that activation or changes nothing. An activation that is unknown, or
+--     already closed (expired, deactivated, superseded by another operation), is reported and nothing else is touched, so an
+--     operation can never disable an activation it did not create. The broad owner deactivation above stays the emergency path.
+CREATE FUNCTION public.deactivate_account_completion_activation_v1(p_release_ref text, p_activation_id uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE a public.account_completion_activations;
+BEGIN
+  IF p_release_ref IS NULL OR p_release_ref !~ '^[0-9]{1,20}-[0-9]{1,3}$' THEN RETURN jsonb_build_object('outcome','refused','reason','release_ref_invalid'); END IF;
+  IF p_activation_id IS NULL THEN RETURN jsonb_build_object('outcome','refused','reason','activation_invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton FOR UPDATE;
+  SELECT * INTO a FROM public.account_completion_activations WHERE activation_id=p_activation_id FOR UPDATE;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','not_found'); END IF;
+  IF a.deactivated_at IS NOT NULL THEN RETURN jsonb_build_object('outcome','already_closed','activationId',a.activation_id); END IF;
+  IF a.confirmed_at IS NOT NULL THEN
+    UPDATE public.account_completion_configuration SET enabled=false,scope_digest=NULL WHERE singleton AND scope_digest=a.scope_digest;
+  END IF;
+  UPDATE public.account_completion_activations SET deactivated_at=clock_timestamp(),deactivation_ref=p_release_ref WHERE activation_id=a.activation_id;
+  RETURN jsonb_build_object('outcome','deactivated','activationId',a.activation_id,'wasConfirmed',a.confirmed_at IS NOT NULL);
+END $$;
+
 -- 5. Acknowledgement also writes this request's single-use coverage when general activation is live and the account is
 --    never-billed with no checkout operation. Evidence is derived server-side; no caller supplies it.
 CREATE OR REPLACE FUNCTION public.acknowledge_account_completion_status_v1(p_user_id uuid,p_request_id uuid,p_scope_digest text,p_token_hash text)
@@ -625,6 +647,7 @@ END $$;
 REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._account_completion_general_live_v1(text),
   public._account_completion_activation_refusal_v1(),
   public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text),
+  public.deactivate_account_completion_activation_v1(text,uuid),
   public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
   public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
   public.resume_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),

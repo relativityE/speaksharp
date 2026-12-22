@@ -13,7 +13,7 @@ const DRAIN = { attestationId: '33333333-3333-4333-8333-333333333333', generatio
 
 /** A small faithful model of the database functions, with one injectable fault per port. */
 function world(overrides = {}) {
-  const db = { enabled: false, scopeDigest: null, open: null, proposedHash: null };
+  const db = { enabled: false, scopeDigest: null, open: null, proposedHash: null, known: new Set() };
   const calls = [];
   const fault = {};
   const ports = {
@@ -31,7 +31,7 @@ function world(overrides = {}) {
       calls.push('propose');
       if (fault.propose === 'refuse') return { outcome: 'refused', reason: 'coverage_active' };
       if (db.enabled || db.open) return { outcome: 'refused', reason: 'activation_open' };
-      db.open = { activationId: ID, confirmed: false, scopeDigest: scope }; db.proposedHash = challengeHash;
+      db.open = { activationId: ID, confirmed: false, scopeDigest: scope }; db.proposedHash = challengeHash; db.known.add(ID);
       if (fault.propose === 'throw-after') throw new Error('connection lost');
       return { outcome: 'proposed', activationId: ID };
     },
@@ -47,8 +47,18 @@ function world(overrides = {}) {
       if (fault.confirm === 'wrong-scope') return { status: 200, body: { outcome: 'activated', scopeDigest: 'd'.repeat(64) } };
       return ok ? { status: 200, body: { outcome: 'activated', scopeDigest: db.scopeDigest } } : { status: 409, body: { outcome: 'refused', reason: 'not_confirmable' } };
     },
-    deactivate: async () => {
+    postflightActive: async () => { calls.push('postflightActive'); if (fault.postflightActive === 'throw') throw new Error('unreadable'); return fault.postflightActive !== 'fail'; },
+    deactivateExact: async (_ref, activationId) => {
       calls.push('deactivate');
+      if (fault.deactivate === 'throw') throw new Error('connection lost');
+      if (!db.known.has(activationId)) return { outcome: 'not_found' };
+      if (!db.open || db.open.activationId !== activationId) return { outcome: 'already_closed', activationId };
+      if (db.open.confirmed) { db.enabled = false; db.scopeDigest = null; }
+      db.open = null;
+      return { outcome: 'deactivated', activationId, wasConfirmed: true };
+    },
+    deactivate: async () => {
+      calls.push('broadDeactivate');
       if (fault.deactivate === 'throw') throw new Error('connection lost');
       if (!db.open) return { outcome: 'not_active' };
       const activationId = db.open.activationId;
@@ -70,7 +80,7 @@ describe('enable', () => {
     const w = world();
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
     expect(result).toEqual({ outcome: 'activated', reason: 'confirmed', activationId: ID, scopeDigest: SCOPE });
-    expect(w.calls).toEqual(['authorize', 'readState', 'postflight', 'workerScope', 'drain', 'propose', 'confirm', 'readState']);
+    expect(w.calls).toEqual(['authorize', 'readState', 'postflight', 'workerScope', 'drain', 'propose', 'confirm', 'readState', 'postflightActive']);
     expect(view(w)).toEqual({ enabled: true, scopeDigest: SCOPE, open: { activationId: ID, confirmed: true, scopeDigest: SCOPE } });
     expect(exitCodeFor(result)).toBe(0);
   });
@@ -193,28 +203,53 @@ describe('enable', () => {
     expect(await enableAccountDeletion(r.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'rollback_readback_failed', activationId: ID });
     const t = world(); t.fault.confirm = 'throw-after'; t.fault.deactivate = 'throw';
     expect(await enableAccountDeletion(t.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'deactivation_unreadable', activationId: ID });
-    const u = world({ deactivate: async () => ({ outcome: 'deactivated', activationId: OTHER }) }); u.fault.confirm = 'throw-after';
-    expect(await enableAccountDeletion(u.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'deactivation_unverified', activationId: ID });
-    // The deactivation reported done but the configuration still reads enabled.
-    const s = world({ deactivate: async () => ({ outcome: 'deactivated', activationId: ID }) }); s.fault.confirm = 'throw-after';
+    // A mutation that answers for another activation, or with an unknown outcome, proves nothing.
+    for (const reply of [{ outcome: 'deactivated', activationId: OTHER }, { outcome: 'already_closed', activationId: OTHER },
+      { outcome: 'not_found' }, { outcome: 'refused', reason: 'activation_invalid' }, null]) {
+      const u = world({ deactivateExact: async () => reply }); u.fault.confirm = 'throw-after';
+      expect(await enableAccountDeletion(u.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'deactivation_unverified', activationId: ID });
+    }
+    // The mutation reported done but this activation still reads open.
+    const s = world({ deactivateExact: async () => ({ outcome: 'deactivated', activationId: ID }) }); s.fault.confirm = 'throw-after';
     expect(await enableAccountDeletion(s.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'rollback_readback_failed', activationId: ID });
   });
 
-  it('never deactivates an unrelated activation: if this one is gone and another is live, it holds', async () => {
+  it('rollback is one mutation scoped to this activation: it is asked for exactly this id and never uses the broad disable', async () => {
+    const asked = [];
+    const w = world(); w.fault.confirm = 'throw-after';
+    const exact = w.ports.deactivateExact;
+    w.ports.deactivateExact = async (ref, id) => { asked.push([ref, id]); return exact(ref, id); };
+    await enableAccountDeletion(w.ports, { releaseRef: REF });
+    expect(asked).toEqual([[REF, ID]]);
+    expect(w.calls).not.toContain('broadDeactivate');
+    // No state observation sits between the decision and the mutation: confirm, one read, then the mutation.
+    expect(w.calls.slice(w.calls.indexOf('confirm'))).toEqual(['confirm', 'readState', 'deactivate', 'readState']);
+  });
+
+  it('never deactivates an unrelated activation: when this one is already closed and another is live, the other is untouched', async () => {
     const w = world(); w.fault.confirm = 'throw-before';
-    const read = w.ports.readState; let n = 0;
-    // Between the proposal and the recovery read, this proposal ended and a different activation went live.
-    w.ports.readState = async () => (++n === 2
-      ? { enabled: true, scopeDigest: SCOPE, open: { activationId: OTHER, confirmed: true, scopeDigest: SCOPE } } : read());
+    const confirm = w.ports.confirm;
+    // After the proposal, this activation ends and a different operation's activation goes live.
+    w.ports.confirm = async args => { try { return await confirm(args); } finally {
+      w.db.open = { activationId: OTHER, confirmed: true, scopeDigest: SCOPE }; w.db.enabled = true; w.db.scopeDigest = SCOPE; w.db.known.add(OTHER); } };
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
-    expect(result).toEqual({ outcome: 'held', reason: 'unrelated_activation_live', activationId: ID });
-    expect(w.calls).not.toContain('deactivate');
-    // Negative control: gone and nothing live is a plain failure with nothing to clean.
-    const g = world(); g.fault.confirm = 'throw-before';
-    const gr = g.ports.readState; let k = 0;
-    g.ports.readState = async () => (++k === 2 ? { ...DORMANT } : gr());
-    expect(await enableAccountDeletion(g.ports, { releaseRef: REF })).toEqual({ outcome: 'failed', reason: 'activation_already_closed', activationId: ID });
-    expect(g.calls).not.toContain('deactivate');
+    expect(result).toEqual({ outcome: 'failed', reason: 'activation_already_closed', activationId: ID });
+    expect(view(w)).toEqual({ enabled: true, scopeDigest: SCOPE, open: { activationId: OTHER, confirmed: true, scopeDigest: SCOPE } });
+    expect(w.calls).not.toContain('broadDeactivate');
+  });
+
+  it('a successful activation needs the full active-state postflight, not only the enabled-row readback', async () => {
+    const f = world(); f.fault.postflightActive = 'fail';
+    expect(await enableAccountDeletion(f.ports, { releaseRef: REF })).toEqual({ outcome: 'failed', reason: 'active_postflight_failed', activationId: ID });
+    expect(view(f)).toEqual(DORMANT);
+    const t = world(); t.fault.postflightActive = 'throw';
+    const held = await enableAccountDeletion(t.ports, { releaseRef: REF });
+    expect(held).toEqual({ outcome: 'held', reason: 'active_postflight_unreadable', activationId: ID });
+    expect(t.calls).not.toContain('deactivate');
+    expect(exitCodeFor(held)).toBe(3);
+    // A failed postflight whose rollback cannot be verified is held, not reported as cleaned up.
+    const r = world(); r.fault.postflightActive = 'fail'; r.fault.deactivate = 'throw';
+    expect(await enableAccountDeletion(r.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'deactivation_unreadable', activationId: ID });
   });
 
   it('no sensitive output: the challenge never appears in any result, on any path', async () => {
@@ -250,7 +285,7 @@ describe('disable (emergency path)', () => {
     const w = live(); w.fault.authorize = true;
     const result = await disableAccountDeletion(w.ports, { releaseRef: REF });
     expect(result).toEqual({ outcome: 'disabled', reason: 'deactivated', activationId: ID });
-    expect(w.calls).toEqual(['readState', 'deactivate', 'readState']);
+    expect(w.calls).toEqual(['readState', 'broadDeactivate', 'readState']);
     expect(view(w)).toEqual(DORMANT);
     expect(exitCodeFor(result)).toBe(0);
   });
@@ -267,7 +302,7 @@ describe('disable (emergency path)', () => {
   it('holds on unreadable state, an unverified deactivation, a failed readback, or an inconsistent install', async () => {
     const a = live(); a.fault.readState = unreadableFrom(1);
     expect(await disableAccountDeletion(a.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'state_unreadable' });
-    expect(a.calls).not.toContain('deactivate');
+    expect(a.calls).not.toContain('broadDeactivate');
     const b = live(); b.fault.deactivate = 'throw';
     expect(await disableAccountDeletion(b.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'deactivation_unreadable', activationId: ID });
     const c = live(); c.ports.deactivate = async () => ({ outcome: 'deactivated', activationId: OTHER });

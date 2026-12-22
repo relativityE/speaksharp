@@ -32,18 +32,22 @@ async function readState(ports) {
 }
 const dormant = state => !state.enabled && state.open === null;
 
-/** Deactivate exactly `activationId`, and only if it is the open one. Anything else is held. */
-async function deactivateExact(ports, releaseRef, activationId, state) {
-  if (state.open === null || state.open.activationId !== activationId) {
-    // This operation's activation is no longer open. An enabled configuration then belongs to something else: never touch it.
-    return state.enabled ? done('held', 'unrelated_activation_live') : done('failed', 'activation_already_closed');
-  }
+/**
+ * Close exactly this operation's activation. The identity is enforced by the mutation itself (one statement, under the same
+ * locks as proposal and confirmation): it closes that activation or changes nothing. No prior observation decides anything.
+ */
+async function deactivateExact(ports, releaseRef, activationId) {
   let result;
-  try { result = await ports.deactivate(releaseRef); } catch { return done('held', 'deactivation_unreadable'); }
-  if (!result || result.outcome !== 'deactivated' || result.activationId !== activationId) return done('held', 'deactivation_unverified');
+  try { result = await ports.deactivateExact(releaseRef, activationId); } catch { return done('held', 'deactivation_unreadable'); }
+  if (!result || result.activationId !== activationId && result.outcome !== 'not_found') return done('held', 'deactivation_unverified');
+  // Already closed by expiry or by someone else: nothing of ours is live, and nothing else was touched.
+  if (result.outcome === 'already_closed') return done('failed', 'activation_already_closed');
+  if (result.outcome !== 'deactivated') return done('held', 'deactivation_unverified');
   const after = await readState(ports);
   if (after === null) return done('held', 'rollback_readback_failed');
-  return dormant(after) ? done('failed', 'deactivated_exact_activation') : done('held', 'rollback_readback_failed');
+  // Ours must be gone. Whatever else is open now belongs to another operation and is not this one's to judge.
+  if (after.open !== null && after.open.activationId === activationId) return done('held', 'rollback_readback_failed');
+  return done('failed', 'deactivated_exact_activation');
 }
 
 export async function enableAccountDeletion(ports, { releaseRef }) {
@@ -96,14 +100,20 @@ export async function enableAccountDeletion(ports, { releaseRef }) {
   if (state === null) return done('held', activated ? 'readback_failed' : 'confirmation_unreadable', { activationId });
   const ours = state.open !== null && state.open.activationId === activationId;
   if (activated && ours && state.open.confirmed && state.enabled && state.scopeDigest === scope && state.open.scopeDigest === scope) {
-    return done('activated', 'confirmed', { activationId, scopeDigest: scope });
+    // Enabled-row readback is not enough: the whole active install (pins, grants, the live activation) must verify.
+    let active;
+    try { active = await ports.postflightActive({ activationId, scopeDigest: scope }); }
+    catch { return done('held', 'active_postflight_unreadable', { activationId }); }
+    if (active === true) return done('activated', 'confirmed', { activationId, scopeDigest: scope });
+    const closed = await deactivateExact(ports, releaseRef, activationId);
+    return done(closed.outcome, closed.outcome === 'failed' && closed.reason === 'deactivated_exact_activation' ? 'active_postflight_failed' : closed.reason, { activationId });
   }
   if (definiteRefusal && ours && !state.open.confirmed && !state.enabled) {
     // Positively verified unconfirmed: it expires on its own. Nothing is written.
     return done('failed', 'proposal_left_to_expire', { activationId, refusal: reply.status === 401 ? 'unauthorized' : reason(reply.body?.reason) });
   }
   // Everything else might have confirmed, or reads back wrong: close exactly this activation, or hold.
-  const recovery = await deactivateExact(ports, releaseRef, activationId, state);
+  const recovery = await deactivateExact(ports, releaseRef, activationId);
   return done(recovery.outcome, recovery.reason, { activationId });
 }
 

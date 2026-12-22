@@ -229,7 +229,7 @@ export const REFUSED_SAVE_MIGRATION = Object.freeze({
 // guard refuses unless completion is disabled with no live qualification grant. It replaces three account-completion functions
 // installed by the qualification migration, so it requires that migration (and the retention entry allowlisted with it) applied.
 export const NEVER_BILLED_DELETION_MIGRATION = Object.freeze({
-    version: '20261222160000', file: '20261222160000_account_completion_never_billed_activation.sql', sha256: 'f3dbd41fbf48bdd5e7cd4bed48b5307aa0528a620d0c7325e6d6320d27032ce7',
+    version: '20261222160000', file: '20261222160000_account_completion_never_billed_activation.sql', sha256: '7da853517030d17a24ede86548118e1c5479b5dc6719bda5991deaf3d5114c37',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
 });
 

@@ -267,6 +267,34 @@ describe('activation verifies the deployed scope and fresh drain authority', () 
         expect(await one('SELECT deactivation_ref FROM account_completion_activations WHERE activation_id=$1', [p.activationId])).toBe('expired');
         expect(await propose()).toEqual({ outcome: 'refused', reason: 'activation_open' });
     });
+    it('operation-scoped rollback closes exactly the named activation, enforced by the mutation itself', async () => {
+        const exact = (id: unknown, rel = REL) => one('SELECT deactivate_account_completion_activation_v1($1,$2)', [rel, id]) as Promise<Record<string, unknown>>;
+        const UNKNOWN = '99999999-9999-4999-8999-999999999999';
+        expect(await exact(UNKNOWN, 'bad')).toEqual({ outcome: 'refused', reason: 'release_ref_invalid' });
+        expect(await exact(null)).toEqual({ outcome: 'refused', reason: 'activation_invalid' });
+        // An earlier operation's proposal expires; a later operation's activation goes live.
+        const mine = await propose();
+        await owner(`UPDATE account_completion_activations SET proposed_at=now()-interval '11 minutes',confirm_by=now()-interval '1 minute' WHERE activation_id='${mine.activationId}';`);
+        const theirs = await activate();
+        const live = await config(); expect(live).toEqual([{ enabled: true, scope_digest: scope }]);
+        // The earlier operation's rollback names its own activation: nothing of the live one changes.
+        expect(await exact(mine.activationId)).toEqual({ outcome: 'already_closed', activationId: mine.activationId });
+        expect(await exact(UNKNOWN)).toEqual({ outcome: 'not_found' });
+        expect(await config()).toEqual(live);
+        expect(await one('SELECT count(*)::int FROM account_completion_activations WHERE activation_id=$1 AND deactivated_at IS NULL AND confirmed_at IS NOT NULL', [theirs.activationId])).toBe(1);
+        expect(await one('SELECT deactivation_ref FROM account_completion_activations WHERE activation_id=$1', [mine.activationId])).toBe('expired');
+        // Positive control: the live activation's own id switches deletion off, once.
+        expect(await exact(theirs.activationId)).toEqual({ outcome: 'deactivated', activationId: theirs.activationId, wasConfirmed: true });
+        expect(await config()).toEqual([{ enabled: false, scope_digest: null }]);
+        expect(await exact(theirs.activationId)).toEqual({ outcome: 'already_closed', activationId: theirs.activationId });
+        // An unconfirmed proposal closes without touching the (disabled) configuration.
+        const p = await propose();
+        expect(await exact(p.activationId)).toEqual({ outcome: 'deactivated', activationId: p.activationId, wasConfirmed: false });
+        expect(await confirm(p.activationId)).toEqual({ outcome: 'refused', reason: 'not_confirmable' });
+        expect(await config()).toEqual([{ enabled: false, scope_digest: null }]);
+        for (const role of ['service_role', 'authenticated', 'anon'])
+            await expect(rows('SELECT deactivate_account_completion_activation_v1($1,$2)', [REL, UNKNOWN], role)).rejects.toThrow(/permission denied/);
+    });
     it('re-checks every refusal at confirmation: a checkout admitted between proposal and confirmation blocks it', async () => {
         const p = await propose(); const a = await pendingAccount();
         await rows('INSERT INTO account_checkout_operations(user_id) VALUES($1)', [a.user]);

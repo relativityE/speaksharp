@@ -241,6 +241,51 @@ test('never-billed deletion: native two-session serialization of payments, billi
       assert.equal(config(), 'false|null');
     });
 
+    await t.test('exact rollback racing its own confirmation: it waits, then closes exactly that activation', async () => {
+      clean(); const p = propose();
+      const conf = client('nb_confirm5', `BEGIN; ${confirmSql(p.activationId)};`);
+      await waitFor(() => idle('nb_confirm5'));
+      const off = client('nb_exact5', `SELECT deactivate_account_completion_activation_v1('${REL}','${p.activationId}');`); off.child.stdin.end();
+      await waitFor(() => blocked('nb_exact5', 'nb_confirm5'));
+      conf.child.stdin.end('COMMIT;\n');
+      const [r1, r2] = await Promise.all([conf.done, off.done]);
+      assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr);
+      assert.equal(JSON.parse(last(r1)).outcome, 'activated');
+      assert.deepEqual(JSON.parse(last(r2)), {outcome: 'deactivated', activationId: p.activationId, wasConfirmed: true});
+      assert.equal(config(), 'false|null');
+    });
+
+    await t.test('exact rollback in flight first: confirmation waits, then refuses; nothing is enabled', async () => {
+      clean(); const p = propose();
+      const off = client('nb_exact6', `BEGIN; SELECT deactivate_account_completion_activation_v1('${REL}','${p.activationId}');`);
+      await waitFor(() => idle('nb_exact6'));
+      const conf = client('nb_confirm6', `${confirmSql(p.activationId)};`); conf.child.stdin.end();
+      await waitFor(() => blocked('nb_confirm6', 'nb_exact6'));
+      off.child.stdin.end('COMMIT;\n');
+      const [r1, r2] = await Promise.all([off.done, conf.done]);
+      assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr);
+      assert.deepEqual(JSON.parse(last(r2)), {outcome: 'refused', reason: 'not_confirmable'});
+      assert.equal(config(), 'false|null');
+    });
+
+    await t.test('a stale operation rolling back while another operation is live: the live activation is untouched', async () => {
+      clean(); const stale = propose();
+      sql(`UPDATE account_completion_activations SET proposed_at=now()-interval '11 minutes',confirm_by=now()-interval '1 minute' WHERE activation_id='${stale.activationId}'`);
+      // The other operation proposes (which expires the stale proposal) and holds its confirmation open.
+      const other = propose(); assert.equal(other.outcome, 'proposed', JSON.stringify(other));
+      const conf = client('nb_confirm7', `BEGIN; ${confirmSql(other.activationId)};`);
+      await waitFor(() => idle('nb_confirm7'));
+      const off = client('nb_exact7', `SELECT deactivate_account_completion_activation_v1('${REL}','${stale.activationId}');`); off.child.stdin.end();
+      await waitFor(() => blocked('nb_exact7', 'nb_confirm7'));
+      conf.child.stdin.end('COMMIT;\n');
+      const [r1, r2] = await Promise.all([conf.done, off.done]);
+      assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr);
+      assert.equal(JSON.parse(last(r1)).outcome, 'activated');
+      assert.deepEqual(JSON.parse(last(r2)), {outcome: 'already_closed', activationId: stale.activationId});
+      assert.equal(config(), `true|${scope}`);
+      assert.equal(sql(`SELECT count(*) FROM account_completion_activations WHERE activation_id='${other.activationId}' AND deactivated_at IS NULL AND confirmed_at IS NOT NULL`), '1');
+    });
+
     await t.test('a worker killed inside the stage RPC: its transaction rolls back and the retry dispatches exactly once', async () => {
       clean(); const {a, e} = claimed();
       const stage = client('nb_killed', `BEGIN; ${beginSql(a, e, 'retain_trial')};`);
