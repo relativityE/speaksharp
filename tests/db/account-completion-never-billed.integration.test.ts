@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { completionBootstrap } from './account-completion-fixture.mjs';
+import { t2CatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
 
 const MIG = 'backend/supabase/migrations';
 const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
@@ -162,6 +163,36 @@ describe('apply: build only, nothing switched on', () => {
             await expect(d.exec(postflight)).rejects.toThrow('deletion is not dormant after apply');
         } finally { await d.close(); }
     }, 60_000);
+    it('the release snapshot pins exactly the six inventoried functions this migration replaces; any drift changes a fingerprint', async () => {
+        const source = readFileSync('scripts/lib/t2MigrationPostflight.mjs', 'utf8');
+        const block = source.slice(source.indexOf('[NEVER_BILLED_DELETION_MIGRATION, {'));
+        const pins = Object.fromEntries([...block.slice(0, block.indexOf('}],')).matchAll(/'(function:public\.[^']+)': '([0-9a-f]{32})'/g)].map(m => [m[1], m[2]]));
+        const names = Object.keys(pins).map(key => key.slice('function:public.'.length).split('(')[0]).sort();
+        expect(names).toEqual(['_account_completion_lock_v1', 'acknowledge_account_completion_status_v1', 'begin_account_checkout',
+            'begin_account_completion_stage_v1', 'claim_account_pending_completion_v1', 'read_account_completion_status_v1']);
+        const query = t2CatalogQuery({ functions: names, tables: ['no_such_table'], triggers: ['no_such_trigger'] });
+        const snapshot = async (d: PGlite) => JSON.parse(Object.values((await d.query<Record<string, string>>(query.replace(/;\s*$/, ''))).rows[0])[0]) as Record<string, string>;
+        const d = new PGlite();
+        try {
+            await applyChain(d);
+            const before = await snapshot(d);
+            await d.exec(candidate());
+            const after = await snapshot(d);
+            expect(after).toEqual(pins);
+            // The migration really replaces each of the six: none keeps its pre-apply fingerprint.
+            for (const key of Object.keys(pins)) expect(before[key]).not.toBe(after[key]);
+            // Negative drift controls: a changed body, and a widened grant, each move the fingerprint off its pin.
+            const begin = 'function:public.begin_account_completion_stage_v1(uuid, uuid, uuid, text, text)';
+            const claimKey = 'function:public.claim_account_pending_completion_v1(uuid, uuid, text)';
+            await d.exec('GRANT EXECUTE ON FUNCTION public.claim_account_pending_completion_v1(uuid,uuid,text) TO authenticated');
+            await d.exec(`SET ROLE closure_owner; CREATE OR REPLACE FUNCTION public.begin_account_completion_stage_v1(p_user_id uuid,p_request_id uuid,p_execution_id uuid,p_scope_digest text,p_key text)
+                RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$ BEGIN RETURN NULL; END $$; RESET ROLE;`);
+            const drifted = await snapshot(d);
+            expect(drifted[begin]).not.toBe(pins[begin]);
+            expect(drifted[claimKey]).not.toBe(pins[claimKey]);
+            expect(Object.keys(pins).filter(key => drifted[key] !== pins[key]).sort()).toEqual([begin, claimKey].sort());
+        } finally { await d.close(); }
+    }, 120_000);
     it('proposal and deactivation are owner-only; confirmation is service_role only (the deployed worker)', async () => {
         for (const role of ['authenticated', 'anon'])
             await expect(rows('SELECT confirm_account_completion_activation_v1($1,$2,$3)', [scope.slice(0, 8) + '-0000-4000-8000-000000000000', CHALLENGE, scope], role)).rejects.toThrow(/permission denied/);
@@ -663,6 +694,30 @@ describe('completion under general activation', () => {
             expect(await one('SELECT count(*)::int FROM account_completion_stages WHERE execution_id=$1', [exec])).toBe(1);
             expect(await history(a)).toEqual([]);
         });
+        it('history keeps the superseded execution\'s own scope, and history from any other scope is never carried (claim and stage hold)', async () => {
+            const { a, exec } = await interruptedAfter(['retain_trial']);
+            expect((await resume(exec)).outcome).toBe('resumed');
+            expect(await rows('SELECT scope_digest FROM account_completion_superseded_executions WHERE request_id=$1', [a.request])).toEqual([{ scope_digest: scope }]);
+            const foreign = 'a9229999-0000-4000-8000-000000000001';
+            const addForeign = () => rows("INSERT INTO account_completion_superseded_executions(execution_id,request_id,scope_digest,expires_at,reason) VALUES($1,$2,$3,now(),'resumed')",
+                [foreign, a.request, 'f'.repeat(64)]);
+            const dropForeign = () => rows('DELETE FROM account_completion_superseded_executions WHERE execution_id=$1', [foreign]);
+            // Claim: history under another scope holds the request pending; nothing is claimed.
+            await addForeign();
+            expect((await claim(a))?.executionId).toBeUndefined();
+            expect(await state(a)).toEqual(PENDING);
+            // Negative control: with only same-scope history the same request is claimed and its finished stage is carried.
+            await dropForeign();
+            const next = await reclaim(a, exec);
+            // Stage: the same recheck runs before every later step of the new execution.
+            await addForeign();
+            expect(await stage(a, next, 'begin', 'retain_trial')).toBeNull();
+            expect(await stage(a, next, 'begin', 'remove_storage')).toBeNull();
+            await dropForeign();
+            expect((await run(a, next, 'retain_trial')).phase).toBe('carried');
+            expect((await run(a, next, 'remove_storage')).phase).toBe('dispatch');
+            expect(dispatched.get(a.request)).toEqual({ retain_trial: 1, remove_storage: 1 });
+        });
         it('history is request-bound, closed to the API roles, immutable, and leaves with the request', async () => {
             const { a, exec } = await interruptedAfter(['retain_trial']);
             expect((await resume(exec)).outcome).toBe('resumed');
@@ -680,6 +735,11 @@ describe('completion under general activation', () => {
             await expect(rows("INSERT INTO account_completion_superseded_stages VALUES($1,'delete_auth','completed')", [exec])).rejects.toThrow(/check constraint/);
             await expect(rows("INSERT INTO account_completion_superseded_stages VALUES($1,'remove_storage','started')", [exec])).rejects.toThrow(/check constraint/);
             expect(await history(a)).toEqual([{ execution_id: exec, reason: 'resumed', keys: 'retain_trial:completed' }]);
+            // Retention: history has exactly one owner, the closure attempt, and both links cascade; nothing else can keep it.
+            expect(await rows(`SELECT c.conrelid::regclass::text AS t,c.confrelid::regclass::text AS f,c.confdeltype::text AS d FROM pg_constraint c
+                WHERE c.contype='f' AND c.conrelid::regclass::text LIKE 'account_completion_superseded_%' ORDER BY 1`)).toEqual([
+                { t: 'account_completion_superseded_executions', f: 'account_closure_attempts', d: 'c' },
+                { t: 'account_completion_superseded_stages', f: 'account_completion_superseded_executions', d: 'c' }]);
             // The existing terminal sweep deletes the attempt; history cascades from it.
             await rows('DELETE FROM account_closure_attempts WHERE request_id=$1', [a.request]);
             expect(await history(a)).toEqual([]);

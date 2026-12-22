@@ -595,13 +595,16 @@ const OBSERVER_SUCCESSORS = [
   [REFUSED_SAVE_MIGRATION, {
     'function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)': 'da7e198eeab5cfc5fd29d8a18ed00436',
   }],
-  // Never-billed deletion replaces exactly these four inventoried functions; every other pin (the configuration table included)
+  // Never-billed deletion replaces exactly these six inventoried functions (the claim and the stage begin carry the superseded-
+  // execution recheck); every other pin (the configuration table included)
   // is unchanged. Fingerprints reproduced natively by replaying the checked-in chain, whose pre-candidate values equal the current pins.
   [NEVER_BILLED_DELETION_MIGRATION, {
     'function:public.begin_account_checkout(uuid)': 'ded6b407483522761dedb3fe9292a5e3',
     'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': '467ac480f6223269927a9313a293c01a',
     'function:public.acknowledge_account_completion_status_v1(uuid, uuid, text, text)': '729dded9b4d14c6047204db387f52a2d',
     'function:public.read_account_completion_status_v1(uuid, text, text)': '5c334e4904dc230fe4ef4c6b8c45d6d5',
+    'function:public.claim_account_pending_completion_v1(uuid, uuid, text)': '3b618bfcdee8ea148189343ec4ec6acb',
+    'function:public.begin_account_completion_stage_v1(uuid, uuid, uuid, text, text)': '1bb00ca1e3a7eb81e3c436f548612eca',
   }],
 ];
 

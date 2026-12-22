@@ -19,12 +19,12 @@ BEGIN
       ('public.deactivate_account_completion_v1(text)', '341bafab12044d058ab06d8dc8bf4991aca724bf43ccd66bd402870c1d8abcd5', false),
       ('public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', 'a9b31dc923967560eba432667d2da1710b074f8dab2a808079bf998112b1eb74', false),
       ('public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', '6599889bf65344c36c8bba62535544b33e1d3e88a960e388393cea11d8ba9b38', false),
-      ('public.resume_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', 'a87a59f2956fc4644e51985c245aef2a5c7337578e5209e03b72f678ed670cfb', false),
+      ('public.resume_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', 'e9a30096289c684fe783397c5fb26e26cfe307ad2f05dcf0f3bb5b07ecfbb840', false),
       ('public._account_completion_stage_evidence_v1(uuid,text,text)', 'e82e293e228074f82a6207a9d17d1ace99f44d56d73bd6825e271031c2490205', false),
-      ('public._account_completion_carried_verified_v1(uuid,uuid)', '9136ef37784309e2d49eea8f87893a888574150c803e6688ec18a58d1a1c37c9', false),
+      ('public._account_completion_carried_verified_v1(uuid,uuid,text)', 'b28b69bca25beba63f21e954567a362e797578879e9afa9e82c8eb28c9a67439', false),
       ('public._account_completion_superseded_immutable_v1()', 'b5802a3d7f40b0ba768ce28846f98252bed4e16a92babb92f4225c6c98464b6c', false),
-      ('public.begin_account_completion_stage_v1(uuid,uuid,uuid,text,text)', '3ca51796306d5300955a64f8e1697d159220c33d4be7bf4060f431c1cb771eb8', true),
-      ('public.claim_account_pending_completion_v1(uuid,uuid,text)', 'fe48c5e4597612e5aed53501450e2cff440997ebb5d98beedcb07d9fc3b13403', true)
+      ('public.begin_account_completion_stage_v1(uuid,uuid,uuid,text,text)', 'cf579a35ac0382b80ccf175c2e607f7e21ab76e06b646f8e16db1fa1c45154d1', true),
+      ('public.claim_account_pending_completion_v1(uuid,uuid,text)', '1d7c61ea528b67510bc31cef11a3a38b2da7ff76d427227b4c7e344bbed24f05', true)
     ) AS v(sig, src, service) LOOP
     IF to_regprocedure(r.sig) IS NULL OR NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(r.sig) AND prosecdef AND proconfig = ARRAY['search_path=""']

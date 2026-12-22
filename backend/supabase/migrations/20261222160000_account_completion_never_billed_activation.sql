@@ -345,11 +345,14 @@ EXCEPTION WHEN OTHERS THEN RETURN false;
 END $$;
 
 -- Every stage this request carries from superseded history must still hold. Evaluated under the caller's locks at claim
--- and at every stage step. With nothing carried it is true, so an ordinary first execution is unaffected.
-CREATE FUNCTION public._account_completion_carried_verified_v1(p_user_id uuid, p_request_id uuid)
+-- and at every stage step. With nothing carried it is true, so an ordinary first execution is unaffected. History recorded
+-- under any other activation scope is never carried into this one: it holds.
+CREATE FUNCTION public._account_completion_carried_verified_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE claimed text; k text;
 BEGIN
+  IF EXISTS(SELECT 1 FROM public.account_completion_superseded_executions h
+      WHERE h.request_id=p_request_id AND h.scope_digest IS DISTINCT FROM p_scope_digest) THEN RETURN false; END IF;
   SELECT a.claimed_email INTO claimed FROM public.account_closure_attempts a WHERE a.user_id=p_user_id AND a.request_id=p_request_id;
   FOR k IN SELECT DISTINCT s.key FROM public.account_completion_superseded_stages s
       JOIN public.account_completion_superseded_executions h ON h.execution_id=s.execution_id
@@ -368,7 +371,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE observed text;
 BEGIN
   IF NOT public._account_completion_lock_v1(p_user_id,p_request_id,p_execution_id,p_scope_digest) THEN RETURN NULL; END IF;
-  IF NOT public._account_completion_carried_verified_v1(p_user_id,p_request_id) THEN RETURN NULL; END IF;
+  IF NOT public._account_completion_carried_verified_v1(p_user_id,p_request_id,p_scope_digest) THEN RETURN NULL; END IF;
   IF EXISTS(SELECT 1 FROM public.account_completion_superseded_stages s
       JOIN public.account_completion_superseded_executions h ON h.execution_id=s.execution_id
       WHERE h.request_id=p_request_id AND s.key=p_key) THEN
@@ -416,7 +419,7 @@ BEGIN
     OR NOT EXISTS(SELECT 1 FROM public.account_completion_status_capabilities WHERE user_id=p_user_id AND request_id=p_request_id
       AND scope_digest=p_scope_digest AND acknowledged_at IS NOT NULL AND expires_at>execution_deadline)
     -- A stage carried from a superseded execution must still verify, or the request stays pending and held.
-    OR NOT public._account_completion_carried_verified_v1(p_user_id,p_request_id)
+    OR NOT public._account_completion_carried_verified_v1(p_user_id,p_request_id,p_scope_digest)
     THEN RETURN jsonb_build_object('outcome','pending'); END IF;
   INSERT INTO public.account_completion_executions(user_id,request_id,execution_id,scope_digest,expires_at,customer_id)
     VALUES(p_user_id,p_request_id,gen_random_uuid(),p_scope_digest,execution_deadline,customer) RETURNING * INTO e;
@@ -598,7 +601,7 @@ BEGIN
       THEN RETURN jsonb_build_object('outcome','held','reason','stage_unverified','stage',s.key); END IF;
   END LOOP;
   -- Stages carried from earlier superseded executions of this request must also still hold.
-  IF NOT public._account_completion_carried_verified_v1(e.user_id,e.request_id) THEN
+  IF NOT public._account_completion_carried_verified_v1(e.user_id,e.request_id,e.scope_digest) THEN
     RETURN jsonb_build_object('outcome','held','reason','carried_unverified'); END IF;
   -- Something must remain that has no record anywhere in this request's history; otherwise reconciliation owns it.
   IF NOT EXISTS(SELECT 1 FROM unnest(required) AS r(key) WHERE NOT EXISTS(
@@ -625,7 +628,7 @@ REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._accou
   public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
   public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
   public.resume_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
-  public._account_completion_stage_evidence_v1(uuid,text,text), public._account_completion_carried_verified_v1(uuid,uuid),
+  public._account_completion_stage_evidence_v1(uuid,text,text), public._account_completion_carried_verified_v1(uuid,uuid,text),
   public._account_completion_superseded_immutable_v1()
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) FROM PUBLIC, anon, authenticated;

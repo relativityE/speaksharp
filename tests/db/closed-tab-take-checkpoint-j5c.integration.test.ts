@@ -1567,7 +1567,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             // Never-billed account deletion adds its activation, eligibility and owner-only recovery functions (none service-role
             // writable except confirmation), and touches no recording or save function.
             expect(laterFunctions).toEqual(['_account_completion_activation_refusal_v1()',
-                '_account_completion_carried_verified_v1(p_user_id uuid, p_request_id uuid)',
+                '_account_completion_carried_verified_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text)',
                 '_account_completion_general_live_v1(p_scope_digest text)',
                 '_account_completion_stage_evidence_v1(p_user_id uuid, p_claimed_email text, p_key text)',
                 '_account_completion_superseded_immutable_v1()',
