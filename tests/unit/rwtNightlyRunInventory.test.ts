@@ -183,7 +183,7 @@ describe('run-wide nightly inventory', () => {
         expect(byClass('not-reachable')).toHaveLength(17);
         // File storage sits outside the public schema: it is classified on its write path, not skipped.
         expect(byClass('not-reachable')).toContain('storage.objects');
-        expect([byClass('cascade').length, byClass('global').length]).toEqual([35, 14]);
+        expect([byClass('cascade').length, byClass('global').length]).toEqual([35, 15]);
         expect(byClass('out-of-scope')).toEqual(['posthog']);
         expect(byClass('unreadable')).toEqual([]);
         expect(runInventoryCoverageGaps(RUN_INVENTORY_SURFACES)).toEqual([]);
