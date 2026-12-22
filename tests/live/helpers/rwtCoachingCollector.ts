@@ -364,7 +364,9 @@ export function createCoachingTakeCapture(input: {
      * recording; any other session, or C before its source is proven, has no proven audio and HOLDs (`take_fixture_unproven`).
      */
     exactRepeat?: { fixture: { key: string; kind: string; sha256?: string }; sessionId: () => string | null; sourceProven: () => boolean;
-        firstAudio: () => readonly (string | null)[] };
+        firstAudio: () => readonly (string | null)[];
+        /** J1.b pace proof (PO 2026-12-22): the save take B plays its own pinned recording, bound exactly like C, once proven. */
+        baseline?: { fixture: { key: string; kind: string; sha256?: string }; sessionId: () => string | null; sourceProven: () => boolean } };
     suiteId: string;
     product: Product;
     userId: string;
@@ -378,13 +380,16 @@ export function createCoachingTakeCapture(input: {
     const activeReads = new Set<Promise<void>>();
     const cancellations = new Set<() => void>();
     const runId = `${process.env.GITHUB_RUN_ID ?? 'local'}-${process.env.GITHUB_RUN_ATTEMPT ?? '1'}`;
-    const synthetic = [input.fixture, ...(input.repeat ? [input.repeat.fixture] : []), ...(input.exactRepeat ? [input.exactRepeat.fixture] : [])]
+    const synthetic = [input.fixture, ...(input.repeat ? [input.repeat.fixture] : []), ...(input.exactRepeat ? [input.exactRepeat.fixture] : []),
+        ...(input.exactRepeat?.baseline ? [input.exactRepeat.baseline.fixture] : [])]
         .every((f) => f.kind === 'synthetic' && Boolean(f.sha256));
     const fixtureOf = (sessionId: string): { key: string; kind: string; sha256?: string } | null => {
         const exact = input.exactRepeat;
         if (exact) {
             const repeatId = exact.sessionId();
             if (repeatId !== null && sessionId === repeatId) return exact.sourceProven() ? exact.fixture : null;
+            const baselineId = exact.baseline?.sessionId() ?? null;
+            if (exact.baseline && baselineId !== null && sessionId === baselineId) return exact.baseline.sourceProven() ? exact.baseline.fixture : null;
             return exact.firstAudio().some((id) => id !== null && id === sessionId) ? input.fixture : null;
         }
         return input.repeat && sessionId !== input.repeat.firstSessionId ? input.repeat.fixture : input.fixture;

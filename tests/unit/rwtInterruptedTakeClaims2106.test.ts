@@ -367,7 +367,7 @@ describe('the J1 spec wires the two claims in one admitted document (structural 
     it('#2106 (Sam e4c715a8): ONE token minted once and passed everywhere; Repeat and next Start fenced; sends counted at the request', () => {
         expect(spec.match(/journeyDocument\(page\)/g)).toHaveLength(1);
         expect(spec.match(/routeInJourneyDocument\([^)]*\)/g)?.every((c) => /, journeyDoc\)$/.test(c))).toBe(true);
-        expect(spec).toMatch(/beforeCapture: async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('a Practice-again press'\); \}/);
+        expect(spec).toMatch(/beforeCapture: async \(\) => \{ await armBaselineSource\(\); await captureGate\(\)\.confirm\(\); await pressFence\('a Practice-again press'\); \}/);
         expect(spec).toMatch(/nextStartEvidence\(page, `\$\{SUITE\}-next`, async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('the next Start'\); \},\s*\{ holdPastSaveMinimum: true, openSession: \(\) => openFreshSessionInJourneyDocument\(page, journeyDoc\) \}\);/);
         expect(spec).toMatch(/const pressFence = \(press: string\): Promise<void> => journeyDocumentFence\(page, journeyDoc,[\s\S]{0,400}receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]{0,300}throw new RwtJourneyStopped\(where\);/);
         const late = spec.slice(spec.indexOf("await test.step('interrupted take coaching saved and shown in its saved review'"));
