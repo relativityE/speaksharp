@@ -111,6 +111,21 @@ describe('Claude answers pass only under a reviewed grant', () => {
         expect(row([exchange(1, 'google_gemini'), errored]).evidence).toMatchObject({ unknownProviderAnswers: 0, claudeAccounting: 'proven' });
     });
 
+    it('Codex on c65f7fb3: a FAILED Claude request is not a Claude answer — no false grant violation, no cap consumed', () => {
+        vi.stubEnv('RWT_CLAUDE_GRANT', '');
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', '');
+        const failedClaude: CoachingExchange = { ...exchange(2, 'anthropic_claude'), status: 503 };
+        const r = row([exchange(1, 'google_gemini'), failedClaude]);
+        expect(r.verdict).toBe('PASS');
+        expect(r.evidence).toMatchObject({ claudeAnswers: 0, claudeFailedAttempts: 1, claudeReason: 'none' });
+        // Negative control: the same request answered (2xx) by Claude with no grant still FAILs.
+        expect(row([exchange(1, 'google_gemini'), exchange(2, 'anthropic_claude')]).verdict).toBe('FAIL');
+        // A failed Claude request does not consume a fallback cap: 4 answers + 1 failure under the 4-cap PASSes.
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', GRANT);
+        const four = [1, 2, 3, 4].map((i) => exchange(i, 'anthropic_claude'));
+        expect(row([...four, { ...exchange(5, 'anthropic_claude'), status: 503 }]).verdict).toBe('PASS');
+    });
+
     it('counts only the Edge\'s own provider field', () => {
         expect(claudeAnswerGuard([exchange(1, 'Claude'), exchange(2, 'claude')], 4, {}).claudeAnswers).toBe(0);
         expect(claudeAnswerGuard([exchange(1, 'anthropic_claude')], 4, {}).reason).toBe('claude-answer-without-grant');

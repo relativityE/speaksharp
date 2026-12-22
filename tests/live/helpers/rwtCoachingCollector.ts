@@ -768,15 +768,20 @@ export type ClaudeGuardReason = 'claude-answer-without-grant' | 'claude-answers-
 export const KNOWN_COACHING_PROVIDERS: ReadonlySet<string> = new Set(['google_gemini', CLAUDE_PROVIDER_ID]);
 export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximum: number, env: NodeJS.ProcessEnv = process.env):
     { claudeAnswers: number; grant: ClaudeGrantKind; cap: number; reason: ClaudeGuardReason | null;
-      unknownProviderAnswers: number; accounting: 'proven' | 'unproven' } {
+      unknownProviderAnswers: number; claudeFailedAttempts: number; accounting: 'proven' | 'unproven' } {
     const valid = (v: string | undefined) => GRANT_UUID.test((v ?? '').trim().toLowerCase());
     const grant: ClaudeGrantKind = valid(env.RWT_CLAUDE_GRANT) ? 'pin' : valid(env.RWT_CLAUDE_FALLBACK_GRANT) ? 'fallback' : 'none';
     const cap = grant === 'pin' ? maximum : grant === 'fallback' ? Math.min(CLAUDE_FALLBACK_CAP, maximum) : 0;
-    const claudeAnswers = exchanges.filter((e) => e.diagnostics?.provider === CLAUDE_PROVIDER_ID).length;
+    // Codex on c65f7fb3: the Edge names the provider on failure diagnostics too, so only a COMPLETED (2xx) answer from
+    // Claude is a Claude answer. A failed Claude request is published (claudeFailedAttempts) but neither fails the grant
+    // nor consumes the cap; it keeps the budget row's existing provider-failure semantics.
+    const completed = exchanges.filter((e) => e.status !== null && e.status >= 200 && e.status < 300);
+    const claudeAnswers = completed.filter((e) => e.diagnostics?.provider === CLAUDE_PROVIDER_ID).length;
+    const claudeFailedAttempts = exchanges.filter((e) => e.status !== null && (e.status < 200 || e.status >= 300)
+        && e.diagnostics?.provider === CLAUDE_PROVIDER_ID).length;
     // Sam on c29d1a8e: a COMPLETED answer (2xx) whose provider is missing, unreadable or not a known value could be Claude,
     // so it leaves the Claude accounting unproven: never counted as zero Claude answers just because its attempt count reads.
     // Non-2xx answers (provider errors) and unanswered requests keep their existing semantics and are not counted here.
-    const completed = exchanges.filter((e) => e.status !== null && e.status >= 200 && e.status < 300);
     // The Edge reports `provider: 'none'` when no provider ran (provider_attempts 0, e.g. a cache answer with no observed
     // model): that is a proven non-Claude answer only while the attempt count really is 0.
     const unknownProviderAnswers = completed.filter((e) => {
@@ -786,7 +791,7 @@ export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximu
     }).length;
     const reason: ClaudeGuardReason | null = claudeAnswers === 0 ? null
         : grant === 'none' ? 'claude-answer-without-grant' : claudeAnswers > cap ? 'claude-answers-over-cap' : null;
-    return { claudeAnswers, grant, cap, reason, unknownProviderAnswers, accounting: unknownProviderAnswers > 0 ? 'unproven' : 'proven' };
+    return { claudeAnswers, grant, cap, reason, unknownProviderAnswers, claudeFailedAttempts, accounting: unknownProviderAnswers > 0 ? 'unproven' : 'proven' };
 }
 
 export function coachingRequestBudgetRow(
@@ -849,7 +854,7 @@ export function coachingRequestBudgetRow(
             maxRequestsForOneTake: perSession.length > 0 ? Math.max(...perSession) : 0,
             unansweredAtBound, bodyPendingAtBound, failedInBrowser, inFlightAtEnd,
             claudeAnswers: claude.claudeAnswers, claudeGrant: claude.grant, claudeCap: claude.cap, claudeReason: claude.reason ?? 'none',
-            claudeAccounting: claude.accounting, unknownProviderAnswers: claude.unknownProviderAnswers,
+            claudeAccounting: claude.accounting, unknownProviderAnswers: claude.unknownProviderAnswers, claudeFailedAttempts: claude.claudeFailedAttempts,
             // #1593 (Sam case-1 diagnosis): per-exchange, content-free correlation and timing, so each browser exchange can be
             // bound to the Edge's own diagnostic (which records the same SHA-256 of the request and attempt ids) instead of
             // inferred from order. Ids are hashed; no session id, text or token is published. Receipt evidence is scalar,
