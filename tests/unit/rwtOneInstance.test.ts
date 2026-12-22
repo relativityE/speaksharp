@@ -13,7 +13,7 @@ import {
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
     bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
-    G0_PAGE_KINDS, g0PageKind, g0UnansweredLeave,
+    G0_PAGE_KINDS, g0PageKind, g0UnansweredLeave, type AdmissionScreen, otherDeviceEntersAfterClose,
 } from '../live/helpers/rwtOneInstance';
 import { admittedInstance, observeOwnedExpiryRefusals } from '../live/helpers/rwtTrialRefusalBrowser';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
@@ -642,5 +642,67 @@ describe('G0 diagnostic (Sam, 20 Dec): did tab A load a new document after an un
         expect(g0HandoffAdmitted(refused, false)).toBe(false);
         expect(g0RefusalKind(refused, false)).toBe('g0-trace-incomplete');
         expect(g0Verdict(ok(false), refused, false, true).status).not.toBe('PASS');
+    });
+});
+
+// Nightly 50909366995 (J6 FAIL, `scenario execution`): after A's close, B's own 15 s re-check could admit it before the spec
+// clicked Try again; the button unmounted and the click timed out. The route is now read, never assumed.
+describe('G4 route: B enters by its Try again or by its own re-check, and the order rule is unchanged', () => {
+    const never = () => new Promise<never>(() => undefined);
+    const rejectAfter = (ms: number) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timeout')), ms));
+    // `unmounted`: the click fails and the screen then detaches. `hidden`: the click fails and the screen stays attached but hidden.
+    const screen = (o: { button?: 'shown' | 'absent'; gone?: boolean; click?: 'ok' | 'unmounted' | 'hidden' | 'blocked' }): AdmissionScreen & { clicks: number } => {
+        const s = {
+            clicks: 0,
+            waitFor: () => (o.gone || (s.clicks > 0 && o.click === 'unmounted') ? Promise.resolve() : rejectAfter(20)),
+            isVisible: async () => o.click === 'blocked',
+            getByRole: () => ({
+                waitFor: () => (o.button === 'shown' ? Promise.resolve() : o.gone ? never() : rejectAfter(20)),
+                click: async () => {
+                    s.clicks += 1;
+                    if (o.click && o.click !== 'ok') throw new Error('TimeoutError');
+                },
+            }),
+        };
+        return s;
+    };
+    it('clicks Try again while the refusal screen still offers it', async () => {
+        const s = screen({ button: 'shown', click: 'ok' });
+        expect(await otherDeviceEntersAfterClose(s, 50)).toBe('try-again');
+        expect(s.clicks).toBe(1);
+    });
+    it('does not click when the device\'s own re-check already let it in (the nightly race)', async () => {
+        const s = screen({ gone: true });
+        expect(await otherDeviceEntersAfterClose(s, 50)).toBe('own-recheck');
+        expect(s.clicks).toBe(0);
+    });
+    it('a button that unmounts between being seen and clicked, with the screen then detached, is the re-check winning', async () => {
+        expect(await otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'unmounted' }), 50)).toBe('own-recheck');
+    });
+    it('a failed click with the screen merely hidden (still attached) is unknown, never own-recheck', async () => {
+        expect(await otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'hidden' }), 50)).toBe('unknown');
+    });
+    it('negative control: a click that fails while the refusal screen is still up still throws', async () => {
+        await expect(otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'blocked' }), 50)).rejects.toThrow('TimeoutError');
+    });
+    it('a refusal screen with no Try again and no entry is reported, not hidden', async () => {
+        expect(await otherDeviceEntersAfterClose(screen({ button: 'absent' }), 50)).toBe('no-button');
+    });
+    it('negative control: a re-check entry BEFORE A\'s confirmed close still FAILs the order rule', () => {
+        const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+        const v = admittedAfterCloseVerdict({ held, handoffs: [], closes: [http(200, true, 20_000)], opens: [ok(true, 18_000)], admitted: true });
+        expect(v.status).toBe('FAIL');
+        expect(v.evidence.openedBeforeClose).toBe(1);
+    });
+    it('negative control: a page that left the refusal screen with no admitting open from B is never a PASS (uncorrelated entry)', () => {
+        const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+        const v = admittedAfterCloseVerdict({ held, handoffs: [], closes: [http(200, true, 20_000)], opens: [ok(false, 10_000)], admitted: true });
+        expect(v.status).toBe('FAIL');
+        expect(v.evidence.admittingOpens).toBe(0);
+    });
+    it('negative control: an entry with no confirmed close of A\'s own instance is never a PASS, whichever path B took', () => {
+        const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+        const v = admittedAfterCloseVerdict({ held, handoffs: [], closes: [], opens: [ok(true, 21_000)], admitted: true });
+        expect(v.status).not.toBe('PASS');
     });
 });
