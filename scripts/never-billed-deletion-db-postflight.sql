@@ -1,5 +1,5 @@
 -- Read-only verification after the 20261222160000 exact apply: the ledger row, every new or replaced routine exactly as
--- reviewed with its grants, the activation table closed to the API roles, and deletion still OFF with nothing proposed.
+-- reviewed with its grants, the activation and superseded-history tables closed to the API roles, and deletion still OFF with nothing proposed.
 -- Applying the migration switches nothing on; activation is a separate operator step.
 DO $$
 DECLARE r record;
@@ -18,7 +18,13 @@ BEGIN
       ('public.confirm_account_completion_activation_v1(uuid,text,text)', '08df7804117c29b3e997c0ca41b67c4000041d6c2e48d33be1092b0aa1ad8884', true),
       ('public.deactivate_account_completion_v1(text)', '341bafab12044d058ab06d8dc8bf4991aca724bf43ccd66bd402870c1d8abcd5', false),
       ('public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', 'a9b31dc923967560eba432667d2da1710b074f8dab2a808079bf998112b1eb74', false),
-      ('public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', '947a4bc8f28bdc97346880892f4e866ffac7df5b37f11234140da21f8705a0c2', false)
+      ('public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', '6599889bf65344c36c8bba62535544b33e1d3e88a960e388393cea11d8ba9b38', false),
+      ('public.resume_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)', 'a87a59f2956fc4644e51985c245aef2a5c7337578e5209e03b72f678ed670cfb', false),
+      ('public._account_completion_stage_evidence_v1(uuid,text,text)', 'e82e293e228074f82a6207a9d17d1ace99f44d56d73bd6825e271031c2490205', false),
+      ('public._account_completion_carried_verified_v1(uuid,uuid)', '9136ef37784309e2d49eea8f87893a888574150c803e6688ec18a58d1a1c37c9', false),
+      ('public._account_completion_superseded_immutable_v1()', 'b5802a3d7f40b0ba768ce28846f98252bed4e16a92babb92f4225c6c98464b6c', false),
+      ('public.begin_account_completion_stage_v1(uuid,uuid,uuid,text,text)', '3ca51796306d5300955a64f8e1697d159220c33d4be7bf4060f431c1cb771eb8', true),
+      ('public.claim_account_pending_completion_v1(uuid,uuid,text)', 'fe48c5e4597612e5aed53501450e2cff440997ebb5d98beedcb07d9fc3b13403', true)
     ) AS v(sig, src, service) LOOP
     IF to_regprocedure(r.sig) IS NULL OR NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(r.sig) AND prosecdef AND proconfig = ARRAY['search_path=""']
@@ -34,6 +40,18 @@ BEGIN
     OR has_table_privilege('authenticated','public.account_completion_activations','SELECT,INSERT,UPDATE,DELETE')
     OR has_table_privilege('service_role','public.account_completion_activations','SELECT,INSERT,UPDATE,DELETE')
   THEN RAISE EXCEPTION 'activation table is not closed to the API roles'; END IF;
+  FOR r IN SELECT * FROM (VALUES ('public.account_completion_superseded_executions'), ('public.account_completion_superseded_stages')) AS v(tbl) LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = r.tbl::regclass AND relrowsecurity)
+      OR has_table_privilege('anon',r.tbl,'SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('authenticated',r.tbl,'SELECT,INSERT,UPDATE,DELETE')
+      OR has_table_privilege('service_role',r.tbl,'SELECT,INSERT,UPDATE,DELETE')
+    THEN RAISE EXCEPTION 'superseded history is not closed to the API roles: %', r.tbl; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid = r.tbl::regclass AND NOT tgisinternal AND tgenabled = 'O'
+        AND tgfoid = to_regprocedure('public._account_completion_superseded_immutable_v1()') AND tgtype = 19)
+    THEN RAISE EXCEPTION 'superseded history is not immutable: %', r.tbl; END IF;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM public.account_completion_superseded_executions)
+  THEN RAISE EXCEPTION 'superseded history is not empty after apply'; END IF;
   IF EXISTS (SELECT 1 FROM public.account_completion_configuration WHERE enabled)
     OR EXISTS (SELECT 1 FROM public.account_completion_activations)
   THEN RAISE EXCEPTION 'deletion is not dormant after apply'; END IF;

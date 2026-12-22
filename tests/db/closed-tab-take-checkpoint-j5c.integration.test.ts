@@ -149,6 +149,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
     let beforeFix: Snapshot | null = null;
     /** Functions added by reviewed migrations allowlisted after J5.c (J6's app-instance release and handoff), not by the fix. */
     let laterFunctions: string[] = [];
+    let laterTriggers: string[] = [];
     let laterChangedFunctions: string[] = [];
     let j5cInstalled: Snapshot | null = null;
     const snapshot = async () => (await db.query<{ r: Snapshot }>(SCHEMA_SNAPSHOT)).rows[0].r;
@@ -168,6 +169,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             j5cInstalled = fixed;
             const final = await snapshot();
             laterFunctions = Object.keys(final.functions).filter((k) => !(k in fixed.functions)).sort();
+            laterTriggers = Object.keys(final.triggers).filter((k) => !(k in fixed.triggers)).sort();
             laterChangedFunctions = Object.keys(fixed.functions).filter((k) => k in final.functions && final.functions[k] !== fixed.functions[k]).sort();
         }
         // Setup guard: the candidate, when present, was applied exactly once.
@@ -1553,7 +1555,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                         (laterChangedFunctions.includes(k) ? (j5cInstalled as Snapshot).functions[k] : now.functions[k])),
                     addedFunctions: keys(now.functions).filter((k) => !(k in before.functions) && !laterFunctions.includes(k)),
                     changedTriggers: keys(before.triggers).filter((k) => before.triggers[k] !== now.triggers[k]),
-                    addedTriggers: keys(now.triggers).filter((k) => !(k in before.triggers)),
+                    addedTriggers: keys(now.triggers).filter((k) => !(k in before.triggers) && !laterTriggers.includes(k)),
                     policiesSame: JSON.stringify(now.policies) === JSON.stringify(before.policies),
                     sessionGrantsSame: JSON.stringify(now.sessionGrants) === JSON.stringify(before.sessionGrants),
                 };
@@ -1565,7 +1567,10 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             // Never-billed account deletion adds its activation, eligibility and owner-only recovery functions (none service-role
             // writable except confirmation), and touches no recording or save function.
             expect(laterFunctions).toEqual(['_account_completion_activation_refusal_v1()',
+                '_account_completion_carried_verified_v1(p_user_id uuid, p_request_id uuid)',
                 '_account_completion_general_live_v1(p_scope_digest text)',
+                '_account_completion_stage_evidence_v1(p_user_id uuid, p_claimed_email text, p_key text)',
+                '_account_completion_superseded_immutable_v1()',
                 '_account_never_billed_v1(p_user_id uuid, p_execution_id uuid)',
                 'confirm_account_completion_activation_v1(p_activation_id uuid, p_challenge text, p_scope_digest text)',
                 'deactivate_account_completion_v1(p_release_ref text)',
@@ -1581,12 +1586,18 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'release_app_instance(p_instance_id uuid)',
                 'release_unstarted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
                 // The one J7.c recovery-pin repair: one more service-role-only function.
-                'repin_run_owned_start_recovery_j7c_v1(p_from text)']);
-            // Never-billed deletion replaces exactly four account-completion functions; none of them is a recording or save function.
+                'repin_run_owned_start_recovery_j7c_v1(p_from text)',
+                'resume_interrupted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)']);
+            // The only later triggers are never-billed deletion's two no-update guards, on its own history tables: none is on sessions.
+            expect(laterTriggers).toEqual(['account_completion_superseded_executions.account_completion_superseded_executions_immutable',
+                'account_completion_superseded_stages.account_completion_superseded_stages_immutable']);
+            // Never-billed deletion replaces exactly six account-completion functions; none of them is a recording or save function.
             expect(laterChangedFunctions).toEqual([
                 '_account_completion_lock_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text)',
                 'acknowledge_account_completion_status_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text, p_token_hash text)',
                 'begin_account_checkout(p_user_id uuid)',
+                'begin_account_completion_stage_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text, p_key text)',
+                'claim_account_pending_completion_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text)',
                 'create_session_and_update_usage(p_session_data jsonb, p_engine_type text, p_idempotency_key uuid, p_engine_version text, p_model_name text, p_device_type text)',
                 'open_rwt_feedback_fence_v1(p_owner uuid, p_binding jsonb, p_case text, p_key_cap integer)',
                 'read_account_completion_status_v1(p_request_id uuid, p_token_hash text, p_scope_digest text)',

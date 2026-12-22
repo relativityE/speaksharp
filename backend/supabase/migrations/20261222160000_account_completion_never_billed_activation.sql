@@ -297,6 +297,138 @@ BEGIN
   RETURN result||jsonb_build_object('expiresAt',floor(extract(epoch FROM c.expires_at)*1000));
 END $$;
 
+-- Superseded execution history. An interrupted execution that recovery sets aside is moved here unchanged instead of being
+-- erased, so the single live execution per account (the executions primary key) is preserved and nothing recorded is lost.
+-- Rows are request-bound only: no email, no customer, no user id of their own. They cascade from the closure attempt, so the
+-- existing terminal retention sweep removes them with the request it already minimizes. No update is ever permitted.
+-- The stage table can hold only a COMPLETED retain_trial or remove_storage: a started or unknown stage, and delete_auth in
+-- any phase, cannot be recorded as carried at all.
+CREATE TABLE public.account_completion_superseded_executions (
+  execution_id uuid PRIMARY KEY,
+  request_id uuid NOT NULL REFERENCES public.account_closure_attempts(request_id) ON DELETE CASCADE,
+  scope_digest text NOT NULL CHECK (scope_digest ~ '^[a-f0-9]{64}$'),
+  expires_at timestamptz NOT NULL,
+  superseded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  reason text NOT NULL CHECK (reason IN ('unstarted','resumed'))
+);
+CREATE INDEX account_completion_superseded_executions_request ON public.account_completion_superseded_executions (request_id);
+CREATE TABLE public.account_completion_superseded_stages (
+  execution_id uuid NOT NULL REFERENCES public.account_completion_superseded_executions(execution_id) ON DELETE CASCADE,
+  key text NOT NULL CHECK (key IN ('retain_trial','remove_storage')),
+  phase text NOT NULL CHECK (phase='completed'),
+  PRIMARY KEY (execution_id,key)
+);
+ALTER TABLE public.account_completion_superseded_executions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.account_completion_superseded_stages ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.account_completion_superseded_executions, public.account_completion_superseded_stages
+  FROM PUBLIC, anon, authenticated, service_role;
+CREATE FUNCTION public._account_completion_superseded_immutable_v1()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN RAISE EXCEPTION 'superseded completion history is immutable' USING ERRCODE='55000'; END $$;
+CREATE TRIGGER account_completion_superseded_executions_immutable BEFORE UPDATE ON public.account_completion_superseded_executions
+  FOR EACH ROW EXECUTE FUNCTION public._account_completion_superseded_immutable_v1();
+CREATE TRIGGER account_completion_superseded_stages_immutable BEFORE UPDATE ON public.account_completion_superseded_stages
+  FOR EACH ROW EXECUTE FUNCTION public._account_completion_superseded_immutable_v1();
+
+-- Current authoritative state for one carried stage. A read that fails is not absence: it answers false, which holds.
+CREATE FUNCTION public._account_completion_stage_evidence_v1(p_user_id uuid, p_claimed_email text, p_key text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+  IF p_user_id IS NULL OR p_claimed_email IS NULL THEN RETURN false; END IF;
+  RETURN coalesce(CASE p_key
+    WHEN 'retain_trial' THEN EXISTS(SELECT 1 FROM public.trial_entitlements t WHERE t.email=p_claimed_email
+      AND (t.user_id IS NULL OR t.user_id=p_user_id))
+    WHEN 'remove_storage' THEN NOT EXISTS(SELECT 1 FROM public.list_account_closure_storage(p_user_id))
+      AND NOT EXISTS(SELECT 1 FROM storage.objects WHERE name LIKE p_user_id::text||'/%')
+    ELSE false END, false);
+EXCEPTION WHEN OTHERS THEN RETURN false;
+END $$;
+
+-- Every stage this request carries from superseded history must still hold. Evaluated under the caller's locks at claim
+-- and at every stage step. With nothing carried it is true, so an ordinary first execution is unaffected.
+CREATE FUNCTION public._account_completion_carried_verified_v1(p_user_id uuid, p_request_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE claimed text; k text;
+BEGIN
+  SELECT a.claimed_email INTO claimed FROM public.account_closure_attempts a WHERE a.user_id=p_user_id AND a.request_id=p_request_id;
+  FOR k IN SELECT DISTINCT s.key FROM public.account_completion_superseded_stages s
+      JOIN public.account_completion_superseded_executions h ON h.execution_id=s.execution_id
+      WHERE h.request_id=p_request_id ORDER BY s.key LOOP
+    IF NOT public._account_completion_stage_evidence_v1(p_user_id,claimed,k) THEN RETURN false; END IF;
+  END LOOP;
+  RETURN true;
+EXCEPTION WHEN OTHERS THEN RETURN false;
+END $$;
+
+-- A stage completed by a superseded execution of the same request is never dispatched again. Its begin re-verifies every
+-- carried stage, records it completed on the new execution and answers 'carried'; only a key with no history at all can
+-- receive 'dispatch'. Lost or unreadable carried evidence answers NULL at every step, which holds.
+CREATE OR REPLACE FUNCTION public.begin_account_completion_stage_v1(p_user_id uuid,p_request_id uuid,p_execution_id uuid,p_scope_digest text,p_key text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE observed text;
+BEGIN
+  IF NOT public._account_completion_lock_v1(p_user_id,p_request_id,p_execution_id,p_scope_digest) THEN RETURN NULL; END IF;
+  IF NOT public._account_completion_carried_verified_v1(p_user_id,p_request_id) THEN RETURN NULL; END IF;
+  IF EXISTS(SELECT 1 FROM public.account_completion_superseded_stages s
+      JOIN public.account_completion_superseded_executions h ON h.execution_id=s.execution_id
+      WHERE h.request_id=p_request_id AND s.key=p_key) THEN
+    INSERT INTO public.account_completion_stages(execution_id,key,phase) VALUES(p_execution_id,p_key,'completed') ON CONFLICT DO NOTHING;
+    RETURN public._account_completion_receipt_v1(p_user_id,p_request_id,p_execution_id,p_scope_digest,p_key,'carried');
+  END IF;
+  INSERT INTO public.account_completion_stages(execution_id,key) VALUES(p_execution_id,p_key) ON CONFLICT DO NOTHING;
+  IF FOUND THEN observed:='dispatch'; ELSE SELECT phase INTO observed FROM public.account_completion_stages WHERE execution_id=p_execution_id AND key=p_key; END IF;
+  RETURN public._account_completion_receipt_v1(p_user_id,p_request_id,p_execution_id,p_scope_digest,p_key,observed);
+END $$;
+
+-- Claim is unchanged except for one refusal: a request whose carried stage no longer verifies is not claimed.
+CREATE OR REPLACE FUNCTION public.claim_account_pending_completion_v1(p_user_id uuid,p_request_id uuid,p_scope_digest text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE a public.account_closure_attempts; t public.account_closure_tokens; e public.account_completion_executions;
+  customer text; billing_status text; expiry_ms bigint; execution_deadline timestamptz;
+BEGIN
+  SELECT stripe_customer_id,subscription_status INTO customer,billing_status FROM public.user_profiles WHERE id=p_user_id FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
+  -- Preserve the existing policy's paid-identity prerequisite; a missing Stripe
+  -- customer must never turn a paid closure into the free-account effect path.
+  IF (billing_status='pro' AND customer IS NULL) OR (customer IS NOT NULL AND btrim(customer)='') THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton AND enabled AND scope_digest=p_scope_digest FOR SHARE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO a FROM public.account_closure_attempts WHERE user_id=p_user_id AND request_id=p_request_id AND phase='pending' FOR UPDATE;
+  IF NOT FOUND OR EXISTS(SELECT 1 FROM public.account_completion_executions WHERE user_id=p_user_id) THEN RETURN NULL; END IF;
+  SELECT * INTO t FROM public.account_closure_tokens WHERE user_id=p_user_id AND request_id=p_request_id
+    AND phase='processing' AND consumed_at IS NOT NULL FOR UPDATE;
+  IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM auth.users WHERE id=p_user_id AND email_confirmed_at IS NOT NULL
+    AND lower(btrim(email))=a.claimed_email AND a.claimed_email=t.email_normalized) THEN RETURN NULL; END IF;
+  -- One deadline, captured after every lock, bounds the execution grant and is what the status capability must outlive.
+  execution_deadline:=clock_timestamp()+interval '5 minutes';
+  -- Single use: consumed coverage cannot issue an execution.
+  IF NOT EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest
+      AND consumed_at IS NULL)
+    OR EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE user_id=p_user_id AND phase<>'settled')
+    OR EXISTS(SELECT 1 FROM public.account_coaching_operations WHERE user_id=p_user_id AND phase NOT IN ('completed','refused','fenced_unknown','fenced_expired','fenced_local'))
+    OR EXISTS(SELECT 1 FROM public.account_save_obligations WHERE user_id=p_user_id AND phase<>'completed')
+    OR EXISTS(SELECT 1 FROM public.active_recording_lease WHERE user_id=p_user_id)
+    OR NOT EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=p_user_id AND request_id=p_request_id AND phase='pending')
+    -- The owner must already hold an ACKNOWLEDGED status capability for exactly this request and scope that outlives the
+    -- execution grant. Claiming first would refuse a later acknowledgment (an execution would exist), and a capability
+    -- expiring while the grant is live could not read the result after Auth deletion.
+    OR NOT EXISTS(SELECT 1 FROM public.account_completion_status_capabilities WHERE user_id=p_user_id AND request_id=p_request_id
+      AND scope_digest=p_scope_digest AND acknowledged_at IS NOT NULL AND expires_at>execution_deadline)
+    -- A stage carried from a superseded execution must still verify, or the request stays pending and held.
+    OR NOT public._account_completion_carried_verified_v1(p_user_id,p_request_id)
+    THEN RETURN jsonb_build_object('outcome','pending'); END IF;
+  INSERT INTO public.account_completion_executions(user_id,request_id,execution_id,scope_digest,expires_at,customer_id)
+    VALUES(p_user_id,p_request_id,gen_random_uuid(),p_scope_digest,execution_deadline,customer) RETURNING * INTO e;
+  UPDATE public.account_closure_attempts SET phase='processing',updated_at=clock_timestamp() WHERE user_id=p_user_id;
+  UPDATE public.account_billing_fences SET phase='closing' WHERE user_id=p_user_id AND request_id=p_request_id;
+  expiry_ms:=floor(extract(epoch FROM e.expires_at)*1000);
+  RETURN jsonb_build_object('userId',e.user_id,'requestId',e.request_id,'executionId',e.execution_id,'scopeDigest',e.scope_digest,
+    'expiresAt',expiry_ms,'proof',jsonb_build_object('userId',e.user_id,'requestId',e.request_id,
+      'email',a.claimed_email,'customerId',customer,'expiresAt',expiry_ms),
+    'settled',jsonb_build_object('checkout',true,'saves',true,'coaching',true,'portal',true));
+END $$;
+
 -- Recovery of an interrupted never-billed completion. Owner-only, under fresh drain authority, and it accepts identifiers only:
 -- no operator-entered outcome. Each in-flight stage is resolved solely from authoritative rows in this database. If every
 -- required stage is positively evidenced and residue verifies, it performs the same terminal completion as the worker would;
@@ -375,7 +507,7 @@ END $$;
 -- Release of an interrupted completion that never began a stage. Owner-only, under fresh drain authority, identifiers only.
 -- A stage's intent row is written in the same transaction that grants its dispatch, so an execution with no stage row
 -- dispatched no effect. Only then, and only after its window expired, the claim's own three writes are undone: the
--- execution row is removed and the attempt and fence return to pending. The account stays fenced and owner-bound, no
+-- execution moves to the superseded history and the attempt and fence return to pending. The account stays fenced and owner-bound, no
 -- coverage is consumed, nothing is dispatched, and the owner's ordinary acknowledged request claims afresh. Any stage row,
 -- in any phase, refuses: that request belongs to reconciliation.
 CREATE FUNCTION public.release_unstarted_account_completion_v1(p_execution_id uuid, p_scope_digest text,
@@ -410,6 +542,8 @@ BEGIN
     PERFORM public.require_account_closure_drain(p_attestation_id,p_generation,p_binding_digest,p_context);
   EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('outcome','refused','reason','drain_authority_unavailable');
   END;
+  INSERT INTO public.account_completion_superseded_executions(execution_id,request_id,scope_digest,expires_at,reason)
+    VALUES(e.execution_id,e.request_id,e.scope_digest,e.expires_at,'unstarted');
   DELETE FROM public.account_completion_executions WHERE execution_id=e.execution_id;
   UPDATE public.account_closure_attempts SET phase='pending',updated_at=clock_timestamp()
    WHERE user_id=e.user_id AND request_id=e.request_id AND phase='processing';
@@ -417,11 +551,82 @@ BEGIN
   RETURN jsonb_build_object('outcome','released','requestId',e.request_id);
 END $$;
 
+-- Resume of an interrupted completion between stages. Owner-only, under fresh drain authority, identifiers only: no
+-- operator-entered outcome. It dispatches nothing. Every stage the expired execution recorded must be COMPLETED (the receipt
+-- its own worker wrote under the stage lock) and still verify from authoritative rows; a started or unknown stage, an
+-- unverifiable one, or delete_auth in any phase holds and changes nothing. Then the execution and its completed stages move
+-- unchanged into superseded history, and the attempt and fence return to pending. The next ordinary claim carries those
+-- stages without dispatching them and dispatches only stages that have no history at all. Repeated resumes only add history.
+CREATE FUNCTION public.resume_interrupted_account_completion_v1(p_execution_id uuid, p_scope_digest text,
+  p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.account_completion_executions; claimed_email text; s record;
+  required text[]:=ARRAY['retain_trial','remove_storage','delete_auth'];
+BEGIN
+  IF p_execution_id IS NULL OR p_scope_digest IS NULL OR p_scope_digest !~ '^[a-f0-9]{64}$' THEN
+    RETURN jsonb_build_object('outcome','refused','reason','input_invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  SELECT * INTO e FROM public.account_completion_executions WHERE execution_id=p_execution_id AND scope_digest=p_scope_digest;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','refused','reason','execution_unknown'); END IF;
+  -- Same lock order as the worker: profile, billing lock, then the execution.
+  PERFORM 1 FROM public.user_profiles WHERE id=e.user_id FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||e.user_id::text,0));
+  SELECT * INTO e FROM public.account_completion_executions WHERE execution_id=p_execution_id AND scope_digest=p_scope_digest FOR UPDATE;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','refused','reason','execution_unknown'); END IF;
+  IF e.phase<>'processing' THEN RETURN jsonb_build_object('outcome','refused','reason','not_interrupted'); END IF;
+  IF e.expires_at>clock_timestamp() THEN RETURN jsonb_build_object('outcome','refused','reason','execution_live'); END IF;
+  -- Read under the execution row lock that every stage step also takes: no stage row can appear or change after this.
+  IF NOT EXISTS(SELECT 1 FROM public.account_completion_stages WHERE execution_id=e.execution_id) THEN
+    RETURN jsonb_build_object('outcome','refused','reason','stage_not_recorded'); END IF;
+  SELECT a.claimed_email INTO claimed_email FROM public.account_closure_attempts a
+    WHERE a.user_id=e.user_id AND a.request_id=e.request_id AND a.phase='processing';
+  IF NOT FOUND
+    OR NOT EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=e.user_id AND request_id=e.request_id AND phase='closing')
+    OR NOT EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=e.user_id AND request_id=e.request_id
+      AND scope_digest=e.scope_digest AND consumed_at IS NULL AND legacy_producer_evidence LIKE 'general-activation:%')
+    OR NOT EXISTS(SELECT 1 FROM auth.users WHERE id=e.user_id)
+    OR NOT public._account_never_billed_v1(e.user_id,NULL)
+    THEN RETURN jsonb_build_object('outcome','refused','reason','not_general_never_billed'); END IF;
+  BEGIN
+    PERFORM public.require_account_closure_drain(p_attestation_id,p_generation,p_binding_digest,p_context);
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('outcome','refused','reason','drain_authority_unavailable');
+  END;
+  -- Only a durable completed receipt can be carried. Anything else, and delete_auth in any phase, holds.
+  FOR s IN SELECT t.key,t.phase FROM public.account_completion_stages t WHERE t.execution_id=e.execution_id ORDER BY t.key LOOP
+    IF s.phase<>'completed' OR s.key NOT IN ('retain_trial','remove_storage')
+      OR NOT public._account_completion_stage_evidence_v1(e.user_id,claimed_email,s.key)
+      THEN RETURN jsonb_build_object('outcome','held','reason','stage_unverified','stage',s.key); END IF;
+  END LOOP;
+  -- Stages carried from earlier superseded executions of this request must also still hold.
+  IF NOT public._account_completion_carried_verified_v1(e.user_id,e.request_id) THEN
+    RETURN jsonb_build_object('outcome','held','reason','carried_unverified'); END IF;
+  -- Something must remain that has no record anywhere in this request's history; otherwise reconciliation owns it.
+  IF NOT EXISTS(SELECT 1 FROM unnest(required) AS r(key) WHERE NOT EXISTS(
+        SELECT 1 FROM public.account_completion_stages t WHERE t.execution_id=e.execution_id AND t.key=r.key)
+      AND NOT EXISTS(SELECT 1 FROM public.account_completion_superseded_stages h
+        JOIN public.account_completion_superseded_executions x ON x.execution_id=h.execution_id
+        WHERE x.request_id=e.request_id AND h.key=r.key)) THEN
+    RETURN jsonb_build_object('outcome','refused','reason','nothing_to_resume'); END IF;
+  INSERT INTO public.account_completion_superseded_executions(execution_id,request_id,scope_digest,expires_at,reason)
+    VALUES(e.execution_id,e.request_id,e.scope_digest,e.expires_at,'resumed');
+  INSERT INTO public.account_completion_superseded_stages(execution_id,key,phase)
+    SELECT t.execution_id,t.key,t.phase FROM public.account_completion_stages t WHERE t.execution_id=e.execution_id;
+  DELETE FROM public.account_completion_stages WHERE execution_id=e.execution_id;
+  DELETE FROM public.account_completion_executions WHERE execution_id=e.execution_id;
+  UPDATE public.account_closure_attempts SET phase='pending',updated_at=clock_timestamp()
+   WHERE user_id=e.user_id AND request_id=e.request_id AND phase='processing';
+  UPDATE public.account_billing_fences SET phase='pending' WHERE user_id=e.user_id AND request_id=e.request_id AND phase='closing';
+  RETURN jsonb_build_object('outcome','resumed','requestId',e.request_id);
+END $$;
+
 REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._account_completion_general_live_v1(text),
   public._account_completion_activation_refusal_v1(),
   public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text),
   public.reconcile_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
-  public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb)
+  public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
+  public.resume_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
+  public._account_completion_stage_evidence_v1(uuid,text,text), public._account_completion_carried_verified_v1(uuid,uuid),
+  public._account_completion_superseded_immutable_v1()
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) TO service_role;

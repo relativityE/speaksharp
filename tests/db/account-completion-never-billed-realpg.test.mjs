@@ -382,11 +382,13 @@ test('never-billed deletion: native two-session serialization of payments, billi
       assert.equal(snap(), '1|processing|closing|0|1');
       sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
       assert.equal(claim(a), null);
-      assert.throws(() => service(`SELECT release_unstarted_account_completion_v1('${e}','${scope}',gen_random_uuid(),1,'${BINDING}',${q(CONTEXT)})`), /permission denied/);
+      assert.throws(() => sql(service(`SELECT release_unstarted_account_completion_v1('${e}','${scope}',gen_random_uuid(),1,'${BINDING}',${q(CONTEXT)})`)), /permission denied/);
       assert.deepEqual(release(e, 'e'.repeat(64)), {outcome: 'refused', reason: 'execution_unknown'});
       assert.equal(snap(), '1|processing|closing|0|1');
       assert.deepEqual(release(), {outcome: 'released', requestId: a.request});
       assert.equal(snap(), '0|pending|pending|0|1');
+      // Superseded, not erased: the claim's record remains, request-bound, with no stage.
+      assert.equal(sql(`SELECT reason FROM account_completion_superseded_executions WHERE execution_id='${e}' AND request_id='${a.request}'`), 'unstarted');
       // The released grant can begin nothing; no stage row is written and the account stays fenced.
       for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) assert.equal(begin(a, e, key), null);
       assert.equal(snap(), '0|pending|pending|0|1');
@@ -395,10 +397,147 @@ test('never-billed deletion: native two-session serialization of payments, billi
       const again = claim(a);
       assert.ok(again?.executionId && again.executionId !== e);
       assert.equal(begin(a, again.executionId, 'retain_trial')?.phase, 'dispatch');
-      // Once a stage is recorded the release refuses: that request belongs to reconciliation.
+      // Once a stage is recorded the release refuses: that request belongs to resume or reconciliation.
       sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${again.executionId}'`);
       assert.deepEqual(release(again.executionId), {outcome: 'refused', reason: 'stage_recorded'});
       assert.equal(snap(), '1|processing|closing|1|1');
+    });
+
+    await t.test('owner resume between stages, repeated: every stage dispatches at most once across all executions; stale workers dispatch nothing', () => {
+      clean(); const {a, e: first} = claimed();
+      const fin = (exec, key, outcome = 'completed') => json(service(`SELECT finish_account_completion_stage_v1(${g4(a, exec)},'${key}','${outcome}')`));
+      const recover = (fn, exec, sc = scope) => { const d = drain(); return json(`SET ROLE closure_owner; SELECT ${fn}_account_completion_v1('${exec}','${sc}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)})`); };
+      const resume = (exec, sc) => recover('resume_interrupted', exec, sc);
+      const expire = exec => sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${exec}'`);
+      const history = () => sql(`SELECT coalesce(string_agg(h.reason||'='||coalesce((SELECT string_agg(s.key,'+' ORDER BY s.key)
+        FROM account_completion_superseded_stages s WHERE s.execution_id=h.execution_id),'none'),',' ORDER BY h.superseded_at),'empty')
+        FROM account_completion_superseded_executions h WHERE h.request_id='${a.request}'`);
+      const snap = () => [
+        sql(`SELECT count(*) FROM account_completion_executions WHERE user_id='${a.user}'`),
+        sql(`SELECT phase FROM account_closure_attempts WHERE user_id='${a.user}'`),
+        sql(`SELECT coalesce(string_agg(phase,','),'none') FROM account_billing_fences WHERE user_id='${a.user}'`),
+        sql(`SELECT coalesce(string_agg(s.key||':'||s.phase,',' ORDER BY s.key),'none') FROM account_completion_stages s
+          JOIN account_completion_executions x USING(execution_id) WHERE x.user_id='${a.user}'`)].join('|');
+      const dispatched = {};
+      const run = (exec, key) => {
+        const phase = begin(a, exec, key)?.phase;
+        dispatched[key] = (dispatched[key] ?? 0) + Number(phase === 'dispatch');
+        if (phase !== 'dispatch') return phase;
+        if (key === 'retain_trial') sql(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}')`);
+        if (key === 'delete_auth') sql(`DELETE FROM auth.users WHERE id='${a.user}'`);
+        return `${phase}>${fin(exec, key)?.phase}`;
+      };
+      const reclaim = previous => { const c = claim(a); assert.ok(c?.executionId && c.executionId !== previous, JSON.stringify(c)); return c.executionId; };
+
+      // First execution: retain_trial completes, then the worker vanishes.
+      assert.equal(run(first, 'retain_trial'), 'dispatch>completed');
+      assert.deepEqual(resume(first), {outcome: 'refused', reason: 'execution_live'});
+      expire(first);
+      assert.equal(claim(a), null);
+      assert.throws(() => sql(service(`SELECT resume_interrupted_account_completion_v1('${first}','${scope}',gen_random_uuid(),1,'${BINDING}',${q(CONTEXT)})`)), /permission denied/);
+      assert.deepEqual(resume(first, 'e'.repeat(64)), {outcome: 'refused', reason: 'execution_unknown'});
+      assert.equal(snap(), '1|processing|closing|retain_trial:completed');
+      assert.deepEqual(resume(first), {outcome: 'resumed', requestId: a.request});
+      assert.equal(snap(), '0|pending|pending|none');
+      assert.equal(history(), 'resumed=retain_trial');
+      for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) { assert.equal(begin(a, first, key), null); assert.equal(fin(first, key), null); assert.equal(fin(first, key, 'unknown'), null); }
+      assert.deepEqual(resume(first), {outcome: 'refused', reason: 'execution_unknown'});
+
+      // Second execution: carries retain_trial, completes remove_storage, vanishes again.
+      const second = reclaim(first);
+      assert.equal(run(second, 'retain_trial'), 'carried');
+      assert.equal(run(second, 'remove_storage'), 'dispatch>completed');
+      expire(second);
+      assert.deepEqual(resume(second), {outcome: 'resumed', requestId: a.request});
+      assert.equal(history(), 'resumed=retain_trial,resumed=remove_storage+retain_trial');
+
+      // Third execution: a started Auth delete with no completed receipt is held, never carried, never replayed.
+      const third = reclaim(second);
+      assert.equal(run(third, 'retain_trial'), 'carried');
+      assert.equal(run(third, 'remove_storage'), 'carried');
+      assert.equal(begin(a, third, 'delete_auth')?.phase, 'dispatch'); dispatched.delete_auth = 1;
+      expire(third);
+      assert.deepEqual(resume(third), {outcome: 'held', reason: 'stage_unverified', stage: 'delete_auth'});
+      assert.deepEqual(recover('release_unstarted', third), {outcome: 'refused', reason: 'stage_recorded'});
+      assert.equal(snap(), '1|processing|closing|delete_auth:started,remove_storage:completed,retain_trial:completed');
+      assert.equal(history(), 'resumed=retain_trial,resumed=remove_storage+retain_trial');
+      for (const stale of [first, second]) assert.equal(begin(a, stale, 'delete_auth'), null);
+      assert.deepEqual(dispatched, {retain_trial: 1, remove_storage: 1, delete_auth: 1});
+      // History cannot be rewritten, and only a completed retain_trial or remove_storage can be recorded in it.
+      assert.throws(() => sql(`UPDATE account_completion_superseded_executions SET reason='unstarted' WHERE execution_id='${first}'`), /immutable/);
+      assert.throws(() => sql(`INSERT INTO account_completion_superseded_stages VALUES('${first}','delete_auth','completed')`), /check constraint/);
+    });
+
+    await t.test('lost carried evidence: no claim, and no later stage is granted (control: restored evidence proceeds)', () => {
+      clean(); const {a, e} = claimed();
+      const fin = (exec, key) => json(service(`SELECT finish_account_completion_stage_v1(${g4(a, exec)},'${key}','completed')`));
+      const resume = exec => { const d = drain(); return json(`SET ROLE closure_owner; SELECT resume_interrupted_account_completion_v1('${exec}','${scope}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)})`); };
+      const trial = () => sql(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}')`);
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch'); trial();
+      assert.equal(fin(e, 'retain_trial')?.phase, 'completed');
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      assert.equal(resume(e).outcome, 'resumed');
+      const email = sql(`SELECT claimed_email FROM account_closure_attempts WHERE user_id='${a.user}'`);
+      sql(`DELETE FROM trial_entitlements WHERE email='${email}'`);
+      assert.deepEqual(claim(a), {outcome: 'pending'});
+      assert.equal(sql(`SELECT count(*) FROM account_completion_executions WHERE user_id='${a.user}'`), '0');
+      trial();
+      const next = claim(a)?.executionId; assert.ok(next && next !== e);
+      sql(`DELETE FROM trial_entitlements WHERE email='${email}'`);
+      for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) assert.equal(begin(a, next, key), null);
+      assert.equal(sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${next}'`), '0');
+      assert.equal(sql(`SELECT count(*) FROM auth.users WHERE id='${a.user}'`), '1');
+      trial();
+      assert.equal(begin(a, next, 'retain_trial')?.phase, 'carried');
+      assert.equal(begin(a, next, 'remove_storage')?.phase, 'dispatch');
+    });
+
+    await t.test('two concurrent resumes: the second waits and finds nothing; one history record', async () => {
+      clean(); const {a, e} = claimed();
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
+      sql(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}')`);
+      assert.equal(json(service(`SELECT finish_account_completion_stage_v1(${g4(a, e)},'retain_trial','completed')`))?.phase, 'completed');
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      // The waiter never reaches its drain check; the holder's authority is the newest.
+      const d2 = drain(), d1 = drain();
+      const resumeSql = d => `SELECT resume_interrupted_account_completion_v1('${e}','${scope}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)})`;
+      const first = client('nb_resume1', `BEGIN; SET LOCAL ROLE closure_owner; ${resumeSql(d1)};`);
+      await waitFor(() => idle('nb_resume1'));
+      const second = client('nb_resume2', `SET ROLE closure_owner; ${resumeSql(d2)};`); second.child.stdin.end();
+      await waitFor(() => blocked('nb_resume2', 'nb_resume1'));
+      first.child.stdin.end('COMMIT;\n');
+      const [r1, r2] = await Promise.all([first.done, second.done]);
+      assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr);
+      assert.deepEqual(JSON.parse(last(r1)), {outcome: 'resumed', requestId: a.request});
+      assert.deepEqual(JSON.parse(last(r2)), {outcome: 'refused', reason: 'execution_unknown'});
+      assert.equal(sql(`SELECT count(*) FROM account_completion_superseded_executions WHERE request_id='${a.request}'`), '1');
+      assert.equal(sql(`SELECT count(*) FROM account_completion_superseded_stages WHERE execution_id='${e}'`), '1');
+    });
+
+    await t.test('a stale worker and a new claim racing an in-flight resume both wait: the stale step gets nothing, the claim carries', async () => {
+      clean(); const {a, e} = claimed();
+      assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
+      sql(`SET ROLE closure_owner; SELECT preserve_account_trial_email('${a.user}')`);
+      assert.equal(json(service(`SELECT finish_account_completion_stage_v1(${g4(a, e)},'retain_trial','completed')`))?.phase, 'completed');
+      sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      const d = drain();
+      const resuming = client('nb_resume3', `BEGIN; SET LOCAL ROLE closure_owner; SELECT resume_interrupted_account_completion_v1('${e}','${scope}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)});`);
+      await waitFor(() => idle('nb_resume3'));
+      const stale = client('nb_stale', `${beginSql(a, e, 'remove_storage')};`); stale.child.stdin.end();
+      await waitFor(() => blocked('nb_stale', 'nb_resume3'));
+      const claiming = client('nb_claim', `${service(`SELECT claim_account_pending_completion_v1('${a.user}','${a.request}','${scope}')`)};`); claiming.child.stdin.end();
+      await waitFor(() => blocked('nb_claim', 'nb_resume3') || blocked('nb_claim', 'nb_stale'));
+      resuming.child.stdin.end('COMMIT;\n');
+      const [r1, r2, r3] = await Promise.all([resuming.done, stale.done, claiming.done]);
+      assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr); assert.equal(r3.code, 0, r3.stderr);
+      assert.deepEqual(JSON.parse(last(r1)), {outcome: 'resumed', requestId: a.request});
+      // The stale step returned SQL NULL: no receipt line, and no stage row under the superseded execution.
+      assert.equal(r2.stdout.includes('dispatch'), false, r2.stdout);
+      assert.equal(sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${e}'`), '0');
+      const next = JSON.parse(last(r3))?.executionId; assert.ok(next && next !== e, r3.stdout);
+      assert.equal(begin(a, next, 'retain_trial')?.phase, 'carried');
+      assert.equal(begin(a, next, 'remove_storage')?.phase, 'dispatch');
+      assert.equal(sql(`SELECT count(*) FROM account_completion_executions WHERE user_id='${a.user}'`), '1');
     });
 
     await t.test('two concurrent proposals: the second waits and is refused; exactly one open activation', async () => {

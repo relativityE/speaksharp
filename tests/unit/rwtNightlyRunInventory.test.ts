@@ -180,7 +180,9 @@ describe('run-wide nightly inventory', () => {
         expect(byClass('covered')).toEqual(['account_save_obligations']);
         // No role can read account_closure_attempts and no counted source does: it stands on its writer chain, never as covered.
         expect(byClass('not-reachable')).toContain('account_closure_attempts');
-        expect(byClass('not-reachable')).toHaveLength(17);
+        // The superseded-completion history is written only by the owner recovery functions and the completion chain.
+        expect(byClass('not-reachable')).toEqual(expect.arrayContaining(['account_completion_superseded_executions', 'account_completion_superseded_stages']));
+        expect(byClass('not-reachable')).toHaveLength(19);
         // File storage sits outside the public schema: it is classified on its write path, not skipped.
         expect(byClass('not-reachable')).toContain('storage.objects');
         expect([byClass('cascade').length, byClass('global').length]).toEqual([35, 15]);
