@@ -11,7 +11,7 @@ describe('case9 includes the saved left take in the per-take coaching budget', (
     const takes = [...completedTakeIds(newRowsSince(before, atReturn)), 'next'];
     const exchange = (sessionId: string): CoachingExchange => ({
         sent: { sessionId, product: 'open_mic', requestId: 'request', attemptId: 'attempt', clientAttempt: 1, clientReleaseId: 'release' },
-        status: 200, diagnostics: { provider_attempts: 1 }, suggestions: null, clientMs: 1, at: 1, outcome: 'answered',
+        status: 200, diagnostics: { provider_attempts: 1, provider: 'google_gemini' }, suggestions: null, clientMs: 1, at: 1, outcome: 'answered',
     });
     function budget(exchanges: CoachingExchange[], observedTakes = takes, sessionIdsVerified = true) {
         const rows: { verdict: string; evidence: Record<string, unknown> | undefined }[] = [];

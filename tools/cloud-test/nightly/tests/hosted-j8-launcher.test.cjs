@@ -154,3 +154,19 @@ test('optional J8 diagnostic accepts one bound, complete closed line and never c
         assert.deepEqual([...scoreDispatch(DISPATCHES.find(d=>d.id==='J8'),result.files,servedSha).legs.values()].map(x=>x.outcome),['FAIL','PASS','PASS']);
     }
 });
+
+// PO 12-22: J8's bound Claude fallback grant reaches the J8 parent's environment (and so its spec); J8 stays Gemini-first.
+test('J8 passes its bound fallback grant to the parent, refuses a malformed one, and passes none by default',async t=>{
+    const grant='88888888-8888-4888-8888-888888888888';
+    const f=await fixture(t);
+    assert.equal((await launchJ8({...f.input,fallbackGrant:grant})).executed,true);
+    assert.equal(f.observed[0].env.RWT_CLAUDE_FALLBACK_GRANT,grant);
+    assert.equal(f.observed[0].env.RWT_CLAUDE_GRANT,undefined,'never a Claude pin');
+    const plain=await fixture(t);
+    await launchJ8(plain.input);
+    assert.equal(plain.observed[0].env.RWT_CLAUDE_FALLBACK_GRANT,undefined);
+    const bad=await fixture(t);
+    const r=await launchJ8({...bad.input,fallbackGrant:'not-a-grant'});
+    assert.deepEqual([r.executed,r.reason],[false,'j8-protected-launch-inputs-unverified']);
+    assert.equal(bad.observed.length,0);
+});

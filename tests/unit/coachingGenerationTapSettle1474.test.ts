@@ -24,7 +24,7 @@ const coachingRequest = (sessionId: string) => ({
 const answer = (request: unknown, providerAttempts: number) => ({
     request: () => request,
     status: () => 200,
-    json: async () => ({ diagnostics: { provider_attempts: providerAttempts } }),
+    json: async () => ({ diagnostics: { provider_attempts: providerAttempts, provider: providerAttempts === 0 ? 'none' : 'google_gemini' } }),
 });
 const receiptRows = () => {
     const rows: { step: string; verdict: string; detail: string; evidence?: Record<string, unknown> }[] = [];

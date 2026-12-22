@@ -5,7 +5,7 @@ const {constants}=require('node:fs');
 const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {readHostedOccurrence}=require('./hosted-occurrence.cjs');
-const {bindAdditionalCoachingChild,inspectAdditionalCoachingChild}=require('./additional-nightly-admission.cjs');
+const {bindAdditionalCoachingChild,bindFallbackGrant,inspectAdditionalCoachingChild}=require('./additional-nightly-admission.cjs');
 const {createJ8LaunchPort}=require('./hosted-j8-launcher.cjs');
 const {runHostedCoaching}=require('./hosted-coaching-entry.cjs');
 const {makeCoachingBrowserPort}=require('./hosted-coaching-browser.cjs');
@@ -63,14 +63,17 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         }
         const exact=bindAdditionalCoachingChild({...common,dispatch,providerGrant:env.NIGHTLY_COACHING_PROVIDER_GRANT||null});
         if(!exact)return refuse('coaching-protected-grant-mismatch');
-        const launchJ8=(inject.makeJ8Port??createJ8LaunchPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,verifyRecovery:async()=>true});
+        const fallback=bindFallbackGrant({...common,dispatch,fallbackGrant:env.NIGHTLY_COACHING_FALLBACK_GRANT||null});
+        if(!fallback)return refuse('coaching-fallback-grant-mismatch');
+        const launchJ8=(inject.makeJ8Port??createJ8LaunchPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,verifyRecovery:async()=>true,
+            fallbackGrant:dispatch==='J8'?fallback.grant:null});
         const bytes=Buffer.from(JSON.stringify(exact.reservation));
         const readServedSha=async()=>{
             const r=await release.verifyServedRelease(servedSha);
             return r?.allowed===true?r.releaseSha:null;
         };
         const launchBrowser=(inject.makeBrowserPort??makeCoachingBrowserPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,
-            readServedSha,verifyGrant:async (p,r)=>isDeepStrictEqual(p,exact.plan)&&isDeepStrictEqual(r,exact.reservation)});
+            readServedSha,fallbackGrant:fallback.grant,verifyGrant:async (p,r)=>isDeepStrictEqual(p,exact.plan)&&isDeepStrictEqual(r,exact.reservation)});
         const ports={
             readGithub:release.readGithub,discoverServed:release.discoverServedRelease,isAncestor:ancestor,
             readAuthorization:async()=>({bytes,pinnedDigest:digest(bytes)}),

@@ -26,7 +26,7 @@ const coachingRequest = (sessionId: string) => ({
     method: () => 'POST',
     postDataJSON: () => ({ sessionId, product: 'open_mic', diagnostic_request_id: `req-${sessionId}`, diagnostic_attempt_id: `att-${sessionId}`, client_attempt: 1 }),
 });
-const answer = (request: unknown) => ({ request: () => request, status: () => 200, json: async () => ({ diagnostics: { provider_attempts: 1 } }) });
+const answer = (request: unknown) => ({ request: () => request, status: () => 200, json: async () => ({ diagnostics: { provider_attempts: 1, provider: 'google_gemini' } }) });
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const receiptRows = () => {
     const rows: { step: string; verdict: string; detail: string; evidence?: Record<string, unknown> }[] = [];
