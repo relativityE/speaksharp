@@ -77,6 +77,28 @@ describe('J8 telemetry diagnostic: readback family states', () => {
         expect(JSON.stringify(s)).not.toContain('PLANTED');
     });
 
+    it('Sam\'s J8 GO: an unobserved family names where the line\'s missing_family_scope saw it, from closed labels only', () => {
+        const scoped = d.readbackFamilyStates(line({ missing: ['account_identified', 'feedback_field', 'feedback_dialog_opened'],
+            missing_family_scope: { account_identified: 'other-boot', feedback_field: 'other-journey-same-boot', feedback_dialog_opened: 'not-seen' } }), 1, ask);
+        expect(scoped.families).toEqual({ telemetry_positive_control: 'family-present', account_identified: 'unobserved-other-boot',
+            feedback_dialog_opened: 'unobserved-not-seen', feedback_field: 'unobserved-other-journey-same-boot', feedback_submit: 'family-present' });
+        // The printed leg accepts the new closed states and nothing else.
+        expect(d.telemetryDiagnostic(null, { 'J8.a': scoped, 'J8.b': 'not-read', 'J8.c': 'not-read' })).not.toBe(null);
+        expect(d.telemetryDiagnostic(null, { 'J8.a': { ...scoped, families: { ...scoped.families, feedback_field: 'unobserved-PLANTED' } },
+            'J8.b': 'not-read', 'J8.c': 'not-read' })).toBe(null);
+        // Negative controls: any scope that is not closed, not missing, or names an observed family drops the whole scope.
+        const plainUnobserved = (extra) => Object.values(d.readbackFamilyStates(line({ missing: ['account_identified'], ...extra }), 1, ask).families)
+            .every((v) => v === 'family-present' || v === 'unobserved');
+        expect(plainUnobserved({ missing_family_scope: { account_identified: 'PLANTED' } })).toBe(true);
+        expect(plainUnobserved({ missing_family_scope: { feedback_field: 'not-seen' } })).toBe(true);
+        expect(plainUnobserved({ missing_family_scope: { account_identified: 'other-boot', feedback_submit: 'other-boot' } })).toBe(true);
+        expect(plainUnobserved({ missing_family_scope: ['other-boot'] })).toBe(true);
+        expect(plainUnobserved({ missing_family_scope: null })).toBe(true);
+        expect(plainUnobserved({})).toBe(true);
+        expect(JSON.stringify(d.readbackFamilyStates(line({ missing: ['account_identified'], missing_family_scope: { account_identified: 'other-boot' } }), 1, ask)))
+            .not.toContain('PLANTED');
+    });
+
     it('stage: matched only for a QUALIFIED line declaring share_feedback; unmet on its own stage reason; else unknown', () => {
         expect(d.readbackFamilyStates(line({ verdict: 'QUALIFIED' }), 0, ask).stage).toBe('matched');
         expect(d.readbackFamilyStates(line({ stage_reasons: ['share_feedback: PLANTED reason'] }), 1, ask).stage).toBe('unmet');

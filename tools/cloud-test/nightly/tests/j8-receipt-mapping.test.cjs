@@ -464,6 +464,26 @@ describe('J8 receipt mapping', () => {
             const x = bindings(ev);
             expect(floored(map(x, bc(x)))).toBe(true);
         }
+        // Sam (J8 GO): duplicate or conflicting binding records, and a record naming a leg it should not.
+        const record = r.rows.find((x) => x.step === 'J8 leg readback bindings');
+        for (const extraRecord of [record, { ...record, evidence: { ...JOURNEY_OF, 'J8.a': 'journey-other' } }, { ...record, verdict: 'HOLD' }]) {
+            const x = { ...r, rows: [...r.rows, extraRecord] };
+            expect(floored(map(x, bc(x)))).toBe(true);
+        }
+        for (const ev of [{ ...JOURNEY_OF, 'J8.d': 'journey-d' }, { 'J8.a': JOURNEY_OF['J8.a'], 'J8.b': JOURNEY_OF['J8.b'] }]) {
+            const x = bindings(ev);
+            expect(floored(map(x, bc(x)))).toBe(true);
+        }
+        // Extra matching journeys: the readback answers a bound journey twice, or answers a journey the receipt never bound,
+        // or a bound journey on another stage.
+        const twice = { ...bc(r), journeys: [...bc(r).journeys, bc(r).journeys[0]] };
+        expect(floored(map(r, twice))).toBe(true);
+        const unboundAnswer = { ...bc(r), journeys: [...bc(r).journeys, { ...bc(r).journeys[0], journeyId: 'journey-unbound' }] };
+        expect(floored(map(r, unboundAnswer))).toBe(true);
+        const dupBound = { ...r, readback: { ...r.readback, journeys: [...r.readback.journeys, r.readback.journeys[0]] } };
+        expect(floored(map(dupBound, bc(dupBound)))).toBe(true);
+        const otherStage = { ...r, readback: { ...r.readback, journeys: r.readback.journeys.map((j, i) => (i === 2 ? { ...j, stages: ['share_feedback', 'session_pdf_export'] } : j)) } };
+        expect(floored(map(otherStage, bc(otherStage)))).toBe(true);
         // The bindings row not PASS.
         const bh = withVerdict(r, 'J8 leg readback bindings', 'HOLD');
         expect(floored(map(bh, bc(bh)))).toBe(true);

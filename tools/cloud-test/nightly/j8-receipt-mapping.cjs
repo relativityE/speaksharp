@@ -33,8 +33,9 @@
 //   (a test reads that list from its source); no other row, and no leg-scoped copy of one, is exempt.
 // - `journey telemetry received` is the finalizer's merge of the SAME per-journey readback each leg already rests on (READBACK),
 //   so a HOLD there held every leg on any one leg's miss: J8.a was held by J8.b's journey. A HOLD on it floors nothing only when
-//   the readback covers the legs exactly (`readbackCoversLegs`): this receipt's readback, every leg bound once to its own journey,
-//   no missing binding, and the bound journeys exactly those three; and the merge's own counts agree with the legs' outcomes, with
+//   the readback covers the legs exactly (`readbackCoversLegs`): this receipt's readback, exactly one PASS binding record naming
+//   the three legs, each bound once to a distinct journey of its own, no missing binding, and the receipt's and the readback's
+//   journeys exactly those three, once each, on the feedback stage; and the merge's own counts agree with the legs' outcomes, with
 //   at least one leg's own readback held (`mergeAgreesWithLegs`). Each leg's own received row then carries its own journey's
 //   verdict. Written FAIL, HUMAN or EXTERNAL, or with any other coverage or count, it floors as before.
 const { rowsForLeg } = require('./journey-plan.cjs');
@@ -232,12 +233,20 @@ function readbackCoversLegs(receipt, readback, received) {
     if (!readback || typeof readback !== 'object' || !Array.isArray(readback.missingBindings) || readback.missingBindings.length !== 0) return false;
     if (!Array.isArray(receipt.readback?.missingBindings) || receipt.readback.missingBindings.length !== 0) return false;
     if (LEGS.some((l) => ['readback-missing', 'readback-unbound', 'readback-leg-unbound'].includes(received[l]?.code))) return false;
-    const bindings = receipt.rows.find((r) => r && r.step === BINDINGS_ROW);
-    const legIds = LEGS.map((leg) => String(bindings?.evidence?.[leg] ?? '').split(',').filter(Boolean));
-    if (!bindings || bindings.verdict !== 'PASS' || legIds.some((ids) => ids.length !== 1)) return false;
-    const bound = Array.isArray(receipt.readback?.journeys) ? receipt.readback.journeys.map((j) => String(j?.journeyId)) : [];
+    // Sam (J8 GO): exactly ONE binding record, PASS, naming exactly the three legs, each with one journey of its own.
+    const records = receipt.rows.filter((r) => r && r.step === BINDINGS_ROW);
+    if (records.length !== 1 || records[0].verdict !== 'PASS') return false;
+    const ev = records[0].evidence;
+    if (!ev || typeof ev !== 'object' || Array.isArray(ev) || !sameSet(Object.keys(ev), LEGS)) return false;
+    const legIds = LEGS.map((leg) => (typeof ev[leg] === 'string' ? ev[leg].split(',').filter(Boolean) : []));
+    if (legIds.some((ids) => ids.length !== 1)) return false;
     const own = legIds.map((ids) => ids[0]);
-    return new Set(own).size === LEGS.length && bound.length === LEGS.length && sameSet(bound, own);
+    if (new Set(own).size !== LEGS.length) return false;
+    // Exact receipt/readback correspondence: the receipt binds exactly those three journeys, once each, to the feedback stage,
+    // and the readback answers exactly those three, once each, with the same stage.
+    const once = (list) => Array.isArray(list) && list.length === LEGS.length && sameSet(list.map((j) => String(j?.journeyId)), own)
+        && list.every((j) => sameSet(readbackStages(j) ?? [], READBACK_STAGES));
+    return once(receipt.readback?.journeys) && once(readback.journeys);
 }
 
 /**
