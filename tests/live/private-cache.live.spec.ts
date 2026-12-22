@@ -11,7 +11,7 @@ import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
 import { blockPrivateModelNetwork, observeColdPrivateModelFetch } from './helpers/zeroHuggingFaceAudit.mjs';
 import { PrivateBenchmarkHold, privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 import { holdThenStop } from './helpers/rwtSaveHold';
-import { warmObservationLine, warmStartObservationLine, type WarmStartProbe, type WarmStartSnapshot } from './helpers/privateWarmObservation';
+import { installWarmStartProbe, warmObservationLine, warmStartObservationLine, type WarmStartProbe, type WarmStartSnapshot } from './helpers/privateWarmObservation';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
 const privateSttConfig = JSON.parse(readFileSync(
@@ -167,7 +167,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         let secondReady: CacheSnapshot;
         try {
           // Report-only: installed before the reload so the probe watches the warm document from its start (Sam, #2281).
-          await installWarmStartProbe(page);
+          await installWarmStartProbe(page, RECORDER_STOP);
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
           await account.assertSurface();
@@ -283,33 +283,6 @@ async function waitForPrivateReady(page: Page) {
   }, undefined, { timeout: 180_000 });
 }
 
-// Report-only: a passive observer installed with addInitScript BEFORE the warm reload, so it runs from the warm document's
-// start (top frame only). It notes when a pressable Start or Download control (or the recorder) first appears, and when
-// that control is pressed (a capture-phase listener that never prevents or changes the click). It never clicks, and never
-// feeds a wait or an assertion. Later documents in this page reinstall it fresh; only the failing document is read.
-async function installWarmStartProbe(page: Page): Promise<void> {
-  await page.addInitScript((stopId) => {
-    if (window !== window.top) return;
-    const probe = { firstEnabledMs: null as number | null, pressedMs: null as number | null };
-    (window as unknown as { __warmStartProbe?: typeof probe }).__warmStartProbe = probe;
-    const CONTROL = '[data-testid="mic-card"] [data-testid="mic-start"], [data-testid="mic-card"] [data-testid="mic-download"]';
-    const check = () => {
-      if (probe.firstEnabledMs !== null) return;
-      const control = document.querySelector<HTMLButtonElement>(CONTROL);
-      if (document.querySelector(`[data-testid="${stopId}"]`) || (control && !control.disabled)) {
-        probe.firstEnabledMs = performance.now();
-        observer.disconnect();
-      }
-    };
-    const observer = new MutationObserver(check);
-    observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'data-testid'] });
-    setTimeout(() => observer.disconnect(), 120_000);
-    document.addEventListener('click', (event) => {
-      if (probe.pressedMs === null && event.target instanceof Element && event.target.closest(CONTROL)) probe.pressedMs = performance.now();
-    }, { capture: true, passive: true });
-  }, RECORDER_STOP);
-}
-
 // One bounded read (5 s): readiness, the Start snapshot and the probe come from the same evaluate, so the capture reflects
 // one moment and a hung page costs one bound, never a timeout in place of the original failure. Unreadable: `missing` /
 // `none` / probe=unavailable.
@@ -317,7 +290,7 @@ async function warmFailureObservations(page: Page, attempted: number): Promise<[
   const read = page.evaluate((stopId) => {
     const card = document.querySelector('[data-testid="mic-card"]');
     const control = card?.querySelector<HTMLButtonElement>('[data-testid="mic-start"], [data-testid="mic-download"], [data-testid="mic-checking"], [data-testid="mic-retry"]') ?? null;
-    const probe = (window as unknown as { __warmStartProbe?: { firstEnabledMs: number | null; pressedMs: number | null } }).__warmStartProbe;
+    const probe = (window as unknown as { __warmStartProbe?: { firstEnabledMs: number | null; pressedMs: number | null; expiredMs: number | null } }).__warmStartProbe;
     return {
       status: document.documentElement.getAttribute('data-model-status'),
       snapshot: {
@@ -326,7 +299,7 @@ async function warmFailureObservations(page: Page, attempted: number): Promise<[
         statusLabel: card?.querySelector('[data-testid="mic-status"]')?.textContent ?? null,
         recording: document.querySelector(`[data-testid="${stopId}"]`) !== null,
       },
-      probe: probe ? { firstEnabledMs: probe.firstEnabledMs, pressedMs: probe.pressedMs, nowMs: performance.now() } : null,
+      probe: probe ? { firstEnabledMs: probe.firstEnabledMs, pressedMs: probe.pressedMs, expiredMs: probe.expiredMs, nowMs: performance.now() } : null,
     };
   }, RECORDER_STOP).catch(() => null);
   const result = await Promise.race([read, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000))]);

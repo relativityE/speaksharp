@@ -274,7 +274,7 @@ jobs:
                   console.error('PRIVATE_BENCHMARK_WARM_OBSERVATION ' + (warm ? warm[1] : 'unknown'));
                   // Report-only cached-Start capture: what the warm Start offered, in closed values only. Never a qualification input.
                   const starts = linesOf(result).filter(line => line.startsWith('PRIVATE_WARM_START_OBSERVATION '));
-                  const start = starts.length === 1 && /^PRIVATE_WARM_START_OBSERVATION (probe=(?:ok|unavailable) control=(?:start|download|checking|retry|recording|none|other) enabled=(?:yes|no|none) notice=(?:gate|checking|none|other) enabled_after=(?:lt8s|8to20s|20to40s|over40s|never|unavailable) pressed=(?:yes|no) press_to_fail=(?:lt8s|8to20s|20to40s|over40s|none|unavailable) recording=(?:yes|no))$/.exec(starts[0]);
+                  const start = starts.length === 1 && /^PRIVATE_WARM_START_OBSERVATION (probe=(?:ok|unavailable) control=(?:start|download|checking|retry|recording|none|other) enabled=(?:yes|no|none) notice=(?:gate|checking|none|other) enabled_after=(?:lt8s|8to20s|20to40s|over40s|never|expired|unavailable) pressed=(?:yes|no) press_to_fail=(?:lt8s|8to20s|20to40s|over40s|none|unavailable) recording=(?:yes|no))$/.exec(starts[0]);
                   console.error('PRIVATE_BENCHMARK_WARM_START ' + (start ? start[1] : 'unknown'));
                 }
               }
