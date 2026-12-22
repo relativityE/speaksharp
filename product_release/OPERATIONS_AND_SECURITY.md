@@ -202,6 +202,54 @@ post-test action. Neither installation nor the preflight authorizes activation, 
 
 ---
 
+### 2.7 General account-deletion activation: blockers and evidence requirements
+
+General (never-billed) account deletion is built but **cannot be switched on yet**. The `enable-account-deletion` operation
+in `production-release.yml` is **not production-ready**: it refuses before any registration, proposal or confirmation, and
+deletion stays disabled. `disable-account-deletion` is the emergency path and does not depend on `main` being green.
+
+**Customer exit is not yet proven.** The prior
+[customer-exit acceptance register](https://github.com/relativityE/speaksharp/issues/1643#issuecomment-6429183690) already
+names this missing evidence. Two things must not be confused:
+
+- **Sandbox evidence (J1.f, J7.d)** shows the deletion and re-signup journeys on a disposable stack. It is not a usable
+  account exit on the deployed product.
+- **Deployed account exit** is unverified. The current source can record a pending deletion request with no path that
+  completes it, and whether production can reach completion has not been checked.
+
+Before any tester or customer is invited, there must be proof of one of these: the customer has a genuinely available exit,
+or the customer is never admitted into an indefinite pending state. Nothing in this section authorizes a production check.
+
+**Activation blockers.** The only reviewed evidence collector, `scripts/lib/accountClosureCurrentFacts.mjs`, always returns
+`HOLD` because two capabilities do not exist:
+
+| Blocker | What is missing |
+|---|---|
+| `AUTHORITATIVE_LEGACY_WORKER_DRAIN_EVIDENCE` | Proof that every earlier worker that could still write has stopped. The collector observes only the instances that answer its probe. |
+| `PROTECTED_EFFECTIVE_RUNTIME_CONFIG_READBACK` | A protected reading of the configuration every worker actually runs with. The collector reports `RESPONDING_INSTANCES_ONLY`, regional coverage `UNVERIFIED`, and reads no secret-store metadata. |
+
+**What a drain attestation must contain** (`validateAccountClosureDrainAttestation`), all bound to the exact release and
+valid for at most 15 minutes:
+
+1. The release identity: candidate and `main` SHA, migration and configuration digests, project and environment, and both
+   deployed functions at the candidate SHA.
+2. Payments evidenced **off** on both the frontend and the backend.
+3. A legacy-writer inventory covering every expected earlier scope, each with verified termination, its effective execution
+   and background limits, and observation through its last possible start plus the longer limit.
+4. A complete, paginated provider inventory in which every checkout operation is either provider-verified settled or
+   quarantined. An uncertain operation is never treated as settled.
+
+**Possible authorized sources (candidates to evaluate; none is verified or approved).**
+
+- Legacy-worker drain: a platform-authoritative record of which function versions can still receive requests, with the
+  platform's execution limits. No such source is used anywhere in this repository today.
+- Runtime configuration readback: a protected, per-region reading of the effective configuration, or platform secret-store
+  metadata read under the existing operator boundary.
+- Payments off: the worker's own nonce-bound configuration report together with the served frontend release.
+
+Choosing a source is a separate decision. It must not add a credential to GitHub, widen any permission or introduce an
+alternate authority; the collector reads a provider credential from the operator environment only.
+
 ## 3. Secrets & rotation
 
 > **Status: not an active action item.** Owner ruling (2026-06-08): the "committed secrets" were a misclassification — the tracked `.env.test` entries held mock values, and a full-tree/full-history scan found no real secret ever committed. Real provider secrets live only in the secret stores and were never exposed. This runbook is retained as reference in case a *real* exposure ever occurs.

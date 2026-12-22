@@ -163,6 +163,46 @@ describe('apply: build only, nothing switched on', () => {
             await expect(d.exec(postflight)).rejects.toThrow('deletion is not dormant after apply');
         } finally { await d.close(); }
     }, 60_000);
+    it('the pre-enable and active postflights are the install postflight with only the state assertion changed, each with drift controls', async () => {
+        const { buildActivePostflightSql, buildPreEnablePostflightSql } = await import('../../scripts/lib/accountCompletionActivePostflight.mjs');
+        const install = readFileSync('scripts/never-billed-deletion-db-postflight.sql', 'utf8');
+        // Same pins by construction: every routine row of the install postflight is carried into both variants.
+        const pins = install.match(/\('public\.[^\n]+\)/g) ?? [];
+        expect(pins.length).toBeGreaterThan(15);
+        const OTHER_SCOPE = 'e'.repeat(64);
+        for (const sql of [buildPreEnablePostflightSql(), buildActivePostflightSql({ activationId: '11111111-1111-4111-8111-111111111111', scopeDigest: scope })])
+            for (const pin of pins) expect(sql).toContain(pin);
+        expect(() => buildActivePostflightSql({ activationId: "x'; DROP TABLE t; --", scopeDigest: scope })).toThrow('ACCOUNT_COMPLETION_POSTFLIGHT_INPUT_INVALID');
+        expect(() => buildActivePostflightSql({ activationId: '11111111-1111-4111-8111-111111111111', scopeDigest: 'SCOPE' })).toThrow('ACCOUNT_COMPLETION_POSTFLIGHT_INPUT_INVALID');
+        expect(() => buildPreEnablePostflightSql(install.replace('deletion is not dormant after apply', 'reworded'))).toThrow('ACCOUNT_COMPLETION_POSTFLIGHT_SOURCE_CHANGED');
+        await db.exec("CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY); INSERT INTO supabase_migrations.schema_migrations VALUES ('20261222160000') ON CONFLICT DO NOTHING;");
+        const pre = buildPreEnablePostflightSql();
+        // Pre-enable: closed activation history from earlier cases is fine; an open proposal is not.
+        await db.exec(pre);
+        const p = await propose();
+        await expect(db.exec(pre)).rejects.toThrow('deletion is not dormant before enable');
+        // An unconfirmed proposal past its window can never be confirmed, so it does not block the next enable.
+        await rows("UPDATE account_completion_activations SET proposed_at=now()-interval '20 minutes',confirm_by=now()-interval '11 minutes' WHERE activation_id=$1", [p.activationId]);
+        await db.exec(pre);
+        await rows("UPDATE account_completion_activations SET proposed_at=clock_timestamp(),confirm_by=clock_timestamp()+interval '9 minutes' WHERE activation_id=$1", [p.activationId]);
+        await expect(db.exec(pre)).rejects.toThrow('deletion is not dormant before enable');
+        const active = (id: unknown, s = scope) => buildActivePostflightSql({ activationId: String(id), scopeDigest: s });
+        // Active: a proposal alone is not active.
+        await expect(db.exec(active(p.activationId))).rejects.toThrow('deletion is not enabled for the expected scope');
+        expect((await confirm(p.activationId)).outcome).toBe('activated');
+        await db.exec(active(p.activationId));
+        await expect(db.exec(pre)).rejects.toThrow('deletion is not dormant before enable');
+        // Drift controls: another scope, another activation id, a widened grant, an open qualification grant.
+        await expect(db.exec(active(p.activationId, OTHER_SCOPE))).rejects.toThrow('deletion is not enabled for the expected scope');
+        await expect(db.exec(active('22222222-2222-4222-8222-222222222222'))).rejects.toThrow('the expected activation is not the one confirmed open activation');
+        await db.exec('GRANT EXECUTE ON FUNCTION public.deactivate_account_completion_activation_v1(text,uuid) TO service_role');
+        await expect(db.exec(active(p.activationId))).rejects.toThrow('never-billed routine grants differ: public.deactivate_account_completion_activation_v1');
+        await db.exec('REVOKE EXECUTE ON FUNCTION public.deactivate_account_completion_activation_v1(text,uuid) FROM service_role');
+        await db.exec(active(p.activationId));
+        // Enabled configuration whose activation was closed behind its back is not active.
+        await rows('UPDATE account_completion_activations SET deactivated_at=now(),deactivation_ref=$1 WHERE activation_id=$2', [REL, p.activationId]);
+        await expect(db.exec(active(p.activationId))).rejects.toThrow('the expected activation is not the one confirmed open activation');
+    }, 60_000);
     it('the release snapshot pins exactly the six inventoried functions this migration replaces; any drift changes a fingerprint', async () => {
         const source = readFileSync('scripts/lib/t2MigrationPostflight.mjs', 'utf8');
         const block = source.slice(source.indexOf('[NEVER_BILLED_DELETION_MIGRATION, {'));
