@@ -1,0 +1,244 @@
+BEGIN;
+
+-- Customer account deletion, first scope: NEVER-BILLED accounts only (PO 12-22). Schema and functions only. Applying this
+-- migration does not switch deletion on; activation is a separate owner-only call made by the reviewed release operation.
+--
+-- Invariants:
+--   * Deletion and payments are mutually exclusive at the authority boundary. While general activation is live,
+--     checkout admission refuses; activation refuses while any checkout is unsettled. Both serialize on the
+--     completion configuration row (activation FOR UPDATE, admission FOR SHARE) after the per-user billing lock.
+--   * Only accounts with no retained billing link are eligible: no Stripe customer or subscription on the profile,
+--     never Pro, and no checkout operation ever recorded for the user. Anything that cannot be attributed is refused.
+--   * Coverage for one request is written server-side when its owner acknowledges the status capability, and is
+--     re-verified at every irreversible step through the existing single-use lock.
+--   * The disposable qualification path is unchanged and cannot be combined with general activation.
+DO $guard$
+BEGIN
+  PERFORM 1 FROM public.account_completion_configuration
+    WHERE singleton AND NOT enabled AND scope_digest IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'completion must remain disabled before never-billed activation apply'; END IF;
+  IF EXISTS(SELECT 1 FROM public.account_completion_qualification_grants WHERE ended_at IS NULL) THEN
+    RAISE EXCEPTION 'a qualification grant must not be live during never-billed activation apply'; END IF;
+END;
+$guard$;
+
+-- 1. One row per general activation. At most one open (proposed or confirmed). Proposed by the reviewed release operation
+--    under fresh drain authority; confirmed only by the DEPLOYED account-closure worker presenting the scope it computes from its
+--    own runtime identity, with the one-time challenge from the proposal. Ends exactly once, by deactivation or expiry.
+CREATE TABLE public.account_completion_activations (
+  activation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  scope_digest text NOT NULL CHECK (scope_digest ~ '^[a-f0-9]{64}$'),
+  release_ref text NOT NULL CHECK (release_ref ~ '^[0-9]{1,20}-[0-9]{1,3}$'),
+  challenge_hash text NOT NULL CHECK (challenge_hash ~ '^[a-f0-9]{64}$'),
+  drain_attestation_id uuid NOT NULL, drain_generation bigint NOT NULL, drain_binding_digest text NOT NULL, drain_context jsonb NOT NULL,
+  proposed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  confirm_by timestamptz NOT NULL,
+  confirmed_at timestamptz,
+  deactivated_at timestamptz,
+  deactivation_ref text CHECK (deactivation_ref ~ '^[0-9]{1,20}-[0-9]{1,3}$|^expired$'),
+  CHECK ((deactivated_at IS NULL) = (deactivation_ref IS NULL)),
+  CHECK (confirm_by > proposed_at AND confirm_by - proposed_at <= interval '10 minutes')
+);
+CREATE UNIQUE INDEX account_completion_activations_one_open ON public.account_completion_activations ((true))
+  WHERE deactivated_at IS NULL;
+ALTER TABLE public.account_completion_activations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.account_completion_activations FROM PUBLIC, anon, authenticated, service_role;
+
+-- 2. Never-billed: true only when nothing retained attributes billing to this user. Uncertain history excludes.
+--    The profile must exist, except inside the same verified execution after its own intentional Auth deletion began.
+CREATE FUNCTION public._account_never_billed_v1(p_user_id uuid, p_execution_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT (EXISTS(SELECT 1 FROM public.user_profiles p WHERE p.id=p_user_id
+        AND p.stripe_customer_id IS NULL AND p.stripe_subscription_id IS NULL AND p.subscription_status IS DISTINCT FROM 'pro')
+      OR (p_execution_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.user_profiles p WHERE p.id=p_user_id)
+        AND EXISTS(SELECT 1 FROM public.account_completion_executions e JOIN public.account_completion_stages s ON s.execution_id=e.execution_id
+          WHERE e.execution_id=p_execution_id AND e.user_id=p_user_id AND s.key='delete_auth' AND s.phase IN ('started','completed'))))
+    -- Checkout history of any phase, settled included, and anything attached to it (rejections cascade from the operation).
+    AND NOT EXISTS(SELECT 1 FROM public.account_checkout_operations o WHERE o.user_id=p_user_id)
+    AND NOT EXISTS(SELECT 1 FROM public.account_checkout_snapshot_permits sp WHERE sp.user_id=p_user_id)
+    AND NOT EXISTS(SELECT 1 FROM public.account_closure_billing_permits bp WHERE bp.user_id=p_user_id)
+    AND NOT EXISTS(SELECT 1 FROM public.account_completion_executions e WHERE e.user_id=p_user_id AND e.customer_id IS NOT NULL)
+$$;
+
+-- 3. Live general activation for a scope: confirmed, open, enabled for exactly that scope, and no qualification grant.
+CREATE FUNCTION public._account_completion_general_live_v1(p_scope_digest text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT EXISTS(SELECT 1 FROM public.account_completion_configuration c
+      JOIN public.account_completion_activations a ON a.scope_digest=c.scope_digest AND a.deactivated_at IS NULL AND a.confirmed_at IS NOT NULL
+      WHERE c.singleton AND c.enabled AND c.scope_digest=p_scope_digest)
+    AND NOT EXISTS(SELECT 1 FROM public.account_completion_qualification_grants WHERE ended_at IS NULL)
+$$;
+
+-- Shared refusals for proposal and confirmation (caller holds the qualification lock and the configuration row FOR UPDATE).
+CREATE FUNCTION public._account_completion_activation_refusal_v1()
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT CASE
+    WHEN EXISTS(SELECT 1 FROM public.account_completion_qualification_grants WHERE ended_at IS NULL) THEN 'grant_active'
+    WHEN EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE consumed_at IS NULL) THEN 'coverage_active'
+    WHEN EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE phase<>'settled') THEN 'checkout_unsettled'
+    ELSE NULL END
+$$;
+
+-- 4a. Owner-only proposal. Requires current drain authority (live, unexpired, uninvalidated, current generation, payments off
+--     in the attested release). Does not enable anything.
+CREATE FUNCTION public.propose_account_completion_activation_v1(p_release_ref text, p_scope_digest text, p_challenge_hash text,
+  p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE cfg public.account_completion_configuration; a public.account_completion_activations; refusal text; proposed timestamptz;
+BEGIN
+  IF p_release_ref IS NULL OR p_release_ref !~ '^[0-9]{1,20}-[0-9]{1,3}$' THEN RETURN jsonb_build_object('outcome','refused','reason','release_ref_invalid'); END IF;
+  IF p_scope_digest IS NULL OR p_scope_digest !~ '^[a-f0-9]{64}$' THEN RETURN jsonb_build_object('outcome','refused','reason','scope_invalid'); END IF;
+  IF p_challenge_hash IS NULL OR p_challenge_hash !~ '^[a-f0-9]{64}$' THEN RETURN jsonb_build_object('outcome','refused','reason','challenge_invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  SELECT * INTO cfg FROM public.account_completion_configuration WHERE singleton FOR UPDATE;
+  IF NOT FOUND OR cfg.enabled OR cfg.scope_digest IS NOT NULL THEN RETURN jsonb_build_object('outcome','refused','reason','completion_not_disabled'); END IF;
+  -- An unconfirmed proposal past its window ends here, so it can never be confirmed late.
+  UPDATE public.account_completion_activations SET deactivated_at=clock_timestamp(),deactivation_ref='expired'
+    WHERE deactivated_at IS NULL AND confirmed_at IS NULL AND confirm_by<=clock_timestamp();
+  IF EXISTS(SELECT 1 FROM public.account_completion_activations WHERE deactivated_at IS NULL) THEN
+    RETURN jsonb_build_object('outcome','refused','reason','activation_open'); END IF;
+  refusal:=public._account_completion_activation_refusal_v1();
+  IF refusal IS NOT NULL THEN RETURN jsonb_build_object('outcome','refused','reason',refusal); END IF;
+  BEGIN
+    PERFORM public.require_account_closure_drain(p_attestation_id,p_generation,p_binding_digest,p_context);
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('outcome','refused','reason','drain_authority_unavailable');
+  END;
+  -- One clock reading for both bounds, so the window is exactly ten minutes.
+  proposed:=clock_timestamp();
+  INSERT INTO public.account_completion_activations(scope_digest,release_ref,challenge_hash,drain_attestation_id,drain_generation,
+      drain_binding_digest,drain_context,proposed_at,confirm_by)
+    VALUES(p_scope_digest,p_release_ref,p_challenge_hash,p_attestation_id,p_generation,p_binding_digest,p_context,
+      proposed,proposed+interval '10 minutes')
+    RETURNING * INTO a;
+  RETURN jsonb_build_object('outcome','proposed','activationId',a.activation_id,'confirmBy',a.confirm_by);
+END $$;
+
+-- 4b. Confirmation by the deployed worker (service_role). The worker supplies the scope computed from its own runtime identity;
+--     it must equal the proposed scope. The challenge is single-use, the window short, the drain authority re-required now, and
+--     every proposal refusal re-checked under the same locks. Only then is deletion enabled.
+CREATE FUNCTION public.confirm_account_completion_activation_v1(p_activation_id uuid, p_challenge text, p_scope_digest text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE cfg public.account_completion_configuration; a public.account_completion_activations; refusal text;
+BEGIN
+  IF p_activation_id IS NULL OR p_challenge IS NULL OR p_challenge !~ '^[a-f0-9]{64}$'
+    OR p_scope_digest IS NULL OR p_scope_digest !~ '^[a-f0-9]{64}$' THEN RETURN jsonb_build_object('outcome','refused','reason','invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  SELECT * INTO cfg FROM public.account_completion_configuration WHERE singleton FOR UPDATE;
+  SELECT * INTO a FROM public.account_completion_activations WHERE activation_id=p_activation_id FOR UPDATE;
+  -- One indistinguishable refusal for every mismatch, so the endpoint answers nothing about a proposal to a guesser.
+  IF NOT FOUND OR a.deactivated_at IS NOT NULL OR a.confirmed_at IS NOT NULL OR a.confirm_by<=clock_timestamp()
+    OR a.challenge_hash IS DISTINCT FROM encode(sha256(convert_to(p_challenge,'UTF8')),'hex')
+    OR a.scope_digest IS DISTINCT FROM p_scope_digest THEN RETURN jsonb_build_object('outcome','refused','reason','not_confirmable'); END IF;
+  IF cfg.enabled OR cfg.scope_digest IS NOT NULL THEN RETURN jsonb_build_object('outcome','refused','reason','completion_not_disabled'); END IF;
+  refusal:=public._account_completion_activation_refusal_v1();
+  IF refusal IS NOT NULL THEN RETURN jsonb_build_object('outcome','refused','reason',refusal); END IF;
+  BEGIN
+    PERFORM public.require_account_closure_drain(a.drain_attestation_id,a.drain_generation,a.drain_binding_digest,a.drain_context);
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('outcome','refused','reason','drain_authority_unavailable');
+  END;
+  UPDATE public.account_completion_activations SET confirmed_at=clock_timestamp() WHERE activation_id=a.activation_id;
+  UPDATE public.account_completion_configuration SET enabled=true,scope_digest=a.scope_digest WHERE singleton;
+  RETURN jsonb_build_object('outcome','activated','activationId',a.activation_id);
+END $$;
+
+CREATE FUNCTION public.deactivate_account_completion_v1(p_release_ref text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE a public.account_completion_activations;
+BEGIN
+  IF p_release_ref IS NULL OR p_release_ref !~ '^[0-9]{1,20}-[0-9]{1,3}$' THEN RETURN jsonb_build_object('outcome','refused','reason','release_ref_invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton FOR UPDATE;
+  SELECT * INTO a FROM public.account_completion_activations WHERE deactivated_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','not_active'); END IF;
+  IF a.confirmed_at IS NOT NULL THEN
+    UPDATE public.account_completion_configuration SET enabled=false,scope_digest=NULL WHERE singleton AND scope_digest=a.scope_digest;
+  END IF;
+  UPDATE public.account_completion_activations SET deactivated_at=clock_timestamp(),deactivation_ref=p_release_ref WHERE activation_id=a.activation_id;
+  RETURN jsonb_build_object('outcome','deactivated','activationId',a.activation_id);
+END $$;
+
+-- 5. Acknowledgement also writes this request's single-use coverage when general activation is live and the account is
+--    never-billed with no checkout operation. Evidence is derived server-side; no caller supplies it.
+CREATE OR REPLACE FUNCTION public.acknowledge_account_completion_status_v1(p_user_id uuid,p_request_id uuid,p_scope_digest text,p_token_hash text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE activation uuid;
+BEGIN
+  IF NOT public._account_completion_status_owner_v1(p_user_id,p_request_id,p_scope_digest) THEN RETURN false; END IF;
+  UPDATE public.account_completion_status_capabilities SET acknowledged_at=coalesce(acknowledged_at,clock_timestamp())
+    WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest
+      AND token_hash=p_token_hash AND expires_at>clock_timestamp();
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF public._account_completion_general_live_v1(p_scope_digest) AND public._account_never_billed_v1(p_user_id,NULL) THEN
+    SELECT activation_id INTO activation FROM public.account_completion_activations WHERE deactivated_at IS NULL AND scope_digest=p_scope_digest;
+    INSERT INTO public.account_completion_coverage(user_id,request_id,scope_digest,legacy_producer_evidence,portal_settlement_evidence)
+      VALUES(p_user_id,p_request_id,p_scope_digest,'general-activation:'||activation::text,'never-billed:no-checkout')
+      ON CONFLICT (user_id,request_id,scope_digest) DO NOTHING;
+  END IF;
+  RETURN true;
+END $$;
+
+-- 6. The single-use lock and the claim additionally require never-billed (re-read at every irreversible step).
+CREATE OR REPLACE FUNCTION public._account_completion_lock_v1(p_user_id uuid,p_request_id uuid,p_execution_id uuid,p_scope_digest text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+  -- Profile can be absent after exact Auth deletion; retain executor identity independently.
+  PERFORM 1 FROM public.user_profiles WHERE id=p_user_id FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton AND enabled AND scope_digest=p_scope_digest FOR SHARE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.account_completion_executions WHERE user_id=p_user_id AND request_id=p_request_id
+    AND execution_id=p_execution_id AND scope_digest=p_scope_digest AND phase='processing' AND expires_at>clock_timestamp() FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  RETURN EXISTS(SELECT 1 FROM public.account_closure_attempts WHERE user_id=p_user_id AND request_id=p_request_id AND phase='processing')
+    AND NOT EXISTS(SELECT 1 FROM auth.users u JOIN public.account_closure_attempts a ON a.user_id=u.id
+      WHERE u.id=p_user_id AND (u.email_confirmed_at IS NULL OR lower(btrim(u.email)) IS DISTINCT FROM a.claimed_email))
+    AND (EXISTS(SELECT 1 FROM auth.users WHERE id=p_user_id)
+      OR EXISTS(SELECT 1 FROM public.account_completion_stages WHERE execution_id=p_execution_id AND key='delete_auth' AND phase IN ('started','completed')))
+    AND EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=p_user_id AND request_id=p_request_id AND phase='closing')
+    AND EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=p_user_id AND request_id=p_request_id AND scope_digest=p_scope_digest
+      AND consumed_at IS NULL)
+    -- Every irreversible step: deletion still authorized for this exact scope (the confirmed general activation, or the live
+    -- qualification grant for exactly this request), and no retained billing link.
+    AND (public._account_completion_general_live_v1(p_scope_digest)
+      OR EXISTS(SELECT 1 FROM public.account_completion_qualification_grants g WHERE g.ended_at IS NULL AND g.user_id=p_user_id
+        AND g.request_id=p_request_id AND g.scope_digest=p_scope_digest))
+    AND public._account_never_billed_v1(p_user_id,p_execution_id)
+    AND EXISTS(SELECT 1 FROM public.account_completion_executions WHERE execution_id=p_execution_id AND expires_at>clock_timestamp());
+END $$;
+
+-- 7. Checkout admission refuses while deletion is active (FOR SHARE on the configuration row after the billing lock).
+CREATE OR REPLACE FUNCTION public.begin_account_checkout(p_user_id uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE v_operation uuid; v_subscription text; v_deletion boolean;
+BEGIN
+  SELECT p.stripe_subscription_id INTO v_subscription
+    FROM public.user_profiles p WHERE p.id=p_user_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'account profile unavailable'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
+  IF NOT EXISTS(SELECT 1 FROM auth.users WHERE id=p_user_id) THEN RAISE EXCEPTION 'account unavailable'; END IF;
+  -- Lock the row whether or not deletion is on: a predicate on `enabled` would lock nothing while deletion is off, and an
+  -- activation confirmed during this admission would then not wait for it (found by the native two-session test).
+  SELECT c.enabled INTO v_deletion FROM public.account_completion_configuration c WHERE c.singleton FOR SHARE;
+  IF v_deletion IS NOT FALSE THEN RAISE EXCEPTION 'payments unavailable while account deletion is active'; END IF;
+  IF v_subscription IS NOT NULL
+    THEN RAISE EXCEPTION 'existing subscription requires billing management'; END IF;
+  INSERT INTO public.account_billing_fences(user_id) VALUES(p_user_id) ON CONFLICT DO NOTHING;
+  IF EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=p_user_id AND phase='closing')
+    OR EXISTS(SELECT 1 FROM public.account_closure_attempts WHERE user_id=p_user_id AND phase<>'failed')
+    OR EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE user_id=p_user_id AND phase<>'settled')
+    THEN RAISE EXCEPTION 'billing operation pending'; END IF;
+  INSERT INTO public.account_checkout_operations(user_id) VALUES(p_user_id) RETURNING operation_id INTO v_operation;
+  RETURN v_operation;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._account_completion_general_live_v1(text),
+  public._account_completion_activation_refusal_v1(),
+  public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text)
+  FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) TO service_role;
+REVOKE ALL ON FUNCTION public._account_completion_lock_v1(uuid,uuid,uuid,text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.begin_account_checkout(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.begin_account_checkout(uuid) TO service_role;
+COMMIT;

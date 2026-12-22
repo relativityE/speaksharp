@@ -46,6 +46,11 @@ export const SQL_CONTRACTS=Object.freeze([
       'backend/supabase/migrations/20261219210000_recover_j1e_completed_take.sql',
       'backend/supabase/migrations/20261219235500_refused_save_leaves_no_obligation.sql',
       'scripts/j1e-recovery-db-postflight.sql'])}),
+  // Never-billed deletion: the exact migration and its read-only postflight (with negative controls) run in PGlite on the
+  // completion chain. The native PG17 two-session races run in tests/db/account-completion-never-billed-realpg.test.mjs.
+  Object.freeze({consumer:'tests/db/account-completion-never-billed.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261222160000_account_completion_never_billed_activation.sql',
+      'scripts/never-billed-deletion-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),

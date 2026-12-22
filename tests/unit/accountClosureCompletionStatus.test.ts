@@ -17,7 +17,7 @@ function fixture(){
       name==='acknowledge_account_completion_status_v1'?true:structuredClone(row),error:null}));
   const authenticate=vi.fn<(req:Request,url:string)=>Promise<unknown>>(async()=>({data:{user:{id:userId,user_metadata:{id:'untrusted'}}},error:null}));
   const currentBinding=vi.fn(async()=>structuredClone(current));
-  const adapter=createAccountCompletionStatus(binding,{createAdminClient:()=>({rpc}),currentBinding,authenticate,now:()=>now});
+  const adapter=createAccountCompletionStatus(binding,{createAdminClient:()=>({rpc}),currentBinding,paymentsSetting:()=>'false',authenticate,now:()=>now});
   return {adapter,rpc,authenticate,currentBinding,setNow:(v:number)=>{now=v;},setBinding:(v:unknown)=>{current=v;},setRow:(v:unknown)=>{row=v;}};
 }
 beforeEach(()=>{vi.stubGlobal('crypto',webcrypto);});

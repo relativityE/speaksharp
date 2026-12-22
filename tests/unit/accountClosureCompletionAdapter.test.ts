@@ -12,7 +12,7 @@ const grant: CompletionGrant = { ...request, executionId: '33333333-3333-4333-83
 function fixture() {
   const rpc = vi.fn<(name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>>(
     async () => ({ data: { outcome: 'pending' }, error: null }));
-  const ports = { createAdminClient: vi.fn(() => ({ rpc })), currentBinding: vi.fn(async (): Promise<unknown> => structuredClone(binding)),
+  const ports = { createAdminClient: vi.fn(() => ({ rpc })), currentBinding: vi.fn(async (): Promise<unknown> => structuredClone(binding)), paymentsSetting: vi.fn((): unknown => 'false'),
     policy: vi.fn(() => { throw new Error('not used'); }), now: () => 1000 };
   const adapter = createAccountCompletionPorts(binding, ports);
   return { rpc, ports, adapter };
@@ -42,6 +42,31 @@ describe('inactive exact-target pending completion adapter', () => {
       expect(f.rpc).not.toHaveBeenCalled();
     });
 
+  it.each([undefined, 'true', 'False', ' false', 'false ', '0', '', null, false])(
+    'never-billed deletion runs only while payments are explicitly off: refuses every effect RPC for PAYMENTS_ENABLED=%j',
+    async value => {
+      const f=fixture(); f.ports.paymentsSetting.mockReturnValue(value);
+      const shared=createAccountCompletionRpc(binding,f.ports);
+      const args={p_user_id:request.userId,p_request_id:request.requestId,p_scope_digest:binding.scopeDigest};
+      for (const name of ['claim_account_pending_completion_v1','acknowledge_account_completion_status_v1','complete_account_pending_completion_v1'])
+        await expect(shared.rpc(name,args)).rejects.toThrow('account_completion_unavailable');
+      expect(f.rpc).not.toHaveBeenCalled();
+      // Reading a recorded result is not an effect and stays available.
+      await shared.rpc('read_account_completion_status_v1',{p_request_id:request.requestId,p_token_hash:'c'.repeat(64),p_scope_digest:binding.scopeDigest});
+      expect(f.rpc).toHaveBeenCalledOnce();
+    });
+  it('an absent payments port refuses effects (fails closed), and a flip during the call discards the receipt', async () => {
+    const f=fixture(); const noPorts: Partial<typeof f.ports> = { ...f.ports }; delete noPorts.paymentsSetting;
+    const args={p_user_id:request.userId,p_request_id:request.requestId,p_scope_digest:binding.scopeDigest};
+    await expect(createAccountCompletionRpc(binding,noPorts as typeof f.ports).rpc('claim_account_pending_completion_v1',args)).rejects.toThrow('account_completion_unavailable');
+    expect(f.rpc).not.toHaveBeenCalled();
+    f.ports.paymentsSetting.mockReturnValueOnce('false').mockReturnValueOnce('true');
+    await expect(createAccountCompletionRpc(binding,f.ports).rpc('claim_account_pending_completion_v1',args)).rejects.toThrow('account_completion_unavailable');
+    expect(f.rpc).toHaveBeenCalledOnce();
+    // Negative control: 'false' before and after returns the receipt.
+    f.ports.paymentsSetting.mockReturnValue('false');
+    expect(await createAccountCompletionRpc(binding,f.ports).rpc('claim_account_pending_completion_v1',args)).toEqual({ outcome: 'pending' });
+  });
   it('shares the pinned target transport with status RPCs without constructing effect ports', async () => {
     const f=fixture();
     const shared=createAccountCompletionRpc(binding,f.ports);
@@ -101,7 +126,7 @@ describe('inactive exact-target pending completion adapter', () => {
     });
     const preserveTrialEmail = vi.fn(async () => {});
     const adapter = createAccountCompletionPorts(binding, {
-      createAdminClient: () => ({ rpc }), currentBinding: async () => structuredClone(binding), now: () => now,
+      createAdminClient: () => ({ rpc }), currentBinding: async () => structuredClone(binding), paymentsSetting: () => 'false', now: () => now,
       policy: () => ({ now: () => now, verifyCheckouts: async () => true,
         listSubscriptions: async () => ({ complete: true, subscriptions: [] }),
         cancelSubscription: async () => {}, settleBilling: async () => {}, deleteCustomer: async () => ({ deleted: true }),

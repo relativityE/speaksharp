@@ -18,7 +18,7 @@ async function completionFixture() {
     [1, deploymentId, context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, target],
   ))));
   const scopeDigest = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  const settings: Record<string, string> = { SUPABASE_URL: target, DENO_DEPLOYMENT_ID: deploymentId,
+  const settings: Record<string, string> = { SUPABASE_URL: target, DENO_DEPLOYMENT_ID: deploymentId, PAYMENTS_ENABLED: 'false',
     SUPABASE_SERVICE_ROLE_KEY: 'synthetic-unused-network-key',
     ACCOUNT_COMPLETION_RUNTIME_BINDING: JSON.stringify({ version: 1, deploymentId, context, scopeDigest }) };
   const calls: { name: string; args: unknown }[] = [];

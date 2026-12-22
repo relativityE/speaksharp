@@ -12,6 +12,11 @@ export interface CompletionRpcPorts {
   createAdminClient(url: string): Client;
   /** Independently verified backend facts; not request fields or the old global-drain grant. */
   currentBinding(): Promise<unknown>;
+  /**
+   * The live PAYMENTS_ENABLED value, read on every call. Never-billed deletion runs only while payments are explicitly
+   * off: anything other than the exact string 'false' (missing, malformed, 'true') refuses every effect RPC.
+   */
+  paymentsSetting?(): unknown;
 }
 interface Ports extends CompletionRpcPorts {
   policy: CompletionPorts['policy'];
@@ -55,8 +60,13 @@ export function createAccountCompletionRpc(input: CompletionBinding, ports: Comp
   const names = new Set(['claim_account_pending_completion_v1','inspect_account_pending_completion_v1',
     'begin_account_completion_stage_v1','finish_account_completion_stage_v1','complete_account_pending_completion_v1',
     'issue_account_completion_status_v1','acknowledge_account_completion_status_v1','read_account_completion_status_v1']);
+  // Reading a recorded result is never an effect; every other completion RPC is.
+  const paymentsOff = (name: string) => {
+    if (name !== 'read_account_completion_status_v1' && ports.paymentsSetting?.() !== 'false') stop();
+  };
   const rpc = async (name: string, args: Record<string, unknown>) => {
     if (!names.has(name) || !object(args)) stop();
+    paymentsOff(name);
     // Snapshot before the first await. A caller cannot mutate an argument while
     // the independent binding read is pending and retarget the eventual RPC.
     let snapshot: Record<string, unknown>;
@@ -66,6 +76,7 @@ export function createAccountCompletionRpc(input: CompletionBinding, ports: Comp
     let result: unknown;
     try { result = await client.rpc(name, snapshot); } catch { return stop(); }
     await current();
+    paymentsOff(name);
     if (!object(result) || result.error !== null || !Object.hasOwn(result, 'data')) stop();
     return result.data;
   };

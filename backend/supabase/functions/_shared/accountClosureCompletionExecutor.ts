@@ -35,6 +35,7 @@ export function createAccountCompletionExecutor(input: CompletionBinding, ports:
         assertCompletionPolicyPorts(ports.policy);
         const rpc = createAccountCompletionPorts(binding, {
           createAdminClient: url => ports.createAdminClient(url), currentBinding: current,
+          paymentsSetting: () => ports.paymentsSetting?.(),
           now: () => ports.policy.now(),
           policy: grant => createAccountCompletionPolicy(grant, ports.policy, () => authority(grant)),
         });
