@@ -80,6 +80,37 @@ describe('Claude answers pass only under a reviewed grant', () => {
         expect(row([exchange(1, 'google_gemini'), unread]).verdict).toBe('HOLD');
     });
 
+    it('Sam on c29d1a8e: a completed answer with an unknown or unreadable provider leaves Claude accounting unproven (HOLD), never zero', () => {
+        vi.stubEnv('RWT_CLAUDE_GRANT', '');
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', '');
+        const noProvider: CoachingExchange = { ...exchange(2, 'google_gemini'), diagnostics: { provider_attempts: 1 } };
+        for (const unknown of [exchange(2, 'Claude'), exchange(2, ''), noProvider]) {
+            const r = row([exchange(1, 'google_gemini'), unknown]);
+            expect(r.verdict).toBe('HOLD');
+            expect(r.detail.startsWith('claude-accounting-unproven:')).toBe(true);
+            expect(r.evidence).toMatchObject({ claudeAnswers: 0, claudeAccounting: 'unproven', unknownProviderAnswers: 1, claudeReason: 'none' });
+        }
+        // The same answer under a fallback grant is still unproven: an unknown answer could be Claude past the cap.
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', GRANT);
+        expect(row([exchange(1, 'google_gemini'), exchange(2, 'Claude')]).verdict).toBe('HOLD');
+    });
+
+    it('negative controls: known providers and non-answers keep their semantics', () => {
+        vi.stubEnv('RWT_CLAUDE_GRANT', '');
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', '');
+        // Known Gemini-only answers stay PASS and proven.
+        expect(row([exchange(1, 'google_gemini')])).toMatchObject({ verdict: 'PASS', evidence: { claudeAccounting: 'proven', unknownProviderAnswers: 0 } });
+        // The Edge's own 'none' (no provider ran) is proven only with zero provider attempts.
+        const cache: CoachingExchange = { ...exchange(2, 'none'), diagnostics: { provider_attempts: 0, provider: 'none' } };
+        expect(row([exchange(1, 'google_gemini'), cache])).toMatchObject({ verdict: 'PASS', evidence: { unknownProviderAnswers: 0 } });
+        expect(row([exchange(1, 'google_gemini'), exchange(2, 'none')]).verdict).toBe('HOLD');
+        // A known Claude answer with no grant still FAILs, even beside an unknown one (FAIL outranks HOLD).
+        expect(row([exchange(1, 'anthropic_claude'), exchange(2, 'Claude')]).verdict).toBe('FAIL');
+        // A non-2xx answer (provider error) carries no provider and is not a completed answer: unchanged, not unknown.
+        const errored: CoachingExchange = { ...exchange(2, 'google_gemini'), status: 503, diagnostics: { provider_attempts: 1 } };
+        expect(row([exchange(1, 'google_gemini'), errored]).evidence).toMatchObject({ unknownProviderAnswers: 0, claudeAccounting: 'proven' });
+    });
+
     it('counts only the Edge\'s own provider field', () => {
         expect(claudeAnswerGuard([exchange(1, 'Claude'), exchange(2, 'claude')], 4, {}).claudeAnswers).toBe(0);
         expect(claudeAnswerGuard([exchange(1, 'anthropic_claude')], 4, {}).reason).toBe('claude-answer-without-grant');

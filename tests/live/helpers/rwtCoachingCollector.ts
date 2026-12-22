@@ -764,15 +764,29 @@ export const CLAUDE_FALLBACK_CAP = 4;
 const GRANT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export type ClaudeGrantKind = 'pin' | 'fallback' | 'none';
 export type ClaudeGuardReason = 'claude-answer-without-grant' | 'claude-answers-over-cap';
+/** The providers the Edge can report for a completed coaching answer (get-ai-suggestions/providers/approvedSelections.ts). */
+export const KNOWN_COACHING_PROVIDERS: ReadonlySet<string> = new Set(['google_gemini', CLAUDE_PROVIDER_ID]);
 export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximum: number, env: NodeJS.ProcessEnv = process.env):
-    { claudeAnswers: number; grant: ClaudeGrantKind; cap: number; reason: ClaudeGuardReason | null } {
+    { claudeAnswers: number; grant: ClaudeGrantKind; cap: number; reason: ClaudeGuardReason | null;
+      unknownProviderAnswers: number; accounting: 'proven' | 'unproven' } {
     const valid = (v: string | undefined) => GRANT_UUID.test((v ?? '').trim().toLowerCase());
     const grant: ClaudeGrantKind = valid(env.RWT_CLAUDE_GRANT) ? 'pin' : valid(env.RWT_CLAUDE_FALLBACK_GRANT) ? 'fallback' : 'none';
     const cap = grant === 'pin' ? maximum : grant === 'fallback' ? Math.min(CLAUDE_FALLBACK_CAP, maximum) : 0;
     const claudeAnswers = exchanges.filter((e) => e.diagnostics?.provider === CLAUDE_PROVIDER_ID).length;
+    // Sam on c29d1a8e: a COMPLETED answer (2xx) whose provider is missing, unreadable or not a known value could be Claude,
+    // so it leaves the Claude accounting unproven: never counted as zero Claude answers just because its attempt count reads.
+    // Non-2xx answers (provider errors) and unanswered requests keep their existing semantics and are not counted here.
+    const completed = exchanges.filter((e) => e.status !== null && e.status >= 200 && e.status < 300);
+    // The Edge reports `provider: 'none'` when no provider ran (provider_attempts 0, e.g. a cache answer with no observed
+    // model): that is a proven non-Claude answer only while the attempt count really is 0.
+    const unknownProviderAnswers = completed.filter((e) => {
+        const provider = e.diagnostics?.provider;
+        if (provider === 'none') return e.diagnostics?.provider_attempts !== 0;
+        return typeof provider !== 'string' || !KNOWN_COACHING_PROVIDERS.has(provider);
+    }).length;
     const reason: ClaudeGuardReason | null = claudeAnswers === 0 ? null
         : grant === 'none' ? 'claude-answer-without-grant' : claudeAnswers > cap ? 'claude-answers-over-cap' : null;
-    return { claudeAnswers, grant, cap, reason };
+    return { claudeAnswers, grant, cap, reason, unknownProviderAnswers, accounting: unknownProviderAnswers > 0 ? 'unproven' : 'proven' };
 }
 
 export function coachingRequestBudgetRow(
@@ -793,9 +807,10 @@ export function coachingRequestBudgetRow(
     const maxProviderAttemptsForOneRequest = readable.reduce((m, e) => Math.max(m, Number(e.diagnostics!.provider_attempts)), 0);
     const exceeded = tap.sentCount > budget.maximum || providerAttemptsReported > providerAttemptAllowance
         || maxProviderAttemptsForOneRequest > EDGE_MAX_PROVIDER_ATTEMPTS || perSession.some((n) => n > 1);
-    const unprovable = !exceeded && (budget.sessionIdsVerified === false
-        || malformed > 0 || readable.length !== tap.sentCount || answered.length !== tap.sentCount);
     const claude = claudeAnswerGuard(tap.exchanges, budget.maximum);
+    const unprovable = !exceeded && (budget.sessionIdsVerified === false
+        || malformed > 0 || readable.length !== tap.sentCount || answered.length !== tap.sentCount
+        || claude.accounting === 'unproven');
     const verdict: Verdict = exceeded || claude.reason ? 'FAIL' : unprovable ? 'HOLD' : 'PASS';
     // #1474 (Sam 6242612760): how each unproven exchange ended, as observed after settling every sent request.
     const outcomeCount = (o: CoachingExchange['outcome']) => tap.exchanges.filter((e) => e.outcome === o).length;
@@ -805,7 +820,9 @@ export function coachingRequestBudgetRow(
     // #1593 (Sam case-1 diagnosis): a request still inside its own allowance when the scenario ended is left OPEN by
     // settle() — not closed as unanswered — so it is counted here, and it keeps the budget unprovable (HOLD), never PASS.
     const inFlightAtEnd = Math.max(0, tap.sentCount - tap.exchanges.length);
-    const holdReason = budget.sessionIdsVerified === false
+    const holdReason = claude.accounting === 'unproven' && !(budget.sessionIdsVerified === false)
+        ? `claude-accounting-unproven: ${claude.unknownProviderAnswers} completed coaching answer(s) carried no known provider, so Claude answers are unproven`
+        : budget.sessionIdsVerified === false
         ? 'final saved-take identities could not be verified, so the per-take coaching budget is unproven'
         : inFlightAtEnd > 0
         ? 'a sent coaching request was still inside its allowance when the scenario ended, so provider invocations are unproven'
@@ -832,6 +849,7 @@ export function coachingRequestBudgetRow(
             maxRequestsForOneTake: perSession.length > 0 ? Math.max(...perSession) : 0,
             unansweredAtBound, bodyPendingAtBound, failedInBrowser, inFlightAtEnd,
             claudeAnswers: claude.claudeAnswers, claudeGrant: claude.grant, claudeCap: claude.cap, claudeReason: claude.reason ?? 'none',
+            claudeAccounting: claude.accounting, unknownProviderAnswers: claude.unknownProviderAnswers,
             // #1593 (Sam case-1 diagnosis): per-exchange, content-free correlation and timing, so each browser exchange can be
             // bound to the Edge's own diagnostic (which records the same SHA-256 of the request and attempt ids) instead of
             // inferred from order. Ids are hashed; no session id, text or token is published. Receipt evidence is scalar,
