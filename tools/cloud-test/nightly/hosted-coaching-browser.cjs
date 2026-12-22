@@ -22,10 +22,10 @@ function makeCoachingBrowserPort({cwd,jobEnv,occurrence,readServedSha,verifyGran
         const temp=await fs.mkdtemp(path.join(jobEnv.RUNNER_TEMP,'nightly-coaching-private-'));
         await fs.chmod(temp,0o700);
         const extra={RWT_PRIVATE_EVIDENCE_DIR:temp};
-        // Layout A: J3.a's reviewed Claude fallback grant, already bound to its reviewed digest (bindFallbackGrant). Gemini stays
-        // first: it only lets the budget row accept up to 4 Claude fallback answers; it never pins the account.
+        // The leg's reviewed Claude fallback grant, already bound to its reviewed digest (bindFallbackGrant). Gemini stays first:
+        // it only lets the budget row accept Claude fallback answers up to its cap; it never pins the account.
         if(fallbackGrant!==null){
-            if(plan.dispatch!=='J3.a'||plan.provider!=='gemini'||typeof fallbackGrant!=='string')return denied('coaching-port-fallback-grant-unverified');
+            if(plan.provider!=='gemini'||typeof fallbackGrant!=='string')return denied('coaching-port-fallback-grant-unverified');
             extra.RWT_CLAUDE_FALLBACK_GRANT=fallbackGrant;
         }
         // The PO's post-run reading (human-review-evidence.cjs): the synthetic coaching packet, for its two suites only.

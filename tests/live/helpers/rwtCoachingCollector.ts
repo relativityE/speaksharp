@@ -752,8 +752,9 @@ export function inFlightTimeline(open: readonly { sent: CoachingExchange['sent']
  * through the product's Auto fallback on a leg that has no Claude grant (seen once on J3.a in run 50909366995). This guard
  * fails such a scenario closed, with a closed reason code, instead of letting an ungranted Claude answer pass.
  *  - `pin`: the leg's reviewed Claude grant (`RWT_CLAUDE_GRANT`, J1.b / J3.b). Its cap is the scenario's own budget.
- *  - `fallback`: the leg's reviewed Claude fallback grant (`RWT_CLAUDE_FALLBACK_GRANT`, J3.a). Gemini stays first; a Claude
- *    fallback answer passes only under this grant, capped at CLAUDE_FALLBACK_CAP, equal to J3.b's Claude cap.
+ *  - `fallback`: the leg's reviewed Claude fallback grant (`RWT_CLAUDE_FALLBACK_GRANT`, J1 / J3.a / J3.b / J8 on their
+ *    Gemini-first route). Gemini stays first; a Claude fallback answer passes only under this grant, capped at the lower of
+ *    CLAUDE_FALLBACK_CAP (J3.b's Claude cap) and the scenario's own budget.
  *  - none: any exchange the Edge reports as answered by Claude fails the budget row.
  * Only the Edge's own `diagnostics.provider` counts; a grant value is never written to the receipt.
  */
@@ -767,7 +768,7 @@ export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximu
     { claudeAnswers: number; grant: ClaudeGrantKind; cap: number; reason: ClaudeGuardReason | null } {
     const valid = (v: string | undefined) => GRANT_UUID.test((v ?? '').trim().toLowerCase());
     const grant: ClaudeGrantKind = valid(env.RWT_CLAUDE_GRANT) ? 'pin' : valid(env.RWT_CLAUDE_FALLBACK_GRANT) ? 'fallback' : 'none';
-    const cap = grant === 'pin' ? maximum : grant === 'fallback' ? CLAUDE_FALLBACK_CAP : 0;
+    const cap = grant === 'pin' ? maximum : grant === 'fallback' ? Math.min(CLAUDE_FALLBACK_CAP, maximum) : 0;
     const claudeAnswers = exchanges.filter((e) => e.diagnostics?.provider === CLAUDE_PROVIDER_ID).length;
     const reason: ClaudeGuardReason | null = claudeAnswers === 0 ? null
         : grant === 'none' ? 'claude-answer-without-grant' : claudeAnswers > cap ? 'claude-answers-over-cap' : null;

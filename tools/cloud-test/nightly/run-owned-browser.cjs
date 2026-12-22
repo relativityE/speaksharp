@@ -151,8 +151,8 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             ...(exactCoaching&&reservation.providerGrant?{RWT_CLAUDE_GRANT:reservation.providerGrant}:{}),
             ...(exactCoaching?Object.fromEntries(Object.entries(coaching.extra??{}).filter(([k,v])=>
                 ['RWT_PRIVATE_EVIDENCE_DIR','RWT_COACHING_REVIEW_DIR','RWT_J1D_RUNNER_ADMISSION','RWT_J1D_LEG'].includes(k)&&typeof v==='string')):{}),
-            // Layout A: only J3.a, only Gemini-first, only a v4 grant id (the budget row's Claude guard reads it).
-            ...(exactCoaching&&dispatchId==='J3.a'&&plan.provider==='gemini'&&CLAUDE_GRANT_ID.test(coaching.extra?.RWT_CLAUDE_FALLBACK_GRANT??'')
+            // A coaching leg's fallback grant: only on its Gemini-first route, only a v4 grant id (the budget row's guard reads it).
+            ...(exactCoaching&&plan.provider==='gemini'&&CLAUDE_GRANT_ID.test(coaching.extra?.RWT_CLAUDE_FALLBACK_GRANT??'')
                 ?{RWT_CLAUDE_FALLBACK_GRANT:coaching.extra.RWT_CLAUDE_FALLBACK_GRANT}:{}),
             RWT_RUN_SCOPE:'diagnostic', VITE_USE_LIVE_DB:'true', VITE_SKIP_MSW:'true',
         };

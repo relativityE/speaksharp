@@ -65,7 +65,8 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         if(!exact)return refuse('coaching-protected-grant-mismatch');
         const fallback=bindFallbackGrant({...common,dispatch,fallbackGrant:env.NIGHTLY_COACHING_FALLBACK_GRANT||null});
         if(!fallback)return refuse('coaching-fallback-grant-mismatch');
-        const launchJ8=(inject.makeJ8Port??createJ8LaunchPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,verifyRecovery:async()=>true});
+        const launchJ8=(inject.makeJ8Port??createJ8LaunchPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,verifyRecovery:async()=>true,
+            fallbackGrant:dispatch==='J8'?fallback.grant:null});
         const bytes=Buffer.from(JSON.stringify(exact.reservation));
         const readServedSha=async()=>{
             const r=await release.verifyServedRelease(servedSha);

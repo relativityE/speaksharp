@@ -57,8 +57,8 @@ function additionalNightlyAdmission({state,occurrence,servedSha,reviewBytes,revi
             manualGemini:review.claudeGrantDigests['J1.b']===null&&review.claudeGrantDigests['J3.b']===null})).map(plan=>({
             dispatch:plan.dispatch,claudeLeg:plan.claudeLeg,
             grantDigest:plan.claudeLeg?review.claudeGrantDigests[plan.claudeLeg]:null,
-            // Layout A: J3.a's reviewed Claude fallback digest (Gemini stays first); every other leg has none.
-            fallbackDigest:plan.dispatch==='J3.a'&&plan.provider==='gemini'?review.claudeFallbackDigests?.['J3.a']??null:null,
+            // The leg's reviewed Claude fallback digest, only on its Gemini-first route (a Claude-route leg uses its pin grant).
+            fallbackDigest:plan.provider==='gemini'?review.claudeFallbackDigests?.[plan.dispatch]??null:null,
             requests:plan.requests,maxOwnedAccounts:1})),
         trialExpiry:{...review.trialExpiry},sandbox:{...review.sandbox}};
     return {admitted:true,bytes:Buffer.from(JSON.stringify(result))};
@@ -79,7 +79,7 @@ function inspectAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,
         const row=matches[0];
         const plan=admittedCoachingPlan(dispatch,occurrence,servedSha,row.grantDigest===null?'gemini':'claude');
         const fallbackDigest=row.fallbackDigest;
-        if(fallbackDigest!==null&&!(dispatch==='J3.a'&&plan.provider==='gemini'&&HEX.test(fallbackDigest??'')))return null;
+        if(fallbackDigest!==null&&!(plan.provider==='gemini'&&HEX.test(fallbackDigest??'')))return null;
         if((plan.claudeLeg?!HEX.test(row.grantDigest??''):row.grantDigest!==null)||!isDeepStrictEqual(row,{
             dispatch,claudeLeg:plan.claudeLeg,grantDigest:row.grantDigest,fallbackDigest,requests:plan.requests,maxOwnedAccounts:1}))return null;
         return {m,plan,grantDigest:row.grantDigest,fallbackDigest};
@@ -102,7 +102,7 @@ function bindAdditionalCoachingChild({occurrence,servedSha,dispatch,manifest,man
     }catch{return null;}
 }
 /**
- * Layout A: resolve J3.a's Claude fallback grant in-process, from the protected child environment. {grant:null} when the
+ * Resolve a coaching leg's Claude fallback grant in-process, from the protected child environment. {grant:null} when the
  * reviewed scope has no fallback digest and none was passed; {grant} only for a v4 grant whose digest is the reviewed one;
  * null (refuse) for anything else, including a grant passed without a reviewed digest. It never pins the account to Claude.
  */

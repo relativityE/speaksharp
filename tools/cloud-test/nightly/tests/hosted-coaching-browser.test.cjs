@@ -84,8 +84,8 @@ test('unreviewed launch gets no account; J3.a cannot inherit a Claude grant or J
     assert.equal(f.calls[0].record,null);
 });
 
-// Layout A (Sam's go 12-22): the bound J3.a fallback grant reaches the J3.a spec alone, beside the Gemini route; never a pin.
-test('J3.a alone carries its bound Claude fallback grant to the spec; any other leg refuses one before launch',async t=>{
+// PO 12-22: a leg's bound Claude fallback grant reaches that leg's spec on its Gemini route only; never a pin.
+test('a Gemini-route leg carries its bound Claude fallback grant to the spec; a Claude-route leg refuses one before launch',async t=>{
     const grant='0b6f3c2e-1d4a-4c8b-9e7f-2a5d8c1b3e4f';
     const f=await fixture(t,'J3.a',true,occurrence,false,grant);
     assert.equal(f.plan.provider,'gemini');
@@ -95,6 +95,7 @@ test('J3.a alone carries its bound Claude fallback grant to the spec; any other 
     const none=await fixture(t,'J3.a');
     await none.port(none);
     assert.equal(none.calls[0].env.RWT_CLAUDE_FALLBACK_GRANT,undefined);
+    // J1 and J3.b on their scheduled Claude route use the pin grant, so a fallback grant is refused before any launch.
     for(const id of ['J1','J3.b']){
         const other=await fixture(t,id,true,occurrence,false,grant);
         const r=await other.port(other);

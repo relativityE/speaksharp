@@ -1,8 +1,9 @@
 // @vitest-environment node
 /**
- * Layout A (PO 12-22 00:33Z; Sam's go 01:22Z): a coaching answer from Claude on a leg without a reviewed grant fails the
- * scenario's coaching request budget row closed, with a reason code. Gemini answers are untouched, a pinned grant (J1.b /
- * J3.b) keeps the scenario's own budget as its cap, and a fallback grant (J3.a) is capped at J3.b's Claude cap.
+ * PO 12-22: a coaching answer from Claude on a leg without a reviewed grant fails the scenario's coaching request budget row
+ * closed, with a reason code. Gemini answers are untouched, a pinned grant (J1.b / J3.b) keeps the scenario's own budget as
+ * its cap, and a fallback grant (J1, J3.a, J3.b, J8 on their Gemini route) is capped at the lower of 4 (J3.b's Claude cap)
+ * and the scenario's own budget.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLAUDE_FALLBACK_CAP, claudeAnswerGuard, coachingRequestBudgetRow } from '../live/helpers/rwtCoachingCollector';
@@ -51,7 +52,7 @@ describe('Claude answers pass only under a reviewed grant', () => {
         expect(r).toMatchObject({ verdict: 'PASS', evidence: { claudeAnswers: 2, claudeGrant: 'pin', claudeCap: 4, claudeReason: 'none' } });
     });
 
-    it('a fallback grant (J3.a) PASSes up to J3.b\'s cap and FAILs one over it with claude-answers-over-cap', () => {
+    it('a fallback grant on a 7-request leg (J3.a) PASSes up to 4 and FAILs one over it with claude-answers-over-cap', () => {
         vi.stubEnv('RWT_CLAUDE_GRANT', '');
         vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', GRANT);
         expect(CLAUDE_FALLBACK_CAP).toBe(4);
@@ -60,6 +61,15 @@ describe('Claude answers pass only under a reviewed grant', () => {
         const over = row([...within, exchange(9, 'anthropic_claude')]);
         expect(over.verdict).toBe('FAIL');
         expect(over.evidence).toMatchObject({ claudeAnswers: 5, claudeReason: 'claude-answers-over-cap' });
+    });
+
+    it('a fallback grant\'s cap is the lower of 4 and the scenario budget (J8 sends at most 2)', () => {
+        vi.stubEnv('RWT_CLAUDE_GRANT', '');
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', GRANT);
+        expect(row([exchange(1, 'anthropic_claude'), exchange(2, 'anthropic_claude')], 2))
+            .toMatchObject({ verdict: 'PASS', evidence: { claudeGrant: 'fallback', claudeCap: 2 } });
+        expect(claudeAnswerGuard([exchange(1, 'anthropic_claude'), exchange(2, 'anthropic_claude'), exchange(3, 'anthropic_claude')], 2,
+            { RWT_CLAUDE_FALLBACK_GRANT: GRANT })).toMatchObject({ cap: 2, reason: 'claude-answers-over-cap' });
     });
 
     it('a Claude answer fails the row even when the rest of the budget would only HOLD', () => {

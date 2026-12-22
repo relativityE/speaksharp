@@ -184,6 +184,7 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
       POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+      NIGHTLY_J1_CLAUDE_FALLBACK_GRANT: ${{ secrets.NIGHTLY_J1_CLAUDE_FALLBACK_GRANT }}
       NIGHTLY_J1_CLAUDE_GRANT: ${{ secrets.NIGHTLY_J1_CLAUDE_GRANT }}
 
   trial-j1-e:
@@ -327,6 +328,7 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
       POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+      NIGHTLY_J3B_CLAUDE_FALLBACK_GRANT: ${{ secrets.NIGHTLY_J3B_CLAUDE_FALLBACK_GRANT }}
       NIGHTLY_J3B_CLAUDE_GRANT: ${{ secrets.NIGHTLY_J3B_CLAUDE_GRANT }}
 
   ordinary-j4-a:
@@ -569,6 +571,8 @@ jobs:
           POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
           POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          # J8 runs Gemini-first only; its reviewed Claude fallback grant, bound to its digest before use, never pins Claude.
+          NIGHTLY_COACHING_FALLBACK_GRANT: ${{ secrets.NIGHTLY_J8_CLAUDE_FALLBACK_GRANT }}
         run: node tools/cloud-test/nightly/hosted-j8-cli.cjs > "$RUNNER_TEMP/nightly-j8-disposition.json"
       - uses: actions/upload-artifact@v6
         if: always()

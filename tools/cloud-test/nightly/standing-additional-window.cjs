@@ -6,6 +6,7 @@ const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
 
 const DAY = 86_400_000;
 const DIGEST = /^[a-f0-9]{64}$/;
+const FALLBACK_LEGS = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8']);
 const SHA = /^[a-f0-9]{40}$/;
 const SLOT = /^\d{4}-\d{2}-\d{2}T03:00:00Z$/;
 const RUN = /^[1-9]\d{0,15}$/;
@@ -43,16 +44,18 @@ function verifyStandingAdditionalWindow({ occurrence, servedSha, bytes, digest }
         const manualGemini=manual&&grants?.['J1.b']===null&&grants?.['J3.b']===null;
         if (!manualGemini&&(!DIGEST.test(grants?.['J1.b'] ?? '') || !DIGEST.test(grants?.['J3.b'] ?? '')))
             return no('standing-provider-review-unavailable');
-        // Layout A (PO 12-22; Sam's go 01:22Z): the J3.a Claude fallback grant's digest, when reviewed. Optional: a scope
-        // without it has no fallback grant, so any Claude answer on J3.a fails its budget row (rwtCoachingCollector.ts).
+        // PO 12-22 (split of #2283): each coaching leg's Claude fallback grant digest, when reviewed. Optional: a scope
+        // without it has no fallback grant, so any Claude answer on a Gemini-first leg fails its budget row
+        // (rwtCoachingCollector.ts). When present it names exactly the four coaching legs, each a digest or null.
         const fallback = policy.claudeFallbackDigests;
-        if (fallback !== undefined && !(fallback && typeof fallback === 'object' && Object.keys(fallback).length === 1 &&
-            (fallback['J3.a'] === null || DIGEST.test(fallback['J3.a'] ?? '')))) return no('standing-review-scope-mismatch');
+        if (fallback !== undefined && !(fallback && typeof fallback === 'object' && !Array.isArray(fallback) &&
+            Object.keys(fallback).length === FALLBACK_LEGS.length && FALLBACK_LEGS.every(id => Object.hasOwn(fallback, id) &&
+            (fallback[id] === null || DIGEST.test(fallback[id] ?? ''))))) return no('standing-review-scope-mismatch');
         const exact = { schema: 'nightly-additional-standing/v2',
             orchestrationSha: occurrence.sha, servedSha, firstSlot: policy.firstSlot, lastSlot: policy.lastSlot,
             maximumSlots: policy.maximumSlots,
             claudeGrantDigests: { 'J1.b': grants['J1.b'], 'J3.b': grants['J3.b'] },
-            ...(fallback === undefined ? {} : { claudeFallbackDigests: { 'J3.a': fallback['J3.a'] } }),
+            ...(fallback === undefined ? {} : { claudeFallbackDigests: Object.fromEntries(FALLBACK_LEGS.map(id => [id, fallback[id]])) }),
             recoveryScope: 'first-attempt-exact-nightly-main',
             trialExpiry: { maxOwnedAccounts: 1, maxExpiryWrites: 1, maxSaveRefusalProbes: 1, maxCoachingProbes: 1 },
             sandbox: { mode: 'stripe-test-mode', lanes: ['conversion','account_deletion','paid_account_kept','weekly-billing'],
