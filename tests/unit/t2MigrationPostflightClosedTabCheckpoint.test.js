@@ -198,22 +198,26 @@ describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes wit
       expect(JSON.parse(snapshot[0])).toEqual(ledger);
     }
     // The readiness refresh, then #2255's pair, replayed exactly as production applied them.
-    for (const migration of [CANARY_READINESS_REFRESH_MIGRATION, ...J1E_PAIR]) {
+    const apply = async migration => {
       await pg.exec(readFileSync(join(dir, migration.file), 'utf8'));
       await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [migration.version]);
       ledger.push(migration.version);
-      if (migration === J1E_PAIR[0]) {
-        // The intermediate state is replayed and its T2 catalog is unchanged, but release qualification refuses it.
-        expect(() => t2EdgeReleaseContract(process.cwd(), ledger)).toThrow(`T2 observer successor pair incomplete: ${migration.version}`);
-        const beforePair = t2EdgeReleaseContract(process.cwd(), ledger.slice(0, -1));
-        expect(assertT2Catalog((await t2(beforePair))[1], beforePair.expected).passed).toBe(true);
-        continue;
-      }
+    };
+    const passes = async () => {
       const exactAfter = t2EdgeReleaseContract(process.cwd(), ledger);
       const snapshotAfter = await t2(exactAfter);
       expect(assertT2ReleaseSnapshot(exactAfter, snapshotAfter).passed).toBe(true);
       expect(JSON.parse(snapshotAfter[0])).toEqual(ledger);
-    }
+    };
+    await apply(CANARY_READINESS_REFRESH_MIGRATION);
+    await passes();
+    // The intermediate state is replayed and its T2 catalog is unchanged, but release qualification refuses it.
+    const beforePair = t2EdgeReleaseContract(process.cwd(), [...ledger]);
+    await apply(J1E_PAIR[0]);
+    expect(() => t2EdgeReleaseContract(process.cwd(), ledger)).toThrow(`T2 observer successor pair incomplete: ${J1E_PAIR[0].version}`);
+    expect(assertT2Catalog((await t2(beforePair))[1], beforePair.expected).passed).toBe(true);
+    await apply(J1E_PAIR[1]);
+    await passes();
     // Negative control on production's current shape: a changed grant on the replaced save function refuses.
     const saveFn = 'public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)';
     await pg.exec(`GRANT EXECUTE ON FUNCTION ${saveFn} TO anon`);
