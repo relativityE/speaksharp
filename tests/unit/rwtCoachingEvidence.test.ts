@@ -9,6 +9,7 @@ import {
   buildRwtCoachingEvidenceArtifact,
   canonicalSuggestionSha256,
   coachingContract,
+  coachingTakeContractVerdict,
   coachingSessionBindingSha256,
   evaluateCoachingPromptBinding,
   recomputeCoachingPromptSha256,
@@ -672,4 +673,25 @@ it('accepts the selected Gemini 4 in the deployed-live runner and rejects differ
     response.observed_model = firstTake.authorityReceipt.model = 'gemini-4-hydrogen';
     response.configured_model = 'gemini-4-neon';
     expect(buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake }).firstTake.promptBinding.verdict).toBe('FAIL');
+});
+
+describe('coachingTakeContractVerdict (J1.b pace proof, Codex P2 on #2282): one take passes only its full contract', () => {
+  const release = 'a'.repeat(40);
+  it('PASS for a take whose saved pair, identity and generation binding are proven', () => {
+    expect(coachingTakeContractVerdict(repeat('2'), release)).toEqual({ verdict: 'PASS', reason: 'take-contract-proven' });
+  });
+  it('NEGATIVE: rendered coaching that disagrees with the saved authority pair FAILs (never a PASS on string compare)', () => {
+    const wrongRender = repeat('2');
+    wrongRender.renderedSuggestions.what_worked = 'Different text appeared in the card.';
+    expect(coachingTakeContractVerdict(wrongRender, release)).toEqual({ verdict: 'FAIL', reason: 'take-contract-failed' });
+  });
+  it('NEGATIVE: a changed saved input FAILs its generation binding; an unavailable receipt HOLDs', () => {
+    const changed = repeat('2');
+    changed.transcript = 'A substituted transcript with matching fake readback.';
+    changed.savedInputReadback.transcript = changed.transcript;
+    expect(coachingTakeContractVerdict(changed, release).verdict).toBe('FAIL');
+    const unproven = repeat('2');
+    unproven.promptGenerationReceipt = null as never;
+    expect(coachingTakeContractVerdict(unproven, release)).toEqual({ verdict: 'HOLD', reason: 'prompt-binding-unproven' });
+  });
 });

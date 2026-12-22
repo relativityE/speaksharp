@@ -131,6 +131,7 @@ import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
 import { armRepeatMicSource, disarmRepeatMicSource, repeatAudioOf } from './helpers/rwtRepeatMicSource';
 import { RETENTION_ROW, observeCompletions, observeRetention, paceChangeVerdict, retentionSuccessionVerdict, savedEndingHeard, type RetentionObservation, type SavedPace } from './helpers/rwtRetentionSuccession';
 import { J1_REPEAT_HOLD_MAX_MS, REPEAT_HOLD_MAX_MS } from './helpers/rwtSaveHold';
+import { coachingTakeContractVerdict } from './helpers/rwtCoachingEvidence';
 import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
 import { readShownNext, renderedCoachingOf, savedActionShownFor, shownAiStep, shownNextAgrees, type ShownNext } from './helpers/rwtShownNext';
 import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
@@ -1320,7 +1321,21 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // Assigned inside C's window callback, so TypeScript's flow analysis cannot see it (same as interruptedTiming).
                 const bPace = baselinePace as SavedPace | null;
                 const pace = paceChangeVerdict({ baselineAudio: baselineAudio as ReturnType<typeof repeatAudioOf>, repeatAudio, baseline: bPace, repeat: repeatPace, baselinePair, repeatPair, repeatEndingSaved });
-                const differ = pace.verdict === 'PASS'
+                // Codex P2 on #2282: C's captured coaching must pass its full take contract (saved pair = rendered, identity,
+                // saved-input generation binding) before this row can PASS; a captured B that fails its contract FAILs too.
+                // B's compared pair is its owner-bound saved read, so an unproven B capture is not a contradiction.
+                const releaseSha = expectedReleaseSha();
+                const contractOf = (c: ReturnType<NonNullable<typeof coachingCapture>['get']>) =>
+                    'fail' in c ? { verdict: 'FAIL' as const, reason: 'take-identity-failed' }
+                        : 'take' in c ? coachingTakeContractVerdict(c.take, releaseSha) : { verdict: 'HOLD' as const, reason: 'not-captured' };
+                const cContract = contractOf(repeatCaptured);
+                const bContract = contractOf(coachingCapture.get(interruptedId));
+                const contractFail = cContract.verdict === 'FAIL' || bContract.verdict === 'FAIL';
+                const differ = contractFail
+                    ? { status: 'FAIL' as const, detail: 'a captured take failed its saved-input generation binding' }
+                    : cContract.verdict !== 'PASS'
+                        ? { status: 'HOLD' as const, detail: 'a captured take lacks proven saved-input generation binding' }
+                        : pace.verdict === 'PASS'
                     ? { status: 'PASS' as const, detail: 'the user slowed from above 150 wpm to 130-150 wpm, the saved next step moved from slow down to maintain, and each take\'s own coaching differs' }
                     : pace.verdict === 'FAIL'
                         ? { status: 'FAIL' as const, detail: 'a saved next step contradicts its own saved pace' }
@@ -1331,7 +1346,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 receipt.row('coaching differs between takes', oneCoachingRequest ? 'HOLD' : differRow.verdict,
                     oneCoachingRequest ? 'later provider sends were withheld; distinct saved replies are checked in controlled CI' : differRow.detail,
                     { leg: 'J1.b', compared: 'save-take-and-repeat', bothPairsBound: baselinePair !== null && repeatPair !== null,
-                        scripted: pace.reason, baselineAudio, repeatAudio, repeatEndingSaved,
+                        scripted: pace.reason, baselineAudio, repeatAudio, repeatEndingSaved, repeatContract: cContract.reason, baselineContract: bContract.reason,
                         baselineWpm: bPace?.wpm ?? null, repeatWpm: repeatPace?.wpm ?? null,
                         baselineAction: bPace?.actionCode ?? null, repeatAction: repeatPace?.actionCode ?? null });
                 // #1258 / #1537: every session this journey saved (its take, the save take and the repeat) is marked Open Mic.

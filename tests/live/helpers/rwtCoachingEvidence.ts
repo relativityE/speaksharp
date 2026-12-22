@@ -585,6 +585,23 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
  * exact synthetic transcript/metrics and the exact saved/rendered phrases; callers must write it only
  * to the access-restricted evidence destination, never to logs, PostHog or the public RWT receipt.
  */
+/**
+ * J1.b pace proof (Codex P2 on #2282): ONE captured take's own contract, the same checks the two-take artifact runs on each
+ * take: the saved-pair / take-identity contract (`validateTake`, a throw is FAIL) and its saved-input generation binding.
+ * A row that compares a take's coaching may PASS only when this is PASS for that take.
+ */
+export function coachingTakeContractVerdict(take: RwtCoachingTakeEvidence, releaseSha: string): { verdict: 'PASS' | 'FAIL' | 'HOLD'; reason: string } {
+  try {
+    validateTake(take, releaseSha, 'take');
+  } catch {
+    return { verdict: 'FAIL', reason: 'take-contract-failed' };
+  }
+  const binding = evaluateCoachingPromptBinding(take, releaseSha);
+  if (binding.verdict === 'FAIL') return { verdict: 'FAIL', reason: 'prompt-binding-failed' };
+  if (binding.verdict !== 'PASS') return { verdict: 'HOLD', reason: 'prompt-binding-unproven' };
+  return { verdict: 'PASS', reason: 'take-contract-proven' };
+}
+
 export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceInput) {
   const input = exactKeys(rawInput, ['releaseSha', 'firstTake', 'repeatTake'], [], 'evidence input') as unknown as RwtCoachingEvidenceInput;
   exactKeys(input.firstTake, TAKE_KEYS, ['promptGenerationReceipt'], 'firstTake');
