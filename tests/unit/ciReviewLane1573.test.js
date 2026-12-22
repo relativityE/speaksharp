@@ -579,33 +579,41 @@ describe('review lane (review-qualification.yml): cheap, isolated, read-only', (
     const wf = load('review-qualification.yml');
     const steps = Object.values(wf.jobs).flatMap((j) => j.steps ?? []);
     const runText = steps.map((s) => String(s.run ?? '')).join('\n');
-    it('runs on engineering completion and review activity (`workflow_run`) and on Codex result comments (`issue_comment`)', () => {
-        expect(Object.keys(wf.on)).toEqual(['workflow_run', 'issue_comment']);
-        expect(wf.on.issue_comment.types).toEqual(['created', 'edited']);
+    it('runs on engineering completion and review activity (`workflow_run`) and on a manual dispatch only', () => {
+        expect(Object.keys(wf.on)).toEqual(['workflow_run', 'workflow_dispatch']);
+        expect(wf.on.workflow_dispatch.inputs.pr.required).toBe(true);
         expect(wf.on.workflow_run.workflows).toEqual(['CI - Test Audit', 'Review Event']);
         expect(wf.on.workflow_run.types).toEqual(['completed']);
     });
     // Codex P1 4233038867: review events run the workflow FILE from the PR merge commit, so a candidate could rewrite a
     // review-triggered qualification and fabricate its result. `workflow_run` definitions always come from the default branch.
     it('CASUALTY (Codex P1 4233038867): never subscribes to a PR-controlled event; the PR and head come from the workflow_run', () => {
-        // `issue_comment`, like `workflow_run`, always runs the default-branch definition, so it is not PR-controlled.
         const prControlled = ['pull_request', 'pull_request_target', ...REVIEW_EVENTS];
         expect(Object.keys(wf.on).filter((e) => prControlled.includes(e))).toEqual([]);
         const env = Object.values(wf.jobs)[0].env;
-        expect(env.PR_NUMBER).toBe('${{ github.event.workflow_run.pull_requests[0].number || github.event.issue.number }}');
+        expect(env.PR_NUMBER).toBe('${{ github.event.workflow_run.pull_requests[0].number || inputs.pr }}');
         expect(env.EXPECTED_HEAD_SHA).toBe('${{ github.event.workflow_run.head_sha }}');
     });
-    // Codex P1 4233588262: a clean Codex result is a top-level PR comment; only the bot's comments on a PR start the job, and
-    // the head it qualifies is the PR's LIVE head from the API, never a value carried by the comment.
-    it('CASUALTY (Codex P1 4233588262): a Codex result comment re-qualifies the live head; other comments start nothing', () => {
+    // #2275: comments must never start this workflow. GitHub records a run for every subscribed event even when the job-level
+    // `if` skips it, so the only way to get zero comment runs is to subscribe to no comment event at all.
+    it('#2275: no comment or comment-edit event starts a run; a clean Codex result is re-qualified by a manual dispatch', () => {
+        const commentEvents = ['issue_comment', 'pull_request_review_comment', 'discussion_comment', 'commit_comment'];
+        expect(Object.keys(wf.on).filter((e) => commentEvents.includes(e))).toEqual([]);
+        expect(JSON.stringify(wf)).not.toMatch(/github\.event\.comment\./);
+        expect(JSON.stringify(wf)).not.toMatch(/github\.event\.issue\./);
+    });
+    // Codex P1 4233588262 (kept): the head a manual dispatch qualifies is the PR's LIVE head from the API, never an input.
+    it('CASUALTY (Codex P1 4233588262): a manual dispatch re-qualifies the live head, only from the default branch', () => {
         const job = Object.values(wf.jobs)[0];
-        expect(job.if).toMatch(/github\.event\.issue\.pull_request/);
-        expect(job.if).toMatch(/github\.event\.comment\.user\.login == 'chatgpt-codex-connector\[bot\]'/);
-        expect(job.env.PR_NUMBER).toContain('github.event.issue.number');
-        const resolve = job.steps.find((s) => s.name === 'Resolve the live head for a Codex result comment');
-        expect(resolve?.if).toBe("${{ github.event_name == 'issue_comment' }}");
+        expect(job.if).toMatch(/github\.event_name == 'workflow_dispatch' && inputs\.pr != ''/);
+        expect(job.if).toContain("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)");
+        expect(job.env.PR_NUMBER).toContain('inputs.pr');
+        const resolve = job.steps.find((s) => s.name === 'Resolve the live head for a manual re-qualification');
+        expect(resolve?.if).toBe("${{ github.event_name == 'workflow_dispatch' }}");
+        expect(resolve?.run).toMatch(/\^\[1-9\]\[0-9\]\*\$/);
         expect(resolve?.run).toMatch(/gh api "repos\/\$\{GITHUB_REPOSITORY\}\/pulls\/\$\{PR_NUMBER\}" --jq \.head\.sha/);
-        expect(JSON.stringify(job.steps)).not.toMatch(/github\.event\.comment\.body/);
+        // The input never reaches a shell by template interpolation, only through env.
+        expect(steps.map((s) => String(s.run ?? '')).join('\n')).not.toMatch(/\$\{\{\s*inputs\./);
         expect(JSON.stringify(wf)).not.toMatch(/github\.event\.pull_request\./);
     });
     it('uses a concurrency group that can never cancel the engineering lane', () => {
