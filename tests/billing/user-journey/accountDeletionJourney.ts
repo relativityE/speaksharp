@@ -150,6 +150,8 @@ export interface DeletionLegFacts {
     signInAfterDeletion: SignInOutcome;
     /** Only after every read above: whether the leg needed the fallback cleanup (then it is not a deletion). */
     fallbackCleanup: 'not_run' | 'ran_deleted' | 'ran_residue' | 'ran_failed';
+    /** J7.d only: the re-signup check's verdict (reuseVerdict), scored by deletionReceipt.mjs. Absent or null = not run. */
+    reuse?: ReuseVerdict | null;
 }
 
 /** The receipt one leg writes before teardown; the scorer combines it with the stack's teardown and destruction proof. */
@@ -167,6 +169,9 @@ export function scorerAccount(facts: DeletionLegFacts, accountRefSha256: string)
     return { accountRef: accountRefSha256, authUserAbsent: facts.authUser === 'absent', closurePhase: facts.closurePhase,
         entryReached: facts.entryReached, fallbackCleanup: facts.fallbackCleanup === 'not_run' ? 'NOT_RUN' : 'RAN', leg: facts.leg,
         residueVerified: facts.residueClear === true, retainedData: facts.retainedData?.verdict ?? 'UNREAD', retainedGaps: retainedGaps(facts.retainedData),
+        // The re-signup check is part of the score (Sam, Dec 22): its verdict, its fixed reason words, and HOW the second
+        // account was made. `admin_create` proves the signup trigger's behaviour, not the person's own signup form.
+        resignup: facts.reuse?.verdict ?? 'NOT_RUN', resignupPath: facts.reuse?.signupPath ?? 'none', resignupReasons: [...(facts.reuse?.reasons ?? [])],
         route: facts.route, signInRefused: facts.signInAfterDeletion === 'refused', terminalUi: facts.terminal,
         // The one deletion link arrived for this address and the leg opened it (the page then reached its terminal step).
         verificationObserved: facts.verificationRequested && facts.verificationLinkFound };
@@ -174,7 +179,7 @@ export function scorerAccount(facts: DeletionLegFacts, accountRefSha256: string)
 
 /** The scorer's combined receipt for the run (deletionReceipt.mjs DELETION_RECEIPT_KEYS), written before teardown. */
 export function combinedDeletionReceipt(accounts: ReadonlyArray<ReturnType<typeof scorerAccount>>, run: { release: string; stackRun: string }) {
-    return { accounts: [...accounts], schema: 'account-deletion-local/v2', stackRun: run.stackRun, stripeMode: 'test', testedRelease: run.release };
+    return { accounts: [...accounts], schema: 'account-deletion-local/v3', stackRun: run.stackRun, stripeMode: 'test', testedRelease: run.release };
 }
 
 /**
@@ -353,10 +358,31 @@ export interface ReuseFacts {
     newSessions: number | null;
     oldPasswordSignIn: SignInOutcome;
     newPasswordSignIn: SignInOutcome;
-    /** The re-signup account's own cleanup, verified absent afterwards. */
-    cleanup: 'deleted' | 'residue' | 'failed' | 'not_run';
+    /**
+     * The re-signup account's own cleanup. `deleted` only when Auth itself answered "no such user" afterwards; `unread` when
+     * that read failed for any other reason (a read error is never absence); `residue` when the user is still there.
+     */
+    cleanup: 'deleted' | 'residue' | 'failed' | 'unread' | 'not_run';
+    /**
+     * How the second account was made. `admin_create` (the service key's createUser) fires the real signup trigger, so it
+     * proves what the trigger writes; it is NOT the person's own signup form. `user_signup` is the public signup call.
+     */
+    signupPath: SignupPath;
 }
-export type ReuseVerdict = { verdict: 'PASS' | 'FAIL' | 'HOLD'; reasons: string[] };
+export type SignupPath = 'admin_create' | 'user_signup' | 'none';
+export type ReuseVerdict = { verdict: 'PASS' | 'FAIL' | 'HOLD'; reasons: string[]; signupPath: SignupPath };
+
+/**
+ * Whether an Auth user exists, from `auth.admin.getUserById`'s own answer. `present` when a user came back. `absent` ONLY
+ * when Auth said so itself (HTTP 404 / user_not_found). Anything else (a network failure, 5xx, rate limit, an empty answer
+ * with no error) proves nothing and is `unread`: a failed read is never counted as absence.
+ */
+export function authPresence(r: { data?: { user?: unknown } | null; error?: { status?: number | null; code?: string | null; message?: string | null } | null } | null | undefined): 'present' | 'absent' | 'unread' {
+    if (r?.data?.user) return 'present';
+    const e = r?.error;
+    if (e && (e.status === 404 || e.code === 'user_not_found' || /^user not found$/i.test(e.message ?? ''))) return 'absent';
+    return 'unread';
+}
 export function reuseVerdict(f: ReuseFacts): ReuseVerdict {
     const fail: string[] = [];
     const hold: string[] = [];
@@ -373,6 +399,9 @@ export function reuseVerdict(f: ReuseFacts): ReuseVerdict {
     if (f.oldPasswordSignIn === 'accepted') fail.push('old_login_accepted'); else if (f.oldPasswordSignIn !== 'refused') hold.push('old_login_unread');
     if (f.newPasswordSignIn === 'refused') fail.push('new_login_refused'); else if (f.newPasswordSignIn !== 'accepted') hold.push('new_login_unread');
     if (f.cleanup === 'residue' || f.cleanup === 'failed') fail.push('resignup_cleanup_unverified');
+    else if (f.cleanup === 'unread') hold.push('resignup_cleanup_unread');
     else if (f.cleanup !== 'deleted') hold.push('resignup_cleanup_not_run');
-    return fail.length > 0 ? { verdict: 'FAIL', reasons: [...fail, ...hold] } : hold.length > 0 ? { verdict: 'HOLD', reasons: hold } : { verdict: 'PASS', reasons: [] };
+    if (f.signupPath === 'none' && f.newUserId !== 'none') hold.push('resignup_path_unrecorded');
+    const signupPath = f.signupPath;
+    return fail.length > 0 ? { verdict: 'FAIL', reasons: [...fail, ...hold], signupPath } : hold.length > 0 ? { verdict: 'HOLD', reasons: hold, signupPath } : { verdict: 'PASS', reasons: [], signupPath };
 }

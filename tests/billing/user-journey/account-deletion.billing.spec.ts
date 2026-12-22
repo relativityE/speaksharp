@@ -23,7 +23,7 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
-import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, reuseVerdict, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type ReuseFacts, type ReuseVerdict, type SignInOutcome } from './accountDeletionJourney';
+import { ENTRY_ROUTE, authPresence, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, reuseVerdict, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type ReuseFacts, type ReuseVerdict, type SignInOutcome } from './accountDeletionJourney';
 import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
@@ -295,7 +295,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         // READ-ONLY, before any cleanup: the attempt's phase, the Auth user, and the shipped residue check.
         facts.closurePhase = readClosurePhase(account.uid);
         const user = await admin.auth.admin.getUserById(account.uid);
-        facts.authUser = user.data?.user ? 'present' : (user.error && !/not.?found/i.test(user.error.message ?? '')) ? 'unread' : 'absent';
+        facts.authUser = authPresence(user);
         const residue = await admin.rpc('verify_account_closure_residue', { p_user_id: account.uid, p_email: account.email });
         facts.residueClear = residue.error ? null : residue.data === true;
         // Both sides of the retention promise: only what the policy allows remains, then (last, so an accepted sign-in's own
@@ -310,12 +310,16 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         }
         // J7.d, only after a verified deletion and after every read above: the same address signs up again.
         if (leg === 'J7.d' && facts.authUser === 'absent' && facts.terminal === 'deleted')
-            reuse = await reuseCheck(admin, account, trialBefore).catch(() => ({ verdict: 'HOLD' as const, reasons: ['resignup_check_threw'] }));
+            reuse = await reuseCheck(admin, account, trialBefore).catch(() => ({ verdict: 'HOLD' as const, reasons: ['resignup_check_threw'], signupPath: 'none' as const }));
+        // Part of the leg's own score (deletionReceipt.mjs), not only this spec's floor.
+        if (leg === 'J7.d') facts.reuse = reuse;
         // Only now: the fallback, recorded, never a pass.
         if (facts.authUser !== 'absent') {
             try {
                 await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: account.uid, createdEmail: account.email, runOwnedPrefix: 'rwt-journey-' });
-                facts.fallbackCleanup = (await admin.auth.admin.getUserById(account.uid)).data?.user ? 'ran_residue' : 'ran_deleted';
+                // A failed read is never absence: only Auth's own "no such user" is `ran_deleted`.
+                const after = authPresence(await admin.auth.admin.getUserById(account.uid));
+                facts.fallbackCleanup = after === 'absent' ? 'ran_deleted' : after === 'present' ? 'ran_residue' : 'ran_failed';
             } catch { facts.fallbackCleanup = 'ran_failed'; }
         }
         const scorer = legScorerFile(scorerAccount(facts, sha256(account.uid)), { release: RELEASE, stackRun: STACK_RUN });
@@ -371,12 +375,14 @@ async function sessionRows(admin: SupabaseClient, uid: string): Promise<number |
 async function reuseCheck(admin: SupabaseClient, account: Awaited<ReturnType<typeof freshAccount>>,
     before: ReuseFacts['before']): Promise<ReuseVerdict> {
     const facts: ReuseFacts = { before, after: null, newUserId: 'none', oldSessions: null, newSessions: null,
-        oldPasswordSignIn: 'unread', newPasswordSignIn: 'unread', cleanup: 'not_run' };
+        oldPasswordSignIn: 'unread', newPasswordSignIn: 'unread', cleanup: 'not_run', signupPath: 'none' };
     const password = randomBytes(18).toString('base64url');
     let newUid: string | null = null;
     try {
         const { data, error } = await admin.auth.admin.createUser({ email: account.email, password, email_confirm: true });
         newUid = !error && data.user?.id ? data.user.id : null;
+        // The service key's createUser: fires the real signup trigger, but is not the person's own signup form.
+        if (newUid) facts.signupPath = 'admin_create';
         facts.newUserId = newUid === null ? 'none' : newUid === account.uid ? 'same' : 'distinct';
         if (newUid && newUid !== account.uid) {
             facts.after = await readTrial(admin, newUid);
@@ -389,7 +395,9 @@ async function reuseCheck(admin: SupabaseClient, account: Awaited<ReturnType<typ
         if (newUid && newUid !== account.uid) {
             try {
                 await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: newUid, createdEmail: account.email, runOwnedPrefix: 'rwt-journey-' });
-                facts.cleanup = (await admin.auth.admin.getUserById(newUid)).data?.user ? 'residue' : 'deleted';
+                // A failed read is never absence: only Auth's own "no such user" is `deleted`.
+                const after = authPresence(await admin.auth.admin.getUserById(newUid));
+                facts.cleanup = after === 'absent' ? 'deleted' : after === 'present' ? 'residue' : 'unread';
             } catch { facts.cleanup = 'failed'; }
         }
     }
@@ -424,6 +432,6 @@ for (const leg of ['J1.f', 'J7.d'] as const) {
                 signIn: 'refused', retained: 'PASS', retainedGaps: [], fallback: 'not_run' });
         // J7.d (Sam's re-signup check): the deleted account cannot restart its trial or reach its old sessions or login.
         if (leg === 'J7.d') expect(reuse, 'J7.d re-signup keeps the original trial, inherits nothing, and refuses the old login')
-            .toEqual({ verdict: 'PASS', reasons: [] });
+            .toEqual({ verdict: 'PASS', reasons: [], signupPath: 'admin_create' });
     });
 }

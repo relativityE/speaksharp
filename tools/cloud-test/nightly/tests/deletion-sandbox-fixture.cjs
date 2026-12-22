@@ -8,7 +8,8 @@ const combinedName = 'account-deletion-combined.json';
 const checksumName = 'account-deletion-combined.sha256';
 const account = (leg, route, ref, extra) => ({ leg, route, accountRef: hash(ref), closurePhase:'completed',
     authUserAbsent:true, residueVerified:true, fallbackCleanup:'NOT_RUN', entryReached:true, verificationObserved:true,
-    terminalUi:'deleted', signInRefused:true, retainedData:'PASS', retainedGaps:[], ...extra });
+    terminalUi:'deleted', signInRefused:true, retainedData:'PASS', retainedGaps:[],
+    ...(leg === 'J7.d' ? { resignup:'PASS', resignupPath:'admin_create', resignupReasons:[] } : { resignup:'NOT_RUN', resignupPath:'none', resignupReasons:[] }), ...extra });
 async function fixture({extra, stripeMode = 'test', journeys = 'success'} = {}) {
     const { finaliseDeletionReceipt } = await import('../../../../tests/billing/user-journey/deletionReceipt.mjs');
     const { stackIdentitySha256, DESTROYED_SCHEMA } = await import('../../../../tests/billing/user-journey/localStackResources.mjs');
@@ -16,7 +17,7 @@ async function fixture({extra, stripeMode = 'test', journeys = 'success'} = {}) 
         containers:['c_auth','c_db'],volumes:[`supabase_db_${project}`],networks:['n_net'] };
     const destruction = { schema:DESTROYED_SCHEMA,destroyed:true,project,containers:2,volumes:1,networks:1,
         databaseSystemIdentifier:identity.database.systemIdentifier,identitySha256:stackIdentitySha256(identity,project) };
-    const raw = { schema:'account-deletion-local/v2',testedRelease:sha,stackRun:project,stripeMode,
+    const raw = { schema:'account-deletion-local/v3',testedRelease:sha,stackRun:project,stripeMode,
         accounts:[account('J1.f','trial_wall','owner-a',extra),account('J7.d','account_page','owner-b')] };
     const steps = { journeys, stackStopped:'success',stackDestroyed:'success',stripeClean:'success' };
     const combined = finaliseDeletionReceipt(raw,steps,{release:sha,stackRun:project,identity,destruction});

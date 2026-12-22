@@ -58,8 +58,9 @@ test('isolated billing and deletion stay separate from the deployed run and reta
         accountRef:ref.repeat(64),authUserAbsent:true,closurePhase:'completed',entryReached:true,
         fallbackCleanup:'NOT_RUN',leg,residueVerified:true,retainedData:'PASS',retainedGaps:[],route,
         signInRefused:true,terminalUi:'deleted',verificationObserved:true,
+        ...(leg==='J7.d'?{resignup:'PASS',resignupPath:'admin_create',resignupReasons:[]}:{resignup:'NOT_RUN',resignupPath:'none',resignupReasons:[]}),
     }));
-    const deleted=finaliseDeletionReceipt({schema:'account-deletion-local/v2',testedRelease:proof.release,
+    const deleted=finaliseDeletionReceipt({schema:'account-deletion-local/v3',testedRelease:proof.release,
         stackRun:proof.stackRun,stripeMode:'test',accounts},{journeys:'success',stackStopped:'success',stripeClean:'success'},
     {release:proof.release,stackRun:proof.stackRun});
     await f.write('account-deletion-local-stack-126','account-deletion-combined.json',deleted);

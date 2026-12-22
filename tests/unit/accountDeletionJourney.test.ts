@@ -102,7 +102,8 @@ describe('leg receipt', () => {
 describe('the journeys\' combined receipt is exactly what the scorer (deletionReceipt.mjs) reads', () => {
     const leg = (l: 'J1.f' | 'J7.d', over: Partial<DeletionLegFacts> = {}): DeletionLegFacts => ({ leg: l, route: ENTRY_ROUTE[l], accountSha: 'a'.repeat(16),
         entryReached: true, verificationRequested: true, verificationLinkFound: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
-        residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run', ...over });
+        residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run',
+        ...(l === 'J7.d' ? { reuse: { verdict: 'PASS' as const, reasons: [], signupPath: 'admin_create' as const } } : {}), ...over });
     const run = { release: 'f'.repeat(40), stackRun: 'billing-local-stack-45355779902-1' };
     const score = (a: DeletionLegFacts, b: DeletionLegFacts) =>
         finaliseDeletionReceipt(combinedDeletionReceipt([scorerAccount(a, '1'.repeat(64)), scorerAccount(b, '2'.repeat(64))], run),
