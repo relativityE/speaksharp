@@ -375,10 +375,10 @@ function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: un
 
 type CoachingPromptFormat = 'legacy' | 'aligned';
 
-/** Checked only for the new contract; keep the historical deployed fixture for the old wire. */
+/** Independently pinned candidate contract; never infer the served prompt from the checkout's Edge tree. */
 function readAlignedCoachingContract(): { promptTemplate: string } {
   return JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),
-    '../../../backend/supabase/functions/get-ai-suggestions/contract.json'), 'utf8')) as { promptTemplate: string };
+    './alignedCoachingContract.json'), 'utf8')) as { promptTemplate: string };
 }
 
 /** Independent renderer of the reviewed three-signal input contract. */

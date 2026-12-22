@@ -46,6 +46,7 @@ import {
     resolveBootAuthority,
     stageEvidenceRows,
 } from '../frontend/src/services/telemetry/bootScopedReceipts';
+import { missingFamilyScope, type MissingFamilyScope } from './lib/readbackMissingFamilyScope';
 
 /**
  * The only traffic classes that may qualify controlled Production evidence.
@@ -91,6 +92,8 @@ type Evidence = {
     required_families: string[];
     verdict: ReadbackVerdict;
     missing: string[];
+    /** Diagnostic only: where each missing governed family appeared among the rows already fetched (closed labels, no ids). */
+    missing_family_scope?: Record<string, MissingFamilyScope>;
     unrecognised: string[];
     reasons: string[];
 };
@@ -472,6 +475,8 @@ async function main(): Promise<void> {
         delivery_failures: delivery.deliveryFailures,
         verdict,
         missing: [...new Set([...result.missing, ...delivery.missingFamilies])],
+        missing_family_scope: missingFamilyScope(readback, { journeyId, bootId: boot.bootId },
+            [...new Set([...result.missing, ...delivery.missingFamilies])], GOVERNED_EVENTS, PRE_JOURNEY_EVENT_FAMILIES),
         unrecognised: result.unrecognised,
         reasons: [...result.reasons, ...delivery.reasons],
     };

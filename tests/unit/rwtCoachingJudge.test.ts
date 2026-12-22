@@ -492,6 +492,22 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         expect((await readReviewEvidence(admin() as never, take({ provenance: prov({ preGuardSha256: null }) }) as never)).providerAnswered).toBe(false);
         expect(ev.promptInputs?.transcript).toBe(row.transcript);
     });
+    it('the review reader independently recognizes the aligned three-signal prompt, but rejects changed delivery evidence', async () => {
+        const alignedRow = { ...row, duration: 60, pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
+        const alignedDigest = recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
+            metrics: { wpm: row.wpm, duration: alignedRow.duration, filler_counts: row.filler_counts, filler_words: null,
+                pause_metrics: alignedRow.pause_metrics, next_action_signal: null },
+            promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never, 'aligned');
+        expect(alignedDigest).toMatch(/^[0-9a-f]{64}$/);
+        expect(alignedDigest).not.toBe(digest);
+        const bound = take({ provenance: prov({ promptSha256: alignedDigest }) });
+        const verified = await readReviewEvidence(admin({ session: alignedRow }) as never, bound as never);
+        expect(verified).toMatchObject({ promptInputsStatus: 'exact', recomputedPromptSha256: alignedDigest });
+        expect(verified.promptInputs?.metrics).toMatchObject({ duration: 60, pause_metrics: alignedRow.pause_metrics, wpm: 140 });
+        const changed = await readReviewEvidence(admin({ session: { ...alignedRow, pause_metrics: { ...alignedRow.pause_metrics, silencePercentage: 24 } } }) as never, bound as never);
+        expect(changed.promptInputsStatus).toBe('unverified');
+        expect((await readReviewEvidence(admin({ session: alignedRow }) as never, take({ provenance: prov({ promptSha256: '0'.repeat(64) }) }) as never)).promptInputsStatus).toBe('unverified');
+    });
     it('controls: tampered inputs are unverified; expired inputs say so; another request, a wrong digest, no run, an error or a stall never yield text', async () => {
         expect((await readReviewEvidence(admin({ session: { ...row, transcript: 'Something else entirely.' } }) as never, take() as never)).promptInputsStatus).toBe('unverified');
         expect((await readReviewEvidence(admin({ session: { ...row, transcript: null, transcript_state: 'expired' } }) as never, take() as never)).promptInputsStatus).toBe('expired');

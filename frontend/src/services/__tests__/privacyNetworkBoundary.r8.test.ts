@@ -479,7 +479,15 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         const get = (url: string): ObservedRequest => ({ method: 'GET', url, body: null });
         const to = (url: string, request = create): ObservedRequest => ({ ...request, url });
         const typedIn = complete && altered(complete, (b) => { b.p_final_transcript = 'Hi.'; });
+        const alignedRead = (owner: string, session: string, extraColumn = '') => get(`${AT.supabase}/rest/v1/session_progress_evaluations?${new URLSearchParams({
+            select: 'session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id' + extraColumn,
+            user_id: `eq.${owner}`, session_id: `eq.${session}`, formula_version: 'eq.clarity_v1',
+        })}`);
         const controls: Array<[string, ObservedRequest, string]> = [
+            ['the aligned delivery history read for this owner', alignedRead(OWNER, TAKE), 'ok: ok'],
+            ['aligned history read with a different owner', alignedRead(OTHER, TAKE), 'unproven: address_field'],
+            ['aligned history read with a different session', alignedRead(OWNER, OTHER), 'unproven: address_field'],
+            ['aligned history read with an added transcript column', alignedRead(OWNER, TAKE, ',transcript'), 'unproven: address_field'],
             ['words in another field', inData(`Session ${spoken}`), 'violation: spoken_words'],
             ['words as a field name', altered(create, (b) => { b[spoken] = 1; }), 'violation: spoken_words'],
             ['the transcript field name, elsewhere in a listed call', altered(create, (b) => { (b.p_session_data as Record<string, unknown>).p_final_transcript = spoken; }), 'violation: spoken_words'],

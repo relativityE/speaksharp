@@ -379,6 +379,14 @@ describe('coaching contract binding (run 42938644148)', () => {
         }
         const deployed = JSON.parse(readFileSync(resolve(__dirname, '../live/helpers/deployedCoachingContract.json'), 'utf8')) as { model: string };
         expect(deployed.model).toBe('gemini-3.6-flash');
+        const evidenceSource = readFileSync(resolve(__dirname, '../live/helpers/rwtCoachingEvidence.ts'), 'utf8');
+        expect(evidenceSource).toContain("'./alignedCoachingContract.json'");
+        // The new format has a separate, reviewed pin. An Edge change must explicitly update that pin; the historical
+        // deployed contract cannot be replaced by the current checkout and the live reader never reads that checkout file.
+        const aligned = readFileSync(resolve(__dirname, '../live/helpers/alignedCoachingContract.json'), 'utf8');
+        const reviewedCandidate = readFileSync(resolve(__dirname, '../../backend/supabase/functions/get-ai-suggestions/contract.json'), 'utf8');
+        expect(aligned).toBe(reviewedCandidate);
+        expect(aligned).not.toBe(readFileSync(resolve(__dirname, '../live/helpers/deployedCoachingContract.json'), 'utf8'));
     });
 });
 
