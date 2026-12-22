@@ -10,6 +10,7 @@ BEGIN
       ('public.begin_account_checkout(uuid)', '3c80ce4432b0ad03329651fb44e8d62a23d398783ebfd1a7f18b3f3a35743fc9', true),
       ('public._account_completion_lock_v1(uuid,uuid,uuid,text)', '9ae77117f1133401a7f902e38bb811ec0856a9bc9154f098532b4641fb42f43a', false),
       ('public.acknowledge_account_completion_status_v1(uuid,uuid,text,text)', 'f91238915c63d7ba544bc7c3ab5f9804c512f7dc084c21b2ac370c9d04413621', true),
+      ('public.read_account_completion_status_v1(uuid,text,text)', '1f6765f0453689a7911d729aba4a8c1c8f4566e7cbc0fad185f169b870457cff', true),
       ('public._account_never_billed_v1(uuid,uuid)', '101293dcaaf466c1b16e23225237b5342f2852b7577058e9db82d9e297c67300', false),
       ('public._account_completion_general_live_v1(text)', '156a9db13a10c7c3c32cee3fae4eb282de8077b5bc1b1f82a7e2dff18ad17399', false),
       ('public._account_completion_activation_refusal_v1()', '02fd73903277a9a697e9c2bdb001b853f2a4e66ecba8b602d3d55f69b4475e38', false),

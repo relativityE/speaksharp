@@ -261,8 +261,15 @@ test('never-billed deletion: native two-session serialization of payments, billi
       const complete = () => json(service(`SELECT complete_account_pending_completion_v1(${g4(a, e)})`));
       // The effect started and the worker vanished: the stage stays started, the grant runs out, then deletion is switched off.
       assert.equal(begin(a, e, 'retain_trial')?.phase, 'dispatch');
+      const status = () => json(service(`SELECT read_account_completion_status_v1('${a.request}','${a.status}','${scope}')`));
+      const shape = r => r && {outcome: r.outcome, reason: r.reason, canRetry: r.canRetry};
+      assert.deepEqual(shape(status()), {outcome: 'processing', reason: undefined, canRetry: false});
       sql(`UPDATE account_completion_executions SET expires_at=clock_timestamp()-interval '1 second' WHERE execution_id='${e}'`);
+      // The owner sees a held, non-retryable state, never a success or a retry prompt.
+      assert.deepEqual(shape(status()), {outcome: 'verification_pending', reason: 'execution_expired', canRetry: false});
       assert.equal(deactivate()?.outcome, 'deactivated');
+      // Switching general deletion off does not hide it: the owner still reads the held, non-retryable state.
+      assert.deepEqual(shape(status()), {outcome: 'verification_pending', reason: 'execution_expired', canRetry: false});
       // No further irreversible step and no success claim: the expired, deactivated execution refuses every one.
       assert.equal(begin(a, e, 'remove_storage'), null);
       assert.equal(fin('completed'), null);
@@ -270,6 +277,15 @@ test('never-billed deletion: native two-session serialization of payments, billi
       // Uncertainty is still recordable after expiry and deactivation, exactly once.
       assert.equal(fin('unknown')?.phase, 'unknown');
       assert.equal(fin('unknown')?.phase, 'unknown');
+      assert.deepEqual(shape(status()), {outcome: 'verification_pending', reason: 'operation_unknown', canRetry: false});
+      // Negative controls on the new read exception: without general-activation evidence, or for another scope, no read.
+      const evidence = sql(`SELECT legacy_producer_evidence FROM account_completion_coverage WHERE request_id='${a.request}'`);
+      assert.match(evidence, /^general-activation:/);
+      sql(`UPDATE account_completion_coverage SET legacy_producer_evidence='legacy-producer:fixture' WHERE request_id='${a.request}'`);
+      assert.equal(status(), null);
+      sql(`UPDATE account_completion_coverage SET legacy_producer_evidence='${evidence}' WHERE request_id='${a.request}'`);
+      assert.equal(json(service(`SELECT read_account_completion_status_v1('${a.request}','${a.status}','${'e'.repeat(64)}')`)), null);
+      assert.equal(status()?.outcome, 'verification_pending');
       assert.equal(sql(`SELECT string_agg(key||':'||phase,',' ORDER BY key) FROM account_completion_stages WHERE execution_id='${e}'`), 'retain_trial:unknown');
       // Nothing reclaims the account: no second execution, the request stays processing and the billing fence stays closing.
       assert.equal(claim(a), null);

@@ -232,6 +232,64 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.read_account_completion_status_v1(p_request_id uuid,p_token_hash text,p_scope_digest text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE c public.account_completion_status_capabilities; a public.account_closure_attempts;
+  e public.account_completion_executions; result jsonb; reason text;
+BEGIN
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton AND enabled AND scope_digest=p_scope_digest FOR SHARE;
+  IF NOT FOUND THEN
+    -- The one successful completion turns completion off in its own transaction. Its acknowledged, unexpired status
+    -- capability must still read that terminal result, so a grant CONSUMED by this exact request and scope keeps the read
+    -- open (review of #2005). Revoked grants and every other request stay closed.
+    PERFORM 1 FROM public.account_completion_qualification_grants g
+      WHERE g.request_id=p_request_id AND g.scope_digest=p_scope_digest AND g.end_reason='consumed';
+    -- Never-billed deletion: a request admitted under general activation keeps its owner's read after deletion is switched
+    -- off, so an interrupted request stays visible as held (never as success or retry). Only that exact request and scope.
+    IF NOT FOUND THEN
+      PERFORM 1 FROM public.account_completion_coverage v
+        WHERE v.request_id=p_request_id AND v.scope_digest=p_scope_digest AND v.legacy_producer_evidence LIKE 'general-activation:%';
+    END IF;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+  END IF;
+  SELECT * INTO c FROM public.account_completion_status_capabilities WHERE request_id=p_request_id AND token_hash=p_token_hash
+    AND scope_digest=p_scope_digest AND acknowledged_at IS NOT NULL AND expires_at>clock_timestamp() FOR SHARE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO a FROM public.account_closure_attempts WHERE user_id=c.user_id AND request_id=c.request_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO e FROM public.account_completion_executions WHERE user_id=c.user_id AND request_id=c.request_id AND scope_digest=c.scope_digest;
+  IF a.phase<>'completed' AND EXISTS(SELECT 1 FROM auth.users u WHERE u.id=c.user_id
+    AND (u.email_confirmed_at IS NULL OR lower(btrim(u.email)) IS DISTINCT FROM a.claimed_email)) THEN reason:='identity_unverified';
+  ELSIF a.phase='completed' AND e.phase='completed' THEN
+    IF public.verify_account_closure_residue(c.user_id,public._account_closure_attempt_email_v1(a)) IS TRUE THEN
+      result:=jsonb_build_object('outcome','completed','requestId',c.request_id,'accountDeleted',true,'canRetry',false);
+    ELSE reason:='completion_unverified'; END IF;
+  ELSIF e.phase='processing' THEN
+    IF EXISTS(SELECT 1 FROM public.account_completion_stages WHERE execution_id=e.execution_id AND key='delete_auth' AND phase IN ('started','unknown'))
+      OR NOT EXISTS(SELECT 1 FROM auth.users WHERE id=c.user_id) THEN reason:='auth_unknown';
+    ELSIF EXISTS(SELECT 1 FROM public.account_completion_stages WHERE execution_id=e.execution_id AND phase='unknown') THEN reason:='operation_unknown';
+    ELSIF e.expires_at<=clock_timestamp() THEN reason:='execution_expired';
+    ELSE result:=jsonb_build_object('outcome','processing','requestId',c.request_id,'canRetry',false); END IF;
+  ELSIF a.phase='pending' AND EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=c.user_id AND request_id=c.request_id AND phase='pending')
+    AND EXISTS(SELECT 1 FROM auth.users WHERE id=c.user_id AND email_confirmed_at IS NOT NULL AND lower(btrim(email))=a.claimed_email) THEN
+    -- Consumed coverage is no coverage.
+    IF NOT EXISTS(SELECT 1 FROM public.account_completion_coverage WHERE user_id=c.user_id AND request_id=c.request_id AND scope_digest=c.scope_digest
+        AND consumed_at IS NULL)
+      THEN reason:='coverage_unverified';
+    ELSIF EXISTS(SELECT 1 FROM public.account_checkout_operations WHERE user_id=c.user_id AND phase<>'settled') THEN reason:='checkout_unsettled';
+    ELSIF EXISTS(SELECT 1 FROM public.account_save_obligations WHERE user_id=c.user_id AND phase<>'completed')
+      OR EXISTS(SELECT 1 FROM public.active_recording_lease WHERE user_id=c.user_id) THEN reason:='save_unsettled';
+    ELSIF EXISTS(SELECT 1 FROM public.account_coaching_operations WHERE user_id=c.user_id AND phase NOT IN ('completed','refused','fenced_unknown','fenced_expired','fenced_local')) THEN reason:='coaching_unsettled';
+    ELSE reason:='ready'; END IF;
+    result:=jsonb_build_object('outcome','pending','requestId',c.request_id,'reason',reason,'canRetry',false);
+  ELSE reason:='completion_unverified'; END IF;
+  IF result IS NULL THEN result:=jsonb_build_object('outcome','verification_pending','requestId',c.request_id,'reason',reason,'canRetry',false); END IF;
+  IF c.expires_at<=clock_timestamp() THEN RETURN NULL; END IF;
+  -- Internal transport deadline lets the server reject a response that expired
+  -- during an RPC wait. The public mapper strips this field from status replies.
+  RETURN result||jsonb_build_object('expiresAt',floor(extract(epoch FROM c.expires_at)*1000));
+END $$;
+
 REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._account_completion_general_live_v1(text),
   public._account_completion_activation_refusal_v1(),
   public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text)
