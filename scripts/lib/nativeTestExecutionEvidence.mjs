@@ -858,7 +858,16 @@ const coachingSelectedGeminiCapProfiles=coachingClaudeSecondProfiles.map(item=>(
     'backend/supabase/functions/get-ai-suggestions/index.ts':'c99a2b59c7c245243e7ba9295956abeb4f93e06a85dcac87c0c24ff8283fa45f',
     [coachingTest]:'0b70d92d3214c7567fe197805186f52cac27564e34b7f4c0e0b9680e129dd3ce',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles];
+// Three-signal delivery contract: exact reviewed handler, mock tests, provider schema and wire fixture.
+// Retain every historical profile, selection and synthetic-only permission limit.
+const coachingThreeSignalProfiles=coachingSelectedGeminiCapProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'fe7103a0183c53210e5639a9fe5600ca042b31108b4dad91f02a865868d3db09',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'8673d295d7a112a37e180534ea0486dfc3799675e45532b307467def69175ef3',
+    'backend/supabase/functions/get-ai-suggestions/contract.json':'ee9df796abec4f866bc54f66ddd5d2c7445e7e183dfbf2bfd0083ffa63713ebb',
+    'backend/supabase/functions/get-ai-suggestions/providers/claude.ts':'86269a6dcfe7fdb5ac454bed37ceec4ce2bb69d3d9910cc8352ba4afac1a9989',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'b854e2c1e6513001e8fd6fdbabe5479517e2a58c65460372b333d2ae3dedc224',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

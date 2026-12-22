@@ -1,14 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { loadSessionImprovement, SESSION_IMPROVEMENT_WINDOW } from '@/services/progress/sessionImprovement';
 
-const labels = { filler: 'Detected fillers', clarity: 'Transcript clarity', pace: 'Pace', pause: 'Pauses' } as const;
+const labels = { filler: 'Detected fillers', pace: 'Pace', pause: 'Pauses' } as const;
 const format = (n: number) => n.toFixed(1);
 
 export function SessionImprovement({ sessionId, ownerId, history, historyPending }: {
     sessionId: string; ownerId: string | null; history: 'baseline' | 'previous' | 'restarted' | null; historyPending: boolean;
 }) {
     const query = useQuery({
-        queryKey: ['sessionImprovementV1', ownerId, sessionId],
+        queryKey: ['sessionImprovementV2', ownerId, sessionId],
         queryFn: () => loadSessionImprovement(sessionId, ownerId ?? ''),
         enabled: Boolean(ownerId && sessionId),
         staleTime: 60_000,

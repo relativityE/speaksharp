@@ -28,7 +28,7 @@ describe('FAQ claims match the shipped contracts', () => {
     it('explains the rolling delivery assessment from saved evidence and relative change', () => {
         const a = answerOf('how-progress-measured');
         expect(a).toMatch(/delivery assessment/i);
-        expect(a).toMatch(/filler.*transcript clarity.*pace.*pauses/i);
+        expect(a).toMatch(/fillers per minute.*pace.*pause rhythm/i);
         expect(a).toMatch(/up to four comparable takes/i);
         expect(a).toMatch(/4-point gain or a 5% improvement/);
         expect(a).not.toMatch(/clarity score|AI grade that/i);
@@ -77,6 +77,9 @@ describe('FAQ claims match the shipped contracts', () => {
     it('what is saved: the transcript is stored in the account and sent to an AI service, named in the Privacy Policy', () => {
         expect(answerOf('what-is-saved')).toMatch(/stored in your account/i);
         expect(answerOf('what-is-saved')).toMatch(/sent to an AI service/i);
+        expect(answerOf('what-is-saved')).toMatch(/when you choose AI coaching/i);
+        expect(answerOf('what-is-saved')).toMatch(/detected fillers per minute, words per minute and measured pause rhythm/i);
+        expect(answerOf('what-is-saved')).toMatch(/saved point evidence/i);
         expect(answerOf('what-is-saved')).toMatch(/Privacy Policy names the current provider/i);
         // Akin 2026-11-11: product copy says "AI service" so it survives a provider change; only the policy names it.
         expect(answerOf('what-is-saved')).not.toMatch(/Gemini/i);

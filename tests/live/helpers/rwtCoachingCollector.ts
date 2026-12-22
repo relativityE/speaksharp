@@ -193,7 +193,7 @@ export interface AdminClient {
     rpc(fn: string, args: Record<string, unknown>): Result<unknown>;
 }
 
-const PROMPT_METRIC_KEYS = ['wpm', 'filler_counts', 'filler_words', 'next_action_signal'] as const;
+const PROMPT_METRIC_KEYS = ['wpm', 'duration', 'filler_counts', 'pause_metrics', 'filler_words', 'next_action_signal'] as const;
 
 export type SavedPromptObservation =
     | { state: 'available'; saved: SavedPromptInputs; totalWords: number | null }

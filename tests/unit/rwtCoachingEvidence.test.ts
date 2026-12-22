@@ -130,6 +130,47 @@ const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_t
 };
 
 describe('RWT restricted synthetic coaching evidence', () => {
+  it('requires the exact measured inputs when the aligned contract is requested', () => {
+    const captured = take('9');
+    const metrics = { ...captured.savedInputReadback.metrics, duration: 60,
+      pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
+    captured.savedInputReadback = { ...captured.savedInputReadback, metrics };
+    const released = 'a'.repeat(40);
+    expect(evaluateCoachingPromptBinding(captured, released).verdict).toBe('PASS');
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
+    const digest = recomputeCoachingPromptSha256(captured.savedInputReadback, 'aligned');
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    captured.promptGenerationReceipt!.response.prompt_sha256 = digest;
+    captured.promptSha256 = digest;
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('PASS');
+    captured.savedInputReadback.metrics = { ...metrics, duration: 90 };
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
+    captured.savedInputReadback.metrics = { ...metrics, pause_metrics: { ...metrics.pause_metrics, silencePercentage: 24 } };
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
+  });
+
+  it('binds legacy filler rate only when the current saved map is null', () => {
+    const captured = take('9');
+    const initial = { ...captured.savedInputReadback.metrics, duration: 60,
+      pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
+    const digest = (metrics: typeof initial) =>
+      recomputeCoachingPromptSha256({ ...captured.savedInputReadback, metrics }, 'aligned');
+    const legacy = { total: { count: 3 }, um: { count: 9 } };
+    const observed = digest({ ...initial, filler_counts: null, filler_words: legacy });
+    expect(observed).toMatch(/^[a-f0-9]{64}$/);
+    expect(observed).toBe(digest({ ...initial, filler_counts: { um: 3 }, filler_words: null }));
+    expect(observed).toBe(digest({ ...initial, filler_counts: null, filler_words: { um: { count: 3 } } }));
+    expect(observed).not.toBe(digest({ ...initial, filler_counts: null, filler_words: { um: { count: 4 } } }));
+    const unavailable = digest({ ...initial, filler_counts: {}, filler_words: null });
+    expect(unavailable).not.toBe(observed);
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: {}, filler_words: legacy }));
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: { um: '2' }, filler_words: legacy }));
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: null,
+      filler_words: { total: { count: 0 }, um: { count: 3 } } }));
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: null,
+      filler_words: { um: { count: 3 }, uh: { count: '1' } } }));
+  });
+
   it('builds separate first/repeat evidence bound to pinned fixture, run-owned sessions, receipt and render', () => {
     const artifact = buildRwtCoachingEvidenceArtifact({
       releaseSha: 'a'.repeat(40), firstTake: take('1'), repeatTake: repeat('2', 'cache'),

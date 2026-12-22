@@ -1,12 +1,11 @@
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
-import { computeClarityRaw } from '@/utils/sessionAnalysis';
 import { PROGRESS_ELIGIBILITY, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 
-/** Delivery assessment v1. The persisted Progress formula and linked-repeat behavior are unchanged. */
+/** Three-signal delivery assessment. The persisted Progress formula and linked-repeat behavior are unchanged. */
 export const SESSION_IMPROVEMENT_WINDOW = 4;
-const METRICS = ['filler', 'clarity', 'pace', 'pause'] as const;
+const METRICS = ['filler', 'pace', 'pause'] as const;
 type DeliveryEvidence = Record<typeof METRICS[number], number>;
 export type SessionImprovement =
     | { status: 'unavailable' | 'baseline' }
@@ -14,8 +13,8 @@ export type SessionImprovement =
 
 export type ImprovementEvaluation = {
     session_id: string; user_id: string; eligible: boolean; cohort_key: string | null;
-    duration_seconds: number; word_count: number; clarity_raw: number | null;
-    filler_count: number | null; error_marker_count: number | null; wpm: number | null;
+    duration_seconds: number; word_count: number;
+    filler_count: number | null; wpm: number | null;
     previous_comparable_session_id: string | null; baseline_session_id: string | null;
 };
 export type ImprovementSession = {
@@ -34,8 +33,7 @@ export function assessDelivery(row: ImprovementEvaluation, session: ImprovementS
         session.status !== 'completed' || !['open_mic', 'focus_points'].includes(session.product ?? '') ||
         !finiteIn(row.duration_seconds, PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS, Number.MAX_SAFE_INTEGER) ||
         !integerIn(row.word_count, PROGRESS_ELIGIBILITY.MIN_WORD_COUNT, Number.MAX_SAFE_INTEGER) ||
-        !finiteIn(row.clarity_raw, 0, 100) || !integerIn(row.filler_count, 0, Number.MAX_SAFE_INTEGER) ||
-        !integerIn(row.error_marker_count, 0, row.word_count) || !finiteIn(row.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER) ||
+        !integerIn(row.filler_count, 1, Number.MAX_SAFE_INTEGER) || !finiteIn(row.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER) ||
         !hasValidPauseEvidence(session.pause_metrics)) return null;
 
     const { silencePercentage, transitionPauses, extendedPauses, longestPause } = session.pause_metrics as Record<string, unknown>;
@@ -46,9 +44,6 @@ export function assessDelivery(row: ImprovementEvaluation, session: ImprovementS
 
     return {
         filler: clamp(100 * (1 - (60 * row.filler_count / row.duration_seconds) / FILLER_RATE_ZERO_QUALITY)),
-        // The legacy total already penalizes filler and pace. Keep only its transcript-clarity
-        // component here, so the same filler or pace cannot influence the aggregate twice.
-        clarity: computeClarityRaw({ wordCount: row.word_count, errorCount: row.error_marker_count, fillerCount: 0, wpm: PACE_IDEAL[0] }),
         pace: inBand(row.wpm, PACE_IDEAL, PACE_TOLERANCE),
         pause: inBand(silencePercentage, SILENCE_IDEAL, SILENCE_TOLERANCE),
     };
@@ -63,7 +58,7 @@ export function calculateSessionImprovement(oldestFirst: readonly DeliveryEviden
     const prior = oldestFirst.slice(0, -1).slice(-SESSION_IMPROVEMENT_WINDOW);
     const latest = oldestFirst.slice(-SESSION_IMPROVEMENT_WINDOW);
     const smooth = (takes: readonly DeliveryEvidence[]): DeliveryEvidence => ({
-        filler: mean(takes.map(take => take.filler)), clarity: mean(takes.map(take => take.clarity)),
+        filler: mean(takes.map(take => take.filler)),
         pace: mean(takes.map(take => take.pace)), pause: mean(takes.map(take => take.pause)),
     });
     const reference = smooth(prior);
@@ -119,7 +114,7 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
     return readSessionImprovement(sessionId, ownerId, {
         async evaluation(id) {
             const { data, error } = await supabase.from('session_progress_evaluations')
-                .select('session_id,user_id,eligible,cohort_key,duration_seconds,word_count,clarity_raw,filler_count,error_marker_count,wpm,previous_comparable_session_id,baseline_session_id')
+                .select('session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id')
                 .eq('user_id', ownerId).eq('session_id', id).eq('formula_version', PROGRESS_FORMULA_VERSION).maybeSingle();
             return error ? null : data as ImprovementEvaluation | null;
         },
