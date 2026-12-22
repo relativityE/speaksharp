@@ -8,16 +8,17 @@ const { laneTiming, readCoachingMinutes, renderLaneTiming } = require('./nightly
 function main() {
     const runId = process.env.GITHUB_RUN_ID ?? '';
     const repo = process.env.GITHUB_REPOSITORY ?? '';
-    let jobs = [];
+    // An unreadable job list is null, never empty: a missing coaching disposition is then unavailable, not zero.
+    let jobs = null;
     if (/^[1-9]\d{0,15}$/.test(runId) && /^[\w.-]+\/[\w.-]+$/.test(repo)) {
         try {
             const out = execFileSync('gh', ['api', '--paginate', `repos/${repo}/actions/runs/${runId}/attempts/1/jobs?per_page=100`,
                 '--jq', '.jobs[] | {name, conclusion, started_at, completed_at}'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 << 20 });
             jobs = out.split('\n').filter(Boolean).map(l => JSON.parse(l));
-        } catch { jobs = []; }
+        } catch { jobs = null; }
     }
     const root = process.env.NIGHTLY_DISPOSITIONS_DIRECTORY ?? '';
-    const timing = laneTiming({ jobs, minutes: root ? readCoachingMinutes(root, runId) : null });
+    const timing = laneTiming({ jobs, minutes: root ? readCoachingMinutes(root, runId, jobs) : null });
     if (process.argv[2]) fs.writeFileSync(process.argv[2], `${JSON.stringify(timing)}\n`);
     console.log(renderLaneTiming(timing));
 }

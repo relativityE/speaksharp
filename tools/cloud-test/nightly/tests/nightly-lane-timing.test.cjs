@@ -106,16 +106,40 @@ test('reads every executed coaching disposition; a malformed one makes the peak 
     try {
         const put = (id, body) => {
             const dir = path.join(root, `nightly-coaching-${id}-77-1`);
-            fs.mkdirSync(dir);
+            fs.mkdirSync(dir, { recursive: true });
             fs.writeFileSync(path.join(dir, id === 'J8' ? 'nightly-j8-disposition.json' : 'nightly-coaching-disposition.json'), JSON.stringify(body));
         };
+        const ran = (job) => ({ name: `${job} / run`, conclusion: 'success', started_at: at(0), completed_at: at(5) });
+        const skipped = (job) => ({ name: job, conclusion: 'skipped', started_at: null, completed_at: null });
         put('J1', { executed: true, coachingSentMinutes: [10, 11] });
-        put('J3.a', { executed: false });
+        put('J3.a', { admitted: false, executed: false });
         put('J8', { executed: true, coachingSentMinutes: [12] });
-        assert.deepEqual(readCoachingMinutes(root, '77'), [10, 11, 12]);
-        put('J3.b', { executed: true });
+        // J3.b left no disposition and its job never started: it provably sent nothing.
+        const jobs = [ran('coaching-j1'), skipped('coaching-j3-b'), ran('coaching-j8')];
+        assert.deepEqual(readCoachingMinutes(root, '77', jobs), [10, 11, 12]);
+        assert.deepEqual(readCoachingMinutes(root, '77', []), [10, 11, 12]);
+        // Codex on f1d9bd1e: unknown is never zero. A job that started but left no disposition, or no readable job list.
+        assert.equal(readCoachingMinutes(root, '77', [...jobs, ran('coaching-j3-b')]), null);
+        assert.equal(readCoachingMinutes(root, '77', null), null);
         assert.equal(readCoachingMinutes(root, '77'), null);
+        // Admitted (reserved or launched) but without a proven execution: its sends are unknown.
+        for (const body of [{ executed: false }, { admitted: true, executed: false, stop: true, reason: 'coaching-launched-without-exact-proof' },
+            { admitted: false }, { admitted: 'false', executed: false }]) {
+            put('J3.a', body);
+            assert.equal(readCoachingMinutes(root, '77', jobs), null, JSON.stringify(body));
+        }
+        put('J3.a', { admitted: false, executed: false });
+        put('J3.b', { executed: true });
+        assert.equal(readCoachingMinutes(root, '77', jobs), null);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the CLI reads an unreadable job list as null, never as an empty one', () => {
+    const cli = fs.readFileSync(path.join(__dirname, '..', 'nightly-lane-timing-cli.cjs'), 'utf8');
+    assert.match(cli, /let jobs = null;/);
+    assert.match(cli, /catch \{ jobs = null; \}/);
+    assert.match(cli, /readCoachingMinutes\(root, runId, jobs\)/);
+    assert.doesNotMatch(cli, /jobs = \[\]/);
 });
 
 test('the workflow runs the timing step in the report job, report only, before the verdict, with a read token', () => {

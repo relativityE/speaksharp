@@ -42,8 +42,16 @@ function laneTiming({ jobs, minutes }) {
     return { schema: 'nightly-lane-timing/v1', lanes, coachingPeak: peak };
 }
 
-/** Every coaching leg's minutes, or null when any coaching disposition that exists lacks a readable list. */
-function readCoachingMinutes(root, runId) {
+/** The leg job that runs each coaching dispatch (nightly-job-gates.cjs LAYOUT). */
+const COACHING_JOB = Object.freeze({ J1: 'coaching-j1', 'J3.a': 'coaching-j3-a', 'J3.b': 'coaching-j3-b', J8: 'coaching-j8' });
+
+/**
+ * Every coaching leg's minutes, or null when the run's full send count cannot be established (Codex on f1d9bd1e: unknown is
+ * never zero). A leg adds zero only when it provably sent nothing: its disposition says it was never admitted (refused before
+ * any reservation or launch), or it has no disposition and the run's own job list shows its job never started. A leg that was
+ * admitted but did not prove its execution, a job that started and left no disposition, or no readable job list, is null.
+ */
+function readCoachingMinutes(root, runId, jobs) {
     const all = [];
     for (const id of COACHING) {
         const file = path.join(root, `nightly-coaching-${id}-${runId}-1`, id === 'J8' ? 'nightly-j8-disposition.json' : 'nightly-coaching-disposition.json');
@@ -52,8 +60,16 @@ function readCoachingMinutes(root, runId) {
             const st = fs.lstatSync(file);
             if (!st.isFile() || st.size > 8192) return null;
             d = JSON.parse(fs.readFileSync(file, 'utf8'));
-        } catch (e) { if (e?.code === 'ENOENT') continue; return null; }
-        if (d?.executed !== true) continue;
+        } catch (e) {
+            if (e?.code !== 'ENOENT' || !Array.isArray(jobs)) return null;
+            const started = jobs.some(j => j && legJobOf(j.name) === COACHING_JOB[id] && j.conclusion !== 'skipped' && Number.isFinite(ms(j.started_at)));
+            if (started) return null;
+            continue;
+        }
+        if (d?.executed !== true) {
+            if (d?.admitted === false && d?.executed === false) continue;
+            return null;
+        }
         if (!Array.isArray(d.coachingSentMinutes) || d.coachingSentMinutes.length > 32) return null;
         all.push(...d.coachingSentMinutes);
     }
@@ -70,4 +86,4 @@ function renderLaneTiming(t) {
     return lines.join('\n');
 }
 
-module.exports = { laneTiming, readCoachingMinutes, renderLaneTiming, legJobOf, GROUPS };
+module.exports = { laneTiming, readCoachingMinutes, renderLaneTiming, legJobOf, GROUPS, COACHING_JOB };
