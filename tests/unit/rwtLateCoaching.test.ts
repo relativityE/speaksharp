@@ -487,7 +487,7 @@ describe('wiring: J1 checks the save take inside the repeat\'s hold and writes t
     it('practiceAgainEvidence starts the side check after recording, holds the repeat only while it runs, and awaits it on every path', () => {
         const j = src('tests/live/helpers/rwtJourney.ts');
         const start = j.indexOf('const side = opts.holdRepeatPastSaveMinimum && opts.duringRepeatHold && ev.repeatRecordingAt');
-        const hold = j.indexOf('await holdThenStop(page, ev.repeatRecordingAt, () => checking)');
+        const hold = j.indexOf('await holdThenStop(page, ev.repeatRecordingAt, () => checking, opts.repeatHoldMaxMs)');
         const fin = j.indexOf('} finally {\n        await side;\n    }');
         expect([j.indexOf('ev.repeatRecordingAt = Date.now();') < start, start < hold, hold < fin]).toEqual([true, true, true]);
         expect(j.slice(start, hold)).not.toMatch(/await side/);

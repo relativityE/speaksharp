@@ -56,7 +56,7 @@ import {
     ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, LAPSE_MARGIN_MS, OCCUPIED_COPY, SLOT_DEADLINE_MS, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
     REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
-    requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
+    requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict, otherDeviceEntersAfterClose,
     type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleG0Trace, settleWithin, requestHandoffTarget, requestLogin,
     type G0PageKind, g0PageKind, g0UnansweredLeave,
 } from './helpers/rwtOneInstance';
@@ -1437,8 +1437,9 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const reopen = reviewReopenVerdict({ ...seen, savedId, savedDigest: saved.digest });
             receipt.row('the first browser\'s take reopens by id', reopen.status, reopen.detail, { listed: seen.listed, detailShown: seen.detailShown, reloadShown: seen.reloadShown });
 
-            // G4: A signs out through the product (its close of its own instance is the release); only then does B's Try again
-            // enter, and early enough that A's slot could not have lapsed by itself.
+            // G4: A signs out through the product (its close of its own instance is the release); only then does B enter, and
+            // early enough that A's slot could not have lapsed by itself. B enters by its Try again, or by its own 15 s re-check
+            // if that lands first. Hypothesis, not yet proven: in nightly 50909366995 the re-check won and the click timed out.
             const closedFrom = Date.now();
             const logoutsBefore = rpcA.logouts.length;
             const keptPriorLogin = await keepPriorLogin(tabA);
@@ -1446,7 +1447,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             await tabA.waitForTimeout(2_000);
             await rpcA.settle();
             watch.setPage(deviceB);
-            await deviceB.getByTestId(ADMISSION_TEST_ID).getByRole('button', { name: 'Try again' }).click({ timeout: 15_000 });
+            const entryPath = await otherDeviceEntersAfterClose(deviceB.getByTestId(ADMISSION_TEST_ID));
             const admitted = await deviceB.getByTestId(ADMISSION_TEST_ID).waitFor({ state: 'detached', timeout: 30_000 }).then(() => true, () => false);
             await rpcB.settle();
             const g4 = admittedAfterCloseVerdict({
@@ -1456,7 +1457,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
                 opens: rpcB.opens.filter((r) => r.state !== 'observed' || r.at >= retryAt),
                 admitted,
             });
-            receipt.row('the other device enters only after the first browser\'s close is confirmed', g4.status, g4.detail, { ...g4.evidence });
+            receipt.row('the other device enters only after the first browser\'s close is confirmed', g4.status, g4.detail, { ...g4.evidence, entryPath });
 
             // G4c: A's sign-out revoked its login on the server, not only its app slot. Reported on its own.
             const logouts = rpcA.logouts.slice(logoutsBefore);
