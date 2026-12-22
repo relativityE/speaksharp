@@ -16,7 +16,15 @@ const MAX_SENT=32;
  * was written (Codex on 02f23b4c: in-flight sends count too). Null (unavailable, never an undercount) unless every suite has
  * exactly one readable budget row whose two timelines together account for exactly its `browserRequests`.
  */
+/**
+ * Codex on c289412f: the receipts that own a scenario's `coaching request budget` row. A dispatch can bind a receipt that writes no
+ * budget row (J1's `returning-signout-j1d` shares J1's scenario budget, which its Open Mic receipt records once), so the send
+ * minutes are read only from these. A dispatch that binds none of them has no readable send minutes (null, never zero).
+ */
+const BUDGET_SUITES=Object.freeze(['open-mic-first-session','focus-points-session','focus-points-partial','feedback-association-boundaries-j8']);
+const budgetSuites=suites=>suites.filter(s=>BUDGET_SUITES.includes(s));
 function sentMinutes(files,suites){
+    if(suites.length===0)return null;
     const out=[];
     for(const suite of suites){
         let receipt;
@@ -90,10 +98,10 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // #10: the J8 parent runner's fixed reason labels for each non-PASS leg (closed set only; never verdict-changing).
         const legReasons=Object.fromEntries([...score.legs].map(([id,row])=>[id,J8_REASON_CODES.filter(c=>
             Array.isArray(row.labels)&&row.labels.includes(c))]).filter(([,labels])=>labels.length>0));
-        // Layout A (PO 12-22): when each coaching request was sent, as whole UTC epoch minutes only, read from each suite's one
+        // Layout A (PO 12-22): when each coaching request was sent, as whole UTC epoch minutes only, read from each budget-owning suite's one
         // `coaching request budget` row (exchangeTimeline field 3, sentAt epoch ms). Report-only: the nightly report's lane
         // timing step computes the run's coaching peak per minute from it. Never verdict-changing.
-        const coachingSentMinutes=sentMinutes(settled,Object.keys(expected.suites));
+        const coachingSentMinutes=sentMinutes(settled,budgetSuites(Object.keys(expected.suites)));
         const j8Diagnostic=dispatch==='J8'?projectTelemetryEnvelope(launched.j8Diagnostic,{runId:reservation.runId,attempt:1,release:servedSha}):null;
         return {admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),
             qualification:'nightly-only',stop:score.stop!==null,executedLegs,
@@ -104,4 +112,4 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
                 telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};
     } catch {return {...deny('coaching-hosted-runtime-unreadable'),admitted:reserved,stop:reserved};}
 }
-module.exports={runHostedCoaching,sentMinutes};
+module.exports={runHostedCoaching,sentMinutes,budgetSuites,BUDGET_SUITES};

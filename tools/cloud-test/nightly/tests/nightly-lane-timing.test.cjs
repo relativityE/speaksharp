@@ -6,7 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { laneTiming, readCoachingMinutes, renderLaneTiming, legJobOf } = require('../nightly-lane-timing.cjs');
-const { sentMinutes } = require('../hosted-coaching-entry.cjs');
+const { sentMinutes, budgetSuites, BUDGET_SUITES } = require('../hosted-coaching-entry.cjs');
+const { DISPATCHES } = require('../regression-sequence.cjs');
 
 const at = (m) => new Date(Date.UTC(2026, 11, 22, 3, 0) + m * 60000).toISOString().replace('.000Z', 'Z');
 const job = (name, from, to, conclusion = 'success') => ({ name, conclusion, started_at: at(from), completed_at: at(to) });
@@ -73,6 +74,31 @@ test('sent minutes come only from each suite\'s one budget row; anything malform
         assert.equal(sentMinutes(new Map([['s.receipt.json', JSON.stringify({ rows: [{ step: 'coaching request budget',
             evidence: { exchangeTimeline: rec(t0), inFlightTimeline: '', browserRequests } }] })]]), ['s']), null);
     }
+});
+
+// Codex on c289412f: J1 also binds the J1.d receipt, which writes no budget row (it shares J1's scenario budget). Its send
+// minutes come from the one budget-owning receipt of each coaching dispatch, never from a receipt without a budget row.
+test('send minutes are read only from the receipt that owns the dispatch budget', () => {
+    const t0 = Date.UTC(2026, 11, 22, 3, 0);
+    const rec = (sentAt) => ['answered', 200, sentAt, sentAt + 900, 900, 'a', 'b', 1].join('|');
+    const budget = JSON.stringify({ rows: [{ step: 'coaching request budget', verdict: 'PASS',
+        evidence: { exchangeTimeline: rec(t0), inFlightTimeline: '', browserRequests: 1 } }] });
+    const j1 = DISPATCHES.find((d) => d.id === 'J1');
+    assert.deepEqual(budgetSuites(Object.keys(j1.suites)), ['open-mic-first-session']);
+    const files = new Map([['open-mic-first-session.receipt.json', budget],
+        ['returning-signout-j1d.receipt.json', JSON.stringify({ rows: [{ step: 'J1.d:history preserved', verdict: 'PASS' }] })]]);
+    assert.deepEqual(sentMinutes(files, budgetSuites(Object.keys(j1.suites))), [Math.floor(t0 / 60000)]);
+    // Control: counting the J1.d receipt as a budget owner is what made J1's minutes unavailable.
+    assert.equal(sentMinutes(files, Object.keys(j1.suites)), null);
+    // Every coaching dispatch binds exactly one budget-owning receipt; a dispatch that binds none publishes none, never zero.
+    for (const id of ['J1', 'J3.a', 'J3.b', 'J8']) {
+        const d = DISPATCHES.find((x) => x.id === id);
+        assert.equal(budgetSuites(Object.keys(d.suites)).length, 1, id);
+    }
+    assert.ok(BUDGET_SUITES.every((s) => DISPATCHES.some((d) => Object.hasOwn(d.suites ?? {}, s))));
+    assert.equal(sentMinutes(files, budgetSuites(['returning-signout-j1d'])), null);
+    // The budget-owning receipt is still strict: no budget row there is still unavailable.
+    assert.equal(sentMinutes(new Map([['open-mic-first-session.receipt.json', '{"rows":[]}']]), ['open-mic-first-session']), null);
 });
 
 test('reads every executed coaching disposition; a malformed one makes the peak unavailable', () => {
