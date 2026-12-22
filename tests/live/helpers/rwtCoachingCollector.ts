@@ -747,6 +747,33 @@ export function inFlightTimeline(open: readonly { sent: CoachingExchange['sent']
         n(o.sent.clientAttempt)].join('|')).join(';');
 }
 
+/**
+ * Layout A (PO 12-22 00:33Z; Sam's go 01:22Z): with the lanes side by side, a Gemini failure can move a request to Claude
+ * through the product's Auto fallback on a leg that has no Claude grant (seen once on J3.a in run 50909366995). This guard
+ * fails such a scenario closed, with a closed reason code, instead of letting an ungranted Claude answer pass.
+ *  - `pin`: the leg's reviewed Claude grant (`RWT_CLAUDE_GRANT`, J1.b / J3.b). Its cap is the scenario's own budget.
+ *  - `fallback`: the leg's reviewed Claude fallback grant (`RWT_CLAUDE_FALLBACK_GRANT`, J3.a). Gemini stays first; a Claude
+ *    fallback answer passes only under this grant, capped at CLAUDE_FALLBACK_CAP, equal to J3.b's Claude cap.
+ *  - none: any exchange the Edge reports as answered by Claude fails the budget row.
+ * Only the Edge's own `diagnostics.provider` counts; a grant value is never written to the receipt.
+ */
+export const CLAUDE_PROVIDER_ID = 'anthropic_claude';
+/** Equal to J3.b's Claude cap (its reviewed coaching budget, DISPATCHES in tools/cloud-test/nightly/regression-sequence.cjs). */
+export const CLAUDE_FALLBACK_CAP = 4;
+const GRANT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export type ClaudeGrantKind = 'pin' | 'fallback' | 'none';
+export type ClaudeGuardReason = 'claude-answer-without-grant' | 'claude-answers-over-cap';
+export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximum: number, env: NodeJS.ProcessEnv = process.env):
+    { claudeAnswers: number; grant: ClaudeGrantKind; cap: number; reason: ClaudeGuardReason | null } {
+    const valid = (v: string | undefined) => GRANT_UUID.test((v ?? '').trim().toLowerCase());
+    const grant: ClaudeGrantKind = valid(env.RWT_CLAUDE_GRANT) ? 'pin' : valid(env.RWT_CLAUDE_FALLBACK_GRANT) ? 'fallback' : 'none';
+    const cap = grant === 'pin' ? maximum : grant === 'fallback' ? CLAUDE_FALLBACK_CAP : 0;
+    const claudeAnswers = exchanges.filter((e) => e.diagnostics?.provider === CLAUDE_PROVIDER_ID).length;
+    const reason: ClaudeGuardReason | null = claudeAnswers === 0 ? null
+        : grant === 'none' ? 'claude-answer-without-grant' : claudeAnswers > cap ? 'claude-answers-over-cap' : null;
+    return { claudeAnswers, grant, cap, reason };
+}
+
 export function coachingRequestBudgetRow(
     receipt: ReceiptLike,
     tap: { sentCount: number; readinessSentCount?: number; readiness204Count?: number; exchanges: readonly CoachingExchange[]; inFlight?: () => { sent: CoachingExchange['sent']; sentAt: number | null; ageMs: number | null; status: number | null }[] },
@@ -767,7 +794,8 @@ export function coachingRequestBudgetRow(
         || maxProviderAttemptsForOneRequest > EDGE_MAX_PROVIDER_ATTEMPTS || perSession.some((n) => n > 1);
     const unprovable = !exceeded && (budget.sessionIdsVerified === false
         || malformed > 0 || readable.length !== tap.sentCount || answered.length !== tap.sentCount);
-    const verdict: Verdict = exceeded ? 'FAIL' : unprovable ? 'HOLD' : 'PASS';
+    const claude = claudeAnswerGuard(tap.exchanges, budget.maximum);
+    const verdict: Verdict = exceeded || claude.reason ? 'FAIL' : unprovable ? 'HOLD' : 'PASS';
     // #1474 (Sam 6242612760): how each unproven exchange ended, as observed after settling every sent request.
     const outcomeCount = (o: CoachingExchange['outcome']) => tap.exchanges.filter((e) => e.outcome === o).length;
     const unansweredAtBound = outcomeCount('unanswered');
@@ -789,7 +817,11 @@ export function coachingRequestBudgetRow(
                 : 'a sent coaching request has no readable Edge diagnostics, so provider invocations are unproven';
     receipt.row('coaching request budget', verdict,
         verdict === 'PASS' ? `the whole scenario sent at most ${budget.maximum} coaching request(s); the Edge reported at most ${providerAttemptAllowance} provider attempt(s) in all and at most ${EDGE_MAX_PROVIDER_ATTEMPTS} for any one request`
-            : verdict === 'FAIL' ? 'the scenario exceeded its coaching request budget, its provider-attempt allowance or the per-request provider-attempt cap, or a take was requested twice'
+            : verdict === 'FAIL' ? (claude.reason === 'claude-answer-without-grant'
+                ? 'claude-answer-without-grant: Claude answered coaching on a leg that has no reviewed Claude grant'
+                : claude.reason === 'claude-answers-over-cap'
+                    ? `claude-answers-over-cap: Claude answered ${claude.claudeAnswers} coaching request(s), over this leg's grant cap of ${claude.cap}`
+                    : 'the scenario exceeded its coaching request budget, its provider-attempt allowance or the per-request provider-attempt cap, or a take was requested twice')
                 : holdReason,
         {
             maximum: budget.maximum, browserRequests: tap.sentCount, answered: answered.length,
@@ -798,6 +830,7 @@ export function coachingRequestBudgetRow(
             providerAttemptAllowance, perRequestProviderAttemptCap: EDGE_MAX_PROVIDER_ATTEMPTS, maxProviderAttemptsForOneRequest,
             maxRequestsForOneTake: perSession.length > 0 ? Math.max(...perSession) : 0,
             unansweredAtBound, bodyPendingAtBound, failedInBrowser, inFlightAtEnd,
+            claudeAnswers: claude.claudeAnswers, claudeGrant: claude.grant, claudeCap: claude.cap, claudeReason: claude.reason ?? 'none',
             // #1593 (Sam case-1 diagnosis): per-exchange, content-free correlation and timing, so each browser exchange can be
             // bound to the Edge's own diagnostic (which records the same SHA-256 of the request and attempt ids) instead of
             // inferred from order. Ids are hashed; no session id, text or token is published. Receipt evidence is scalar,

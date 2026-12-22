@@ -151,18 +151,23 @@ function bindingFailureKind(e, detail) {
 // J6 (run 50514741032): which of G0's own bounded waits ran out, on its HOLD only (rwtOneInstance.ts G0Wait).
 const G0_WAITS = new Set(['g0-body-timeout', 'g0-settle-timeout', 'g0-page-read-timeout']);
 
+const CLAUDE_GUARD_KINDS = new Set(['claude-answer-without-grant', 'claude-answers-over-cap']);
 function observedFailureKind(row, raw) {
     if (row.verdict === 'HOLD' && row.step === G0_ROW) {
         const held = raw.filter(x => x?.step === row.step);
         return held.length === 1 && held[0].verdict === 'HOLD' && G0_WAITS.has(held[0].evidence?.g0Wait) ? held[0].evidence.g0Wait : null;
     }
-    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', G0_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', 'coaching request budget', G0_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
     // J6 G0 (Sam, 12-18): only the helper's fixed refusal class (rwtOneInstance.ts g0RefusalKind); its trace is never copied.
     if (row.step === G0_ROW) return G0_REFUSAL_KINDS.has(e?.g0RefusalKind) ? e.g0RefusalKind : null;
     if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
+    // Layout A (PO 12-22): the budget row's closed Claude guard code (rwtCoachingCollector.ts claudeAnswerGuard), only under
+    // the exact sentence prefix its producer writes for that code; the row's other FAIL causes publish no kind.
+    if (row.step === 'coaching request budget') return CLAUDE_GUARD_KINDS.has(e?.claudeReason)
+        && String(matches[0].detail ?? '').startsWith(`${e.claudeReason}: `) ? e.claudeReason : null;
     if (DIFFERS_ROWS.has(row.step)) return DIFFERS_SENTENCE_KINDS.get(matches[0].detail) ?? null;
     if (row.step === 'telemetry decodable') {
         const counts = [e?.events, e?.undecodable, e?.blindBeacons];
