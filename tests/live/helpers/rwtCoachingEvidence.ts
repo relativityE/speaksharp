@@ -61,7 +61,8 @@ const FIXTURES = (JSON.parse(readFileSync(
  */
 export const RWT_REPEAT_FIXTURE_FOR: Readonly<Record<string, string>> = Object.freeze({
   focus_points_partial_tts: 'focus_points_partial_repeat_tts',
-  open_mic_tts: 'open_mic_repeat_tts',
+  // PO 2026-12-22 (J1.b pace proof): J1's repeat C now plays the ~0.85x slower copy of the filler-free repeat.
+  open_mic_tts: 'open_mic_repeat_slow_tts',
 });
 /** The fixture the repeat take must name: the first take's own, or its pinned repeat recording. */
 export function expectedRepeatFixtureName(firstFixtureName: string): string {

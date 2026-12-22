@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     COMPLETION_RPC_PATH, coachableFillerTotal, coachingNamesFillers, observeCompletions, observeRetention, retentionSuccessionVerdict,
-    scriptedChangeVerdict, type CompletionExchange, type RetentionObservation,
+    paceChangeVerdict, savedEndingHeard, scriptedChangeVerdict, type CompletionExchange, type RetentionObservation,
 } from '../live/helpers/rwtRetentionSuccession';
 import { armRepeatMicSource, disarmRepeatMicSource, repeatAudioOf } from '../live/helpers/rwtRepeatMicSource';
 import { fileURLToPath } from 'node:url';
@@ -177,5 +177,77 @@ describe('arm/disarm in the live document (offline fake page; the browser body i
     it('disarm on a page that cannot evaluate reports null (unknown), never a served count', async () => {
         const page = { evaluate: async () => { throw new Error('closed'); }, unroute: async () => undefined };
         expect(await disarmRepeatMicSource(page as never)).toBeNull();
+    });
+});
+
+describe('paceChangeVerdict (J1.b, PO 2026-12-22): fast baseline B, then an in-band repeat C', () => {
+    const pairB = { well: 'You kept a clear structure.', next: 'Slow toward 150 words per minute.' };
+    const pairC = { well: 'Your pace stayed in range.', next: 'Keep this pace next time.' };
+    const ok = {
+        baselineAudio: 'fixture' as const, repeatAudio: 'fixture' as const,
+        baseline: { id: B, wpm: 186, actionCode: 'SLOW_DOWN' }, repeat: { id: C, wpm: 141, actionCode: 'MAINTAIN' },
+        baselinePair: pairB, repeatPair: pairC, repeatEndingSaved: true as boolean | null,
+    };
+    it('PASS only: distinct takes, both fixtures heard, B fast with SLOW_DOWN, C in band with MAINTAIN, pairs bound and different', () => {
+        expect(paceChangeVerdict(ok)).toEqual({ verdict: 'PASS', reason: 'pace-change-proven' });
+        expect(paceChangeVerdict({ ...ok, repeat: { id: C, wpm: 150, actionCode: 'MAINTAIN' } }).verdict).toBe('PASS');
+        expect(paceChangeVerdict({ ...ok, repeat: { id: C, wpm: 130, actionCode: 'MAINTAIN' } }).verdict).toBe('PASS');
+    });
+    it('negative control: the reverse direction (in band, then too fast: the user got worse) never PASSes', () => {
+        const reverse = { ...ok, baseline: { id: B, wpm: 141, actionCode: 'MAINTAIN' }, repeat: { id: C, wpm: 186, actionCode: 'SLOW_DOWN' } };
+        expect(paceChangeVerdict(reverse)).toEqual({ verdict: 'HOLD', reason: 'baseline-not-fast' });
+    });
+    it('HOLD: a repeat outside 130-150 (still fast, or overcorrected slow)', () => {
+        expect(paceChangeVerdict({ ...ok, repeat: { id: C, wpm: 162, actionCode: 'SLOW_DOWN' } }).reason).toBe('repeat-not-in-band');
+        expect(paceChangeVerdict({ ...ok, repeat: { id: C, wpm: 120, actionCode: 'SPEED_UP' } }).reason).toBe('repeat-not-in-band');
+    });
+    it('FAIL: a saved action that contradicts its own saved pace (the product rule), on either take', () => {
+        expect(paceChangeVerdict({ ...ok, baseline: { id: B, wpm: 186, actionCode: 'MAINTAIN' } })).toEqual({ verdict: 'FAIL', reason: 'baseline-action-contradicts-pace' });
+        expect(paceChangeVerdict({ ...ok, repeat: { id: C, wpm: 141, actionCode: 'SLOW_DOWN' } })).toEqual({ verdict: 'FAIL', reason: 'repeat-action-contradicts-pace' });
+    });
+    it('HOLD: no pace-scored action (too little speech, or unread)', () => {
+        expect(paceChangeVerdict({ ...ok, baseline: { id: B, wpm: 186, actionCode: 'RECORD_BASELINE' } }).reason).toBe('baseline-action-not-pace-scored');
+        expect(paceChangeVerdict({ ...ok, repeat: { id: C, wpm: 141, actionCode: null } }).reason).toBe('repeat-action-not-pace-scored');
+    });
+    it('HOLD: identical coaching on both takes, or a pair not bound to its own take', () => {
+        expect(paceChangeVerdict({ ...ok, repeatPair: { well: ` ${pairB.well}`, next: pairB.next } }).reason).toBe('pairs-identical');
+        expect(paceChangeVerdict({ ...ok, baselinePair: null }).reason).toBe('pairs-unbound');
+        expect(paceChangeVerdict({ ...ok, repeatPair: null }).reason).toBe('pairs-unbound');
+    });
+    it('HOLD: B unread (already expired) or C unread; the same session for both takes', () => {
+        expect(paceChangeVerdict({ ...ok, baseline: null }).reason).toBe('baseline-unread');
+        expect(paceChangeVerdict({ ...ok, repeat: null }).reason).toBe('repeat-unread');
+        expect(paceChangeVerdict({ ...ok, repeat: { ...ok.repeat, id: B } }).reason).toBe('takes-not-distinct');
+    });
+    it('HOLD: device, mixed, none or unknown audio on either take; an unmeasured pace', () => {
+        expect(paceChangeVerdict({ ...ok, baselineAudio: 'device' }).reason).toBe('baseline-audio-device');
+        expect(paceChangeVerdict({ ...ok, baselineAudio: 'unknown' }).reason).toBe('baseline-audio-unknown');
+        expect(paceChangeVerdict({ ...ok, repeatAudio: 'mixed' }).reason).toBe('repeat-audio-mixed');
+        expect(paceChangeVerdict({ ...ok, repeatAudio: 'none' }).reason).toBe('repeat-audio-none');
+        expect(paceChangeVerdict({ ...ok, baseline: { id: B, wpm: null, actionCode: 'SLOW_DOWN' } }).reason).toBe('pace-unread');
+        expect(paceChangeVerdict({ ...ok, repeat: { id: C, wpm: 0, actionCode: 'MAINTAIN' } }).reason).toBe('pace-unread');
+    });
+});
+
+describe('J1.b pace proof: the repeat\'s whole clip was saved (PO 2026-12-22, C-only 60 s window)', () => {
+    const spoken = 'Everyone should know what comes next and who can help.';
+    it('HOLD in the verdict when C\'s saved ending is missing or unread', () => {
+        const base = {
+            baselineAudio: 'fixture' as const, repeatAudio: 'fixture' as const,
+            baseline: { id: B, wpm: 186, actionCode: 'SLOW_DOWN' }, repeat: { id: C, wpm: 141, actionCode: 'MAINTAIN' },
+            baselinePair: { well: 'a', next: 'b' }, repeatPair: { well: 'c', next: 'd' },
+        };
+        expect(paceChangeVerdict({ ...base, repeatEndingSaved: false }).reason).toBe('repeat-ending-not-saved');
+        expect(paceChangeVerdict({ ...base, repeatEndingSaved: null }).reason).toBe('repeat-ending-unread');
+    });
+    it('true only when the last fixture words are the last saved words (case, punctuation and a little slack ignored)', () => {
+        expect(savedEndingHeard('... and who can help', spoken)).toBe(true);
+        expect(savedEndingHeard('...and WHO can help. Okay', spoken)).toBe(true);
+    });
+    it('NEGATIVE: a clip cut before its end, the ending far from the end, or an unread transcript is never true', () => {
+        expect(savedEndingHeard('everyone should know what comes next and', spoken)).toBe(false);
+        expect(savedEndingHeard('who can help and then many more words were spoken here', spoken)).toBe(false);
+        expect(savedEndingHeard(null, spoken)).toBeNull();
+        expect(savedEndingHeard('who can help', 'help')).toBeNull();
     });
 });

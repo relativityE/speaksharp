@@ -170,3 +170,65 @@ export function scriptedChangeVerdict(i: {
     if (i.firstNamesFillers !== true) return { verdict: 'HOLD', reason: 'first-coaching-not-on-fillers' };
     return { verdict: 'PASS', reason: 'scripted-change-proven' };
 }
+
+/** One saved take's pace evidence, read owner-bound by id and user: the saved wpm and the saved next action's code. */
+export interface SavedPace { id: string; wpm: number | null; actionCode: string | null }
+type AudioSource = 'fixture' | 'device' | 'mixed' | 'none' | 'unknown';
+
+/**
+ * J1.b pace proof (PO 2026-12-22, replaces the scripted filler change): the user acted on pace coaching and improved.
+ * B (the save take) heard the pinned fast fixture and saved a pace above 150 wpm with SLOW_DOWN; C (the repeat) heard the
+ * pinned slower fixture and saved 130–150 wpm with MAINTAIN; both coaching pairs are bound to their own takes and differ.
+ * Direction matters: an in-band baseline followed by a fast repeat (the user got worse) never PASSes (`baseline-not-fast`).
+ * A saved action that contradicts its own saved pace is a product FAIL; anything unproven is HOLD, never PASS.
+ */
+export function paceChangeVerdict(i: {
+    baselineAudio: AudioSource; repeatAudio: AudioSource;
+    baseline: SavedPace | null; repeat: SavedPace | null;
+    baselinePair: { well: string; next: string } | null; repeatPair: { well: string; next: string } | null;
+    /** PO 2026-12-22: C's saved transcript ends with its clip's own last words (the whole clip was heard); null = unread. */
+    repeatEndingSaved: boolean | null;
+}): { verdict: 'PASS' | 'FAIL' | 'HOLD'; reason: string } {
+    const hold = (reason: string) => ({ verdict: 'HOLD' as const, reason });
+    const fail = (reason: string) => ({ verdict: 'FAIL' as const, reason });
+    // Literal codes only (one per source and side), so a reviewed reader can publish them.
+    const BASELINE_AUDIO = { device: 'baseline-audio-device', mixed: 'baseline-audio-mixed', none: 'baseline-audio-none', unknown: 'baseline-audio-unknown' } as const;
+    const REPEAT_AUDIO = { device: 'repeat-audio-device', mixed: 'repeat-audio-mixed', none: 'repeat-audio-none', unknown: 'repeat-audio-unknown' } as const;
+    if (!i.baseline || !i.repeat) return hold(!i.baseline ? 'baseline-unread' : 'repeat-unread');
+    if (i.baseline.id === i.repeat.id) return hold('takes-not-distinct');
+    if (i.baselineAudio !== 'fixture') return hold(BASELINE_AUDIO[i.baselineAudio]);
+    if (i.repeatAudio !== 'fixture') return hold(REPEAT_AUDIO[i.repeatAudio]);
+    const measured = (w: number | null): w is number => typeof w === 'number' && Number.isFinite(w) && w > 0;
+    if (!measured(i.baseline.wpm) || !measured(i.repeat.wpm)) return hold('pace-unread');
+    const actionFor = (wpm: number) => (wpm > 150 ? 'SLOW_DOWN' : wpm < 130 ? 'SPEED_UP' : 'MAINTAIN');
+    // The product's own rule (pacePracticeFor): a saved action other than the one its saved pace calls for is a defect.
+    // RECORD_BASELINE (too little reliable speech) and an unread action are not contradictions: HOLD.
+    for (const [side, take] of [['baseline', i.baseline], ['repeat', i.repeat]] as const) {
+        if (take.actionCode === null || take.actionCode === 'RECORD_BASELINE') return hold(`${side}-action-not-pace-scored`);
+        if (take.actionCode !== actionFor(take.wpm as number)) return fail(`${side}-action-contradicts-pace`);
+    }
+    if (i.repeatEndingSaved !== true) return hold(i.repeatEndingSaved === null ? 'repeat-ending-unread' : 'repeat-ending-not-saved');
+    if (!(i.baseline.wpm > 150)) return hold('baseline-not-fast');
+    if (i.repeat.wpm < 130 || i.repeat.wpm > 150) return hold('repeat-not-in-band');
+    if (!i.baselinePair || !i.repeatPair) return hold('pairs-unbound');
+    const same = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b.trim().replace(/\s+/g, ' ');
+    if (same(i.baselinePair.well, i.repeatPair.well) && same(i.baselinePair.next, i.repeatPair.next)) return hold('pairs-identical');
+    return { verdict: 'PASS', reason: 'pace-change-proven' };
+}
+
+/**
+ * PO 2026-12-22: whether a saved transcript ends with the clip's own last words, i.e. the whole pinned clip was heard and saved.
+ * Words only (case and punctuation ignored); the last `n` fixture words must be the last words saved, allowing up to `slack`
+ * trailing recognised words after them. A boolean only: the transcript text never leaves memory.
+ */
+export function savedEndingHeard(transcript: string | null, spokenText: string, n = 3, slack = 2): boolean | null {
+    if (typeof transcript !== 'string') return null;
+    const words = (t: string) => t.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+    const end = words(spokenText).slice(-n);
+    const saved = words(transcript);
+    if (end.length < n) return null;
+    for (let at = Math.max(0, saved.length - n - slack); at + n <= saved.length; at += 1) {
+        if (end.every((w, k) => saved[at + k] === w)) return true;
+    }
+    return false;
+}

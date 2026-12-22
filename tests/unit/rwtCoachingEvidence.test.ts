@@ -86,11 +86,11 @@ const take = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingT
     renderedSuggestions: { ...phrase },
   });
 };
-/** J1's Practice-again take plays its own pinned Open Mic repeat recording (#2262). */
+/** J1's Practice-again take plays its own pinned Open Mic repeat recording (#2262; the ~0.85x slower copy since PO 2026-12-22). */
 const repeat = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingTakeEvidence => {
   const value = take(suffix, source);
-  value.fixtureName = 'open_mic_repeat_tts';
-  value.fixtureSha256 = manifest.fixtures.open_mic_repeat_tts.sha256;
+  value.fixtureName = 'open_mic_repeat_slow_tts';
+  value.fixtureSha256 = manifest.fixtures.open_mic_repeat_slow_tts.sha256;
   value.runOwnedBinding.fixtureSha256 = value.fixtureSha256;
   return value;
 };
@@ -202,8 +202,8 @@ describe('RWT restricted synthetic coaching evidence', () => {
   it('binds the J1 repeat take to its own pinned Open Mic repeat recording, and still refuses other pairings', () => {
     const release = 'a'.repeat(40);
     const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: release, firstTake: take('1'), repeatTake: repeat('2') });
-    expect(artifact).toMatchObject({ repeatFixture: { name: 'open_mic_repeat_tts', sha256: manifest.fixtures.open_mic_repeat_tts.sha256 } });
-    expect(artifact.repeatTake.fixtureName).toBe('open_mic_repeat_tts');
+    expect(artifact).toMatchObject({ repeatFixture: { name: 'open_mic_repeat_slow_tts', sha256: manifest.fixtures.open_mic_repeat_slow_tts.sha256 } });
+    expect(artifact.repeatTake.fixtureName).toBe('open_mic_repeat_slow_tts');
     // The first recording replayed as the repeat (the pairing #2262 replaced) is a wrong repeat fixture.
     expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: release, firstTake: take('1'), repeatTake: take('2') }))
       .toThrow(/first and repeat take identities are inconsistent/);

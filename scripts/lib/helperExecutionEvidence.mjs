@@ -373,7 +373,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J1.b D2 (PO 2026-12-20): retention succession, the scripted-change precondition and the repeat's audio source.
   helperFile:'tests/live/helpers/rwtRetentionSuccession.ts',testFile:'tests/unit/rwtRetentionSuccession.test.ts',
-  callables:["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict"],
+  callables:["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict","paceChangeVerdict","savedEndingHeard"],
 }, {
   helperFile:'tests/live/helpers/rwtRepeatMicSource.ts',testFile:'tests/unit/rwtRetentionSuccession.test.ts',
   callables:["armRepeatMicSource","disarmRepeatMicSource","repeatAudioOf"],
