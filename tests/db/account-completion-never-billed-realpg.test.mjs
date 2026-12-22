@@ -420,7 +420,8 @@ test('never-billed deletion: native two-session serialization of payments, billi
         sql(`SELECT count(*) FROM account_completion_executions WHERE user_id='${a.user}'`),
         sql(`SELECT phase FROM account_closure_attempts WHERE user_id='${a.user}'`),
         sql(`SELECT coalesce(string_agg(phase,','),'none') FROM account_billing_fences WHERE user_id='${a.user}'`),
-        sql(`SELECT count(*) FROM account_completion_stages`),
+        // This account's stage rows only: the cluster is shared with the earlier cases, whose stage history remains.
+        sql(`SELECT count(*) FROM account_completion_stages WHERE execution_id='${e}' OR execution_id IN (SELECT execution_id FROM account_completion_executions WHERE user_id='${a.user}')`),
         sql(`SELECT count(*) FROM account_completion_coverage WHERE request_id='${a.request}' AND consumed_at IS NULL`)].join('|');
       // A live worker still owns its window.
       assert.deepEqual(release(), {outcome: 'refused', reason: 'execution_live'});
