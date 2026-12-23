@@ -18,9 +18,10 @@ const destruction = () => ({ schema: DESTROYED_SCHEMA, destroyed: true, project:
 const ref = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex');
 const account = (leg: string, route: string, id: string, over: Record<string, unknown> = {}) => ({ leg, route, accountRef: ref(id),
   closurePhase: 'completed', authUserAbsent: true, residueVerified: true, fallbackCleanup: 'NOT_RUN',
-  entryReached: true, verificationObserved: true, terminalUi: 'deleted', signInRefused: true, retainedData: 'PASS', retainedGaps: [], ...over });
+  entryReached: true, verificationObserved: true, terminalUi: 'deleted', signInRefused: true, retainedData: 'PASS', retainedGaps: [],
+  ...(leg === 'J7.d' ? { resignup: 'PASS', resignupPath: 'admin_create', resignupReasons: [] } : { resignup: 'NOT_RUN', resignupPath: 'none', resignupReasons: [] }), ...over });
 const receipt = (accounts = [account('J1.f', 'trial_wall', 'u1'), account('J7.d', 'account_page', 'u2')], over = {}) => ({
-  schema: 'account-deletion-local/v2', testedRelease: RELEASE, stackRun: PROJECT, stripeMode: 'test', accounts, ...over });
+  schema: 'account-deletion-local/v3', testedRelease: RELEASE, stackRun: PROJECT, stripeMode: 'test', accounts, ...over });
 const CLEAN = { journeys: 'success', stackStopped: 'success', stackDestroyed: 'success', stripeClean: 'success' };
 const expected = (over = {}) => ({ release: RELEASE, stackRun: PROJECT, destruction: destruction(), identity, ...over });
 const score = (r: unknown, checks = CLEAN, exp = expected()) => finaliseDeletionReceipt(r, checks, exp);
@@ -96,7 +97,7 @@ test('cleanup missing or failed fails both legs', () => {
 test('wrong release, wrong stack, live Stripe or a malformed receipt fails both legs', () => {
   for (const r of [receipt(undefined, { testedRelease: 'b'.repeat(40) }), receipt(undefined, { stackRun: 'billing-local-stack-123456-2' }),
     receipt(undefined, { stripeMode: 'live' }), receipt(undefined, { schema: 'billing-user-journey/v1' }),
-    receipt(undefined, { schema: 'account-deletion-local/v1' }),
+    receipt(undefined, { schema: 'account-deletion-local/v2' }),
     { ...receipt(), extra: true }, null, [], 'PASSED']) {
     assert.equal(score(r).result, 'NOT_PROVEN');
   }

@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { destructionDefects } from './localStackReceipt.mjs';
 import { PROJECT_PATTERN } from './localStackResources.mjs';
 
-export const DELETION_RECEIPT_SCHEMA = 'account-deletion-local/v2';
+export const DELETION_RECEIPT_SCHEMA = 'account-deletion-local/v3';
 /** Each leg is its own account, reached from its own entry route. */
 export const DELETION_LEGS = Object.freeze({ 'J1.f': 'trial_wall', 'J7.d': 'account_page' });
 export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stackRun', 'stripeMode', 'testedRelease']);
@@ -32,9 +32,18 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  * - signInRefused: a real password sign-in with the account's own credentials was refused by Auth after deletion;
  * - retainedData: 'PASS' only when every record type still tied to the user is one the policy allows ('GAP' names a type the
  *   policy does not, 'FAIL' a broken promise, 'UNREAD' an unreadable count); retainedGaps lists the GAP types by name.
+ * And, for J7.d only, the re-signup check (accountDeletionJourney.ts reuseVerdict), scored here and not only in the spec:
+ * - resignup: 'PASS' is required ('FAIL' a broken promise, 'HOLD'/'NOT_RUN' unproven); resignupReasons are its fixed words;
+ * - resignupPath: how the second account was made. 'admin_create' proves what the signup trigger writes, not the person's
+ *   own signup form, and the combined receipt says which one this run proved (resignupProof).
+ * J1.f must carry 'NOT_RUN', 'none' and no reasons.
  */
 export const DELETION_ACCOUNT_KEYS = Object.freeze(['accountRef', 'authUserAbsent', 'closurePhase', 'entryReached', 'fallbackCleanup', 'leg',
-  'residueVerified', 'retainedData', 'retainedGaps', 'route', 'signInRefused', 'terminalUi', 'verificationObserved']);
+  'residueVerified', 'resignup', 'resignupPath', 'resignupReasons', 'retainedData', 'retainedGaps', 'route', 'signInRefused', 'terminalUi',
+  'verificationObserved']);
+/** The leg that must re-sign-up the deleted address (Sam's re-signup check); every other leg must not have run it. */
+export const RESIGNUP_LEG = 'J7.d';
+export const RESIGNUP_PATHS = Object.freeze(['admin_create', 'user_signup']);
 const RETAINED_DEFECT = Object.freeze({ GAP: 'retained_data_gap', FAIL: 'retained_data_violation' });
 const SHA = /^[0-9a-f]{40}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -60,6 +69,16 @@ function accountDefects(account, leg) {
   if (!Array.isArray(account.retainedGaps) || !account.retainedGaps.every((t) => /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(`${t}`))
     || (account.retainedData === 'GAP' && account.retainedGaps.length === 0)
     || (account.retainedData === 'PASS' && account.retainedGaps.length > 0)) defects.push('retained_gaps_shape');
+  const reasons = account.resignupReasons;
+  const reasonsOk = Array.isArray(reasons) && reasons.every((r) => /^[a-z][a-z_]*$/.test(`${r}`));
+  if (leg === RESIGNUP_LEG) {
+    if (!reasonsOk || !['PASS', 'FAIL', 'HOLD', 'NOT_RUN'].includes(account.resignup)
+      || (account.resignup === 'PASS' && reasons.length > 0) || ((account.resignup === 'FAIL' || account.resignup === 'HOLD') && reasons.length === 0)) defects.push('resignup_shape');
+    else if (account.resignup === 'FAIL') defects.push('resignup_failed');
+    else if (account.resignup !== 'PASS') defects.push('resignup_not_proven');
+    // A PASS must say how the second account was made; an unnamed path proves neither the trigger nor the signup form.
+    if (account.resignup === 'PASS' && !RESIGNUP_PATHS.includes(account.resignupPath)) defects.push('resignup_path_unrecorded');
+  } else if (account.resignup !== 'NOT_RUN' || account.resignupPath !== 'none' || !reasonsOk || reasons.length > 0) defects.push('resignup_unexpected');
   return defects;
 }
 
@@ -108,6 +127,13 @@ export function finaliseDeletionReceipt(receipt, checks, expected = {}) {
     legs,
     // Stack destruction is cleanup of the run, never evidence that either account was deleted.
     accountRemoval: 'SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY',
+    // What the re-signup check proved, in its own words: the signup TRIGGER (service-key createUser) or the person's own
+    // signup form. Never upgraded: a trigger proof is not a signup-flow proof.
+    resignupProof: (() => {
+      const mine = accounts.filter((a) => isObject(a) && a.leg === RESIGNUP_LEG);
+      if (mine.length !== 1 || mine[0].resignup !== 'PASS') return 'NOT_PROVEN';
+      return mine[0].resignupPath === 'user_signup' ? 'USER_SIGNUP_FLOW' : mine[0].resignupPath === 'admin_create' ? 'SIGNUP_TRIGGER_ONLY' : 'NOT_PROVEN';
+    })(),
     defects: { run: [...run, ...destruction], ...legDefects },
     result: Object.values(legs).every((value) => value === 'PASSED') ? 'PASSED' : 'NOT_PROVEN',
   };

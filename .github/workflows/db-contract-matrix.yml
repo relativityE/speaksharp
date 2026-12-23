@@ -97,6 +97,7 @@ on:
       - 'tests/db/account-completion-billing-full-chain-invariants.sql'
       - 'tests/db/account-completion-qualification-full-chain-invariants.sql'
       - 'tests/db/account-completion-qualification-realpg.test.mjs'
+      - 'tests/db/account-completion-never-billed-realpg.test.mjs'
       - 'tests/db/claude-spend-realpg.test.mjs'
       - 'tests/db/coaching-fallback-realpg.test.mjs'
       - 'scripts/lib/takeCrossesExpiryMigrationPostflight.mjs'
@@ -1014,6 +1015,9 @@ jobs:
           node tests/db/account-recording-admission-realpg.mjs
           # #1643 completion qualification (single use): native single use, exact-run revoke and the two-session grant race.
           node --test tests/db/account-completion-qualification-realpg.test.mjs
+          # Never-billed deletion: two sessions race checkout vs activation, billing writers and deactivation vs each stage,
+          # and two proposals (exactly one opens); the closing fence holds through the effect window.
+          node --test tests/db/account-completion-never-billed-realpg.test.mjs
           # Claude adapter: two independent sessions race the final reservation of one grant (exactly one wins) and a replayed attempt.
           node --test tests/db/claude-spend-realpg.test.mjs
           # Coaching fallback: two sessions race the last room under the monthly Claude cap (exactly one wins), a replayed

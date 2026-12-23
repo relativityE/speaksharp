@@ -67,6 +67,9 @@ const AFTER_D2 = [
     // A refused save is undone whole (session, save record, implicit lease, usage). An accepted save and retention are the
     // same, so every result below still comes from the real save path, now with this function installed.
     '20261219235500_refused_save_leaves_no_obligation.sql',
+    // Never-billed deletion: account-completion and checkout functions and a closed activation table; it switches nothing on and
+    // touches nothing in sessions, the save or retention, so the D2 oracles below run unchanged.
+    '20261222160000_account_completion_never_billed_activation.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

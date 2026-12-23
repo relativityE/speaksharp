@@ -16,7 +16,7 @@ function fixture() {
   const receipt = (key: string, phase: string) => ({ userId: USER, requestId: REQUEST, executionId: EXECUTION,
     scopeDigest: binding.scopeDigest, key, phase });
   const ports: CompletionExecutorPorts = {
-    enabled: true, currentBinding: async () => state.current,
+    enabled: true, currentBinding: async () => state.current, paymentsSetting: () => 'false',
     createAdminClient: url => {
       a.equal(url, binding.url); state.clients++;
       return { rpc: async (name, args) => {

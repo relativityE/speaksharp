@@ -45,9 +45,9 @@ describe('canary migration readiness (full ordered staged set, not just 41500)',
     const required = [...view.match(/unnest\(array\[([^\]]+)\]/)[1].matchAll(/'(\d{14})'/g)].map((match) => match[1]);
     expect([...REQUIRED_APPLIED_MIGRATIONS].sort()).toEqual(required.sort());
     expect(READINESS_CONTRACT_SHA256).toBe(view.match(/select '([0-9a-f]{64})'::text as contract_sha256/)[1]);
-    // Exactly the paired refused-save apply is excluded; its own postflight verified both ledger entries and functions.
+    // Exactly the paired refused-save apply and never-billed deletion are excluded; each has its own exact read-only postflight.
     expect(EXACT_MIGRATION_ALLOWLIST.filter((m) => m.outsideCanaryPrerequisites).map((m) => m.version))
-      .toEqual(['20261219210000', '20261219235500']);
+      .toEqual(['20261219210000', '20261219235500', '20261222160000']);
     // The staged set still leads with the pre-activation ordering, and #1306 Stage B now joins it.
     expect(REQUIRED_APPLIED_MIGRATIONS).toContain('20260819120000');
     expect(REQUIRED_APPLIED_MIGRATIONS).toContain('20260829120000');
