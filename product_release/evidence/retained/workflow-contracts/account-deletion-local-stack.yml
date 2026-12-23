@@ -3,8 +3,8 @@
 # Dispatch-only, main-only and approval-gated (the protected billing-local-stack environment). One run starts its own local
 # Supabase (database migrated from this commit, local Auth with its Mailpit inbox, Edge functions), enables deletion on THAT
 # stack only (tests/billing/user-journey/accountDeletionLocalStack.mjs: the stack's owner role proposes this run's activation
-# behind a labelled SIMULATED checkout drain, and only the stack's own served worker, with PAYMENTS_ENABLED=false, confirms
-# it; no configuration or coverage is written by hand), serves this commit's
+# behind a labelled fixture attestation, and only the stack's own served worker, with PAYMENTS_ENABLED=false, confirms
+# it; no configuration, coverage or checkout-drain flag is written by hand), serves this commit's
 # app on http://localhost:5173, and runs both deletion journeys, each on its own fresh account:
 #   J1.f from the expired trial's payment wall, J7.d from the Account page.
 # Each journey records, read-only and before any fallback cleanup, the closure phase, the Auth user and the shipped residue

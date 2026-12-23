@@ -9,8 +9,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { CLOSURE_SCHEMA_SHA256, COMPLETION_SCHEMA_SHA256, DRAIN_EVIDENCE, DRAIN_OPERATOR, GRANT_WINDOW_MS, LOCAL_TARGET, activationUrl, buildDeletionGrant,
-    closurePhaseSql, confirmActivation, envFileLines, liveCompletionSql, localDbUrl, proposedActivationId, retainedDataSql }
+import { CLOSURE_SCHEMA_SHA256, COMPLETION_SCHEMA_SHA256, DRAIN_OPERATOR, GRANT_WINDOW_MS, LOCAL_TARGET, REFUSAL, activationUrl, buildDeletionGrant,
+    closurePhaseSql, confirmActivation, envFileLines, liveCompletionSql, localDbUrl, proposalRefusal, proposedActivationId, retainedDataSql }
     from '../billing/user-journey/accountDeletionLocalStack.mjs';
 import { createHash } from 'node:crypto';
 import { ACCOUNT_CLOSURE_RUNTIME_SCHEMA_SHA256, verifyAccountClosureRuntimeBinding }
@@ -71,33 +71,37 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(Date.parse(g.record.expiresAt) - Date.parse(g.record.createdAt)).toBeLessThan(15 * 60_000);
         expect(Date.parse(g.record.expiresAt)).toBe(NOW + GRANT_WINDOW_MS);
     });
-    it('the seed records, then marks the SIMULATED drain against, then PROPOSES exactly this grant, in one transaction', () => {
+    it('the seed records this run\'s attestation, then PROPOSES exactly this grant, in one transaction', () => {
         const g = grant(); const sql = g.seedSql;
-        const order = ['BEGIN;', `record_account_closure_drain_attestation('${g.attestationId}'::uuid, 0,`, `-- ${DRAIN_EVIDENCE}`,
-            `evidence_reference='${g.attestationId}'::uuid`, `propose_account_completion_activation_v1('${REF}'`, "IS DISTINCT FROM 'proposed' THEN RAISE EXCEPTION",
-            'COMMIT;'].map((s) => sql.indexOf(s));
+        const order = ['BEGIN;', `record_account_closure_drain_attestation('${g.attestationId}'::uuid, 0,`,
+            `propose_account_completion_activation_v1('${REF}'`, "IS DISTINCT FROM 'proposed' THEN RAISE EXCEPTION", 'COMMIT;'].map((s) => sql.indexOf(s));
         expect(order.every((i) => i >= 0)).toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
         expect(sql.startsWith('\\set ON_ERROR_STOP on')).toBe(true);
         // The proposal binds the attestation's own generation, binding digest and closure context.
         expect(sql).toContain(`'${g.attestationId}'::uuid, 0, '${g.record.bindingDigest}', $grant$${JSON.stringify(g.closureManifest.scope.context)}$grant$::jsonb);`);
     });
-    it('the seed never enables completion or writes coverage: the only data write is the one labelled simulated-drain flag', () => {
+    it('the seed makes NO direct data write: two reviewed RPC calls only, no configuration, coverage, coordination or confirm', () => {
         const sql = grant().seedSql;
-        expect(sql).not.toMatch(/account_completion_configuration/i);
-        expect(sql).not.toMatch(/account_completion_coverage/i);
+        expect(sql).not.toMatch(/account_completion_configuration|account_completion_coverage|account_billing_coordination|checkout_workers_drained/i);
         expect(sql).not.toMatch(/confirm_account_completion_activation_v1/i);
-        expect(sql).not.toMatch(/\b(INSERT|DELETE|TRUNCATE|DROP|ALTER|GRANT)\b/);
-        expect(sql.match(/\bUPDATE\b/g)).toHaveLength(1);
-        expect(sql).toMatch(/\nUPDATE public\.account_billing_coordination SET checkout_workers_drained=true, evidence_reference='[0-9a-f-]{36}'::uuid WHERE singleton;\n/);
-        expect(sql).toContain(`\n-- ${DRAIN_EVIDENCE}\nUPDATE public.account_billing_coordination`);
+        expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|DROP|ALTER|GRANT|CREATE)\b/);
+        expect(sql.match(/public\.[a-z_0-9]+\(/g)).toEqual(['public.record_account_closure_drain_attestation(', 'public.propose_account_completion_activation_v1(']);
     });
-    it('the simulated drain is labelled as such in the attestation itself, never as a real drain or production evidence', () => {
+    it('the fixture attestation is labelled as such in its own record, for this run\'s disposable target', () => {
         const g = grant();
         expect(g.record.operatorId).toBe(DRAIN_OPERATOR);
-        expect(DRAIN_OPERATOR).toMatch(/simulated/);
-        expect(DRAIN_EVIDENCE).toMatch(/^SIMULATED drain: disposable local stack fixture .*not a real drain, not production evidence$/);
+        expect(DRAIN_OPERATOR).toMatch(/^disposable-billing-local-stack-fixture/);
         expect(g.record.target).toEqual({ projectId: PROJECT, environment: 'disposable' });
+    });
+    it('the grant is run-owned: its project must be this run\'s own stack, and its worker scope is fresh per run', () => {
+        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-45355779902-2', candidateSha: COMMIT, releaseRef: REF })).toThrow('this run');
+        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-other', candidateSha: COMMIT, releaseRef: REF })).toThrow('this run');
+        const a = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
+        const b = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
+        expect(a.deploymentId).not.toBe(b.deploymentId);
+        expect(a.completionScopeDigest).not.toBe(b.completionScopeDigest);
+        expect(a.deploymentId.startsWith(`${PROJECT}_account-closure_`)).toBe(true);
     });
     it('only the challenge hash reaches SQL; the challenge itself is not in the seed, the env lines or the bindings', () => {
         const g = grant();
@@ -125,7 +129,15 @@ describe('disposable deletion grant for the billing local stack', () => {
         const id = '0f0f0f0f-1111-4222-8333-444444444444';
         expect(proposedActivationId(`${'1'.repeat(36)}\nactivation=${id}\n`)).toBe(id);
         for (const out of ['', 'nothing proposed', `activation=${id}\nactivation=${id}`, 'activation=not-a-uuid', `activation=${id.toUpperCase()}`]) {
-            expect(() => proposedActivationId(out)).toThrow('exactly one proposed activation');
+            expect(() => proposedActivationId(out)).toThrow(REFUSAL.proposalOutput);
+        }
+    });
+    it('a refused seed is reported by a known reason from its own RAISE line, never by its stderr', () => {
+        const stderr = (reason: string) => `psql:/tmp/seed.sql:9: ERROR:  disposable activation proposal refused: ${reason}\nCONTEXT: PL/pgSQL function inline_code_block line 3 at RAISE postgresql://postgres:postgres@127.0.0.1:54322`;
+        expect(proposalRefusal(stderr('drain_authority_unavailable')).message).toBe('proposal_refused:drain_authority_unavailable');
+        expect(proposalRefusal(stderr('activation_open')).message).toBe('proposal_refused:activation_open');
+        for (const other of [stderr('secret_value_here'), 'ERROR: permission denied for function propose_account_completion_activation_v1', '']) {
+            expect(proposalRefusal(other).message).toBe('proposal_refused:unexpected');
         }
     });
     it('the live-completion read asks the admission predicate for exactly one 64-hex scope, read-only, over a loopback database only', () => {
@@ -133,7 +145,7 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(liveCompletionSql(scope)).toBe(`SELECT CASE WHEN public._account_completion_general_live_v1('${scope}') THEN 'live' ELSE 'not_live' END;`);
         expect(() => liveCompletionSql("x' OR true --")).toThrow('64-hex');
         expect(localDbUrl('postgresql://postgres:postgres@127.0.0.1:54322/postgres')).toContain('127.0.0.1:54322');
-        expect(() => localDbUrl('postgresql://postgres:postgres@db.example.supabase.co:5432/postgres')).toThrow('loopback');
+        expect(() => localDbUrl('postgresql://postgres:postgres@db.example.supabase.co:5432/postgres')).toThrow('database_not_loopback:loopback_required');
     });
     it('the retained-data read validates its inputs (a uuid user, the run\'s own address shape) and is one rolled-back READ ONLY transaction', () => {
         expect(() => retainedDataSql("x' OR true --", 'a@example.invalid')).toThrow('uuid');
@@ -175,15 +187,20 @@ describe('the served worker confirms the proposal (accountDeletionLocalStack.mjs
         expect(Number(headers['content-length'])).toBe(Buffer.byteLength(String(init.body)));
         expect(Number(headers['content-length'])).toBeLessThanOrEqual(512);
     });
-    it('a refusal, an unavailable worker (payments on), or activation for another scope fails, naming only the outcome', async () => {
-        const cases: Array<[number, Record<string, unknown>, string]> = [[409, { outcome: 'refused' }, 'HTTP 409 refused'],
-            [503, { outcome: 'unavailable' }, 'HTTP 503 unavailable'], [401, { outcome: 'unauthorized' }, 'HTTP 401 unauthorized'],
-            [200, { outcome: 'activated', scopeDigest: 'd'.repeat(64) }, 'HTTP 200 activated'], [200, { outcome: 'proposed' }, 'HTTP 200 proposed']];
+    it('every other answer is a closed code: status, a known outcome or `unexpected`, a known reason or nothing', async () => {
+        const cases: Array<[number, unknown, string]> = [
+            [409, { outcome: 'refused', reason: 'not_confirmable' }, 'confirmation_refused:409/refused/not_confirmable'],
+            [409, { outcome: 'refused', reason: 'some_server_detail' }, 'confirmation_refused:409/refused'],
+            [503, { outcome: 'unavailable' }, 'confirmation_refused:503/unavailable'],
+            [401, { outcome: 'unauthorized' }, 'confirmation_refused:401/unauthorized'],
+            // Another worker's scope (not this run's served worker): refused, never accepted.
+            [200, { outcome: 'activated', scopeDigest: 'd'.repeat(64) }, 'confirmation_refused:200/activated_other_scope'],
+            [200, { outcome: 'proposed' }, 'confirmation_refused:200/unexpected'],
+            [500, { outcome: `leak ${KEY}`, reason: CHALLENGE }, 'confirmation_refused:500/unexpected'],
+            [502, 'not json <html>', 'confirmation_refused:502/unexpected']];
         for (const [status, body, want] of cases) {
             const error = await confirm(answer(status, body)).then(() => '', (e: Error) => e.message);
-            expect(error).toContain(want);
-            expect(error).not.toContain(CHALLENGE);
-            expect(error).not.toContain(KEY);
+            expect(error).toBe(want);
         }
     });
     it('never sends to a non-loopback API, and refuses a malformed id, challenge, scope or a missing credential before any request', async () => {
@@ -191,9 +208,11 @@ describe('the served worker confirms the proposal (accountDeletionLocalStack.mjs
         for (const api of ['https://abcdefghijklmnopqrst.supabase.co', 'http://127.0.0.1:54321/x', 'http://127.0.0.1:54321/?a=1', 'nonsense']) {
             await expect(confirm(f, { api })).rejects.toThrow();
         }
-        for (const over of [{ activationId: 'x' }, { challenge: 'A'.repeat(64) }, { scopeDigest: 'short' }, { credential: undefined }, { credential: '' }]) {
-            await expect(confirm(f, over)).rejects.toThrow();
+        for (const over of [{ activationId: 'x' }, { challenge: 'A'.repeat(64) }, { scopeDigest: 'short' }]) {
+            await expect(confirm(f, over)).rejects.toThrow(REFUSAL.grant);
         }
+        for (const over of [{ credential: undefined }, { credential: '' }]) await expect(confirm(f, over)).rejects.toThrow(REFUSAL.credential);
+        await expect(confirm(f, { api: 'http://user:pw@127.0.0.1:54321' })).rejects.toThrow(REFUSAL.api);
         expect(f).not.toHaveBeenCalled();
         expect(activationUrl('http://localhost:54321')).toBe('http://localhost:54321/functions/v1/account-closure/completion-activation');
     });

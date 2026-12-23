@@ -84,6 +84,28 @@ describe('consolidated nightly TEST callers retain the manual boundary', () => {
         expect(active).toContain("inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_value_loop' && secrets.GEMINI_API_KEY");
         expect(active).not.toContain('secrets.STRIPE_SECRET_KEY');
     });
+    it('a refused proposal or confirmation stops the journeys but never the teardown, destruction proof or scoring', () => {
+        for (const text of [wf, readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8')]) {
+            const start = text.indexOf('Propose deletion on THIS stack only');
+            expect(start).toBeGreaterThan(0);
+            const job = text.slice(start);
+            const step = (name: string) => job.slice(job.indexOf(name), job.indexOf('- name:', job.indexOf(name) + name.length));
+            // No step of the activation path may run past a failure or swallow one.
+            for (const name of ['Propose deletion on THIS stack only', 'Confirm deletion through THIS stack']) {
+                expect(step(name)).toContain('set -euo pipefail');
+                expect(step(name)).not.toMatch(/if:\s*always\(\)|continue-on-error|\|\|\s*true/);
+            }
+            // The journeys run only after both succeeded; their nightly-only continue is scored by the journeys' own outcome.
+            expect(step('Run both deletion journeys')).not.toMatch(/if:\s*always\(\)|\|\|\s*true/);
+            const continues = step('Run both deletion journeys').match(/continue-on-error:[^\n]*/g) ?? [];
+            expect(continues.every((line) => line === "continue-on-error: ${{ inputs.nightly_sandbox_scope != '' }}")).toBe(true);
+            expect(step('Tear down the local stack')).toContain("if: always() && steps.stack_start.outcome != 'skipped'");
+            expect(step('Tear down the local stack')).toContain('"$RUNNER_TEMP/deletion-challenge" "$RUNNER_TEMP/deletion-activation" "$RUNNER_TEMP/deletion-scope"');
+            expect(step('Prove the disposable stack was destroyed')).toContain('if: always()');
+            expect(step('Score J1.f and J7.d')).toContain('if: always()');
+            expect(step('Score J1.f and J7.d')).toContain('JOURNEYS: ${{ steps.journeys.outcome }}');
+        }
+    });
     it('can continue after a nightly assertion failure only when all teardown checks passed', () => {
         const active = readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8');
         expect(active.match(/continue-on-error: \$\{\{ inputs\.nightly_sandbox_scope != '' \}\}/g)).toHaveLength(2);
