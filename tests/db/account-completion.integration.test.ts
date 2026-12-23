@@ -41,6 +41,7 @@ const databaseClient=()=>({rpc:async(name:string,args:Record<string,unknown>)=>{
 }});
 const statusWrapper=(a:Account)=>createAccountCompletionStatus({projectId:'status-fixture',environment:'disposable',url:'http://127.0.0.1:54321',scopeDigest:scope},{
   currentBinding:async()=>({projectId:'status-fixture',environment:'disposable',url:'http://127.0.0.1:54321',scopeDigest:scope}),
+  paymentsSetting:()=>'false',
   createAdminClient:databaseClient,
   // Explicit synthetic Auth SDK port; SQL still checks current real fixture identity.
   authenticate:async()=>({data:{user:{id:a.user}},error:null}),
@@ -137,7 +138,7 @@ describe('inactive completion SQL: actual migration semantics in PGlite',()=>{
     const a=await seed();
     const target:CompletionBinding={projectId:'status-fixture',environment:'disposable',url:'http://127.0.0.1:54321',scopeDigest:scope};
     const transport=createAccountCompletionRpc(target,{
-      currentBinding:async()=>structuredClone(target),
+      currentBinding:async()=>structuredClone(target),paymentsSetting:()=>'false',
       createAdminClient:databaseClient,
     });
     const identity={p_user_id:a.user,p_request_id:a.request,p_scope_digest:scope,p_token_hash:statusHash(a)};

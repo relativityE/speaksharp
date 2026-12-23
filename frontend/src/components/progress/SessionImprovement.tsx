@@ -8,7 +8,7 @@ export function SessionImprovement({ sessionId, ownerId, history, historyPending
     sessionId: string; ownerId: string | null; history: 'baseline' | 'previous' | 'restarted' | null; historyPending: boolean;
 }) {
     const query = useQuery({
-        queryKey: ['sessionImprovementV2', ownerId, sessionId],
+        queryKey: ['sessionImprovementV3', ownerId, sessionId],
         queryFn: () => loadSessionImprovement(sessionId, ownerId ?? ''),
         enabled: Boolean(ownerId && sessionId),
         staleTime: 60_000,
@@ -30,6 +30,12 @@ export function SessionImprovement({ sessionId, ownerId, history, historyPending
                         <div key={key}><dt className="inline">{labels[key]}: </dt><dd className="inline">{format(result.reference[key])} → {format(result.current[key])}</dd></div>
                     ))}</dl>
                 </details>
+            </> : result?.status === 'partial' ? <>
+                <p className="text-sm text-foreground/80">Overall three-signal delivery comparison unavailable.</p>
+                <p className="text-xs text-foreground/80">Separate trends, averaged over the same comparable takes. Each measure is out of 100.</p>
+                <dl className="text-sm text-foreground/80">{result.trends.map(trend => (
+                    <div key={trend.metric}><dt className="inline">{labels[trend.metric]}: </dt><dd className="inline">{format(trend.before)} → {format(trend.after)}</dd></div>
+                ))}</dl>
             </> : <p className="text-sm text-foreground/80">{
                 result?.status === 'baseline' && history === 'baseline' ? 'Baseline established'
                     : history === 'restarted' ? 'Comparison restarted for this recording setup.'

@@ -225,6 +225,14 @@ export const REFUSED_SAVE_MIGRATION = Object.freeze({
     appliesAfterInSameDispatch: J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
 });
 
+// Never-billed account deletion (PO 12-22, build scope). Schema and functions only: applying it switches nothing on, and its own
+// guard refuses unless completion is disabled with no live qualification grant. It replaces three account-completion functions
+// installed by the qualification migration, so it requires that migration (and the retention entry allowlisted with it) applied.
+export const NEVER_BILLED_DELETION_MIGRATION = Object.freeze({
+    version: '20261222160000', file: '20261222160000_account_completion_never_billed_activation.sql', sha256: 'bc2aa9a41f61fc8e0a040256607bca0e5b1f0c4ed472a8bcc29f991853993222',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -570,6 +578,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     CANARY_READINESS_REFRESH_MIGRATION,
     J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
     REFUSED_SAVE_MIGRATION,
+    NEVER_BILLED_DELETION_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -666,7 +675,8 @@ export function resolveExactMigrationConfig(env = process.env) {
         const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION
             || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION || target === RUN_OWNED_START_RECOVERY_MIGRATION
             || target === RUN_OWNED_START_RECOVERY_REPIN_MIGRATION || target === RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION
-            || target === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION || target === REFUSED_SAVE_MIGRATION;
+            || target === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION || target === REFUSED_SAVE_MIGRATION
+            || target === NEVER_BILLED_DELETION_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -709,14 +719,15 @@ export function resolveExactMigrationConfig(env = process.env) {
                         // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
                         && (!coachingVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || afterChain || afterAppInstance
                             || (inAppInstanceRollout && chainVersions.has(version)))
-                        && (!privacyVersions.has(version) || inPrivacyRollout)
+                        && (!privacyVersions.has(version) || inPrivacyRollout || target.requiresPrivacyRollout === true)
                         && ((version !== STRICT_APP_INSTANCE_MIGRATION.version && version !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
                             && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version && version !== FEEDBACK_FENCE_OPEN_LOCK_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION.version
                             && version !== CANARY_READINESS_REFRESH_MIGRATION.version
-                            && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version && version !== REFUSED_SAVE_MIGRATION.version)
+                            && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version && version !== REFUSED_SAVE_MIGRATION.version
+                            && version !== NEVER_BILLED_DELETION_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -730,14 +741,16 @@ export function resolveExactMigrationConfig(env = process.env) {
                     ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
                 ...((inChain || afterChain || inAppInstanceRollout || afterAppInstance) ? [independentBilling, ...((independentOfPrivacy || inAppInstanceRollout)
                     // #2062 also leaves #1900, #2079 and #2090 as they are (allowlisted before it, not required): applied stays applied, pending stays pending.
-                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION] : [])]
+                    // A target that requires the privacy entries (never-billed deletion) requires them applied instead.
+                    ? [...(target.requiresPrivacyRollout === true ? [] : [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]),
+                        ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION] : [])]
                         .map(({ version, file }) => ({ version, file }))
                     : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
-                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION]
-                        .map(({ version, file }) => ({ version, file })) : []),
+                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
+                        NEVER_BILLED_DELETION_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };

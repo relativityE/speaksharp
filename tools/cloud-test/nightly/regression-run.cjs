@@ -152,17 +152,21 @@ function bindingFailureKind(e, detail) {
 const G0_WAITS = new Set(['g0-body-timeout', 'g0-settle-timeout', 'g0-page-read-timeout']);
 
 const CLAUDE_GUARD_KINDS = new Set(['claude-answer-without-grant', 'claude-answers-over-cap']);
+/** PO 2026-12-22 (evidence only): the repeated take's closed Stop/hold failure codes (repeat-stop-codes.cjs; a FAIL is never 'none'). */
+const REPEAT_STOP_ROW = 'repeated take stopped, microphone off';
+const REPEAT_STOP_KINDS = new Set(require('./repeat-stop-codes.cjs').REPEAT_STOP_FAIL_CODES);
 function observedFailureKind(row, raw) {
     if (row.verdict === 'HOLD' && row.step === G0_ROW) {
         const held = raw.filter(x => x?.step === row.step);
         return held.length === 1 && held[0].verdict === 'HOLD' && G0_WAITS.has(held[0].evidence?.g0Wait) ? held[0].evidence.g0Wait : null;
     }
-    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', 'coaching request budget', G0_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', 'coaching request budget', G0_ROW, REPEAT_STOP_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
     // J6 G0 (Sam, 12-18): only the helper's fixed refusal class (rwtOneInstance.ts g0RefusalKind); its trace is never copied.
     if (row.step === G0_ROW) return G0_REFUSAL_KINDS.has(e?.g0RefusalKind) ? e.g0RefusalKind : null;
+    if (row.step === REPEAT_STOP_ROW) return REPEAT_STOP_KINDS.has(e?.stopFailure) ? e.stopFailure : null;
     if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
     // Layout A (PO 12-22): the budget row's closed Claude guard code (rwtCoachingCollector.ts claudeAnswerGuard), only under
     // the exact sentence prefix its producer writes for that code; the row's other FAIL causes publish no kind.
@@ -709,4 +713,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { LIVE_ACK, executionEvidence, foldRows, journeyVerdict, readArtifactDir, renderReport, rowCoverage, rowSummary, runSequence, scoreDispatch, scoreSuite, verdictsJson };
+module.exports = { LIVE_ACK, executionEvidence, foldRows, journeyVerdict, readArtifactDir, renderReport, rowCoverage, rowSummary, runSequence, scoreDispatch, scoreSuite, verdictsJson, REPEAT_STOP_KINDS };

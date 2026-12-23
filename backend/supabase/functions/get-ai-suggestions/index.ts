@@ -578,6 +578,27 @@ function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: un
   return Number.isFinite(rate) ? rate : null;
 }
 
+/** Only the current saved, corroborated closed pace action informs the provider. No stored prose or historic data. */
+function verifiedCurrentPaceAction(session: SessionEvidence): string {
+  const action = asMetricRecord(session.next_action_signal);
+  if (!action || Object.keys(action).sort().join(',') !== 'actionCode,comparator,metric,reasonCode,templateVersion,value'
+      || action.templateVersion !== 'rec_v1' || !metricIn(session.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+      || !integerMetricIn(session.total_words, 3, Number.MAX_SAFE_INTEGER)) return '';
+  // Match the current product pace band and its persisted rounded action value. Legacy filler/clarity actions and
+  // uncertain or mismatched records are omitted, not converted into advice. Do not forward the object or its value.
+  if (action.metric === 'wpm' && action.value === Math.round(session.wpm)) {
+    if (session.wpm > 150 && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
+        && action.comparator === 'above_target') return '- Verified current practice action: slow the pace toward the target range.';
+    if (session.wpm < 130 && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
+        && action.comparator === 'below_target') return '- Verified current practice action: lift the pace toward the target range.';
+  }
+  if (session.wpm >= 130 && session.wpm <= 150 && action.metric === 'none' && action.value === 0
+      && action.reasonCode === 'ON_TRACK' && action.actionCode === 'MAINTAIN' && action.comparator === 'within_target') {
+    return '- Verified current practice action: keep the measured pace in range; this does not establish overall delivery quality.';
+  }
+  return '';
+}
+
 export function buildDeliverySignals(session: SessionEvidence, focusContext: FocusContext): string {
   const rate = observedFillersPerMinute(session.filler_counts, session.filler_words, session.duration);
   const fillers = rate === null ? FILLER_UNAVAILABLE_SIGNAL
@@ -601,6 +622,7 @@ export function buildDeliverySignals(session: SessionEvidence, focusContext: Foc
   const diagnostic = markers > 0
     ? '- Some transcript sections were flagged by transcription. Treat those sections as uncertain; this is not a speaking-clarity assessment.'
     : '';
+  const currentAction = verifiedCurrentPaceAction(session);
   const deliveryPriority = focusContext.kind === 'focus'
     ? '\n      Focus on the saved point evidence; use delivery measurements only where they support the point advice.'
     : '';
@@ -608,7 +630,7 @@ export function buildDeliverySignals(session: SessionEvidence, focusContext: Foc
       Delivery signals:
       ${pace}
       ${rhythm}
-      ${fillers}${diagnostic ? '\n      ' + diagnostic : ''}${deliveryPriority}
+      ${fillers}${diagnostic ? '\n      ' + diagnostic : ''}${currentAction ? '\n      ' + currentAction : ''}${deliveryPriority}
     `;
 }
 

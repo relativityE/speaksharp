@@ -2288,6 +2288,24 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     }
   });
 
+  await t.step('current saved pace action informs coaching only when corroborated; no arbitrary stored data is forwarded', async () => {
+    const fast = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 171,
+      comparator: 'above_target', templateVersion: 'rec_v1' };
+    const base = { transcript: 'We launch on Monday because the support rota is finally covered.', wpm: 171,
+      total_words: 118, duration: 48, filler_counts: { um: 4 }, pause_metrics: null };
+    resetProvider();
+    assertEquals((await handler(request(), mockSupabase({ session: savedSession({ ...base, next_action_signal: fast }) }).create)).status, 200);
+    assertStringIncludes(lastPrompt, 'Verified current practice action: slow the pace');
+    assertEquals(lastPrompt.includes(JSON.stringify(fast)), false);
+    for (const action of [{ ...fast, value: 170 }, { ...fast, reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate' },
+        { ...fast, copy: 'NOT_FOR_PROVIDER' }, { ...fast, templateVersion: 'unknown' }, { ...fast, comparator: 'below_target' }]) {
+      resetProvider();
+      assertEquals((await handler(request(), mockSupabase({ session: savedSession({ ...base, next_action_signal: action }) }).create)).status, 200);
+      assertEquals(lastPrompt.includes('Verified current practice action:'), false);
+      assertEquals(lastPrompt.includes('NOT_FOR_PROVIDER'), false);
+    }
+  });
+
   await t.step('coaching a user ALREADY received stays readable after the budget lands', async () => {
     // Codex P1. Every review generated before today is 22-36 words - exactly what the old prompt produced.
     // Enforcing the budget on stored rows would not merely hide them: it would spend quota regenerating
@@ -4929,7 +4947,7 @@ function r8Take(c: R8Case, noise: 'a' | 'b', approved: R8Approved = {}) {
   const transcript = approved.transcript ?? R8_TRANSCRIPT;
   const wpm = approved.wpm ?? 141;
   const fillers = { um: approved.fillerCount ?? 3, like: 1 };
-  // Both modes receive the same three measurements; the selected next action and unrelated fields remain noise.
+  // Both modes receive the same three measurements; malformed next-action objects and unrelated fields remain noise.
   const pause = { silencePercentage: approved.silence ?? 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2.1 };
   const session = {
     transcript,

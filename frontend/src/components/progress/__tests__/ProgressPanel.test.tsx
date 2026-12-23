@@ -80,6 +80,18 @@ describe('Session improvement on the normal saved review', () => {
         expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
     });
 
+    it('shows only separately measured trends when the three-signal comparison is unavailable', async () => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
+        loadSessionImprovement.mockResolvedValue({ status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }, { metric: 'pause', before: 50, after: 60 }] });
+        renderPanel(true);
+        expect(await screen.findByText('Overall three-signal delivery comparison unavailable.')).toBeInTheDocument();
+        const panel = screen.getByTestId('session-improvement');
+        expect(panel).toHaveTextContent('Pace: 60.0 → 70.0');
+        expect(panel).toHaveTextContent('Pauses: 50.0 → 60.0');
+        expect(panel).not.toHaveTextContent('%');
+        expect(panel).not.toHaveTextContent('Detected fillers');
+    });
+
     it('refreshes the source comparison after returning with a cached pre-repeat view', async () => {
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         client.setQueryData(['sessionProgress', 's1', 'user-1'], VIEW);

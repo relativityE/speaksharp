@@ -48,6 +48,36 @@ export function stopClickVerdict(hold: SaveHold, click: StopClick | null): SaveH
         : click === 'not-stoppable' ? 'the recording was not stoppable at Stop' : 'the recorder could not be read at Stop' };
 }
 
+/**
+ * PO 2026-12-22 (evidence only): the repeated take's Stop/hold failure as ONE closed code, so the kept receipt copy and the
+ * nightly disposition can say which predicate failed without any text. Mapped from the exact reasons this module and the
+ * Practice-again pass write, by lookup; any other reason is `unlisted`. It never changes the row's verdict.
+ */
+export const REPEAT_STOP_FAILURES = Object.freeze(['none', 'hold-never-observed', 'hold-replaced', 'hold-not-stoppable', 'hold-below-minimum',
+    'stop-replaced', 'stop-not-stoppable', 'stop-unreadable', 'stop-not-confirmed', 'mic-live-after-stop', 'unlisted'] as const);
+export type RepeatStopFailure = typeof REPEAT_STOP_FAILURES[number];
+const HOLD_REASON_CODES: ReadonlyMap<string, RepeatStopFailure> = new Map([
+    ['the recording was never observed during the hold', 'hold-never-observed'],
+    ['the recording was dropped or replaced during the hold', 'hold-replaced'],
+    ['the recording stopped being stoppable during the hold', 'hold-not-stoppable'],
+    ['the take was not held past the 5 s save minimum', 'hold-below-minimum'],
+    ['the recording was replaced just before Stop', 'stop-replaced'],
+    ['the recording was not stoppable at Stop', 'stop-not-stoppable'],
+    ['the recorder could not be read at Stop', 'stop-unreadable'],
+]);
+/** The reasons the Practice-again pass itself writes after the hold (rwtJourney.ts practiceAgainEvidence). */
+export const REPEAT_NOT_STOPPED_REASON = 'the repeated take could not be stopped';
+export const MIC_LIVE_AFTER_STOP_REASON = 'the microphone stayed live after Stop';
+
+/** The closed code for one repeated take: the first failed predicate in the order the pass checks them (stop, hold, microphone). */
+export function repeatStopFailure(ev: { stopped: boolean; liveTracksAfterStop: number | null; saveHold?: SaveHold | null; reason: string | null }): RepeatStopFailure {
+    const holdOk = ev.saveHold == null || ev.saveHold.ok;
+    if (ev.stopped && ev.liveTracksAfterStop === 0 && holdOk) return 'none';
+    if (!ev.stopped) return ev.reason === REPEAT_NOT_STOPPED_REASON ? 'stop-not-confirmed' : 'unlisted';
+    if (!holdOk) return HOLD_REASON_CODES.get(ev.saveHold!.reason ?? '') ?? 'unlisted';
+    return ev.liveTracksAfterStop !== 0 && ev.reason === MIC_LIVE_AFTER_STOP_REASON ? 'mic-live-after-stop' : 'unlisted';
+}
+
 export interface SaveHoldDeps {
     pin: () => Promise<boolean | null>;
     read: () => Promise<{ same: boolean | null; stopEnabled: boolean | null }>;

@@ -39,6 +39,29 @@ describe('Session improvement, v1', () => {
         expect(assessDelivery({ ...evalFor(1, null), filler_count: 0 }, s)).toBeNull();
         expect(b.filler).toBeLessThan(a.filler);
     });
+    it('reports individual comparable pace and pause trends without fabricating a zero-filler assessment', () => {
+        const result = calculateSessionImprovement([{ filler: 10, pace: 60, pause: 50 }, { filler: null, pace: 80, pause: 70 }]);
+        expect(result).toEqual({ status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }, { metric: 'pause', before: 50, after: 60 }] });
+        expect(calculateSessionImprovement([{ filler: 10, pace: null, pause: 50 }, { filler: null, pace: 80, pause: 70 }]))
+            .toEqual({ status: 'partial', trends: [{ metric: 'pause', before: 50, after: 60 }] });
+        expect(calculateSessionImprovement([{ filler: null, pace: 80, pause: 70 }])).toEqual({ status: 'unavailable' });
+    });
+    it('keeps the persisted comparable chain and does not skip a missing measurement', async () => {
+        const rows = new Map([1, 2, 3].map(n => [id(n), { ...evalFor(n, n === 1 ? null : n - 1),
+            filler_count: n === 2 ? 0 : n, wpm: n === 1 ? 170 : 140 }]));
+        const evaluation = async (key: string) => rows.get(key) ?? null;
+        const sessions = async () => [sessionFor(1), sessionFor(2), sessionFor(3)];
+        const result = await readSessionImprovement(id(3), 'owner', { evaluation, sessions });
+        expect(result.status).toBe('partial');
+        if (result.status !== 'partial') throw new Error('Expected separate comparable trends');
+        expect(result.trends.map(trend => trend.metric)).toEqual(['pace', 'pause']);
+        expect(result.trends[0].before).toBeCloseTo(83.333, 2);
+        expect(result.trends[0].after).toBeCloseTo(88.889, 2);
+        for (const patch of [{ eligible: false }, { user_id: 'other-owner' }, { cohort_key: 'different' }]) {
+            const invalid = async (key: string) => key === id(2) ? { ...rows.get(key)!, ...patch } : rows.get(key) ?? null;
+            expect(await readSessionImprovement(id(3), 'owner', { evaluation: invalid, sessions })).toEqual({ status: 'unavailable' });
+        }
+    });
     it('uses the saved predecessor, never a future, wrong-owner or different-mode session', async () => {
         const rows = new Map([1, 2, 3].map(n => [id(n), evalFor(n, n === 1 ? null : n - 1)]));
         const evaluation = vi.fn(async (key: string) => rows.get(key) ?? null);

@@ -46,6 +46,11 @@ export const SQL_CONTRACTS=Object.freeze([
       'backend/supabase/migrations/20261219210000_recover_j1e_completed_take.sql',
       'backend/supabase/migrations/20261219235500_refused_save_leaves_no_obligation.sql',
       'scripts/j1e-recovery-db-postflight.sql'])}),
+  // Never-billed deletion: the exact migration and its read-only postflight (with negative controls) run in PGlite on the
+  // completion chain. The native PG17 two-session races run in tests/db/account-completion-never-billed-realpg.test.mjs.
+  Object.freeze({consumer:'tests/db/account-completion-never-billed.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261222160000_account_completion_never_billed_activation.sql',
+      'scripts/never-billed-deletion-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),
@@ -861,8 +866,8 @@ const coachingSelectedGeminiCapProfiles=coachingClaudeSecondProfiles.map(item=>(
 // Three-signal delivery contract: exact reviewed handler, mock tests, provider schema and wire fixture.
 // Retain every historical profile, selection and synthetic-only permission limit.
 const coachingThreeSignalProfiles=coachingSelectedGeminiCapProfiles.map(item=>({...item,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'fe7103a0183c53210e5639a9fe5600ca042b31108b4dad91f02a865868d3db09',
-    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'8673d295d7a112a37e180534ea0486dfc3799675e45532b307467def69175ef3',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'99eec3ffcb08076948349968052a295120777dddfa21bf452ab53f085a9a29b0',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'6cc863ba062d831486607dc6b362ed680fa81b62fd4998619f9c1f660fcdab20',
     'backend/supabase/functions/get-ai-suggestions/contract.json':'ee9df796abec4f866bc54f66ddd5d2c7445e7e183dfbf2bfd0083ffa63713ebb',
     'backend/supabase/functions/get-ai-suggestions/providers/claude.ts':'86269a6dcfe7fdb5ac454bed37ceec4ce2bb69d3d9910cc8352ba4afac1a9989',
     'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'b854e2c1e6513001e8fd6fdbabe5479517e2a58c65460372b333d2ae3dedc224',

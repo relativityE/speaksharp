@@ -23,6 +23,7 @@ const TYPED = '20261217180000';
 const CANARY_REFRESH = '20261219020000';
 const J1E_RECOVERY = '20261219210000';
 const REFUSED_SAVE = '20261219235500';
+const NEVER_BILLED = '20261222160000';
 const RECOVERY = '20261217013000';
 const LOCK = '20261216190000';
 const J6 = '20261215170000';
@@ -58,7 +59,8 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         expect(order.indexOf(TYPED)).toBe(order.indexOf(REPIN) + 1);
         expect(order.indexOf(CANARY_REFRESH)).toBe(order.indexOf(TYPED) + 1);
         expect(order.indexOf(J1E_RECOVERY)).toBe(order.indexOf(CANARY_REFRESH) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUSED_SAVE) + 1);
+        expect(order.indexOf(NEVER_BILLED)).toBe(order.indexOf(REFUSED_SAVE) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(NEVER_BILLED) + 1);
         expect(config).toMatchObject({ targetVersion: REPIN, targetFile: REPIN_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -72,9 +74,9 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, REFUND]);
             const after = applied(before, REPIN);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, REFUND], appliedDelta: `${REPIN}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, REFUND], appliedDelta: `${REPIN}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${REPIN_FILE}`, config)).toEqual({ files: [REPIN_FILE] });
@@ -94,7 +96,7 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
     });
 
     it('no other target but its own lint fix requires it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions).not.toContain(REPIN);
             expect(other.excludedMigrations.filter(row => row.version === REPIN && row.mustRemainPending === true)).toEqual([]);

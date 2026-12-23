@@ -14,7 +14,7 @@ on:
       operation:
         description: 'One separately authorized release operation'
         type: choice
-        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only]
+        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only, enable-account-deletion, disable-account-deletion]
         required: true
       authorize_coaching_drain_invalidation:
         description: 'Separately authorize invalidating account-deletion drain authority (coaching-only)'
@@ -67,7 +67,7 @@ jobs:
           AUTHORIZE_COACHING_DRAIN: ${{ inputs.authorize_coaching_drain_invalidation }}
         run: |
           set -euo pipefail
-          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only) ;; *) exit 1 ;; esac
+          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only|enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
           [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
           if [ "$OPERATION" = coaching-only ]; then
             [ "$AUTHORIZE_COACHING_DRAIN" = true ] || { echo '::error::Coaching publication requires separately authorized drain invalidation'; exit 1; }
@@ -389,6 +389,132 @@ jobs:
             echo '### Claude test grant (one-time, $1, 2 runs, 7 days)'
             echo "$result" | jq -r '"grant_id: \(.grant_id)\nmodel: \(.model)\nexpires_at: \(.expires_at)\ngrant_created: \(.grant_created)\npin_created: \(.pin_created)"'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # General (never-billed) account deletion: the operator step. NOT PRODUCTION-READY. `enable-account-deletion` refuses
+  # today, by design: the drain evidence it requires cannot be produced yet (AUTHORITATIVE_LEGACY_WORKER_DRAIN_EVIDENCE and
+  # PROTECTED_EFFECTIVE_RUNTIME_CONFIG_READBACK do not exist), and this job holds no provider credential. It refuses before
+  # any registration, proposal or confirmation, and deletion stays disabled.
+  # `disable-account-deletion` is the emergency path: it deliberately does NOT depend on production-policy, so it runs when
+  # main is not green. Both still require the exact typed confirmation, the current main head and the reviewed
+  # main-only `production-db` environment. No workflow input reaches SQL or a request.
+  validate-account-deletion-operation:
+    if: ${{ inputs.deploy_production == true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.operation == 'enable-account-deletion' || inputs.operation == 'disable-account-deletion') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require the exact confirmation for the current main head and the reviewed main-only gate
+        env:
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          CURRENT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
+          printf '%s' "$EXPECTED_HEAD_SHA" | grep -Eq '^[a-f0-9]{40}$'
+          [ "$EXPECTED_HEAD_SHA" = "$CURRENT_SHA" ]
+          [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
+          gh api "repos/$REPOSITORY/environments/production-db" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true
+              and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null
+          gh api --paginate --slurp "repos/$REPOSITORY/environments/production-db/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[].name] == ["main"]' >/dev/null
+
+  enable-account-deletion:
+    needs: [production-policy, validate-release, validate-account-deletion-operation]
+    if: ${{ inputs.deploy_production == true && inputs.operation == 'enable-account-deletion' && needs.production-policy.outputs.allowed == 'true' && needs.validate-account-deletion-operation.result == 'success' }}
+    environment: production-db
+    concurrency:
+      group: production-database-migrations
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        env:
+          SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: 2.101.0
+      - name: Resolve the database connection (read-only)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq postgresql-client
+          bash scripts/supabase-pooler-connection.sh "$RUNNER_TEMP/account-deletion-pooler.env"
+          set -a; . "$RUNNER_TEMP/account-deletion-pooler.env"; set +a
+          export PGPASSWORD="$SUPABASE_DB_PASSWORD"
+          unset DB_URL
+          bash scripts/assert-db-connectivity-tls.sh
+      # The runner rechecks exact green main itself before anything else. The service credential is present in this step
+      # only, for the single confirm request to the deployed worker; it is never printed and never reaches SQL.
+      - name: Enable account deletion (refuses until the drain evidence exists)
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          EXPECTED_HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/account-deletion-pooler.env"; set +a
+          export PGPASSWORD="$SUPABASE_DB_PASSWORD"
+          unset DB_URL
+          export SUPABASE_URL="https://$SUPABASE_PROJECT_ID.supabase.co"
+          export RELEASE_REF="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          node scripts/account-completion-activation.mjs enable | tee -a "$GITHUB_STEP_SUMMARY"
+
+  disable-account-deletion:
+    needs: [validate-account-deletion-operation]
+    if: ${{ inputs.deploy_production == true && inputs.operation == 'disable-account-deletion' && needs.validate-account-deletion-operation.result == 'success' }}
+    environment: production-db
+    concurrency:
+      group: production-database-migrations
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        env:
+          SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: 2.101.0
+      # No green-main recheck and no service credential: the emergency disable needs only the database.
+      - name: Disable account deletion
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq postgresql-client
+          bash scripts/supabase-pooler-connection.sh "$RUNNER_TEMP/account-deletion-pooler.env"
+          set -a; . "$RUNNER_TEMP/account-deletion-pooler.env"; set +a
+          export PGPASSWORD="$SUPABASE_DB_PASSWORD"
+          unset DB_URL SUPABASE_ACCESS_TOKEN
+          bash scripts/assert-db-connectivity-tls.sh
+          export SUPABASE_URL="https://$SUPABASE_PROJECT_ID.supabase.co"
+          export RELEASE_REF="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          node scripts/account-completion-activation.mjs disable | tee -a "$GITHUB_STEP_SUMMARY"
 
   # PO 2026-11-29 ("I do not want any clicks"): frontend-only releases run in their own `production-frontend` environment
   # with no required reviewer. It may ONLY ever run from main and only this job uses it, so it can never run an Edge or

@@ -21,6 +21,7 @@ const TYPED = '20261217180000';
 const CANARY_REFRESH = '20261219020000';
 const J1E_RECOVERY = '20261219210000';
 const REFUSED_SAVE = '20261219235500';
+const NEVER_BILLED = '20261222160000';
 const TYPED_FILE = '20261217180000_repin_j7c_typed_window_constants.sql';
 const REPIN = '20261217140000';
 const REPIN_FILE = '20261217140000_repin_run_owned_start_recovery_j7c.sql';
@@ -56,7 +57,8 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
         expect(order.indexOf(TYPED)).toBe(order.indexOf(REPIN) + 1);
         expect(order.indexOf(CANARY_REFRESH)).toBe(order.indexOf(TYPED) + 1);
         expect(order.indexOf(J1E_RECOVERY)).toBe(order.indexOf(CANARY_REFRESH) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUSED_SAVE) + 1);
+        expect(order.indexOf(NEVER_BILLED)).toBe(order.indexOf(REFUSED_SAVE) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(NEVER_BILLED) + 1);
         expect(config).toMatchObject({ targetVersion: TYPED, targetFile: TYPED_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -68,8 +70,8 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
 
     it('accepts the exact live Production pending set, pushes only its own file, and moves only its own row', () => {
         const before = ledger(productionInstalled());
-        expect(assertBeforeApply(before, config).pending).toEqual([TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, REFUND]);
-        expect(assertAfterApply(before, applied(before, TYPED), config)).toEqual({ pending: [CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, REFUND], appliedDelta: `${TYPED}:pending->applied` });
+        expect(assertBeforeApply(before, config).pending).toEqual([TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, REFUND]);
+        expect(assertAfterApply(before, applied(before, TYPED), config)).toEqual({ pending: [CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, REFUND], appliedDelta: `${TYPED}:pending->applied` });
         expect(() => assertAfterApply(before, before, config)).toThrow();
         expect(assertExactDryRun(`Would push these migrations:\n • ${TYPED_FILE}`, config)).toEqual({ files: [TYPED_FILE] });
     });
@@ -85,7 +87,7 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
     it('only the observer refresh requires it, and none holds it pending', () => {
         for (const target of SELECTABLE_MIGRATION_TARGETS.filter(row => row.version !== TYPED)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
-            expect(other.requiredAppliedVersions.includes(TYPED)).toBe([CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE].includes(target.version));
+            expect(other.requiredAppliedVersions.includes(TYPED)).toBe([CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED].includes(target.version));
             expect(other.excludedMigrations.filter(row => row.version === TYPED && row.mustRemainPending === true)).toEqual([]);
         }
     });
