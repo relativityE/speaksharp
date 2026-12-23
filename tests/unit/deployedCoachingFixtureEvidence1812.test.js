@@ -61,9 +61,13 @@ function fixture() {
         r=>{r.promptNegative=r.positive.promptHash;},r=>{r.malformedRejected=false;},
       ]) {const bad=structuredClone(phase.fixtureWitness);mutate(bad);assert.throws(()=>validate(bad),/invalid actual deployed/);}
       assert.throws(()=>validate(undefined),/invalid actual deployed/);
-      const reader=selected.readers[0].file;
-      f.write(reader,fs.readFileSync(path.join(f.directory,reader),'utf8')+'\n// changed reader\n');
-      assert.throws(()=>fixtureSourceBinding(f.directory,file),/consumer\/reader bytes differ/);
+      for (const {file:reader} of selected.readers) {
+        const original=fs.readFileSync(path.join(f.directory,reader),'utf8');
+        f.write(reader,original+'\n// changed reader\n');
+        assert.throws(()=>fixtureSourceBinding(f.directory,file),/consumer\/reader bytes differ/);
+        f.write(reader,original);
+      }
+      assert.deepEqual(fixtureSourceBinding(f.directory,file),phase.binding.fixture.sourceBinding);
     } finally {f.clean();}
   });
 }

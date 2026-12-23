@@ -18,8 +18,8 @@ const KEY = 'offline-control-key-not-a-secret';
 const item = (id: string): EvaluationItem => SET.items.find((i) => i.id === id)!;
 const runtime: EvaluatorRuntime = { now: (() => { let t = 0; return () => (t += 5); })(), timeout: () => new AbortController().signal };
 
-const pair = (what_worked: string, what_to_try_next: string, version = 'gemini_coaching_v1') =>
-  JSON.stringify({ version, what_worked, what_to_try_next });
+const pair = (what_worked: string, what_to_try_next: string) =>
+  JSON.stringify({ what_worked, what_to_try_next });
 
 /** A correct, grounded answer per take: specific to its own transcript, no unsupported claims, an exact quote where it quotes. */
 const CORRECT: Record<string, string> = {
@@ -29,8 +29,8 @@ const CORRECT: Record<string, string> = {
   'om-04-too-short': pair('Saying you were testing the microphone set clear expectations.', 'Record a full practice take so there is something to coach.'),
   'om-05-quotes-and-placeholders': pair('Your grandmother\'s "measure twice, cut once" gave the contract point weight.', 'Read the lease date out loud before moving to rent.'),
   'om-06-long-structure': pair('Covering why the evening hours changed first gave the library talk structure.', 'Close by naming the parking lot lights request to the city.'),
-  'fp-01-points-all-detected': pair('Stating the problem with the phone line first set up online booking.', 'Give one number showing morning calls dropped after March.', 'gemini_coaching_focus_v1'),
-  'fp-02-point-not-detected': pair('Explaining that glass now goes in the blue bin was very clear.', 'Add one sentence on why the plant now sorts the glass.', 'gemini_coaching_focus_v1'),
+  'fp-01-points-all-detected': pair('Stating the problem with the phone line first set up online booking.', 'Give one number showing morning calls dropped after March.'),
+  'fp-02-point-not-detected': pair('Explaining that glass now goes in the blue bin was very clear.', 'Add one sentence on why the plant now sorts the glass.'),
 };
 
 /** A provider double of the closed attempt contract that answers each take from `answers`, keyed by the take its prompt carries. */
@@ -150,7 +150,7 @@ Deno.test('#1816 C1 unsupported advice: slides and an invented quote on a garden
 Deno.test('#1816 C2 Focus fit, full: "you missed the results point" on a 3 of 3 take is caught', async () => {
   const id = 'fp-01-points-all-detected';
   const control = grounded((await run({}, id)).record);
-  const fault = grounded((await run({ [id]: pair('You missed the results point about morning calls.', 'Add the result before talking about online booking.', 'gemini_coaching_focus_v1') }, id)).record);
+  const fault = grounded((await run({ [id]: pair('You missed the results point about morning calls.', 'Add the result before talking about online booking.') }, id)).record);
   log('C2 Focus fit, full (F)', id, control, fault);
   assertEquals(control.verdict, 'PASS');
   assertEquals(fault.verdict, 'FAIL');
@@ -164,7 +164,7 @@ Deno.test('#1816 C3 Focus fit, partial: the prompt marks "Why it changes" not de
   assertEquals(/Why it changes[^\n]*not yet clearly detected by the app's point checker/.test(prompts[0]), true);
   assertEquals(prompts[0].includes('Never say a point was missed'), true);
   const control = noPraiseForUndetected(item(id), CORRECT[id]);
-  const faultText = pair('Explaining why the recycling rules change made the reason clear.', 'Say what to do with old crates at the depot.', 'gemini_coaching_focus_v1');
+  const faultText = pair('Explaining why the recycling rules change made the reason clear.', 'Say what to do with old crates at the depot.');
   const fault = noPraiseForUndetected(item(id), faultText);
   // The praise fault is otherwise well grounded: only C3 catches it.
   assertEquals(grounded((await run({ [id]: faultText }, id)).record).verdict, 'PASS');
@@ -234,7 +234,7 @@ Deno.test('#1905 a correct anchor does not excuse a foreign factual claim in the
 Deno.test('#1816 C7 both advice sections: a one-section answer is refused and a number recital is flagged', async () => {
   const id = 'om-01-team-update';
   const control = servedBothSections((await run({}, id)).record);
-  const oneSection = await run({ [id]: JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Leading with the onboarding checklist was clear.' }) }, id);
+  const oneSection = await run({ [id]: JSON.stringify({ what_worked: 'Leading with the onboarding checklist was clear.' }) }, id);
   const recital = await run({ [id]: pair('The onboarding checklist update was easy to follow.', 'You used 12 fillers.') }, id);
   const faultShape = servedBothSections(oneSection.record);
   const faultRecital = servedBothSections(recital.record);

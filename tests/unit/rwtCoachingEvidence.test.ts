@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import manifest from '../fixtures/rwt/rwt-fixtures.manifest.json';
@@ -130,6 +131,79 @@ const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_t
 };
 
 describe('RWT restricted synthetic coaching evidence', () => {
+  it('requires the exact measured inputs when the aligned contract is requested', () => {
+    const captured = take('9');
+    const metrics = { ...captured.savedInputReadback.metrics, duration: 60, pace_action_words_verified: true,
+      pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
+    captured.savedInputReadback = { ...captured.savedInputReadback, metrics };
+    const released = 'a'.repeat(40);
+    expect(evaluateCoachingPromptBinding(captured, released).verdict).toBe('PASS');
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
+    const digest = recomputeCoachingPromptSha256(captured.savedInputReadback, 'aligned');
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    captured.promptGenerationReceipt!.response.prompt_sha256 = digest;
+    captured.promptSha256 = digest;
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('PASS');
+    captured.savedInputReadback.metrics = { ...metrics, duration: 90 };
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
+    captured.savedInputReadback.metrics = { ...metrics, pause_metrics: { ...metrics.pause_metrics, silencePercentage: 24 } };
+    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
+  });
+
+  it('reconstructs the current verified pace action in the aligned prompt, without exposing word count or stored prose', () => {
+    const captured = take('9');
+    const fast = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 171,
+      comparator: 'above_target', templateVersion: 'rec_v1' };
+    const metrics = { wpm: 171, duration: 60, filler_counts: {}, filler_words: null, pause_metrics: null,
+      pace_action_words_verified: true, next_action_signal: fast };
+    const readback = { ...captured.savedInputReadback, metrics };
+    const digest = (m: RwtCoachingTakeEvidence['savedInputReadback']['metrics']) =>
+      recomputeCoachingPromptSha256({ ...readback, metrics: m }, 'aligned');
+    const template = coachingContract.promptTemplate.replace('        "version": "gemini_coaching_v1",\n', '');
+    const expectedSignals = `
+      Delivery signals:
+      - Words Per Minute (WPM): 171
+      - Pause rhythm: unavailable; do not infer a pause pattern.
+      - Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.
+      - Verified current practice action: slow the pace toward the target range.
+    `;
+    const expectedPrompt = template.replace(/\{\{(TRANSCRIPT|METRICS)\}\}/g,
+      (_marker, name: string) => name === 'TRANSCRIPT' ? readback.transcript : expectedSignals);
+    const expectedDigest = createHash('sha256').update(expectedPrompt, 'utf8').digest('hex');
+    expect(digest(metrics)).toBe(expectedDigest);
+    const noAction = digest({ ...metrics, next_action_signal: null });
+    expect(noAction).not.toBe(expectedDigest);
+    expect(digest({ ...metrics, pace_action_words_verified: false })).toBe(noAction);
+    expect(digest({ ...metrics, next_action_signal: { ...fast, value: 170 } })).toBe(noAction);
+    expect(digest({ ...metrics, next_action_signal: { ...fast, copy: 'not provider input' } })).toBe(noAction);
+    expect(digest({ ...metrics, next_action_signal: { ...fast, actionCode: 'REDUCE_FILLERS' } })).toBe(noAction);
+    const withoutEvidence: RwtCoachingTakeEvidence['savedInputReadback']['metrics'] = { ...metrics };
+    delete withoutEvidence.pace_action_words_verified;
+    expect(digest(withoutEvidence)).toBeNull();
+  });
+
+  it('binds legacy filler rate only when the current saved map is null', () => {
+    const captured = take('9');
+    const initial = { ...captured.savedInputReadback.metrics, duration: 60, pace_action_words_verified: true,
+      pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
+    const digest = (metrics: typeof initial) =>
+      recomputeCoachingPromptSha256({ ...captured.savedInputReadback, metrics }, 'aligned');
+    const legacy = { total: { count: 3 }, um: { count: 9 } };
+    const observed = digest({ ...initial, filler_counts: null, filler_words: legacy });
+    expect(observed).toMatch(/^[a-f0-9]{64}$/);
+    expect(observed).toBe(digest({ ...initial, filler_counts: { um: 3 }, filler_words: null }));
+    expect(observed).toBe(digest({ ...initial, filler_counts: null, filler_words: { um: { count: 3 } } }));
+    expect(observed).not.toBe(digest({ ...initial, filler_counts: null, filler_words: { um: { count: 4 } } }));
+    const unavailable = digest({ ...initial, filler_counts: {}, filler_words: null });
+    expect(unavailable).not.toBe(observed);
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: {}, filler_words: legacy }));
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: { um: '2' }, filler_words: legacy }));
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: null,
+      filler_words: { total: { count: 0 }, um: { count: 3 } } }));
+    expect(unavailable).toBe(digest({ ...initial, filler_counts: null,
+      filler_words: { um: { count: 3 }, uh: { count: '1' } } }));
+  });
+
   it('builds separate first/repeat evidence bound to pinned fixture, run-owned sessions, receipt and render', () => {
     const artifact = buildRwtCoachingEvidenceArtifact({
       releaseSha: 'a'.repeat(40), firstTake: take('1'), repeatTake: repeat('2', 'cache'),

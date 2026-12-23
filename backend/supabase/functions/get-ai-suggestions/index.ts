@@ -109,23 +109,7 @@ const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
 // inside a sprint. The selected stable model is pinned in contract.json; runtime URL construction uses
 // that single reviewed value rather than accepting a caller-supplied model ID (providers/gemini.ts).
 //
-// The prompt below was tuned against the preview model, so the risk of this change is a SHAPE shift,
-// not a quality one — `parseSuggestions` already rejects any object whose keys are not exactly
-// {version, what_worked, what_to_try_next}, and that rejection is what must reach the user as an
-// error rather than as an empty review.
-// #1424 (Codex finding): the request used to constrain its answer by PROMPT WORDING alone, and
-// `parseSuggestions` then demanded exactly {version, what_worked, what_to_try_next}. That made the contract a
-// request rather than a constraint: a model is free to wrap its answer in a markdown fence or add a key, and
-// every such answer is a 502 for every user. An executed call proving the model complied ONCE is evidence
-// about that call, not a guarantee about the next one.
-//
-// Declaring the MIME type and schema moves the contract into the API, where the provider enforces it. The
-// literal is written as valid JSON on purpose: the G4 proof parses this exact object out of this file and
-// sends it, so the proof cannot drift from what production requests.
-//
-// `version` carries an `enum`, not a bare STRING (Codex finding). Typing it as STRING alone lets the model
-// return any version string the schema considers valid, which `parseSuggestions` then rejects - a 502 we
-// asked for. The values the parser demands and the values the schema permits have to be the same set.
+// Provider responses contain only the two phrases. Format/provenance is stamped by our code.
 /**
  * #1424 A2 / #1258 - the two-phrase coaching format, as ONE definition.
  *
@@ -133,7 +117,7 @@ const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
  *
  * PO DECISION (2026-10-02, recorded 5952285329): length is a SOFT TARGET, not a validity rule. The prompt asks
  * for about 8-10 words, one idea per phrase. The server enforces only what correctness needs - exact shape,
- * recognised version, non-empty fields and a generous CHARACTER ceiling (the schema's own `maxLength`) - and
+ * non-empty fields and a generous CHARACTER ceiling (the schema's own `maxLength`) - and
  * records each served answer's word counts, whether it met the target, and whether it reads as a metric recital,
  * content-free. A phrase of 13 or 18 words is valid coaching and is served; it is never a 502 and never truncated.
  *
@@ -386,12 +370,35 @@ function closedDiagnosticReason(body: Record<string, unknown>, status: number, p
   return 'internal_error';
 }
 
-/** Classify a provider answer's text: the parsed pair, or the reason it is unusable. The size ceiling is checked last. */
-export function classifyGeneratedSuggestions(rawText: unknown): { suggestions: AISuggestions } | { reason: CoachingFailureReason } {
+/** Fresh model output is a separate wire contract from the legacy stored/read client contract. */
+type GeneratedCoaching = Omit<AISuggestions, 'version'>;
+
+export function classifyGeneratedSuggestions(rawText: unknown): { suggestions: GeneratedCoaching } | { reason: CoachingFailureReason } {
   if (typeof rawText !== 'string' || !rawText.trim()) return { reason: 'missing_text' };
-  if (!parseSuggestions(rawText)) return { reason: 'invalid_shape' };
-  const suggestions = parseSuggestions(rawText, { enforceCharacterCeiling: true });
-  return suggestions ? { suggestions } : { reason: 'over_character_ceiling' };
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawText); } catch { return { reason: 'invalid_shape' }; }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { reason: 'invalid_shape' };
+  const row = parsed as Record<string, unknown>;
+  if (Object.keys(row).sort().join(',') !== 'what_to_try_next,what_worked'
+    || typeof row.what_worked !== 'string' || !row.what_worked.trim()
+    || typeof row.what_to_try_next !== 'string' || !row.what_to_try_next.trim()) return { reason: 'invalid_shape' };
+  const what_worked = row.what_worked.trim();
+  const what_to_try_next = row.what_to_try_next.trim();
+  if (what_worked.length > COACHING_CHARACTER_CEILING.what_worked
+    || what_to_try_next.length > COACHING_CHARACTER_CEILING.what_to_try_next) return { reason: 'over_character_ceiling' };
+  return { suggestions: { what_worked, what_to_try_next } };
+}
+
+/** The server assigns the neutral format using verified take context. Stored RPC and browser compatibility
+ * keep legacy aliases; neither alias reaches the model or supplies provider attribution. Actual provider/model
+ * come from the verified adapter answer and are stored in the authority receipt.
+ */
+type CoachingFormat = 'coaching_v1' | 'coaching_focus_v1';
+function storedCoachingPair(phrases: GeneratedCoaching, format: CoachingFormat): AISuggestions {
+  return {
+    version: format === 'coaching_focus_v1' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1',
+    ...phrases,
+  };
 }
 
 /**
@@ -523,59 +530,107 @@ const quoteLabel = (text: string): string => `"${text.replace(/[\r\n"]+/g, ' ').
  * byte for byte for the prompt binding; change both together.
  */
 /**
- * #1258 (PM 5952231855) — THE COACHING INPUT CONTRACT: only the reliable signals.
- *
- * Open Mic: the finalized transcript (sent separately) + finalized filler counts + WPM. Focus Points: the transcript +
- * the Focus Points results (`buildFocusCoachingText`) + AT MOST ONE delivery signal - the one the product's own saved
- * next action for this take is about (`next_action_signal.metric`: `filler_rate` -> fillers, `wpm` -> pace); any other
- * next action means no delivery signal, and the Focus evidence leads.
- *
- * NOT sent as coaching signals: clarity score (a composite of the same delivery evidence - it would double-count),
- * raw pause metrics (not yet validated for coaching), total words and duration (WPM already carries them).
- */
-/**
- * R7 (PO 2026-12-11; wording Sam): sent only with filler evidence. Neutral mention is allowed; an exact count, low-count praise
- * and a filler-based next step or target are not. This proves what the prompt says, not what a model will always return.
- * `tests/live/helpers/rwtCoachingEvidence.ts` reconstructs it byte for byte; change both together.
+ * The same three measured delivery signals used in session improvement: effective WPM, detected fillers/minute,
+ * and observed pause rhythm. Focus still answers from the saved point evidence first. Unavailable is never zero.
  */
 export const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
 const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+const FILLER_KEYS = new Set(['um', 'uh', 'ah', 'like', 'you_know', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
+const metricIn = (value: unknown, low: number, high: number): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high;
+const integerMetricIn = (value: unknown, low: number, high: number): value is number =>
+  metricIn(value, low, high) && Number.isSafeInteger(value);
+const asMetricRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
-// A zero detector result cannot distinguish clean speech from missed disfluencies (#1472).
-// Keep this rule identical in the Edge prompt and independent prompt reconstruction.
-function hasObservedFillers(evidence: unknown, legacy: boolean): boolean {
-  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) return false;
-  const counts = Object.values(evidence).map((value: unknown) =>
-    legacy && value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>).count : value);
-  return counts.every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= 1_000_000)
-    && counts.some((count) => typeof count === 'number' && count > 0);
+function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: unknown): number | null {
+  if (!metricIn(duration, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)) return null;
+  const entries = asMetricRecord(counts === null ? legacy : counts);
+  if (!entries) return null;
+  const intMax = 2_147_483_647;
+  let total = 0;
+  if (counts !== null) {
+    // Even an empty or malformed current map takes precedence over legacy evidence.
+    for (const [key, count] of Object.entries(entries)) {
+      if (!FILLER_KEYS.has(key) || !integerMetricIn(count, 0, 1_000_000)) return null;
+      total += count;
+    }
+  } else {
+    // Match record_progress_evaluation: a numeric legacy total is authoritative.
+    // Otherwise every non-total sibling must be a well-formed count; no partial sum.
+    const aggregate = asMetricRecord(entries.total);
+    if (aggregate && Object.prototype.hasOwnProperty.call(aggregate, 'count') && typeof aggregate.count === 'number') {
+      total = aggregate.count;
+    } else {
+      for (const [key, value] of Object.entries(entries)) {
+        if (key === 'total') continue;
+        const entry = asMetricRecord(value);
+        if (!entry || !Object.prototype.hasOwnProperty.call(entry, 'count') ||
+          !integerMetricIn(entry.count, 0, intMax)) return null;
+        total += entry.count;
+        if (total > intMax) return null;
+      }
+    }
+  }
+  // No claim of a measured zero without completeness, on either path.
+  if (!integerMetricIn(total, 1, intMax)) return null;
+  const rate = 60 * total / duration;
+  return Number.isFinite(rate) ? rate : null;
+}
+
+/** Only the current saved, corroborated closed pace action informs the provider. No stored prose or historic data. */
+function verifiedCurrentPaceAction(session: SessionEvidence): string {
+  const action = asMetricRecord(session.next_action_signal);
+  if (!action || Object.keys(action).sort().join(',') !== 'actionCode,comparator,metric,reasonCode,templateVersion,value'
+      || action.templateVersion !== 'rec_v1' || !metricIn(session.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+      || !integerMetricIn(session.total_words, 3, Number.MAX_SAFE_INTEGER)) return '';
+  // Match the current product pace band and its persisted rounded action value. Legacy filler/clarity actions and
+  // uncertain or mismatched records are omitted, not converted into advice. Do not forward the object or its value.
+  if (action.metric === 'wpm' && action.value === Math.round(session.wpm)) {
+    if (session.wpm > 150 && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
+        && action.comparator === 'above_target') return '- Verified current practice action: slow the pace toward the target range.';
+    if (session.wpm < 130 && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
+        && action.comparator === 'below_target') return '- Verified current practice action: lift the pace toward the target range.';
+  }
+  if (session.wpm >= 130 && session.wpm <= 150 && action.metric === 'none' && action.value === 0
+      && action.reasonCode === 'ON_TRACK' && action.actionCode === 'MAINTAIN' && action.comparator === 'within_target') {
+    return '- Verified current practice action: keep the measured pace in range; this does not establish overall delivery quality.';
+  }
+  return '';
 }
 
 export function buildDeliverySignals(session: SessionEvidence, focusContext: FocusContext): string {
-  // #1258: saves write `filler_counts` and strip `filler_words`; the legacy field is only a fallback for older rows.
-  const fillerEvidence = session.filler_counts ?? session.filler_words;
-  const fillers = !hasObservedFillers(fillerEvidence, session.filler_counts == null)
-    ? FILLER_UNAVAILABLE_SIGNAL
-    : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}
+  const rate = observedFillersPerMinute(session.filler_counts, session.filler_words, session.duration);
+  const fillers = rate === null ? FILLER_UNAVAILABLE_SIGNAL
+    : `- Detected filler rate (lower bound, fillers/min): ${rate.toFixed(2)}
       ${FILLER_LOWER_BOUND_RULE}`;
-  const pace = `- Words Per Minute (WPM): ${session.wpm ?? 'N/A'}`;
-  if (focusContext.kind !== 'focus') {
-    return `
+  const pace = metricIn(session.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+    ? `- Words Per Minute (WPM): ${session.wpm}` : '- Words Per Minute (WPM): unavailable.';
+  const pause = asMetricRecord(session.pause_metrics);
+  const measuredPause = pause && metricIn(session.duration, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+    && metricIn(pause.silencePercentage, 0, 100)
+    && integerMetricIn(pause.transitionPauses, 0, Number.MAX_SAFE_INTEGER)
+    && integerMetricIn(pause.extendedPauses, 0, Number.MAX_SAFE_INTEGER)
+    && pause.transitionPauses + pause.extendedPauses > 0
+    && metricIn(pause.longestPause, Number.MIN_VALUE, session.duration);
+  const rhythm = measuredPause
+    ? `- Pause rhythm: ${pause.silencePercentage}% measured silence; ${pause.extendedPauses} extended pauses; longest ${pause.longestPause}s.`
+    : '- Pause rhythm: unavailable; do not infer a pause pattern.';
+  const markers = typeof session.transcript === 'string'
+    ? (session.transcript.match(/\[(inaudible|blank_audio|music|applause|laughter|noise|mumbles)\]/gi) ?? []).length
+    : 0;
+  const diagnostic = markers > 0
+    ? '- Some transcript sections were flagged by transcription. Treat those sections as uncertain; this is not a speaking-clarity assessment.'
+    : '';
+  const currentAction = verifiedCurrentPaceAction(session);
+  const deliveryPriority = focusContext.kind === 'focus'
+    ? '\n      Focus on the saved point evidence; use delivery measurements only where they support the point advice.'
+    : '';
+  return `
       Delivery signals:
       ${pace}
-      ${fillers}
-    `;
-  }
-  const metric = (session.next_action_signal as { metric?: unknown } | null | undefined)?.metric;
-  const chosen = metric === 'filler_rate' ? fillers : metric === 'wpm' ? pace : null;
-  return chosen
-    ? `
-      Delivery signal (the one most actionable for this take):
-      ${chosen}
-    `
-    : `
-      Delivery signals: none material for this take - coach from the Focus Points results.
+      ${rhythm}
+      ${fillers}${diagnostic ? '\n      ' + diagnostic : ''}${currentAction ? '\n      ' + currentAction : ''}${deliveryPriority}
     `;
 }
 
@@ -724,7 +779,7 @@ export async function handler(
           return {
             status: 200,
             observedVersion: result.answer?.modelVersion ?? null,
-            coachingValid: 'suggestions' in parsed && parsed.suggestions.version === coachingContract.version
+            coachingValid: 'suggestions' in parsed
               && result.answer?.codes.finish_reason === 'STOP' && !result.answer.codes.block_reason
               && grounding?.anchored === true && grounding.ungroundedQuotes === 0 && !grounding.unsupportedClaim,
           };
@@ -1654,7 +1709,10 @@ export async function handler(
             observedProviderModel = result.answer.modelVersion;
             // The model's FRESH answer — the one place the budget is enforced.
             const classified = classifyGeneratedSuggestions(result.answer.text);
-            if ('suggestions' in classified) suggestions = classified.suggestions;
+            if ('suggestions' in classified) {
+              const format: CoachingFormat = focusContext.kind === 'focus' ? 'coaching_focus_v1' : 'coaching_v1';
+              suggestions = storedCoachingPair(classified.suggestions, format);
+            }
             else failureReason = classified.reason;
             // Auto: each hop names its own accepted versions (Claude and the other Gemini always do), so a moved answer that reports
             // any other model is refused, never saved. Off: exactly the one selection's versions, as before.
@@ -1791,11 +1849,6 @@ export async function handler(
 
     if (auto) {
       // PO 2026-12-18: a request that moved to Claude starts NO override; the next request again starts on the top Gemini.
-    }
-
-    // #1538: a pair generated from the saved Focus results carries that provenance in its version.
-    if (suggestions) {
-      suggestions = { ...suggestions, version: focusContext?.kind === 'focus' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1' };
     }
 
     if (!suggestions || !observedProviderModel) {
