@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { CANDIDATES, candidateForRuntime, type Candidate } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
 import { blockPrivateModelNetwork, observeColdPrivateModelFetch } from './helpers/zeroHuggingFaceAudit.mjs';
+import {
+  OFF_SITE_CONTROL_PATHS, runOffSiteModelControl, shippedModelInventory, trackExactSiteModelLoad,
+} from './helpers/exactSiteModelAudit.mjs';
 import { PrivateBenchmarkHold, privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 import { holdThenStop } from './helpers/rwtSaveHold';
 import { installWarmStartProbe, warmObservationLine, warmStartObservationLine, type WarmStartProbe, type WarmStartSnapshot } from './helpers/privateWarmObservation';
@@ -19,6 +22,7 @@ const privateSttConfig = JSON.parse(readFileSync(
 )) as { candidate: string };
 
 const BASE_URL = process.env.BASE_URL;
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const ZERO_HF_AUDIT_REQUIRED = process.env.ZERO_HF_AUDIT_REQUIRED === 'true';
 
 type CacheSnapshot = {
@@ -50,6 +54,18 @@ type CacheSnapshot = {
 // whatever the checked-in config actually names, through a surface every engine publishes.
 const CONFIGURED_CANDIDATE = CANDIDATES[privateSttConfig.candidate as keyof typeof CANDIDATES];
 const CONFIGURED_IS_V2 = CONFIGURED_CANDIDATE?.engine === 'transformers-js';
+
+/**
+ * Exact-site model loading (always on): the configured candidate must load only files we ship, from our own origin.
+ * A candidate served from anywhere else cannot pass this proof, so it fails closed with a stated reason.
+ */
+function exactSiteRequiredPaths(candidate: Candidate): string[] {
+  const servedFrom = candidate.assets.servedFrom;
+  const cacheFiles = (candidate.execution as { cacheFiles?: readonly string[] }).cacheFiles;
+  if (candidate.assets.provenance !== 'self_hosted' || !servedFrom) throw new Error('EXACT_SITE_CANDIDATE_NOT_SELF_HOSTED');
+  if (!cacheFiles?.length) throw new Error('EXACT_SITE_REQUIRED_FILES_MISSING');
+  return cacheFiles.map((file) => `${servedFrom}/${file}`);
+}
 
 // Playwright collects this spec in Node, not Vite. Read the same pin inventory without
 // loading candidateAssetRequests and its browser-only WASM URL imports.
@@ -126,6 +142,9 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         account.markStage('cold-model');
         await selectBenchmarkMode(page, 'private');
         const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
+        const exactSiteRequired = exactSiteRequiredPaths(CONFIGURED_CANDIDATE);
+        const exactSiteInventory = { origin: new URL(page.url()).origin, shipped: shippedModelInventory(REPO_ROOT) };
+        const coldSite = trackExactSiteModelLoad(page.context(), exactSiteInventory);
         const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
         const cold = observeColdPrivateModelFetch(page.context(), pinnedUrls);
         let coldModelFetches: number;
@@ -159,10 +178,15 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
 
         account.markStage('cold-save');
         const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, true);
+        account.markStage('exact-site');
+        const exactSiteCold = await coldSite.audit(page, { mode: 'cold', required: exactSiteRequired });
+        coldSite.stop();
+        expect(exactSiteCold.ok, JSON.stringify({ exactSiteCold })).toBe(true);
 
         // Start blocking before a new document and its worker can initialize. The app and save API
         // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
         account.markStage('warm-ready');
+        const warmSite = trackExactSiteModelLoad(page.context(), exactSiteInventory);
         const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
         let secondReady: CacheSnapshot;
         try {
@@ -196,6 +220,17 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
         }
         account.markStage('warm-network');
         expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
+        account.markStage('exact-site');
+        const exactSiteWarm = await warmSite.audit(page, { mode: 'warm', required: exactSiteRequired });
+        expect(exactSiteWarm.ok, JSON.stringify({ exactSiteWarm })).toBe(true);
+        // Negative control on the same listener: an off-site model fetch from the page and from a dedicated worker
+        // (routed and fulfilled locally) must both be reported, or the audit cannot see what it claims to see.
+        const offSiteControl = await runOffSiteModelControl(page);
+        const exactSiteControl = await warmSite.audit(page, { mode: 'warm', required: exactSiteRequired });
+        warmSite.stop();
+        const controlPaths = exactSiteControl.violations.filter((v) => v.code === 'off-site-model-asset').map((v) => v.path).sort();
+        expect({ offSiteControl, controlPaths, others: exactSiteControl.violations.length - controlPaths.length })
+          .toEqual({ offSiteControl: { pageOk: true, workerOk: true }, controlPaths: [...OFF_SITE_CONTROL_PATHS].sort(), others: 0 });
         const zeroHfResult = zeroHfAudit
           ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
           : null;
@@ -213,6 +248,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           coldPersistedPrivateTakeWithWords: true,
           warmPersistedPrivateTakeWithWords: true,
           zeroHfAudit: zeroHfResult,
+          exactSite: { cold: exactSiteCold, warm: exactSiteWarm, offSiteControlSeen: controlPaths.length },
         };
 
         expect(evidence.cachePersisted, JSON.stringify(evidence)).toBe(true);

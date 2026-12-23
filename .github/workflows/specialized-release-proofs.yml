@@ -244,7 +244,7 @@ jobs:
             }
             if (browserExit !== '0') {
               reason = 'execution-failed';
-              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-start","warm-recording","warm-stop","warm-readback","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]};
+              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-start","warm-recording","warm-stop","warm-readback","warm-network","exact-site","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]};
               const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable', 'setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven',
                 'final-surface-origin', 'final-surface-release', 'final-surface-test-mode', 'final-surface-mock-flag', 'final-surface-unreadable'];
               let recorded = 0;
@@ -306,7 +306,12 @@ jobs:
                 require(model.cachePersisted === true && model.secondStartReadyWithoutDownloadPrompt === true
                   && model.warmModelRequests === 0 && model.coldPersistedPrivateTakeWithWords === true
                   && model.warmPersistedPrivateTakeWithWords === true);
-                qualified.cache = { warmModelRequests: 0, persistedPrivateTakesWithWords: 2, cleanup: 'verified' };
+                // Exact-site model loading: cold and warm audits passed, and the off-site control was seen from page and worker.
+                const site = model.exactSite;
+                require(site?.cold?.ok === true && site?.warm?.ok === true && site.offSiteControlSeen === 2
+                  && site.cold.required > 0 && site.cold.provenFromOrigin === site.cold.required
+                  && site.warm.cachedRequired === site.warm.required && site.warm.required === site.cold.required);
+                qualified.cache = { warmModelRequests: 0, persistedPrivateTakesWithWords: 2, exactSiteModels: site.cold.required, cleanup: 'verified' };
               } else {
                 require(receipt.fixture === 'washington_01' && receipt.fixtureSeconds === 65.81 && receipt.scoringTrack === 'track_a'
                   && receipt.coverage?.verdict === 'PASS' && receipt.coverage?.ordered === true
