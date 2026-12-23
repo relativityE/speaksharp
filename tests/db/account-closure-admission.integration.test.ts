@@ -5,7 +5,8 @@
 // recovery paths. Every refusal has a positive control.
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { completionBootstrap } from './account-completion-fixture.mjs';
 import { t2CatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
 
@@ -113,7 +114,18 @@ beforeEach(async () => {
     await rows('UPDATE account_completion_qualification_grants SET ended_at=now(),end_reason=$1 WHERE ended_at IS NULL', ['revoked']);
     await rows('UPDATE account_completion_coverage SET consumed_at=now() WHERE consumed_at IS NULL');
 });
-afterAll(async () => { await db?.close(); });
+// SQL evidence witness: the exact candidate bytes this file executes in PGlite, unchanged across the run. PGlite is WASM, not
+// native PostgreSQL; the native two-session races and the postflight run in tests/db/account-closure-admission-realpg.test.mjs.
+const fileSha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const consumedBefore = [ADMISSION].map(file => ({ file, sha256: fileSha(file) }));
+afterAll(async () => {
+    await db?.close();
+    const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+    if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1, phaseId: binding.phaseId,
+        bindingSha256: createHash('sha256').update(JSON.stringify(binding)).digest('hex'),
+        consumer: 'tests/db/account-closure-admission.integration.test.ts',
+        consumed: consumedBefore.map(item => ({ ...item, beforeSha256: item.sha256, afterSha256: fileSha(item.file) })) }));
+});
 
 describe('a new request needs live general completion for the worker scope', () => {
     it('positive control: live completion for this scope and a never-billed account issues, then confirms to pending', async () => {
