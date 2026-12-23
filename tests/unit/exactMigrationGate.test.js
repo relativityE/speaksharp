@@ -1080,3 +1080,68 @@ it('requires the canary observer postflight without changing the scheduled canar
     expect(() => assertTerminalOutcome({ ...refreshTerminal, postflights: { [key]: 'failure' } })).toThrow(/postflight/);
     expect(() => assertTerminalOutcome({ ...refreshTerminal, postflights: { [key]: 'success' } })).not.toThrow();
 });
+
+// Run 51359591563: the workflow passed postflight_20261222160000 to the terminal step, but the gate list did not
+// register it, so the terminal assertion threw on an applied, verified migration. Every key the workflow reports must
+// be a registered gate, and the terminal assertion must still refuse an unknown key (fail-closed is unchanged).
+describe('terminal postflight keys: the workflow and the registered gates agree', () => {
+    const workflow = yaml.load(readFileSync('.github/workflows/apply-exact-allowlisted-migration.yml', 'utf8'));
+    const steps = Object.values(workflow.jobs).find(job => job.steps?.some(step => step.id === 'apply')).steps;
+    const terminal = steps.find(step => step.id === 'terminal');
+    const passed = [...terminal.run.matchAll(/"(postflight_[0-9a-z_]+)=\$\{\{ steps\.\1\.outcome \}\}"/g)].map(m => m[1]);
+    const registered = TARGET_POSTFLIGHT_GATES.map(gate => gate.id);
+
+    it('reports only registered gates, and every reported gate has a step with that id', () => {
+        expect(passed.length).toBeGreaterThan(0);
+        expect(new Set(passed).size).toBe(passed.length);
+        expect(passed.filter(key => !registered.includes(key))).toEqual([]);
+        for (const key of passed) expect(steps.some(step => step.id === key)).toBe(true);
+    });
+
+    it.each(['20261222160000', '20261223020000'])('finishes %s only on its own postflight, with the workflow\'s exact key set', version => {
+        const targetFile = EXACT_MIGRATION_ALLOWLIST.find(row => row.version === version).file;
+        const key = `postflight_${version}`;
+        const gate = TARGET_POSTFLIGHT_GATES.find(g => g.id === key);
+        expect(gate).toBeDefined();
+        expect(targetFile.includes(gate.targetFile)).toBe(true);
+        const base = { apply: 'success', verify: 'success', lint: 'success', targetFile };
+        const outcomes = Object.fromEntries(passed.map(id => [id, 'skipped']));
+        for (const value of ['', 'skipped', 'failure', 'cancelled']) {
+            expect(() => assertTerminalOutcome({ ...base, postflights: { ...outcomes, [key]: value } })).toThrow();
+        }
+        expect(assertTerminalOutcome({ ...base, postflights: { ...outcomes, [key]: 'success' } }).enforcedPostflights).toEqual([key]);
+    });
+
+    it.each([['20261222160000', '20261223020000'], ['20261223020000', '20261222160000']])(
+        'refuses %s finished on %s\'s evidence (mismatched postflight fails closed)', (version, other) => {
+        const targetFile = EXACT_MIGRATION_ALLOWLIST.find(row => row.version === version).file;
+        const outcomes = Object.fromEntries(passed.map(id => [id, 'skipped']));
+        const base = { apply: 'success', verify: 'success', lint: 'success', targetFile };
+        expect(() => assertTerminalOutcome({ ...base, postflights: { ...outcomes, [`postflight_${other}`]: 'success' } }))
+            // Either refusal is fail-closed; which fires first depends only on registration order.
+            .toThrow(new RegExp(`applicable postflight postflight_${version} outcome is skipped|postflight postflight_${other} ran \\(success\\) for a target it does not verify`));
+        const withoutOwn = Object.fromEntries(Object.entries(outcomes).filter(([id]) => id !== `postflight_${version}`));
+        expect(() => assertTerminalOutcome({ ...base, postflights: { ...withoutOwn, [`postflight_${other}`]: 'success' } }))
+            // Either refusal is fail-closed; which fires first depends only on registration order.
+            .toThrow(new RegExp(`applicable postflight postflight_${version} outcome is missing|postflight postflight_${other} ran \\(success\\) for a target it does not verify`));
+        // Own success alongside the other target's success is drift, not success.
+        expect(() => assertTerminalOutcome({ ...base, postflights: { ...outcomes, [`postflight_${version}`]: 'success', [`postflight_${other}`]: 'success' } }))
+            .toThrow(new RegExp(`postflight postflight_${other} ran \\(success\\) for a target it does not verify`));
+    });
+
+    it('maps each deletion target to exactly its own gate', () => {
+        for (const version of ['20261222160000', '20261223020000']) {
+            const targetFile = EXACT_MIGRATION_ALLOWLIST.find(row => row.version === version).file;
+            const matching = TARGET_POSTFLIGHT_GATES.filter(gate => targetFile.includes(gate.targetFile)).map(gate => gate.id);
+            expect(matching).toEqual([`postflight_${version}`]);
+        }
+    });
+
+    it('still refuses an unregistered key (fail-closed)', () => {
+        const targetFile = EXACT_MIGRATION_ALLOWLIST.find(row => row.version === '20261222160000').file;
+        const outcomes = Object.fromEntries(passed.map(id => [id, 'skipped']));
+        expect(() => assertTerminalOutcome({ apply: 'success', verify: 'success', lint: 'success', targetFile,
+            postflights: { ...outcomes, postflight_20261222160000: 'success', postflight_29991231000000: 'success' } }))
+            .toThrow(/unknown postflight gate 'postflight_29991231000000'/);
+    });
+});

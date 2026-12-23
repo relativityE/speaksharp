@@ -1189,6 +1189,10 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261217180000', targetFile: '20261217180000_repin_j7c_typed_window_constants' }),
     Object.freeze({ id: 'postflight_20261219020000', targetFile: '20261219020000_refresh_canary_runtime_readiness' }),
     Object.freeze({ id: 'postflight_20261219235500', targetFile: '20261219235500_refused_save_leaves_no_obligation' }),
+    // Never-billed deletion: every new or replaced routine and its grants exact, deletion dormant (read-only).
+    Object.freeze({ id: 'postflight_20261222160000', targetFile: '20261222160000_account_completion_never_billed_activation' }),
+    // Deletion admission: the scope-carrying entry points and private helper exact, dropped signatures absent, dormant.
+    Object.freeze({ id: 'postflight_20261223020000', targetFile: '20261223020000_account_closure_admission_requires_live_completion' }),
 ]);
 
 /**
