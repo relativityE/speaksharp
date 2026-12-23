@@ -49,6 +49,28 @@ lane-practice-loop: merged
 lane-moonshine: returned
 -->
 
+## Pilot device scope — 23 December 2026
+
+**Decision (Product Owner, 23 December): the first pilot is desktop-browser only.** The iPhone Safari and Android Chrome checks
+approved on 22 December are dropped as pilot and invite blockers, and the tester guide tells testers to use a desktop or laptop
+with Google Chrome. The live human J1.a "uh" check on a desktop browser still gates the pilot GO.
+
+**Why phone checks are deferred:**
+- The first release is a desktop web app, and the browser comes first.
+- Phones are not a launch promise. SpeakSharp does not yet meet Apple App Store or Google Play requirements and has no native app.
+- The nightly and J1–J9 journeys prove desktop Chromium only. A one-off manual phone pass would be the only phone evidence and
+  would go stale with the next release.
+- [ARCHITECTURE.md](./ARCHITECTURE.md) requires Private setup, record, finalize, save and reopen proof on each browser or device
+  before it is marketed as supported.
+
+**Revisit only when one of these happens:**
+(a) the Product Owner decides to support phones (mobile web or app-store apps);
+(b) pilot feedback or analytics show testers using phones;
+(c) app-store readiness work starts.
+
+Until then, phone checks are not a pilot or invite blocker and are not listed as open. Section 6's phone acceptance stays
+unobserved and unsupported, and is recorded that way rather than claimed.
+
 ## Current release checklist — 2 December 2026
 
 **Current decision (11 December): HOLD.** There is no owner GO and no live J1–J9 acceptance on the intended release (0/9). Candidate CI, deployment, and live journey results are separate.
@@ -635,6 +657,7 @@ bucket 5 with bucket 4 supplying the product contract, not an additional test-ga
 3. **Prove:** real microphone denial, interrupted recording, failed saves/recovery and
    applicable phone/accessibility checks, alongside unchanged non-gamma coverage.
    Desktop Chromium viewport tests do not establish phone acceptance.
+   Deferred for the first pilot (desktop-browser only); see *Pilot device scope — 23 December 2026*.
 4. **Release/learn:** on the approved release, collect the actual supported-device
    observations and customer friction; preserve unsupported/unobserved cases explicitly.
 
