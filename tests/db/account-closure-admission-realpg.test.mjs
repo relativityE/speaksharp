@@ -250,11 +250,13 @@ test('deletion admission: native two-session serialization with every availabili
 
     await t.test('the request left pending under the prior schema keeps its recovery on real PostgreSQL', () => {
       clean();
-      const status = json(service(`SELECT inspect_account_closure_pending('${legacy.user}')`));
-      assert.equal(status?.phase ?? status?.status ?? 'pending', 'pending');
+      const requestId = sql(`SELECT request_id FROM account_closure_attempts WHERE user_id='${legacy.user}'`);
+      // The signed-in owner's own status route (authenticated, auth.uid() from the request claim), with deletion off.
+      const status = json(`SET ROLE authenticated; SET request.jwt.claim.sub='${legacy.user}'; SELECT account_closure_pending_status()`);
+      assert.deepEqual(status, {requestId, phase: 'pending', destructiveEnabled: false, checkoutPending: 0});
       assert.equal(rows(legacy), '1|1|1');
       // A duplicate acknowledgement of that exact consumed request still answers its status, with deletion off.
-      assert.ok(json(confirmPendingSql(legacy)));
+      assert.deepEqual(json(confirmPendingSql(legacy)), status);
       assert.equal(rows(legacy), '1|1|1');
       assert.equal(sql(`SELECT phase FROM account_billing_fences WHERE user_id='${legacy.user}'`), 'pending');
     });
