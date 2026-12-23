@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // ✅ CRITICAL: Unmock for THIS file only (Prevent Over-Mocking)
 vi.unmock('../AudioProcessor');
+// Mock only the synthetic worker URL transform so its empty coverage copy cannot replace the real worker module.
+vi.mock('@/services/transcription/utils/audio-processor.worker.ts?worker&url', () => ({ default: '/test-workers/audio-processor.js' }));
 
 import {
     AUDIO_WORKER_REQUEST_TIMEOUT_MS,

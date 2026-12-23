@@ -39,9 +39,6 @@ if (typeof window !== 'undefined') {
     };
 }
 
-// Keep the worker URL transform from replacing the actual worker module coverage.
-vi.mock('@/services/transcription/utils/audio-processor.worker.ts?worker&url', () => ({ default: '/test-workers/audio-processor.js' }));
-
 // Mock AudioProcessor (infrastructure polyfill)
 vi.mock('@/services/transcription/utils/AudioProcessor', () => {
     return {
