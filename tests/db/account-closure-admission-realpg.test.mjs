@@ -8,14 +8,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
-import { accessSync, constants, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { accessSync, constants, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { completionBootstrap } from './account-completion-fixture.mjs';
 import { t2CatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
+import { DRAIN_OPERATOR, buildDeletionGrant, liveCompletionSql, proposedActivationId } from '../billing/user-journey/accountDeletionLocalStack.mjs';
 
 const MIG = 'backend/supabase/migrations';
 const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
@@ -262,6 +263,144 @@ test('deletion admission: native two-session serialization with every availabili
     });
   } finally {
     for (const c of clients) { try { c.child.kill('SIGKILL'); } catch { /* already exited */ } }
+    if (started) { try { execFileSync(bin.pg_ctl, ['-D', data, '-m', 'immediate', 'stop'], {encoding: 'utf8'}); } catch { /* reported by the test */ } }
+    rmSync(root, {recursive: true, force: true});
+  }
+});
+
+// The disposable billing local stack's OWN seed (tests/billing/user-journey/accountDeletionLocalStack.mjs), exactly as the deletion
+// job runs it: `psql -X -q -tA -f <seed>` on a FRESH database (attestation generation 0, as on a new CLI stack), connected as a
+// non-superuser login that holds the schema owner's privileges and may SET ROLE service_role, like the CLI stack's `postgres`.
+// The seed only proposes; completion turns on only through the worker's confirmation (here its SQL call, as the activation route
+// makes it); coverage then originates from the never-billed request itself. Every refusal leaves nothing behind.
+test('disposable stack seed: proposes only, confirmation enables, coverage comes from the real request, refusals roll back', async t => {
+  const names = ['initdb', 'pg_ctl', 'psql'];
+  let bin;
+  for (const directory of [...(process.env.PATH ?? '').split(delimiter), '/usr/lib/postgresql/17/bin', '/usr/lib/postgresql/16/bin', '/usr/lib/postgresql/18/bin']) {
+    if (!isAbsolute(directory)) continue;
+    try {
+      bin = Object.fromEntries(names.map(name => {
+        const file = realpathSync(join(directory, name)); accessSync(file, constants.X_OK); return [name, file];
+      }));
+      break;
+    } catch { /* Only a complete installed toolchain is eligible. */ }
+  }
+  assert.ok(bin, 'NOT RUN: installed local PostgreSQL initdb/pg_ctl/psql toolchain unavailable');
+  const root = mkdtempSync(join(tmpdir(), 'ds-'));
+  const data = join(root, 'data'), socket = join(root, 'socket'); mkdirSync(socket);
+  const env = {...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('PG'))),
+    PGHOST: socket, PGPORT: '5432', PGUSER: 'stack_fixture_admin', PGDATABASE: 'postgres'};
+  const base = ['-h', socket, '-p', '5432', '-d', 'postgres', '-X'];
+  const sql = text => (text.length > 64_000
+    ? execFileSync(bin.psql, [...base, '-U', env.PGUSER, '-qAt', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '-'], {env, encoding: 'utf8', timeout: 60000, input: text, stdio: ['pipe', 'pipe', 'pipe']})
+    : execFileSync(bin.psql, [...base, '-U', env.PGUSER, '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', text], {env, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe']})).trim();
+  const json = text => { const value = sql(text).split('\n').at(-1); return value ? JSON.parse(value) : null; };
+  /** The workflow's own invocation: the seed file, as the stack login, quiet and unaligned. */
+  const runSeed = text => {
+    const file = join(root, `seed-${++seeds}.sql`); writeFileSync(file, text, {mode: 0o600});
+    return spawnSync(bin.psql, [...base, '-U', 'stack_postgres', '-q', '-tA', '-f', file], {env, encoding: 'utf8', timeout: 30000});
+  };
+  let started = false, seeds = 0;
+  const state = () => sql(`SELECT (SELECT enabled::text||':'||coalesce(scope_digest,'null') FROM account_completion_configuration)||'|'||
+    (SELECT count(*) FROM account_completion_activations)||'|'||(SELECT count(*) FROM account_closure_drain_attestations)||'|'||
+    (SELECT checkout_workers_drained::text||':'||coalesce(evidence_reference,'null') FROM account_billing_coordination)||'|'||
+    (SELECT count(*) FROM account_completion_coverage)`);
+  try {
+    execFileSync(bin.initdb, ['-D', data, '-U', env.PGUSER, '-A', 'trust', '--no-locale', '--encoding=UTF8'], {encoding: 'utf8'});
+    execFileSync(bin.pg_ctl, ['-D', data, '-l', join(root, 'postgres.log'), '-w', 'start', '-o',
+      `-F -k ${socket} -h '' -p 5432 -c max_connections=10 -c shared_buffers=16MB`], {encoding: 'utf8'});
+    started = true; assert.equal(sql("SELECT current_setting('data_directory')"), data);
+    sql(completionBootstrap());
+    sql('ALTER ROLE closure_owner BYPASSRLS');
+    for (const file of CHAIN) sql(`SET ROLE closure_owner;\n${readFileSync(`${MIG}/${file}`, 'utf8')}\nRESET ROLE;`);
+    sql(`SET ROLE closure_owner;\n${readFileSync(CANDIDATE, 'utf8')}\nRESET ROLE;`);
+    sql('CREATE ROLE stack_postgres LOGIN NOSUPERUSER IN ROLE closure_owner, service_role');
+    assert.equal(sql("SELECT rolsuper::text FROM pg_roles WHERE rolname='stack_postgres'"), 'false');
+
+    const grant = buildDeletionGrant({projectId: 'billing-local-stack-46100000000-1', candidateSha: 'a'.repeat(40), releaseRef: '46100000000-1'});
+    const scopeDigest = grant.completionScopeDigest;
+    const EMPTY = 'false:null|0|0|false:null|0';
+    assert.equal(state(), EMPTY);
+
+    await t.test('missing drain evidence: the proposal is refused, the seed fails, and NOTHING is left (no attestation, flag, activation)', () => {
+      const lines = grant.seedSql.split('\n');
+      const withoutAttestation = lines.filter(l => !l.includes('record_account_closure_drain_attestation')).join('\n');
+      assert.equal(lines.length - withoutAttestation.split('\n').length, 1);
+      const r = runSeed(withoutAttestation);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /disposable activation proposal refused: drain_authority_unavailable/);
+      assert.throws(() => proposedActivationId(r.stdout), /exactly one proposed activation/);
+      assert.equal(state(), EMPTY);
+    });
+
+    let activationId;
+    await t.test('the real seed: attestation, labelled simulated drain, owner proposal; completion stays OFF and no coverage exists', () => {
+      const r = runSeed(grant.seedSql);
+      assert.equal(r.status, 0, r.stderr);
+      activationId = proposedActivationId(r.stdout);
+      assert.equal(state(), `false:null|1|1|true:${grant.attestationId}|0`);
+      assert.equal(sql(`SELECT (confirmed_at IS NULL)::text||':'||(deactivated_at IS NULL)::text||':'||scope_digest||':'||challenge_hash
+        FROM account_completion_activations WHERE activation_id='${activationId}'`), `true:true:${scopeDigest}:${grant.challengeHash}`);
+      assert.equal(sql(`SELECT record->>'operatorId' FROM account_closure_drain_attestations WHERE attestation_id='${grant.attestationId}'`), DRAIN_OPERATOR);
+      assert.equal(sql(liveCompletionSql(scopeDigest)), 'not_live');
+    });
+
+    const n = {i: 0};
+    const person = () => {
+      const i = ++n.i, a = {user: `c9250000-0000-4000-8000-${String(i).padStart(12, '0')}`, hash: String(i).padStart(64, 'a')};
+      sql(`INSERT INTO auth.users VALUES('${a.user}','ds-${i}@example.invalid',now())`);
+      return a;
+    };
+    const issue = a => json(service(`SELECT issue_account_closure_pending_token('${a.user}','${a.hash}','${scopeDigest}')`));
+
+    await t.test('while only proposed, a new deletion request is refused and writes nothing', () => {
+      const a = person();
+      assert.deepEqual(issue(a), {outcome: 'unavailable'});
+      assert.equal(sql(`SELECT count(*) FROM account_closure_tokens WHERE user_id='${a.user}'`), '0');
+    });
+
+    await t.test('a wrong challenge or another scope cannot confirm it, and does not burn it', () => {
+      assert.deepEqual(json(service(`SELECT confirm_account_completion_activation_v1('${activationId}','${'f'.repeat(64)}','${scopeDigest}')`)),
+        {outcome: 'refused', reason: 'not_confirmable'});
+      assert.deepEqual(json(service(`SELECT confirm_account_completion_activation_v1('${activationId}','${grant.challenge}','${'e'.repeat(64)}')`)),
+        {outcome: 'refused', reason: 'not_confirmable'});
+      assert.equal(state(), `false:null|1|1|true:${grant.attestationId}|0`);
+      assert.equal(sql(liveCompletionSql(scopeDigest)), 'not_live');
+    });
+
+    await t.test('the worker confirmation (its own scope + the one-time challenge) is the only thing that turns completion on', () => {
+      assert.deepEqual(json(service(`SELECT confirm_account_completion_activation_v1('${activationId}','${grant.challenge}','${scopeDigest}')`)),
+        {outcome: 'activated', activationId});
+      assert.equal(state(), `true:${scopeDigest}|1|1|true:${grant.attestationId}|0`);
+      assert.equal(sql(liveCompletionSql(scopeDigest)), 'live');
+      assert.equal(sql(liveCompletionSql('e'.repeat(64))), 'not_live');
+      // Single use: the same challenge cannot confirm again.
+      assert.equal(json(service(`SELECT confirm_account_completion_activation_v1('${activationId}','${grant.challenge}','${scopeDigest}')`)).outcome, 'refused');
+    });
+
+    await t.test('coverage originates from the real acknowledged never-billed request, not from the test', () => {
+      const a = person();
+      assert.equal(issue(a).outcome, 'issued');
+      const pending = json(service(`SELECT begin_account_closure_pending('${a.user}','${a.hash}',true,'${scopeDigest}')`));
+      assert.equal(pending.phase, 'pending');
+      const request = sql(`SELECT request_id FROM account_closure_attempts WHERE user_id='${a.user}'`);
+      assert.equal(sql('SELECT count(*) FROM account_completion_coverage'), '0');
+      // The page's own status path: one capability for this request, acknowledged by the signed-in owner's worker call.
+      const capability = 'c'.repeat(64);
+      sql(service(`SELECT issue_account_completion_status_v1('${a.user}','${request}','${scopeDigest}','${capability}')`));
+      assert.equal(sql(service(`SELECT acknowledge_account_completion_status_v1('${a.user}','${request}','${scopeDigest}','${capability}')`)), 't');
+      assert.equal(sql(`SELECT legacy_producer_evidence||'|'||portal_settlement_evidence FROM account_completion_coverage
+        WHERE user_id='${a.user}' AND request_id='${request}' AND scope_digest='${scopeDigest}'`), `general-activation:${activationId}|never-billed:no-checkout`);
+      assert.equal(sql('SELECT count(*) FROM account_completion_coverage'), '1');
+    });
+
+    await t.test('the stack login cannot enable completion by hand-waving the seed: a re-run is refused and rolls back', () => {
+      const r = runSeed(buildDeletionGrant({projectId: 'billing-local-stack-46100000000-1', candidateSha: 'a'.repeat(40), releaseRef: '46100000000-2'}).seedSql);
+      assert.notEqual(r.status, 0);
+      assert.equal(sql('SELECT count(*) FROM account_completion_activations'), '1');
+      assert.equal(sql('SELECT count(*) FROM account_closure_drain_attestations'), '1');
+    });
+  } finally {
     if (started) { try { execFileSync(bin.pg_ctl, ['-D', data, '-m', 'immediate', 'stop'], {encoding: 'utf8'}); } catch { /* reported by the test */ } }
     rmSync(root, {recursive: true, force: true});
   }

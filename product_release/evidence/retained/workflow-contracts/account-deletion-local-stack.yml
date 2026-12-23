@@ -2,7 +2,9 @@
 #
 # Dispatch-only, main-only and approval-gated (the protected billing-local-stack environment). One run starts its own local
 # Supabase (database migrated from this commit, local Auth with its Mailpit inbox, Edge functions), enables deletion on THAT
-# stack only with this run's disposable grant (tests/billing/user-journey/accountDeletionLocalStack.mjs), serves this commit's
+# stack only (tests/billing/user-journey/accountDeletionLocalStack.mjs: the stack's owner role proposes this run's activation
+# behind a labelled SIMULATED checkout drain, and only the stack's own served worker, with PAYMENTS_ENABLED=false, confirms
+# it; no configuration or coverage is written by hand), serves this commit's
 # app on http://localhost:5173, and runs both deletion journeys, each on its own fresh account:
 #   J1.f from the expired trial's payment wall, J7.d from the Account page.
 # Each journey records, read-only and before any fallback cleanup, the closure phase, the Auth user and the shipped residue
@@ -180,17 +182,19 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       # Last before the functions and the journeys: the grant's attestation is valid for 14 minutes.
-      - name: Enable deletion on THIS stack only (the run's disposable grant)
+      - name: Propose deletion on THIS stack only (the run's disposable grant; completion stays off)
         id: grant
         env:
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          RELEASE_REF: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           ( umask 077; : > "$RUNNER_TEMP/deletion-grant.env" )
           node tests/billing/user-journey/accountDeletionLocalStack.mjs prepare --project "$LOCAL_STACK_PROJECT" --commit "$COMMIT_SHA" \
-            --env-out "$RUNNER_TEMP/deletion-grant.env" --sql-out "$RUNNER_TEMP/deletion-seed.sql"
-          psql "$LOCAL_DB_URL" -X -q -f "$RUNNER_TEMP/deletion-seed.sql"
-          rm -f "$RUNNER_TEMP/deletion-seed.sql"
+            --release-ref "$RELEASE_REF" --env-out "$RUNNER_TEMP/deletion-grant.env" --sql-out "$RUNNER_TEMP/deletion-seed.sql" \
+            --challenge-out "$RUNNER_TEMP/deletion-challenge" --scope-out "$RUNNER_TEMP/deletion-scope"
+          node tests/billing/user-journey/accountDeletionLocalStack.mjs propose --sql-file "$RUNNER_TEMP/deletion-seed.sql" \
+            --activation-out "$RUNNER_TEMP/deletion-activation"
 
       - name: Serve this commit's Edge functions locally
         env:
@@ -203,7 +207,7 @@ jobs:
             {
               echo "STRIPE_SECRET_KEY=$STRIPE_TEST_SECRET_KEY"
               echo "STRIPE_PRO_PRICE_ID=$STRIPE_TEST_PRO_PRICE_ID"
-              echo "PAYMENTS_ENABLED=true"
+              echo "PAYMENTS_ENABLED=false"
               echo "SITE_URL=$LOCAL_APP_URL"
               cat "$RUNNER_TEMP/deletion-grant.env"
             } > "$env_file" )
@@ -216,6 +220,16 @@ jobs:
             sleep 2
           done
           [ "$code" = '204' ] || [ "$code" = '200' ] || { echo '::error::Local Edge functions did not come up.'; exit 1; }
+
+      - name: Confirm deletion through THIS stack's served worker (payments off), then require it live
+        id: activation
+        run: |
+          set -euo pipefail
+          node tests/billing/user-journey/accountDeletionLocalStack.mjs confirm --api "$LOCAL_API_URL" \
+            --activation-file "$RUNNER_TEMP/deletion-activation" --challenge-file "$RUNNER_TEMP/deletion-challenge" \
+            --scope-file "$RUNNER_TEMP/deletion-scope"
+          node tests/billing/user-journey/accountDeletionLocalStack.mjs live --scope-file "$RUNNER_TEMP/deletion-scope"
+          echo "ACCOUNT_DELETION_COMPLETION_SCOPE=$(cat "$RUNNER_TEMP/deletion-scope")" >> "$GITHUB_ENV"
 
       - name: Run both deletion journeys (J1.f, J7.d) against the local stack
         id: journeys
@@ -254,7 +268,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -f "$RUNNER_TEMP/functions.pid" ] && kill "$(cat "$RUNNER_TEMP/functions.pid")" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/functions.env" "$RUNNER_TEMP/deletion-grant.env" "$RUNNER_TEMP/deletion-seed.sql"
+          rm -f "$RUNNER_TEMP/functions.env" "$RUNNER_TEMP/deletion-grant.env" "$RUNNER_TEMP/deletion-seed.sql" "$RUNNER_TEMP/deletion-challenge" "$RUNNER_TEMP/deletion-activation" "$RUNNER_TEMP/deletion-scope"
           supabase stop --workdir "$SUPABASE_WORKDIR" --no-backup
 
       - name: Prove the disposable stack was destroyed

@@ -1,7 +1,8 @@
 // @vitest-environment node
 /**
  * The J1.f / J7.d deletion workflow (.github/workflows/account-deletion-local-stack.yml): protected, main-only, one run for both
- * legs, deletion enabled on the disposable stack only, the grant seeded last, and each leg scored by deletionReceipt.mjs.
+ * legs, deletion enabled on the disposable stack only (owner proposal, then the served worker's confirmation with payments off;
+ * never a configuration or coverage write), the grant seeded last, and each leg scored by deletionReceipt.mjs.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -24,13 +25,29 @@ describe('account deletion local-stack workflow', () => {
         expect(wf).toContain("echo 'headroom=false' >> \"$GITHUB_OUTPUT\"");
         expect(wf).not.toMatch(/stripe listen|curl[^\n]*-X POST|-d [a-z_]+=/);
     });
-    it('seeds the disposable grant last, right before the functions and the journeys', () => {
-        const order = ['Build and serve this commit\'s app', 'Install Chromium', 'Enable deletion on THIS stack only',
-            'Serve this commit\'s Edge functions locally', 'Run both deletion journeys'].map(at);
+    it('proposes last, serves the functions with payments OFF, then the served worker confirms before the journeys', () => {
+        const order = ['Build and serve this commit\'s app', 'Install Chromium', 'Propose deletion on THIS stack only',
+            'Serve this commit\'s Edge functions locally', 'Confirm deletion through THIS stack\'s served worker', 'Run both deletion journeys'].map(at);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
         expect(wf).toContain('node tests/billing/user-journey/accountDeletionLocalStack.mjs prepare --project "$LOCAL_STACK_PROJECT"');
-        expect(wf).toContain('psql "$LOCAL_DB_URL" -X -q -f "$RUNNER_TEMP/deletion-seed.sql"');
+        expect(wf).toContain('--release-ref "$RELEASE_REF"');
+        expect(wf).toContain('RELEASE_REF: ${{ github.run_id }}-${{ github.run_attempt }}');
+        expect(wf).toContain('node tests/billing/user-journey/accountDeletionLocalStack.mjs propose --sql-file "$RUNNER_TEMP/deletion-seed.sql"');
+        expect(wf).toContain('node tests/billing/user-journey/accountDeletionLocalStack.mjs confirm --api "$LOCAL_API_URL"');
+        expect(wf).toContain('node tests/billing/user-journey/accountDeletionLocalStack.mjs live --scope-file "$RUNNER_TEMP/deletion-scope"');
         expect(wf).toContain('cat "$RUNNER_TEMP/deletion-grant.env"');
+    });
+    it('payments are OFF on the served functions (the confirmation route and completion both require it), with the Stripe test key kept', () => {
+        const serve = wf.slice(at('Serve this commit\'s Edge functions locally'), at('Confirm deletion through THIS stack\'s served worker'));
+        expect(serve).toContain('echo "PAYMENTS_ENABLED=false"');
+        expect(wf).not.toContain('PAYMENTS_ENABLED=true');
+        expect(serve).toContain('echo "STRIPE_SECRET_KEY=$STRIPE_TEST_SECRET_KEY"');
+    });
+    it('never enables completion or writes coverage by hand: no raw psql seed, no configuration or coverage statement in the job', () => {
+        const job = wf.slice(at('Propose deletion on THIS stack only'), at('Verify no Stripe test fixture remains'));
+        expect(job).not.toMatch(/psql "\$LOCAL_DB_URL"/);
+        expect(job).not.toMatch(/account_completion_(configuration|coverage)/);
+        expect(job).not.toMatch(/\b(UPDATE|INSERT)\b/);
     });
     it('runs both legs in one job and scores each with deletionReceipt.mjs after a checked teardown and destruction proof', () => {
         expect(wf).toContain('pnpm exec playwright test -c playwright.account-deletion.config.ts');
@@ -44,8 +61,8 @@ describe('account deletion local-stack workflow', () => {
     });
     it('uploads content-free files only and removes the grant and the functions env on teardown', () => {
         const upload = wf.slice(at('actions/upload-artifact@v4'));
-        expect(upload).not.toMatch(/functions\.env|deletion-grant|deletion-seed/);
-        expect(wf).toContain('rm -f "$RUNNER_TEMP/functions.env" "$RUNNER_TEMP/deletion-grant.env" "$RUNNER_TEMP/deletion-seed.sql"');
+        expect(upload).not.toMatch(/functions\.env|deletion-grant|deletion-seed|deletion-challenge|deletion-activation|deletion-scope/);
+        expect(wf).toContain('rm -f "$RUNNER_TEMP/functions.env" "$RUNNER_TEMP/deletion-grant.env" "$RUNNER_TEMP/deletion-seed.sql" "$RUNNER_TEMP/deletion-challenge" "$RUNNER_TEMP/deletion-activation" "$RUNNER_TEMP/deletion-scope"');
     });
     it('leaves the billing journey workflow without any deletion wiring', () => {
         expect(billing).not.toMatch(/account_deletion|accountDeletionLocalStack|deletionReceipt/);

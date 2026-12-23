@@ -11,7 +11,8 @@
  * to the user judged against the product's retention notice (RETENTION_POLICY), and a real sign-in attempt with the account's
  * own password, which must be refused. Only after those reads may
  * the fallback cleanup run, and a leg that needed it is recorded as such: it never earns a deletion pass (deletionReceipt.mjs).
- * Deletion is enabled only on this stack, by the run's own disposable grant (accountDeletionLocalStack.mjs); never production.
+ * Deletion is enabled only on this stack: the run's own owner proposal, confirmed by this stack's served worker with payments off
+ * (accountDeletionLocalStack.mjs); never production, never a configuration or coverage write by the test.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
 import { ENTRY_ROUTE, authPresence, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, reuseVerdict, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type ReuseFacts, type ReuseVerdict, type SignInOutcome } from './accountDeletionJourney';
-import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
+import { closurePhaseSql, liveCompletionSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
 const API = process.env.BILLING_SANDBOX_SUPABASE_URL ?? '';
@@ -113,14 +114,15 @@ async function captureFinalPage(page: Page, leg: DeletionLeg, account: { email: 
 }
 
 /**
- * SEEDED, this stack only: the request-scoped completion coverage for this run-owned user's pending request
- * (accountDeletionLocalStack.mjs coverageSql). In production that row is operator evidence; without it the status reader says
- * `coverage_unverified` and the page never offers completion. Exactly one row, or the leg fails.
+ * READ-ONLY: whether general completion is live for THIS stack's served worker scope (ACCOUNT_DELETION_COMPLETION_SCOPE, written
+ * by the workflow from the run's own grant), decided by the same predicate admission uses. It is live only after the served
+ * worker confirmed the owner's proposal; the journey never writes configuration or coverage (the page's acknowledged status
+ * request writes this request's coverage itself).
  */
-function seedCoverage(uid: string) {
-    const out = execFileSync('psql', [localDbUrl(process.env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', coverageSql(uid)],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
-    if (out.trim().split('\n').filter(Boolean).length !== 1) throw new Error('disposable completion coverage: expected exactly one pending request');
+function completionLive(): string {
+    const out = execFileSync('psql', [localDbUrl(process.env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c',
+        liveCompletionSql(process.env.ACCOUNT_DELETION_COMPLETION_SCOPE ?? '')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+    return out.trim();
 }
 
 /**
@@ -193,16 +195,13 @@ async function openExistingTab(admin: SupabaseClient, account: Awaited<ReturnTyp
 }
 
 /** Confirm on the verified page, then (if pending) complete through readiness, and return the page's terminal message. */
-async function confirmAndComplete(page: Page, uid: string) {
+async function confirmAndComplete(page: Page) {
     await page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check();
     await page.getByRole('button', { name: 'Permanently delete my account' }).click();
     const deadline = Date.now() + 180_000;
     let lastStatusCheck = -Infinity;
-    let covered = false;
     while (Date.now() < deadline) {
         const terminal = terminalMessage(await statusTexts(page));
-        // Once the confirmation is pending (the request now exists), and before the first status check asks for readiness.
-        if (terminal === 'pending' && !covered) { seedCoverage(uid); covered = true; }
         const complete = page.getByRole('button', { name: 'Complete permanent account deletion' });
         const check = page.getByRole('button', { name: 'Check deletion status' });
         const step = deletionLoopStep({ terminal, completeVisible: await complete.isVisible().catch(() => false),
@@ -287,7 +286,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
         // Sample the page once a second while the deletion completes (fixed labels; recordState keeps changes only).
         const ticker = setInterval(() => { sampler.tick(); }, 1_000);
-        try { facts.terminal = await confirmAndComplete(page, account.uid); } finally { clearInterval(ticker); }
+        try { facts.terminal = await confirmAndComplete(page); } finally { clearInterval(ticker); }
     } finally {
         // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
         await captureFinalPage(page, leg, account, sampler).catch(() => undefined);
@@ -422,6 +421,8 @@ test.afterAll(() => {
 for (const leg of ['J1.f', 'J7.d'] as const) {
     test(`billing account_deletion: ${leg} deletes its own account from ${ENTRY_ROUTE[leg] === 'trial_wall' ? 'the trial wall' : 'the Account page'}, leaving no residue`, async ({ browser }) => {
         test.setTimeout(420_000);
+        // Deletion must already be live on this stack, by the served worker's confirmation of the owner's proposal; never by the test.
+        expect(completionLive(), 'general completion is live for this stack\'s served worker scope').toBe('live');
         const { facts, reuse } = await runLeg(leg, browser);
         // The spec's own floor; the authoritative scoring (with teardown and destruction proof) is deletionReceipt.mjs.
         // A retained-data GAP is reported by type (a code/policy disagreement), never hidden: it fails this floor as itself.
