@@ -644,6 +644,103 @@ BEGIN
   RETURN jsonb_build_object('outcome','resumed','requestId',e.request_id);
 END $$;
 
+-- Coverage retired while deletion is disabled. Request-bound only, like the superseded history: no email, no customer, no
+-- user id of its own. It cascades from the closure attempt, so the existing terminal retention sweep removes it with the
+-- request. One row per request per activation; no update is ever permitted.
+CREATE TABLE public.account_completion_retired_coverage (
+  request_id uuid NOT NULL REFERENCES public.account_closure_attempts(request_id) ON DELETE CASCADE,
+  scope_digest text NOT NULL CHECK (scope_digest ~ '^[a-f0-9]{64}$'),
+  activation_id uuid NOT NULL REFERENCES public.account_completion_activations(activation_id),
+  retired_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (request_id, activation_id)
+);
+ALTER TABLE public.account_completion_retired_coverage ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.account_completion_retired_coverage FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER account_completion_retired_coverage_immutable BEFORE UPDATE ON public.account_completion_retired_coverage
+  FOR EACH ROW EXECUTE FUNCTION public._account_completion_superseded_immutable_v1();
+
+-- Request-bound proof that completion never began an effect for this request. NULL means proven; any text is the reason it
+-- is not. It needs every one of: no execution for the account or the request; a superseded history holding nothing but
+-- executions released before any stage; the request still pending and bound to its consumed closure token; the confirmed
+-- Auth identity still present under the claimed email; the billing fence still pending; and the account still never-billed.
+-- A stage's intent row is written in the transaction that grants its dispatch and history is immutable, so the journal
+-- is the authority for "no stage began"; the identity, token and fence rows are positive evidence that nothing was deleted
+-- or released. A read that fails is not absence: it answers a reason, which holds.
+CREATE FUNCTION public._account_completion_unbegun_v1(p_user_id uuid, p_request_id uuid)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE claimed text;
+BEGIN
+  IF p_user_id IS NULL OR p_request_id IS NULL THEN RETURN 'evidence_unreadable'; END IF;
+  IF EXISTS(SELECT 1 FROM public.account_completion_executions WHERE user_id=p_user_id OR request_id=p_request_id) THEN
+    RETURN 'execution_present'; END IF;
+  IF EXISTS(SELECT 1 FROM public.account_completion_superseded_executions h WHERE h.request_id=p_request_id AND h.reason<>'unstarted')
+    OR EXISTS(SELECT 1 FROM public.account_completion_superseded_stages s
+      JOIN public.account_completion_superseded_executions h ON h.execution_id=s.execution_id WHERE h.request_id=p_request_id) THEN
+    RETURN 'effect_recorded'; END IF;
+  SELECT a.claimed_email INTO claimed FROM public.account_closure_attempts a
+    WHERE a.user_id=p_user_id AND a.request_id=p_request_id AND a.phase='pending';
+  IF NOT FOUND OR claimed IS NULL THEN RETURN 'request_not_pending'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.account_closure_tokens t WHERE t.user_id=p_user_id AND t.request_id=p_request_id
+      AND t.phase='processing' AND t.consumed_at IS NOT NULL AND t.email_normalized=claimed) THEN RETURN 'request_unbound'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM auth.users u WHERE u.id=p_user_id AND u.email_confirmed_at IS NOT NULL
+      AND lower(btrim(u.email))=claimed) THEN RETURN 'identity_unverified'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.account_billing_fences f WHERE f.user_id=p_user_id AND f.request_id=p_request_id
+      AND f.phase='pending') THEN RETURN 'fence_not_pending'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.user_profiles p WHERE p.id=p_user_id)
+    OR public._account_never_billed_v1(p_user_id,NULL) IS DISTINCT FROM true THEN RETURN 'not_never_billed'; END IF;
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN RETURN 'evidence_unreadable';
+END $$;
+
+-- Retirement of general coverage left outstanding by a disable. Owner-only, under fresh drain authority, identifiers only.
+-- Without it, one request acknowledged before an emergency disable would refuse every later proposal (coverage_active) and
+-- could never be claimed. It runs only while deletion is disabled with no open activation, only for coverage issued by a
+-- confirmed activation that has since ended, and only when _account_completion_unbegun_v1 proves no effect began. It then
+-- records the coverage in retired history, removes it, and removes the request's status capability, so the old
+-- acknowledgement is not carried forward: the owner must take a new capability and acknowledge again under a later
+-- activation before anything can be claimed. The attempt, token and billing fence are not touched: the account stays
+-- fenced, pending and owner-bound. Nothing is dispatched. Anything else is refused or held and keeps blocking activation.
+CREATE FUNCTION public.retire_disabled_account_completion_coverage_v1(p_request_id uuid, p_scope_digest text,
+  p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE owner_id uuid; c public.account_completion_coverage; issued uuid; hold text;
+BEGIN
+  IF p_request_id IS NULL OR p_scope_digest IS NULL OR p_scope_digest !~ '^[a-f0-9]{64}$' THEN
+    RETURN jsonb_build_object('outcome','refused','reason','input_invalid'); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-completion-qualification',0));
+  SELECT user_id INTO owner_id FROM public.account_completion_coverage WHERE request_id=p_request_id AND scope_digest=p_scope_digest;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','refused','reason','coverage_unknown'); END IF;
+  -- Same lock order as the worker: profile, billing lock, then the request's own rows.
+  PERFORM 1 FROM public.user_profiles WHERE id=owner_id FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||owner_id::text,0));
+  -- Disabled, and nothing open: an unconfirmed proposal past its window can no longer be confirmed and does not count.
+  IF NOT EXISTS(SELECT 1 FROM public.account_completion_configuration WHERE singleton AND NOT enabled AND scope_digest IS NULL)
+    OR EXISTS(SELECT 1 FROM public.account_completion_activations WHERE deactivated_at IS NULL
+      AND NOT (confirmed_at IS NULL AND confirm_by<=clock_timestamp())) THEN
+    RETURN jsonb_build_object('outcome','refused','reason','completion_not_disabled'); END IF;
+  PERFORM 1 FROM public.account_closure_attempts WHERE user_id=owner_id AND request_id=p_request_id FOR UPDATE;
+  SELECT * INTO c FROM public.account_completion_coverage
+    WHERE user_id=owner_id AND request_id=p_request_id AND scope_digest=p_scope_digest FOR UPDATE;
+  IF NOT FOUND OR c.consumed_at IS NOT NULL THEN RETURN jsonb_build_object('outcome','refused','reason','coverage_unknown'); END IF;
+  IF c.legacy_producer_evidence !~ '^general-activation:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    RETURN jsonb_build_object('outcome','refused','reason','not_general_coverage'); END IF;
+  SELECT activation_id INTO issued FROM public.account_completion_activations
+    WHERE activation_id=substr(c.legacy_producer_evidence,20)::uuid AND scope_digest=c.scope_digest
+      AND confirmed_at IS NOT NULL AND deactivated_at IS NOT NULL;
+  IF NOT FOUND THEN RETURN jsonb_build_object('outcome','held','reason','activation_unverified'); END IF;
+  hold:=public._account_completion_unbegun_v1(owner_id,p_request_id);
+  IF hold IS NOT NULL THEN RETURN jsonb_build_object('outcome','held','reason',hold); END IF;
+  BEGIN
+    PERFORM public.require_account_closure_drain(p_attestation_id,p_generation,p_binding_digest,p_context);
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('outcome','refused','reason','drain_authority_unavailable');
+  END;
+  INSERT INTO public.account_completion_retired_coverage(request_id,scope_digest,activation_id)
+    VALUES(p_request_id,c.scope_digest,issued);
+  DELETE FROM public.account_completion_coverage WHERE user_id=owner_id AND request_id=p_request_id AND scope_digest=c.scope_digest;
+  DELETE FROM public.account_completion_status_capabilities WHERE user_id=owner_id AND request_id=p_request_id;
+  RETURN jsonb_build_object('outcome','retired','requestId',p_request_id);
+END $$;
+
 REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._account_completion_general_live_v1(text),
   public._account_completion_activation_refusal_v1(),
   public.propose_account_completion_activation_v1(text,text,text,uuid,bigint,text,jsonb), public.deactivate_account_completion_v1(text),
@@ -652,7 +749,9 @@ REVOKE ALL ON FUNCTION public._account_never_billed_v1(uuid,uuid), public._accou
   public.release_unstarted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
   public.resume_interrupted_account_completion_v1(uuid,text,uuid,bigint,text,jsonb),
   public._account_completion_stage_evidence_v1(uuid,text,text), public._account_completion_carried_verified_v1(uuid,uuid,text),
-  public._account_completion_superseded_immutable_v1()
+  public._account_completion_superseded_immutable_v1(),
+  public._account_completion_unbegun_v1(uuid,uuid),
+  public.retire_disabled_account_completion_coverage_v1(uuid,text,uuid,bigint,text,jsonb)
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.confirm_account_completion_activation_v1(uuid,text,text) TO service_role;

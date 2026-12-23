@@ -1571,6 +1571,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 '_account_completion_general_live_v1(p_scope_digest text)',
                 '_account_completion_stage_evidence_v1(p_user_id uuid, p_claimed_email text, p_key text)',
                 '_account_completion_superseded_immutable_v1()',
+                '_account_completion_unbegun_v1(p_user_id uuid, p_request_id uuid)',
                 '_account_never_billed_v1(p_user_id uuid, p_execution_id uuid)',
                 'confirm_account_completion_activation_v1(p_activation_id uuid, p_challenge text, p_scope_digest text)',
                 'deactivate_account_completion_activation_v1(p_release_ref text, p_activation_id uuid)',
@@ -1588,9 +1589,11 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'release_unstarted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
                 // The one J7.c recovery-pin repair: one more service-role-only function.
                 'repin_run_owned_start_recovery_j7c_v1(p_from text)',
-                'resume_interrupted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)']);
-            // The only later triggers are never-billed deletion's two no-update guards, on its own history tables: none is on sessions.
-            expect(laterTriggers).toEqual(['account_completion_superseded_executions.account_completion_superseded_executions_immutable',
+                'resume_interrupted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
+                'retire_disabled_account_completion_coverage_v1(p_request_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)']);
+            // The only later triggers are never-billed deletion's three no-update guards, on its own history tables: none is on sessions.
+            expect(laterTriggers).toEqual(['account_completion_retired_coverage.account_completion_retired_coverage_immutable',
+                'account_completion_superseded_executions.account_completion_superseded_executions_immutable',
                 'account_completion_superseded_stages.account_completion_superseded_stages_immutable']);
             // Never-billed deletion replaces exactly six account-completion functions; none of them is a recording or save function.
             expect(laterChangedFunctions).toEqual([

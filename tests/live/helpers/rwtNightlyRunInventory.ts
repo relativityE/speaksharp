@@ -122,7 +122,8 @@ export const RUN_INVENTORY_SURFACES: readonly RunInventorySurface[] = Object.fre
         'account_checkout_snapshot_permits', 'account_closure_attempts', 'account_closure_billing_permits',
         'account_completion_coverage', 'account_completion_executions', 'account_completion_stages',
         'account_completion_qualification_grants', 'account_completion_status_capabilities',
-        'account_completion_superseded_executions', 'account_completion_superseded_stages'
+        'account_completion_superseded_executions', 'account_completion_superseded_stages',
+        'account_completion_retired_coverage'
     ], 'not-reachable', CLOSURE_CHAIN),
     ...many([
         'processed_webhook_events', 'stripe_refund_followups', 'stripe_subscription_tombstones'

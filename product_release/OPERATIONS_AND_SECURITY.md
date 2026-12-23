@@ -228,6 +228,24 @@ or the customer is never admitted into an indefinite pending state. Nothing in t
 | `AUTHORITATIVE_LEGACY_WORKER_DRAIN_EVIDENCE` | Proof that every earlier worker that could still write has stopped. The collector observes only the instances that answer its probe. |
 | `PROTECTED_EFFECTIVE_RUNTIME_CONFIG_READBACK` | A protected reading of the configuration every worker actually runs with. The collector reports `RESPONDING_INSTANCES_ONLY`, regional coverage `UNVERIFIED`, and reads no secret-store metadata. |
 
+**Recovery after an emergency disable.** A request acknowledged before a disable keeps its coverage, and outstanding
+coverage refuses every later proposal. `retire_disabled_account_completion_coverage_v1` is the only reviewed way to clear it.
+It is owner-only, needs current drain authority (so it shares the first blocker above), runs only while deletion is disabled
+with nothing open, and retires one request only when the database proves no effect began for it: no execution, no recorded
+stage in live or superseded history, the request still pending and bound to its token, the confirmed identity still present,
+the billing fence still pending, and the account still never-billed. The account stays fenced and pending. The earlier
+acknowledgement is not carried forward: the customer must acknowledge again after re-enable. It has no operator workflow
+wiring; no manual database repair is a reviewed substitute.
+
+Cases it does not recover, each of which **keeps blocking activation**:
+
+| Case | State | Reviewed path |
+|---|---|---|
+| A claimed request with no stage | `held: execution_present` | `release_unstarted_account_completion_v1`, then retirement |
+| A request whose execution recorded any stage | `held: execution_present` | `reconcile_interrupted_account_completion_v1` if every required stage is evidenced; otherwise none |
+| History carrying a completed stage | `held: effect_recorded` | none while disabled; the request resumes only under a later activation, which the outstanding coverage refuses |
+| Any missing or unreadable evidence | `held` with the reason | none |
+
 **What a drain attestation must contain** (`validateAccountClosureDrainAttestation`), all bound to the exact release and
 valid for at most 15 minutes:
 

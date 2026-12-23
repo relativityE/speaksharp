@@ -1258,7 +1258,7 @@ const RUN_OWNED_START_RECOVERY_REPIN_TYPED=Object.freeze({name:'20261217180000_r
 const CANARY_READINESS_REFRESH=Object.freeze({name:'20261219020000_refresh_canary_runtime_readiness.sql',version:'20261219020000',sha256:'c3fa6352e66aa6927677ec8a19ae488c85fc338ef4830c828af9cbb6dc4aabb0'});
 const J1E_RECOVERY=Object.freeze({name:'20261219210000_recover_j1e_completed_take.sql',version:'20261219210000',sha256:'9ececcf794217003265bf1391567c3fe97ed42a31eb107351ebc8c16971abacb'});
 const REFUSED_SAVE=Object.freeze({name:'20261219235500_refused_save_leaves_no_obligation.sql',version:'20261219235500',sha256:'d322abc9f07ce00bb4c31a397125a585b774a80b8c02e563af447ddd75b9814c'});
-const NEVER_BILLED_DELETION=Object.freeze({name:'20261222160000_account_completion_never_billed_activation.sql',version:'20261222160000',sha256:'7da853517030d17a24ede86548118e1c5479b5dc6719bda5991deaf3d5114c37'});
+const NEVER_BILLED_DELETION=Object.freeze({name:'20261222160000_account_completion_never_billed_activation.sql',version:'20261222160000',sha256:'6559714a4c88fcdb18c19ffb02e69ed771706dc33b624c182c11e5b7ab4d0ee8'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

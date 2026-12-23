@@ -126,6 +126,26 @@ test('never-billed deletion: native two-session serialization of payments, billi
     sql(`SET ROLE closure_owner;\n${readFileSync(CANDIDATE, 'utf8')}\nRESET ROLE;`);
     assert.equal(config(), 'false|null');
 
+    await t.test('native post-apply catalog comparison: the install postflight passes on the exact dormant install and refuses a changed routine', () => {
+      // Runs first, before any proposal: the postflight requires the dormant install with empty history.
+      const postflight = readFileSync('scripts/never-billed-deletion-db-postflight.sql', 'utf8');
+      const DORMANT = 'never-billed deletion installed and dormant; nothing was proposed, activated or changed';
+      sql('CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
+      assert.throws(() => sql(postflight), /never-billed deletion ledger row absent/);
+      sql("INSERT INTO supabase_migrations.schema_migrations VALUES ('20261222160000')");
+      assert.equal(sql(postflight).split('\n').at(-1), DORMANT);
+      // Negative controls, each rolled back with its failed transaction: a routine that is no longer SECURITY DEFINER, a
+      // changed body, and a history table opened to an API role.
+      assert.throws(() => sql(`BEGIN; ALTER FUNCTION public.deactivate_account_completion_v1(text) SECURITY INVOKER; ${postflight}`),
+        /never-billed routine differs: public\.deactivate_account_completion_v1\(text\)/);
+      assert.throws(() => sql(`BEGIN; CREATE OR REPLACE FUNCTION public._account_completion_unbegun_v1(p_user_id uuid, p_request_id uuid)
+        RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path='' AS 'SELECT NULL::text'; ${postflight}`),
+        /never-billed routine differs: public\._account_completion_unbegun_v1\(uuid,uuid\)/);
+      assert.throws(() => sql(`BEGIN; GRANT SELECT ON public.account_completion_retired_coverage TO service_role; ${postflight}`),
+        /superseded history is not closed to the API roles: public\.account_completion_retired_coverage/);
+      assert.equal(sql(postflight).split('\n').at(-1), DORMANT);
+    });
+
     await t.test('checkout admission holding the config row: confirmation waits, then refuses on the unsettled checkout', async () => {
       clean(); const user = buyer(); const p = propose(); assert.equal(p.outcome, 'proposed');
       const pay = client('nb_pay', `BEGIN; ${service(`SELECT begin_account_checkout('${user}')`)};`);
@@ -597,6 +617,56 @@ test('never-billed deletion: native two-session serialization of payments, billi
       assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr);
       assert.deepEqual(JSON.parse(last(r2)), {outcome: 'refused', reason: 'activation_open'});
       assert.equal(sql('SELECT count(*) FROM account_completion_activations WHERE deactivated_at IS NULL'), '1');
+    });
+
+    await t.test('coverage left outstanding by a disable: retired on request-bound evidence, and only a new acknowledgement is claimable', () => {
+      clean(); const activation = activate(); const a = account(); acknowledge(a);
+      const retireCall = d => `retire_disabled_account_completion_coverage_v1('${a.request}','${scope}','${d.id}',${d.generation},'${BINDING}',${q(CONTEXT)})`;
+      const retire = () => json(`SET ROLE closure_owner; SELECT ${retireCall(drain())}`);
+      const snap = () => [
+        sql(`SELECT count(*) FROM account_completion_coverage WHERE user_id='${a.user}' AND request_id='${a.request}'`),
+        sql(`SELECT count(*) FROM account_completion_retired_coverage WHERE request_id='${a.request}' AND activation_id='${activation}'`),
+        sql(`SELECT count(*) FROM account_completion_status_capabilities WHERE user_id='${a.user}'`),
+        sql(`SELECT phase FROM account_closure_attempts WHERE user_id='${a.user}'`),
+        sql(`SELECT phase FROM account_billing_fences WHERE user_id='${a.user}' AND request_id='${a.request}'`)].join('|');
+      // In use while enabled.
+      assert.deepEqual(retire(), {outcome: 'refused', reason: 'completion_not_disabled'});
+      assert.equal(deactivate()?.outcome, 'deactivated');
+      // The strand: no proposal, no claim.
+      assert.deepEqual(propose(), {outcome: 'refused', reason: 'coverage_active'});
+      assert.equal(claim(a), null);
+      assert.equal(snap(), '1|0|1|pending|pending');
+      assert.throws(() => sql(service(`SELECT ${retireCall({id: '00000000-0000-4000-8000-000000000000', generation: 1})}`)), /permission denied/);
+      // A missing fact holds and writes nothing: here the fence is not pending. The fixture then puts the fence back.
+      sql(`UPDATE account_billing_fences SET phase='closing' WHERE user_id='${a.user}'`);
+      assert.deepEqual(retire(), {outcome: 'held', reason: 'fence_not_pending'});
+      sql(`UPDATE account_billing_fences SET phase='pending' WHERE user_id='${a.user}'`);
+      assert.equal(snap(), '1|0|1|pending|pending');
+      assert.deepEqual(retire(), {outcome: 'retired', requestId: a.request});
+      assert.equal(snap(), '0|1|0|pending|pending');
+      assert.deepEqual(retire(), {outcome: 'refused', reason: 'coverage_unknown'});
+      // Re-enable works; the old acknowledgement is not carried, a new one is.
+      const next = activate(); assert.notEqual(next, activation);
+      assert.deepEqual(claim(a), {outcome: 'pending'});
+      acknowledge(a);
+      assert.equal(sql(`SELECT legacy_producer_evidence FROM account_completion_coverage WHERE user_id='${a.user}' AND consumed_at IS NULL`), `general-activation:${next}`);
+      const again = claim(a); assert.ok(again?.executionId);
+      assert.equal(begin(a, again.executionId, 'retain_trial')?.phase, 'dispatch');
+    });
+
+    await t.test('a proposal racing a retirement in flight waits for it, then proposes on the retired state', async () => {
+      clean(); activate(); const a = account(); acknowledge(a);
+      assert.equal(deactivate()?.outcome, 'deactivated');
+      const d0 = drain(), d1 = drain();
+      const first = client('nb_retire', `BEGIN; SET ROLE closure_owner; SELECT retire_disabled_account_completion_coverage_v1('${a.request}','${scope}','${d0.id}',${d0.generation},'${BINDING}',${q(CONTEXT)});`);
+      await waitFor(() => idle('nb_retire'));
+      const second = client('nb_prop_after', `${proposeSql(d1)};`); second.child.stdin.end();
+      await waitFor(() => blocked('nb_prop_after', 'nb_retire'));
+      first.child.stdin.end('COMMIT;\n');
+      const [r1, r2] = await Promise.all([first.done, second.done]);
+      assert.equal(r1.code, 0, r1.stderr); assert.equal(r2.code, 0, r2.stderr);
+      assert.deepEqual(JSON.parse(last(r1)), {outcome: 'retired', requestId: a.request});
+      assert.equal(JSON.parse(last(r2)).outcome, 'proposed');
     });
   } finally {
     for (const c of clients) { try { c.child.kill('SIGKILL'); } catch { /* already exited */ } }

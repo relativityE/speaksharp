@@ -24,6 +24,8 @@ BEGIN
       ('public._account_completion_stage_evidence_v1(uuid,text,text)', 'e82e293e228074f82a6207a9d17d1ace99f44d56d73bd6825e271031c2490205', false),
       ('public._account_completion_carried_verified_v1(uuid,uuid,text)', 'b28b69bca25beba63f21e954567a362e797578879e9afa9e82c8eb28c9a67439', false),
       ('public._account_completion_superseded_immutable_v1()', 'b5802a3d7f40b0ba768ce28846f98252bed4e16a92babb92f4225c6c98464b6c', false),
+      ('public._account_completion_unbegun_v1(uuid,uuid)', '2c00dcdbc41a86ce5a7c8c309f213c242231ccb59b2113f75deb83f3eeb796fe', false),
+      ('public.retire_disabled_account_completion_coverage_v1(uuid,text,uuid,bigint,text,jsonb)', '4575366b0b610b380d11ba4f2f94d3fa02ec914b40adc1792399c40ebc0f5473', false),
       ('public.begin_account_completion_stage_v1(uuid,uuid,uuid,text,text)', 'cf579a35ac0382b80ccf175c2e607f7e21ab76e06b646f8e16db1fa1c45154d1', true),
       ('public.claim_account_pending_completion_v1(uuid,uuid,text)', '1d7c61ea528b67510bc31cef11a3a38b2da7ff76d427227b4c7e344bbed24f05', true)
     ) AS v(sig, src, service) LOOP
@@ -41,7 +43,8 @@ BEGIN
     OR has_table_privilege('authenticated','public.account_completion_activations','SELECT,INSERT,UPDATE,DELETE')
     OR has_table_privilege('service_role','public.account_completion_activations','SELECT,INSERT,UPDATE,DELETE')
   THEN RAISE EXCEPTION 'activation table is not closed to the API roles'; END IF;
-  FOR r IN SELECT * FROM (VALUES ('public.account_completion_superseded_executions'), ('public.account_completion_superseded_stages')) AS v(tbl) LOOP
+  FOR r IN SELECT * FROM (VALUES ('public.account_completion_superseded_executions'), ('public.account_completion_superseded_stages'),
+      ('public.account_completion_retired_coverage')) AS v(tbl) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = r.tbl::regclass AND relrowsecurity)
       OR has_table_privilege('anon',r.tbl,'SELECT,INSERT,UPDATE,DELETE')
       OR has_table_privilege('authenticated',r.tbl,'SELECT,INSERT,UPDATE,DELETE')
@@ -52,6 +55,7 @@ BEGIN
     THEN RAISE EXCEPTION 'superseded history is not immutable: %', r.tbl; END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM public.account_completion_superseded_executions)
+    OR EXISTS (SELECT 1 FROM public.account_completion_retired_coverage)
   THEN RAISE EXCEPTION 'superseded history is not empty after apply'; END IF;
   IF EXISTS (SELECT 1 FROM public.account_completion_configuration WHERE enabled)
     OR EXISTS (SELECT 1 FROM public.account_completion_activations)

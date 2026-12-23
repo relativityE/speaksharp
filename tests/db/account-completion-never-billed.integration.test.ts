@@ -5,7 +5,8 @@
 // negative control.
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { completionBootstrap } from './account-completion-fixture.mjs';
 import { t2CatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
 
@@ -111,7 +112,18 @@ beforeEach(async () => {
     // Each case starts with no live coverage: earlier cases' coverage counts as consumed.
     await rows('UPDATE account_completion_coverage SET consumed_at=now() WHERE consumed_at IS NULL');
 });
-afterAll(async () => { await db?.close(); });
+// Native SQL evidence witness: the exact candidate and postflight bytes this file executes, unchanged across the run.
+const POSTFLIGHT = 'scripts/never-billed-deletion-db-postflight.sql';
+const fileSha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const consumedBefore = [CANDIDATE, POSTFLIGHT].map(file => ({ file, sha256: fileSha(file) }));
+afterAll(async () => {
+    await db?.close();
+    const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+    if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1, phaseId: binding.phaseId,
+        bindingSha256: createHash('sha256').update(JSON.stringify(binding)).digest('hex'),
+        consumer: 'tests/db/account-completion-never-billed.integration.test.ts',
+        consumed: consumedBefore.map(item => ({ ...item, beforeSha256: item.sha256, afterSha256: fileSha(item.file) })) }));
+});
 
 describe('apply: build only, nothing switched on', () => {
     it('refuses while completion is enabled and leaves completion disabled when it applies', async () => {
@@ -825,6 +837,143 @@ describe('completion under general activation', () => {
         const { a, exec } = await claimed();
         await deactivate();
         expect(await stage(a, exec, 'begin', 'retain_trial')).toBeNull();
+    });
+});
+
+describe('coverage left outstanding by a disable', () => {
+    const retire = async (a: Account, o: { scope?: string; role?: string; drain?: Drain } = {}) => {
+        const d = o.drain ?? await drain();
+        return one('SELECT retire_disabled_account_completion_coverage_v1($1,$2,$3,$4,$5,$6::jsonb)',
+            [a.request, o.scope ?? scope, d.id, d.generation, BINDING, quote(CONTEXT)], o.role ?? 'closure_owner') as Promise<Record<string, unknown>>;
+    };
+    const state = async (a: Account) => ({
+        coverage: await one('SELECT count(*)::int FROM account_completion_coverage WHERE user_id=$1 AND request_id=$2', [a.user, a.request]),
+        retired: await one('SELECT count(*)::int FROM account_completion_retired_coverage WHERE request_id=$1', [a.request]),
+        capability: await one('SELECT count(*)::int FROM account_completion_status_capabilities WHERE user_id=$1 AND request_id=$2', [a.user, a.request]),
+        attempt: await one('SELECT phase FROM account_closure_attempts WHERE user_id=$1 AND request_id=$2', [a.user, a.request]),
+        fence: await one('SELECT phase FROM account_billing_fences WHERE user_id=$1 AND request_id=$2', [a.user, a.request]),
+        token: await one('SELECT phase FROM account_closure_tokens WHERE user_id=$1 AND request_id=$2', [a.user, a.request]),
+        identity: await one('SELECT count(*)::int FROM auth.users WHERE id=$1', [a.user]),
+    });
+    const STRANDED = { coverage: 1, retired: 0, capability: 1, attempt: 'pending', fence: 'pending', token: 'processing', identity: 1 };
+    const RETIRED = { ...STRANDED, coverage: 0, retired: 1, capability: 0 };
+    /** Acknowledged under a live activation, then deletion is disabled before anything is claimed. */
+    async function stranded() {
+        const activation = (await activate()).activationId as string; const a = await pendingAccount();
+        expect(await acknowledge(a)).toBe(true);
+        expect(await deactivate()).toMatchObject({ outcome: 'deactivated' });
+        return { a, activation };
+    }
+    /** One changed fact inside a transaction that is rolled back, so the next control starts from the same stranded request. */
+    async function withChange(change: string, args: unknown[], check: () => Promise<void>) {
+        await db.exec('BEGIN');
+        try { await rows(change, args); await check(); }
+        catch (error) { throw new Error(`control failed: ${change.slice(0, 80)}: ${(error as Error).message}`); }
+        finally { await db.exec('ROLLBACK'); }
+    }
+
+    it('reproduces the strand, then retires it: history kept, fence kept, and only a new acknowledgement can be claimed', async () => {
+        const { a, activation } = await stranded();
+        // The strand: every later proposal is refused, and the request cannot be claimed while deletion is off.
+        expect(await propose()).toEqual({ outcome: 'refused', reason: 'coverage_active' });
+        expect(await claim(a)).toBeNull();
+        expect(await state(a)).toEqual(STRANDED);
+        expect(await retire(a)).toEqual({ outcome: 'retired', requestId: a.request });
+        expect(await state(a)).toEqual(RETIRED);
+        expect(await rows('SELECT scope_digest,activation_id FROM account_completion_retired_coverage WHERE request_id=$1', [a.request]))
+            .toEqual([{ scope_digest: scope, activation_id: activation }]);
+        // History is immutable, and a second retirement finds nothing.
+        await expect(rows('UPDATE account_completion_retired_coverage SET retired_at=now() WHERE request_id=$1', [a.request])).rejects.toThrow(/immutable/);
+        expect(await retire(a)).toEqual({ outcome: 'refused', reason: 'coverage_unknown' });
+        // Deletion can be enabled again. The old acknowledgement is not carried: nothing is claimable until the owner acknowledges anew.
+        const next = (await activate()).activationId as string;
+        expect(next).not.toBe(activation);
+        expect(await claim(a)).toEqual({ outcome: 'pending' });
+        expect(await state(a)).toEqual(RETIRED);
+        expect(await acknowledge(a)).toBe(true);
+        expect(await one('SELECT legacy_producer_evidence FROM account_completion_coverage WHERE user_id=$1 AND request_id=$2 AND consumed_at IS NULL', [a.user, a.request]))
+            .toBe(`general-activation:${next}`);
+        const c = await claim(a); expect(c?.executionId).toBeTruthy();
+        for (const key of ['retain_trial', 'remove_storage', 'delete_auth']) {
+            expect((await stage(a, c!.executionId as string, 'begin', key))?.phase).toBe('dispatch');
+            if (key === 'delete_auth') await rows('DELETE FROM auth.users WHERE id=$1', [a.user]);
+            expect((await stage(a, c!.executionId as string, 'finish', key))?.phase).toBe('completed');
+        }
+        expect((await complete(a, c!.executionId as string))?.phase).toBe('completed');
+    });
+
+    it('is owner-only, needs deletion disabled with nothing open, the exact scope, and current drain authority', async () => {
+        const activation = (await activate()).activationId as string; const a = await pendingAccount();
+        expect(await acknowledge(a)).toBe(true);
+        // While deletion is enabled the coverage is in use, not stranded.
+        expect(await retire(a)).toEqual({ outcome: 'refused', reason: 'completion_not_disabled' });
+        expect(await deactivate()).toMatchObject({ outcome: 'deactivated' });
+        for (const role of ['service_role', 'authenticated', 'anon']) await expect(retire(a, { role })).rejects.toThrow(/permission denied/);
+        expect(await retire(a, { scope: 'e'.repeat(64) })).toEqual({ outcome: 'refused', reason: 'coverage_unknown' });
+        expect(await retire(a, { scope: 'not-a-scope' })).toEqual({ outcome: 'refused', reason: 'input_invalid' });
+        const stale = await drain();
+        await rows('UPDATE account_closure_attestation_state SET generation=generation+1');
+        expect(await retire(a, { drain: stale })).toEqual({ outcome: 'refused', reason: 'drain_authority_unavailable' });
+        // An open proposal (unexpired, unconfirmed) is not "disabled".
+        await withChange("UPDATE account_completion_activations SET deactivated_at=NULL,deactivation_ref=NULL,confirmed_at=NULL,confirm_by=clock_timestamp()+interval '5 minutes' WHERE activation_id=$1",
+            [activation], async () => { expect(await retire(a)).toEqual({ outcome: 'refused', reason: 'completion_not_disabled' }); });
+        expect(await state(a)).toEqual(STRANDED);
+        // Control: with the same request and fresh authority it retires.
+        expect(await retire(a)).toEqual({ outcome: 'retired', requestId: a.request });
+    });
+
+    it('holds unless every piece of request-bound evidence is present; each missing fact holds and changes nothing', async () => {
+        const { a } = await stranded();
+        const held = (reason: string) => async () => {
+            expect(await retire(a)).toEqual({ outcome: 'held', reason });
+            expect(await one('SELECT count(*)::int FROM account_completion_retired_coverage WHERE request_id=$1', [a.request])).toBe(0);
+            expect(await coverage(a)).toBe(1);
+        };
+        await withChange("UPDATE account_billing_fences SET phase='closing' WHERE user_id=$1", [a.user], held('fence_not_pending'));
+        await withChange("UPDATE account_closure_attempts SET phase='processing' WHERE user_id=$1", [a.user], held('request_not_pending'));
+        await withChange("UPDATE account_closure_tokens SET phase='failed' WHERE user_id=$1", [a.user], held('request_unbound'));
+        await withChange("UPDATE auth.users SET email='someone-else@example.invalid' WHERE id=$1", [a.user], held('identity_unverified'));
+        await withChange("INSERT INTO account_checkout_operations(user_id,phase) VALUES($1,'settled')", [a.user], held('not_never_billed'));
+        // Coverage that does not name a confirmed, ended activation of the same scope is not retired.
+        await withChange("UPDATE account_completion_coverage SET legacy_producer_evidence='general-activation:'||gen_random_uuid()::text WHERE user_id=$1",
+            [a.user], held('activation_unverified'));
+        await withChange("UPDATE account_completion_coverage SET legacy_producer_evidence='qualification-grant' WHERE user_id=$1", [a.user],
+            async () => { expect(await retire(a)).toEqual({ outcome: 'refused', reason: 'not_general_coverage' }); });
+        // A failed evidence read is not absence.
+        await withChange('ALTER TABLE account_billing_fences RENAME TO account_billing_fences_unreadable', [], held('evidence_unreadable'));
+        // Control: untouched, the same request retires.
+        expect(await retire(a)).toEqual({ outcome: 'retired', requestId: a.request });
+    });
+
+    it('a claimed request is held until its execution is released; one that recorded a stage stays an activation blocker', async () => {
+        const release = async (exec: string) => { const d = await drain();
+            return one('SELECT release_unstarted_account_completion_v1($1,$2,$3,$4,$5,$6::jsonb)', [exec, scope, d.id, d.generation, BINDING, quote(CONTEXT)], 'closure_owner'); };
+        const expire = (exec: string) => rows("UPDATE account_completion_executions SET expires_at=now()-interval '1 second' WHERE execution_id=$1", [exec]);
+        // Claimed, no stage, then disabled: retirement waits for the existing release, then proceeds.
+        await activate(); const a = await pendingAccount(); expect(await acknowledge(a)).toBe(true);
+        const exec = (await claim(a))!.executionId as string;
+        await deactivate(); await expire(exec);
+        expect(await retire(a)).toEqual({ outcome: 'held', reason: 'execution_present' });
+        expect(await release(exec)).toEqual({ outcome: 'released', requestId: a.request });
+        expect(await retire(a)).toEqual({ outcome: 'retired', requestId: a.request });
+        // Claimed and a stage begun, then disabled: an effect may have started. Retirement holds, and re-enable stays refused.
+        await activate(); const b = await pendingAccount(); expect(await acknowledge(b)).toBe(true);
+        const started = (await claim(b))!.executionId as string;
+        expect((await stage(b, started, 'begin', 'retain_trial'))?.phase).toBe('dispatch');
+        await deactivate(); await expire(started);
+        expect(await retire(b)).toEqual({ outcome: 'held', reason: 'execution_present' });
+        expect(await release(started)).toEqual({ outcome: 'refused', reason: 'stage_recorded' });
+        expect(await propose()).toEqual({ outcome: 'refused', reason: 'coverage_active' });
+        // History that carries a completed stage holds too, even with no live execution.
+        await withChange(`INSERT INTO account_completion_superseded_executions(execution_id,request_id,scope_digest,expires_at,reason)
+              SELECT execution_id,request_id,scope_digest,expires_at,'resumed' FROM account_completion_executions WHERE execution_id=$1`, [started], async () => {
+            await rows("INSERT INTO account_completion_superseded_stages(execution_id,key,phase) VALUES($1,'retain_trial','completed')", [started]);
+            await rows('DELETE FROM account_completion_stages WHERE execution_id=$1', [started]);
+            await rows('DELETE FROM account_completion_executions WHERE execution_id=$1', [started]);
+            await rows("UPDATE account_closure_attempts SET phase='pending' WHERE user_id=$1", [b.user]);
+            await rows("UPDATE account_billing_fences SET phase='pending' WHERE user_id=$1", [b.user]);
+            expect(await retire(b)).toEqual({ outcome: 'held', reason: 'effect_recorded' });
+        });
     });
 });
 
