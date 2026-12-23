@@ -23,10 +23,10 @@ const coldRequests = () => [
   { url: url(RUNTIME), status: 200, sha256: SHIPPED.get(RUNTIME) },
   ...REQUIRED.map((p) => ({ url: url(p), status: 200, sha256: SHIPPED.get(p) })),
 ];
-const warmCache = () => REQUIRED.map(url);
+const warmCache = (): { url: string; sha256?: string }[] => REQUIRED.map((p) => ({ url: url(p), sha256: SHIPPED.get(p) }));
 const cold = (requests: { url: string; status?: number; sha256?: string }[], cachedUrls: string[] = []) =>
   auditExactSiteModelLoad({ origin: ORIGIN, shipped: SHIPPED, required: REQUIRED, requests, cachedUrls, mode: 'cold' });
-const warm = (requests: { url: string; status?: number; sha256?: string }[], cachedUrls = warmCache()) =>
+const warm = (requests: { url: string; status?: number; sha256?: string }[], cachedUrls: (string | { url: string; sha256?: string })[] = warmCache()) =>
   auditExactSiteModelLoad({ origin: ORIGIN, shipped: SHIPPED, required: REQUIRED, requests, cachedUrls, mode: 'warm' });
 const codes = (r: { violations: { code: string }[] }) => r.violations.map((v) => v.code);
 
@@ -44,11 +44,13 @@ describe('exact-site inventory is the bytes we ship', () => {
 describe('PASS cases', () => {
   it('cold take: every required file fetched from our origin with the shipped bytes', () => {
     const r = cold(coldRequests());
-    expect(r).toMatchObject({ ok: true, violations: [], required: REQUIRED.length, provenFromOrigin: REQUIRED.length });
+    expect(r).toMatchObject({ ok: true, violations: [], bytes: 'network-response', required: REQUIRED.length, cachedVerified: [] });
+    expect(r.fetchedVerified).toEqual([...REQUIRED].sort().map((path) => ({ path, sha256: SHIPPED.get(path) })));
   });
-  it('warm take: every required file in Cache Storage, the ORT runtime allowed, no /models/ request', () => {
+  it('warm take: every required file in Cache Storage with the shipped bytes, the ORT runtime allowed, no /models/ request', () => {
     const r = warm([{ url: url(RUNTIME), status: 200 }]);
-    expect(r).toMatchObject({ ok: true, violations: [], cachedRequired: REQUIRED.length });
+    expect(r).toMatchObject({ ok: true, violations: [], bytes: 'cache-storage', fetchedVerified: [] });
+    expect(r.cachedVerified).toEqual([...REQUIRED].sort().map((path) => ({ path, sha256: SHIPPED.get(path) })));
   });
   it('non-model requests (app, API, telemetry) are left to the egress proof', () => {
     const r = cold([...coldRequests(), { url: 'https://project.supabase.example/rest/v1/sessions', status: 201 }, { url: 'data:,x' }]);
@@ -96,6 +98,19 @@ describe('negative controls', () => {
     expect(codes(warm([], [...warmCache(), 'https://huggingface.co/Xenova/whisper-base.en/resolve/main/config.json'])))
       .toEqual(['off-site-model-in-cache']);
   });
+  it('10b: warm cache KEYS without read bytes are not proof: key presence alone fails', () => {
+    expect(codes(warm([], REQUIRED.map(url)))).toEqual(['required-file-not-cached']);
+  });
+  it('10c: a cached required file whose bytes differ from what we ship fails', () => {
+    const cache = warmCache();
+    cache[0].sha256 = '0'.repeat(64);
+    expect(codes(warm([], cache))).toEqual(['cached-file-bytes-differ', 'required-file-not-cached']);
+  });
+  it('10d: a cached required file whose body could not be read fails', () => {
+    const cache = warmCache();
+    cache[3].sha256 = 'unreadable';
+    expect(codes(warm([], cache))).toEqual(['cached-file-unreadable', 'required-file-not-cached']);
+  });
   it('11: a model file fetched with a query string fails', () => {
     expect(codes(cold([...coldRequests(), { url: `${url(REQUIRED[1])}?download=1`, status: 200 }]))).toEqual(['model-asset-with-query']);
   });
@@ -132,7 +147,7 @@ describe('the Playwright adapter', () => {
       count: () => handlers.request.length + handlers.response.length,
     };
   };
-  const fakePage = (cachedUrls: string[]) => ({ evaluate: async () => cachedUrls });
+  const fakePage = (cachedUrls: { url: string; sha256?: string }[]) => ({ evaluate: async () => cachedUrls });
 
   it('listens on the context, hashes shipped 200 bodies, and stops listening', async () => {
     const context = fakeContext();
@@ -141,7 +156,8 @@ describe('the Playwright adapter', () => {
     expect(context.count()).toBe(2);
     for (const p of REQUIRED) context.emit(url(p), 200, Buffer.from(`bytes:${p}`));
     const pass = await tracker.audit(fakePage([]) as never, { mode: 'cold', required: REQUIRED });
-    expect(pass).toMatchObject({ ok: true, provenFromOrigin: REQUIRED.length });
+    expect(pass).toMatchObject({ ok: true });
+    expect(pass.fetchedVerified).toHaveLength(REQUIRED.length);
     context.emit(`https://${OFF_SITE_CONTROL_HOST}${OFF_SITE_CONTROL_PATHS[0]}`, 200);
     context.emit(`https://${OFF_SITE_CONTROL_HOST}${OFF_SITE_CONTROL_PATHS[1]}`, 200);
     const control = await tracker.audit(fakePage([]) as never, { mode: 'cold', required: REQUIRED });

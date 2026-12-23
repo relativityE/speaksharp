@@ -213,6 +213,9 @@ jobs:
             --reporter=json --output="$scratch/results" >"$scratch/report.json" 2>"$scratch/stderr" || browser_exit=$?
           node --input-type=module - "$scratch/report.json" "$EXPECT_RELEASE_SHA" "$browser_exit" <<'PRIVATE_RECEIPT'
           import { readFileSync, statSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import { resolve as resolvePath } from 'node:path';
+          import { pathToFileURL } from 'node:url';
           const [reportFile, release, browserExit] = process.argv.slice(2);
           let reason = "invalid-receipt";
           const require = value => { if (!value) throw new Error('unqualified'); };
@@ -306,12 +309,33 @@ jobs:
                 require(model.cachePersisted === true && model.secondStartReadyWithoutDownloadPrompt === true
                   && model.warmModelRequests === 0 && model.coldPersistedPrivateTakeWithWords === true
                   && model.warmPersistedPrivateTakeWithWords === true);
-                // Exact-site model loading: cold and warm audits passed, and the off-site control was seen from page and worker.
+                // Exact-site model loading, verified independently of the receipt's own verdict: the required inventory
+                // comes from this checkout's (= the release's) config and registry, and the bytes from its shipped files.
                 const site = model.exactSite;
-                require(site?.cold?.ok === true && site?.warm?.ok === true && site.offSiteControlSeen === 2
-                  && site.cold.required > 0 && site.cold.provenFromOrigin === site.cold.required
-                  && site.warm.cachedRequired === site.warm.required && site.warm.required === site.cold.required);
-                qualified.cache = { warmModelRequests: 0, persistedPrivateTakesWithWords: 2, exactSiteModels: site.cold.required, cleanup: 'verified' };
+                const config = JSON.parse(readFileSync('frontend/src/config/private-stt.config.json', 'utf8'));
+                const { CANDIDATES } = await import(pathToFileURL(resolvePath('frontend/src/services/transcription/candidateRegistry.ts')).href);
+                const candidate = CANDIDATES[config.candidate];
+                const servedFrom = candidate?.assets?.servedFrom;
+                const cacheFiles = candidate?.execution?.cacheFiles;
+                require(candidate?.assets?.provenance === 'self_hosted' && /^\/models\/[A-Za-z0-9._-]+$/.test(servedFrom ?? '')
+                  && Array.isArray(cacheFiles) && cacheFiles.length > 0 && new Set(cacheFiles).size === cacheFiles.length
+                  && cacheFiles.every(file => typeof file === 'string' && /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(file) && !file.split('/').includes('..')));
+                const expectedFiles = cacheFiles.map(file => ({ path: servedFrom + '/' + file,
+                  sha256: createHash('sha256').update(readFileSync(resolvePath('frontend/public' + servedFrom, file))).digest('hex') }))
+                  .sort((a, b) => (a.path < b.path ? -1 : 1));
+                const exactly = list => Array.isArray(list) && list.length === expectedFiles.length && list.every((entry, i) =>
+                  entry && Object.keys(entry).sort().join(',') === 'path,sha256'
+                  && entry.path === expectedFiles[i].path && entry.sha256 === expectedFiles[i].sha256);
+                const clean = audit => audit?.ok === true && Array.isArray(audit.violations) && audit.violations.length === 0
+                  && audit.required === expectedFiles.length;
+                const controlPaths = ['/page/whisper-base.en/config.json', '/worker/whisper-base.en/onnx/encoder_model_quantized.onnx'];
+                require(site?.candidate === config.candidate
+                  && clean(site.cold) && site.cold.mode === 'cold' && site.cold.bytes === 'network-response' && exactly(site.cold.fetchedVerified)
+                  && clean(site.warm) && site.warm.mode === 'warm' && site.warm.bytes === 'cache-storage' && exactly(site.warm.cachedVerified)
+                  && site.offSiteControl?.pageOk === true && site.offSiteControl?.workerOk === true
+                  && JSON.stringify(site.offSiteControl.paths) === JSON.stringify(controlPaths));
+                qualified.cache = { warmModelRequests: 0, persistedPrivateTakesWithWords: 2, exactSiteModelFiles: expectedFiles.length,
+                  exactSiteBytes: 'cold-network-and-warm-cache', cleanup: 'verified' };
               } else {
                 require(receipt.fixture === 'washington_01' && receipt.fixtureSeconds === 65.81 && receipt.scoringTrack === 'track_a'
                   && receipt.coverage?.verdict === 'PASS' && receipt.coverage?.ordered === true

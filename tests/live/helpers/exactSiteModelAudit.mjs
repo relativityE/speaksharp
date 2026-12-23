@@ -10,8 +10,10 @@
  *   - a model-shaped request to any other host (weights, ORT runtime, tokenizer or model configs) is a violation;
  *   - on our origin, a request under /models/ or /assets/transformers-v2-ort/ must name a file we ship, carry no
  *     query string, and (when its body was read) match the shipped bytes;
- *   - cold take: every file the configured candidate requires was fetched from our origin with status 200 and
- *     the shipped bytes; warm take: every required file is in Cache Storage and no /models/ file was requested.
+ *   - cold take: every file the configured candidate requires was fetched from our origin with status 200, and the
+ *     NETWORK response bytes match what we ship (`fetchedVerified`);
+ *   - warm take: no /models/ file was requested, and every required file is in Cache Storage with CACHED bytes that
+ *     match what we ship (`cachedVerified`). Key presence alone is never accepted.
  * Requests that are not model material are left to the R8 egress proof (privateEgressProof.ts).
  * Evidence carries closed codes, paths and hosts only: never a query string, header or body.
  */
@@ -23,7 +25,7 @@ import { join, relative, sep } from 'node:path';
 export const EXACT_SITE_VIOLATIONS = Object.freeze([
   'unparseable-url', 'model-host-request', 'off-site-model-asset', 'model-asset-with-query', 'unshipped-same-site-model-asset',
   'shipped-file-bad-status', 'shipped-file-unreadable', 'shipped-file-bytes-differ', 'required-file-not-fetched', 'required-file-not-cached',
-  'warm-take-refetched-model', 'off-site-model-in-cache', 'unshipped-model-in-cache',
+  'warm-take-refetched-model', 'off-site-model-in-cache', 'unshipped-model-in-cache', 'cached-file-unreadable', 'cached-file-bytes-differ',
 ]);
 
 /** Hosts that exist to serve models: any request to them during a Private take fails. */
@@ -69,7 +71,8 @@ export function shippedModelInventory(repoRoot) {
  * @param {Map<string,string>} input.shipped  shippedModelInventory()
  * @param {readonly string[]} input.required  served pathnames the configured candidate must load
  * @param {readonly {url:string, status?:number, sha256?:string}[]} input.requests
- * @param {readonly string[]} [input.cachedUrls]  Cache Storage keys after the take
+ * @param {readonly (string | {url:string, sha256?:string})[]} [input.cachedUrls]  Cache Storage keys after the take,
+ *   with the sha256 of each cached body where it was read (a bare key is never byte proof)
  * @param {'cold'|'warm'} input.mode
  */
 export function auditExactSiteModelLoad({ origin, shipped, required, requests, cachedUrls = [], mode }) {
@@ -105,8 +108,10 @@ export function auditExactSiteModelLoad({ origin, shipped, required, requests, c
   }
   if (warmModelRequests) violations.push({ code: 'warm-take-refetched-model', count: warmModelRequests });
 
-  const cached = new Set();
-  for (const key of cachedUrls) {
+  const cachedBytes = new Map();
+  for (const entry of cachedUrls) {
+    const key = typeof entry === 'string' ? entry : entry?.url;
+    const sha256 = typeof entry === 'string' ? undefined : entry?.sha256;
     let url;
     try { url = new URL(key); } catch { violations.push({ code: 'unparseable-url' }); continue; }
     if (url.origin !== site) {
@@ -115,18 +120,22 @@ export function auditExactSiteModelLoad({ origin, shipped, required, requests, c
     }
     if (!isSameSiteModelPath(url.pathname)) continue;
     if (url.search || !shipped.has(url.pathname)) { violations.push({ code: 'unshipped-model-in-cache', path: url.pathname }); continue; }
-    cached.add(url.pathname);
+    if (sha256 === 'unreadable') { violations.push({ code: 'cached-file-unreadable', path: url.pathname }); continue; }
+    if (sha256 !== undefined && sha256 !== shipped.get(url.pathname)) { violations.push({ code: 'cached-file-bytes-differ', path: url.pathname }); continue; }
+    if (sha256 !== undefined) cachedBytes.set(url.pathname, sha256);
   }
 
-  const missing = required.filter((p) => (mode === 'cold' ? !proven.has(p) : !cached.has(p)));
+  const missing = required.filter((p) => (mode === 'cold' ? !proven.has(p) : !cachedBytes.has(p)));
   if (missing.length) violations.push({ code: mode === 'cold' ? 'required-file-not-fetched' : 'required-file-not-cached', count: missing.length, first: missing[0] });
 
+  const verified = (set) => required.filter((p) => set.has(p)).sort().map((path) => ({ path, sha256: shipped.get(path) }));
   return {
     ok: violations.length === 0,
     mode,
+    bytes: mode === 'cold' ? 'network-response' : 'cache-storage',
     required: required.length,
-    provenFromOrigin: [...proven].filter((p) => required.includes(p)).length,
-    cachedRequired: required.filter((p) => cached.has(p)).length,
+    fetchedVerified: mode === 'cold' ? verified(proven) : [],
+    cachedVerified: mode === 'warm' ? verified(cachedBytes) : [],
     modelRequests,
     violations,
   };
@@ -158,12 +167,24 @@ export function trackExactSiteModelLoad(context, { origin, shipped }) {
     /** @param {import('@playwright/test').Page} page */
     async audit(page, { mode, required }) {
       await Promise.all(pending);
-      const cachedUrls = await page.evaluate(async () => {
+      // Cached model bodies are hashed in the page, so warm proof is about bytes, not only keys.
+      const cachedUrls = await page.evaluate(async (prefixes) => {
         if (typeof caches === 'undefined') return [];
+        const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
         const out = [];
-        for (const name of await caches.keys()) for (const request of await (await caches.open(name)).keys()) out.push(request.url);
+        for (const name of await caches.keys()) {
+          const cache = await caches.open(name);
+          for (const request of await cache.keys()) {
+            const url = new URL(request.url);
+            if (url.origin !== location.origin || !prefixes.some((p) => url.pathname.startsWith(p))) { out.push({ url: request.url }); continue; }
+            try {
+              const response = await cache.match(request);
+              out.push({ url: request.url, sha256: response ? hex(await crypto.subtle.digest('SHA-256', await response.arrayBuffer())) : 'unreadable' });
+            } catch { out.push({ url: request.url, sha256: 'unreadable' }); }
+          }
+        }
         return out;
-      });
+      }, SAME_SITE_MODEL_PREFIXES);
       return auditExactSiteModelLoad({ origin: site, shipped, required, mode, cachedUrls, requests: [...entries.values()] });
     },
   };
