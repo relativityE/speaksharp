@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { CANDIDATES, candidateForRuntime, type Candidate } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
 import { blockPrivateModelNetwork, observeColdPrivateModelFetch } from './helpers/zeroHuggingFaceAudit.mjs';
+import {
+  OFF_SITE_CONTROL_PATHS, runOffSiteModelControl, shippedModelInventory, trackExactSiteModelLoad,
+} from './helpers/exactSiteModelAudit.mjs';
 import { PrivateBenchmarkHold, privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 import { holdThenStop } from './helpers/rwtSaveHold';
 import { installWarmStartProbe, warmObservationLine, warmStartObservationLine, type WarmStartProbe, type WarmStartSnapshot } from './helpers/privateWarmObservation';
@@ -19,6 +22,7 @@ const privateSttConfig = JSON.parse(readFileSync(
 )) as { candidate: string };
 
 const BASE_URL = process.env.BASE_URL;
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const ZERO_HF_AUDIT_REQUIRED = process.env.ZERO_HF_AUDIT_REQUIRED === 'true';
 
 type CacheSnapshot = {
@@ -50,6 +54,18 @@ type CacheSnapshot = {
 // whatever the checked-in config actually names, through a surface every engine publishes.
 const CONFIGURED_CANDIDATE = CANDIDATES[privateSttConfig.candidate as keyof typeof CANDIDATES];
 const CONFIGURED_IS_V2 = CONFIGURED_CANDIDATE?.engine === 'transformers-js';
+
+/**
+ * Exact-site model loading (always on): the configured candidate must load only files we ship, from our own origin.
+ * A candidate served from anywhere else cannot pass this proof, so it fails closed with a stated reason.
+ */
+function exactSiteRequiredPaths(candidate: Candidate): string[] {
+  const servedFrom = candidate.assets.servedFrom;
+  const cacheFiles = (candidate.execution as { cacheFiles?: readonly string[] }).cacheFiles;
+  if (candidate.assets.provenance !== 'self_hosted' || !servedFrom) throw new Error('EXACT_SITE_CANDIDATE_NOT_SELF_HOSTED');
+  if (!cacheFiles?.length) throw new Error('EXACT_SITE_REQUIRED_FILES_MISSING');
+  return cacheFiles.map((file) => `${servedFrom}/${file}`);
+}
 
 // Playwright collects this spec in Node, not Vite. Read the same pin inventory without
 // loading candidateAssetRequests and its browser-only WASM URL imports.
@@ -115,109 +131,144 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
     test.setTimeout(420_000);
     await withPrivateBenchmarkAccount(page, 'cache', async (account) => {
       const modelEvidence = [];
-      for (const modelCase of PRIVATE_MODEL_CASES) {
-        account.markStage('session');
-        await clearPrivateModelStorage(page);
-        await page.getByTestId('practice-card-freeform').click();
-        await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
-        await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
-
-        await account.assertSurface();
-        account.markStage('cold-model');
-        await selectBenchmarkMode(page, 'private');
-        const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
-        const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
-        const cold = observeColdPrivateModelFetch(page.context(), pinnedUrls);
-        let coldModelFetches: number;
-        try {
-          const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, {
-            beforeClick: async () => { await account.beforeCapture(); cold.arm(); },
-          });
-          // #2262 review item 3 (Sam's mapping): without a positive cold witness (the cold download CTA started the first
-          // recording AND a pinned model weight fetch succeeded) the cold stage is unproven: an explicit HOLD, never a pass.
-          if (!coldStarted) throw new PrivateBenchmarkHold('cold-unproven');
-          await waitForPrivateReady(page);
-          coldModelFetches = cold.successfulWeightFetches();
-          if (!(coldModelFetches > 0)) throw new PrivateBenchmarkHold('cold-unproven');
-        } finally {
-          cold.stop();
-        }
-        account.markStage('cache-witness');
-        const firstReady = await getCacheSnapshot(page);
-
-        expect(isPrivateReadySnapshot(firstReady), JSON.stringify({ modelCase, firstReady })).toBe(true);
-        expect(firstReady.transformerCacheKeyCount, JSON.stringify({ modelCase, firstReady })).toBeGreaterThan(0);
-        // FULL CANDIDATE ID, both sides. Expected comes from the config; observed is reconstructed from
-        // what the ENGINE published (provider + variant) through the registry's own reverse mapping. A
-        // provider-only comparison would accept base_q4 for a distil configuration.
-        expect(observedCandidateId(firstReady), JSON.stringify({ modelCase, firstReady }))
-          .toBe(modelCase.expectedCandidateId);
-        if (modelCase.expectedV2ModelKey) {
-          expect(firstReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, firstReady })).toBe(modelCase.expectedV2ModelKey);
-          expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
-        }
-
-        account.markStage('cold-save');
-        const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, true);
-
-        // Start blocking before a new document and its worker can initialize. The app and save API
-        // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
-        account.markStage('warm-ready');
-        const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
-        let secondReady: CacheSnapshot;
-        try {
-          // Report-only: installed before the reload so the probe watches the warm document from its start (Sam, #2281).
-          await installWarmStartProbe(page, RECORDER_STOP);
-          await page.reload({ waitUntil: 'domcontentloaded' });
+      // Exact-site observation starts before the session or Private selection can initialise anything, and every
+      // listener is removed on every outcome, pass, fail or HOLD.
+      const exactSiteTrackers: Array<{ stop(): void }> = [];
+      try {
+        for (const modelCase of PRIVATE_MODEL_CASES) {
+          account.markStage('session');
+          const exactSiteInventory = { origin: new URL(page.url()).origin, shipped: shippedModelInventory(REPO_ROOT) };
+          if (BASE_URL && new URL(BASE_URL).origin !== exactSiteInventory.origin) throw new Error('EXACT_SITE_ORIGIN_MISMATCH');
+          const exactSiteRequired = exactSiteRequiredPaths(CONFIGURED_CANDIDATE);
+          const coldSite = trackExactSiteModelLoad(page.context(), exactSiteInventory);
+          exactSiteTrackers.push(coldSite);
+          await clearPrivateModelStorage(page);
+          await page.getByTestId('practice-card-freeform').click();
+          await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
           await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
-          // The confirmed cold save wrote ?review=<cold take>, so this reload restores that saved take read-only
-          // (SavedSessionReturn: no mic card, no Start). Leave it the way a person does: its own "Practice again?".
-          await practiceAgainFromSavedReturn(page, coldTakeId);
-          await account.assertSurface();
-          await selectBenchmarkMode(page, 'private');
-          await waitForPrivateReady(page);
 
-          secondReady = await getCacheSnapshot(page);
-          expect(observedCandidateId(secondReady), JSON.stringify({ modelCase, secondReady }))
+          await account.assertSurface();
+          account.markStage('cold-model');
+          await selectBenchmarkMode(page, 'private');
+          const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
+          const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
+          const cold = observeColdPrivateModelFetch(page.context(), pinnedUrls);
+          let coldModelFetches: number;
+          try {
+            const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, {
+              beforeClick: async () => { await account.beforeCapture(); cold.arm(); },
+            });
+            // #2262 review item 3 (Sam's mapping): without a positive cold witness (the cold download CTA started the first
+            // recording AND a pinned model weight fetch succeeded) the cold stage is unproven: an explicit HOLD, never a pass.
+            if (!coldStarted) throw new PrivateBenchmarkHold('cold-unproven');
+            await waitForPrivateReady(page);
+            coldModelFetches = cold.successfulWeightFetches();
+            if (!(coldModelFetches > 0)) throw new PrivateBenchmarkHold('cold-unproven');
+          } finally {
+            cold.stop();
+          }
+          account.markStage('cache-witness');
+          const firstReady = await getCacheSnapshot(page);
+
+          expect(isPrivateReadySnapshot(firstReady), JSON.stringify({ modelCase, firstReady })).toBe(true);
+          expect(firstReady.transformerCacheKeyCount, JSON.stringify({ modelCase, firstReady })).toBeGreaterThan(0);
+          // FULL CANDIDATE ID, both sides. Expected comes from the config; observed is reconstructed from
+          // what the ENGINE published (provider + variant) through the registry's own reverse mapping. A
+          // provider-only comparison would accept base_q4 for a distil configuration.
+          expect(observedCandidateId(firstReady), JSON.stringify({ modelCase, firstReady }))
             .toBe(modelCase.expectedCandidateId);
           if (modelCase.expectedV2ModelKey) {
-            expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
-              .toBe(modelCase.expectedV2ModelKey);
+            expect(firstReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, firstReady })).toBe(modelCase.expectedV2ModelKey);
+            expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
           }
-          await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId);
-        } catch (error) {
-          // #2272: the blocked-download list is only asserted after the warm take, so a warm failure used to lose it.
-          // Report it here, content-free, then rethrow the original error unchanged (no assertion changes).
-          // Report-only cached-Start capture in the SAME bounded read: what the warm Start offered, closed values only.
-          for (const line of await warmFailureObservations(page, warmNetwork.attemptedPaths.length)) console.log(line);
-          throw error;
-        } finally {
-          await warmNetwork.stop();
+
+          account.markStage('cold-save');
+          const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, true);
+          account.markStage('exact-site');
+          const exactSiteCold = await coldSite.audit(page, { mode: 'cold', required: exactSiteRequired });
+          coldSite.stop();
+          expect(exactSiteCold.ok, JSON.stringify({ exactSiteCold })).toBe(true);
+
+          // Start blocking before a new document and its worker can initialize. The app and save API
+          // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
+          account.markStage('warm-ready');
+          const warmSite = trackExactSiteModelLoad(page.context(), exactSiteInventory);
+          exactSiteTrackers.push(warmSite);
+          const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
+          let secondReady: CacheSnapshot;
+          try {
+            // Report-only: installed before the reload so the probe watches the warm document from its start (Sam, #2281).
+            await installWarmStartProbe(page, RECORDER_STOP);
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
+            // The confirmed cold save wrote ?review=<cold take>, so this reload restores that saved take read-only
+            // (SavedSessionReturn: no mic card, no Start). Leave it the way a person does: its own "Practice again?".
+            await practiceAgainFromSavedReturn(page, coldTakeId);
+            await account.assertSurface();
+            await selectBenchmarkMode(page, 'private');
+            await waitForPrivateReady(page);
+
+            secondReady = await getCacheSnapshot(page);
+            expect(observedCandidateId(secondReady), JSON.stringify({ modelCase, secondReady }))
+              .toBe(modelCase.expectedCandidateId);
+            if (modelCase.expectedV2ModelKey) {
+              expect(secondReady.privateModelTelemetry?.model, JSON.stringify({ modelCase, secondReady }))
+                .toBe(modelCase.expectedV2ModelKey);
+            }
+            await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId);
+          } catch (error) {
+            // #2272: the blocked-download list is only asserted after the warm take, so a warm failure used to lose it.
+            // Report it here, content-free, then rethrow the original error unchanged (no assertion changes).
+            // Report-only cached-Start capture in the SAME bounded read: what the warm Start offered, closed values only.
+            for (const line of await warmFailureObservations(page, warmNetwork.attemptedPaths.length)) console.log(line);
+            throw error;
+          } finally {
+            await warmNetwork.stop();
+          }
+          account.markStage('warm-network');
+          expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
+          account.markStage('exact-site');
+          const exactSiteWarm = await warmSite.audit(page, { mode: 'warm', required: exactSiteRequired });
+          expect(exactSiteWarm.ok, JSON.stringify({ exactSiteWarm })).toBe(true);
+          // Negative control on the same listener: an off-site model fetch from the page and from a dedicated worker
+          // (routed and fulfilled locally) must both be reported, or the audit cannot see what it claims to see.
+          const offSiteControl = await runOffSiteModelControl(page);
+          const exactSiteControl = await warmSite.audit(page, { mode: 'warm', required: exactSiteRequired });
+          warmSite.stop();
+          const controlPaths = exactSiteControl.violations.filter((v) => v.code === 'off-site-model-asset').map((v) => v.path).sort();
+          expect({ offSiteControl, controlPaths, others: exactSiteControl.violations.length - controlPaths.length })
+            .toEqual({ offSiteControl: { pageOk: true, workerOk: true }, controlPaths: [...OFF_SITE_CONTROL_PATHS].sort(), others: 0 });
+          const zeroHfResult = zeroHfAudit
+            ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
+            : null;
+          zeroHfAudit?.stop();
+
+          const evidence = {
+            model: modelCase.label,
+            expectedCandidateId: modelCase.expectedCandidateId,
+            firstCacheKeys: firstReady.transformerCacheKeyCount,
+            secondCacheKeys: secondReady.transformerCacheKeyCount,
+            cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
+            secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
+            coldModelFetches,
+            warmModelRequests: warmNetwork.attemptedPaths.length,
+            coldPersistedPrivateTakeWithWords: true,
+            warmPersistedPrivateTakeWithWords: true,
+            zeroHfAudit: zeroHfResult,
+            exactSite: {
+            candidate: modelCase.expectedCandidateId,
+            cold: exactSiteCold,
+            warm: exactSiteWarm,
+            offSiteControl: { ...offSiteControl, paths: controlPaths },
+          },
+          };
+
+          expect(evidence.cachePersisted, JSON.stringify(evidence)).toBe(true);
+          expect(evidence.secondStartReadyWithoutDownloadPrompt, JSON.stringify(evidence)).toBe(true);
+          modelEvidence.push(evidence);
         }
-        account.markStage('warm-network');
-        expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
-        const zeroHfResult = zeroHfAudit
-          ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
-          : null;
-        zeroHfAudit?.stop();
-
-        const evidence = {
-          model: modelCase.label,
-          expectedCandidateId: modelCase.expectedCandidateId,
-          firstCacheKeys: firstReady.transformerCacheKeyCount,
-          secondCacheKeys: secondReady.transformerCacheKeyCount,
-          cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
-          secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
-          coldModelFetches,
-          warmModelRequests: warmNetwork.attemptedPaths.length,
-          coldPersistedPrivateTakeWithWords: true,
-          warmPersistedPrivateTakeWithWords: true,
-          zeroHfAudit: zeroHfResult,
-        };
-
-        expect(evidence.cachePersisted, JSON.stringify(evidence)).toBe(true);
-        expect(evidence.secondStartReadyWithoutDownloadPrompt, JSON.stringify(evidence)).toBe(true);
-        modelEvidence.push(evidence);
+      } finally {
+        for (const tracker of exactSiteTrackers) tracker.stop();
       }
 
       return { release: account.release, models: modelEvidence };

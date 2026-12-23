@@ -92,6 +92,8 @@ const PRIVATE_BENCHMARK_SOURCES=Object.freeze([
   "tests/live/private-longform-timing.live.spec.ts",
   "tests/live/helpers/zeroHuggingFaceAudit.mjs",
   "tests/live/helpers/zeroHuggingFaceAudit.d.mts",
+  "tests/live/helpers/exactSiteModelAudit.mjs",
+  "tests/live/helpers/exactSiteModelAudit.d.mts",
   "tests/fixtures/stt-isomorphic/washington-speeches.ts"
 ]);
 
@@ -484,10 +486,12 @@ const MODEL_WIRING=Object.freeze({
 });
 const wiring={
   "tests/helpers/longformCredentials.ts":["const release = privateBenchmarkRelease()", "await signUpDisposableAccount(page, email)", "await gate.confirm()", "await parity.attach(page.context())", "await parity.ownedPagesClosedRow(", "await context.close()", "cleanupRunOwnedAccount({", "{ timeout: 150_000 }"],
-  "tests/live/private-cache.live.spec.ts":["serviceWorkers: 'block'", "const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls)", "await page.reload({ waitUntil: 'domcontentloaded' })", "await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId)", "await warmNetwork.stop()", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
+  "tests/live/private-cache.live.spec.ts":["serviceWorkers: 'block'", "const coldSite = trackExactSiteModelLoad(page.context(), exactSiteInventory);\n          exactSiteTrackers.push(coldSite);\n          await clearPrivateModelStorage(page);", "} finally {\n        for (const tracker of exactSiteTrackers) tracker.stop();\n      }", "expect(exactSiteCold.ok, JSON.stringify({ exactSiteCold })).toBe(true)", "expect(exactSiteWarm.ok, JSON.stringify({ exactSiteWarm })).toBe(true)", "const offSiteControl = await runOffSiteModelControl(page)", "const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls)", "await page.reload({ waitUntil: 'domcontentloaded' })", "await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId)", "await warmNetwork.stop()", "expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([])"],
   "tests/live/private-longform-timing.live.spec.ts":["serviceWorkers: 'block'", "const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave)", "if (scored.wer === null)", "expect(coverage.verdict,", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
   "tests/live/helpers/zeroHuggingFaceAudit.mjs":["pinnedPaths.has(url.origin + url.pathname)", "await route.abort('blockedbyclient')", "await context.route(isModelAsset, block)", "stop: () => context.unroute(isModelAsset, block)"],
   "tests/live/helpers/zeroHuggingFaceAudit.d.mts":["blockPrivateModelNetwork(context: import('playwright').BrowserContext, pinnedAssetUrls?: readonly string[])", "attemptedPaths: string[]", "stop: () => Promise<void>"],
+  "tests/live/helpers/exactSiteModelAudit.mjs":["if (MODEL_HOST.test(url.hostname)) { violations.push({ code: 'model-host-request', host: url.hostname }); continue; }", "if (MODEL_FILE.test(url.pathname)) violations.push({ code: 'off-site-model-asset', host: url.hostname, path: url.pathname });", "if (url.search) { violations.push({ code: 'model-asset-with-query', path: url.pathname }); continue; }", "if (warmModelRequests) violations.push({ code: 'warm-take-refetched-model', count: warmModelRequests });", "context.on('request', onRequest);"],
+  "tests/live/helpers/exactSiteModelAudit.d.mts":["export function trackExactSiteModelLoad(context: BrowserContext, inventory: { origin: string; shipped: Map<string, string> }): {", "export function runOffSiteModelControl(page: Page): Promise<{ pageOk: boolean; workerOk: boolean }>;"],
   "tests/fixtures/stt-isomorphic/washington-speeches.ts":["const words = normalizeOfficialTrackA(text)", "score: wordErrorRate(WASHINGTON_01.transcript, text, { track: 'track_a' })", "opening[0] < middle[0] && middle[0] < tail[0]", "opening.length === 1 && middle.length === 1 && tail.length === 1"],
 
   [TRIAL_EXPIRY_SPEC]:[
