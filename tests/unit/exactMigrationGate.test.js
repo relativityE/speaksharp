@@ -1120,7 +1120,7 @@ describe('terminal postflight keys: the workflow and the registered gates agree'
         expect(() => assertTerminalOutcome({ ...base, postflights: { ...outcomes, [`postflight_${other}`]: 'success' } }))
             // Either refusal is fail-closed; which fires first depends only on registration order.
             .toThrow(new RegExp(`applicable postflight postflight_${version} outcome is skipped|postflight postflight_${other} ran \\(success\\) for a target it does not verify`));
-        const { [`postflight_${version}`]: _omitted, ...withoutOwn } = outcomes;
+        const withoutOwn = Object.fromEntries(Object.entries(outcomes).filter(([id]) => id !== `postflight_${version}`));
         expect(() => assertTerminalOutcome({ ...base, postflights: { ...withoutOwn, [`postflight_${other}`]: 'success' } }))
             // Either refusal is fail-closed; which fires first depends only on registration order.
             .toThrow(new RegExp(`applicable postflight postflight_${version} outcome is missing|postflight postflight_${other} ran \\(success\\) for a target it does not verify`));
