@@ -6,13 +6,39 @@ import { describe, expect, it } from 'vitest';
 const read = () => readFileSync(new URL('../../.github/workflows/release-record.yml', import.meta.url), 'utf8');
 
 describe('release record workflow', () => {
+    // GitHub's workflow_run filter: a completed run starts this workflow only if its workflow name is listed and its
+    // head branch matches `branches`. Model that rule on the parsed trigger, then apply the job's own `if:` to what starts.
+    const starts = (trigger, run) => trigger.workflows.includes(run.name)
+        && (trigger.branches === undefined || trigger.branches.includes(run.head_branch));
+    const records = (run) => run.conclusion === 'success' && run.head_branch === 'main'
+        && ((run.name === 'CI - Test Audit' && run.event === 'push')
+            || (run.name === 'Deliberate production release' && run.event === 'workflow_dispatch'));
+    it('starts for both required main paths and never for a PR branch run', () => {
+        const trigger = load(read()).on.workflow_run;
+        const mainCi = { name: 'CI - Test Audit', event: 'push', head_branch: 'main', conclusion: 'success' };
+        const release = { name: 'Deliberate production release', event: 'workflow_dispatch', head_branch: 'main', conclusion: 'success' };
+        const prCi = { name: 'CI - Test Audit', event: 'pull_request', head_branch: 'claude/some-change', conclusion: 'success' };
+        for (const run of [mainCi, release]) {
+            expect(starts(trigger, run)).toBe(true);
+            expect(records(run)).toBe(true);
+        }
+        expect(starts(trigger, prCi)).toBe(false);
+        // Negative control: without the branch filter the same PR run starts and is only skipped by the job, which is
+        // the empty-run churn this filter removes; the record decision itself is unchanged.
+        const { branches, ...unfiltered } = trigger;
+        expect(branches).toEqual(['main']);
+        expect(starts(unfiltered, prCi)).toBe(true);
+        expect(records(prCi)).toBe(false);
+    });
     it('runs automatically only after main CI or a production release finishes; read-only token; never deploys', () => {
         const text = read();
         const workflow = load(text);
         expect(Object.keys(workflow.on).sort()).toEqual(['workflow_dispatch', 'workflow_run']);
         expect(workflow.on.workflow_run).toEqual({
-            workflows: ['CI - Test Audit', 'Deliberate production release'], types: ['completed'],
+            workflows: ['CI - Test Audit', 'Deliberate production release'], branches: ['main'], types: ['completed'],
         });
+        // The trigger filter matches the job's own head_branch condition: PR CI must not start a skipped run.
+        expect(workflow.jobs.record.if).toContain("github.event.workflow_run.head_branch == 'main'");
         expect(workflow.permissions).toEqual({ contents: 'read', actions: 'read' });
         expect(Object.keys(workflow.jobs)).toEqual(['record']);
         const job = workflow.jobs.record;
