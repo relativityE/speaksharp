@@ -31,8 +31,29 @@ function sameRequestSession(requested: Session | null, current: Session | null):
         && requested.access_token === current.access_token);
 }
 
-/** How long after first asking a page may still use its note: the first attempt and its quick retries, not later heartbeats. */
+/** Local continuity hint only: the server remains the authority for every ownership RPC. */
+function loginSessionId(session: Session): string | null {
+    try {
+        const parts = session.access_token.split('.');
+        if (parts.length !== 3) return null;
+        const claims: { sub?: unknown; session_id?: unknown } = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+        return claims.sub === session.user.id && typeof claims.session_id === 'string' && INSTANCE_ID.test(claims.session_id)
+            ? claims.session_id : null;
+    } catch { return null; }
+}
+
+function sameLoginRefresh(previous: Session | null, next: Session | null): next is Session {
+    if (!previous || !next || previous.user.id !== next.user.id) return false;
+    const login = loginSessionId(previous);
+    return login !== null && loginSessionId(next) === login;
+}
+
+/** How long initial attempts may use a fresh note before any definite server reply. */
 const FIRST_ADMISSION_MS = 12_000;
+// A just-saved take's release can be cut off by a full navigation. The server's recording heartbeat
+// is fresh for 15 s; allow the next two 15 s app heartbeats plus their 2 s request budget to settle
+// that exact predecessor. This is only a local retry bound, not an extension of either server lease.
+const DEFERRED_RELEASE_MS = 32_000;
 
 /**
  * A departure note names a previous document to close, never the successor's ID or login token. Its age is judged when this
@@ -60,6 +81,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
     // The engine has the authoritative lock for Start, recording, and unfinished save/recovery.
     const hasUnfinishedTake = useSessionStore((state) => state.engineSelectionLocked);
     const refresh = useRef<(() => void) | null>(null);
+    const retryDeferred = useRef<(() => boolean) | null>(null);
     useEffect(() => {
         const update = (status: AppInstanceStatus) => setResult({ attempt, status });
         let lease: ReturnType<typeof ownAppInstance>;
@@ -75,7 +97,8 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             // predecessor). One that timed out or failed is not an answer: the retry must still be able to use the departure
             // note, or this tab waits out its own predecessor's 90 s slot.
             let firstOpen = true;
-            let departed: { owner: string; instance: string | null; until: number } | undefined;
+            let departureRead = false;
+            let departed: { auth: Session; instance: string | null; startedAt: number; until: number; releaseRefused: boolean } | undefined;
             let pendingSignInOwner: string | undefined;
             // Reload/reopen (12-14): the owner this document was last admitted for. A full document load in the same tab
             // (reload, typed URL) must not wait out this document's 90 s slot when its keepalive close never lands, so an
@@ -98,10 +121,21 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             const auth = client.auth;
             let initialAuth: Promise<void> = Promise.resolve();
             if (auth) {
-                const { data } = auth.onAuthStateChange((_event, session) => {
+                const { data } = auth.onAuthStateChange((event, session) => {
                     authRevision += 1;
                     if (current?.user.id !== session?.user.id || current?.access_token !== session?.access_token) {
                         admitted = null;
+                    }
+                    if (departed && !sameRequestSession(departed.auth, session)) {
+                        // A verified same-login refresh changes the request bearer, not the bounded local intent.
+                        // In-flight replies still use their original exact-bearer guard; the server rechecks ownership.
+                        if (event === 'TOKEN_REFRESHED' && sameRequestSession(departed.auth, current)
+                            && sameLoginRefresh(current, session)) {
+                            departed.auth = session;
+                        } else {
+                            departed = undefined;
+                            pendingSignInOwner = undefined;
+                        }
                     }
                     current = session;
                 });
@@ -115,12 +149,12 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 if ((retired && operation !== 'close_app_instance') || signal?.aborted) return { data: null, error: signal?.reason ?? new Error('document retired') };
                 const requestAuth = current;
                 const firstAdmission = operation === 'open_app_instance' && firstOpen;
-                if (firstAdmission) {
-                    if (signInDocument) pendingSignInOwner = requestAuth?.user.id;
-                    const owner = requestAuth?.user.id;
-                    if (owner && departed?.owner !== owner) {
-                        departed = { owner, instance: readAbandonedSignInOpen(owner, instance), until: Date.now() + FIRST_ADMISSION_MS };
-                    }
+                if (firstAdmission && requestAuth && !departureRead) {
+                    departureRead = true;
+                    if (signInDocument) pendingSignInOwner = requestAuth.user.id;
+                    const startedAt = Date.now();
+                    departed = { auth: requestAuth, instance: readAbandonedSignInOpen(requestAuth.user.id, instance),
+                        startedAt, until: startedAt + FIRST_ADMISSION_MS, releaseRefused: false };
                 }
                 const send = async (op: string, args: Record<string, string>) => {
                     const request = client.rpc(op, args);
@@ -134,21 +168,32 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 // Nothing is settled by an answer that came after this document gave up on the attempt, was left, or changed login.
                 const live = () => sameRequestSession(requestAuth, current) && !retired && !signal?.aborted;
                 if (firstAdmission && live()) {
-                    const abandoned = departed?.owner === requestAuth?.user.id && Date.now() < (departed?.until ?? 0) ? departed?.instance : null;
-                    if (!error && data === false && abandoned) {
+                    const predecessor = departed && sameRequestSession(departed.auth, requestAuth) && Date.now() < departed.until
+                        ? departed : undefined;
+                    let retryRelease = false;
+                    if (!error && data === false && predecessor?.instance) {
+                        const abandoned = predecessor.instance;
                         // J6: the slot is never freed. This document first releases exactly its own tab's predecessor (the
                         // same checks close used: same login session, exact instance, no live recording; an already landed
                         // pagehide release is simply repeated), then ONE atomic server step moves the slot to it. A waiting
                         // device is refused throughout. A refusal (stale or wrong predecessor, live recording, another
                         // holder) leaves everything as it was: this document stays refused and nothing is deleted.
                         const missing = (result: { error: unknown }) => (result.error as { code?: unknown } | null)?.code === 'PGRST202';
+                        // Match the snapshot, not just the current bearer: switching away and back during a call
+                        // invalidates the cached departure, even if the same bearer is current when it answers.
+                        const canContinue = () => departed === predecessor && Date.now() < predecessor.until && live();
                         const released = await send('release_app_instance', { p_instance_id: abandoned });
-                        const moved = !released.error && released.data === true && live()
+                        const moved = !released.error && released.data === true && canContinue()
                             ? await send('handoff_app_instance', { p_from_instance_id: abandoned, p_to_instance_id: instance })
                             : null;
-                        if (moved && !moved.error && moved.data === true) {
+                        // The lease owns disposal: preserve a confirmed reply solely for its retired/aborted request
+                        // cleanup, without updating local admission or owner state. The lease never renders a retired reply.
+                        if (moved && !moved.error && moved.data === true && (retired || signal?.aborted)) {
+                            return moved;
+                        }
+                        if (moved && !moved.error && moved.data === true && canContinue()) {
                             ({ data, error } = moved);
-                        } else if (missing(released) && live()) {
+                        } else if (missing(released) && !predecessor.releaseRefused && canContinue()) {
                             // Old schema only (the release RPC itself does not exist): the #2207 close-then-open handoff. A
                             // successful release proves the new schema, so nothing after it ever closes. The server checks
                             // the old instance AND Auth session; never replace a live holder. Retry this new instance once.
@@ -159,13 +204,22 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                             // A step that failed is not a refusal: report it, so the attempt is made again with the note. (A
                             // handoff RPC that does not exist is a definite answer: the open's own refusal stands.)
                             error = released.error ?? (moved && !missing(moved) ? moved.error : null);
+                            // False can mean a fresh recording heartbeat, including a release interrupted during navigation.
+                            // Keep only the already-read intent in this document; both RPCs still require the exact predecessor
+                            // and login, and neither can move a fresh recording. Refusals cannot extend this fixed deadline.
+                            if (!error && released.data === false && canContinue()) {
+                                predecessor.releaseRefused = true;
+                                predecessor.until = predecessor.startedAt + DEFERRED_RELEASE_MS;
+                                retryRelease = Date.now() < predecessor.until;
+                            }
                         }
                     }
-                    // Settled: the whole attempt, not just its first open, has the server's answer for this login.
+                    // Consume the tab note once the server answers. A deferral retains the validated intent in memory only.
                     if (live() && !error && (data === null || typeof data === 'boolean')) {
-                        firstOpen = false;
+                        firstOpen = retryRelease;
                         pendingSignInOwner = undefined;
                         forgetAbandonedSignInOpen();
+                        if (!retryRelease) departed = undefined;
                     }
                 }
                 if (operation !== 'close_app_instance' && !error && data === true && requestAuth
@@ -203,7 +257,16 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                     return false;
                 }
             });
+            // An occupied first admission can be waiting for this same document's bounded recovery.
+            // Keep the existing attempt; a button press must not recreate it or extend its deadline.
+            retryDeferred.current = () => {
+                if (retired || !departed?.releaseRefused || Date.now() >= departed.until
+                    || !sameRequestSession(departed.auth, current)) return false;
+                lease.refresh();
+                return true;
+            };
         } catch {
+            retryDeferred.current = null;
             unsubscribe?.();
             update('unavailable');
             return;
@@ -229,6 +292,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             window.removeEventListener('online', show);
             document.removeEventListener('visibilitychange', visible);
             refresh.current = null;
+            retryDeferred.current = null;
             retired = true;
             unsubscribe?.();
             lease.stop();
@@ -248,6 +312,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             {status === 'occupied' && <p>{APP_INSTANCE_OCCUPIED_MESSAGE}</p>}
             {(status === 'unavailable' || status === 'reconnecting') && <p>SpeakSharp couldn’t confirm this is your only open instance. Check your connection and try again.</p>}
             {status !== 'checking' && <button type="button" onClick={() => {
+                if (status === 'occupied' && retryDeferred.current?.()) return;
                 if (status !== 'occupied' && refresh.current) refresh.current();
                 else retry((n) => n + 1);
             }}>Try again</button>}

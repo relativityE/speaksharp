@@ -22,6 +22,8 @@ import { EgressRecorder, FLAGS_READ, READS, SERVED, analyticsKeysIn, contentFree
 
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 vi.unmock('@/services/transcription/utils/AudioProcessor');
+// Mock only the synthetic worker URL transform so its empty coverage copy cannot replace the real worker module.
+vi.mock('@/services/transcription/utils/audio-processor.worker.ts?worker&url', () => ({ default: '/test-workers/audio-processor.js' }));
 // Only the decoder's asset URLs: the evidence run links dependencies from outside its copy, where Vite refuses to serve them.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
     TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
