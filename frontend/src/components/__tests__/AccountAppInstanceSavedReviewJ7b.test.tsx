@@ -204,9 +204,9 @@ it.each([
 });
 
 it.each([
-    { ...OWNER, access_token: 'changed-login' },
-    { ...OWNER, user: { id: 'other-owner' } },
-])('an auth change invalidates the prior departure for the rest of this document', async (auth) => {
+    ['changed login', { ...OWNER, access_token: 'changed-login' }],
+    ['different owner', { ...OWNER, user: { id: 'other-owner' } }],
+] as const)('an auth change (%s) invalidates the prior departure for the rest of this document', async (_label, auth) => {
     vi.useFakeTimers();
     const s = model();
     render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
