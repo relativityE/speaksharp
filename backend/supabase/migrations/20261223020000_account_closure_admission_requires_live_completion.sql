@@ -6,7 +6,8 @@
 --   * the reviewed general-live authority for the worker's own runtime scope: an enabled configuration for exactly that scope,
 --     joined to a confirmed, non-deactivated activation, with no open qualification grant (_account_completion_general_live_v1);
 --   * a never-billed account (_account_never_billed_v1), the only population general completion serves.
--- Admission is re-checked at confirmation, so availability that ends between the request and the confirmation refuses there with
+-- Both steps hold the configuration row FOR SHARE, which every availability change locks FOR UPDATE, so a change in availability
+-- is serialized with admission and cannot land between the check and the writes. Admission is re-checked at confirmation, so availability that ends between the request and the confirmation refuses there with
 -- no attempt, fence or token change. A request already pending keeps its duplicate acknowledgement and every existing recovery
 -- path unchanged. The two-argument entry points are dropped, so a stale caller fails closed rather than bypassing admission.
 BEGIN;
@@ -30,6 +31,9 @@ BEGIN
   PERFORM 1 FROM public.user_profiles WHERE id=p_user_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'account profile unavailable'; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
+  -- Every availability change (confirm, deactivate, proposal expiry, grant) holds this row FOR UPDATE, so admission and the writes
+  -- below are serialized with it: an availability change cannot commit between the check and the fence. Same order as the lock.
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton FOR SHARE;
   IF NOT public._account_closure_admission_v1(p_user_id,p_scope_digest) THEN
     RETURN jsonb_build_object('outcome','unavailable'); END IF;
   SELECT * INTO r FROM public.issue_account_closure_token(p_user_id,p_token_hash);
@@ -47,6 +51,9 @@ BEGIN
   PERFORM 1 FROM public.user_profiles WHERE id=p_user_id FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
+  -- Every availability change (confirm, deactivate, proposal expiry, grant) holds this row FOR UPDATE, so admission and the writes
+  -- below are serialized with it: an availability change cannot commit between the check and the fence. Same order as the lock.
+  PERFORM 1 FROM public.account_completion_configuration WHERE singleton FOR SHARE;
   SELECT x.* INTO t FROM public.account_closure_tokens x JOIN auth.users u ON u.id=x.user_id
     WHERE x.user_id=p_user_id AND x.token_hash=p_token_hash
       AND u.email_confirmed_at IS NOT NULL AND lower(btrim(u.email))=x.email_normalized FOR UPDATE OF x;

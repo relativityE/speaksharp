@@ -237,7 +237,7 @@ export const NEVER_BILLED_DELETION_MIGRATION = Object.freeze({
 // never-billed account. It replaces the two pending-request entry points installed by the pending-checkout migration and reads the
 // never-billed migration's helpers, so it requires that migration applied, on the same terms. Applying it switches nothing on.
 export const DELETION_ADMISSION_MIGRATION = Object.freeze({
-    version: '20261223020000', file: '20261223020000_account_closure_admission_requires_live_completion.sql', sha256: 'a774eff03c5cd1b3b7da14e70b70f3222f620207a6f3cbaaa88556add25df4d9',
+    version: '20261223020000', file: '20261223020000_account_closure_admission_requires_live_completion.sql', sha256: 'd3bef31edabbffd5f16ff72cbd1b2132236a7372283f7735442db72005023dfb',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
 });
 

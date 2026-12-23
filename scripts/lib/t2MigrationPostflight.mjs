@@ -614,8 +614,8 @@ const OBSERVER_SUCCESSORS = [
   [DELETION_ADMISSION_MIGRATION, {
     'function:public.issue_account_closure_pending_token(uuid, text)': null,
     'function:public.begin_account_closure_pending(uuid, text, boolean)': null,
-    'function:public.issue_account_closure_pending_token(uuid, text, text)': 'd512ebb1a17d768a9c163a1539b9a544',
-    'function:public.begin_account_closure_pending(uuid, text, boolean, text)': 'a29b78b0f7def299004c4f42514a5fec',
+    'function:public.issue_account_closure_pending_token(uuid, text, text)': '8fb8c09c5c5864edecfbfbe6d347a1a6',
+    'function:public.begin_account_closure_pending(uuid, text, boolean, text)': '528b26b23d6816176d8e5f0ba36eba4e',
     'function:public._account_closure_admission_v1(uuid, text)': '92cb1bd24839a33a4ae1469d68e450ea',
   }],
 ];

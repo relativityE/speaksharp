@@ -111,6 +111,8 @@ export const SUITE_PATHS = {
         "tests/db/account-completion-qualification-full-chain-invariants.sql",
         "tests/db/account-completion-qualification-realpg.test.mjs",
         "tests/db/account-completion-never-billed-realpg.test.mjs",
+        "tests/db/account-closure-admission-realpg.test.mjs",
+        "scripts/deletion-admission-db-postflight.sql",
         "tests/db/claude-spend-realpg.test.mjs",
         "tests/db/coaching-fallback-realpg.test.mjs",
         "scripts/lib/takeCrossesExpiryMigrationPostflight.mjs",

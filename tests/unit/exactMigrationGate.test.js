@@ -134,6 +134,12 @@ describe('pre-apply connectivity covers every target whose checks read the verif
             return !connectivity.if.includes(`'${version}'`) && !connectivity.if.includes(file.replace(/\.sql$/, ''));
         });
         expect(missing).toEqual([]);
+        // Every postflight that reads the verified pooler after the apply also needs the preflight for its target: the preflight
+        // is the only producer of pooler.env, so a target missing from it would apply and then fail its own verification.
+        const postflightTargets = [...new Set(steps.slice(apply + 1).filter(step => step.run?.includes('$RUNNER_TEMP/pooler.env'))
+            .flatMap(step => [...String(step.if ?? '').matchAll(/target_version == '(20\d{12})'/g)].map(m => m[1])))];
+        expect(postflightTargets).toEqual(expect.arrayContaining(['20261222160000', '20261223020000']));
+        expect(postflightTargets.filter(version => !connectivity.if.includes(`steps.contract.outputs.target_version == '${version}'`))).toEqual([]);
         // The two release targets are named explicitly, not by a substring of another target.
         for (const version of ['20261114170000', '20261117105700', '20261119120000', '20261119200000', '20261027192550']) {
             expect(connectivity.if).toContain(`steps.contract.outputs.target_version == '${version}'`);

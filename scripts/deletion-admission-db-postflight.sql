@@ -8,8 +8,8 @@ BEGIN
   THEN RAISE EXCEPTION 'deletion admission ledger row absent'; END IF;
   FOR r IN SELECT * FROM (VALUES
       ('public._account_closure_admission_v1(uuid,text)', 'f1abc84c8113eacb56a95638fcbcec64d4208a67a5e3829dc34b6dd6fcbe04e6', false),
-      ('public.issue_account_closure_pending_token(uuid,text,text)', 'b8523c119b3dc2a422c882b9207e70460feeba6b344389b4e5e626209e40ba0f', true),
-      ('public.begin_account_closure_pending(uuid,text,boolean,text)', 'ee0e9488a61d5ed647d81645a9c083587279bf4d1a842c7ffe9730e7d30ed359', true)
+      ('public.issue_account_closure_pending_token(uuid,text,text)', '65c149380b943dfccb0c37cccde74fb1bc3d7c7fb8e87c33dda2fb6a08776679', true),
+      ('public.begin_account_closure_pending(uuid,text,boolean,text)', 'a6f573fad1bba3ef8b30d90c070c176ebe8bf1c121214f610cd1ac7601cdf243', true)
     ) AS v(sig, src, service) LOOP
     IF to_regprocedure(r.sig) IS NULL OR NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(r.sig) AND prosecdef AND proconfig = ARRAY['search_path=""']
