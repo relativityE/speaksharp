@@ -66,6 +66,8 @@ on:
       - 'tests/db/account-completion-qualification-full-chain-invariants.sql'
       - 'tests/db/account-completion-qualification-realpg.test.mjs'
       - 'tests/db/account-completion-never-billed-realpg.test.mjs'
+      - 'tests/db/account-closure-admission-realpg.test.mjs'
+      - 'scripts/deletion-admission-db-postflight.sql'
       # Claude adapter (PO 2026-11-29): the one-time spend grant's native two-session contention and racing-replay proof.
       - 'tests/db/claude-spend-realpg.test.mjs'
       # Coaching fallback (PO 2026-12-04): the monthly Claude cap's native two-session contention, racing replay, racing override
@@ -178,6 +180,9 @@ jobs:
           # Never-billed deletion: two sessions race checkout vs activation, billing writers and deactivation vs each stage,
           # and two proposals (exactly one opens); the closing fence holds through the effect window.
           node --test tests/db/account-completion-never-billed-realpg.test.mjs
+          # Deletion admission: two sessions race every availability change (deactivation, activation confirmation) and a billing
+          # writer against the request and its confirmation, in both orders; an unavailable account never gains a pending fence.
+          node --test tests/db/account-closure-admission-realpg.test.mjs
           # Claude adapter: two independent sessions race the final reservation of one grant (exactly one wins) and a replayed attempt.
           node --test tests/db/claude-spend-realpg.test.mjs
           # Coaching fallback: two sessions race the last room under the monthly Claude cap (exactly one wins), a replayed

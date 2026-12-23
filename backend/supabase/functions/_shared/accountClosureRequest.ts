@@ -11,13 +11,19 @@ export interface ClosureRequestDependencies {
   localDisposableStack?: boolean;
   randomToken(): string;
   hashToken(token: string): Promise<string>;
-  issue(userId: string, hash: string): Promise<boolean>;
+  /**
+   * 'unavailable' is the known business state in which deletion cannot finish for this account (completion is not live for the
+   * worker's own scope, or the account is not one general completion serves): nothing is written. 'busy' is the existing
+   * rate/open-request refusal. Transport and storage failures throw.
+   */
+  issue(userId: string, hash: string): Promise<'issued' | 'busy' | 'unavailable'>;
   revoke(userId: string, hash: string): Promise<void>;
   sendLink(email: string, redirect: string): Promise<void>;
   closure(req: Request): ClosureDependencies;
   finish(userId: string, requestId: string): Promise<void>;
   /** Inactive pending primitive: no provider mutation or destructive adapter. */
   pending?: {
+    /** null refuses; { outcome: 'unavailable' } is the business state re-decided at confirmation; nothing is written. */
     confirm(userId: string, tokenHash: string): Promise<unknown>;
     status(): Promise<unknown>;
   };
@@ -30,6 +36,11 @@ function pendingStatus(value: unknown): value is Record<string, unknown> {
     && typeof row.requestId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.requestId)
     && row.phase === 'pending' && row.destructiveEnabled === false
     && typeof row.checkoutPending === 'number' && Number.isSafeInteger(row.checkoutPending) && row.checkoutPending >= 0;
+}
+
+function unavailableStatus(value: unknown): boolean {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1
+    && (value as Record<string, unknown>).outcome === 'unavailable';
 }
 
 const reply = (status: number, data: object) => new Response(JSON.stringify(data), {
@@ -80,7 +91,9 @@ export async function handleClosureRequest(req: Request, deps: ClosureRequestDep
       const token = deps.randomToken();
       if (!/^[a-f0-9]{64}$/.test(token)) return reply(503, { error: 'verification_unavailable' });
       const hash = await deps.hashToken(token);
-      if (!(await deps.issue(user.id, hash))) return reply(429, { error: 'verification_request_busy' });
+      const issued = await deps.issue(user.id, hash);
+      if (issued === 'unavailable') return reply(200, { outcome: 'unavailable', accountDeleted: false });
+      if (issued !== 'issued') return reply(429, { error: 'verification_request_busy' });
       const redirect = new URL('/account/delete', origin);
       redirect.searchParams.set('account_deletion_token', token);
       try { await deps.sendLink(user.email, redirect.href); }
@@ -98,6 +111,7 @@ export async function handleClosureRequest(req: Request, deps: ClosureRequestDep
       const status = await deps.pending.confirm(user.id, await deps.hashToken(body.token));
       if (status === null) return reply(403, { outcome: 'refused', accountDeleted: false,
         billingClosed: false, customerDeleted: false });
+      if (unavailableStatus(status)) return reply(200, { outcome: 'unavailable', accountDeleted: false });
       if (!pendingStatus(status)) throw new Error('pending_status_unverified');
       return reply(202, { outcome: 'pending', requestId: status.requestId, phase: status.phase,
         destructiveEnabled: false, checkoutPending: status.checkoutPending });

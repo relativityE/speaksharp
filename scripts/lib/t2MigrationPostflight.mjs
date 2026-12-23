@@ -8,7 +8,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
 import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
-  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION } from './exactMigrationGate.mjs';
+  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -608,6 +608,16 @@ const OBSERVER_SUCCESSORS = [
     'function:public.claim_account_pending_completion_v1(uuid, uuid, text)': '3b618bfcdee8ea148189343ec4ec6acb',
     'function:public.begin_account_completion_stage_v1(uuid, uuid, uuid, text, text)': '1bb00ca1e3a7eb81e3c436f548612eca',
   }],
+  // Deletion admission replaces the two pending-request entry points with scope-carrying signatures (the old ones are dropped, so
+  // null removes their pins) and adds one private helper. PostgreSQL WASM-derived, labelled so until the hosted native replay
+  // confirms them.
+  [DELETION_ADMISSION_MIGRATION, {
+    'function:public.issue_account_closure_pending_token(uuid, text)': null,
+    'function:public.begin_account_closure_pending(uuid, text, boolean)': null,
+    'function:public.issue_account_closure_pending_token(uuid, text, text)': '8fb8c09c5c5864edecfbfbe6d347a1a6',
+    'function:public.begin_account_closure_pending(uuid, text, boolean, text)': '528b26b23d6816176d8e5f0ba36eba4e',
+    'function:public._account_closure_admission_v1(uuid, text)': '92cb1bd24839a33a4ae1469d68e450ea',
+  }],
 ];
 
 export function t2ReleaseContract(root, installed, options = {}) {
@@ -660,7 +670,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
     exactSource(migration, `T2 observer successor source mismatch: ${migration.version}`);
   }
   const successorDelta = Object.assign({}, ...successors.map(([, delta]) => delta));
-  const successorNames = kind => Object.keys(successorDelta).filter(key => key.startsWith(kind + ':public.'))
+  // A null pin is a signature a successor dropped: it leaves the expected catalog rather than holding a fingerprint.
+  const successorNames = kind => Object.keys(successorDelta).filter(key => key.startsWith(kind + ':public.') && successorDelta[key] !== null)
     .map(key => key.slice(kind.length + ':public.'.length).split('(')[0]);
   const ledgerFull = canaryReadinessObserver ? ledgerWithObserver.slice(0, observerIndex) : ledgerWithObserver;
   // J5.c (20261208010000) sorts after #2090, so it is admitted only as the ledger's last row, only directly after #2090's row
@@ -891,6 +902,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     takeCrossesExpiry ? TAKE_CROSSES_EXPIRY_CATALOG_DELTA : {}, atCapLease ? AT_CAP_LEASE_CATALOG_DELTA : {},
     atCapFirstCompletion ? AT_CAP_FIRST_COMPLETION_CATALOG_DELTA : {}, closedTabCheckpoint ? CLOSED_TAB_CHECKPOINT_CATALOG_DELTA : {},
     successorDelta);
+  for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key];
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
   const c1 = stage >= 2 ? c1Contract(root, 'after', C1_VERSIONS[1])

@@ -514,9 +514,9 @@ const wiring={
 'tests/billing/user-journey/account-deletion.billing.spec.ts':[
   "expect(process.env.BILLING_SANDBOX_TARGET, 'the disposable local stack only').toBe('local-disposable-stack');",
   "expect(loopbackTargets({ app: APP, api: API, mail: MAIL }), 'every target must be loopback before anything is created').toEqual({ status: 'PASS', reason: 'loopback_only' });",
-  "if (terminal === 'pending' && !covered) { seedCoverage(uid); covered = true; }",
+  "expect(completionLive(), 'general completion is live for this stack\\'s served worker scope').toBe('live');",
   "if (step === 'stop') return terminal;",
-  "facts.terminal = await confirmAndComplete(page, account.uid);",
+  "facts.terminal = await confirmAndComplete(page);",
   "const scorer = legScorerFile(scorerAccount(facts, sha256(account.uid)), { release: RELEASE, stackRun: STACK_RUN });",
   "facts.closurePhase = readClosurePhase(account.uid);",
   "facts.retainedData = readRetainedData(account.uid, account.email);",
