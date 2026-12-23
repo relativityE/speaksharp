@@ -22,7 +22,7 @@ function steppedRuntime(stepMs: number): EvaluatorRuntime {
   return { now: () => (t += stepMs), timeout: () => new AbortController().signal };
 }
 
-const pair = (what_worked: string, what_to_try_next: string, version = 'gemini_coaching_v1') => JSON.stringify({ version, what_worked, what_to_try_next });
+const pair = (what_worked: string, what_to_try_next: string, version?: string) => JSON.stringify({ ...(version ? { version } : {}), what_worked, what_to_try_next });
 
 /** Per take: the synthetic Gemini-shaped answer the replaced fetch returns. */
 const INCUMBENT_CONTROLS: Record<string, { status: number; text?: string; modelVersion?: string | null }> = {
@@ -41,7 +41,7 @@ const INCUMBENT_CONTROLS: Record<string, { status: number; text?: string; modelV
   // Provider failure.
   'fp-01-points-all-detected': { status: 503 },
   // Valid and within band, but generic: nothing from this transcript.
-  'fp-02-point-not-detected': { status: 200, text: pair('Your delivery sounded clear and calm throughout this practice take.', 'Keep practicing regularly to build even more speaking confidence.', 'gemini_coaching_focus_v1') },
+  'fp-02-point-not-detected': { status: 200, text: pair('Your delivery sounded clear and calm throughout this practice take.', 'Keep practicing regularly to build even more speaking confidence.') },
 };
 
 /** Synthetic provider-reported usage on every answered incumbent control (Gemini's usageMetadata shape). */
@@ -122,8 +122,11 @@ Deno.test('the prompt is the handler\'s: transcript inserted once and verbatim, 
   // The Focus take with an undetected point carries the handler's rule against saying it was missed.
   const notDetected = evaluationPrompt(SET.items.find((i) => i.id === 'fp-02-point-not-detected')!);
   assertEquals(notDetected.includes('Never say a point was missed'), true);
-  assertEquals(notDetected.includes('Detected filler words'), true, 'the take\'s chosen delivery signal (filler_rate)');
-  assertEquals(notDetected.includes('Words Per Minute'), false);
+  // This older synthetic set provides WPM but no measured duration or pause snapshot. Never invent a rate or rhythm.
+  assertEquals(notDetected.includes('Words Per Minute (WPM): 137'), true);
+  assertEquals(notDetected.includes('Filler measurements are unavailable for this take'), true);
+  assertEquals(notDetected.includes('Pause rhythm: unavailable'), true);
+  assertEquals(notDetected.includes('gemini_coaching_v1'), false);
 });
 
 Deno.test('grounding proxies: exact quotes count, invented quotes and unsupported claims are caught, whole-word anchors only', () => {

@@ -19,7 +19,7 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { approvedCoachingSelection, selectedGeminiModel } from './lib/nativeTestExecutionEvidence.mjs';
 
-const REQUIRED_KEYS = ['version', 'what_to_try_next', 'what_worked'];
+const REQUIRED_KEYS = ['what_to_try_next', 'what_worked'];
 const COACHING_FIELDS = ['what_worked', 'what_to_try_next'];
 /** The CONTRACT's model: the incumbent whose prompt, limits and schema are pinned. Not the model the answer must name. */
 const EXPECTED_MODEL = 'gemini-3.6-flash';
@@ -49,16 +49,12 @@ export function validateContract(contract) {
 
   const config = contract.generationConfig;
   const schema = config?.responseSchema;
-  if (!config || !exactKeys(config, ['responseMimeType', 'responseSchema'])) throw new Error('generation config contains untrusted or missing fields');
+  if (!config || !exactKeys(config, ['thinkingConfig', 'responseMimeType', 'responseSchema'])) throw new Error('generation config contains untrusted or missing fields');
   if (config?.responseMimeType !== 'application/json') throw new Error('response MIME type must be application/json');
   if (!schema || !exactKeys(schema, ['type', 'properties', 'required'])) throw new Error('response schema contains untrusted or missing fields');
   if (schema?.type !== 'OBJECT') throw new Error('response schema must be an object');
   if (!exactKeys(schema?.properties ?? {}, REQUIRED_KEYS)) throw new Error('response schema property set does not match production');
   if (JSON.stringify([...(schema?.required ?? [])].sort()) !== JSON.stringify(REQUIRED_KEYS)) throw new Error('response schema required set does not match production');
-  if (!exactKeys(schema.properties.version ?? {}, ['type', 'enum']) || schema.properties.version.type !== 'STRING') {
-    throw new Error('response schema version contains untrusted or missing fields');
-  }
-  if (JSON.stringify(schema.properties.version?.enum) !== JSON.stringify([EXPECTED_VERSION])) throw new Error('response schema version enum does not match production');
   for (const field of COACHING_FIELDS) {
     const fieldSchema = schema.properties[field];
     if (!fieldSchema || !exactKeys(fieldSchema, ['type', 'minLength', 'maxLength', 'pattern'])) {
@@ -121,7 +117,6 @@ export function validateProviderBody(bodyText, contract, expectedModel = contrac
   try { parsed = JSON.parse(rawText.trim()); } catch { return { valid: false, reason: 'model text was not bare JSON' }; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { valid: false, reason: 'model JSON was not an object' };
   if (!exactKeys(parsed, REQUIRED_KEYS)) return { valid: false, reason: `key mismatch: ${JSON.stringify(Object.keys(parsed).sort())}` };
-  if (parsed.version !== contract.version) return { valid: false, reason: `version mismatch: ${JSON.stringify(parsed.version)}` };
 
   const wordCounts = {};
   for (const field of COACHING_FIELDS) {
@@ -144,7 +139,6 @@ export function validateProviderBody(bodyText, contract, expectedModel = contrac
  * fails here instead of in front of a user.
  */
 const FIXTURE_VALID = {
-  version: 'gemini_coaching_v1',
   what_worked: 'Clear opening named the decision.',
   what_to_try_next: 'End with one dated commitment.',
 };
@@ -152,7 +146,7 @@ const FIXTURE_REFUSALS = [
   ['over the character ceiling', { ...FIXTURE_VALID, what_to_try_next: 'word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word w' }],
   ['a blank coaching field', { ...FIXTURE_VALID, what_worked: '   ' }],
   ['an extra key', { ...FIXTURE_VALID, extra: true }],
-  ['a wrong response version', { ...FIXTURE_VALID, version: 'wrong' }],
+  ['a model-supplied response version', { ...FIXTURE_VALID, version: 'coaching_v1' }],
 ];
 const fixtureEnvelope = (suggestions, modelVersion) => JSON.stringify({
   modelVersion,

@@ -67,13 +67,29 @@ beforeEach(() => {
 describe('Session improvement on the normal saved review', () => {
     it('shows the signed change without requiring a linked repeat or next action', async () => {
         loadSessionProgress.mockResolvedValue({ status: 'insufficient', sessionId: 's1' });
-        const measures = { filler: 80, clarity: 80, pace: 80, pause: 80 };
+        const measures = { filler: 80, pace: 80, pause: 80 };
         loadSessionImprovement.mockResolvedValue({ status: 'comparison', before: 80, after: 84, percent: 5, reference: measures, current: measures });
         renderPanel(true);
         expect(await screen.findByText('+5.0%')).toBeInTheDocument();
         expect(loadSessionImprovement).toHaveBeenCalledWith('s1', 'user-1');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('previous comparable take');
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('Detected fillers');
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('Pace');
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('Pauses');
+        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('Transcript clarity');
         expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
+    });
+
+    it('shows only separately measured trends when the three-signal comparison is unavailable', async () => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
+        loadSessionImprovement.mockResolvedValue({ status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }, { metric: 'pause', before: 50, after: 60 }] });
+        renderPanel(true);
+        expect(await screen.findByText('Overall three-signal delivery comparison unavailable.')).toBeInTheDocument();
+        const panel = screen.getByTestId('session-improvement');
+        expect(panel).toHaveTextContent('Pace: 60.0 → 70.0');
+        expect(panel).toHaveTextContent('Pauses: 50.0 → 60.0');
+        expect(panel).not.toHaveTextContent('%');
+        expect(panel).not.toHaveTextContent('Detected fillers');
     });
 
     it('refreshes the source comparison after returning with a cached pre-repeat view', async () => {

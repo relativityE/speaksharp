@@ -56,8 +56,8 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'what-is-saved',
                 question: 'What is saved after a session?',
                 answer: [
-                    'The session’s text transcript and its measurements — words, fillers, pace — plus your review, so you can come back to them. Audio is never saved.',
-                    'The transcript is stored in your account and sent to an AI service to write your review. The Privacy Policy names the current provider.',
+                    'The session’s text transcript and its measurements — detected fillers, pace and pause rhythm — plus your review, so you can come back to them. Audio is never saved.',
+                    'The transcript is stored in your account. When you choose AI coaching, the transcript and available delivery measurements are sent to an AI service to write your review: detected fillers per minute, words per minute and measured pause rhythm. Focus Points also uses the saved point evidence. The Privacy Policy names the current provider.',
                 ],
             },
         ],
@@ -71,7 +71,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'What is Session improvement, and how is it calculated?',
                 answer: [
                     'Session improvement compares your delivery assessment with your previous qualifying session in the same practice mode and transcription setup.',
-                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected filler words, transcript clarity, how close your pace is to the target range, and your pauses. Each measure is averaged over up to four comparable takes, then the four measures are combined equally. It is not an AI grade or a comparison with other people.',
+                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. Each measure is averaged over up to four comparable takes, then the three measures are combined equally. Transcript error markers are diagnostics, not an improvement measure. It is not an AI grade or a comparison with other people.',
                     'If your delivery assessment goes from 80 to 84, that is a 4-point gain or a 5% improvement, because 4 ÷ 80 = 5%. The percentage describes the recent trend, not the latest take by itself. The clear-delivery and linked-repeat details are separate comparisons.',
                 ],
             },
@@ -86,8 +86,8 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'why-not-counted',
                 question: 'Why wasn’t my session counted toward progress?',
                 answer: [
-                    'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, clear filler and clarity evidence, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
-                    'Session improvement also needs measured pauses and comparable saved evidence. If the evidence is missing, or your practice mode or transcription setup changed, we leave the percentage out rather than guess.',
+                    'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, observed filler evidence, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
+                    'Session improvement also needs measured pauses and comparable saved evidence. If the evidence is missing, or your practice mode or transcription setup changed, we leave the percentage out rather than guess. Where the same comparable takes support pace or pause trends separately, we show those without an overall percentage.',
                 ],
             },
             {

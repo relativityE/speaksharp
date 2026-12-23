@@ -452,6 +452,7 @@ describe('saved coaching witnesses survive lawful retention, never absence', () 
         expect(observed).toMatchObject({ state: 'available', totalWords: 123 });
         if (observed.state !== 'available') throw new Error('expected available fixture');
         expect(observed.saved.metrics).not.toHaveProperty('total_words');
+        expect(observed.saved.metrics).toHaveProperty('pace_action_words_verified', true);
     });
     it('identical pairs with different saved word counts FAIL; same or unknown counts HOLD', () => {
         const a = fixture(1, 100, pair()); const b = fixture(2, 30, pair());

@@ -139,6 +139,10 @@ const retentionPinsFixture = Object.freeze({
   workflowSha256:'7ed65b4200198682ca82714e024197a4701e7c53141b1e435c1080420e90907a',
   resolverSha256:'63935ffc8708aba82aa2721b224cd4da3c3a2e3d19b748477ec469d6478fdfd3',
 });
+// Only this exact additional reader maintains the historical fixture contract while recognizing the new prompt.
+const deployedCoachingAlignedReaderSha256 = Object.freeze([
+  '33185cd0c8bd287bd9ac165faf8388c9b062c3ee55a256986108c06748de8190', // exact reviewed neutral-format derivation; historical deployed reader remains pinned below
+]);
 const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
   assertion:'deployed coaching fixture drives both actual readers and rejects changed input',
@@ -219,8 +223,11 @@ export function fixtureSourceBinding(root, fixtureFile) {
   });
   if(sources[0].sha256!==contract.sha256) throw new Error('Historical fixture bytes differ from the pinned input');
   if(contract.protocol==='deployed-coaching' || contract.protocol==='rwt-repeat-audio') {
+    const matchesReviewedReader=(reader,index)=>sources[index+2].sha256===reader.sha256
+      || (contract===deployedCoachingFixture && reader.file==='tests/live/helpers/rwtCoachingEvidence.ts'
+        && deployedCoachingAlignedReaderSha256.includes(sources[index+2].sha256));
     if(sources[1].sha256!==contract.consumerSha256
-      || contract.readers.some((reader,index)=>sources[index+2].sha256!==reader.sha256)) {
+      || contract.readers.some((reader,index)=>!matchesReviewedReader(reader,index))) {
       throw new Error(contract.protocol==='deployed-coaching' ? 'Reviewed deployed coaching consumer/reader bytes differ'
         : 'Reviewed repeat audio consumer/reader bytes differ');
     }

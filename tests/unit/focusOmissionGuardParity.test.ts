@@ -178,16 +178,17 @@ describe('R7: the filler lower-bound label and rule the Edge sends are the ones 
     });
     it('both copies prohibit filler claims and coaching when measurement is unavailable', () => {
         const unavailable = "const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';";
-        const predicate = (source: string) => /function hasObservedFillers\(evidence: unknown, legacy: boolean\): boolean \{([\s\S]*?)\n\}/.exec(source)?.[1] ?? null;
+        const predicate = (source: string) => /function observedFillersPerMinute\(counts: unknown, legacy: unknown, duration: unknown\): number \| null \{([\s\S]*?)\n\}/.exec(source)?.[1] ?? null;
         expect(predicate(edge)).not.toBeNull();
         expect(predicate(helper)).toBe(predicate(edge));
         for (const source of [edge, helper]) {
             expect(source).toContain(unavailable);
-            expect(source).toMatch(/!hasObservedFillers\(fillerEvidence, (?:session|metrics)\.filler_counts == null\)\s*\? FILLER_UNAVAILABLE_SIGNAL/);
+            expect(source).toMatch(/rate === null \? FILLER_UNAVAILABLE_SIGNAL/);
+            expect(source).toContain('!integerMetricIn(count, 0, 1_000_000)');
         }
     });
-    it('the filler label is identical in both', () => {
-        const label = '- Detected filler words (lower bound; some may be missed): ';
+    it('the filler-rate label is identical in both', () => {
+        const label = '- Detected filler rate (lower bound, fillers/min): ';
         expect({ edge: edge.includes(label), helper: helper.includes(label) }).toEqual({ edge: true, helper: true });
         expect({ edge: edge.includes('- Filler Words: '), helper: helper.includes('- Filler Words: ') }).toEqual({ edge: false, helper: false });
     });
