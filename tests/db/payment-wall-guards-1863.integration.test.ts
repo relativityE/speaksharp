@@ -281,13 +281,43 @@ describe('#1863 payment wall: guarded RPCs, table guard and open surfaces', () =
         const deleteUser = async (uid: string) => {
             try { await db.query('DELETE FROM auth.users WHERE id=$1', [uid]); return 'deleted'; } catch (e) { return (e as Error).message; }
         };
+        // A new deletion request needs live general completion for the worker's scope (20261223020000), so this switches it on
+        // once through the reviewed path: a drain attestation, the owner's proposal, then the worker's confirmation for its scope.
+        const SCOPE = '5'.repeat(64);
+        async function liveDeletion() {
+            const quote = (v: unknown) => JSON.stringify(v);
+            const context = { candidateSha: 'c'.repeat(40), configDigest: 'd'.repeat(64), migrationDigest: 'e'.repeat(64),
+                projectId: 'disposable-closure', environment: 'disposable' };
+            const binding = 'b'.repeat(64); const attestation = randomUUID(); const challenge = '7'.repeat(64);
+            const generation = (await db.query<{ g: string }>('SELECT generation::text AS g FROM public.account_closure_attestation_state')).rows[0].g;
+            const record = { version: 1, candidateSha: context.candidateSha, mainSha: 'f'.repeat(40), migrationDigest: context.migrationDigest,
+                target: { projectId: context.projectId, environment: context.environment }, deployments: [], configDigest: context.configDigest,
+                payments: { frontendEnabled: false, backendEnabled: false }, operatorId: 'fixture',
+                createdAt: new Date(Date.now() - 1_000).toISOString(), expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                evidenceDigest: 'f'.repeat(64), bindingDigest: binding, legacyWriters: [], inventory: {} };
+            const validation = { version: 1, validation: 'OFFLINE_VALID', activationAuthorized: false, bindingDigest: binding,
+                evidenceDigest: record.evidenceDigest, quarantined: [] };
+            await asRole('service_role', null, () => db.query('SELECT public.record_account_closure_drain_attestation($1,$2,$3::jsonb,$4::jsonb)',
+                [attestation, generation, quote(record), quote(validation)]));
+            const drained = (await db.query<{ g: string }>('SELECT generation::text AS g FROM public.account_closure_drain_attestations WHERE attestation_id=$1', [attestation])).rows[0].g;
+            const proposed = (await db.query<{ r: Record<string, unknown> }>('SELECT public.propose_account_completion_activation_v1($1,$2,$3,$4,$5,$6,$7::jsonb) AS r',
+                ['46200000000-1', SCOPE, createHash('sha256').update(challenge).digest('hex'), attestation, drained, binding, quote(context)])).rows[0].r;
+            expect(proposed.outcome).toBe('proposed');
+            const confirmed = await asRole('service_role', null, async () => (await db.query<{ r: Record<string, unknown> }>(
+                'SELECT public.confirm_account_completion_activation_v1($1,$2,$3) AS r', [proposed.activationId, challenge, SCOPE])).rows[0].r);
+            expect(confirmed.outcome).toBe('activated');
+        }
         async function confirmDeletion(uid: string) {
             const hash = createHash('sha256').update(uid).digest('hex');
             await db.query('UPDATE auth.users SET email_confirmed_at=now() WHERE id=$1', [uid]);
+            await liveDeletion();
             await asRole('service_role', null, async () => {
-                await db.query('SELECT public.issue_account_closure_pending_token($1,$2)', [uid, hash]);
-                await db.query('SELECT public.begin_account_closure_pending($1,$2,true)', [uid, hash]);
+                expect((await db.query<{ r: { outcome: string } }>('SELECT public.issue_account_closure_pending_token($1,$2,$3) AS r', [uid, hash, SCOPE])).rows[0].r.outcome).toBe('issued');
+                await db.query('SELECT public.begin_account_closure_pending($1,$2,true,$3)', [uid, hash, SCOPE]);
             });
+            // Off again once the request exists: the rest of this file (checkout included) runs with deletion dormant, and the
+            // pending request keeps its own paths (discard, status) as the admission integration test proves.
+            expect((await db.query<{ r: { outcome: string } }>('SELECT public.deactivate_account_completion_v1($1) AS r', ['46200000000-1'])).rows[0].r.outcome).toBeTruthy();
             expect((await db.query("SELECT 1 FROM public.account_closure_attempts WHERE user_id=$1 AND phase='pending'", [uid])).rows).toHaveLength(1);
         }
         async function interruptedTake() {
