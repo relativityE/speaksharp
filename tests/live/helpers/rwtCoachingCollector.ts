@@ -218,8 +218,10 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
     const transcript = row.transcript;
     const metrics = Object.fromEntries(PROMPT_METRIC_KEYS.map((k) => [k, (row[k] ?? null) as Json])) as Record<string, Json>;
     const transcriptState = row.transcript_state;
-    // Evidence for the two-take consistency check only. total_words is NOT a provider prompt input.
+    // Keep the raw count comparison-only. Independently bind only the closed eligibility fact the Edge checks
+    // before using the current pace action; neither the count nor this boolean is forwarded to the provider.
     const totalWords = Number.isSafeInteger(row.total_words) && Number(row.total_words) >= 0 ? Number(row.total_words) : null;
+    metrics.pace_action_words_verified = totalWords !== null && totalWords >= 3;
     if (product === 'open_mic') return { state: 'available', totalWords, saved: { transcript, metrics, promptContext: { transcriptState, focusContext: { kind: 'none' } } } };
     // Mirrors the Edge function's loadFocusContext over the same tables, keyed by the run-owned session.
     const { data: objective, error: oErr } = await admin.from('objective_session').select('id, brief_id')

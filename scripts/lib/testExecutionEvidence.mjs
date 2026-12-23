@@ -141,7 +141,7 @@ const retentionPinsFixture = Object.freeze({
 });
 // Only this exact additional reader maintains the historical fixture contract while recognizing the new prompt.
 const deployedCoachingAlignedReaderSha256 = Object.freeze([
-  '1bd3eaa05e7b6393b022cff64a834d860cfdfc0767e6d52db8f1b6b33e447166', // exact reviewed neutral-format derivation; historical deployed reader remains pinned below
+  '33185cd0c8bd287bd9ac165faf8388c9b062c3ee55a256986108c06748de8190', // exact reviewed neutral-format derivation; historical deployed reader remains pinned below
 ]);
 const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',

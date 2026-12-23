@@ -385,9 +385,30 @@ function readAlignedCoachingContract(): { promptTemplate: string } {
   return { promptTemplate: pieces.join('') };
 }
 
+/** Independently reconstruct the current pace cue from the saved synthetic take and closed word evidence. */
+function alignedCurrentPaceAction(metrics: Record<string, JsonValue>): string {
+  const action = asMetricRecord(metrics.next_action_signal);
+  const wpm = metrics.wpm;
+  if (!action || Object.keys(action).sort().join(',') !== 'actionCode,comparator,metric,reasonCode,templateVersion,value'
+      || action.templateVersion !== 'rec_v1' || !metricIn(wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+      || metrics.pace_action_words_verified !== true) return '';
+  if (action.metric === 'wpm' && action.value === Math.round(wpm)) {
+    if (wpm > 150 && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
+        && action.comparator === 'above_target') return '- Verified current practice action: slow the pace toward the target range.';
+    if (wpm < 130 && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
+        && action.comparator === 'below_target') return '- Verified current practice action: lift the pace toward the target range.';
+  }
+  if (wpm >= 130 && wpm <= 150 && action.metric === 'none' && action.value === 0
+      && action.reasonCode === 'ON_TRACK' && action.actionCode === 'MAINTAIN' && action.comparator === 'within_target') {
+    return '- Verified current practice action: keep the measured pace in range; this does not establish overall delivery quality.';
+  }
+  return '';
+}
+
 /** Independent renderer of the reviewed three-signal input contract. */
 function alignedDeliverySignals(metrics: Record<string, JsonValue>, originalTranscript: string, isFocus: boolean): string | null {
-  if (!['wpm', 'duration', 'filler_counts', 'pause_metrics'].every(key => Object.prototype.hasOwnProperty.call(metrics, key))) return null;
+  if (!['wpm', 'duration', 'filler_counts', 'pause_metrics', 'next_action_signal', 'pace_action_words_verified'].every(key => Object.prototype.hasOwnProperty.call(metrics, key))
+      || typeof metrics.pace_action_words_verified !== 'boolean') return null;
   if (metrics.filler_counts === null && !Object.prototype.hasOwnProperty.call(metrics, 'filler_words')) return null;
   const rate = observedFillersPerMinute(metrics.filler_counts, metrics.filler_words, metrics.duration);
   const fillers = rate === null ? FILLER_UNAVAILABLE_SIGNAL
@@ -411,6 +432,7 @@ function alignedDeliverySignals(metrics: Record<string, JsonValue>, originalTran
   const diagnostic = markers > 0
     ? '- Some transcript sections were flagged by transcription. Treat those sections as uncertain; this is not a speaking-clarity assessment.'
     : '';
+  const currentAction = alignedCurrentPaceAction(metrics);
   const deliveryPriority = isFocus
     ? '\n      Focus on the saved point evidence; use delivery measurements only where they support the point advice.'
     : '';
@@ -418,7 +440,7 @@ function alignedDeliverySignals(metrics: Record<string, JsonValue>, originalTran
       Delivery signals:
       ${pace}
       ${rhythm}
-      ${fillers}${diagnostic ? '\n      ' + diagnostic : ''}${deliveryPriority}
+      ${fillers}${diagnostic ? '\n      ' + diagnostic : ''}${currentAction ? '\n      ' + currentAction : ''}${deliveryPriority}
     `;
 }
 
