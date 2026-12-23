@@ -31,6 +31,23 @@ function sameRequestSession(requested: Session | null, current: Session | null):
         && requested.access_token === current.access_token);
 }
 
+/** Local continuity hint only: the server remains the authority for every ownership RPC. */
+function loginSessionId(session: Session): string | null {
+    try {
+        const parts = session.access_token.split('.');
+        if (parts.length !== 3) return null;
+        const claims: { sub?: unknown; session_id?: unknown } = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+        return claims.sub === session.user.id && typeof claims.session_id === 'string' && INSTANCE_ID.test(claims.session_id)
+            ? claims.session_id : null;
+    } catch { return null; }
+}
+
+function sameLoginRefresh(previous: Session | null, next: Session | null): next is Session {
+    if (!previous || !next || previous.user.id !== next.user.id) return false;
+    const login = loginSessionId(previous);
+    return login !== null && loginSessionId(next) === login;
+}
+
 /** How long initial attempts may use a fresh note before any definite server reply. */
 const FIRST_ADMISSION_MS = 12_000;
 // A just-saved take's release can be cut off by a full navigation. The server's recording heartbeat
@@ -104,14 +121,21 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             const auth = client.auth;
             let initialAuth: Promise<void> = Promise.resolve();
             if (auth) {
-                const { data } = auth.onAuthStateChange((_event, session) => {
+                const { data } = auth.onAuthStateChange((event, session) => {
                     authRevision += 1;
                     if (current?.user.id !== session?.user.id || current?.access_token !== session?.access_token) {
                         admitted = null;
                     }
                     if (departed && !sameRequestSession(departed.auth, session)) {
-                        departed = undefined;
-                        pendingSignInOwner = undefined;
+                        // A verified same-login refresh changes the request bearer, not the bounded local intent.
+                        // In-flight replies still use their original exact-bearer guard; the server rechecks ownership.
+                        if (event === 'TOKEN_REFRESHED' && sameRequestSession(departed.auth, current)
+                            && sameLoginRefresh(current, session)) {
+                            departed.auth = session;
+                        } else {
+                            departed = undefined;
+                            pendingSignInOwner = undefined;
+                        }
                     }
                     current = session;
                 });

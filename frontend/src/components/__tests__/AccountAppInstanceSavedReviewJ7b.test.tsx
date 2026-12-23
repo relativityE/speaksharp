@@ -8,7 +8,14 @@ vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
 const NOTE = 'speaksharp:abandoned-signin-open';
 const PREDECESSOR = 'a1b2c3d4-0000-4000-8000-000000000001';
 const OTHER = 'a1b2c3d4-0000-4000-8000-000000000002';
-const OWNER = { user: { id: 'owner' }, access_token: 'owner-test-token' };
+// These are synthetic fixture strings, never real bearer credentials. The model recognizes only the two known same-login tokens.
+const LOGIN_ID = 'c1000000-0000-4000-8000-000000000001';
+const AUTH_REFRESH = 'TOKEN_REFRESHED';
+function fixtureToken(sessionId: string, revision: number, owner = 'owner') {
+    return `fixture.${btoa(JSON.stringify({ sub: owner, session_id: sessionId, revision })).replace(/=/g, '')}.fixture`;
+}
+const OWNER = { user: { id: 'owner' }, access_token: fixtureToken(LOGIN_ID, 1) };
+const REFRESHED = { ...OWNER, access_token: fixtureToken(LOGIN_ID, 2) };
 
 type Args = { p_instance_id?: string; p_from_instance_id?: string; p_to_instance_id?: string };
 type Answer = { data: boolean | null; error: { code: string } | null };
@@ -18,6 +25,7 @@ const model = ({ settled = false, instance = PREDECESSOR, noteOwner = OWNER.user
     settled?: boolean; instance?: string | null; noteOwner?: string; releaseError?: () => Answer['error']; onReleased?: () => void;
 } = {}) => {
     let current = OWNER;
+    const sameModelLogin = () => current.user.id === OWNER.user.id && [OWNER.access_token, REFRESHED.access_token].includes(current.access_token);
     let authChange: ((event: string, session: typeof OWNER) => void) | undefined;
     let recordingHeartbeatAt = Date.now() - (settled ? 15_000 : 0);
     const liveRecording = () => recordingHeartbeatAt > Date.now() - 15_000;
@@ -39,14 +47,14 @@ const model = ({ settled = false, instance = PREDECESSOR, noteOwner = OWNER.user
         if (op === 'release_app_instance') {
             const error = releaseError?.();
             if (error) return { data: null, error };
-            if (current.access_token !== OWNER.access_token || current.user.id !== OWNER.user.id || args.p_instance_id !== holder || liveRecording())
+            if (!sameModelLogin() || args.p_instance_id !== holder || liveRecording())
                 return { data: false, error: null };
             appDeadline = Math.min(appDeadline, Date.now() + 10_000);
             released = true;
             onReleased?.();
             return { data: true, error: null };
         }
-        if (op === 'handoff_app_instance' && current.access_token === OWNER.access_token && current.user.id === OWNER.user.id
+        if (op === 'handoff_app_instance' && sameModelLogin()
             && args.p_from_instance_id === holder && args.p_to_instance_id !== holder && released && !liveRecording()) {
             holder = args.p_to_instance_id!;
             appDeadline = Date.now() + 90_000;
@@ -66,7 +74,7 @@ const model = ({ settled = false, instance = PREDECESSOR, noteOwner = OWNER.user
     return {
         rpc, holder: () => holder, liveRecording, heartbeat: () => { recordingHeartbeatAt = Date.now(); },
         otherDeviceOpen: () => open(OTHER), ops: () => rpc.mock.calls.map(([op]) => op),
-        authChanged: (session: typeof OWNER) => { current = session; authChange?.('SIGNED_IN', session); },
+        authChanged: (session: typeof OWNER, event = 'SIGNED_IN') => { current = session; authChange?.(event, session); },
     };
 };
 
@@ -120,6 +128,35 @@ it('Try again during a deferred saved-review recovery preserves the same bounded
     expect(screen.getByText('saved review')).toBeTruthy();
     expect(s.otherDeviceOpen()).toBe(false);
     expect(sessionStorage.getItem(NOTE)).toBeNull();
+});
+
+it('verified same-login refresh preserves bounded saved-review recovery', async () => {
+    vi.useFakeTimers();
+    const s = model();
+    render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    act(() => s.authChanged(REFRESHED, AUTH_REFRESH));
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+    expect(screen.getByText('saved review')).toBeTruthy();
+    expect(s.ops()).toContain('handoff_app_instance');
+    expect(s.ops()).not.toContain('close_app_instance');
+    expect(s.otherDeviceOpen()).toBe(false);
+});
+
+it.each([
+    ['other login', { ...OWNER, access_token: fixtureToken('c1000000-0000-4000-8000-000000000002', 2) }],
+    ['unreadable identity', { ...OWNER, access_token: 'malformed-fixture' }],
+    ['other owner', { ...REFRESHED, user: { id: 'other-owner' } }],
+] as const)('refresh with %s does not preserve prior recovery', async (_label, auth) => {
+    vi.useFakeTimers();
+    const s = model();
+    render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    act(() => { s.authChanged(auth, AUTH_REFRESH); s.authChanged(OWNER); });
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(s.ops()).not.toContain('handoff_app_instance');
+    expect(s.holder()).toBe(PREDECESSOR);
+    expect(screen.queryByText('saved review')).toBeNull();
 });
 
 it('Try again cannot extend the deferred recovery deadline', async () => {
