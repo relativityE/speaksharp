@@ -560,3 +560,26 @@ test('publishes the Claude guard code from the coaching request budget row, and 
         [PLANTED[0], 'claude-answer-without-grant'],
     ]) assert.deepEqual(owner(await run([budgetRow(detail, reason)])), [{ id: 'coaching-request-budget', verdict: 'FAIL' }], detail + ' ' + reason);
 });
+
+// PO 2026-12-22 (evidence only): the repeated take's one closed Stop/hold code (rwtSaveHold.ts repeatStopFailure) is published
+// for its FAIL row; any other value, a PASS row or a HOLD row publishes no kind, and no row's verdict moves.
+test('publishes the repeated take\'s closed Stop/hold code, and nothing else', async () => {
+    const { REPEAT_STOP_KINDS } = require('../regression-run.cjs');
+    const run = (rows) => runHostedCoaching(fixture('J1', { 'open-mic-first-session': rows }).args);
+    const stopRow = (verdict, stopFailure) => ({ step: 'repeated take stopped, microphone off', verdict, detail: PLANTED[0],
+        evidence: { stopped: true, liveTracksAfterStop: 0, saveHeldMs: 51000, saveHoldOk: false, stopFailure, private: PLANTED[1] } });
+    const owner = (v) => Object.values(v.diagnostics?.byOwner ?? {}).flatMap(o => o.notPassing).filter(x => x.id === 'repeat-take-stopped');
+    assert.equal(REPEAT_STOP_KINDS.size, 10);
+    for (const kind of REPEAT_STOP_KINDS) {
+        const v = await run([stopRow('FAIL', kind)]);
+        assert.deepEqual(owner(v), [{ id: 'repeat-take-stopped', verdict: 'FAIL', kind }], kind);
+        assert.doesNotMatch(JSON.stringify(v), /PLANTED|planted/);
+        const bare = await run([stopRow('FAIL', undefined)]);
+        assert.deepEqual(v.legs, bare.legs, `${kind}: the code never moves a verdict`);
+        assert.deepEqual(v.executedLegs, bare.executedLegs);
+    }
+    for (const value of ['none', 'free text', PLANTED[0], undefined, 3])
+        assert.deepEqual(owner(await run([stopRow('FAIL', value)])), [{ id: 'repeat-take-stopped', verdict: 'FAIL' }], String(value));
+    assert.deepEqual(owner(await run([stopRow('HOLD', 'hold-replaced')])), [{ id: 'repeat-take-stopped', verdict: 'HOLD' }]);
+    assert.deepEqual(owner(await run([stopRow('PASS', 'none')])), []);
+});

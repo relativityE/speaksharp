@@ -65,6 +65,20 @@ const ROW_FIELDS=['httpStatus','externalOutcome','providerStatus','failureReason
     'reasons','expectedRequestSha256','expectedAttemptSha256','expectedProduct','expectedConfiguredModel','expectedOutcome','expectedFeedbackTraceSha256',
     'receivedByStages','blindSinceStep'];
 const scalar=v=>v===null||num(v)||bool(v)||code(v);
+/**
+ * PO 2026-12-22 (evidence only, Sam's review on 8f66a2d1): the Stop/hold fields kept for exactly J1.b's repeated-take row, each
+ * with its own exact validator: booleans, a bounded whole count or null, a bounded whole duration, and the repeated take's one
+ * closed code (repeat-stop-codes.cjs). A malformed one is left out of the kept copy, never kept and never a reason to refuse it:
+ * the row's step and verdict are kept as they are.
+ */
+const {REPEAT_STOP_CODES}=require('./repeat-stop-codes.cjs');
+const wholeOrNull=max=>v=>v===null||(Number.isSafeInteger(v)&&v>=0&&v<=max);
+const STOP_ROWS=Object.freeze({'repeated take stopped, microphone off':Object.freeze({stopped:bool,liveTracksAfterStop:wholeOrNull(64),
+    saveHeldMs:v=>Number.isSafeInteger(v)&&v>=0&&v<=600_000,saveHoldOk:bool,stopFailure:v=>REPEAT_STOP_CODES.includes(v)})});
+const stopEvidence=(step,e)=>{
+    const spec=Object.hasOwn(STOP_ROWS,step)?STOP_ROWS[step]:null;
+    return spec?Object.fromEntries(Object.entries(spec).filter(([k,valid])=>Object.hasOwn(e,k)&&valid(e[k])).map(([k])=>[k,e[k]])):{};
+};
 /** The only human questions these two suites ask, word for word; "uh" carries its scripted count. */
 const HUMAN=Object.freeze({
     open_mic_coaching_relevant:['open-mic-first-session','Product 1 row 5',/^coaching is about this speech$/,/^each phrase relates to what was said in this take — not generic advice$/],
@@ -89,7 +103,8 @@ function projectReceipt(receipt,contract){
             return {step:r.step,verdict:r.verdict,detail:'',evidence:pick(e,['observationId','runbookRow','passCriterion'])};
         }
         const named=contract.includes("'"+r.step+"'"),evidence=named?pick(e,ROW_FIELDS):{};
-        return Object.values(evidence).every(scalar)?{step:named?r.step:'(unnamed check)',verdict:r.verdict,detail:'',evidence}:null;
+        return Object.values(evidence).every(scalar)?{step:named?r.step:'(unnamed check)',verdict:r.verdict,detail:'',
+            evidence:{...evidence,...(named?stopEvidence(r.step,e):{})}}:null;
     };
     if(!plain(receipt)||!plain(receipt.meta)||!Array.isArray(receipt.rows)||receipt.rows.length<1||receipt.rows.length>300||!READBACK(receipt.readback))return null;
     const meta=pick(receipt.meta,META),rows=receipt.rows.map(row);
