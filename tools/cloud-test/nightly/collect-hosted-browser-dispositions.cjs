@@ -5,6 +5,7 @@ const {DISPATCHES} = require('./regression-sequence.cjs');
 const {cleanupProven} = require('./leg-proof.cjs');
 const {BLOCKED_CLAIMS, BLOCKED_PHASE_LEGS, RECONNECT_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
 const {REQUIRED_PRODUCT_IDS} = require('./coaching-row-allowlist.cjs');
+const {TELEMETRY_REFUSALS, READBACK_CAUSES} = require('./telemetry-refusals.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
 const run = /^[1-9]\d{0,15}$/;
@@ -86,7 +87,13 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
         const isolatedOnly = id === 'J5.c' && cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'HOLD'})
             && isDeepStrictEqual(parsed.product, {[id]:'HOLD'}) && witnessed && heldOnlyForIsolatedRows(parsed)
             && isDeepStrictEqual(own, J5C_LIVE_ROWS);
-        rows.push({id, executed:true, cleanup, rows:evaluated, ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), product:productFail?'FAIL':productPass?'PASS':'HOLD',
+        // PO 2026-12-22 (evidence only): which readback check refused, as the job's own closed labels; only beside an
+        // unverified readback, and never read by any outcome here or in the report.
+        const refusal = !pass && telemetry !== 'verified' && TELEMETRY_REFUSALS.includes(parsed.telemetryRefusal)
+            ? {telemetryRefusal:parsed.telemetryRefusal, ...(parsed.telemetryRefusal === 'readback-not-qualified'
+                && READBACK_CAUSES.includes(parsed.telemetryReadbackCause) ? {telemetryReadbackCause:parsed.telemetryReadbackCause} : {})}
+            : {};
+        rows.push({id, executed:true, cleanup, rows:evaluated, ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), ...refusal, product:productFail?'FAIL':productPass?'PASS':'HOLD',
             telemetry:pass ? 'verified' : telemetry === 'verified' ? 'unverified' : telemetry,
             outcome:fail?'FAIL':pass?'PASS':'HOLD',
             reason: fail ? 'browser-assertion-failed' : pass ? 'scored-settled-receipts'

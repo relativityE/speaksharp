@@ -1,6 +1,6 @@
 "use strict";
 const {DISPATCHES}=require('./regression-sequence.cjs');
-const {REQUIRED_PRODUCT_STEPS}=require('./coaching-row-allowlist.cjs');
+const {REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS}=require('./coaching-row-allowlist.cjs');
 
 /**
  * Sam 12-17: the REVIEWED configuration of specs that declare no provider-readback stage (rwt-pending-start-navigation,
@@ -61,6 +61,33 @@ function meetsNoReadbackContract(proof) {
 }
 
 /**
+ * PO 2026-12-22 (evidence only): when a contract leg does NOT meet its contract, which part missed, so a HOLD names its gap.
+ * `absent`: contract ids not among the leg's evaluated rows (held or never written); `failing`: contract ids evaluated FAIL;
+ * `extra`: evaluated ids outside the contract that ARE reviewed row ids (coaching-row-allowlist.cjs REQUIRED_PRODUCT_IDS);
+ * `unknownExtra`: how many other keys there were, never their names (Sam's review on 8f66a2d1); `conditions`: the other terms
+ * that failed, as closed labels. Only reviewed ids, a count and fixed labels are ever published. Null for a leg outside the
+ * contract, or one that meets it. Never a verdict input.
+ */
+const REVIEWED_ROW_IDS=Object.freeze(new Set([...REQUIRED_PRODUCT_IDS.values()].flat()));
+const CONTRACT_GAP_CONDITIONS=Object.freeze(['not-deployed-product','not-executed','cleanup-unverified','outcome-not-hold',
+    'reason-not-telemetry-hold','product-not-pass','telemetry-not-not-declared','rows-unreadable']);
+function noReadbackContractGap(proof) {
+    const contract=Object.hasOwn(NO_READBACK_CONTRACT,proof?.id??'')?NO_READBACK_CONTRACT[proof.id]:null;
+    if(contract===null||meetsNoReadbackContract(proof))return null;
+    const rows=proof.rows!==null&&typeof proof.rows==='object'&&!Array.isArray(proof.rows)?proof.rows:null;
+    const conditions=[
+        proof.scope!=='deployed-product'&&'not-deployed-product', proof.executed!==true&&'not-executed',
+        proof.cleanupVerified!==true&&'cleanup-unverified', proof.outcome!=='HOLD'&&'outcome-not-hold',
+        proof.reason!=='independent-telemetry-readback-not-proven'&&'reason-not-telemetry-hold', proof.product!=='PASS'&&'product-not-pass',
+        proof.telemetry!=='not-declared'&&'telemetry-not-not-declared', rows===null&&'rows-unreadable',
+    ].filter(Boolean);
+    const own=rows??{};
+    const outside=Object.keys(own).filter(r=>!contract.includes(r));
+    return {absent:contract.filter(r=>!Object.hasOwn(own,r)),failing:contract.filter(r=>own[r]==='FAIL'),
+        extra:outside.filter(r=>REVIEWED_ROW_IDS.has(r)).sort(),unknownExtra:outside.filter(r=>!REVIEWED_ROW_IDS.has(r)).length,conditions};
+}
+
+/**
  * Sam 12-20: the FULL row inventory the RWT finalizer registers for each no-readback suite (rwtAcceptance.ts requiredAutomatedRows):
  * account, consent, coaching budget and cleanup as well as the product rows. These suites get no settlement, so the scorer checks
  * it here: every row exactly once as PASS, and none of the rows that only a journey with a readback or coaching writes. The one
@@ -115,4 +142,4 @@ function ownRowsProven(suite,rows) {
         return found.length===1&&(found[0].verdict==='PASS'||(step===REPORT_ONLY_ROW&&found[0].verdict==='HOLD'));
     });
 }
-module.exports={REGISTERED_ABSENT,REGISTERED_ROWS,REPORT_ONLY_ROW,ownRowsProven,NO_READBACK_CONTRACT,CONTRACT_REASON,meetsNoReadbackContract,NO_READBACK_STAGE_SPECS,NO_READBACK_STAGE_SUITES,NO_READBACK_STAGE_LEGS};
+module.exports={CONTRACT_GAP_CONDITIONS,noReadbackContractGap,REGISTERED_ABSENT,REGISTERED_ROWS,REPORT_ONLY_ROW,ownRowsProven,NO_READBACK_CONTRACT,CONTRACT_REASON,meetsNoReadbackContract,NO_READBACK_STAGE_SPECS,NO_READBACK_STAGE_SUITES,NO_READBACK_STAGE_LEGS};

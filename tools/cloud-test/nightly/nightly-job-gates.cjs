@@ -3,35 +3,77 @@
  * The exact `needs:` and `if:` of every leg job in .github/workflows/nightly-node.yml (Sam 12-17, option B). Pure.
  *
  * A leg job runs only when the issuer admitted a full-once run, the issuer's reviewed plan (`plan_legs`) selects it, and
- * every EARLIER job the plan selected proved next_safe. An earlier job the plan did not select imposes nothing: GitHub
- * skips it and its cleanup is recorded no-effects. A selected earlier job that was skipped, failed or unproven has no
- * next_safe 'true', so the chain stops there: a missing receipt is never read as safe. For the full plan every earlier job
- * is selected, so this is the same gate as before (each job after every earlier job's next_safe), never weaker.
+ * every job it WAITS ON that the plan selected proved next_safe. A job it waits on that the plan did not select imposes
+ * nothing: GitHub skips it and its cleanup is recorded no-effects. A selected job it waits on that was skipped, failed or
+ * unproven has no next_safe 'true', so that path stops there: a missing receipt is never read as safe.
  *
- * The job table is the cleanup writer's (WRITER_JOBS), so jobs, their legs and their order have one source. Adding a leg
- * job is a workflow edit plus this table; adding a test to an existing leg is not.
+ * Layout A (PO 12-22 00:33Z, Sam's go 01:22Z): J1 then J1.e run first, one after the other. Then three lanes run side by
+ * side, each one job after another: coaching (J3.a, J3.b, J8), ordinary (J4.a to J7.c, J6 taken out) and Stripe test mode
+ * (J1.f/J7.d, J2, J9.a), which is the only lane that calls the local-stack workflow and so the only one inside its
+ * stripe-commercial-lifecycle concurrency group. A lane job waits on J1, J1.e and every earlier job of its own lane, and on
+ * nothing in another lane, so a stop in one lane never stops the others. J6 runs alone after every other leg job and waits
+ * on all of them, as before. Within a lane this is the same gate as the old serial chain, never weaker.
+ *
+ * The job table is the cleanup writer's (WRITER_JOBS), so jobs and their legs have one source; the lanes below must
+ * name every one of its jobs exactly once (checked at load). Adding a leg job is a workflow edit, a WRITER_JOBS row and a
+ * place in LAYOUT.
  */
 const { WRITER_JOBS } = require('./nightly-cleanup-writer-cli.cjs');
 
 const ISSUER = 'reviewed-browser-issuer';
 const I = `needs.${ISSUER}.outputs`;
 const selected = (leg) => `contains(fromJSON(${I}.plan_legs), '${leg}')`;
-/** Every leg job, in run order, with the one leg that selects it (a job always runs all of its legs together). */
+/** Every leg job, in the writer's record order, with the one leg that selects it (a job always runs all its legs together). */
 const LEG_JOBS = Object.freeze(WRITER_JOBS.map(row => Object.freeze({ job: row.job, leg: row.legs[0], legs: [...row.legs] })));
 
-function needsFor(job) {
-    const i = LEG_JOBS.findIndex(j => j.job === job);
-    if (i < 0) return null;
-    return [ISSUER, ...LEG_JOBS.slice(0, i).map(j => j.job)];
+const LAYOUT = Object.freeze({
+    prefix: Object.freeze(['coaching-j1', 'trial-j1-e']),
+    lanes: Object.freeze({
+        coaching: Object.freeze(['coaching-j3-a', 'coaching-j3-b', 'coaching-j8']),
+        ordinary: Object.freeze(['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c',
+            'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c']),
+        stripe: Object.freeze(['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a']),
+    }),
+    last: 'ordinary-j6',
+});
+const LANE_JOBS = Object.freeze(Object.values(LAYOUT.lanes).flat());
+const LAYOUT_JOBS = Object.freeze([...LAYOUT.prefix, ...LANE_JOBS, LAYOUT.last]);
+{
+    const want = LEG_JOBS.map(j => j.job).sort();
+    if (new Set(LAYOUT_JOBS).size !== LAYOUT_JOBS.length || JSON.stringify([...LAYOUT_JOBS].sort()) !== JSON.stringify(want))
+        throw new Error('nightly layout must name every leg job exactly once');
 }
 
+/** The lane a job runs in: 'prefix', a lane name, or 'last'; null for a job that is not a leg job. */
+function laneOf(job) {
+    if (LAYOUT.prefix.includes(job)) return 'prefix';
+    if (job === LAYOUT.last) return 'last';
+    return Object.entries(LAYOUT.lanes).find(([, jobs]) => jobs.includes(job))?.[0] ?? null;
+}
+
+/** The leg jobs `job` waits on, in a fixed order (prefix, then its own lane's earlier jobs; J6: every other leg job). */
+function waitsOn(job) {
+    const lane = laneOf(job);
+    if (lane === null) return null;
+    if (lane === 'prefix') return LAYOUT.prefix.slice(0, LAYOUT.prefix.indexOf(job));
+    if (lane === 'last') return [...LAYOUT.prefix, ...LANE_JOBS];
+    const own = LAYOUT.lanes[lane];
+    return [...LAYOUT.prefix, ...own.slice(0, own.indexOf(job))];
+}
+
+function needsFor(job) {
+    const before = waitsOn(job);
+    return before === null ? null : [ISSUER, ...before];
+}
+
+const legOf = (job) => LEG_JOBS.find(j => j.job === job).leg;
 function gateFor(job) {
-    const i = LEG_JOBS.findIndex(j => j.job === job);
-    if (i < 0) return null;
-    const terms = [...(i === 0 ? [] : ['!cancelled()']), `${I}.run_mode == 'full-once'`, `${I}.admitted == 'true'`,
-        selected(LEG_JOBS[i].leg),
-        ...LEG_JOBS.slice(0, i).map(e => `(!${selected(e.leg)} || needs.${e.job}.outputs.next_safe == 'true')`)];
+    const before = waitsOn(job);
+    if (before === null) return null;
+    const terms = [...(before.length === 0 ? [] : ['!cancelled()']), `${I}.run_mode == 'full-once'`, `${I}.admitted == 'true'`,
+        selected(legOf(job)),
+        ...before.map(e => `(!${selected(legOf(e))} || needs.${e}.outputs.next_safe == 'true')`)];
     return terms.join(' && ');
 }
 
-module.exports = { ISSUER, LEG_JOBS, needsFor, gateFor, selected };
+module.exports = { ISSUER, LEG_JOBS, LAYOUT, LAYOUT_JOBS, laneOf, waitsOn, needsFor, gateFor, selected };
