@@ -14,7 +14,8 @@ const TELEMETRY=new Set(['verified','not-declared','unverified']);
 // Only legs of the reviewed no-readback-stage specs may be credited on the product verdict with telemetry `not-declared`:
 // in a SUBSET plan (Sam 12-17), and in a FULL plan through the stricter per-leg contract (PO 12-19). J4.a and every other leg
 // still need verified readback.
-const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract}=require('./no-readback-stage.cjs');
+const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadbackContractGap}=require('./no-readback-stage.cjs');
+const {TELEMETRY_REFUSALS,READBACK_CAUSES}=require('./telemetry-refusals.cjs');
 const {selectionCatalog,uncoveredDesignRows}=require('./receipt-subtests.cjs');
 
 /** Project rows from the trusted same-attempt receipt reader. A fixture/sandbox verdict never proves a deployed run. */
@@ -153,7 +154,12 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
     }
     // Only this exact run's reviewed full plan applies the contract; otherwise the strict verdict stands. A duplicate claim is
     // already null.
-    if(planProblem(plan,pins)===null&&plan.scope==='full')for(const [id,row] of rowsById)
+    // PO 2026-12-22 (evidence only): a contract leg that misses its contract names its gap. Computed before the contract is
+    // applied and never read by any outcome.
+    const fullPlan=planProblem(plan,pins)===null&&plan.scope==='full';
+    const gaps=new Map();
+    if(fullPlan)for(const [id,row] of rowsById){const gap=row?noReadbackContractGap(row):null;if(gap)gaps.set(id,gap);}
+    if(fullPlan)for(const [id,row] of rowsById)
         if(meetsNoReadbackContract(row))rowsById.set(id,{...row,outcome:'PASS',reason:CONTRACT_REASON});
     const legs=ALL_LEGS.map(({id,journey})=>{
         if(!REQUIRED.includes(id))return {id,journey,required:false,executed:false,outcome:'NOT RUN',reason:'post-mvp-live-paid-excluded'};
@@ -167,7 +173,12 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
             outcome:deployed?(proof.cleanupVerified?proof.outcome:proof.outcome==='FAIL'?'FAIL':id==='J1.e'?'NOT RUN':'HOLD'):'NOT RUN',
             reason:deployed?(proof.cleanupVerified?proof.reason:'run-owned-cleanup-not-proven'):'sandbox-only-no-deployed-credit',
             ...(!deployed?{sandboxOutcome:proof.outcome}:{}),cleanupVerified:deployed&&proof.cleanupVerified,
-            ...(j8Reasons.length?{j8Reasons}:{})};
+            ...(j8Reasons.length?{j8Reasons}:{}),
+            // Evidence only (PO 2026-12-22): why the readback did not verify, and which part of a contract missed.
+            ...(proof.outcome!=='PASS'&&TELEMETRY_REFUSALS.includes(proof.telemetryRefusal)?{telemetryRefusal:proof.telemetryRefusal,
+                ...(proof.telemetryRefusal==='readback-not-qualified'&&READBACK_CAUSES.includes(proof.telemetryReadbackCause)
+                    ?{telemetryReadbackCause:proof.telemetryReadbackCause}:{})}:{}),
+            ...(gaps.has(id)&&proof.outcome!=='PASS'?{contractGap:gaps.get(id)}:{})};
     });
     // Track execution in the prescribed lane without granting deployed-product
     // credit to sandbox runs or converting partial observations into execution.
