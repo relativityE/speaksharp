@@ -86,6 +86,7 @@ on:
           - '20261219020000'
           - '20261219235500'
           - '20261222160000'
+          - '20261223020000'
       expected_head_sha:
         description: 'Exact 40-character main SHA authorized by the Product Owner'
         required: true
@@ -206,7 +207,7 @@ jobs:
           done
 
       - name: Require existing C1 database password before linked CLI setup
-        if: ${{ inputs.target_version == '20261024083000' || inputs.target_version == '20261025021046' || inputs.target_version == '20261110173548' || inputs.target_version == '20261112133000' || inputs.target_version == '20261114100000' || inputs.target_version == '20261114170000' || inputs.target_version == '20261117105700' || inputs.target_version == '20261119120000' || inputs.target_version == '20261119200000' || inputs.target_version == '20261027192550' || inputs.target_version == '20261126005433' || inputs.target_version == '20261127144500' || inputs.target_version == '20261127210000' || inputs.target_version == '20261129190000' || inputs.target_version == '20261129230000' || inputs.target_version == '20261128220000' || inputs.target_version == '20261129233000' || inputs.target_version == '20261204120000' || inputs.target_version == '20261205030000' || inputs.target_version == '20261205160000' || inputs.target_version == '20261207140000' || inputs.target_version == '20261203180000' || inputs.target_version == '20261208010000' || inputs.target_version == '20261209023000' || inputs.target_version == '20261215170000' || inputs.target_version == '20261216190000' || inputs.target_version == '20261217013000' || inputs.target_version == '20261217140000' || inputs.target_version == '20261217180000' || inputs.target_version == '20261219020000' || inputs.target_version == '20261219235500' || inputs.target_version == '20261222160000' }}
+        if: ${{ inputs.target_version == '20261024083000' || inputs.target_version == '20261025021046' || inputs.target_version == '20261110173548' || inputs.target_version == '20261112133000' || inputs.target_version == '20261114100000' || inputs.target_version == '20261114170000' || inputs.target_version == '20261117105700' || inputs.target_version == '20261119120000' || inputs.target_version == '20261119200000' || inputs.target_version == '20261027192550' || inputs.target_version == '20261126005433' || inputs.target_version == '20261127144500' || inputs.target_version == '20261127210000' || inputs.target_version == '20261129190000' || inputs.target_version == '20261129230000' || inputs.target_version == '20261128220000' || inputs.target_version == '20261129233000' || inputs.target_version == '20261204120000' || inputs.target_version == '20261205030000' || inputs.target_version == '20261205160000' || inputs.target_version == '20261207140000' || inputs.target_version == '20261203180000' || inputs.target_version == '20261208010000' || inputs.target_version == '20261209023000' || inputs.target_version == '20261215170000' || inputs.target_version == '20261216190000' || inputs.target_version == '20261217013000' || inputs.target_version == '20261217140000' || inputs.target_version == '20261217180000' || inputs.target_version == '20261219020000' || inputs.target_version == '20261219235500' || inputs.target_version == '20261222160000' || inputs.target_version == '20261223020000' }}
         run: |
           set -euo pipefail
           [ -n "${SUPABASE_DB_PASSWORD:-}" ] || { echo '::error::C1 requires existing hosted database password injection before any linked CLI command; refusing credential setup'; exit 1; }
@@ -1406,6 +1407,19 @@ jobs:
           unset DB_URL
           psql -X -v ON_ERROR_STOP=1 -qtA -f scripts/never-billed-deletion-db-postflight.sql
 
+      # Deletion admission: the two scope-carrying entry points and the private helper exactly as reviewed, the dropped signatures
+      # absent, and deletion still dormant (read-only).
+      - name: Verify the deletion admission install is exact and dormant (read-only)
+        id: postflight_20261223020000
+        if: ${{ always() && steps.apply.outcome == 'success' && steps.contract.outputs.target_version == '20261223020000' }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/pooler.env" ] || { echo '::error::verified pooler absent'; exit 1; }
+          set -a; . "$RUNNER_TEMP/pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          psql -X -v ON_ERROR_STOP=1 -qtA -f scripts/deletion-admission-db-postflight.sql
+
       # J6: the two new functions and the released-instance column exactly as reviewed, with signed-in-only EXECUTE (read-only).
       - name: Verify exact installed app-instance reload handoff (read-only)
         id: postflight_20261215170000
@@ -1527,7 +1541,8 @@ jobs:
             "postflight_20261217180000=${{ steps.postflight_20261217180000.outcome }}" \
             "postflight_20261219020000=${{ steps.postflight_20261219020000.outcome }}" \
             "postflight_20261219235500=${{ steps.postflight_20261219235500.outcome }}" \
-            "postflight_20261222160000=${{ steps.postflight_20261222160000.outcome }}"
+            "postflight_20261222160000=${{ steps.postflight_20261222160000.outcome }}" \
+            "postflight_20261223020000=${{ steps.postflight_20261223020000.outcome }}"
 
       - name: Publish sanitized result
         if: always()

@@ -233,6 +233,14 @@ export const NEVER_BILLED_DELETION_MIGRATION = Object.freeze({
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
 });
 
+// Deletion admission (PO 12-22, build scope): a new deletion request needs live general completion for the worker's own scope and a
+// never-billed account. It replaces the two pending-request entry points installed by the pending-checkout migration and reads the
+// never-billed migration's helpers, so it requires that migration applied, on the same terms. Applying it switches nothing on.
+export const DELETION_ADMISSION_MIGRATION = Object.freeze({
+    version: '20261223020000', file: '20261223020000_account_closure_admission_requires_live_completion.sql', sha256: 'a774eff03c5cd1b3b7da14e70b70f3222f620207a6f3cbaaa88556add25df4d9',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -579,6 +587,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
     REFUSED_SAVE_MIGRATION,
     NEVER_BILLED_DELETION_MIGRATION,
+    DELETION_ADMISSION_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -676,7 +685,7 @@ export function resolveExactMigrationConfig(env = process.env) {
             || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION || target === RUN_OWNED_START_RECOVERY_MIGRATION
             || target === RUN_OWNED_START_RECOVERY_REPIN_MIGRATION || target === RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION
             || target === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION || target === REFUSED_SAVE_MIGRATION
-            || target === NEVER_BILLED_DELETION_MIGRATION;
+            || target === NEVER_BILLED_DELETION_MIGRATION || target === DELETION_ADMISSION_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -727,7 +736,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION.version
                             && version !== CANARY_READINESS_REFRESH_MIGRATION.version
                             && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version && version !== REFUSED_SAVE_MIGRATION.version
-                            && version !== NEVER_BILLED_DELETION_MIGRATION.version)
+                            && version !== NEVER_BILLED_DELETION_MIGRATION.version && version !== DELETION_ADMISSION_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -750,7 +759,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
                         RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
-                        NEVER_BILLED_DELETION_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
+                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };

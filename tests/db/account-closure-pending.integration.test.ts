@@ -38,7 +38,7 @@ function handlerFixture() {
   const deps: ClosureRequestDependencies = {
     authenticate: async () => ({ id: A, email: 'a@example.test' }), siteUrl: 'https://example.test',
     randomToken: () => 'b'.repeat(64), hashToken: async () => HASH,
-    issue: async () => (await issue()).rows.length === 1, revoke: async () => {}, sendLink: async () => {},
+    issue: async () => (await issue()).rows.length === 1 ? 'issued' : 'busy', revoke: async () => {}, sendLink: async () => {},
     closure: destructive, finish: vi.fn(), pending: {
       confirm: async (user, hash) => (await service('SELECT begin_account_closure_pending($1,$2,true) AS status', [user, hash])).rows[0].status,
       status: async () => (await roleQuery('authenticated', 'SELECT account_closure_pending_status() AS status')).rows[0].status,

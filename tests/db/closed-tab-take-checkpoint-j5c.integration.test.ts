@@ -151,6 +151,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
     let laterFunctions: string[] = [];
     let laterTriggers: string[] = [];
     let laterChangedFunctions: string[] = [];
+    let laterRemovedFunctions: string[] = [];
     let j5cInstalled: Snapshot | null = null;
     const snapshot = async () => (await db.query<{ r: Snapshot }>(SCHEMA_SNAPSHOT)).rows[0].r;
     const ready = (async () => {
@@ -171,6 +172,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             laterFunctions = Object.keys(final.functions).filter((k) => !(k in fixed.functions)).sort();
             laterTriggers = Object.keys(final.triggers).filter((k) => !(k in fixed.triggers)).sort();
             laterChangedFunctions = Object.keys(fixed.functions).filter((k) => k in final.functions && final.functions[k] !== fixed.functions[k]).sort();
+            laterRemovedFunctions = Object.keys(fixed.functions).filter((k) => !(k in final.functions)).sort();
         }
         // Setup guard: the candidate, when present, was applied exactly once.
         if (mine !== (CANDIDATE_PRESENT ? 1 : 0)) throw new Error(`candidate migration consumed ${mine} times`);
@@ -1552,7 +1554,7 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 const now = await snapshot();
                 return {
                     changedFunctions: keys(before.functions).filter((k) => before.functions[k] !==
-                        (laterChangedFunctions.includes(k) ? (j5cInstalled as Snapshot).functions[k] : now.functions[k])),
+                        (laterChangedFunctions.includes(k) || laterRemovedFunctions.includes(k) ? (j5cInstalled as Snapshot).functions[k] : now.functions[k])),
                     addedFunctions: keys(now.functions).filter((k) => !(k in before.functions) && !laterFunctions.includes(k)),
                     changedTriggers: keys(before.triggers).filter((k) => before.triggers[k] !== now.triggers[k]),
                     addedTriggers: keys(now.triggers).filter((k) => !(k in before.triggers) && !laterTriggers.includes(k)),
@@ -1565,18 +1567,25 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             // replaces the create RPC and adds the J1.e recovery and its install check, both service-role-only.
             // For a changed one, compare the immediate post-J5.c snapshot to prove J5.c did not change it.
             // Never-billed account deletion adds its activation, eligibility and owner-only recovery functions (none service-role
-            // writable except confirmation), and touches no recording or save function.
-            expect(laterFunctions).toEqual(['_account_completion_activation_refusal_v1()',
+            // writable except confirmation), and touches no recording or save function. Deletion admission (20261223020000) replaces the
+            // two closure-request entry points with scope-carrying signatures and adds their private admission check; it drops exactly
+            // the two old request signatures and touches no recording or save function.
+            expect(laterRemovedFunctions).toEqual(['begin_account_closure_pending(p_user_id uuid, p_token_hash text, p_confirm_irreversible boolean)',
+                'issue_account_closure_pending_token(p_user_id uuid, p_token_hash text)']);
+            expect(laterFunctions).toEqual(['_account_closure_admission_v1(p_user_id uuid, p_scope_digest text)',
+                '_account_completion_activation_refusal_v1()',
                 '_account_completion_carried_verified_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text)',
                 '_account_completion_general_live_v1(p_scope_digest text)',
                 '_account_completion_stage_evidence_v1(p_user_id uuid, p_claimed_email text, p_key text)',
                 '_account_completion_superseded_immutable_v1()',
                 '_account_completion_unbegun_v1(p_user_id uuid, p_request_id uuid)',
                 '_account_never_billed_v1(p_user_id uuid, p_execution_id uuid)',
+                'begin_account_closure_pending(p_user_id uuid, p_token_hash text, p_confirm_irreversible boolean, p_scope_digest text)',
                 'confirm_account_completion_activation_v1(p_activation_id uuid, p_challenge text, p_scope_digest text)',
                 'deactivate_account_completion_activation_v1(p_release_ref text, p_activation_id uuid)',
                 'deactivate_account_completion_v1(p_release_ref text)',
                 'handoff_app_instance(p_from_instance_id uuid, p_to_instance_id uuid)',
+                'issue_account_closure_pending_token(p_user_id uuid, p_token_hash text, p_scope_digest text)',
                 'propose_account_completion_activation_v1(p_release_ref text, p_scope_digest text, p_challenge_hash text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
                 'read_run_owned_j1e_recovery_install_v1()',
                 'read_run_owned_start_recovery_account_v1(p_target text, p_owner_digest text)',

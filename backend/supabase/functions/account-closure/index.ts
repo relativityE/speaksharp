@@ -58,6 +58,13 @@ export function buildDependencies(env: Env, admin: SupabaseClient, auth: Supabas
     return data as unknown;
   };
   const useStripe = () => { if (!stripe) throw new Error('billing_unavailable'); return stripe; };
+  // The scope the deployed completion worker will claim with, or null when no worker can complete a deletion here: no verified
+  // completion binding for this deployment, or payments on (completion refuses every effect unless PAYMENTS_ENABLED is 'false').
+  // The database decides admission from it; null always refuses a new request and never touches a pending one.
+  const completionScope = async (): Promise<string | null> => {
+    if (env('PAYMENTS_ENABLED') !== 'false') return null;
+    try { return (await readAccountClosureCompletionRuntimeBinding(env)).scopeDigest; } catch { return null; }
+  };
   const drainRpc = async (name: string, args: Record<string, unknown>) => {
     const { scope } = currentBinding();
     const result = await rpc(name, { ...args, p_attestation_id: scope.attestationId, p_generation: scope.generation,
@@ -115,15 +122,19 @@ export function buildDependencies(env: Env, admin: SupabaseClient, auth: Supabas
     },
     issue: async (userId, hash) => {
       currentBinding();
-      const rows = await rpc('issue_account_closure_pending_token', { p_user_id: userId, p_token_hash: hash });
-      return Array.isArray(rows) && rows.length === 1;
+      const result = await rpc('issue_account_closure_pending_token', {
+        p_user_id: userId, p_token_hash: hash, p_scope_digest: await completionScope(),
+      }) as { outcome?: unknown } | null;
+      const outcome = result?.outcome;
+      if (outcome === 'issued' || outcome === 'busy' || outcome === 'unavailable') return outcome;
+      throw new Error('closure_storage_unavailable');
     },
     revoke: async (userId, hash) => { await rpc('revoke_account_closure_token', { p_user_id: userId, p_token_hash: hash }); },
     pending: {
       confirm: async (userId, hash) => {
         currentBinding();
         return await rpc('begin_account_closure_pending', {
-          p_user_id: userId, p_token_hash: hash, p_confirm_irreversible: true,
+          p_user_id: userId, p_token_hash: hash, p_confirm_irreversible: true, p_scope_digest: await completionScope(),
         });
       },
       status: async () => {

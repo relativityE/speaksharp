@@ -17,7 +17,7 @@ function fixture() {
   const deps: ClosureRequestDependencies = {
     authenticate: vi.fn(async () => ({ id: 'owner', email: 'verified@example.test' })),
     siteUrl: 'https://example.test', randomToken: () => secret, hashToken: vi.fn(async () => hash),
-    issue: vi.fn(async () => true), revoke: vi.fn(async () => {}), sendLink: vi.fn(async () => {}),
+    issue: vi.fn(async (): Promise<'issued' | 'busy' | 'unavailable'> => 'issued'), revoke: vi.fn(async () => {}), sendLink: vi.fn(async () => {}),
     closure: () => adapters, finish: vi.fn(async () => {}),
   };
   const request = (body: unknown, method = 'POST') => new Request('https://example.test/function', {
@@ -53,7 +53,7 @@ describe('account-closure authenticated request/confirmation contract', () => {
   });
   it('rate-limit/busy denial never sends another link', async () => {
     const { deps, request } = fixture();
-    vi.mocked(deps.issue).mockResolvedValue(false);
+    vi.mocked(deps.issue).mockResolvedValue('busy');
     expect((await handleClosureRequest(request({ action: 'request' }), deps)).status).toBe(429);
     expect(deps.sendLink).not.toHaveBeenCalled();
   });
