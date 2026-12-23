@@ -186,6 +186,11 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                         const moved = !released.error && released.data === true && canContinue()
                             ? await send('handoff_app_instance', { p_from_instance_id: abandoned, p_to_instance_id: instance })
                             : null;
+                        // The lease owns disposal: preserve a confirmed reply solely for its retired/aborted request
+                        // cleanup, without updating local admission or owner state. The lease never renders a retired reply.
+                        if (moved && !moved.error && moved.data === true && (retired || signal?.aborted)) {
+                            return moved;
+                        }
                         if (moved && !moved.error && moved.data === true && canContinue()) {
                             ({ data, error } = moved);
                         } else if (missing(released) && !predecessor.releaseRefused && canContinue()) {

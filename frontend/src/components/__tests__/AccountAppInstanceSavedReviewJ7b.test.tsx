@@ -21,8 +21,8 @@ type Args = { p_instance_id?: string; p_from_instance_id?: string; p_to_instance
 type Answer = { data: boolean | null; error: { code: string } | null };
 
 /** In-memory model of the deployed 90 s exact instance, 15 s recording freshness and release + atomic handoff. */
-const model = ({ settled = false, instance = PREDECESSOR, noteOwner = OWNER.user.id, releaseError, onReleased }: {
-    settled?: boolean; instance?: string | null; noteOwner?: string; releaseError?: () => Answer['error']; onReleased?: () => void;
+const model = ({ settled = false, instance = PREDECESSOR, noteOwner = OWNER.user.id, releaseError, onReleased, handoffReplyDelay = 0 }: {
+    settled?: boolean; instance?: string | null; noteOwner?: string; releaseError?: () => Answer['error']; onReleased?: () => void; handoffReplyDelay?: number;
 } = {}) => {
     let current = OWNER;
     const sameModelLogin = () => current.user.id === OWNER.user.id && [OWNER.access_token, REFRESHED.access_token].includes(current.access_token);
@@ -54,11 +54,18 @@ const model = ({ settled = false, instance = PREDECESSOR, noteOwner = OWNER.user
             onReleased?.();
             return { data: true, error: null };
         }
+        if (op === 'close_app_instance' && sameModelLogin() && args.p_instance_id === holder && !liveRecording()) {
+            holder = '';
+            appDeadline = 0;
+            released = false;
+            return { data: true, error: null };
+        }
         if (op === 'handoff_app_instance' && sameModelLogin()
             && args.p_from_instance_id === holder && args.p_to_instance_id !== holder && released && !liveRecording()) {
             holder = args.p_to_instance_id!;
             appDeadline = Date.now() + 90_000;
             released = false;
+            if (handoffReplyDelay) await new Promise<void>(resolve => setTimeout(resolve, handoffReplyDelay));
             return { data: true, error: null };
         }
         return { data: false, error: null };
@@ -282,4 +289,48 @@ it('an auth switch away and back while release replies never starts a stale hand
     expect(s.ops()).not.toContain('handoff_app_instance');
     expect(s.holder()).toBe(PREDECESSOR);
     expect(screen.queryByText('saved review')).toBeNull();
+});
+
+
+it.each([
+    ['before request timeout', 500, 10],
+    ['after request timeout', 2_500, 2_100],
+] as const)('retired recovery cleans its confirmed successor %s without admitting the document', async (_label, replyDelay, retireAt) => {
+    vi.useFakeTimers();
+    const s = model({ settled: true, handoffReplyDelay: replyDelay });
+    const view = render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(s.ops()).toContain('handoff_app_instance');
+    const successor = s.holder();
+    expect(successor).not.toBe(PREDECESSOR);
+    expect(screen.queryByText('saved review')).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(retireAt));
+    view.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(replyDelay - retireAt + 1));
+    expect(s.rpc.mock.calls.filter(([op]) => op === 'close_app_instance')).toEqual([['close_app_instance', { p_instance_id: successor }]]);
+    expect(s.holder()).toBe('');
+    expect(screen.queryByText('saved review')).toBeNull();
+});
+
+it('a timed-out successful reply does not admit or close a still-current retrying instance', async () => {
+    vi.useFakeTimers();
+    const s = model({ settled: true, handoffReplyDelay: 2_500 });
+    render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(2_501));
+    expect(screen.queryByText('saved review')).toBeNull();
+    expect(s.ops()).not.toContain('close_app_instance');
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(screen.getByText('saved review')).toBeTruthy();
+    expect(s.ops()).not.toContain('close_app_instance');
+});
+
+it('a reply after a changed login does not grant review access or close another login', async () => {
+    vi.useFakeTimers();
+    const s = model({ settled: true, handoffReplyDelay: 500 });
+    render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    act(() => s.authChanged({ ...OWNER, access_token: 'different-login' }));
+    await act(() => vi.advanceTimersByTimeAsync(501));
+    expect(screen.queryByText('saved review')).toBeNull();
+    expect(s.ops()).not.toContain('close_app_instance');
 });
