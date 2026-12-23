@@ -23,7 +23,7 @@ describe('Focus journey Start presses match the designed budget', () => {
         expect(count(/await startBenchmarkRecording\(page, `\$\{suite\}-switch-focus`, undefined, switchClick\);/g)).toBe(1);
         expect(count(/await startBenchmarkRecording\(page, `\$\{suite\}-edited`, undefined, editedClick\);/g)).toBe(1);
         // The cold first take's one activation (mic-download) also starts it; it is the same press as the warm Start, never both.
-        expect(count(/await preparePrivateModelIfPrompted\(page, 900_000, atClick\(\)\);/g)).toBe(1);
+        expect(count(/await stopOnPrivateModelStartFailure\(receipt, 'first take model acquisition', \(\) => preparePrivateModelIfPrompted\(page, 900_000, atClick\(\)\)\);/g)).toBe(1);
         expect(src).toMatch(/if \(setup\.recordingAlreadyStarted\) \{\s*captureGate\(\)\.recordPass\(\);\s*\} else \{\s*await waitForPrivateEngineReady\(page, 600_000\);\s*const firstClick = atClick\(\);\s*firstPressedAt = Date\.now\(\);\s*try \{ await startBenchmarkRecording\(page, suite, undefined, firstClick\); \} finally \{ firstPressedAt \+= firstClick\.spentMs\(\); \}/);
     });
     it('the three extra takes run only in the full (AHT-02) journey', () => {

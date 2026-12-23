@@ -5,6 +5,8 @@ const path=require('node:path');
 const os=require('node:os');
 const {test}=require('node:test');
 const {reportFromHostedArtifacts}=require('../hosted-nightly-report-cli.cjs');
+const {selectionRecord}=require('../nightly-plan.cjs');
+const {REQUIRED_PRODUCT_IDS}=require('../coaching-row-allowlist.cjs');
 const binding={runId:'126',attempt:1,orchestrationSha:'a'.repeat(40),servedSha:'b'.repeat(40)};
 async function fixture(t){
     const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-report-cli-'));
@@ -56,8 +58,9 @@ test('isolated billing and deletion stay separate from the deployed run and reta
         accountRef:ref.repeat(64),authUserAbsent:true,closurePhase:'completed',entryReached:true,
         fallbackCleanup:'NOT_RUN',leg,residueVerified:true,retainedData:'PASS',retainedGaps:[],route,
         signInRefused:true,terminalUi:'deleted',verificationObserved:true,
+        ...(leg==='J7.d'?{resignup:'PASS',resignupPath:'admin_create',resignupReasons:[]}:{resignup:'NOT_RUN',resignupPath:'none',resignupReasons:[]}),
     }));
-    const deleted=finaliseDeletionReceipt({schema:'account-deletion-local/v2',testedRelease:proof.release,
+    const deleted=finaliseDeletionReceipt({schema:'account-deletion-local/v3',testedRelease:proof.release,
         stackRun:proof.stackRun,stripeMode:'test',accounts},{journeys:'success',stackStopped:'success',stripeClean:'success'},
     {release:proof.release,stackRun:proof.stackRun});
     await f.write('account-deletion-local-stack-126','account-deletion-combined.json',deleted);
@@ -69,7 +72,7 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     assert.deepEqual(v.supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true},
         {id:'J1.f',outcome:'HOLD',cleanupVerified:false},{id:'J7.d',outcome:'HOLD',cleanupVerified:false}]);
     assert.equal(v.journeys.find(j=>j.journey==='J2').subtests[0].sandboxOutcome,'PASS');
-    // J5.c's two isolated checks: same stack, same run, judged from their facts, and never a J5.c row.
+    // J5.c's two isolated checks: same stack, same run, judged from their facts. With no live J5.c run they add no row.
     const {renderHostedNightlySummary}=require('../hosted-nightly-report.cjs');
     const outcomes=r=>r.supplemental.closedTabRetention.map(c=>c.outcome);
     assert.deepEqual(outcomes(v),['NOT RUN','NOT RUN']);
@@ -85,6 +88,36 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     assert.deepEqual(good.journeys,v.journeys,'the isolated checks change no journey row');
     assert.deepEqual(good.plannedExecution,v.plannedExecution);
     assert.match(renderHostedNightlySummary(good),/Retry Save after the one-hour keep saves the take once: PASS/);
+    // PO 12-20: they complete J5.c only beside a live run that held exactly those two rows, under the full plan.
+    const {plan}=selectionRecord({binding:{state:'MATCH',servedSha:binding.servedSha},checkoutSha:binding.orchestrationSha,input:{runId:'126',attempt:1}});
+    await f.write('nightly-plan-126-1','nightly-plan.json',plan);
+    const isolated=['late-retry-save-saves-once','never-return-take-keeps-nothing-past-its-keep'];
+    const liveRows=REQUIRED_PRODUCT_IDS.get('abandon-and-two-tabs-close-tab').filter(id=>!isolated.includes(id));
+    const live={admitted:true,executed:true,identity:{...binding,dispatchId:'J5.c'},qualification:'nightly-only',cleanup:'verified',
+        reason:'independent-telemetry-readback-not-proven',legs:{'J5.c':'HOLD'},product:{'J5.c':'HOLD'},telemetry:'not-declared',
+        rows:{'J5.c':Object.fromEntries(liveRows.map(id=>[id,'PASS']))},
+        diagnostics:{byOwner:{'J5.c':{notPassing:isolated.map(id=>({id,verdict:'HOLD'})),truncated:0}},unlisted:0}};
+    const j5c=async (over={},a=[late],b=[never])=>{await f.write('nightly-disposition-J5.c-126-1','nightly-disposition.json',{...live,...over});
+        await put('late_retry_save',...a);await put('never_return',...b);
+        const r=await reportFromHostedArtifacts({root:f.root,binding,planDigest:plan.digest});
+        return r.journeys.find(j=>j.journey==='J5').subtests.find(l=>l.id==='J5.c').outcome;};
+    assert.equal(await j5c(),'PASS');
+    const held=(notPassing,unlisted=0)=>({diagnostics:{byOwner:{'J5.c':{notPassing,truncated:0}},unlisted}});
+    const two=live.diagnostics.byOwner['J5.c'].notPassing;
+    for(const [why,...args] of [
+        ['a third held row',held([...two,{id:'start-press-budget',verdict:'HOLD'}])],['only one held row',held([two[0]])],
+        ['an unlisted held row',held(two,1)],['no diagnostics',{diagnostics:undefined}],['cleanup unproven',{cleanup:'unverified'}],
+        ...liveRows.map(id=>[`live row ${id} not observed`,{rows:{'J5.c':Object.fromEntries(liveRows.filter(x=>x!==id).map(x=>[x,'PASS']))}}]),
+        ['no live rows',{rows:undefined}],
+        ['an isolated row also claimed live',{rows:{'J5.c':{...live.rows['J5.c'],[isolated[0]]:'PASS'}}}],
+        ['a live FAIL the diagnostics leave out',{rows:{'J5.c':{...live.rows['J5.c'],[liveRows[0]]:'FAIL'}}}],
+        ['an isolated row that failed live',{rows:{'J5.c':{...live.rows['J5.c'],[isolated[1]]:'FAIL'}}}],
+        ['the same isolated row held twice',held([two[0],two[0]])],
+        ['an unverified readback',{telemetry:'unverified'}],['an isolated check that failed',{},[{...late,rowsAfterReplay:2}]],
+        ['another run\'s isolated check',{},[late],[never,{run:'125'}]],
+    ])assert.equal(await j5c(...args),'HOLD',why);
+    assert.equal(await j5c({legs:{'J5.c':'FAIL'},product:{'J5.c':'FAIL'}}),'FAIL','a live failure is never completed');
+    await fs.rm(path.join(f.root,'nightly-disposition-J5.c-126-1'),{recursive:true});
     // A receipt that says PASS over a failing fact is FAIL; unread or foreign evidence is never a pass.
     assert.deepEqual(outcomes(await judged([{...late,rowsAfterReplay:2}],[{...never,savingOffCheckpoints:1}])),['FAIL','FAIL']);
     const {completedRows:_,...unread}=never;
@@ -200,7 +233,30 @@ test('#10: a non-PASS J8 leg names its first fixed reason label; free text and u
         legReasons:{'J8.a':['readback-missing','receipt-step-failed'],'J8.b':['free text a@b.example','not-a-label'],'J8.c':['readback-missing']}});
     const v=await reportFromHostedArtifacts({root:f.root,binding});
     const sub=id=>v.journeys.find(j=>j.journey==='J8').subtests.find(s=>s.id===id);
+    assert.deepEqual(sub('J8.a').j8Reasons,['receipt-step-failed','readback-missing']);
+    assert.equal(sub('J8.b').j8Reasons,undefined);
+    assert.equal(sub('J8.c').j8Reasons,undefined);
     assert.deepEqual(['J8.a','J8.b','J8.c'].map(id=>[sub(id).outcome,sub(id).reason]),[
         ['FAIL','receipt-step-failed'],['HOLD','named-browser-check-observed'],['PASS','named-browser-check-observed']]);
     assert.ok(!JSON.stringify(v).includes('example')&&!JSON.stringify(v).includes('not-a-label'));
+});
+
+test('report revalidates J8 count-only diagnostics, removes binding, and leaves outcomes unchanged',async t=>{
+    const f=await fixture(t);
+    const diagnostic={attempted:'unknown',blindBeaconsRun:'not-written',
+        legs:Object.fromEntries(['J8.a','J8.b','J8.c'].map(id=>[id,{browser:'not-written',readback:'not-read'}]))};
+    const envelope={runId:binding.runId,attempt:1,release:binding.servedSha,diagnostic};
+    const base={binding,executed:true,admitted:true,qualification:'nightly-only',stop:false,
+        executedLegs:['J8.a','J8.b','J8.c'],legs:{'J8.a':'HOLD','J8.b':'HOLD','J8.c':'HOLD'}};
+    for(const [report,expected] of [[{...base,j8Diagnostic:envelope},diagnostic],
+        [{...base,j8Diagnostic:{...envelope,attempt:2}},undefined],
+        [{...base,j8Diagnostic:{...envelope,diagnostic:{...diagnostic,unknown:'PLANTED'}}},undefined],
+        [{...base,executedLegs:[],j8Diagnostic:envelope},undefined],
+        [{...base,executedLegs:['J8.a'],j8Diagnostic:envelope},undefined],
+        [{...base,binding:{...binding,servedSha:'c'.repeat(40)},j8Diagnostic:envelope},undefined]]){
+        await f.write('nightly-coaching-J8-126-1','nightly-j8-disposition.json',report);
+        const v=await reportFromHostedArtifacts({root:f.root,binding});
+        assert.deepEqual(v.supplemental.j8Telemetry,expected);
+        assert.equal(v.journeys.find(j=>j.journey==='J8').subtests[0].outcome,report.executedLegs.length&&report.binding===binding?'HOLD':'NOT RUN');
+    }
 });

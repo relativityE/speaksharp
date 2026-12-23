@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { MicCard } from '../MicCard';
 import {
-    MIC_CONTROL_BY_STATUS, NON_ACTIONABLE_STATUS, RETIRED_COMBINED_CONTROL, micControlFor,
+    MIC_CONTROL_BY_STATUS, NON_ACTIONABLE_STATUS, RETIRED_COMBINED_CONTROL, micControlFor, CHECKING_CONTROL, CHECKING_STATUS,
 } from '../../../../../tests/helpers/micControls';
 import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
 
@@ -25,7 +25,7 @@ import { isPrivateModelBlockingStart } from '@/services/transcription/privateMod
  */
 const baseProps = { onStart: vi.fn(), onDownloadModel: vi.fn() };
 
-const ALL_PRIMARY = ['mic-download', 'mic-retry', 'mic-start'] as const;
+const ALL_PRIMARY = ['mic-download', 'mic-retry', 'mic-start', 'mic-checking'] as const;
 
 /**
  * #1306 — `disabled` IS NOT OPTIONAL HERE ANY MORE.
@@ -61,6 +61,8 @@ describe('MicCard — rendered state to control mapping', () => {
         ['error', 'mic-retry', 'onDownloadModel'],
         ['ready', 'mic-start', 'onStart'],
         ['idle', 'mic-start', 'onStart'],
+        // J5.b: availability never answered within its bound; the conditional cold control, the same one activation.
+        ['availability-unknown', 'mic-download', 'onStart'],
     ] as const)('%s renders exactly one enabled %s and clicking it invokes %s once', (status, control, handler) => {
         // The map is the harness's only source of selectors, so it must agree with the component.
         expect(micControlFor(status), `map entry for ${status}`).toBe(control);
@@ -94,6 +96,36 @@ describe('MicCard — rendered state to control mapping', () => {
         fireEvent.click(control);
         expect(onStart).not.toHaveBeenCalled();
         expect(onDownloadModel).not.toHaveBeenCalled();
+    });
+
+    // J5.b — WHILE PRIVATE AVAILABILITY IS UNKNOWN THE CARD CLAIMS NOTHING.
+    it('checking is non-actionable and honest: mic-checking, disabled, no "ready" claim, no Start or Download control', () => {
+        expect(micControlFor(CHECKING_STATUS)).toBeNull();
+        const { onStart, onDownloadModel } = renderIn(CHECKING_STATUS);
+        const control = screen.getByTestId(CHECKING_CONTROL);
+        expect(control).toBeDisabled();
+        for (const other of ['mic-start', 'mic-download', 'mic-retry']) expect(screen.queryByTestId(other)).not.toBeInTheDocument();
+        expect(screen.getByTestId('mic-status-row')).toHaveTextContent('Checking private transcription…');
+        expect(screen.getByTestId('mic-card')).not.toHaveTextContent('Mic ready on this device');
+        fireEvent.click(control);
+        expect(onStart).not.toHaveBeenCalled();
+        expect(onDownloadModel).not.toHaveBeenCalled();
+    });
+
+    it('checking never masks a start-gate reason: an unresolved session still says why', () => {
+        render(<MicCard {...baseProps} onStart={vi.fn()} privateModelStatus={CHECKING_STATUS}
+            disabled blockedReason="Your last session is still finishing." />);
+        expect(screen.getByTestId('mic-status-row')).toHaveTextContent('Finishing your last session');
+        expect(screen.getByTestId('mic-card')).toHaveTextContent('Your last session is still finishing.');
+        expect(screen.getByTestId(CHECKING_CONTROL)).toBeDisabled();
+    });
+
+    it('availability-unknown discloses the download as conditional, not as certain', () => {
+        renderIn('availability-unknown');
+        expect(screen.getByTestId('mic-download')).toBeEnabled();
+        expect(screen.getByTestId('mic-card')).toHaveTextContent('If the model isn’t on this device yet, it downloads once, then recording starts automatically');
+        expect(screen.getByTestId('mic-card')).not.toHaveTextContent('Mic ready on this device');
+        expect(screen.getByTestId('mic-card')).not.toHaveTextContent('One-time download needed');
     });
 
     it('every mapped status is reachable and the map has no entry the component cannot render', () => {

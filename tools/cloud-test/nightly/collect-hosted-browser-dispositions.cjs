@@ -5,11 +5,21 @@ const {DISPATCHES} = require('./regression-sequence.cjs');
 const {cleanupProven} = require('./leg-proof.cjs');
 const {BLOCKED_CLAIMS, BLOCKED_PHASE_LEGS, RECONNECT_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
 const {REQUIRED_PRODUCT_IDS} = require('./coaching-row-allowlist.cjs');
+const {TELEMETRY_REFUSALS, READBACK_CAUSES} = require('./telemetry-refusals.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
 const run = /^[1-9]\d{0,15}$/;
 const TELEMETRY = Object.freeze(['verified', 'not-declared', 'unverified']);
 const REOPEN_FIELDS = Object.freeze(['listed', 'detailShown', 'reloadShown', 'reopenedMatchesSaved', 'reloadedMatchesSaved']);
+
+/** J5.c's two checks that only the same run's disposable stack can exercise (hosted-nightly-report-cli.cjs judges them). */
+const J5C_ISOLATED_ROWS = Object.freeze(['late-retry-save-saves-once', 'never-return-take-keeps-nothing-past-its-keep']);
+/** The live run must itself show every other required row as PASS, and neither isolated row in any state: a missing, failing or contradictory one refuses. */
+const J5C_LIVE_ROWS = Object.freeze(Object.fromEntries(REQUIRED_PRODUCT_IDS.get('abandon-and-two-tabs-close-tab')
+    .filter(id => !J5C_ISOLATED_ROWS.includes(id)).map(id => [id, 'PASS'])));
+/** True only when the disposition's own diagnostics name exactly those two rows as held and nothing else as not passing. */
+const heldOnlyForIsolatedRows = (parsed) => isDeepStrictEqual(parsed.diagnostics, {byOwner:{'J5.c':{
+    notPassing:J5C_ISOLATED_ROWS.map(id => ({id, verdict:'HOLD'})), truncated:0}}, unlisted:0});
 
 /** Read-only, partial report. The caller must fetch each artifact from the exact GitHub run attempt. */
 function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, servedSha, artifacts} = {}) {
@@ -74,7 +84,16 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
         const evaluated = own !== null && typeof own === 'object' && !Array.isArray(own) &&
             Object.entries(own).every(([k, v]) => allowed.includes(k) && (v === 'PASS' || v === 'FAIL'))
             ? Object.fromEntries(Object.entries(own)) : {};
-        rows.push({id, executed:true, cleanup, rows:evaluated, ...(reopen ? {reopen} : {}), product:productFail?'FAIL':productPass?'PASS':'HOLD',
+        const isolatedOnly = id === 'J5.c' && cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'HOLD'})
+            && isDeepStrictEqual(parsed.product, {[id]:'HOLD'}) && witnessed && heldOnlyForIsolatedRows(parsed)
+            && isDeepStrictEqual(own, J5C_LIVE_ROWS);
+        // PO 2026-12-22 (evidence only): which readback check refused, as the job's own closed labels; only beside an
+        // unverified readback, and never read by any outcome here or in the report.
+        const refusal = !pass && telemetry !== 'verified' && TELEMETRY_REFUSALS.includes(parsed.telemetryRefusal)
+            ? {telemetryRefusal:parsed.telemetryRefusal, ...(parsed.telemetryRefusal === 'readback-not-qualified'
+                && READBACK_CAUSES.includes(parsed.telemetryReadbackCause) ? {telemetryReadbackCause:parsed.telemetryReadbackCause} : {})}
+            : {};
+        rows.push({id, executed:true, cleanup, rows:evaluated, ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), ...refusal, product:productFail?'FAIL':productPass?'PASS':'HOLD',
             telemetry:pass ? 'verified' : telemetry === 'verified' ? 'unverified' : telemetry,
             outcome:fail?'FAIL':pass?'PASS':'HOLD',
             reason: fail ? 'browser-assertion-failed' : pass ? 'scored-settled-receipts'
@@ -83,4 +102,4 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
     return {qualification:'nightly-browser-subset-only', required:rows.length, executed:rows.filter(r=>r.executed).length,
         countsAsFullRun:false, rows};
 }
-module.exports = {collectHostedBrowserDispositions};
+module.exports = {J5C_ISOLATED_ROWS, collectHostedBrowserDispositions};

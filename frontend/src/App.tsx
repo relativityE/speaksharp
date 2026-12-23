@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigationType } from 'react-router-dom';
 import { Toaster } from '@/components/ui/sonner';
 import { useCheckoutNotifications } from '@/hooks/useCheckoutNotifications';
 import Navigation from './components/Navigation';
@@ -29,6 +29,8 @@ import type { TranscriptionState, TranscriptionEvent } from './services/transcri
 import { setAppVisibleReady } from '@/lib/forensicAnchors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { speechRuntimeController } from '@/services/SpeechRuntimeController';
+import { currentTakeLeaseId, waitForTakeLeaseRelease } from '@/services/recordingLease';
+import { stopPathState } from '@/services/signOutTakeSettlement';
 import { areInternalRoutesEnabled } from '@/config/internalRoutes';
 import logger from '@/lib/logger';
 import { useRouteExitIntentRetirement } from '@/hooks/useRouteExitIntentRetirement';
@@ -139,6 +141,20 @@ const PageLoader = () => (
   </div>
 );
 
+interface ExitIntent { search: string; hash: string; savedBefore: string | null }
+
+/** The one URL change a pending exit survives: the page noting the take THIS Stop just saved (`?review=<its id>`), nothing else. */
+const notesThisSave = (intent: ExitIntent, location: { search: string; hash: string }): boolean => {
+  const saved = useSessionStore.getState().completedSessionId;
+  if (saved === null || saved === intent.savedBefore || location.hash !== intent.hash) return false;
+  const was = new URLSearchParams(intent.search);
+  const now = new URLSearchParams(location.search);
+  if (now.get('review') !== saved) return false;
+  was.delete('review');
+  now.delete('review');
+  return now.toString() === was.toString();
+};
+
 const App: React.FC = () => {
   const location = useLocation();
   const isListening = useSessionStore(state => state.isListening);
@@ -207,8 +223,25 @@ const App: React.FC = () => {
     };
   }, [isListening]);
 
+  // J5.b: ONE exit intent at a time, bound to the destination the person confirmed. It is dropped, and never navigates or
+  // reports, once the route or the account changes, the app unmounts or a newer recording takes over.
+  const { user } = useAuthProvider();
+  const accountId = user?.id ?? null;
+  const exitIntentRef = React.useRef<ExitIntent | null>(null);
+  const [leaving, setLeaving] = React.useState(false);
+  const navigationType = useNavigationType();
+  const dropExitIntent = React.useCallback(() => {
+    exitIntentRef.current = null;
+    setLeaving(false);
+  }, []);
+  useEffect(() => dropExitIntent, [location.pathname, accountId, dropExitIntent]);
   useEffect(() => {
-    if (!isListening || !isSessionRoute) return;
+    const intent = exitIntentRef.current;
+    if (intent && !(navigationType === 'REPLACE' && notesThisSave(intent, location))) dropExitIntent();
+  }, [location, navigationType, dropExitIntent]);
+
+  useEffect(() => {
+    if ((!isListening && !leaving) || !isSessionRoute) return;
 
     const handleDocumentClick = (event: MouseEvent) => {
       if (
@@ -230,25 +263,43 @@ const App: React.FC = () => {
 
       event.preventDefault();
       event.stopPropagation();
+      if (exitIntentRef.current !== null) return; // already leaving: the first confirmed destination stands
 
       const shouldLeave = window.confirm(
         'A recording is still active. Stop and save this session before leaving?'
       );
       if (!shouldLeave) return;
 
+      const intent: ExitIntent = {
+        search: location.search, hash: location.hash, savedBefore: useSessionStore.getState().completedSessionId,
+      };
+      const leavingLease = currentTakeLeaseId();
+      const endIntent = () => {
+        if (exitIntentRef.current !== intent) return false;
+        dropExitIntent();
+        const lease = currentTakeLeaseId();
+        return lease === null || lease === leavingLease; // a newer recording's lease: this exit is no longer the person's
+      };
+      exitIntentRef.current = intent;
+      setLeaving(true);
+
       void speechRuntimeController.stopRecording()
+        // The next page is refused ("open elsewhere") until the server knows this recording has ended.
+        .then(() => waitForTakeLeaseRelease())
         .then(() => {
+          if (!endIntent() || stopPathState() === 'live') return; // never leave while any recording is live or starting
           window.location.assign(nextUrl.href);
         })
         .catch((error) => {
           logger.error({ error }, '[App] Failed to stop recording before route exit');
+          if (!endIntent()) return;
           window.alert('We could not stop and save the recording yet. Please stop the session before leaving.');
         });
     };
 
     document.addEventListener('click', handleDocumentClick, true);
     return () => document.removeEventListener('click', handleDocumentClick, true);
-  }, [isListening, isSessionRoute]);
+  }, [isListening, isSessionRoute, leaving, location.search, location.hash, dropExitIntent]);
 
   // --- E2E AUTHORITATIVE SIGNALING ---
 

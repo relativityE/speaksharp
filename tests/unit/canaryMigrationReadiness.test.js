@@ -1,4 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { READINESS_CONTRACT_SHA256 } from '../../scripts/canary-observe-readiness.mjs';
 import {
   evaluateCanaryMigrationReadiness,
   REQUIRED_APPLIED_MIGRATIONS,
@@ -31,8 +33,21 @@ describe('canary migration readiness (full ordered staged set, not just 41500)',
     // new entry shows up here as an intentional change rather than a literal to be quietly edited.
     expect(REQUIRED_APPLIED_MIGRATIONS).toEqual([
       '20260812002000',
-      ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged' && !m.runtimeReadinessObserver).map((m) => m.version),
+      ...EXACT_MIGRATION_ALLOWLIST.filter((m) => m.classification === 'staged' && !m.runtimeReadinessObserver
+        && !m.outsideCanaryPrerequisites).map((m) => m.version),
     ]);
+    // The canary compares this set with the one fixed in the newest migration that defines the production view. Any
+    // difference HOLDs every canary, so a new staged entry needs a view refresh or an explicit, reviewed exclusion.
+    const directory = 'backend/supabase/migrations/';
+    const view = readdirSync(directory).filter((name) => name.endsWith('.sql')).sort()
+      .map((name) => readFileSync(directory + name, 'utf8'))
+      .filter((sql) => /create or replace view public\.canary_runtime_readiness_v1\b/i.test(sql)).at(-1);
+    const required = [...view.match(/unnest\(array\[([^\]]+)\]/)[1].matchAll(/'(\d{14})'/g)].map((match) => match[1]);
+    expect([...REQUIRED_APPLIED_MIGRATIONS].sort()).toEqual(required.sort());
+    expect(READINESS_CONTRACT_SHA256).toBe(view.match(/select '([0-9a-f]{64})'::text as contract_sha256/)[1]);
+    // Exactly the paired refused-save apply and never-billed deletion are excluded; each has its own exact read-only postflight.
+    expect(EXACT_MIGRATION_ALLOWLIST.filter((m) => m.outsideCanaryPrerequisites).map((m) => m.version))
+      .toEqual(['20261219210000', '20261219235500', '20261222160000', '20261223020000']);
     // The staged set still leads with the pre-activation ordering, and #1306 Stage B now joins it.
     expect(REQUIRED_APPLIED_MIGRATIONS).toContain('20260819120000');
     expect(REQUIRED_APPLIED_MIGRATIONS).toContain('20260829120000');

@@ -2,14 +2,17 @@
  * J1.f and J7.d on the DISPOSABLE billing local stack (protected billing-local-stack-journey, journey `account_deletion`): a real
  * person's deletion, end to end, from each entry point, on its own fresh account.
  *   J1.f: an account whose trial already ended meets the payment wall and opens "Delete account" there.
- *   J7.d: an account on an open trial opens "Delete account" from the Account page.
+ *   J7.d: an account on an open trial opens "Delete account" from the Account page. After the deletion is verified, the same
+ *         address signs up again (Sam's re-signup check): the new account keeps the original trial's exact start and expiry,
+ *         owns and inherits no session, the old password is refused and the new one accepted (reuseCheck / reuseVerdict).
  * Each: request the emailed verification link → open it from the stack's own Mailpit → confirm → (readiness, then completion when
  * the request is pending) → the page's terminal message. Then, READ-ONLY and before anything else: the closure attempt's phase,
  * whether the Auth user still exists, the shipped residue check (verify_account_closure_residue), every record type still tied
  * to the user judged against the product's retention notice (RETENTION_POLICY), and a real sign-in attempt with the account's
  * own password, which must be refused. Only after those reads may
  * the fallback cleanup run, and a leg that needed it is recorded as such: it never earns a deletion pass (deletionReceipt.mjs).
- * Deletion is enabled only on this stack, by the run's own disposable grant (accountDeletionLocalStack.mjs); never production.
+ * Deletion is enabled only on this stack: the run's own owner proposal, confirmed by this stack's served worker with payments off
+ * (accountDeletionLocalStack.mjs); never production, never a configuration or coverage write by the test.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -21,8 +24,8 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
-import { ENTRY_ROUTE, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type SignInOutcome } from './accountDeletionJourney';
-import { closurePhaseSql, coverageSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
+import { ENTRY_ROUTE, authPresence, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, reuseVerdict, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type ReuseFacts, type ReuseVerdict, type SignInOutcome } from './accountDeletionJourney';
+import { closurePhaseSql, liveCompletionSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
 
 const APP = process.env.BILLING_SANDBOX_APP_URL ?? '';
 const API = process.env.BILLING_SANDBOX_SUPABASE_URL ?? '';
@@ -111,14 +114,15 @@ async function captureFinalPage(page: Page, leg: DeletionLeg, account: { email: 
 }
 
 /**
- * SEEDED, this stack only: the request-scoped completion coverage for this run-owned user's pending request
- * (accountDeletionLocalStack.mjs coverageSql). In production that row is operator evidence; without it the status reader says
- * `coverage_unverified` and the page never offers completion. Exactly one row, or the leg fails.
+ * READ-ONLY: whether general completion is live for THIS stack's served worker scope (ACCOUNT_DELETION_COMPLETION_SCOPE, written
+ * by the workflow from the run's own grant), decided by the same predicate admission uses. It is live only after the served
+ * worker confirmed the owner's proposal; the journey never writes configuration or coverage (the page's acknowledged status
+ * request writes this request's coverage itself).
  */
-function seedCoverage(uid: string) {
-    const out = execFileSync('psql', [localDbUrl(process.env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', coverageSql(uid)],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
-    if (out.trim().split('\n').filter(Boolean).length !== 1) throw new Error('disposable completion coverage: expected exactly one pending request');
+function completionLive(): string {
+    const out = execFileSync('psql', [localDbUrl(process.env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c',
+        liveCompletionSql(process.env.ACCOUNT_DELETION_COMPLETION_SCOPE ?? '')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+    return out.trim();
 }
 
 /**
@@ -191,16 +195,13 @@ async function openExistingTab(admin: SupabaseClient, account: Awaited<ReturnTyp
 }
 
 /** Confirm on the verified page, then (if pending) complete through readiness, and return the page's terminal message. */
-async function confirmAndComplete(page: Page, uid: string) {
+async function confirmAndComplete(page: Page) {
     await page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check();
     await page.getByRole('button', { name: 'Permanently delete my account' }).click();
     const deadline = Date.now() + 180_000;
     let lastStatusCheck = -Infinity;
-    let covered = false;
     while (Date.now() < deadline) {
         const terminal = terminalMessage(await statusTexts(page));
-        // Once the confirmation is pending (the request now exists), and before the first status check asks for readiness.
-        if (terminal === 'pending' && !covered) { seedCoverage(uid); covered = true; }
         const complete = page.getByRole('button', { name: 'Complete permanent account deletion' });
         const check = page.getByRole('button', { name: 'Check deletion status' });
         const step = deletionLoopStep({ terminal, completeVisible: await complete.isVisible().catch(() => false),
@@ -249,6 +250,9 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     let beforeReplayExpiry: RetainedData | null = null;
     let verifyExistingTab: Awaited<ReturnType<typeof openExistingTab>> | undefined;
     let oldAccess = { readDenied: false, recordingDenied: false };
+    // J7.d: the original trial, read before anything can change it (the real signup trigger wrote it; nothing is seeded).
+    const trialBefore = leg === 'J7.d' ? await readTrial(admin, account.uid) : null;
+    let reuse: ReuseVerdict | null = null;
     try {
         verifyExistingTab = await openExistingTab(admin, account);
         if (leg === 'J1.f') {
@@ -282,7 +286,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
         // Sample the page once a second while the deletion completes (fixed labels; recordState keeps changes only).
         const ticker = setInterval(() => { sampler.tick(); }, 1_000);
-        try { facts.terminal = await confirmAndComplete(page, account.uid); } finally { clearInterval(ticker); }
+        try { facts.terminal = await confirmAndComplete(page); } finally { clearInterval(ticker); }
     } finally {
         // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
         await captureFinalPage(page, leg, account, sampler).catch(() => undefined);
@@ -290,7 +294,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         // READ-ONLY, before any cleanup: the attempt's phase, the Auth user, and the shipped residue check.
         facts.closurePhase = readClosurePhase(account.uid);
         const user = await admin.auth.admin.getUserById(account.uid);
-        facts.authUser = user.data?.user ? 'present' : (user.error && !/not.?found/i.test(user.error.message ?? '')) ? 'unread' : 'absent';
+        facts.authUser = authPresence(user);
         const residue = await admin.rpc('verify_account_closure_residue', { p_user_id: account.uid, p_email: account.email });
         facts.residueClear = residue.error ? null : residue.data === true;
         // Both sides of the retention promise: only what the policy allows remains, then (last, so an accepted sign-in's own
@@ -303,11 +307,18 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
             beforeReplayExpiry = facts.retainedData;
             facts.retainedData = expireDisposableReplay(account.uid, account.email);
         }
+        // J7.d, only after a verified deletion and after every read above: the same address signs up again.
+        if (leg === 'J7.d' && facts.authUser === 'absent' && facts.terminal === 'deleted')
+            reuse = await reuseCheck(admin, account, trialBefore).catch(() => ({ verdict: 'HOLD' as const, reasons: ['resignup_check_threw'], signupPath: 'none' as const }));
+        // Part of the leg's own score (deletionReceipt.mjs), not only this spec's floor.
+        if (leg === 'J7.d') facts.reuse = reuse;
         // Only now: the fallback, recorded, never a pass.
         if (facts.authUser !== 'absent') {
             try {
                 await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: account.uid, createdEmail: account.email, runOwnedPrefix: 'rwt-journey-' });
-                facts.fallbackCleanup = (await admin.auth.admin.getUserById(account.uid)).data?.user ? 'ran_residue' : 'ran_deleted';
+                // A failed read is never absence: only Auth's own "no such user" is `ran_deleted`.
+                const after = authPresence(await admin.auth.admin.getUserById(account.uid));
+                facts.fallbackCleanup = after === 'absent' ? 'ran_deleted' : after === 'present' ? 'ran_residue' : 'ran_failed';
             } catch { facts.fallbackCleanup = 'ran_failed'; }
         }
         const scorer = legScorerFile(scorerAccount(facts, sha256(account.uid)), { release: RELEASE, stackRun: STACK_RUN });
@@ -321,6 +332,8 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         // Each leg's own scorer record, on disk: the combined receipt is rebuilt from these even after a worker restart.
         if (scorerLeaks.length === 0) writeFileSync(join(OUT, `${leg === 'J1.f' ? 'j1f' : 'j7d'}-deletion-scorer.json`), scorerText, { mode: 0o600 });
         await test.info().attach('account-deletion-leg.json', { body: leaks.length === 0 ? text : '{"refused":"receipt_leak"}', contentType: 'application/json' });
+        // Fixed words only (verdict and reason codes): never a timestamp, address or id.
+        if (reuse) await test.info().attach('account-reuse-check.json', { body: JSON.stringify(reuse), contentType: 'application/json' });
         expect([...leaks, ...scorerLeaks], 'the receipts carry no address, id, secret, token or link').toEqual([]);
     }
     // Both real entry points use these same post-completion proofs. Do not
@@ -335,7 +348,59 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         expect(beforeReplayExpiry.records.find((r) => r.type === 'public.account_completion_coverage.user_id')?.count ?? 0,
             'consumed coverage is already removed before expiry').toBe(0);
     }
-    return facts;
+    return { facts, reuse };
+}
+
+/** The account's own trial, from its profile row (written by the real signup trigger); null when unreadable. Never logged. */
+async function readTrial(admin: SupabaseClient, uid: string): Promise<{ startedAtMs: number; expiresAtMs: number } | null> {
+    const { data, error } = await admin.from('user_profiles').select('trial_started_at,trial_expires_at').eq('id', uid).maybeSingle();
+    if (error || !data) return null;
+    const startedAtMs = Date.parse(String(data.trial_started_at ?? ''));
+    const expiresAtMs = Date.parse(String(data.trial_expires_at ?? ''));
+    return Number.isFinite(startedAtMs) && Number.isFinite(expiresAtMs) ? { startedAtMs, expiresAtMs } : null;
+}
+
+/** Session rows (coaching lives on them) owned by `uid`; null when unread. */
+async function sessionRows(admin: SupabaseClient, uid: string): Promise<number | null> {
+    const { count, error } = await admin.from('sessions').select('id', { count: 'exact', head: true }).eq('user_id', uid);
+    return error || typeof count !== 'number' ? null : count;
+}
+
+/**
+ * J7.d (Sam's re-signup check): after a verified deletion the same address signs up again. The new account must keep the
+ * original trial's exact start and expiry (the trial is not restarted), own no session and inherit none, the old password must
+ * be refused and the new one accepted. The re-signup account is cleaned up here and verified absent. Nothing is seeded.
+ */
+async function reuseCheck(admin: SupabaseClient, account: Awaited<ReturnType<typeof freshAccount>>,
+    before: ReuseFacts['before']): Promise<ReuseVerdict> {
+    const facts: ReuseFacts = { before, after: null, newUserId: 'none', oldSessions: null, newSessions: null,
+        oldPasswordSignIn: 'unread', newPasswordSignIn: 'unread', cleanup: 'not_run', signupPath: 'none' };
+    const password = randomBytes(18).toString('base64url');
+    let newUid: string | null = null;
+    try {
+        const { data, error } = await admin.auth.admin.createUser({ email: account.email, password, email_confirm: true });
+        newUid = !error && data.user?.id ? data.user.id : null;
+        // The service key's createUser: fires the real signup trigger, but is not the person's own signup form.
+        if (newUid) facts.signupPath = 'admin_create';
+        facts.newUserId = newUid === null ? 'none' : newUid === account.uid ? 'same' : 'distinct';
+        if (newUid && newUid !== account.uid) {
+            facts.after = await readTrial(admin, newUid);
+            facts.oldSessions = await sessionRows(admin, account.uid);
+            facts.newSessions = await sessionRows(admin, newUid);
+            facts.oldPasswordSignIn = await signInAfterDeletion(account.email, account.password);
+            facts.newPasswordSignIn = await signInAfterDeletion(account.email, password);
+        }
+    } finally {
+        if (newUid && newUid !== account.uid) {
+            try {
+                await cleanupRunOwnedAccount({ admin: admin as never, capturedUid: newUid, createdEmail: account.email, runOwnedPrefix: 'rwt-journey-' });
+                // A failed read is never absence: only Auth's own "no such user" is `deleted`.
+                const after = authPresence(await admin.auth.admin.getUserById(newUid));
+                facts.cleanup = after === 'absent' ? 'deleted' : after === 'present' ? 'residue' : 'unread';
+            } catch { facts.cleanup = 'failed'; }
+        }
+    }
+    return reuseVerdict(facts);
 }
 
 // Each route runs on its own (Sam on run 45407419238): no serial mode, so a failure in J1.f never skips J7.d. One worker, in
@@ -356,7 +421,9 @@ test.afterAll(() => {
 for (const leg of ['J1.f', 'J7.d'] as const) {
     test(`billing account_deletion: ${leg} deletes its own account from ${ENTRY_ROUTE[leg] === 'trial_wall' ? 'the trial wall' : 'the Account page'}, leaving no residue`, async ({ browser }) => {
         test.setTimeout(420_000);
-        const facts = await runLeg(leg, browser);
+        // Deletion must already be live on this stack, by the served worker's confirmation of the owner's proposal; never by the test.
+        expect(completionLive(), 'general completion is live for this stack\'s served worker scope').toBe('live');
+        const { facts, reuse } = await runLeg(leg, browser);
         // The spec's own floor; the authoritative scoring (with teardown and destruction proof) is deletionReceipt.mjs.
         // A retained-data GAP is reported by type (a code/policy disagreement), never hidden: it fails this floor as itself.
         expect({ entry: facts.entryReached, requested: facts.verificationRequested, link: facts.verificationLinkFound, terminal: facts.terminal,
@@ -364,5 +431,8 @@ for (const leg of ['J1.f', 'J7.d'] as const) {
             retained: facts.retainedData?.verdict ?? 'UNREAD', retainedGaps: retainedGaps(facts.retainedData), fallback: facts.fallbackCleanup })
             .toEqual({ entry: true, requested: true, link: true, terminal: 'deleted', phase: 'completed', authUser: 'absent', residueClear: true,
                 signIn: 'refused', retained: 'PASS', retainedGaps: [], fallback: 'not_run' });
+        // J7.d (Sam's re-signup check): the deleted account cannot restart its trial or reach its old sessions or login.
+        if (leg === 'J7.d') expect(reuse, 'J7.d re-signup keeps the original trial, inherits nothing, and refuses the old login')
+            .toEqual({ verdict: 'PASS', reasons: [], signupPath: 'admin_create' });
     });
 }

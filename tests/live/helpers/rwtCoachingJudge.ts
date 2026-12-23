@@ -218,8 +218,15 @@ export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
             if (observed.state === 'expired') promptInputsStatus = 'expired';
             if (observed.state === 'available') {
                 promptInputs = { transcript: observed.saved.transcript, metrics: observed.saved.metrics, promptContext: observed.saved.promptContext };
-                recomputed = recomputeCoachingPromptSha256({ sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never);
-                promptInputsStatus = recomputed !== null && recomputed === take.provenance?.promptSha256 ? 'exact' : 'unverified';
+                const readback = { sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never;
+                // The deployed receipt must identify the exact prompt, not merely a supported format. The historical
+                // and aligned contracts are independently pinned; neither a missing nor a mismatched digest can pass.
+                const legacy = recomputeCoachingPromptSha256(readback, 'legacy');
+                const aligned = recomputeCoachingPromptSha256(readback, 'aligned');
+                const expected = take.provenance?.promptSha256;
+                const matching = [legacy, aligned].filter(hash => hash !== null && hash === expected);
+                recomputed = matching.length === 1 ? matching[0] ?? null : aligned ?? legacy;
+                promptInputsStatus = matching.length === 1 ? 'exact' : 'unverified';
             }
         }
         let preGuard: ReviewEvidence['preGuard'] = null;
@@ -599,6 +606,8 @@ export async function focusCoachingJudgeRows(args: {
 export interface CoachingReviewRecord {
     suite: string;
     release: string;
+    /** The GitHub run and attempt that captured this take (null outside Actions). Written at capture, never inferred later. */
+    run: string | null;
     fixture: string;
     points: readonly string[];
     statuses: readonly (string | null)[];
@@ -658,7 +667,7 @@ export function coachingReviewRecord(args: {
     const qs = Array.isArray(args.questions) ? args.questions : [];
     const at = (i: number, k: keyof NliScore) => (args.scores && args.scores[i] && typeof args.scores[i][k] === 'number' ? Math.round(args.scores[i][k] * 1000) / 1000 : null);
     return {
-        suite: args.suite, release: args.release, fixture: args.fixture,
+        suite: args.suite, release: args.release, run: evidenceRunId(), fixture: args.fixture,
         points: args.input.labels, statuses: args.input.statuses, transcript: args.input.transcript,
         transcriptStatus: args.input.transcriptStatus ?? null,
         phrases: { well: args.input.well, next: args.input.next },
@@ -679,12 +688,19 @@ export type ReviewWriteStatus = 'written' | 'dir_unset' | 'write_failed';
  * content-free line (Sam on 343a8696: a missing or failed write is visible, separately from acceptance).
  */
 export function writeCoachingReview(dir: string | undefined, record: CoachingReviewRecord, write: (file: string, text: string) => void,
-    log: (line: string) => void = (line) => console.log(line)): { file: string | null; status: ReviewWriteStatus } {
+    log: (line: string) => void = (line) => console.log(line), receiptMeta?: Record<string, unknown>): { file: string | null; status: ReviewWriteStatus } {
+    const text = `${JSON.stringify(record, null, 2)}\n`;
     const result = ((): { file: string | null; status: ReviewWriteStatus } => {
         if (!dir || !dir.trim()) return { file: null, status: 'dir_unset' };
         const file = resolve(dir, `${record.suite}.coaching-review.json`);
-        try { write(file, `${JSON.stringify(record, null, 2)}\n`); return { file, status: 'written' }; } catch { return { file: null, status: 'write_failed' }; }
+        try { write(file, text); return { file, status: 'written' }; } catch { return { file: null, status: 'write_failed' }; }
     })();
+    // The take's own receipt names the exact packet bytes and run, so a packet of another take can never be paired with it. Every
+    // write replaces the digest; a failed write clears it.
+    if (receiptMeta) {
+        receiptMeta.coachingPacketRun = record.run;
+        receiptMeta.coachingPacketSha256 = result.status === 'written' ? createHash('sha256').update(text, 'utf8').digest('hex') : null;
+    }
     try { log(`[coaching-review] ${record.suite} judgement=${record.judgement} write=${result.status}`); } catch { /* logging never changes a verdict */ }
     return result;
 }

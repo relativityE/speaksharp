@@ -55,11 +55,14 @@ const FIXTURES = (JSON.parse(readFileSync(
 )) as { fixtures: Record<string, { sha256: string; kind: string }> }).fixtures;
 
 /**
- * J3.b (#2039): the Practice-again take of `focus_points_partial_tts` plays its own pinned repeat recording. That is the only
- * pair whose takes may name different fixtures; every other first and repeat take must name the same fixture.
+ * The Practice-again take of these first fixtures plays its own pinned repeat recording: J3.b (#2039) for
+ * `focus_points_partial_tts`, J1 (#2262) for `open_mic_tts`. These are the only pairs whose takes may name different
+ * fixtures; every other first and repeat take must name the same fixture.
  */
 export const RWT_REPEAT_FIXTURE_FOR: Readonly<Record<string, string>> = Object.freeze({
   focus_points_partial_tts: 'focus_points_partial_repeat_tts',
+  // PO 2026-12-22 (J1.b pace proof): J1's repeat C now plays the ~0.85x slower copy of the filler-free repeat.
+  open_mic_tts: 'open_mic_repeat_slow_tts',
 });
 /** The fixture the repeat take must name: the first take's own, or its pinned repeat recording. */
 export function expectedRepeatFixtureName(firstFixtureName: string): string {
@@ -327,9 +330,124 @@ function promptClockText(seconds: number): string {
   return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, '0')}`;
 }
 
+const FILLER_KEYS = new Set(['um', 'uh', 'ah', 'like', 'you_know', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
+const metricIn = (value: unknown, low: number, high: number): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high;
+const integerMetricIn = (value: unknown, low: number, high: number): value is number =>
+  metricIn(value, low, high) && Number.isSafeInteger(value);
+const asMetricRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: unknown): number | null {
+  if (!metricIn(duration, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)) return null;
+  const entries = asMetricRecord(counts === null ? legacy : counts);
+  if (!entries) return null;
+  const intMax = 2_147_483_647;
+  let total = 0;
+  if (counts !== null) {
+    // Even an empty or malformed current map takes precedence over legacy evidence.
+    for (const [key, count] of Object.entries(entries)) {
+      if (!FILLER_KEYS.has(key) || !integerMetricIn(count, 0, 1_000_000)) return null;
+      total += count;
+    }
+  } else {
+    // Match record_progress_evaluation: a numeric legacy total is authoritative.
+    // Otherwise every non-total sibling must be a well-formed count; no partial sum.
+    const aggregate = asMetricRecord(entries.total);
+    if (aggregate && Object.prototype.hasOwnProperty.call(aggregate, 'count') && typeof aggregate.count === 'number') {
+      total = aggregate.count;
+    } else {
+      for (const [key, value] of Object.entries(entries)) {
+        if (key === 'total') continue;
+        const entry = asMetricRecord(value);
+        if (!entry || !Object.prototype.hasOwnProperty.call(entry, 'count') ||
+          !integerMetricIn(entry.count, 0, intMax)) return null;
+        total += entry.count;
+        if (total > intMax) return null;
+      }
+    }
+  }
+  // No claim of a measured zero without completeness, on either path.
+  if (!integerMetricIn(total, 1, intMax)) return null;
+  const rate = 60 * total / duration;
+  return Number.isFinite(rate) ? rate : null;
+}
+
+type CoachingPromptFormat = 'legacy' | 'aligned';
+
+/** The independently pinned legacy template differs from the reviewed neutral format by exactly this output field.
+ * Do not read either a candidate checkout or a second unregistered fixture at runtime. A malformed legacy fixture fails closed.
+ */
+const LEGACY_VERSION_LINE = '        "version": "gemini_coaching_v1",\n';
+function readAlignedCoachingContract(): { promptTemplate: string } {
+  const pieces = coachingContract.promptTemplate.split(LEGACY_VERSION_LINE);
+  if (pieces.length !== 2) throw new Error('unreviewed coaching prompt template');
+  return { promptTemplate: pieces.join('') };
+}
+
+/** Independently reconstruct the current pace cue from the saved synthetic take and closed word evidence. */
+function alignedCurrentPaceAction(metrics: Record<string, JsonValue>): string {
+  const action = asMetricRecord(metrics.next_action_signal);
+  const wpm = metrics.wpm;
+  if (!action || Object.keys(action).sort().join(',') !== 'actionCode,comparator,metric,reasonCode,templateVersion,value'
+      || action.templateVersion !== 'rec_v1' || !metricIn(wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+      || metrics.pace_action_words_verified !== true) return '';
+  if (action.metric === 'wpm' && action.value === Math.round(wpm)) {
+    if (wpm > 150 && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
+        && action.comparator === 'above_target') return '- Verified current practice action: slow the pace toward the target range.';
+    if (wpm < 130 && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
+        && action.comparator === 'below_target') return '- Verified current practice action: lift the pace toward the target range.';
+  }
+  if (wpm >= 130 && wpm <= 150 && action.metric === 'none' && action.value === 0
+      && action.reasonCode === 'ON_TRACK' && action.actionCode === 'MAINTAIN' && action.comparator === 'within_target') {
+    return '- Verified current practice action: keep the measured pace in range; this does not establish overall delivery quality.';
+  }
+  return '';
+}
+
+/** Independent renderer of the reviewed three-signal input contract. */
+function alignedDeliverySignals(metrics: Record<string, JsonValue>, originalTranscript: string, isFocus: boolean): string | null {
+  if (!['wpm', 'duration', 'filler_counts', 'pause_metrics', 'next_action_signal', 'pace_action_words_verified'].every(key => Object.prototype.hasOwnProperty.call(metrics, key))
+      || typeof metrics.pace_action_words_verified !== 'boolean') return null;
+  if (metrics.filler_counts === null && !Object.prototype.hasOwnProperty.call(metrics, 'filler_words')) return null;
+  const rate = observedFillersPerMinute(metrics.filler_counts, metrics.filler_words, metrics.duration);
+  const fillers = rate === null ? FILLER_UNAVAILABLE_SIGNAL
+    : `- Detected filler rate (lower bound, fillers/min): ${rate.toFixed(2)}
+      ${FILLER_LOWER_BOUND_RULE}`;
+  const pace = metricIn(metrics.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+    ? `- Words Per Minute (WPM): ${metrics.wpm}` : '- Words Per Minute (WPM): unavailable.';
+  const pause = asMetricRecord(metrics.pause_metrics);
+  const measuredPause = pause && metricIn(metrics.duration, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
+    && metricIn(pause.silencePercentage, 0, 100)
+    && integerMetricIn(pause.transitionPauses, 0, Number.MAX_SAFE_INTEGER)
+    && integerMetricIn(pause.extendedPauses, 0, Number.MAX_SAFE_INTEGER)
+    && pause.transitionPauses + pause.extendedPauses > 0
+    && metricIn(pause.longestPause, Number.MIN_VALUE, metrics.duration);
+  const rhythm = measuredPause
+    ? `- Pause rhythm: ${pause.silencePercentage}% measured silence; ${pause.extendedPauses} extended pauses; longest ${pause.longestPause}s.`
+    : '- Pause rhythm: unavailable; do not infer a pause pattern.';
+  const markers = typeof originalTranscript === 'string'
+    ? (originalTranscript.match(/\[(inaudible|blank_audio|music|applause|laughter|noise|mumbles)\]/gi) ?? []).length
+    : 0;
+  const diagnostic = markers > 0
+    ? '- Some transcript sections were flagged by transcription. Treat those sections as uncertain; this is not a speaking-clarity assessment.'
+    : '';
+  const currentAction = alignedCurrentPaceAction(metrics);
+  const deliveryPriority = isFocus
+    ? '\n      Focus on the saved point evidence; use delivery measurements only where they support the point advice.'
+    : '';
+  return `
+      Delivery signals:
+      ${pace}
+      ${rhythm}
+      ${fillers}${diagnostic ? '\n      ' + diagnostic : ''}${currentAction ? '\n      ' + currentAction : ''}${deliveryPriority}
+    `;
+}
+
 /** Independently reconstruct the exact Edge prompt from a run-owned saved-row and saved-Focus readback. */
 export function recomputeCoachingPromptSha256(
   readback: RwtCoachingTakeEvidence['savedInputReadback'],
+  format: CoachingPromptFormat = 'legacy',
 ): string | null {
   const raw = readback as RwtCoachingTakeEvidence['savedInputReadback'] & Record<string, unknown>;
   if (!promptContextIsComplete(raw.promptContext)) return null;
@@ -341,25 +459,34 @@ export function recomputeCoachingPromptSha256(
     ? `${readback.transcript.slice(0, PROMPT_INPUT_MAX_CHARS)}\n\n[Transcript truncated for coaching request length.]`
     : readback.transcript;
   const metrics = readback.metrics as Record<string, JsonValue>;
-  if (!['wpm', 'filler_counts', 'filler_words', 'next_action_signal'].every((key) => Object.prototype.hasOwnProperty.call(metrics, key))) return null;
-  if (metrics.wpm !== null && (typeof metrics.wpm !== 'number' || !Number.isFinite(metrics.wpm))) return null;
-  const fillerEvidence = metrics.filler_counts ?? metrics.filler_words;
-  const fillers = !hasObservedFillers(fillerEvidence, metrics.filler_counts == null)
-    ? FILLER_UNAVAILABLE_SIGNAL
-    : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}\n      ${FILLER_LOWER_BOUND_RULE}`;
-  const pace = `- Words Per Minute (WPM): ${metrics.wpm ?? 'N/A'}`;
-  let metricsText: string;
-  let focusText = '';
-  if (context.focusContext.kind !== 'focus') {
-    metricsText = `\n      Delivery signals:\n      ${pace}\n      ${fillers}\n    `;
+  let metricsText: string | null;
+  if (format === 'aligned') {
+    metricsText = alignedDeliverySignals(metrics, readback.transcript, context.focusContext.kind === 'focus');
+    if (metricsText === null) return null;
   } else {
-    const metric = metrics.next_action_signal && typeof metrics.next_action_signal === 'object'
-      && !Array.isArray(metrics.next_action_signal)
-      ? (metrics.next_action_signal as Record<string, JsonValue>).metric : undefined;
-    const chosen = metric === 'filler_rate' ? fillers : metric === 'wpm' ? pace : null;
-    metricsText = chosen
-      ? `\n      Delivery signal (the one most actionable for this take):\n      ${chosen}\n    `
-      : '\n      Delivery signals: none material for this take - coach from the Focus Points results.\n    ';
+    if (!['wpm', 'filler_counts', 'filler_words', 'next_action_signal'].every((key) => Object.prototype.hasOwnProperty.call(metrics, key))) return null;
+    if (metrics.wpm !== null && (typeof metrics.wpm !== 'number' || !Number.isFinite(metrics.wpm))) return null;
+    const fillerEvidence = metrics.filler_counts ?? metrics.filler_words;
+    const fillers = !hasObservedFillers(fillerEvidence, metrics.filler_counts == null)
+      ? FILLER_UNAVAILABLE_SIGNAL
+      : `- Detected filler words (lower bound; some may be missed): ${JSON.stringify(fillerEvidence)}\n      ${FILLER_LOWER_BOUND_RULE}`;
+    const pace = `- Words Per Minute (WPM): ${metrics.wpm ?? 'N/A'}`;
+
+    if (context.focusContext.kind !== 'focus') {
+      metricsText = `\n      Delivery signals:\n      ${pace}\n      ${fillers}\n    `;
+    } else {
+      const metric = metrics.next_action_signal && typeof metrics.next_action_signal === 'object'
+        && !Array.isArray(metrics.next_action_signal)
+        ? (metrics.next_action_signal as Record<string, JsonValue>).metric : undefined;
+      const chosen = metric === 'filler_rate' ? fillers : metric === 'wpm' ? pace : null;
+      metricsText = chosen
+        ? `\n      Delivery signal (the one most actionable for this take):\n      ${chosen}\n    `
+        : '\n      Delivery signals: none material for this take - coach from the Focus Points results.\n    ';
+    }
+
+  }
+  let focusText = '';
+  if (context.focusContext.kind === 'focus') {
     const lines = context.focusContext.points.map((point, index) => {
       const at = point.detectedAtSeconds !== null ? ` at ${promptClockText(point.detectedAtSeconds)}` : '';
       const result = point.verdict === 'detected'
@@ -376,18 +503,22 @@ export function recomputeCoachingPromptSha256(
     focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. The app's point checker checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\n${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
   }
   const fullMetricsText = `${metricsText}${focusText}`;
-  const prompt = coachingContract.promptTemplate.replace(
+  const prompt = (format === 'aligned' ? readAlignedCoachingContract() : coachingContract).promptTemplate.replace(
     /\{\{(TRANSCRIPT|METRICS)\}\}/g,
     (_marker, name: string) => name === 'TRANSCRIPT' ? transcript : fullMetricsText,
   );
   return createHash('sha256').update(prompt, 'utf8').digest('hex');
 }
 
-export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string) {
+export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string,
+  requiredFormat: CoachingPromptFormat | 'either' = 'either') {
   const hold = (reason: string) => ({ verdict: 'HOLD' as const, reason });
   const proof = take.promptGenerationReceipt;
-  const computed = recomputeCoachingPromptSha256(take.savedInputReadback);
-  if (!proof || computed === null) return hold('authoritative_prompt_inputs_or_generation_receipt_unavailable');
+  if (!proof) return hold('authoritative_prompt_inputs_or_generation_receipt_unavailable');
+  const formats: CoachingPromptFormat[] = requiredFormat === 'either' ? ['legacy', 'aligned'] : [requiredFormat];
+  const computedHashes = formats.map(format => recomputeCoachingPromptSha256(take.savedInputReadback, format))
+    .filter((hash): hash is string => hash !== null);
+  if (computedHashes.length === 0) return hold('authoritative_prompt_inputs_or_generation_receipt_unavailable');
   let request: Record<string, unknown>;
   let response: Record<string, unknown>;
   try {
@@ -400,6 +531,7 @@ export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, rel
   } catch {
     return hold('generation_receipt_shape_unavailable');
   }
+  const computed = computedHashes.find(hash => hash === response.prompt_sha256) ?? computedHashes[0];
   const expectedSessionBinding = coachingSessionBindingSha256(take.savedInputReadback.userId, take.savedInputReadback.sessionId);
   // A receipt that claims the Auto fallback must prove all of it; one that does not claim it keeps today's exact rules.
   // Edge sends fallback_mode:'auto' on every Auto request, so the claim is a move or a Claude answer for a Gemini
@@ -582,6 +714,23 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
  * exact synthetic transcript/metrics and the exact saved/rendered phrases; callers must write it only
  * to the access-restricted evidence destination, never to logs, PostHog or the public RWT receipt.
  */
+/**
+ * J1.b pace proof (Codex P2 on #2282): ONE captured take's own contract, the same checks the two-take artifact runs on each
+ * take: the saved-pair / take-identity contract (`validateTake`, a throw is FAIL) and its saved-input generation binding.
+ * A row that compares a take's coaching may PASS only when this is PASS for that take.
+ */
+export function coachingTakeContractVerdict(take: RwtCoachingTakeEvidence, releaseSha: string): { verdict: 'PASS' | 'FAIL' | 'HOLD'; reason: string } {
+  try {
+    validateTake(take, releaseSha, 'take');
+  } catch {
+    return { verdict: 'FAIL', reason: 'take-contract-failed' };
+  }
+  const binding = evaluateCoachingPromptBinding(take, releaseSha);
+  if (binding.verdict === 'FAIL') return { verdict: 'FAIL', reason: 'prompt-binding-failed' };
+  if (binding.verdict !== 'PASS') return { verdict: 'HOLD', reason: 'prompt-binding-unproven' };
+  return { verdict: 'PASS', reason: 'take-contract-proven' };
+}
+
 export function buildRwtCoachingEvidenceArtifact(rawInput: RwtCoachingEvidenceInput) {
   const input = exactKeys(rawInput, ['releaseSha', 'firstTake', 'repeatTake'], [], 'evidence input') as unknown as RwtCoachingEvidenceInput;
   exactKeys(input.firstTake, TAKE_KEYS, ['promptGenerationReceipt'], 'firstTake');

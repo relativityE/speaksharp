@@ -150,6 +150,11 @@ export interface SessionOverhaulViewProps {
     /** #1231 R1 — live-updating tail (rendered muted/settling) + post-Stop finalizing banner. */
     interimTranscript?: string;
     isFinalizing?: boolean;
+    /**
+     * Return during save (Sam, Dec 14): why Start waits when nothing on this page holds it — the take the person left is
+     * still saving. Shown on the before-state mic card in place of the Progress gate's notice. Null: no such wait.
+     */
+    startBlockedNotice?: string | null;
     /** #891 — finalize-time estimate (s) for the "Finalizing… ~Ns" countdown in the transcript banner. */
     finalizeEstimateSeconds?: number | null;
     /**
@@ -245,6 +250,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     beforeProgress,
     interimTranscript,
     isFinalizing,
+    startBlockedNotice = null,
     finalizeEstimateSeconds,
     objectivePoints,
     objectiveTopic,
@@ -1050,7 +1056,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     modelLoadingProgress,
                     onDownloadModel,
                     disabled: isButtonDisabled || gateBlocksStart,
-                    blockedReason: gateNotice,
+                    blockedReason: startBlockedNotice ?? gateNotice,
                     starting: startupWaiting,
                 }}
                 transcript={{

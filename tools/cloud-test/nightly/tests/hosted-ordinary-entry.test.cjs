@@ -19,6 +19,7 @@ const hostedEnv = {
     GITHUB_RUN_ATTEMPT:'1', GITHUB_RUN_ID:'501', GITHUB_SHA:sha, PATH:'/usr/bin', LIVE_TEST_EMAIL_DOMAIN:domain,
     SUPABASE_URL:'https://'+readbackContract.host, SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret',
 };
+const { requiredRows } = require('./settled-files.cjs');
 async function fixture(t,id,cleanup='PASS') {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(),'hosted-browser-entry-'));
     t.after(()=>fs.rm(cwd,{recursive:true,force:true}));
@@ -43,7 +44,7 @@ async function fixture(t,id,cleanup='PASS') {
             await fs.writeFile(path.join(dir,suite+'.receipt.json'),JSON.stringify({suite,release:servedSha,meta:{},
                 testStatus:failed?'failed':'passed',rows:[
                     {step:'receipt content-free',verdict:'PASS'},
-                    {step:'product assertion',verdict:failed?'FAIL':'PASS'},
+                    {step:'product assertion',verdict:failed?'FAIL':'PASS'},...requiredRows(suite,['receipt content-free','run-owned cleanup']),
                     {step:'run-owned cleanup',verdict:cleanup},
                 ]}));
             return {code:failed?1:0,drained:true};
@@ -92,4 +93,24 @@ test('hosted J7.b/c: no usable take-witness port means no reservation and no bro
     const j5=await fixture(t,'J5.c');
     assert.equal((await runHostedOrdinary(j5.input)).legs['J5.c'].outcome,'PASS');
     assert.deepEqual(j5.calls,['reserve J5.c','browser J5.c','settle J5.c']);
+});
+
+test('PO 2026-12-22 (evidence only): the settle port\'s closed refusal labels ride beside telemetryVerified:false, and nothing else moves',async t=>{
+    const run=async settled=>{
+        const f=await fixture(t,'J5.c');
+        f.input.ports.settle=async args=>({...args,...settled});
+        return runHostedOrdinary(f.input);
+    };
+    const bare=await run({telemetryVerified:false});
+    const labelled=await run({telemetryVerified:false,telemetryRefusal:'readback-not-qualified',telemetryReadbackCause:'readback-events-missing'});
+    assert.deepEqual([labelled.telemetryRefusal,labelled.telemetryReadbackCause],['readback-not-qualified','readback-events-missing']);
+    const {telemetryRefusal:_r,telemetryReadbackCause:_c,...rest}=labelled;
+    assert.deepEqual(rest,bare);
+    // Unlisted values, a cause beside another refusal, or any label beside a verified readback are never carried.
+    for(const settled of [{telemetryVerified:false,telemetryRefusal:'free text'},{telemetryVerified:false,telemetryRefusal:'binding-empty',telemetryReadbackCause:'readback-events-missing'},
+        {telemetryVerified:true,telemetryRefusal:'binding-empty'}]){
+        const r=await run(settled);
+        assert.equal('telemetryReadbackCause' in r,false,JSON.stringify(settled));
+        if(settled.telemetryRefusal!=='binding-empty'||settled.telemetryVerified)assert.equal('telemetryRefusal' in r,false,JSON.stringify(settled));
+    }
 });

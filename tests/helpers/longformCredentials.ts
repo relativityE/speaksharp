@@ -5,9 +5,30 @@ import { APPROVED_ORIGIN, RWT_ACCOUNT_PREFIX, newDisposableEmail, runOwnedIdenti
 import { HarnessParityTap } from '../live/helpers/rwtHarnessParity';
 import { cleanupRunOwnedAccount, type StoppedTakeProof } from '../live/helpers/runOwnedCleanup';
 import { trialGrantRow } from '../live/helpers/rwtTrialGrant';
+import { PrivateModelReadinessError } from '../live/helpers/benchmark-utils';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from '../live/helpers/rwtPracticeConsent';
 
 type PrivateBenchmarkProof = 'cache' | 'longform';
+const PROOF_STAGES = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-start","warm-recording","warm-stop","warm-readback","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]} as const;
+type PrivateBenchmarkStage = typeof PROOF_STAGES[PrivateBenchmarkProof][number];
+/**
+ * #2262 review items 2–3 (Sam's mapping): explicit HOLD codes a proof body may end in. `setup-*` are the shared readiness
+ * helper's unsettled outcomes; `cold-unproven` is a cold stage with no positive cold witness (no cold CTA or no successful
+ * pinned model weight fetch). A settled model start failure is the FAIL stage `model-start-failed` instead.
+ */
+export const PRIVATE_BENCHMARK_HOLDS = ['setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven'] as const;
+export class PrivateBenchmarkHold extends Error {
+    constructor(readonly code: typeof PRIVATE_BENCHMARK_HOLDS[number]) { super(code); this.name = 'PrivateBenchmarkHold'; }
+}
+/** The fixed message for an error ending the proof body: null when it is not one of the mapped outcomes. */
+export function privateProofStop(proof: PrivateBenchmarkProof, error: unknown): string | null {
+    if (error instanceof PrivateModelReadinessError) {
+        if (error.code === 'model-init-failed') return `FAIL private benchmark: ${proof}/model-start-failed`;
+        return (PRIVATE_BENCHMARK_HOLDS as readonly string[]).includes(error.code) ? `HOLD private benchmark: ${error.code}` : null;
+    }
+    if (error instanceof PrivateBenchmarkHold && (PRIVATE_BENCHMARK_HOLDS as readonly string[]).includes(error.code)) return `HOLD private benchmark: ${error.code}`;
+    return null;
+}
 const SHA = /^[a-f0-9]{40}$/;
 const SAFE_DOMAIN = /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$/;
 
@@ -27,13 +48,31 @@ export function privateBenchmarkRelease(env: NodeJS.ProcessEnv = process.env): s
     return release;
 }
 
-async function requirePrivateBenchmarkSurface(page: Page, release: string): Promise<void> {
-    const valid = await page.evaluate(({ expected, origin }) => {
+const FINAL_SURFACE_HOLDS = ['final-surface-origin', 'final-surface-release', 'final-surface-test-mode', 'final-surface-mock-flag', 'final-surface-unreadable'] as const;
+type FinalSurfaceHold = typeof FINAL_SURFACE_HOLDS[number];
+class PrivateBenchmarkSurfaceHold extends Error {
+    constructor(readonly code: FinalSurfaceHold) { super('HOLD private benchmark: exact production surface not proven'); }
+}
+
+/** Same two-sided guard as before; never moves the page or returns a raw origin, SHA, or flag name. */
+export async function requirePrivateBenchmarkSurface(page: Page, release: string): Promise<void> {
+    const observed = await page.evaluate(({ expected, origin }) => {
         const w = window as typeof window & { __APP_RELEASE__?: string; __APP_RUNTIME_CONFIG__?: { testMode?: boolean } };
-        return location.origin === origin && w.__APP_RELEASE__ === expected && w.__APP_RUNTIME_CONFIG__?.testMode !== true
-            && !Object.keys(w).some(key => /^(?:__E2E|__MOCK|__MSW|__FORCE_TRANSFORMERS_JS__|TEST_MODE)/i.test(key));
-    }, { expected: release, origin: APPROVED_ORIGIN });
-    if (!valid) throw new Error('HOLD private benchmark: exact production surface not proven');
+        if (location.origin !== origin) return 'final-surface-origin';
+        if (w.__APP_RELEASE__ !== expected) return 'final-surface-release';
+        if (w.__APP_RUNTIME_CONFIG__?.testMode === true) return 'final-surface-test-mode';
+        if (Object.keys(w).some(key => /^(?:__E2E|__MOCK|__MSW|__FORCE_TRANSFORMERS_JS__|TEST_MODE)/i.test(key))) return 'final-surface-mock-flag';
+        return 'exact';
+    }, { expected: release, origin: APPROVED_ORIGIN }).catch(() => null);
+    if (observed === 'exact') return;
+    const fixed = FINAL_SURFACE_HOLDS.find(code => code === observed) ?? 'final-surface-unreadable';
+    throw new PrivateBenchmarkSurfaceHold(fixed);
+}
+
+export function privateFinalSurfaceStop(error: unknown): string {
+    const code = error instanceof PrivateBenchmarkSurfaceHold && FINAL_SURFACE_HOLDS.includes(error.code)
+        ? error.code : 'final-surface-unreadable';
+    return `HOLD private benchmark: ${code}`;
 }
 
 export interface PrivateBenchmarkAccount {
@@ -41,6 +80,7 @@ export interface PrivateBenchmarkAccount {
     uid: string;
     release: string;
     assertSurface(): Promise<void>;
+    markStage(stage: PrivateBenchmarkStage): void;
     beforeCapture(): Promise<void>;
     recordCapture(): void;
 }
@@ -65,6 +105,7 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                     { auth: { autoRefreshToken: false, persistSession: false } });
                 const assertSurface = () => requirePrivateBenchmarkSurface(page, release);
                 let stage = 'release';
+                let substage: PrivateBenchmarkStage | 'unknown' = 'unknown';
                 try {
                     await parity.attach(page.context());
                     await page.goto('/auth/signup');
@@ -85,15 +126,19 @@ export const privateBenchmarkTest = test.extend<{ withPrivateBenchmarkAccount: W
                     const consent = await settleFixedConsentOnPractice({ page, ...choice, migrationFiles: readdirSync('backend/supabase/migrations') });
                     const gate = captureConsentGate({ consent, ...choice });
                     stage = proof;
-                    const data = await body({ admin, uid, release, assertSurface, beforeCapture: async () => {
+                    const data = await body({ admin, uid, release, assertSurface, markStage: (value) => {
+                        substage = (PROOF_STAGES[proof] as readonly string[]).includes(value) ? value : 'unknown';
+                    }, beforeCapture: async () => {
                         await assertSurface();
                         await gate.confirm();
                     }, recordCapture: () => gate.recordPass() });
                     stage = 'final-release';
                     await assertSurface();
                     receipt = { proof, data };
-                } catch {
-                    throw new Error((stage === proof ? 'FAIL' : 'HOLD') + ' private benchmark: ' + stage);
+                } catch (error) {
+                    const mapped = stage === 'final-release' ? privateFinalSurfaceStop(error)
+                        : stage === proof ? privateProofStop(proof, error) : null;
+                    throw new Error(mapped ?? (stage === proof ? `FAIL private benchmark: ${proof}/${substage}` : `HOLD private benchmark: ${stage}`));
                 }
             });
         } finally {

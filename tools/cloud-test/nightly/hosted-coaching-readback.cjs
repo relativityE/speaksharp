@@ -5,6 +5,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {boundReadback,finalizerEvaluate}=require('./j8-nightly-entry.cjs');
 const {j8LiveAdapters,spawnRunner}=require('./j8-live-adapters.cjs');
+const {READBACK_HOLD_CAUSES}=require('./j8-receipt-mapping.cjs');
 const {UNFINALIZED_SUITES}=require('./artifact-files.cjs');
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const allowed=['PATH','HOME','COREPACK_HOME','POSTHOG_API_HOST','POSTHOG_PERSONAL_API_KEY','POSTHOG_PROJECT_ID'];
@@ -33,8 +34,9 @@ function coachingReadback({cwd,env={},inject={}}={}){
                     if(!Array.isArray(j.stages)||!Array.isArray(j.attemptIds??[])){telemetryVerified=false;continue;}
                     const ask={release:receipt.release,journeyId:j.journeyId,stages:j.stages,attemptIds:j.attemptIds??[],
                         firstDownload:j.firstDownload===true};
-                    const p=boundReadback(await observer.qualify(ask),ask);
-                    readback.journeys.push({journeyId:j.journeyId,stages:j.stages,verdict:p.verdict});
+                    const answer=await observer.qualify(ask),p=boundReadback(answer,ask);
+                    readback.journeys.push({journeyId:j.journeyId,stages:j.stages,verdict:p.verdict,
+                        ...(p.verdict==='HOLD'&&READBACK_HOLD_CAUSES.includes(answer?.cause)?{cause:answer.cause}:{})});
                     if(p.verdict==='HOLD')telemetryVerified=false;
                 }
                 const e=receipt.rows?.find(row=>row?.step==='feedback diagnostic chain'&&typeof row.evidence?.expectedRequestSha256==='string')?.evidence;

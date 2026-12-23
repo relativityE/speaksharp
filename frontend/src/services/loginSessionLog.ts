@@ -133,6 +133,13 @@ export function publishConfirmedSave(recordingLogin: LoginIdentity | null, sessi
     confirmedSaveListeners.forEach(listener => listener());
 }
 
+const identityListeners = new Set<() => void>();
+/** Notified synchronously on every applied identity change, the same moments `authEpoch` advances. */
+export function subscribeToIdentityChange(listener: () => void): () => void {
+    identityListeners.add(listener);
+    return () => { identityListeners.delete(listener); };
+}
+
 export function setCurrentLogin(ownerId: string | null, loginStartedAt: number | null): void {
     current = ownerId && loginStartedAt !== null ? { ownerId, loginStartedAt } : null;
     currentOwner = ownerId || null;
@@ -140,6 +147,7 @@ export function setCurrentLogin(ownerId: string | null, loginStartedAt: number |
     if (key !== appliedKey) {
         appliedKey = key;
         epoch += 1;
+        identityListeners.forEach(listener => listener());
         if (latestConfirmedSave) {
             latestConfirmedSave = null;
             confirmedSaveListeners.forEach(listener => listener());

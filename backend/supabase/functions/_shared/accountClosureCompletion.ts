@@ -19,7 +19,8 @@ export interface CompletionPorts {
   claim(request: Readonly<CompletionRequest>, scopeDigest: string): Promise<unknown>;
   /** Current server authority; true only for this exact unexpired executor/request/scope. */
   inspect(grant: Readonly<CompletionGrant>): Promise<unknown>;
-  /** Atomic fresh intent returns dispatch; existing started/unknown/completed never grants dispatch. */
+  /** Atomic fresh intent returns dispatch; existing started/unknown/completed never grants dispatch. A stage completed by a
+   * superseded execution of the same request returns carried: verified done, never dispatched again. */
   beginStage(grant: Readonly<CompletionGrant>, key: string): Promise<unknown>;
   finishStage(grant: Readonly<CompletionGrant>, key: string, outcome: 'completed' | 'unknown'): Promise<unknown>;
   /** Atomically verifies canonical residue, cleans terminal identity rows and commits the journal. */
@@ -103,12 +104,21 @@ export async function completePendingAccount(input: CompletionRequest, ports: Co
       const value = await operation();
       await authority(); assertLiveWindow(); return value;
     };
-    const effect = async <T>(key: string, operation: () => Promise<T>, verified: (value: T) => boolean): Promise<T> => {
+    const effect = async <T>(key: string, operation: () => Promise<T>, verified: (value: T) => boolean, carried?: () => T): Promise<T> => {
       await authority();
       assertLiveWindow();
       failure = 'effect_unverified';
       // A lost begin acknowledgement never dispatches the external operation.
-      if (!receipt(await ports.beginStage(grant, key), grant, key, 'dispatch')) throw new Error('intent_unverified');
+      const begun = await ports.beginStage(grant, key);
+      // Only a stage that declares a carried result can be skipped, and only on its exact carried receipt. The operation is
+      // not called; authority is re-read before the sequence continues.
+      if (carried && receipt(begun, grant, key, 'carried')) {
+        await authority();
+        assertLiveWindow();
+        failure = 'authority_unavailable';
+        return carried();
+      }
+      if (!receipt(begun, grant, key, 'dispatch')) throw new Error('intent_unverified');
       let completionObserved = false;
       try {
         await authority();
@@ -141,8 +151,8 @@ export async function completePendingAccount(input: CompletionRequest, ports: Co
       cancelSubscription: (id, options) => effect(`cancel:${id}`, () => policy.cancelSubscription(id, options), () => true),
       settleBilling: (userId, subscriptions) => effect('settle_billing', () => policy.settleBilling(userId, subscriptions), () => true),
       deleteCustomer: customerId => effect('delete_customer', () => policy.deleteCustomer(customerId), value => value?.deleted === true),
-      preserveTrialEmail: (userId, email) => effect('retain_trial', () => policy.preserveTrialEmail(userId, email), () => true),
-      removeOwnedStorage: userId => effect('remove_storage', () => policy.removeOwnedStorage(userId), () => true),
+      preserveTrialEmail: (userId, email) => effect('retain_trial', () => policy.preserveTrialEmail(userId, email), () => true, () => undefined),
+      removeOwnedStorage: userId => effect('remove_storage', () => policy.removeOwnedStorage(userId), () => true, () => undefined),
       deleteAuthUser: userId => effect('delete_auth', () => policy.deleteAuthUser(userId), value => value?.deleted === true),
       verifyResidue: async () => {
         failure = 'completion_unverified';

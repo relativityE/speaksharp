@@ -159,6 +159,12 @@ export function refusedAtBoundaryVerdict(place: string, o: RefusalObservation): 
 export interface CloseThenAdmitObservation {
     /** Every `open_app_instance` and `renew_app_instance` answer the first browser received, with the instance it named. */
     held: readonly RpcRead[];
+    /**
+     * Every `handoff_app_instance` answer the first browser received, with the instance it moved the slot to. A reload gives
+     * the page a new instance whose open is refused while its own predecessor still holds the slot; the app then admits it by
+     * the same-login handoff (AccountAppInstance.tsx), so a true handoff is how the first browser came to hold its CURRENT slot.
+     */
+    handoffs: readonly RpcRead[];
     /** Every `close_app_instance` answer the first browser received during its sign-out, with the instance it named. */
     closes: readonly RpcRead[];
     /** Every `open_app_instance` answer the other device received from its Try again onward. */
@@ -169,9 +175,34 @@ export interface CloseThenAdmitObservation {
 
 const isTrue200 = (r: RpcRead): r is Extract<RpcRead, { state: 'observed' }> => r.state === 'observed' && r.status === 200 && r.body === true;
 
+/**
+ * Report-only observation categories (#2272 item 4). They describe what the run OBSERVED, not the first browser's state at
+ * sign-out, carry no instance, timing or body detail, and are never a verdict input: `missing` or `unverified` establishes
+ * neither success nor a product failure.
+ * - firstBrowserLastSlotAnswer: the last open/renew answer the first browser was observed to receive — `verified` (exact
+ *   200 `true`), `refused` (exact 200 `false`), `unverified` (an answer that was not exact) or `missing` (none observed).
+ * - firstBrowserClose: the close answer observed for the first browser — `verified` (its own close confirmed), `unverified`
+ *   (a close observed but not confirmed) or `missing` (no close observed).
+ */
+export const SLOT_ANSWER_OBSERVATIONS = ['verified', 'refused', 'unverified', 'missing'] as const;
+export const CLOSE_OBSERVATIONS = ['verified', 'unverified', 'missing'] as const;
+export type SlotAnswerObservation = typeof SLOT_ANSWER_OBSERVATIONS[number];
+export type CloseObservation = typeof CLOSE_OBSERVATIONS[number];
+
+export function lastSlotAnswerObservation(held: readonly RpcRead[]): SlotAnswerObservation {
+    if (held.length === 0) return 'missing';
+    // An untimed entry is an answer whose body could not be read (readRpc's catch). Its place in time is unknown, so it may
+    // be the latest answer: conservatively report unverified rather than let an earlier success stand as verified.
+    if (held.some((r) => typeof r.at !== 'number')) return 'unverified';
+    const last = held.reduce((a, b) => ((b.at as number) >= (a.at as number) ? b : a));
+    if (last.state !== 'observed' || last.status !== 200) return 'unverified';
+    return last.body === true ? 'verified' : last.body === false ? 'refused' : 'unverified';
+}
+
 export type CloseEvidence = {
     instanceKnown: boolean; closeAnswers: number; unauthenticatedCloses: number; closeConfirmed: boolean;
     openedBeforeClose: number; admittingOpens: number; lapseMarginMs: number;
+    firstBrowserLastSlotAnswer: SlotAnswerObservation; firstBrowserClose: CloseObservation;
 };
 
 /**
@@ -181,7 +212,9 @@ export type CloseEvidence = {
  * have expired on its own, and a lapse is not a close.
  */
 export function admittedAfterCloseVerdict(o: CloseThenAdmitObservation): Verdict & { evidence: CloseEvidence } {
-    const heldTrue = o.held.filter(isTrue200).sort((x, y) => x.at - y.at);
+    // A's slot is named by its latest true open, renew OR handoff: after a reload only the handoff names the current instance.
+    const slotAnswers = [...o.held, ...o.handoffs];
+    const heldTrue = slotAnswers.filter(isTrue200).sort((x, y) => x.at - y.at);
     const instance = heldTrue.length ? heldTrue[heldTrue.length - 1].instance ?? null : null;
     const mine = o.closes.filter((r) => instance !== null && r.instance === instance);
     const closed = mine.filter(isTrue200).sort((x, y) => x.at - y.at)[0] ?? null;
@@ -193,6 +226,9 @@ export function admittedAfterCloseVerdict(o: CloseThenAdmitObservation): Verdict
         instanceKnown: instance !== null, closeAnswers: mine.length,
         unauthenticatedCloses: mine.filter((r) => r.state === 'observed' && r.status === 401).length,
         closeConfirmed: closed !== null, openedBeforeClose: early, admittingOpens: admits.length, lapseMarginMs,
+        // Report-only: computed after the verdict inputs above and never read by the decisions below.
+        firstBrowserLastSlotAnswer: lastSlotAnswerObservation(slotAnswers),
+        firstBrowserClose: closed !== null ? 'verified' : o.closes.length > 0 ? 'unverified' : 'missing',
     };
     if (instance === null) return { status: 'HOLD', detail: 'the first browser\'s admitted instance is unknown, so its close cannot be bound to it', evidence };
     if (closed && early > 0) return { status: 'FAIL', detail: 'the other device was admitted before the first browser\'s close was confirmed', evidence };
@@ -478,6 +514,20 @@ const SETTLE_MS = 15_000;
 export const settleWithin = async (pending: readonly Promise<unknown>[], ms = SETTLE_MS): Promise<boolean> =>
     await within(Promise.allSettled(pending), ms) !== LATE;
 
+/** Drain late responses and body reads against one fixed deadline. */
+export async function settleG0Trace(
+    hasPending: () => boolean, ms = SETTLE_MS, now = () => performance.now(),
+    pause: (ms: number) => Promise<void> = delay => new Promise(resolve => setTimeout(resolve, delay)),
+): Promise<boolean> {
+    const deadline = now() + ms;
+    while (hasPending()) {
+        const remaining = deadline - now();
+        if (remaining <= 0) return false;
+        await pause(Math.min(25, remaining));
+    }
+    return now() <= deadline;
+}
+
 /**
  * The newest open that was ANSWERED, whether or not its body has been read: an unread one stands as unobserved (HOLD) and never
  * gives way to an older accepted open. A request that failed without an answer counts only when nothing was answered.
@@ -528,13 +578,13 @@ type G0Capture = { latestOpen: RpcRead | null; calls: readonly InstanceCall[]; c
 
 /** Decide from one final snapshot; an intervening open invalidates the earlier readiness observation. */
 export async function captureG0Decision(
-    settle: () => Promise<void>, snapshot: () => G0Capture, readViews: () => Promise<readonly G0View[] | null>,
+    settle: (phase: 'first' | 'final') => Promise<void>, snapshot: () => G0Capture, readViews: () => Promise<readonly G0View[] | null>,
 ) {
-    await settle();
+    await settle('first');
     const initial = snapshot().latestOpen;
     const views = initial && enforcementOf(initial) === 'REFUSED' ? await readViews() : [];
     const ready = views === null ? 'unread' as const : g0UiReady(views);
-    await settle();
+    await settle('final');
     const final = snapshot();
     const verdict = g0Verdict(final.latestOpen, final.calls, final.complete, final.latestOpen === initial ? ready : null);
     return { verdict, evidence: g0Evidence(verdict.status, final.calls, final.complete) };
@@ -574,6 +624,39 @@ export function g0RefusalKind(calls: readonly InstanceCall[], complete = true): 
     return 'g0-refused-unclassified';
 }
 
+/** J6 G0 diagnostic (Sam, 20 Dec): the closed words a newly loaded main-frame document is published as. */
+export const G0_PAGE_KINDS = Object.freeze(['signin', 'signup', 'session', 'home', 'other'] as const);
+export type G0PageKind = typeof G0_PAGE_KINDS[number];
+/** The page kind of a document's address: its path only, never the query, hash or origin's value. */
+export function g0PageKind(url: string): G0PageKind {
+    try {
+        const path = new URL(url).pathname.replace(/\/+$/, '') || '/';
+        return path === '/auth/signin' ? 'signin' : path === '/auth/signup' ? 'signup' : path === '/session' ? 'session'
+            : path === '/' ? 'home' : 'other';
+    } catch {
+        return 'other';
+    }
+}
+/**
+ * J6 G0 diagnostic only (Sam, 20 Dec: diagnostic first, existing completeness and admission unchanged). For each call still
+ * unanswered, `sentAt` is how many main-frame documents tab A had loaded when the call was sent; `loaded` is how many it has
+ * loaded now and `kinds` their page kinds in load order (capped). A call counts as after-load-seen when a new document's load was
+ * OBSERVED after it was sent, otherwise no-load-seen. No-load-seen is not proof the page stayed: an interrupted or unobserved
+ * load still counts there (Sam, 20 Dec). `g0LeaveTo` is the kind of the first document observed loading after the EARLIEST
+ * unanswered call, or `none` when no new-document load was observed after any unanswered call (not "no navigation").
+ * Counts and fixed words only; nothing here decides or changes a verdict.
+ */
+export function g0UnansweredLeave(sentAt: readonly number[], loaded: number, kinds: readonly G0PageKind[]):
+    { g0UnansweredAfterLoadSeen: number; g0UnansweredNoLoadSeen: number; g0LeaveTo: G0PageKind | 'none' } {
+    const left = sentAt.filter((n) => n < loaded);
+    const first = left.length ? Math.min(...left) : null;
+    return {
+        g0UnansweredAfterLoadSeen: left.length,
+        g0UnansweredNoLoadSeen: sentAt.length - left.length,
+        g0LeaveTo: first === null ? 'none' : (kinds[first] ?? 'other'),
+    };
+}
+
 /** A handoff's target (`p_to_instance_id`), or null. Same rules as requestInstance. */
 export function requestHandoffTarget(postData: string | null): string | null {
     try {
@@ -591,5 +674,41 @@ export function requestInstance(postData: string | null): string | null {
         return typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
     } catch {
         return null;
+    }
+}
+
+/**
+ * How the other device got in once the first browser's close was sent. A refused device asks again by itself every 15 s
+ * (`HEARTBEAT_MS` in frontend/src/services/appInstance.ts), so it may be admitted before the spec reaches its Try again.
+ * Click Try again only while the refusal screen still offers it. `own-recheck` requires the screen to have DETACHED; a screen
+ * that is merely hidden is `unknown`. This decides only the route, never the verdict: `admittedAfterCloseVerdict` still
+ * requires the other device's admitting open to follow the first browser's confirmed close.
+ */
+export type EntryPath = 'try-again' | 'own-recheck' | 'no-button' | 'unknown';
+export interface AdmissionScreen {
+    waitFor(options: { state: 'detached'; timeout: number }): Promise<unknown>;
+    isVisible(): Promise<boolean>;
+    getByRole(role: 'button', options: { name: 'Try again' }): {
+        waitFor(options: { state: 'visible'; timeout: number }): Promise<unknown>;
+        click(options: { timeout: number }): Promise<unknown>;
+    };
+}
+export async function otherDeviceEntersAfterClose(admission: AdmissionScreen, timeoutMs = 15_000): Promise<EntryPath> {
+    const tryAgain = admission.getByRole('button', { name: 'Try again' });
+    const first = await Promise.race([
+        tryAgain.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => 'button' as const),
+        admission.waitFor({ state: 'detached', timeout: timeoutMs }).then(() => 'gone' as const),
+    ]).catch(() => 'neither' as const);
+    if (first === 'gone') return 'own-recheck';
+    if (first === 'neither') return 'no-button';
+    try {
+        await tryAgain.click({ timeout: timeoutMs });
+        return 'try-again';
+    } catch (error) {
+        // The button may unmount between being seen and being clicked if the device's own re-check admits it first; only a
+        // detached screen counts as that. A screen still shown means the click itself failed.
+        if (await admission.waitFor({ state: 'detached', timeout: 2_000 }).then(() => true, () => false)) return 'own-recheck';
+        if (await admission.isVisible().catch(() => true)) throw error;
+        return 'unknown';
     }
 }

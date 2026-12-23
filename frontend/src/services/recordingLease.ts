@@ -263,6 +263,25 @@ export function takeLeaseReleaseState(): 'held' | 'releasing' | 'unconfirmed' | 
     return 'released';
 }
 
+/** Long enough for the Stop path's own release deadline (4 s) and the engine-off proof before it. */
+export const TAKE_LEASE_RELEASE_WAIT_MS = 8_000;
+
+/**
+ * J5.b: leaving the page mid-recording. The next page cannot open the account's app slot while this take's lease is live,
+ * and a page that navigates away cuts the release off. So after Stop has finished, the leaving page waits, bounded, for the
+ * release to be answered. Read-only: it never releases, saves or discards. False when the server has not confirmed it
+ * (no answer, or out of time); the caller leaves anyway and the server's expiry stays the fallback.
+ */
+export async function waitForTakeLeaseRelease(boundMs = TAKE_LEASE_RELEASE_WAIT_MS): Promise<boolean> {
+    const until = Date.now() + boundMs;
+    let state = takeLeaseReleaseState();
+    while ((state === 'held' || state === 'releasing') && Date.now() < until) {
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+        state = takeLeaseReleaseState();
+    }
+    return state === 'released';
+}
+
 type AbandonOutcome = 'abandoned' | 'refused' | 'unreached';
 
 /**

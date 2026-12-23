@@ -66,6 +66,7 @@ import {
     loadRwtFixture,
     markRunOwnedAccountCanary,
     micAcquisitions,
+    micAcquisitionSources,
     newDisposableEmail,
     nextStartEvidence,
     shortStopEvidence,
@@ -80,6 +81,7 @@ import {
     openProductsMenuInPlace,
     feedbackRetentionAfterDeletionRow,
     analyticsRows,
+    savedSignalOf,
     analyticsThroughActions,
     humanObservation,
     normalisePhraseText,
@@ -112,6 +114,7 @@ import {
     openMicCoachingRenderedRow,
     JOURNEY_STOPPED_ROW,
     RwtJourneyStopped,
+    stopOnPrivateModelStartFailure,
 } from './helpers/rwtJourney';
 import { JourneyFeedbackFence } from './helpers/feedbackFence';
 import { currentRunBinding } from './helpers/runBinding';
@@ -125,10 +128,14 @@ import { corpusRows, crossCheckCounts, fillerAnnotationsOf, hesitationTotals } f
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
 import { armOneCoachingProviderBoundary, singleCoachingProof } from './helpers/rwtSingleCoachingProof';
 import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
-import { capturedTakesDifferVerdict, coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
+import { armRepeatMicSource, disarmRepeatMicSource, repeatAudioOf } from './helpers/rwtRepeatMicSource';
+import { RETENTION_ROW, observeCompletions, observeRetention, paceChangeVerdict, retentionSuccessionVerdict, savedEndingHeard, type RetentionObservation, type SavedPace } from './helpers/rwtRetentionSuccession';
+import { J1_REPEAT_HOLD_MAX_MS, REPEAT_HOLD_MAX_MS } from './helpers/rwtSaveHold';
+import { coachingTakeContractVerdict } from './helpers/rwtCoachingEvidence';
+import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
 import { readShownNext, renderedCoachingOf, savedActionShownFor, shownAiStep, shownNextAgrees, type ShownNext } from './helpers/rwtShownNext';
 import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
-import { combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
+import { coachingSaveTiming, combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
 import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
 import { observeActive } from './helpers/rwtNumericActive';
 import { openProductsItem } from './helpers/productsMenu';
@@ -196,16 +203,29 @@ const OPEN_MIC_FIXTURE_KEY = 'open_mic_tts';
 type OpenMicReview = { well: string; next: string; transcript: string | null; transcriptStatus: TranscriptReadStatus; provenance: CoachingProvenance;
     review: ReviewEvidence | null; noOutputReason: string | null };
 /** J1.b's review packet (1-day artifact, synthetic fixture): `base` = input and output only; `judged` adds the lexical advisory take. */
-function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage: 'base' | 'judged'): void {
+function writeOpenMicReview(rubric: CoachingRubric, review: OpenMicReview, stage: 'base' | 'judged', receiptMeta: Record<string, unknown>): void {
     const rows = stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : [];
     writeCoachingReview(process.env.RWT_COACHING_REVIEW_DIR, coachingReviewRecord({
         suite: SUITE, release: expectedReleaseSha() || 'unknown', fixture: OPEN_MIC_FIXTURE_KEY, rubric,
         input: { well: review.well, next: review.next, labels: [], statuses: [], omission: 'PASS', transcript: review.transcript, transcriptStatus: review.transcriptStatus,
             provenance: review.provenance, review: review.review, noOutputReason: review.noOutputReason },
         questions: [], scores: null, rows, stage,
-    }), (file, text) => writeFileSync(file, text, { mode: 0o600 }));
+    }), (file, text) => writeFileSync(file, text, { mode: 0o600 }), undefined, receiptMeta);
 }
 const fixture = loadRwtFixture(OPEN_MIC_FIXTURE_KEY);
+// J1.b pace proof (PO 2026-12-22): the save take B hears a ~1.25x faster copy of A's recording (a fast baseline), and the
+// review's repeat take C a ~0.85x slower copy of the filler-free repeat (inside 130-150 wpm); both checksum-gated like A's.
+const baselineFixture = loadRwtFixture('open_mic_save_fast_tts');
+const baselineCoachingFixture = { key: baselineFixture.key, kind: baselineFixture.entry.kind,
+    sha256: baselineFixture.entry.kind === 'synthetic' ? baselineFixture.entry.sha256 : undefined };
+const repeatFixture = loadRwtFixture('open_mic_repeat_slow_tts');
+/** C's clip's own words, read only to check that C's saved transcript ends where the clip ends (a boolean). */
+const repeatSpokenText = String((repeatFixture.entry as { spokenText?: unknown }).spokenText ?? '');
+/** C records until this long after its start (its 48 s clip ends inside it), within the C-only 60 s cap. */
+const J1_REPEAT_TARGET_MS = 51_000;
+/** J1.b D2: the scripted repeat recording C plays, as the coaching collector names it (synthetic, pinned). */
+const repeatCoachingFixture = { key: repeatFixture.key, kind: repeatFixture.entry.kind,
+    sha256: repeatFixture.entry.kind === 'synthetic' ? repeatFixture.entry.sha256 : undefined };
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 const admin = SUPABASE_URL && SERVICE_ROLE
@@ -367,6 +387,8 @@ test.describe('RWT — Open Mic first session @live', () => {
         let savedNext = '';
         // The Practice-again pass's saved take: the coaching evidence's repeat take.
         let repeatSessionId: string | null = null;
+        // J1.b D2: the review's repeat take C (B is `repeatSessionId`, the save take, kept for its existing rows).
+        let repeatTakeId: string | null = null;
         let repeatRecordingAt: number | null = null;
         // J1.b: the interrupted (save) take's coaching row, taken inside the repeat's recording window and written later.
         const lateCoaching = deferredLateCoachingSink(receipt);
@@ -379,6 +401,7 @@ test.describe('RWT — Open Mic first session @live', () => {
         // Claim 1 (in the repeat's recording window) and the take it is about; claim 2 runs after the Stop, in this document.
         let interruptedId: string | null = null;
         let interruptedTiming: TimingObservation | null = null;
+        let interruptedSave: ReturnType<typeof coachingSaveTiming> = { coachingSavedWithinMs: null, observedBeforeShortStop: null };
         // The admitted page's ONE document, minted once at the Practice-again step (after row 6's designed reload): every later
         // read, route and press stays in it (router moves only), and no helper mints again.
         let journeyDoc: string | null = null;
@@ -393,6 +416,8 @@ test.describe('RWT — Open Mic first session @live', () => {
         /** The Practice-again save-take duration actually used (undefined until that step runs). */
         let saveTakeMs: number | undefined;
         let coachingCapture: ReturnType<typeof createCoachingTakeCapture> | null = null;
+        // J1.b D2 (PO 2026-12-20): the first take's saved coachable filler total, and B's retention read before C's save.
+        let retentionBefore: RetentionObservation | null = null;
         // J1.d (Sam 1a, 16 Nov): a separate reporting leg in THIS worker, on THIS account, reusing its in-memory sign-in closure.
         // Without the named runner's admission it does nothing and J1.d stays NOT RUN.
         const j1dAdmission = j1dRunnerAdmission(process.env, (f) => readFileSync(f, 'utf8'));
@@ -514,7 +539,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // 1-day review artifact. No model step: this spec's Gate 3 envelope has no room for one. Never a result row.
             const review = openMicReview;
             if (openMicReviewRubric && review) {
-                await steps.step('coaching review packet', () => { writeOpenMicReview(openMicReviewRubric, review, 'judged'); }, 5_000);
+                await steps.step('coaching review packet', (alive) => { writeOpenMicReview(openMicReviewRubric, review, 'judged', aliveReceipt(receipt, alive).meta); }, 5_000);
             }
             await steps.step('probe saves isolated', async (alive) => {
                 // Takes 1–4 use normal Stop, including the two rapid restart checks: each must save once under its own lease, not
@@ -636,7 +661,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // #1835 final readback (Sam, #1916): on a cold first use this helper itself presses Download to start speaking, which
                 // captures, so it reads consent back inside that press, immediately before the click. A warm cache presses nothing here
                 // and reads nothing back: the ordinary Start below then reads it back at its own click.
-                const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => captureGate().confirm() });
+                const setup = await stopOnPrivateModelStartFailure(receipt, 'row 3 — first microphone use and model acquisition', () => preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => captureGate().confirm() }));
                 takeAlreadyRunning = setup.recordingAlreadyStarted;
                 if (takeAlreadyRunning) captureGate().recordPass();
                 if (!takeAlreadyRunning) await waitForPrivateEngineReady(page, 600_000);
@@ -828,10 +853,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                     openMicReview = { well: rendered ? shownWell : '', next: rendered ? modelNext : '', transcript, transcriptStatus, provenance, review: null,
                         noOutputReason: rendered ? null : take.unique ? (take.evidence.reason ?? `http_${take.evidence.httpStatus ?? 'unknown'}`) : `review_state_${state}` };
                     // Base packet first (review of #2015); the enrichment below can only add to it.
-                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);
                     openMicReview = { ...openMicReview, review: await readReviewEvidence(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic', runId: evidenceRunId(), provenance }) };
                     // The input and output are written NOW, before the advisory take (finalization overwrites with the judged copy).
-                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');
+                    writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);
                 }
                 // PM 6171519534 §4: request provenance is its own row on every path — never waived by an external outcome.
                 const binding = coachingRequestBindingRow(generations, persistedId);
@@ -1044,7 +1069,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                 };
                 const requestsBeforeAnalytics = coaching.requests;
                 // Open Mic evidence is the stored delivery measurement ("6.2 filler words a minute, above your target").
-                analyticsRows(receipt, await analyticsThroughActions(page, persistedId, transcriptDigest, savedCoaching, /\ba minute\b/i, downloadPdf), externalCoaching);
+                const analytics = await analyticsThroughActions(page, persistedId, transcriptDigest, savedCoaching, /\ba minute\b/i, downloadPdf);
+                const savedSignal = admin && persistedId && capturedUid
+                    ? await Promise.resolve(admin.from('sessions').select('next_action_signal').eq('id', persistedId).eq('user_id', capturedUid).maybeSingle()).catch(() => null) : null;
+                analyticsRows(receipt, analytics, externalCoaching, savedSignalOf(savedSignal));
                 receipt.row('Analytics generates no coaching', coaching.requests === requestsBeforeAnalytics ? 'PASS' : 'FAIL',
                     coaching.requests === requestsBeforeAnalytics ? 'opening and reloading Analytics requested no new review'
                         : 'Analytics requested coaching again (regeneration / quota)',
@@ -1131,13 +1159,32 @@ test.describe('RWT — Open Mic first session @live', () => {
                 if (!persistedId) {
                     practiceAgainRows(receipt, 'open_mic', { analyticsActionOpened: null, sameSetPending: null, reviewReached: null, afterActionEnabledMs: null, holdSeen: false, afterStartMs: null, stopped: false, liveTracksAfterStop: null, reason: 'no saved session', savedSessionId: null, actionBefore: null, actionAfter: null, saveTakePersisted: null, saveTakeNewSession: null, startFailure: null, saveTakeFailedStep: null, saveTakeStartPressed: false, saveTakeStopPressed: false, saveTakeFailure: null, enabledWhileHolding: null, stopToSaveMs: null, saveToGateClearMs: null, pressToWarmupDoneMs: null, pressToRecordingMs: null });
                     await productMarkerRows(receipt, admin as never, capturedUid, 'open_mic', []);
+                    receipt.row(RETENTION_ROW, 'HOLD', 'no saved first take, so no save take or repeat to order', { leg: 'J1.b', reason: 'takes-not-identified' });
                     return;
                 }
                 const repeatFrom = tap.events.length;
+                // J1.b D2: every completion POST from here on (B's and C's), with its own response; ids only, in memory.
+                const completions = observeCompletions(page);
+                // Pace proof: B alone hears the fast baseline (armed in B's own Start hook, disarmed before C's press), and C alone
+                // hears the slower repeat (armed in the repeat press's own capture hook, after B's Stop).
+                let saveTakeStopped = false;
+                let baselineArmed = false;
+                let sourcesAtBaselineArm: string[] | null = null;
+                let baselineAudio: ReturnType<typeof repeatAudioOf> = 'unknown';
+                let baselinePace: SavedPace | null = null;
+                let repeatArmed = false;
+                let sourcesAtArm: string[] | null = null;
                 let saveTakeEnd = -1;
+                // Sam (6cd2a664): C alone is bound to the scripted repeat recording, and only once its source is proven; A and B keep
+                // A's recording; any other session has no proven audio (HOLD). Never "every take but A".
+                let repeatAudioProof: ReturnType<typeof repeatAudioOf> = 'unknown';
                 coachingCapture = createCoachingTakeCapture({
                     page, admin: admin as never, tap: generations,
                     fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.kind === 'synthetic' ? fixture.entry.sha256 : undefined },
+                    // A alone plays A's recording; B and C are each bound to their own recording only once its source is proven.
+                    exactRepeat: { fixture: repeatCoachingFixture, sessionId: () => repeatTakeId, sourceProven: () => repeatAudioProof === 'fixture',
+                        firstAudio: () => [persistedId],
+                        baseline: { fixture: baselineCoachingFixture, sessionId: () => interruptedId, sourceProven: () => baselineAudio === 'fixture' } },
                     suiteId: SUITE, product: 'open_mic', userId: capturedUid,
                 });
                 // Witness A while its saved inputs still exist. B is observed passively during the unchanged rapid
@@ -1150,44 +1197,160 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // #1835 later presses (Sam, Nov 21; kept apart from #1917): the save take's Start and the review's Practice again
                 // each read the owner's choice back inside the press, immediately before its click, as J3 does. A refusal
                 // clicks nothing and stops the journey with its HOLD.
-                // Claim 1 only, inside the repeat's recording window: never delays the repeat, never opens a page.
-                const timingWitness = async ({ savedSessionId, closesAt }: { savedSessionId: string | null; closesAt: number }) => {
+                // Claim 1 only, inside the repeat's recording window: the repeat records until it settles (45 s at most). Never opens a page.
+                // Pace proof: one take's saved pace and saved next action, owner-bound by id and user; null when unread.
+                const savedPaceOf = async (id: string): Promise<SavedPace | null> => {
+                    if (!capturedUid) return null;
+                    const { data, error } = await admin!.from('sessions').select('id,wpm,next_action_signal').eq('id', id).eq('user_id', capturedUid).maybeSingle();
+                    if (error || !data || data.id !== id) return null;
+                    const action = (data.next_action_signal ?? null) as { actionCode?: unknown } | null;
+                    return { id, wpm: typeof data.wpm === 'number' ? data.wpm : null,
+                        actionCode: typeof action?.actionCode === 'string' ? action.actionCode : null };
+                };
+                const timingWitness = async ({ savedSessionId, closesAt, saveTakeStoppedAt }: { savedSessionId: string | null; closesAt: number; saveTakeStoppedAt: number | null }) => {
                     interruptedId = savedSessionId && savedSessionId !== persistedId && capturedUid ? savedSessionId : null;
                     interruptedTiming = await interruptedTimingClaim({
                         sessionId: interruptedId, expectedUid: capturedUid ?? '', readSaved: ownerReadFor(interruptedId ?? ''), closesAt,
                         requirePair: !oneCoachingRequest, forbid: (...values) => lateCoaching.sink.forbid(...values),
                     });
+                    interruptedSave = coachingSaveTiming({ timing: interruptedTiming, settledAt: Date.now(), stoppedAt: saveTakeStoppedAt, closesAt });
+                    // Condition 1, before: B on an owner-bound read inside C's recording window (C has not stopped, so C's save
+                    // has not begun; the verdict also orders it against C's first completion POST). Stamped when it RESOLVED.
+                    if (interruptedId && capturedUid && Date.now() < closesAt) {
+                        const read = await ownerReadFor(interruptedId)().catch(() => ({ ok: false as const }));
+                        retentionBefore = observeRetention(read, { sessionId: interruptedId, uid: capturedUid }, Date.now());
+                    }
+                    // Pace proof: B's saved pace and next action, owner-bound, inside C's window (C's save, which retires B, has not begun).
+                    if (interruptedId && capturedUid && Date.now() < closesAt) baselinePace = await savedPaceOf(interruptedId);
+                    // C keeps recording until its whole clip has played (PO 2026-12-22: C-only cap J1_REPEAT_HOLD_MAX_MS).
+                    const cTarget = closesAt - REPEAT_HOLD_MAX_MS + J1_REPEAT_TARGET_MS;
+                    while (!oneCoachingRequest && Date.now() < cTarget) await page.waitForTimeout(Math.min(500, cTarget - Date.now()));
                 };
-                const again = await practiceAgainEvidence(page, `${SUITE}-again`, persistedId, 'open_mic', [], () => { saveTakeEnd = tap.events.length; },
+                // Pace proof: B alone hears the fast baseline, armed once in B's own Start hook (before its consent readback). A failed
+                // arm leaves the device in place; the differs row then HOLDs on unproven baseline audio, never PASSes.
+                const armBaselineSource = async () => {
+                    if (saveTakeStopped || baselineArmed || oneCoachingRequest) return;
+                    baselineArmed = true;
+                    sourcesAtBaselineArm = await micAcquisitionSources(page);
+                    await armRepeatMicSource(page, baselineFixture.path).catch(() => { sourcesAtBaselineArm = null; });
+                };
+                // J1.b condition 2: only the repeat (after B's Stop) hears C's scripted source, armed once, before its press. A failed
+                // arm leaves the device in place; the differs row then HOLDs on unproven repeat audio, never PASSes.
+                const armRepeatSource = async () => {
+                    if (!saveTakeStopped || repeatArmed || oneCoachingRequest) return;
+                    // B's source ends before C's: its proof is the counter's own log between B's arm and this disarm.
+                    if (baselineArmed && sourcesAtBaselineArm) {
+                        const servedB = await disarmRepeatMicSource(page);
+                        baselineAudio = repeatAudioOf(sourcesAtBaselineArm, await micAcquisitionSources(page), servedB);
+                    }
+                    repeatArmed = true;
+                    sourcesAtArm = await micAcquisitionSources(page);
+                    await armRepeatMicSource(page, repeatFixture.path).catch(() => { sourcesAtArm = null; });
+                };
+                const again = await practiceAgainEvidence(page, `${SUITE}-again`, persistedId, 'open_mic', [], () => { saveTakeEnd = tap.events.length; saveTakeStopped = true; },
                     // Option B (Sam, 21 Nov): take 3 is a SAVE take, so it records past the product's 5 s minimum before its Stop.
                     { saveTakeMs, openDetail: (route) => routeInJourneyDocument(page, route, journeyDoc),
                         // Last, immediately before the click: the save take's Start and the review's repeat press only in this document.
-                        beforeCapture: async () => { await captureGate().confirm(); await pressFence('a Practice-again press'); }, holdRepeatPastSaveMinimum: true,
-                        // J1.b (Sam, 22 Nov; #2106): the save take's owner-bound timing claim, inside the repeat's recording window. The
-                        // repeat's timing is unchanged (never awaited before its Stop); its visible claim follows the next take's Stop.
-                        duringRepeatHold: timingWitness });
+                        beforeCapture: async () => { await armBaselineSource(); await captureGate().confirm(); await pressFence('a Practice-again press'); }, holdRepeatPastSaveMinimum: true,
+                        repeatHoldMaxMs: J1_REPEAT_HOLD_MAX_MS,
+                        // J1.b (Sam, 22 Nov; #2106): the save take's owner-bound timing claim, inside the repeat's recording window. PO
+                        // 12-20: the repeat records until that claim settles, 45 s at most; its visible claim follows the next take's Stop.
+                        duringRepeatHold: timingWitness,
+                        beforeRepeatPress: armRepeatSource });
                 // The window closes at the SAVE take's Stop, so the review's repeat Start can never stand in for it.
                 repeatWindow = [repeatFrom, saveTakeEnd >= 0 ? saveTakeEnd : tap.events.length];
                 practiceAgainRows(receipt, 'open_mic', again);
                 repeatSessionId = again.savedSessionId;
                 repeatRecordingAt = again.repeatRecordingAt ?? null;
-                // #1258 R4: not generic — the two takes (different saved evidence) must not get the identical pair.
+                // J1.b condition 2: C's audio, from the acquisition counter's own source log between arm and disarm.
+                const served = repeatArmed && sourcesAtArm ? await disarmRepeatMicSource(page) : null;
+                const repeatAudio = repeatArmed && sourcesAtArm ? repeatAudioOf(sourcesAtArm, await micAcquisitionSources(page), served) : 'unknown';
+                repeatAudioProof = repeatAudio;
+                // C: the repeat take's own persisted id, a NEW session (not A, not B), read once C's save lands.
+                repeatTakeId = again.stopped && interruptedId
+                    ? await page.waitForFunction(([a, b]) => {
+                        const id = document.documentElement.getAttribute('data-session-persisted-id');
+                        return document.documentElement.getAttribute('data-session-persisted') === 'true' && id && id !== a && id !== b ? id : null;
+                    }, [persistedId, interruptedId] as const, { timeout: 60_000 }).then((h) => h.jsonValue() as Promise<string>).catch(() => null)
+                    : null;
+                // Condition 1: C's save acknowledged by its OWN successful completion response (bounded), then the first B read.
+                const ackDeadline = Date.now() + 30_000;
+                const ackOf = () => completions.exchanges().find((c) => c.sessionId === repeatTakeId && c.respondedAt !== null && c.httpStatus !== null && c.httpStatus >= 200 && c.httpStatus < 300);
+                while (repeatTakeId && !ackOf() && Date.now() < ackDeadline) await page.waitForTimeout(250);
+                let retentionAfter: RetentionObservation | null = null;
+                if (repeatTakeId && ackOf() && interruptedId && capturedUid) {
+                    const startedAt = Date.now();
+                    const read = await ownerReadFor(interruptedId)().catch(() => ({ ok: false as const }));
+                    retentionAfter = observeRetention(read, { sessionId: interruptedId, uid: capturedUid }, startedAt);
+                }
+                const retention = retentionSuccessionVerdict({ predecessorId: interruptedId, persistedSuccessorId: repeatTakeId,
+                    before: retentionBefore, completions: completions.exchanges(), after: retentionAfter });
+                completions.dispose();
+                receipt.row(RETENTION_ROW, retention.verdict,
+                    retention.verdict === 'PASS' ? 'the save take was retained after its own save and before the repeat\'s save began, and expired on this witness\'s own first read after the repeat\'s save was acknowledged (other readers may read in between): newest-only retention as designed'
+                        : retention.verdict === 'FAIL' ? (retention.reason === 'deleted-before-successor-save'
+                            ? 'the save take was already expired before the repeat\'s save began, losing a take the user still had'
+                            : 'the save take was still retained after the repeat\'s save was acknowledged')
+                            : 'the retention order of the save take and the repeat could not be proven',
+                    { leg: 'J1.b', reason: retention.reason, ...retention.evidence });
+                // #1258 R4 / PO D2: "differs" compares the takes the design keeps long enough to be SHOWN: A and the repeat C, each
+                // witnessed by its own rendered pair bound to its own saved inputs, C before take 4's save retires it.
                 await generations.settle();
+                const witnessDeadline = Date.now() + 90_000;
+                const cWitnessed = () => repeatTakeId !== null && coachingCapture !== null && !('hold' in coachingCapture.get(repeatTakeId));
+                while (!oneCoachingRequest && repeatTakeId && !cWitnessed() && Date.now() < witnessDeadline) {
+                    await coachingCapture.sample(repeatTakeId, undefined, { closesAt: witnessDeadline, now: Date.now });
+                    if (!cWitnessed()) await page.waitForTimeout(500);
+                }
                 await coachingCapture.stop();
-                if (repeatSessionId) await coachingCapture.sample(repeatSessionId);
-                const firstCaptured = coachingCapture.get(persistedId);
-                const repeatCaptured = coachingCapture.get(repeatSessionId);
-                const differ = capturedTakesDifferVerdict(firstCaptured, repeatCaptured, expectedReleaseSha());
+                const repeatCaptured = coachingCapture.get(repeatTakeId);
+                // Pace proof (PO 2026-12-22): B (fast baseline) → C (in band). C's saved pace, action and whole-clip ending are read once
+                // C's save is acknowledged; B's were read inside C's window. Pairs: B's saved pair from its owner-bound timing claim,
+                // C's from its own bound rendered witness. Only a boolean ever leaves memory for C's ending.
+                let repeatPace: SavedPace | null = null;
+                let repeatEndingSaved: boolean | null = null;
+                if (repeatTakeId && capturedUid) {
+                    repeatPace = await savedPaceOf(repeatTakeId);
+                    const { data: cRow, error: cErr } = await admin!.from('sessions').select('transcript').eq('id', repeatTakeId).eq('user_id', capturedUid).maybeSingle();
+                    repeatEndingSaved = cErr || !cRow ? null : savedEndingHeard(typeof cRow.transcript === 'string' ? cRow.transcript : null, repeatSpokenText);
+                }
+                const bTiming = interruptedTiming as TimingObservation | null;
+                const baselinePair = bTiming?.claim.verdict === 'PASS' && bTiming.pair ? { well: bTiming.pair.what_worked, next: bTiming.pair.what_to_try_next } : null;
+                const repeatPair = 'take' in repeatCaptured
+                    ? { well: repeatCaptured.take.authorityReceipt.ai_suggestions.what_worked, next: repeatCaptured.take.authorityReceipt.ai_suggestions.what_to_try_next } : null;
+                // Assigned inside C's window callback, so TypeScript's flow analysis cannot see it (same as interruptedTiming).
+                const bPace = baselinePace as SavedPace | null;
+                const pace = paceChangeVerdict({ baselineAudio: baselineAudio as ReturnType<typeof repeatAudioOf>, repeatAudio, baseline: bPace, repeat: repeatPace, baselinePair, repeatPair, repeatEndingSaved });
+                // Codex P2 on #2282: C's captured coaching must pass its full take contract (saved pair = rendered, identity,
+                // saved-input generation binding) before this row can PASS; a captured B that fails its contract FAILs too.
+                // B's compared pair is its owner-bound saved read, so an unproven B capture is not a contradiction.
+                const releaseSha = expectedReleaseSha();
+                const contractOf = (c: ReturnType<NonNullable<typeof coachingCapture>['get']>) =>
+                    'fail' in c ? { verdict: 'FAIL' as const, reason: 'take-identity-failed' }
+                        : 'take' in c ? coachingTakeContractVerdict(c.take, releaseSha) : { verdict: 'HOLD' as const, reason: 'not-captured' };
+                const cContract = contractOf(repeatCaptured);
+                const bContract = contractOf(coachingCapture.get(interruptedId));
+                const contractFail = cContract.verdict === 'FAIL' || bContract.verdict === 'FAIL';
+                const differ = contractFail
+                    ? { status: 'FAIL' as const, detail: 'a captured take failed its saved-input generation binding' }
+                    : cContract.verdict !== 'PASS'
+                        ? { status: 'HOLD' as const, detail: 'a captured take lacks proven saved-input generation binding' }
+                        : pace.verdict === 'PASS'
+                    ? { status: 'PASS' as const, detail: 'the user slowed from above 150 wpm to 130-150 wpm, the saved next step moved from slow down to maintain, and each take\'s own coaching differs' }
+                    : pace.verdict === 'FAIL'
+                        ? { status: 'FAIL' as const, detail: 'a saved next step contradicts its own saved pace' }
+                        : { status: 'HOLD' as const, detail: 'the repeat\'s change in coached behaviour was not proven' };
                 const differRow = coachingParentOutcome
                     ? successDependentRow(coachingParentOutcome, { verdict: differ.status, detail: differ.detail })
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row('coaching differs between takes', oneCoachingRequest ? 'HOLD' : differRow.verdict,
                     oneCoachingRequest ? 'later provider sends were withheld; distinct saved replies are checked in controlled CI' : differRow.detail,
-                    { leg: 'J1.b', bothPairsSaved: 'take' in firstCaptured && 'take' in repeatCaptured,
-                        evidenceDiffers: 'take' in firstCaptured && 'take' in repeatCaptured && firstCaptured.totalWords !== null && repeatCaptured.totalWords !== null
-                            ? firstCaptured.totalWords !== repeatCaptured.totalWords : null });
-                // #1258 / #1537: every session this journey saved (its take + the Practice-again take) is marked Open Mic.
-                await productMarkerRows(receipt, admin as never, capturedUid, 'open_mic', [persistedId, again.savedSessionId]);
+                    { leg: 'J1.b', compared: 'save-take-and-repeat', bothPairsBound: baselinePair !== null && repeatPair !== null,
+                        scripted: pace.reason, baselineAudio, repeatAudio, repeatEndingSaved, repeatContract: cContract.reason, baselineContract: bContract.reason,
+                        baselineWpm: bPace?.wpm ?? null, repeatWpm: repeatPace?.wpm ?? null,
+                        baselineAction: bPace?.actionCode ?? null, repeatAction: repeatPace?.actionCode ?? null });
+                // #1258 / #1537: every session this journey saved (its take, the save take and the repeat) is marked Open Mic.
+                await productMarkerRows(receipt, admin as never, capturedUid, 'open_mic', [persistedId, again.savedSessionId, ...(repeatTakeId ? [repeatTakeId] : [])]);
             });
 
             await test.step('next Start without a hold', async () => {
@@ -1232,10 +1395,12 @@ test.describe('RWT — Open Mic first session @live', () => {
                     await coachingCapture.sample(interruptedId, { version: 'gemini_coaching_v1', ...visible.shownPair }).catch(() => undefined);
                 }
                 lateCoaching.sink.row(LATE_COACHING_ROW, both.verdict,
-                    both.verdict === 'PASS' ? 'the interrupted take\'s coaching was saved to its own session in the repeat window and its exact saved review in this document shows exactly that pair'
+                    both.verdict === 'PASS' ? (visible.claim.reason === 'expired-after-saved-pair'
+                        ? 'the interrupted take\'s coaching was saved to its own session in the repeat window; retention then expired it, and its exact saved review reopened in this document truthfully expired, with no new coaching send'
+                        : 'the interrupted take\'s coaching was saved to its own session in the repeat window and its exact saved review in this document shows exactly that pair')
                         : both.verdict === 'FAIL' ? 'the interrupted take\'s saved coaching or its saved review contradicted the take'
                             : 'the interrupted take\'s saved coaching or its visible saved review was not proven',
-                    both.evidence);
+                    { ...both.evidence, ...interruptedSave });
                 const id = repeatSessionId && capturedUid ? repeatSessionId : null;
                 // Read through the bounded settle (#1474 contract): an in-flight answer is waited for, never missed.
                 const aExchanges = id ? await generations.settledForSession(id) : [];
@@ -1252,7 +1417,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                 await coachingPromptBindingRow({
                     receipt, page, admin: admin as never, exchanges: generations.exchanges,
                     fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.kind === 'synthetic' ? fixture.entry.sha256 : undefined },
-                    suiteId: SUITE, product: 'open_mic', userId: capturedUid, firstSessionId: persistedId, repeatSessionId,
+                    repeatFixture: repeatCoachingFixture,
+                    suiteId: SUITE, product: 'open_mic', userId: capturedUid, firstSessionId: persistedId, repeatSessionId: repeatTakeId,
                     firstRendered: persistedId ? renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId) : null,
                     releaseSha: expectedReleaseSha(), outputDirs: [testInfo.outputDir, testInfo.project.outputDir],
                     captured: coachingCapture ?? undefined,

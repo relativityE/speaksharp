@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 const { expect } = require('./expect-lite.cjs');
-const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_REASON_CODES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt } = require('../j8-receipt-mapping.cjs');
+const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_PER_LEG_READBACK_STEP, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt } = require('../j8-receipt-mapping.cjs');
 const { splitCaseResult } = require('../case-results.cjs');
 const { rowsForLeg } = require('../journey-plan.cjs');
 
@@ -65,6 +65,13 @@ describe('J8 receipt mapping', () => {
         expect(causes(map(r, { ...unread, cutOff: 'a readback or coaching call passed its deadline' }))).toEqual(['readback-budget-cut-off']);
         // Negative control: the same unqualified journey with no cut-off is plain unqualified, not a budget skip.
         expect(causes(map(r, unread))).toEqual(['readback-unqualified']);
+        // PO 12-20: a held journey names what was missing, from the closed set only; it never changes the outcome.
+        const because = (cause) => map(r, { ...unread, journeys: unread.journeys.map((j) => (j.journeyId === 'journey-final-b' ? { ...j, cause } : j)) });
+        for (const cause of READBACK_HOLD_CAUSES) {
+            expect(causes(because(cause))).toEqual([cause]);
+            expect(rowOf(because(cause), 'J8.b', id).result).toBe('HOLD');
+        }
+        expect(causes(because('PLANTED person@example.com'))).toEqual(['readback-unqualified']);
         expect(causes(map(r, readbackFor(r, { 'journey-final-b': 'FAIL' })))).toEqual(['readback-received-failed']);
         expect(causes(map(r, { ...readbackFor(r), binding: undefined }))).toEqual(['readback-unbound']);
         // Unconsumed steps and leg setup.
@@ -305,10 +312,12 @@ describe('J8 receipt mapping', () => {
             expect(legScoped.assertions.filter((a) => a.leg === 'J8.b').every((a) => a.result === 'HOLD')).toBe(true);
             expect(legScoped.assertions.filter((a) => a.leg !== 'J8.b').every((a) => a.result === 'PASS')).toBe(true);
         }
-        // By name only: the gating received row, the user-class sent row and a near-miss name still hold every leg.
-        for (const step of ['journey telemetry received', 'signup-stage telemetry (user class)']) {
+        // By name only: the user-class sent row and a near-miss name still hold every leg. The gating received row is not
+        // report-only: it is excused on HOLD only where the per-leg readback covers it exactly (its own test below).
+        for (const step of ['signup-stage telemetry (user class)']) {
             expect(map(withVerdict(passingReceipt(), step, 'HOLD')).assertions.every((a) => a.result === 'HOLD')).toBe(true);
         }
+        expect(J8_NON_GATING_STEPS.includes(J8_PER_LEG_READBACK_STEP)).toBe(false);
         expect(map(passingReceipt([{ step: 'signup-stage telemetry received (late)', verdict: 'HOLD' }])).assertions.every((a) => a.result === 'HOLD')).toBe(true);
         // No plan row rests on an exempt step: a HOLD on one is excused only because nothing reads it.
         const exempt = new Set([...J8_DEFERRED_STEPS, ...J8_NON_GATING_STEPS]);
@@ -395,5 +404,102 @@ describe('J8 receipt mapping', () => {
             if (!sources.includes(`'${s.step}'`)) missing.add(s.step);
         }
         expect([...missing]).toEqual([]);
+    });
+
+    it('PER-LEG READBACK (nightly 50909366995): a HOLD on the merged received row holds only the legs whose own journey did not qualify', () => {
+        const step = J8_PER_LEG_READBACK_STEP;
+        // The finalizer's merge (applyReadback): PASS only when every bound journey qualified, so one leg's miss leaves it HOLD,
+        // with its counts in the row's evidence.
+        const merged = (qualified, base = passingReceipt()) => ({ ...base, rows: base.rows.map((x) => (x.step === step
+            ? { ...x, verdict: 'HOLD', evidence: { readbackJourneys: 3, readbackQualified: qualified, readbackFailed: 0 } } : x)) });
+        const r = merged(1);
+        const missing = (ids) => readbackFor(r, Object.fromEntries(ids.map((id) => [id, 'HOLD'])));
+        const byLeg = (out) => Object.fromEntries(LEGS.map((leg) => [leg, out.assertions.filter((a) => a.leg === leg).every((a) => a.result === 'PASS') ? 'PASS' : 'HOLD']));
+        const causesOf = (out, leg) => [...new Set(out.assertions.filter((a) => a.leg === leg).flatMap((a) => a.causes))];
+        // The run's shape: J8.b's and J8.c's journeys held, J8.a's qualified. J8.a rests on its own journey and passes.
+        const run = map(r, missing(['journey-final-b', 'journey-c']));
+        expect(byLeg(run)).toEqual({ 'J8.a': 'PASS', 'J8.b': 'HOLD', 'J8.c': 'HOLD' });
+        expect(causesOf(run, 'J8.a')).toEqual([]);
+        for (const leg of ['J8.b', 'J8.c']) expect(causesOf(run, leg)).toEqual(['readback-unqualified']);
+        expect(run.unmapped.filter((u) => u.step === step)).toEqual([{ step, outcome: 'HOLD', perLegReadback: true }]);
+        // Each leg alone: only that leg holds, on its own received row.
+        for (const leg of LEGS) {
+            const one = map(merged(2), readbackFor(r, { [JOURNEY_OF[leg]]: 'HOLD' }));
+            expect(byLeg(one)).toEqual(Object.fromEntries(LEGS.map((l) => [l, l === leg ? 'HOLD' : 'PASS'])));
+            const held = one.assertions.filter((a) => a.leg === leg && a.result !== 'PASS');
+            expect(held.length > 0 && held.every((a) => a.sources.some((s) => s.startsWith(`${leg}: received feedback (independent readback):`)))).toBe(true);
+        }
+        // Negative controls: every one of these still holds (or fails) every leg on the merged row.
+        const everyLeg = (out, result) => out.assertions.every((a) => a.result === result);
+        const floored = (out) => out.assertions.every((a) => a.result === 'HOLD' && a.causes.includes('unmapped-step-held'));
+        // FAIL, HUMAN and EXTERNAL are never excused, even with the run's coverage and agreeing counts.
+        const bcRun = missing(['journey-final-b', 'journey-c']);
+        expect(everyLeg(map(withVerdict(r, step, 'FAIL'), bcRun), 'FAIL')).toBe(true);
+        expect(everyLeg(map(withVerdict(passingReceipt(), step, 'FAIL'), missing([])), 'FAIL')).toBe(true);
+        for (const v of ['HUMAN', 'EXTERNAL']) {
+            expect(floored(map(withVerdict(r, step, v), bcRun))).toBe(true);
+            expect(floored(map(withVerdict(passingReceipt(), step, v)))).toBe(true);
+        }
+        // A second written verdict that is not HOLD.
+        expect(floored(map({ ...r, rows: [...r.rows, { step, verdict: 'HUMAN' }] }))).toBe(true);
+        // No independent readback, or one that is not this run's: nothing covers the merged row.
+        expect(floored(mapJ8Receipt(r))).toBe(true);
+        // Each control below differs from the excused run shape (J8.b and J8.c held, counts agreeing) in one thing only.
+        const bc = (x) => readbackFor(x, { 'journey-final-b': 'HOLD', 'journey-c': 'HOLD' });
+        expect(byLeg(map(r, bc(r)))).toEqual({ 'J8.a': 'PASS', 'J8.b': 'HOLD', 'J8.c': 'HOLD' });
+        expect(floored(map(r, { ...bc(r), binding: undefined }))).toBe(true);
+        expect(floored(map(r, { ...bc(r), release: 'c'.repeat(40) }))).toBe(true);
+        // A missing binding, on the receipt or on the readback.
+        const mb = { ...r, readback: { ...r.readback, missingBindings: ['J8.c:share_feedback'] } };
+        expect(floored(map(mb, { ...bc(mb), missingBindings: ['J8.c:share_feedback'] }))).toBe(true);
+        expect(floored(map(mb, bc(mb)))).toBe(true);
+        expect(floored(map(r, { ...bc(r), missingBindings: ['J8.c:share_feedback'] }))).toBe(true);
+        // A fourth bound journey that no leg owns (its verdict would reach no leg).
+        const extra = { ...r, readback: { ...r.readback, journeys: [...r.readback.journeys, { journeyId: 'journey-extra', stages: ['share_feedback'] }] } };
+        expect(floored(map(extra, readbackFor(extra, { 'journey-final-b': 'HOLD', 'journey-c': 'HOLD', 'journey-extra': 'HOLD' })))).toBe(true);
+        expect(floored(map(extra, bc(extra)))).toBe(true);
+        // A leg bound to no journey, or to two, or two legs to one.
+        const bindings = (ev) => ({ ...r, rows: r.rows.map((x) => (x.step === 'J8 leg readback bindings' ? { ...x, evidence: ev } : x)) });
+        for (const ev of [{ ...JOURNEY_OF, 'J8.c': '' }, { ...JOURNEY_OF, 'J8.c': 'journey-c,journey-a' }, { ...JOURNEY_OF, 'J8.c': 'journey-a' }]) {
+            const x = bindings(ev);
+            expect(floored(map(x, bc(x)))).toBe(true);
+        }
+        // Sam (J8 GO): duplicate or conflicting binding records, and a record naming a leg it should not.
+        const record = r.rows.find((x) => x.step === 'J8 leg readback bindings');
+        for (const extraRecord of [record, { ...record, evidence: { ...JOURNEY_OF, 'J8.a': 'journey-other' } }, { ...record, verdict: 'HOLD' }]) {
+            const x = { ...r, rows: [...r.rows, extraRecord] };
+            expect(floored(map(x, bc(x)))).toBe(true);
+        }
+        for (const ev of [{ ...JOURNEY_OF, 'J8.d': 'journey-d' }, { 'J8.a': JOURNEY_OF['J8.a'], 'J8.b': JOURNEY_OF['J8.b'] }]) {
+            const x = bindings(ev);
+            expect(floored(map(x, bc(x)))).toBe(true);
+        }
+        // Extra matching journeys: the readback answers a bound journey twice, or answers a journey the receipt never bound,
+        // or a bound journey on another stage.
+        const twice = { ...bc(r), journeys: [...bc(r).journeys, bc(r).journeys[0]] };
+        expect(floored(map(r, twice))).toBe(true);
+        const unboundAnswer = { ...bc(r), journeys: [...bc(r).journeys, { ...bc(r).journeys[0], journeyId: 'journey-unbound' }] };
+        expect(floored(map(r, unboundAnswer))).toBe(true);
+        const dupBound = { ...r, readback: { ...r.readback, journeys: [...r.readback.journeys, r.readback.journeys[0]] } };
+        expect(floored(map(dupBound, bc(dupBound)))).toBe(true);
+        const otherStage = { ...r, readback: { ...r.readback, journeys: r.readback.journeys.map((j, i) => (i === 2 ? { ...j, stages: ['share_feedback', 'session_pdf_export'] } : j)) } };
+        expect(floored(map(otherStage, bc(otherStage)))).toBe(true);
+        // The bindings row not PASS.
+        const bh = withVerdict(r, 'J8 leg readback bindings', 'HOLD');
+        expect(floored(map(bh, bc(bh)))).toBe(true);
+        // The merge's own counts must agree with the legs' outcomes: wrong qualified count, a failed count, a wrong journey count,
+        // no counts at all, or a HOLD with every leg's readback qualified (nothing a leg accounts for).
+        expect(floored(map(merged(2), missing(['journey-final-b', 'journey-c'])))).toBe(true);
+        expect(floored(map({ ...r, rows: r.rows.map((x) => (x.step === step ? { ...x, evidence: { ...x.evidence, readbackFailed: 1 } } : x)) },
+            missing(['journey-final-b', 'journey-c'])))).toBe(true);
+        expect(floored(map({ ...r, rows: r.rows.map((x) => (x.step === step ? { ...x, evidence: { ...x.evidence, readbackJourneys: 4 } } : x)) },
+            missing(['journey-final-b', 'journey-c'])))).toBe(true);
+        expect(floored(map(withVerdict(passingReceipt(), step, 'HOLD'), missing(['journey-final-b', 'journey-c'])))).toBe(true);
+        expect(floored(map(merged(3)))).toBe(true);
+        // The merged row written twice.
+        expect(floored(map({ ...r, rows: [...r.rows, r.rows.find((x) => x.step === step)] }, missing(['journey-final-b', 'journey-c'])))).toBe(true);
+        // A leg-scoped copy of the row is not the merged row: it holds its own leg, as any unconsumed leg step does.
+        const legCopy = map(passingReceipt([{ step: `J8.a: ${step}`, verdict: 'HOLD' }]));
+        expect(byLeg(legCopy)).toEqual({ 'J8.a': 'HOLD', 'J8.b': 'PASS', 'J8.c': 'PASS' });
     });
 });

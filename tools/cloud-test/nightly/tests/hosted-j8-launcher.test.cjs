@@ -10,7 +10,7 @@ const {DISPATCHES}=require('../regression-sequence.cjs');
 const {scoreDispatch}=require('../regression-run.cjs');
 const {J8_SUITE}=require('../j8-receipt-mapping.cjs');
 const servedSha='a'.repeat(40), orchestrationSha='b'.repeat(40);
-async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCleanup=false,unsafeSummary=false,summaryEdit=x=>x}={}){
+async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCleanup=false,unsafeSummary=false,summaryEdit=x=>x,diagnosticLines=''}={}){
     const home=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-j8-fixture-'));
     t.after(()=>fs.rm(home,{recursive:true,force:true}));
     const cwd=await fs.mkdtemp(path.join(home,'checkout-'));
@@ -37,7 +37,7 @@ async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCle
             reasons:{'J8.a':['receipt-step-failed'],'J8.b':[],'J8.c':[]},
             cleanup:failedCleanup?'incomplete':'complete',createJournal:'resolved',stepDeadline:'clear',
             ...(unsafeSummary?{unapproved:'do-not-share'}:{})});
-        return {status,drained:!badDrain,stdout:'private line MUST NOT travel\nJ8_RUNNER_RESULT '+JSON.stringify(summary)+'\n'};
+        return {status,drained:!badDrain,stdout:'private line MUST NOT travel\nJ8_RUNNER_RESULT '+JSON.stringify(summary)+'\n'+diagnosticLines};
     };
     return {input:{plan,reservation,cwd,jobEnv,run,clock:()=>1760000000000},observed};
 }
@@ -135,4 +135,38 @@ test('the credentialed launch port refuses before any work when interrupted reco
         workflow.endsWith('/nightly-node.yml@refs/heads/main')&&r===reservation})({plan,reservation});
     assert.equal(v.executed,true);
     assert.equal(f.observed.length,1);
+});
+
+test('optional J8 diagnostic accepts one bound, complete closed line and never changes scoring',async t=>{
+    const diagnostic={attempted:'unknown',blindBeaconsRun:'not-written',
+        legs:Object.fromEntries(['J8.a','J8.b','J8.c'].map(id=>[id,{browser:'not-written',readback:'not-read'}]))};
+    const envelope={runId:'234',attempt:1,release:servedSha,diagnostic};
+    const line=value=>'J8_TELEMETRY_DIAGNOSTIC '+JSON.stringify(value)+'\n';
+    for(const [diagnosticLines,approved] of [[line(envelope),true],[line({...envelope,runId:'235'}),false],
+        [line({...envelope,release:orchestrationSha}),false],[line(envelope)+line(envelope),false],
+        [line({...envelope,diagnostic:{...diagnostic,legs:{'J8.a':diagnostic.legs['J8.a']}}}),false],
+        [line({...envelope,diagnostic:{...diagnostic,raw:'PLANTED'}}),false]]){
+        const f=await fixture(t,{diagnosticLines});
+        const result=await launchJ8(f.input);
+        assert.equal(result.drained,true);
+        assert.deepEqual(result.j8Diagnostic,approved?envelope:undefined);
+        assert.equal([...result.files.values()].some(text=>text.includes('TELEMETRY_DIAGNOSTIC')),false);
+        assert.deepEqual([...scoreDispatch(DISPATCHES.find(d=>d.id==='J8'),result.files,servedSha).legs.values()].map(x=>x.outcome),['FAIL','PASS','PASS']);
+    }
+});
+
+// PO 12-22: J8's bound Claude fallback grant reaches the J8 parent's environment (and so its spec); J8 stays Gemini-first.
+test('J8 passes its bound fallback grant to the parent, refuses a malformed one, and passes none by default',async t=>{
+    const grant='88888888-8888-4888-8888-888888888888';
+    const f=await fixture(t);
+    assert.equal((await launchJ8({...f.input,fallbackGrant:grant})).executed,true);
+    assert.equal(f.observed[0].env.RWT_CLAUDE_FALLBACK_GRANT,grant);
+    assert.equal(f.observed[0].env.RWT_CLAUDE_GRANT,undefined,'never a Claude pin');
+    const plain=await fixture(t);
+    await launchJ8(plain.input);
+    assert.equal(plain.observed[0].env.RWT_CLAUDE_FALLBACK_GRANT,undefined);
+    const bad=await fixture(t);
+    const r=await launchJ8({...bad.input,fallbackGrant:'not-a-grant'});
+    assert.deepEqual([r.executed,r.reason],[false,'j8-protected-launch-inputs-unverified']);
+    assert.equal(bad.observed.length,0);
 });

@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import {
-  AUDIO_ARGS, preparePrivateModelIfPrompted, selectBenchmarkMode,
+  AUDIO_ARGS, expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, selectBenchmarkMode,
   startBenchmarkRecording,
 } from './helpers/benchmark-utils';
 import { RECORDER_STOP } from '../helpers/micControls';
@@ -8,9 +8,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CANDIDATES, candidateForRuntime, type Candidate } from '../../frontend/src/services/transcription/candidateRegistry';
 import { HARVARD_BENCHMARK_LONG_AUDIO } from './helpers/audio-fixtures';
-import { blockPrivateModelNetwork } from './helpers/zeroHuggingFaceAudit.mjs';
-import { privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
+import { blockPrivateModelNetwork, observeColdPrivateModelFetch } from './helpers/zeroHuggingFaceAudit.mjs';
+import { PrivateBenchmarkHold, privateBenchmarkTest as test, readPrivateBenchmarkTake, type PrivateBenchmarkAccount } from '../helpers/longformCredentials';
 import { holdThenStop } from './helpers/rwtSaveHold';
+import { installWarmStartProbe, warmObservationLine, warmStartObservationLine, type WarmStartProbe, type WarmStartSnapshot } from './helpers/privateWarmObservation';
 
 // #1258: read at runtime — a bare ESM `.json` import fails to load under Playwright on Node 22 ("type": "module").
 const privateSttConfig = JSON.parse(readFileSync(
@@ -115,16 +116,33 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
     await withPrivateBenchmarkAccount(page, 'cache', async (account) => {
       const modelEvidence = [];
       for (const modelCase of PRIVATE_MODEL_CASES) {
+        account.markStage('session');
         await clearPrivateModelStorage(page);
         await page.getByTestId('practice-card-freeform').click();
         await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
         await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
 
         await account.assertSurface();
+        account.markStage('cold-model');
         await selectBenchmarkMode(page, 'private');
         const zeroHfAudit = ZERO_HF_AUDIT_REQUIRED ? await startZeroHuggingFaceAudit(page) : null;
-        const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture });
-        await waitForPrivateReady(page);
+        const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
+        const cold = observeColdPrivateModelFetch(page.context(), pinnedUrls);
+        let coldModelFetches: number;
+        try {
+          const { recordingAlreadyStarted: coldStarted } = await preparePrivateModelIfPrompted(page, 180_000, {
+            beforeClick: async () => { await account.beforeCapture(); cold.arm(); },
+          });
+          // #2262 review item 3 (Sam's mapping): without a positive cold witness (the cold download CTA started the first
+          // recording AND a pinned model weight fetch succeeded) the cold stage is unproven: an explicit HOLD, never a pass.
+          if (!coldStarted) throw new PrivateBenchmarkHold('cold-unproven');
+          await waitForPrivateReady(page);
+          coldModelFetches = cold.successfulWeightFetches();
+          if (!(coldModelFetches > 0)) throw new PrivateBenchmarkHold('cold-unproven');
+        } finally {
+          cold.stop();
+        }
+        account.markStage('cache-witness');
         const firstReady = await getCacheSnapshot(page);
 
         expect(isPrivateReadySnapshot(firstReady), JSON.stringify({ modelCase, firstReady })).toBe(true);
@@ -139,16 +157,22 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           expect(firstReady.privateModelTelemetry?.selectionSource, JSON.stringify({ modelCase, firstReady })).toBe('default');
         }
 
-        const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, coldStarted);
+        account.markStage('cold-save');
+        const coldTakeId = await recordAndStopPrivateTake(page, 'private-cache-cold', account, null, true);
 
         // Start blocking before a new document and its worker can initialize. The app and save API
         // stay online. This is deliberately stronger than an HTTP-cache-hit or a cache-key count.
-        const pinnedUrls = pinnedModelUrls(CONFIGURED_CANDIDATE, page.url());
+        account.markStage('warm-ready');
         const warmNetwork = await blockPrivateModelNetwork(page.context(), pinnedUrls);
         let secondReady: CacheSnapshot;
         try {
+          // Report-only: installed before the reload so the probe watches the warm document from its start (Sam, #2281).
+          await installWarmStartProbe(page, RECORDER_STOP);
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 45_000 });
+          // The confirmed cold save wrote ?review=<cold take>, so this reload restores that saved take read-only
+          // (SavedSessionReturn: no mic card, no Start). Leave it the way a person does: its own "Practice again?".
+          await practiceAgainFromSavedReturn(page, coldTakeId);
           await account.assertSurface();
           await selectBenchmarkMode(page, 'private');
           await waitForPrivateReady(page);
@@ -161,9 +185,16 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
               .toBe(modelCase.expectedV2ModelKey);
           }
           await recordAndStopPrivateTake(page, 'private-cache-warm', account, coldTakeId);
+        } catch (error) {
+          // #2272: the blocked-download list is only asserted after the warm take, so a warm failure used to lose it.
+          // Report it here, content-free, then rethrow the original error unchanged (no assertion changes).
+          // Report-only cached-Start capture in the SAME bounded read: what the warm Start offered, closed values only.
+          for (const line of await warmFailureObservations(page, warmNetwork.attemptedPaths.length)) console.log(line);
+          throw error;
         } finally {
           await warmNetwork.stop();
         }
+        account.markStage('warm-network');
         expect(warmNetwork.attemptedPaths, 'warm reload through Stop must not attempt a model fetch').toEqual([]);
         const zeroHfResult = zeroHfAudit
           ? await zeroHfAudit.assertZeroHuggingFace({ requireModelsFromOrigin: true })
@@ -177,6 +208,7 @@ test.describe.serial('Private first-start and second-start cache proof @live', (
           secondCacheKeys: secondReady.transformerCacheKeyCount,
           cachePersisted: secondReady.transformerCacheKeyCount >= firstReady.transformerCacheKeyCount,
           secondStartReadyWithoutDownloadPrompt: isPrivateReadySnapshot(secondReady) && !secondReady.downloadVisible,
+          coldModelFetches,
           warmModelRequests: warmNetwork.attemptedPaths.length,
           coldPersistedPrivateTakeWithWords: true,
           warmPersistedPrivateTakeWithWords: true,
@@ -254,17 +286,72 @@ async function waitForPrivateReady(page: Page) {
   }, undefined, { timeout: 180_000 });
 }
 
+// The warm reload lands on the saved cold take (`/session?review=<id>`, SessionPage restores SavedSessionReturn read-only).
+// Prove it is THAT take, then press its real "Practice again?" control, which opens a fresh /session in the same document:
+// the warm-start probe and the model-network block installed before the reload stay in force through Stop.
+async function practiceAgainFromSavedReturn(page: Page, coldTakeId: string): Promise<void> {
+  const saved = page.getByTestId('saved-session-return');
+  await expect(saved, 'the warm reload restores the saved cold take').toBeVisible({ timeout: 45_000 });
+  await expect(saved, 'the restored take is the cold take').toHaveAttribute('data-session-id', coldTakeId);
+  const practice = saved.getByTestId('saved-review-practice');
+  await expect(practice, 'the saved take offers Practice again').toHaveText('Practice again?', { timeout: 60_000 });
+  await expect(practice, 'Practice again is pressable').toBeEnabled({ timeout: 60_000 });
+  await practice.click();
+  await expect(saved, 'Practice again leaves the saved take for a fresh session').toBeHidden({ timeout: 30_000 });
+}
+
+// One bounded read (5 s): readiness, the Start snapshot and the probe come from the same evaluate, so the capture reflects
+// one moment and a hung page costs one bound, never a timeout in place of the original failure. Unreadable: `missing` /
+// `none` / probe=unavailable.
+async function warmFailureObservations(page: Page, attempted: number): Promise<[string, string]> {
+  const read = page.evaluate((stopId) => {
+    const card = document.querySelector('[data-testid="mic-card"]');
+    const control = card?.querySelector<HTMLButtonElement>('[data-testid="mic-start"], [data-testid="mic-download"], [data-testid="mic-checking"], [data-testid="mic-retry"]') ?? null;
+    const probe = (window as unknown as { __warmStartProbe?: { firstEnabledMs: number | null; pressedMs: number | null; expiredMs: number | null } }).__warmStartProbe;
+    return {
+      status: document.documentElement.getAttribute('data-model-status'),
+      snapshot: {
+        controlTestId: control?.getAttribute('data-testid') ?? null,
+        disabled: control ? control.disabled : null,
+        statusLabel: card?.querySelector('[data-testid="mic-status"]')?.textContent ?? null,
+        recording: document.querySelector(`[data-testid="${stopId}"]`) !== null,
+      },
+      probe: probe ? { firstEnabledMs: probe.firstEnabledMs, pressedMs: probe.pressedMs, expiredMs: probe.expiredMs, nowMs: performance.now() } : null,
+    };
+  }, RECORDER_STOP).catch(() => null);
+  const result = await Promise.race([read, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000))]);
+  const none: WarmStartSnapshot = { controlTestId: null, disabled: null, statusLabel: null, recording: false };
+  const probe: WarmStartProbe | null = result?.probe ?? null;
+  return [warmObservationLine(attempted, result?.status ?? null), warmStartObservationLine(result?.snapshot ?? none, probe)];
+}
+
 async function recordAndStopPrivateTake(page: Page, label: string, account: PrivateBenchmarkAccount, previousTakeId: string | null, started = false) {
+  // #2272 item 3: the warm take (the one after the cold take) names which of its own steps ended the proof. Only the stage
+  // code is finer; no assertion, wait or order changes, and the cold take keeps its single `cold-save` stage.
+  //   warm-start: Start was not accepted within its bound (including the pre-capture surface check);
+  //   warm-recording: the rendered recorder was not proven, or the pinned hold itself threw;
+  //   warm-stop: the hold did not survive or Stop was not clicked;
+  //   warm-readback: the persisted warm take (with words, after the cold take) was not read back.
+  const step = (value: 'start' | 'recording' | 'stop' | 'readback') => {
+    if (previousTakeId !== null) account.markStage(`warm-${value}`);
+  };
   // A cold Download & start press already owns its recording. Do not add a second Start.
   if (started) {
     await expect(page.getByTestId(RECORDER_STOP), label + ': cold press starts recording')
       .toBeVisible({ timeout: 120_000 });
   } else {
+    step('start');
     await startBenchmarkRecording(page, label, 30_000, { beforeClick: account.beforeCapture });
+    // A pinned Start confirms the click, not that the async recording has mounted.
+    // Start the save-minimum clock only after the rendered recorder is proven.
+    step('recording');
+    await expectBenchmarkRecordingStarted(page, label);
   }
   account.recordCapture();
   const stop = await holdThenStop(page, Date.now());
+  step('stop');
   if (!stop.hold.ok || !stop.clicked) throw new Error('recording did not survive the save hold');
+  step('readback');
   const take = await readPrivateBenchmarkTake(page, account, previousTakeId);
   return take.takeId;
 }

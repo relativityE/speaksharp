@@ -21,18 +21,20 @@ import { gunzipSync, inflateSync } from 'node:zlib';
 import { expect, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { COACHING_DEPENDENT_ANALYTICS_ROWS, guardReceiptOutput, humanWorksheet, receiptAcceptance, rowAfterHalt, runScopeMeta, runScopeVerdict, scopedAcceptance, type ReadbackActionBinding, type ReadbackActionStage, type ReceiptRow, type Verdict } from './rwtAcceptance';
+import { validateNextActionSignal } from '../../../frontend/src/contracts/nextActionSignal';
 import { RWT_BROWSER_IDENTITY_ARGS } from './rwtBrowserIdentity';
 import { documentTrackerOf, isPosthogControl } from './rwtDocumentIdentity';
 import {
     coachingAttemptsEvidence, coachingFailureReason, coachingParentVerdict, coachingRequestBindingRow, focusExternalDependentRows, providerStatusFrom, takeExchangeEvidence,
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
-import { type SaveHold, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, holdThenStop } from './rwtSaveHold';
+import { type SaveHold, MIC_LIVE_AFTER_STOP_REASON, REPEAT_HOLD_MAX_MS, REPEAT_NOT_STOPPED_REASON, holdThenStop, repeatStopFailure } from './rwtSaveHold';
 import { FOCUS_COACHING_HELPS_ROW, evidenceRunId, exchangeProvenance, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
     AUDIO_ARGS,
+    PrivateModelReadinessError,
     confirmBenchmarkStopped,
     expectBenchmarkRecordingStarted,
     startBenchmarkRecording,
@@ -130,7 +132,8 @@ const COACHING_PHRASE_TARGET_WORDS = 10;
 /** #1258 (Codex r4188372867): the target is ABOUT 8-10 words; a shorter phrase is not within it. */
 const COACHING_PHRASE_TARGET_MIN_WORDS = 8;
 
-export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts';
+export type FixtureKey = 'open_mic_tts' | 'focus_points_tts' | 'focus_points_partial_tts' | 'focus_points_partial_repeat_tts' | 'open_mic_repeat_tts'
+    | 'open_mic_save_fast_tts' | 'open_mic_repeat_slow_tts';
 
 const FIXTURE_DIR = fileURLToPath(new URL('../../fixtures/rwt/', import.meta.url));
 const MANIFEST = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'rwt-fixtures.manifest.json'), 'utf8')) as {
@@ -251,6 +254,59 @@ export async function signOutThroughProduct(page: { getByTestId(id: string): Sig
 }
 
 /**
+ * J6 (run 50698025460 on d5399fd4): sign out the way a person does. The product's sign-out sends this document's app-instance
+ * closes (the direct close, and the SDK close when the lease unmounts); the harness used to leave the document the instant the
+ * login was cleared, so neither answer could reach the page. A person reads the signed-out page before choosing Sign in. This
+ * waits until no close from this page is in flight for `quietMs`, at most `limitMs`. It never throws and hides nothing: a close
+ * still unfinished at the bound stays unanswered in the journey's own strict trace.
+ */
+type CloseWatchRequest = { url(): string };
+type CloseWatchPage = {
+    on(event: 'request' | 'requestfinished' | 'requestfailed', fn: (request: CloseWatchRequest) => void): unknown;
+    off(event: 'request' | 'requestfinished' | 'requestfailed', fn: (request: CloseWatchRequest) => void): unknown;
+};
+const SIGN_OUT_CLOSE_PATH = /\/rest\/v1\/rpc\/close_app_instance$/;
+export function watchSignOutCloses(page: CloseWatchPage) {
+    const inFlight = new Set<CloseWatchRequest>();
+    let seen = 0;
+    const isClose = (request: CloseWatchRequest) => { try { return SIGN_OUT_CLOSE_PATH.test(new URL(request.url()).pathname); } catch { return false; } };
+    const onRequest = (request: CloseWatchRequest) => { if (isClose(request)) { inFlight.add(request); seen += 1; } };
+    const onDone = (request: CloseWatchRequest) => { inFlight.delete(request); };
+    page.on('request', onRequest);
+    page.on('requestfinished', onDone);
+    page.on('requestfailed', onDone);
+    const dispose = () => {
+        page.off('request', onRequest);
+        page.off('requestfinished', onDone);
+        page.off('requestfailed', onDone);
+    };
+    return {
+        /** Remove the listeners without waiting (the sign-out itself failed). */
+        dispose,
+        settle: async ({ quietMs = 1_000, limitMs = 10_000, now = Date.now,
+            pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }) }: {
+            quietMs?: number; limitMs?: number; now?: () => number; pause?: (ms: number) => Promise<void>;
+        } = {}): Promise<{ seen: number; unfinished: number; settled: boolean }> => {
+            const end = now() + limitMs;
+            let quietSince: number | null = null;
+            let settled = false;
+            try {
+                while (now() < end) {
+                    if (inFlight.size === 0) {
+                        quietSince ??= now();
+                        if (now() - quietSince >= quietMs) { settled = true; break; }
+                    } else quietSince = null;
+                    await pause(50);
+                }
+            } finally {
+                dispose();
+            }
+            return { seen, unfinished: inFlight.size, settled };
+        },
+    };
+}
+
+/**
  * Fresh disposable signup through the real form. The generated password exists only inside the returned
  * `signInAgain` closure (trace, video and screenshots are off in both suites, so no artifact can hold it); the UID
  * is captured from the session the moment it exists, so cleanup has authority even if a later step fails.
@@ -286,8 +342,15 @@ export async function signUpDisposableAccount(page: Page, email: string): Promis
     const uid = (await readUid()) ?? '';
     const signupMs = Date.now() - startedAt;
     const signOutAndSignIn = async () => {
-        await signOutThroughProduct(page as never);
-        await expect.poll(readUid, { timeout: 30_000, message: 'sign-out must clear the session' }).toBeFalsy();
+        const closes = watchSignOutCloses(page as never);
+        try {
+            await signOutThroughProduct(page as never);
+            await expect.poll(readUid, { timeout: 30_000, message: 'sign-out must clear the session' }).toBeFalsy();
+        } catch (error) {
+            closes.dispose();
+            throw error;
+        }
+        await closes.settle();
         const signinStarted = Date.now();
         await page.goto('/auth/signin');
         await expect(page.getByTestId('auth-form')).toBeVisible({ timeout: 30_000 });
@@ -614,11 +677,18 @@ export async function installMicAcquisitionCounter(page: Page): Promise<void> {
         const media = navigator.mediaDevices;
         if (!media?.getUserMedia) return;
         const original = media.getUserMedia.bind(media);
+        // J1.b (PO 12-20 condition 2; Sam): a test-only audio SOURCE beneath this counter. When armed (rwtRepeatMicSource.ts) it
+        // serves an audio acquisition instead of the device, so the count, IDs, outcomes and stream references above stay exact.
+        // Each acquisition records which source served it; unarmed, behaviour is unchanged.
+        const src = window as unknown as { __rwtMicSource__?: (c?: MediaStreamConstraints) => Promise<MediaStream>; __rwtMicSourceLog__?: string[] };
+        const sources: string[] = [];
+        src.__rwtMicSourceLog__ = sources;
         media.getUserMedia = (constraints?: MediaStreamConstraints) => {
             const audio = Boolean(constraints && (constraints as { audio?: unknown }).audio);
             const entry = audio ? { id: log.length, outcome: 'pending' } : null;
-            if (entry) { marks.push(Date.now()); log.push(entry); }
-            return original(constraints).then((stream) => { if (entry) { streams.push(stream); entry.outcome = 'granted'; } return stream; }, (error: unknown) => {
+            const fixture = audio && typeof src.__rwtMicSource__ === 'function' ? src.__rwtMicSource__ : null;
+            if (entry) { marks.push(Date.now()); log.push(entry); sources.push(fixture ? 'fixture' : 'device'); }
+            return (fixture ? fixture(constraints) : original(constraints)).then((stream) => { if (entry) { streams.push(stream); entry.outcome = 'granted'; } return stream; }, (error: unknown) => {
                 if (entry) {
                     const name = (error as { name?: unknown } | null)?.name;
                     entry.outcome = typeof name === 'string' && NAMES.includes(name) ? name : 'other';
@@ -627,6 +697,11 @@ export async function installMicAcquisitionCounter(page: Page): Promise<void> {
             });
         };
     });
+}
+
+/** Which source served each audio acquisition, by invocation order (`device` or `fixture`); [] when unreadable. */
+export async function micAcquisitionSources(page: Page): Promise<string[]> {
+    return page.evaluate(() => ((window as unknown as { __rwtMicSourceLog__?: string[] }).__rwtMicSourceLog__ ?? []).slice()).catch(() => []);
 }
 
 /** Audio tracks the page acquired that are still live. Zero means the microphone is really off. */
@@ -661,12 +736,13 @@ export interface SentEvent {
     batch?: number;
     batchIndex?: number;
     /**
-     * #1258 R11 (PM RETURN 6144366004): `ai_coaching_diagnostic` only — the opaque request id and the closed outcome, so a
+     * #1258 R11 (PM RETURN 6144366004): `ai_coaching_diagnostic` — the opaque request id and the closed outcome, so a
      * later `practice_loop_review_failed` can be bound to ITS request. In memory like `journeyId`; never in OUTCOME_FIELDS,
      * whose keys can reach receipt evidence.
      */
     diagnosticRequestId?: string;
     diagnosticOutcome?: string;
+    // J3.b diagnostic (Sam, Dec 20): `ai_coaching_lifecycle` rows also carry `diagnosticRequestId`; every reader filters by event.
     /**
      * #1258 (Codex P2 r4286195504, PM 6198278021): `model_attribution_receipt` only — the take it SETTLED (`subject_*`).
      * A Retry Save can settle take A while take B is current, so the envelope names B; the subject names A
@@ -674,6 +750,13 @@ export interface SentEvent {
      */
     subjectJourneyId?: string;
     subjectAttemptId?: string;
+    /** `model_attribution_receipt` only: its governed closed `receipt_path` enum. Memory only; counted, never written raw. */
+    receiptPath?: string;
+    /** `ai_coaching_lifecycle` only (J3.b diagnostic, Sam Dec 20): the take and boot the request names. Memory only, never written. */
+    originAttemptId?: string;
+    originBootId?: string;
+    /** The page's own producer time (`producer_ts`, epoch ms), apart from observation order. Memory only. */
+    producerTs?: number;
     journeyId?: string;
     attemptId?: string;
     bootId?: string;
@@ -789,6 +872,8 @@ export type TransportBody = 'events' | 'eventless' | 'undecodable' | 'opaque';
 export interface BatchTransport {
     /** Every decoded batch number taken from this request (a repeated attach decodes the same request again). */
     batches: number[]; names: string[]; blind: boolean; body: TransportBody; outcome: TransportOutcome;
+    /** #2262 review item 5: the test clock when the response arrived (non-enumerable; diagnostic timing only). */
+    readonly answeredAt?: number;
 }
 export function statusClass(status: number | null | undefined): TransportOutcome {
     if (typeof status !== 'number' || !Number.isInteger(status)) return 'other_status';
@@ -816,6 +901,13 @@ export { DocumentProvenance, trackDocuments, type DocumentRef } from './rwtDocum
 
 /** The most one analytics body may expand to. A larger one does not decode, so it counts as undecodable. */
 const DECODE_BOUND = { maxOutputLength: 8 * 1024 * 1024 } as const;
+
+/** Same reading as the readback's producer time: a finite number, or a plain numeric string. Anything else is absent. */
+export function producerTsOf(v: unknown): number | undefined {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+    if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())) return Number(v);
+    return undefined;
+}
 
 export class AnalyticsTap {
     /** #1258 smoke item 2: every event-carrying PostHog request and its outcome, in send order (retries are new entries). */
@@ -876,7 +968,11 @@ export class AnalyticsTap {
             const transport = this.transportByRequest.get(request);
             if (!transport || !live()) return;
             // The response may resolve after capture closed: only a still-open capture may write it.
-            void request.response().then((response) => { if (live()) transport.outcome = response ? statusClass(response.status()) : 'unobservable'; })
+            void request.response().then((response) => {
+                if (!live()) return;
+                transport.outcome = response ? statusClass(response.status()) : 'unobservable';
+                if (response) Object.defineProperty(transport, 'answeredAt', { value: Date.now(), enumerable: false, configurable: true });
+            })
                 .catch(() => { if (live()) transport.outcome = 'unobservable'; });
         };
         const onFailed = (request: Request) => {
@@ -943,7 +1039,9 @@ export class AnalyticsTap {
                 ...(capturedAt === undefined ? {} : { capturedAt }),
                 ...(record.event === 'ai_coaching_diagnostic' ? { diagnosticRequestId: text('diagnostic_request_id'), diagnosticOutcome: text('outcome') } : {}),
                 ...(record.event === 'model_attribution_receipt'
-                    ? { subjectJourneyId: text('subject_journey_id'), subjectAttemptId: text('subject_attempt_id') } : {}),
+                    ? { subjectJourneyId: text('subject_journey_id'), subjectAttemptId: text('subject_attempt_id'), receiptPath: text('receipt_path') } : {}),
+                ...(record.event === 'ai_coaching_lifecycle' ? { originAttemptId: text('origin_attempt_id'), originBootId: text('origin_boot_id'), diagnosticRequestId: text('diagnostic_request_id') } : {}),
+                ...(producerTsOf(props.producer_ts) === undefined ? {} : { producerTs: producerTsOf(props.producer_ts) }),
                 journeyId: text('journey_id'),
                 attemptId: text('attempt_id'),
                 bootId: text('boot_id'),
@@ -1692,6 +1790,34 @@ export function stopIfPageTornDown(receipt: RwtReceipt, page: Page, afterStep: s
 }
 
 /**
+ * #2262 review items 1–2 (Sam's mapping): what preparing the on-device model ended in, as the journey's stop row.
+ * - `model-init-failed`: the app reported a settled terminal model failure. A PRODUCT FAIL with the fixed reason
+ *   `private-model-start-failed`, never a harness INVALID_SETUP.
+ * - `setup-deadline` / `setup-unobserved` / `setup-ambiguous`: the harness could not establish a settled state. An explicit
+ *   HOLD with that reason, so it is never read as a pass or as a product failure.
+ * Either way the journey stops so its `finally` still writes the receipt and runs run-owned cleanup. Other errors pass through.
+ */
+export const PRIVATE_MODEL_STOP_REASONS = Object.freeze({
+    'model-init-failed': { verdict: 'FAIL', reason: 'private-model-start-failed' },
+    'setup-deadline': { verdict: 'HOLD', reason: 'private-setup-deadline' },
+    'setup-unobserved': { verdict: 'HOLD', reason: 'private-setup-unobserved' },
+    'setup-ambiguous': { verdict: 'HOLD', reason: 'private-setup-ambiguous' },
+} as const);
+export async function stopOnPrivateModelStartFailure<T>(receipt: RwtReceipt, step: string, run: () => Promise<T>): Promise<T> {
+    try {
+        return await run();
+    } catch (error) {
+        if (!(error instanceof PrivateModelReadinessError) || !Object.prototype.hasOwnProperty.call(PRIVATE_MODEL_STOP_REASONS, error.code)) throw error;
+        const { verdict, reason } = PRIVATE_MODEL_STOP_REASONS[error.code];
+        receipt.row(JOURNEY_STOPPED_ROW, verdict, verdict === 'FAIL'
+            ? `the on-device model did not start, so "${step}" and the steps after it did not run`
+            : `the on-device model's setup state could not be established (${error.code}), so "${step}" and the steps after it did not run`,
+            { afterStep: step, reason });
+        throw new RwtJourneyStopped(step);
+    }
+}
+
+/**
  * One entitlement row from the first `check-usage-limit` verdict the page received. `requiredSeconds` is the
  * recording time this journey needs; no observed verdict is a HOLD (the gate proves nothing), never a pass.
  */
@@ -1893,9 +2019,15 @@ export async function practiceAgainEvidence(
         onSaveTakeRecording?: () => Promise<void>;
         /** J1 option B: hold the repeated take past the 5 s save minimum before its Stop (default: Stop at once). */
         holdRepeatPastSaveMinimum?: boolean;
-        /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. It
-         *  never delays the Stop; `closesAt` is the hold's deadline. Awaited after the Stop, on every path. */
-        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number }) => Promise<void>;
+        /** J1.b D2 (PO 2026-12-20): awaited once the repeat action is enabled (after the save take's Stop), before the press's
+         *  timers and its consent readback, so it never moves press → recording or the readback away from the click. */
+        beforeRepeatPress?: () => Promise<void>;
+        /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. PO
+         *  12-20: the repeat keeps recording until the check settles, never past `closesAt` (45 s). Awaited after the Stop, on every path. */
+        duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number; saveTakeStoppedAt: number | null }) => Promise<void>;
+        /** PO 2026-12-22 (J1.b pace proof): the repeat's own recording cap (default REPEAT_HOLD_MAX_MS). The side check's
+         *  `closesAt` stays at REPEAT_HOLD_MAX_MS, so the save take's claim window is unchanged; only the repeat records longer. */
+        repeatHoldMaxMs?: number;
         /** #2055 (J3.b): open the Analytics detail in the caller's admitted document (router move, no new document). false:
          *  the detail did not open there, and the take is never started. Default (every other caller): unchanged `page.goto`. */
         openDetail?: (route: string) => Promise<boolean> } = {},
@@ -1946,6 +2078,7 @@ export async function practiceAgainEvidence(
     // named before it is attempted, and the presses that actually completed are recorded.
     let step: PracticeSaveTakeStep = 'mic_ready';
     let savedAtForGate: number | null = null;
+    let stopClickedAt: number | null = null;
     try {
         await expect(page.getByTestId('mic-status')).toContainText('Mic ready on this device', { timeout: 60_000 });
         step = 'start';
@@ -1958,7 +2091,6 @@ export async function practiceAgainEvidence(
         step = 'stop';
         // Codex P2 r4278702635: the flag is set when the CLICK resolves, inside the helper — so `stop` with the flag true
         // means the click happened and the post-Stop settle failed; false means the click itself failed.
-        let stopClickedAt: number | null = null;
         await stopBenchmarkRecording(page, `${label}-save`, undefined, () => { ev.saveTakeStopPressed = true; stopClickedAt = Date.now(); });
         onSaveTakeStopped?.();
         step = 'review';
@@ -2006,6 +2138,7 @@ export async function practiceAgainEvidence(
         await expect(again).toBeEnabled({ timeout: 15_000 });
         ev.afterActionEnabledMs = Date.now() - offeredAt;
         ev.saveToGateClearMs = savedAtForGate !== null ? Math.max(0, Date.now() - savedAtForGate) : null;
+        await opts.beforeRepeatPress?.();
         // The product's own controller trace, armed just before the press, times press → warm-up done.
         const pressPerf = await Promise.resolve().then(() => page.evaluate(() => {
             const w = window as unknown as { __NATIVE_BROWSER_TRACE__?: unknown[] };
@@ -2035,14 +2168,15 @@ export async function practiceAgainEvidence(
         return ev;
     }
     clearInterval(watch);
-    // J1.b: the side check starts with the hold and is bounded by its deadline; it is never awaited before the Stop.
+    // J1.b: the side check starts with the hold and is bounded by its deadline. The hold ends as soon as the check settles.
+    let checking = Boolean(opts.holdRepeatPastSaveMinimum && opts.duringRepeatHold && ev.repeatRecordingAt);
     const side = opts.holdRepeatPastSaveMinimum && opts.duringRepeatHold && ev.repeatRecordingAt
         ? Promise.resolve().then(() => opts.duringRepeatHold!({ savedSessionId: ev.savedSessionId,
-            closesAt: ev.repeatRecordingAt! + SAVE_MINIMUM_MS + SAVE_HOLD_BUFFER_MS })).catch(() => undefined)
+            closesAt: ev.repeatRecordingAt! + REPEAT_HOLD_MAX_MS, saveTakeStoppedAt: stopClickedAt })).catch(() => undefined).finally(() => { checking = false; })
         : Promise.resolve();
     try {
         // J1 option B: the hold clicks the validated recorder's own Stop itself; a failed hold still stops whatever is recording.
-        const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt) : null;
+        const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt, () => checking, opts.repeatHoldMaxMs) : null;
         ev.saveHold = held?.hold ?? null;
         if (ev.saveHold && !ev.saveHold.ok) ev.reason = ev.saveHold.reason;
         try {
@@ -2050,12 +2184,12 @@ export async function practiceAgainEvidence(
             else await stopBenchmarkRecording(page, `${label}-again`);
         } catch {
             ev.liveTracksAfterStop = await boundedTeardown(page, `${label}-again`);
-            ev.reason = 'the repeated take could not be stopped';
+            ev.reason = REPEAT_NOT_STOPPED_REASON;
             return ev;
         }
         ev.stopped = true;
         ev.liveTracksAfterStop = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page));
-        if (ev.liveTracksAfterStop !== 0) ev.reason = 'the microphone stayed live after Stop';
+        if (ev.liveTracksAfterStop !== 0) ev.reason = MIC_LIVE_AFTER_STOP_REASON;
         return ev;
     } finally {
         await side;
@@ -2162,7 +2296,9 @@ export function practiceAgainRows(receipt: RwtReceipt, product: 'open_mic' | 'fo
     const offOk = ev.stopped && ev.liveTracksAfterStop === 0 && (ev.saveHold == null || ev.saveHold.ok);
     receipt.row('repeated take stopped, microphone off', offOk ? 'PASS' : 'FAIL',
         offOk ? 'the take stopped and every microphone track ended' : (ev.reason ?? 'the take could not be stopped'),
-        { stopped: ev.stopped, liveTracksAfterStop: ev.liveTracksAfterStop, ...(ev.saveHold ? { saveHeldMs: ev.saveHold.heldMs, saveHoldOk: ev.saveHold.ok } : {}) });
+        { stopped: ev.stopped, liveTracksAfterStop: ev.liveTracksAfterStop, ...(ev.saveHold ? { saveHeldMs: ev.saveHold.heldMs, saveHoldOk: ev.saveHold.ok } : {}),
+            // Evidence only (PO 2026-12-22): which predicate failed, as one closed code; offOk above is unchanged.
+            stopFailure: repeatStopFailure(ev) });
 }
 
 /** Two rows from one next-Start attempt: the Start itself, and the Stop with the microphone confirmed off. */
@@ -2194,6 +2330,8 @@ export interface CoachingShown {
     first: boolean;
     /** A "From this session" evidence line is shown, and matches the product's expected measurement. */
     evidenceShown: boolean; evidenceMatches: boolean;
+    /** Open Mic: the one measurement sentence the line shows, compared in memory with the saved signal and never written out. */
+    evidenceLine?: string | null;
     /** ONE practice action: the review's own, with no competing Progress sentence or button. */
     oneAction: boolean;
 }
@@ -2201,6 +2339,12 @@ export interface CoachingShown {
 /** Case, spacing and sentence-final punctuation do not change a phrase. */
 export const normalisePhraseText = (t: string): string =>
     t.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+(\s|$)/g, '$1').trim();
+
+/** The one "… a minute" sentence in the shown block, or null when there is none or more than one. */
+export function shownMeasurement(evidence: string): string | null {
+    const lines = evidence.split('\n').map((l) => l.trim()).filter((l) => /\ba minute\b/i.test(l));
+    return lines.length === 1 ? lines[0] : null;
+}
 
 /**
  * The saved review on the Analytics detail (G20), read from its own block. Compared in Node; only booleans leave.
@@ -2227,6 +2371,7 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, sessionId: 
         first,
         evidenceShown: /From this session/i.test(evidence),
         evidenceMatches: evidencePattern ? evidencePattern.test(evidence) : evidence !== '',
+        evidenceLine: shownMeasurement(evidence),
         oneAction: actions === 1 && competing === 0,
     };
 }
@@ -2458,7 +2603,31 @@ export async function openProductsMenuInPlace(page: Page): Promise<boolean> {
     return opened;
 }
 
-export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof analyticsThroughActions>>, externalCoaching = false): void {
+/** What the take saved for its "From this session" line, as one fixed name (the app shows a line for a pace or filler measurement only). */
+export type SavedSignalState = 'saved-signal-unread' | 'saved-signal-none' | 'saved-signal-invalid' | 'saved-signal-without-a-line' | 'saved-signal-usable';
+export function savedSignalState(read: { error: unknown; data: { next_action_signal?: unknown } | null } | null): SavedSignalState {
+    if (!read || read.error || !read.data) return 'saved-signal-unread';
+    const signal = read.data.next_action_signal;
+    if (signal === null || signal === undefined) return 'saved-signal-none';
+    const checked = validateNextActionSignal(signal);
+    if (!checked.ok) return 'saved-signal-invalid';
+    return checked.value.metric === 'filler_rate' || checked.value.metric === 'wpm' ? 'saved-signal-usable' : 'saved-signal-without-a-line';
+}
+
+const SAVED_COMPARATOR: Readonly<Record<string, string>> = { above_target: ', above your target', below_target: ', below your target',
+    within_target: ', within your target', above_baseline: ', above your usual', below_baseline: ', below your usual' };
+/** The saved signal's state and, when it has one to show, the exact sentence its saved metric, value and comparison must produce. */
+export interface SavedSignal { state: SavedSignalState; line: string | null }
+export function savedSignalOf(read: Parameters<typeof savedSignalState>[0]): SavedSignal {
+    const state = savedSignalState(read);
+    const checked = state === 'saved-signal-usable' ? validateNextActionSignal(read!.data!.next_action_signal) : null;
+    if (!checked?.ok) return { state, line: null };
+    const { metric, value, comparator } = checked.value;
+    const measured = metric === 'filler_rate' ? `${value.toFixed(1)} filler words` : `${Math.round(value)} words`;
+    return { state, line: `${measured} a minute${SAVED_COMPARATOR[comparator] ?? ''}.` };
+}
+
+export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof analyticsThroughActions>>, externalCoaching = false, saved?: SavedSignal): void {
     receipt.row('Analytics action', a.actionClicked && a.listed ? 'PASS' : 'FAIL',
         a.actionClicked ? (a.listed ? 'the on-screen Analytics action opened Analytics and it lists this session' : 'Analytics opened but does not list this session')
             : 'the post-save Analytics action was not shown or did not open Analytics');
@@ -2482,10 +2651,18 @@ export function analyticsRows(receipt: RwtReceipt, a: Awaited<ReturnType<typeof 
         const after = a.coachingAfter;
         receipt.row('saved review is the first block', a.coachingBefore.first && after.first ? 'PASS' : 'FAIL',
             after.first ? 'the saved review sits above the Progress panel' : 'the saved review is not the first block');
-        receipt.row('"From this session" evidence', after.evidenceShown && after.evidenceMatches ? 'PASS' : after.evidenceShown ? 'FAIL' : 'HOLD',
-            after.evidenceShown ? (after.evidenceMatches ? 'a product-specific measured line is shown' : 'the evidence line is not this product\'s measurement')
-                : 'no evidence line (acceptable only when no truthful persisted signal exists; reviewed by PM)',
-            { evidenceShown: after.evidenceShown, evidenceMatches: after.evidenceMatches });
+        // PO 12-20 (Sam's review): Open Mic's line is checked against the take's own saved signal. It passes only when it is exactly the
+        // sentence that signal produces, or when there is no line and the signal says there is none to show. An unread signal is HOLD;
+        // any disagreement is FAIL. Focus Points passes no signal: its line is the saved point results, matched by shape.
+        const state = saved?.state;
+        const agrees = after.evidenceShown ? after.evidenceMatches && (!saved || (state === 'saved-signal-usable' && after.evidenceLine === saved.line))
+            : state === 'saved-signal-without-a-line';
+        const unproven = after.evidenceShown ? after.evidenceMatches && state === 'saved-signal-unread' : state !== 'saved-signal-usable';
+        receipt.row('"From this session" evidence', agrees ? 'PASS' : unproven ? 'HOLD' : 'FAIL',
+            agrees ? (after.evidenceShown ? 'a product-specific measured line is shown' : 'no evidence line, and the take saved no measurement to show')
+                : unproven ? (after.evidenceShown ? 'an evidence line is shown, but the take\'s saved measurement was not read' : 'no evidence line, and the take\'s saved measurement was not read')
+                    : after.evidenceShown && !after.evidenceMatches ? 'the evidence line is not this product\'s measurement' : 'the evidence line and the take\'s saved measurement disagree',
+            { evidenceShown: after.evidenceShown, evidenceMatches: after.evidenceMatches, ...(state ? { savedSignal: state } : {}) });
         receipt.row('one practice action', a.coachingBefore.oneAction && after.oneAction ? 'PASS' : 'FAIL',
             after.oneAction ? 'exactly one practice action, with no competing Progress sentence or button' : 'zero or several practice actions, or a competing Progress action');
     } else if (externalCoaching) {

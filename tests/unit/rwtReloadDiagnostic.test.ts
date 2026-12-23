@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { describe, expect, it } from 'vitest';
-import { analyticsRows, analyticsThroughActions } from '../live/helpers/rwtJourney';
+import { openMicEvidence } from '../../frontend/src/services/review/sessionEvidence';
+import { analyticsRows, analyticsThroughActions, savedSignalOf, savedSignalState, shownMeasurement } from '../live/helpers/rwtJourney';
 
 /**
  * J1.a run 49299045098: "reopen after reload" FAILED while the post-reload PDF still held the saved transcript. The row
@@ -63,6 +64,46 @@ function rowsOf(a: Awaited<ReturnType<typeof analyticsThroughActions>>) {
 }
 
 describe('reopen after reload: closed-code diagnostic, unchanged verdict', () => {
+    const signal = { reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 6.2, comparator: 'above_target', templateVersion: 'rec_v1' };
+
+    it('names what the take saved for its "From this session" line, by a fixed code only', () => {
+        const saved = (signal: unknown) => savedSignalState({ error: null, data: { next_action_signal: signal } });
+        expect([saved(signal), saved({ ...signal, metric: 'none' }), saved({ ...signal, note: 'x' }), saved(null), savedSignalState(null), savedSignalState({ error: {}, data: null })])
+            .toEqual(['saved-signal-usable', 'saved-signal-without-a-line', 'saved-signal-invalid', 'saved-signal-none', 'saved-signal-unread', 'saved-signal-unread']);
+    });
+
+    it('the "From this session" line passes only as the exact sentence this take\'s saved signal produces; unread never passes', () => {
+        const coaching = (line: string | null) => ({ well: true, next: true, first: true, oneAction: true, evidenceShown: line !== null,
+            evidenceMatches: line !== null && /\ba minute\b/i.test(line), evidenceLine: line === null ? null : shownMeasurement(`FROM THIS SESSION\n${line}`) });
+        const written: unknown[] = [];
+        const verdict = (line: string | null, read?: Parameters<typeof savedSignalOf>[0]) => {
+            const rows: { step: string; verdict: string }[] = [];
+            analyticsRows({ row: (step: string, v: string, ...rest: unknown[]) => { rows.push({ step, verdict: v }); written.push(rest); } } as never,
+                { coachingBefore: coaching(line), coachingAfter: coaching(line) } as never, false, read === undefined ? undefined : savedSignalOf(read));
+            return rows.find((r) => r.step === '"From this session" evidence')!.verdict;
+        };
+        const read = (over: object) => ({ error: null, data: { next_action_signal: { ...signal, ...over } } });
+        // The app's own sentence for the same signal is the one that passes.
+        for (const over of [{ metric: 'wpm', value: 171.4, comparator: 'above_target' }, { metric: 'wpm', value: 120, comparator: 'below_baseline' },
+            { metric: 'filler_rate', value: 4.25, comparator: 'above_target' }]) {
+            const shown = openMicEvidence({ ...signal, ...over });
+            expect([shown.length, savedSignalOf(read(over)).line, verdict(shown[0], read(over))]).toEqual([1, shown[0], 'PASS']);
+        }
+        const pace = { metric: 'wpm', value: 171.4, comparator: 'above_target' };
+        for (const wrong of ['172 words a minute, above your target.', '171 words a minute, below your target.', '171 words a minute.',
+            '171.0 filler words a minute, above your target.', '171 words a minute, above your target.\n90 words a minute.']) {
+            expect([wrong, verdict(wrong, read(pace))]).toEqual([wrong, 'FAIL']);
+        }
+        const line = '171 words a minute, above your target.';
+        expect([verdict(line, read({ metric: 'none' })), verdict(line, read({ note: 'x' })), verdict(line, { error: null, data: { next_action_signal: null } })])
+            .toEqual(['FAIL', 'FAIL', 'FAIL']);
+        expect([verdict(line, null), verdict(line, { error: {}, data: null })]).toEqual(['HOLD', 'HOLD']);
+        expect([verdict(null, read({ metric: 'none' })), verdict(null, read(pace))]).toEqual(['PASS', 'FAIL']);
+        expect([verdict(null, read({ note: 'x' })), verdict(null, { error: null, data: { next_action_signal: null } }), verdict(null, null), verdict(null)])
+            .toEqual(['HOLD', 'HOLD', 'HOLD', 'HOLD']);
+        expect(JSON.stringify(written)).not.toMatch(/171|your target/);
+    });
+
     it('a matching reload passes and records the available transcript', async () => {
         const row = rowsOf(await analyticsThroughActions(keyedPage({ 'session-detail-transcript': { count: 1, text: SAVED } }), 's-1', digest));
         expect(row.verdict).toBe('PASS');

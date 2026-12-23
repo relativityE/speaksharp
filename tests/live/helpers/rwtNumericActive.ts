@@ -69,6 +69,16 @@ export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; 
             'cc91f064a348e9e8205c1afb81fee3f04caa29628b7886d6482cec3b9233e1b5',
         ]),
     }),
+    // ProgressPanel.tsx (#2186, #2206) and recordProgress.ts (#2157) as served at a812691c; the evaluation and loader are unchanged.
+    // Neither changes what this check reads: the persisted target and evaluations, and the panel's `progress-attempt-values` line.
+    Object.freeze({
+        id: 'saved-cue-a812691c', sealedAt: 'a812691c68db4ee1721a7f45e2690c6079339d72', sha256: Object.freeze([
+            'f562c249f25daaf52fc1cc5aec2b740b985a8b4200298cbc906b5053db8ceaad',
+            'f430efe3af8e23e069057b568cf7f4affdd979d81393a48710e0f785aaa7cbd4',
+            'd35065202ef0aa7a74fc0963fc976540f9077bb4e11b1884dbdfb46f32c104da',
+            '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
+        ]),
+    }),
 ]);
 
 export type ReadBlob = (sha: string, file: string) => Buffer;

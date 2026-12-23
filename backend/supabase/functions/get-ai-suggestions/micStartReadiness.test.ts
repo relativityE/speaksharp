@@ -3,8 +3,8 @@ import { handler } from './index.ts';
 import { coachingServingModel, readReadyCoachingModel } from './modelReadinessStore.ts';
 import { discoverGeminiReadinessModels, geminiReadinessModel } from './providers/geminiModels.ts';
 import contract from './contract.json' with { type: 'json' };
-import goldenReadinessWire from './__golden__/readiness-wire.json' with { type: 'json' };
-import goldenAdminCheckWire from './__golden__/admin-model-check-wire.json' with { type: 'json' };
+import goldenReadinessWire from './__golden__/readiness-three-signal-wire.json' with { type: 'json' };
+import goldenAdminCheckWire from './__golden__/admin-model-check-three-signal-wire.json' with { type: 'json' };
 import { defaultServingSelection } from './providers/registry.ts';
 import { APPROVED_ORDINARY_SELECTIONS } from './providers/approvedSelections.ts';
 
@@ -39,7 +39,7 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
   const prompts: string[] = [];
   const completions: Array<Record<string, unknown>> = [];
   // Adapter refactor (PO 2026-11-29): the exact wire of every probe and ListModels request (fake key redacted), compared with the
-  // golden captured from the code BEFORE the refactor.
+  // new three-signal wire golden; the pre-adapter historical capture is retained separately.
   const wire: unknown[] = [];
   globalThis.fetch = async (url, init) => {
     const redact = (v: string) => v.split('test-key').join('<KEY>');
@@ -76,7 +76,7 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     }
     return status === 200
       ? Response.json({ modelVersion: id, candidates: [{ finishReason: 'STOP', content: { parts: [{
-        text: valid ? JSON.stringify({ version: contract.version, what_worked: /Focus Points/i.test(prompts.at(-1) ?? '') ? 'You named the phone line problem first.' : 'You opened with the onboarding checklist.',
+        text: valid ? JSON.stringify({ what_worked: /Focus Points/i.test(prompts.at(-1) ?? '') ? 'You named the phone line problem first.' : 'You opened with the onboarding checklist.',
           what_to_try_next: 'Give one concrete example of the expected improvement.' }) : '{"what_worked":""}',
       }] } }] })
       : Response.json({ error: { status: status === 429 ? 'RESOURCE_EXHAUSTED' : status === 404 ? 'NOT_FOUND' : 'UNAVAILABLE' } }, { status });
@@ -169,7 +169,7 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     const stable = (v: unknown): unknown => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
       ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !VOLATILE.test(k)).map(([k, x]) => [k, stable(x)])) : v;
     const actual = JSON.parse(JSON.stringify({ wire, attempted, completions: stable(completions), catalogCalls, claims }));
-    if (Deno.args.includes('--write-golden')) await Deno.writeTextFile(new URL('./__golden__/readiness-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
+    if (Deno.args.includes('--write-golden')) await Deno.writeTextFile(new URL('./__golden__/readiness-three-signal-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
     else assert.deepEqual(actual, JSON.parse(JSON.stringify(goldenReadinessWire)));
   } finally {
     globalThis.fetch = savedFetch;
@@ -369,7 +369,7 @@ Deno.test('requestReadinessRecheck: exact selection, idle lease, healthy last ch
   assert.equal(await run(new Error('network')), 'unavailable');
 });
 
-Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model → admin_model_check) probes, discovers and records byte-identically', async () => {
+Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model → admin_model_check) probes, discovers and records against the reviewed three-signal wire', async () => {
   const savedFetch = globalThis.fetch;
   const acceptedKey = 'k'.repeat(40);
   const hydrogen = 'gemini-4-hydrogen';
@@ -389,7 +389,7 @@ Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model
     const id = endpoint.pathname.match(/^\/v1beta\/models\/([^:]+):generateContent$/)?.[1];
     const status = id === contract.model ? incumbentStatus : 200;
     return status === 200
-      ? Response.json({ modelVersion: id, candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ version: contract.version,
+      ? Response.json({ modelVersion: id, candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
         what_worked: 'You opened with the onboarding checklist.', what_to_try_next: 'Give one concrete example of the expected improvement.' }) }] } }] })
       : Response.json({ error: { status: 'UNAVAILABLE', message: 'echo' } }, { status });
   };
@@ -425,7 +425,7 @@ Deno.test('adapter refactor: the Ops coaching-model check (/admin/coaching-model
     const stable = (v: unknown): unknown => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
       ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !VOLATILE.test(k)).map(([k, x]) => [k, stable(x)])) : v;
     const actual = JSON.parse(JSON.stringify(stable({ promoted, healthy, wire, completions })));
-    if (Deno.args.includes('--write-golden')) await Deno.writeTextFile(new URL('./__golden__/admin-model-check-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
+    if (Deno.args.includes('--write-golden')) await Deno.writeTextFile(new URL('./__golden__/admin-model-check-three-signal-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
     else assert.deepEqual(actual, JSON.parse(JSON.stringify(goldenAdminCheckWire)));
   } finally {
     globalThis.fetch = savedFetch;
@@ -509,7 +509,7 @@ Deno.test('coaching fallback: a passing readiness check clears the Claude overri
     probed.push(id);
     const status = statuses[id] ?? 200;
     return status === 200
-      ? Response.json({ modelVersion: id, candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ version: contract.version,
+      ? Response.json({ modelVersion: id, candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
         what_worked: 'You opened with the onboarding checklist.', what_to_try_next: 'Give one concrete example of the expected improvement.' }) }] } }] })
       : Response.json({ error: { status: 'UNAVAILABLE', message: 'echo' } }, { status });
   };

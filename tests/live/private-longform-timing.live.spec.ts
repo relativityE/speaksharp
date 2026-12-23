@@ -31,9 +31,11 @@ test.describe('Private long-form timing branch proof @live', () => {
     test.setTimeout(420_000);
 
     await withPrivateBenchmarkAccount(page, 'longform', async (account) => {
+      account.markStage('session');
       await page.getByTestId('practice-card-freeform').click();
       await expect(page).toHaveURL(/\/session/, { timeout: 45_000 });
       await account.assertSurface();
+      account.markStage('start');
       await selectBenchmarkMode(page, 'private');
       const setup = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: account.beforeCapture });
       if (!setup.recordingAlreadyStarted) {
@@ -43,6 +45,7 @@ test.describe('Private long-form timing branch proof @live', () => {
       const recordingStartedAt = Date.now();
       await expect(page.getByTestId(RECORDER_BAR)).toBeVisible({ timeout: 60_000 });
 
+      account.markStage('partial');
       await waitForNonPlaceholderTranscript(page);
       const elapsedSinceStartMs = Date.now() - recordingStartedAt;
       await page.waitForTimeout(Math.max(
@@ -50,9 +53,11 @@ test.describe('Private long-form timing branch proof @live', () => {
         WASHINGTON_01.metadata.durationSec * 1000 + AUDIO_COMPLETION_MARGIN_MS - elapsedSinceStartMs,
       ));
 
+      account.markStage('save');
       await stopBenchmarkRecording(page, 'private-longform-washington', 90_000);
 
       const { transcript: selectedForSave } = await readPrivateBenchmarkTake(page, account);
+      account.markStage('coverage');
       const { score: scored, coverage } = washingtonLongformEvidence(selectedForSave);
       if (coverage.verdict === 'NOT_SET') {
         throw new Error('Run INVALID (no_scored_saved_words) for private-longform-washington. No WER artifact is written.');
@@ -63,6 +68,7 @@ test.describe('Private long-form timing branch proof @live', () => {
           'reference normalized to zero words. No WER is computed and no artifact is written.'
         );
       }
+      account.markStage('timing');
       const timing = await page.evaluate(() => {
         const raw = (window as typeof window & { __PRIVATE_TIMING__?: Record<string, unknown> }).__PRIVATE_TIMING__;
         const duration = (key: string): number | null => {
@@ -73,6 +79,7 @@ test.describe('Private long-form timing branch proof @live', () => {
           timeToFirstProvisionalMs: duration('timeToFirstProvisionalMs') };
       });
       expect(timing.finalizeDecodeMs, 'private decoder exposes measured finalize duration').not.toBeNull();
+      account.markStage('coverage');
       expect(coverage.verdict, 'exactly one opening, middle and tail in order').toBe('PASS');
       return {
         release: account.release, fixture: WASHINGTON_01.id, fixtureSeconds: WASHINGTON_01.metadata.durationSec,

@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           node -e "import('./scripts/lib/affectedTestSelection.mjs').then((m) => console.log(m.REUSE_PILOT.join('\n')))" > "$RUNNER_TEMP/pilot-tests.txt"
-          bash scripts/ci/draft-test-reuse.sh affected-test-trace-proof.yml "$RUNNER_TEMP/pilot-tests.txt" | tee "$RUNNER_TEMP/pilot.log"
+          bash scripts/ci/draft-test-reuse.sh affected-test-trace-proof.yml "$RUNNER_TEMP/pilot-tests.txt" "Result-reuse pilot (Linux, proof only)" | tee "$RUNNER_TEMP/pilot.log"
           { echo '### Result-reuse pilot'; echo '```'; grep -E '^(REUSED|RAN|TRACED AGAIN|NO RECEIPT|NOT TRACED|Reuse pilot|Earlier runs)' "$RUNNER_TEMP/pilot.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           [[ ! -s "$RUNNER_TEMP/pilot-tests.txt" ]] || { echo "::error::the tracer did not handle every pilot test on this runner"; exit 1; }
           ! grep '^NO RECEIPT' "$RUNNER_TEMP/pilot.log" || { echo "::error::a pilot test passed but its result could never be reused"; exit 1; }

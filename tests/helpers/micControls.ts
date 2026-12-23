@@ -25,10 +25,23 @@ export const MIC_CONTROL_BY_STATUS = {
     error: 'mic-retry',
     ready: 'mic-start',
     idle: 'mic-start',
+    // J5.b: the mic card's PRESENTED status (`data-model-status` on mic-card) when Private availability never answered
+    // within its bound: the cold control, worded as conditional. Never a status on <html>.
+    'availability-unknown': 'mic-download',
 } as const;
 
 /** The one state with NO actionable primary control: the mic is disabled for the whole download. */
 export const NON_ACTIONABLE_STATUS = 'loading';
+
+/**
+ * J5.b: the mic card's presented status while Private availability is not known yet. The card renders `mic-checking`,
+ * disabled, and claims nothing; it is not a Start control and never in a press list. Like `loading`, `micControlFor`
+ * answers null for it.
+ */
+export const CHECKING_STATUS = 'checking';
+/** J5.b: the MicCard root; its `data-model-status` is the status the card presents. */
+export const MIC_CARD = 'mic-card';
+export const CHECKING_CONTROL = 'mic-checking';
 
 /** The `during` (recording) slot. RecorderBar REPLACES MicCard; it does not toggle it. */
 export const RECORDER_BAR = 'recorder-bar';
@@ -113,6 +126,11 @@ export function parseHeaderMetaWords(text: string | null | undefined): number | 
 export const PROOF_SESSION_SURFACE = {
     /** MicCard, keyed by the model status that must render each control. */
     before: MIC_CONTROL_BY_STATUS,
+    /**
+     * J5.b (#2276): the MicCard root, whose `data-model-status` is the PRESENTED status (availability-aware). The Start
+     * helpers read the control to press from it, never from the published status on <html>.
+     */
+    card: MIC_CARD,
     /** SessionDuringState -> RecorderBar + TranscriptCard + LiveTranscript. */
     during: [
         SESSION_SHELL, SESSION_SLOT_B, TRANSCRIPT_CARD, TRANSCRIPT_LIVE_INDICATOR,

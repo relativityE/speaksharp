@@ -14,6 +14,8 @@ import {
     displayedTargetMatches, expectedFocusAction, focusSameTargetVerdict, focusSetHash, instructionHash, pointHash, readTargetInPage,
     type FocusSameTargetInput, type FocusSet, type SessionRow, type TargetRead,
 } from '../live/helpers/rwtFocusSameTarget';
+import { NO_COMPARISON_ROW, REPEAT_METRIC_ROW, noComparisonVerdict, panelFromReadings, type PanelReading } from '../live/helpers/repeatMetricWording';
+import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const journey = readFileSync(path.join(here, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
@@ -174,6 +176,32 @@ describe('focusSameTargetVerdict', () => {
         expect(focusSameTargetVerdict(input({ ...none, reads: [{ kind: 'absent', instruction: null, openAttempt: attempt() }] })).evidence.reason).toBe('invented-target');
         expect(focusSameTargetVerdict(input({ ...none, reads: [{ kind: 'pending', instruction: null, openAttempt: attempt() }] })).evidence.reason).toBe('invented-target');
     });
+    it('every point spoken (J3.a only): a settled absent target PASSes; missing, unsettled, changed or invented evidence never does', () => {
+        const every: FocusSet = { ...focus, verdicts: ['detected', 'detected', 'detected', 'detected'] };
+        const absent: TargetRead = { kind: 'absent', instruction: null, openAttempt: null };
+        const full = (over: Partial<FocusSameTargetInput> = {}) => focusSameTargetVerdict(input({
+            everyPointSpoken: true, sourceFocus: every, sourceFocusAfter: { ...every }, reads: [absent], ...over }));
+        expect(full()).toMatchObject({ verdict: 'PASS', evidence: { reason: 'no-target-correct', savedAction: false, shown: 'absent', targetMatches: null, actionKept: true, sameSet: true } });
+        const unavailable: TargetRead = { kind: 'unavailable', instruction: null, openAttempt: null };
+        const pending: TargetRead = { kind: 'pending', instruction: null, openAttempt: null };
+        for (const [over, verdict, reason] of [
+            [{ everyPointSpoken: false }, 'HOLD', 'no-saved-action'],
+            [{ sourceFocus: allDetected, sourceFocusAfter: allDetected }, 'HOLD', 'not-all-detected'],
+            [{ sourceFocus: { ...every, verdicts: ['detected', null, 'detected', 'detected'] } }, 'HOLD', 'not-all-detected'],
+            [{ reads: [] }, 'HOLD', 'not-observed'],
+            [{ reads: [absent, pending] }, 'HOLD', 'no-target-unsettled'],
+            [{ reads: [unavailable, absent] }, 'HOLD', 'no-target-unsettled'],
+            [{ reads: [ready(), absent] }, 'FAIL', 'invented-target'],
+            [{ reads: [{ ...absent, openAttempt: attempt() }] }, 'FAIL', 'invented-target'],
+            [{ sourceFocusAfter: 'error' }, 'HOLD', 'source-after-unread'],
+            [{ sourceFocusAfter: focus }, 'FAIL', 'saved-action-changed'],
+            [{ repeatFocus: 'error' }, 'HOLD', 'repeat-set-unread'],
+            [{ repeatFocus: { briefId: 'brief-2', labels: [...focus.labels] } }, 'FAIL', 'set-changed'],
+            [{ repeatSessionId: 'src' }, 'HOLD', 'no-distinct-repeat'],
+        ] as Array<[Partial<FocusSameTargetInput>, string, string]>) expect(full(over)).toMatchObject({ verdict, evidence: { reason } });
+        // A missed point on this fixture still takes the full saved-action path.
+        expect(focusSameTargetVerdict(input({ everyPointSpoken: true, reads: [absent] }))).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'no-target-shown' } });
+    });
     it('unreadable or missing sources HOLD before anything else', () => {
         expect(focusSameTargetVerdict(input({ source: 'error' })).evidence.reason).toBe('source-unread');
         expect(focusSameTargetVerdict(input({ sourceFocus: 'error' })).evidence.reason).toBe('source-unread');
@@ -298,5 +326,48 @@ describe('Focus journey wiring', () => {
         // The numeric step reads the same page and never closes it; observeActive itself refuses any other route.
         expect(journey.slice(numeric)).toContain('const panelPage = page;');
         expect(journey).not.toContain('progressPanelTab');
+    });
+});
+
+describe('J3.a: no comparison is shown or stored when the repeat correctly has no target', () => {
+    type Input = Parameters<typeof noComparisonVerdict>[0];
+    const good: Input = { sameTargetReason: 'no-target-correct', linkage: { kind: 'unlinked' }, stored: { boundToRepeat: 0, onSource: 0 },
+        page: { state: 'eligible', attemptLines: 0, readsStable: true } };
+    const judged = (over: Partial<Input>) => { const r = noComparisonVerdict({ ...good, ...over }); return [r.verdict, r.evidence.reason]; };
+    it('passes only on a verified no-target repeat, a proven unlinked press, nothing stored and a settled panel showing nothing', () => {
+        expect(judged({})).toEqual(['PASS', 'no-comparison-correct']);
+        expect(judged({ page: { state: 'insufficient', attemptLines: 0, readsStable: true } })).toEqual(['PASS', 'no-comparison-correct']);
+    });
+    it('fails on an invented comparison, stored or shown', () => {
+        expect(judged({ stored: { boundToRepeat: 1, onSource: 0 } })).toEqual(['FAIL', 'attempt_stored']);
+        expect(judged({ stored: { boundToRepeat: 0, onSource: 1 } })).toEqual(['FAIL', 'attempt_stored']);
+        expect(judged({ page: { state: 'eligible', attemptLines: 1, readsStable: true } })).toEqual(['FAIL', 'comparison_shown']);
+    });
+    it('holds whenever any part was not proven', () => {
+        for (const sameTargetReason of [null, 'no-target-unsettled', 'no-saved-action']) expect(judged({ sameTargetReason })).toEqual(['HOLD', 'no_target_unverified']);
+        expect(judged({ linkage: { kind: 'linked', linkedAttempt: 'ok' } })).toEqual(['HOLD', 'press_not_unlinked']);
+        expect(judged({ linkage: { kind: 'unverified', reason: 'no_proceeding_press', contradictory: false } })).toEqual(['HOLD', 'press_not_unlinked']);
+        expect(judged({ stored: null })).toEqual(['HOLD', 'server_read_failed']);
+        for (const page of [null, { state: 'not_settled', attemptLines: 0, readsStable: true }, { state: 'error', attemptLines: 0, readsStable: true },
+            { state: 'eligible', attemptLines: 0, readsStable: false }] as Input['page'][]) expect(judged({ page })).toEqual(['HOLD', 'panel_not_settled']);
+    });
+    it('an alert beside the eligible panel, or a reading that changes, never passes', () => {
+        const calm: PanelReading = { loading: false, alert: false, eligible: true, insufficient: false, ineligible: false, attemptLines: 0 };
+        const of = (a: PanelReading, b: PanelReading, sameDocument = true) => judged({ page: panelFromReadings(a, b, sameDocument) });
+        expect(of(calm, calm)).toEqual(['PASS', 'no-comparison-correct']);
+        for (const changed of [{ alert: true }, { loading: true }, { eligible: false }, { eligible: false, ineligible: true }] as Partial<PanelReading>[]) {
+            expect(of({ ...calm, ...changed }, calm)).toEqual(['HOLD', 'panel_not_settled']);
+            expect(of(calm, { ...calm, ...changed })).toEqual(['HOLD', 'panel_not_settled']);
+        }
+        const alerted = { ...calm, alert: true };
+        expect(of(alerted, alerted)).toEqual(['HOLD', 'panel_not_settled']);
+        expect(of(calm, calm, false)).toEqual(['HOLD', 'panel_not_settled']);
+        // A line that appears only in the second reading is still a shown comparison.
+        expect(of(calm, { ...calm, attemptLines: 1 })).toEqual(['FAIL', 'comparison_shown']);
+    });
+    it('J3.a requires this row and J3.b keeps the comparison row; neither borrows the other', () => {
+        const full = requiredAutomatedRows('focus-points-session')!.product, partial = requiredAutomatedRows('focus-points-partial')!.product;
+        expect([full.includes(NO_COMPARISON_ROW), full.includes(REPEAT_METRIC_ROW)]).toEqual([true, false]);
+        expect([partial.includes(NO_COMPARISON_ROW), partial.includes(REPEAT_METRIC_ROW)]).toEqual([false, true]);
     });
 });

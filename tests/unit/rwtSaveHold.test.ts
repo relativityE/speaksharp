@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, type SaveHoldDeps, type StopClick,
+    J1_REPEAT_HOLD_MAX_MS, REPEAT_HOLD_MAX_MS, SAVE_HOLD_BUFFER_MS, SAVE_MINIMUM_MS, type SaveHoldDeps, type StopClick,
     holdThenStop, holdThenStopWith, pageSaveHoldDeps, saveHoldVerdict, stopClickVerdict,
 } from '../live/helpers/rwtSaveHold';
 
@@ -59,6 +59,28 @@ describe('holdThenStopWith on a fake clock', () => {
         expect(r).toEqual({ hold: { ok: true, heldMs: ENOUGH, reason: null }, clicked: true });
         expect(f.reads.at(-1)).toBe(ENOUGH);
         expect(f.clicks()).toBe(1);
+    });
+    it('PO 12-20 (J1.b): a full hold keeps recording only while the side check runs, 45 s at most, and still needs the same recorder', async () => {
+        for (const [settlesAt, stopsAt] of [[0, ENOUGH], [ENOUGH, ENOUGH], [20_000, 20_000], [Infinity, 45_000]] as const) {
+            const f = fake();
+            const r = await holdThenStopWith(f.deps, 0, 250, () => f.reads.at(-1)! < settlesAt);
+            expect(r).toEqual({ hold: { ok: true, heldMs: stopsAt, reason: null }, clicked: true });
+            expect([f.reads.at(-1), f.clicks()]).toEqual([stopsAt, 1]);
+        }
+        expect(REPEAT_HOLD_MAX_MS).toBe(45_000);
+        const lost = fake({ readAt: (t) => (t < 20_000 ? ok : { same: false, stopEnabled: true }) });
+        const r = await holdThenStopWith(lost.deps, 0, 250, () => true);
+        expect([r.hold.ok, r.clicked, lost.clicks()]).toEqual([false, false, 0]);
+    });
+    it('PO 2026-12-22: a caller-given cap (J1 repeat C, 60 s) bounds a waiting hold; the default stays 45 s', async () => {
+        expect(J1_REPEAT_HOLD_MAX_MS).toBe(60_000);
+        const longer = fake({});
+        const r = await holdThenStopWith(longer.deps, 0, 250, () => true, J1_REPEAT_HOLD_MAX_MS);
+        expect([r.hold.ok, r.clicked, longer.reads.at(-1)]).toEqual([true, true, J1_REPEAT_HOLD_MAX_MS]);
+        // Negative control: without the cap a waiting hold still stops at 45 s, never later.
+        const standard = fake({});
+        await holdThenStopWith(standard.deps, 0, 250, () => true);
+        expect(standard.reads.at(-1)).toBe(REPEAT_HOLD_MAX_MS);
     });
     it('Codex P2 on a1e49105: a clock that moves between reads still ends on a poll taken at or after the deadline', async () => {
         // Every clock read advances 1 ms, so the deadline check is always one tick after its poll's timestamp.
@@ -153,7 +175,7 @@ describe('wiring: J1 holds takes 3 and 4; Focus and the J1.c short Stop do not',
     const j1 = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
     const focus = src('tests/live/helpers/rwtFocusPointsJourney.ts');
     it('each helper confirms the Stop the hold clicked, falls back to a plain Stop only after a failed hold, and fails its row', () => {
-        expect(journey).toContain('const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt) : null;');
+        expect(journey).toContain('const held = opts.holdRepeatPastSaveMinimum && ev.repeatRecordingAt ? await holdThenStop(page, ev.repeatRecordingAt, () => checking, opts.repeatHoldMaxMs) : null;');
         expect(journey).toContain('if (held?.clicked) await confirmBenchmarkStopped(page, `${label}-again`);');
         expect(journey).toContain('const held = opts.holdPastSaveMinimum ? await holdThenStop(page, recordingAt) : null;');
         expect(journey).toContain('if (held?.clicked) await confirmBenchmarkStopped(page, label);');
@@ -162,6 +184,12 @@ describe('wiring: J1 holds takes 3 and 4; Focus and the J1.c short Stop do not',
         const shortStop = journey.slice(journey.indexOf('export async function shortStopEvidence('), journey.indexOf('export async function shortStopEvidence(') + 4_000);
         expect(shortStop).not.toContain('holdThenStop');
     });
+    it('Private warm cache proves the rendered recorder before marking capture and timing its pinned hold', () => {
+        const spec = src('tests/live/private-cache.live.spec.ts');
+        const capture = spec.slice(spec.indexOf('async function recordAndStopPrivateTake('));
+        expect(capture).toMatch(/await startBenchmarkRecording\(page, label, 30_000, \{ beforeClick: account.beforeCapture \}\);[\s\S]*?await expectBenchmarkRecordingStarted\(page, label\);\s*\}\s*account.recordCapture\(\);\s*const stop = await holdThenStop\(page, Date.now\(\)\);/);
+    });
+
     it('only J1 opts in; Focus calls both helpers without a hold; J1 still designs four saves', () => {
         expect(j1).toContain('holdRepeatPastSaveMinimum: true');
         expect(j1).toMatch(/nextStartEvidence\(page, `\$\{SUITE\}-next`, async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('the next Start'\); \},\s*\{ holdPastSaveMinimum: true, openSession: /);

@@ -1,5 +1,6 @@
 "use strict";
-const { instanceTimeline } = require('./instance-timeline.cjs');
+const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
+const { HOLD_CODE_SUITES, publishedHoldCodes } = require('./hold-codes.cjs');
 // Content-free failing-row diagnostics for the nightly coaching disposition (#2154 follow-up, shakeout 49002004878).
 //
 // The uploaded disposition must never carry receipt text, so it names a non-passing row only through this reviewed map:
@@ -70,6 +71,8 @@ const OPEN_MIC = [
     ['next Start', 'next-start', 'J1.b'],
     ['next take stopped, microphone off', 'next-take-stopped', 'J1.b'],
     ['interrupted take coaching saved and shown in its saved review', 'interrupted-take-coaching', 'J1.b'],
+    // PO 2026-12-20 (J1.b D2): newest-only retention retires the save take exactly at the repeat's acknowledged save.
+    ['retention expired the earlier take as designed', 'retention-expired-earlier-take', 'J1.b'],
     ['coaching prompt binding', 'coaching-prompt-binding', 'J1.b'],
     ['repeat result names the measured metric', 'repeat-names-metric', 'J1.b'],
     ['saved and displayed comparison numbers match', 'comparison-numbers-match', 'J1.b'],
@@ -123,7 +126,6 @@ const FOCUS_COMMON = Object.freeze([
     ['sign-in', 'sign-in'],
     ['Focus presentation contract', 'focus-presentation-contract'],
     ['Practice again keeps the saved target', 'practice-again-keeps-the-saved-target'],
-    ['repeat result names the measured metric', 'repeat-names-metric'],
     ['coaching request budget', 'coaching-request-budget'],
     ['base_q4 primary', 'model-primary'],
     ['session bears canary claim', 'canary-claim'],
@@ -188,6 +190,7 @@ const FOCUS_COMMON = Object.freeze([
     ['saved timing matches the take', 'saved-timing-matches-the-take'],
 ]);
 const FOCUS_FULL_ONLY = Object.freeze([
+    ['no repeat comparison is shown or stored without a target', 'no-comparison-without-a-target'],
     ['feedback', 'feedback'],
     ['feedback retention', 'feedback-retention'],
     ['feedback outcome (sent)', 'feedback-outcome-sent'],
@@ -199,6 +202,7 @@ const FOCUS_FULL_ONLY = Object.freeze([
     ['Open Mic take kept out of Focus', 'open-mic-take-kept-out-of-focus'],
 ]);
 const FOCUS_PARTIAL_ONLY = Object.freeze([
+    ['repeat result names the measured metric', 'repeat-names-metric'],
     ['run-owned cleanup', 'run-owned-cleanup'],
     ['J3.b: repeat take saved and reopened against the fixture', 'repeat-take-saved-and-reopened'],
     ['Focus coaching helps cover the chosen points', 'focus-coaching-helps-cover-the-chosen-points'],
@@ -234,6 +238,12 @@ const SAVE_RETRY_RESPONSE_LOST_ONLY = Object.freeze([
     ['review reopens the saved take', 'review-reopens-the-saved-take'],
     ['review reopens the Retry Save take', 'review-reopens-the-retry-save-take'],
     ['J4.b: cleanup removed the privacy choice', 'cleanup-removed-privacy-choice'],
+]);
+/** J4.b has no readback to settle, so the harness checks its contract names (AHT-06) are required rows of its own receipt. */
+const SAVE_RETRY_RESPONSE_LOST_HARNESS = Object.freeze([
+    ['Start presses within budget', 'start-press-budget'],
+    ['no Cloud speech-to-text request', 'no-cloud-stt'],
+    ['owned pages closed', 'owned-pages-closed'],
 ]);
 const PENDING_START = Object.freeze([
     ['cold Start is pending', 'cold-start-is-pending'],
@@ -356,7 +366,7 @@ const ORDINARY_ROW_ALLOWLIST = new Map([
 const steps = (...groups) => Object.freeze(groups.flat().map(([step]) => step));
 const REQUIRED_PRODUCT_STEPS = new Map([
     ['save-retry-recovery-request-lost', steps(SAVE_RETRY_COMMON, SAVE_RETRY_REQUEST_LOST_ONLY)],
-    ['save-retry-recovery-response-lost', steps(SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY)],
+    ['save-retry-recovery-response-lost', steps(SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY, SAVE_RETRY_RESPONSE_LOST_HARNESS)],
     ['pending-start-navigation', steps(PENDING_START)],
     ['abandon-and-two-tabs-navigate-away', steps(ABANDON_COMMON, ABANDON_NAVIGATE_ONLY)],
     ['abandon-and-two-tabs-close-tab', steps(ABANDON_COMMON, ABANDON_CLOSE_TAB_ONLY)],
@@ -378,6 +388,9 @@ const PUBLISHED_FAILURE_KINDS = new Map([
         'marker-no-live-change', 'marker-multiple-violations'])],
     ['coaching-prompt-binding', new Set(['binding-generation-mismatch', 'binding-prompt-digest-mismatch', 'binding-multiple-violations',
         'binding-saved-take-changed', 'binding-artifact-refused'])],
+    ['coaching-request-budget', new Set(['claude-answer-without-grant', 'claude-answers-over-cap'])],
+    // PO 2026-12-22 (evidence only): which Stop/hold predicate failed the repeated take (rwtSaveHold.ts REPEAT_STOP_FAILURES).
+    ['repeat-take-stopped', new Set(require('./repeat-stop-codes.cjs').REPEAT_STOP_FAIL_CODES)],
     ['enforcement-on-for-this-run', new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document',
         'g0-refused-held-prior-login', 'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch'])],
     ...['focus-coaching-differs-between-takes', 'coaching-differs-between-takes'].map(id => [id, new Set(['differs-saved-take-changed',
@@ -435,8 +448,13 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             // J6 G0 (Sam, 12-18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
             const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
                 ? instanceTimeline(row?.timeline) : null;
+            const traceGaps = name === 'one-instance-strict' && hit.leg === 'J6' && hit.id === 'enforcement-on-for-this-run'
+                && (verdict === 'FAIL' || verdict === 'HOLD') ? instanceTraceGaps(row?.traceGaps) : null;
+            // PO 12-20: why a held J1 or J3 check is on hold, fixed codes only (hold-codes.cjs), re-checked here.
+            const holdCodes = verdict === 'HOLD' && HOLD_CODE_SUITES.has(name) ? publishedHoldCodes(row?.holdCodes) : null;
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
-                ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}) });
+                ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}),
+                ...(holdCodes ? { holdCodes } : {}) });
             else b.truncated += 1;
         }
     }

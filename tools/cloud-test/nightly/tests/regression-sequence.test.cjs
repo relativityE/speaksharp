@@ -2,6 +2,7 @@
 // Real-product J1–J9 nightly regression, offline: serial order, both J4 paths, J8 held only in the rehearsal, failures
 // reported and passed, and a hard stop on release drift, unexpected writes and missing cleanup. No network, no dispatch.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { describe, it } = require('node:test');
@@ -17,6 +18,7 @@ const OTHER = '3184cd75aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const GRANT = '6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b'; // a v4 UUID, the live grant contract
 const REPO = path.resolve(__dirname, '..', '..', '..', '..');
 const byId = (id) => seq.DISPATCHES.find((d) => d.id === id);
+const { requiredRows, withSettlement } = require('./settled-files.cjs');
 const READBACK_SUITES = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial', J8_SUITE]);
 
 /** A content-free receipt as rwtJourney.ts writes it: report-only HOLD, product rows, cleanup row, readback block. */
@@ -29,7 +31,7 @@ function receipt(suite, { release = SHA, rows = [], cleanup = 'PASS', testStatus
     };
 }
 /** A dispatch's artifact files: one passing receipt per planned suite, plus readback verdicts where declared. */
-function artifact(d, edit = {}) {
+function artifact(d, edit = {}, { settled = true } = {}) {
     const files = new Map();
     for (const suite of Object.keys(d.suites)) {
         const r = edit[suite] === undefined ? receipt(suite) : edit[suite];
@@ -37,7 +39,7 @@ function artifact(d, edit = {}) {
         files.set(`${suite}.receipt.json`, typeof r === 'string' ? r : JSON.stringify(r));
         if (READBACK_SUITES.has(suite)) files.set(`${suite}.readback-verdicts.json`, JSON.stringify({ suite, release: SHA, journeys: [{ journeyId: 'j-1', verdict: 'QUALIFIED' }], missingBindings: [] }));
     }
-    return files;
+    return settled ? withSettlement(files) : files;
 }
 /** A fake executor: records calls, enforces that no two dispatches overlap, and serves per-dispatch artifacts. */
 function executor({ files = {}, preflight = () => ({ served: SHA, main: SHA }) } = {}) {
@@ -905,5 +907,85 @@ describe('trusted ordinary nightly versus strict release', () => {
         ex.preflight = async () => ({ served: ex.calls.length >= 12 ? OTHER : SHA, main:OTHER });
         const r = await run.runSequence({ expectedSha:SHA,releasePolicy:'trusted-nightly',orchestrationSha:OTHER,claudeGrant:GRANT,executor:ex });
         expect(r.stopped).toContain('after the last dispatch');
+    });
+});
+
+// Sam, 20 Dec: a raw receipt shows only the rows it has, so a missing mandatory row is invisible to it. A suite with a registered
+// required-row contract passes only on a bound, error-free settlement or a bound final result.
+describe('a raw receipt alone never passes a suite with a registered required-row contract', () => {
+    const { NO_READBACK_STAGE_SUITES, REGISTERED_ABSENT, REPORT_ONLY_ROW, ownRowsProven } = require('../no-readback-stage.cjs');
+    const { UNFINALIZED_SUITES } = require('../artifact-files.cjs');
+    const cases = seq.DISPATCHES.filter((d) => !d.parentRunner).flatMap((d) => Object.keys(d.suites).map((suite) => ({ d, suite })));
+    const { REQUIRED_PRODUCT_STEPS } = require('../coaching-row-allowlist.cjs');
+    const outcome = (d, suite, files) => run.scoreDispatch(d, files, SHA).suites.find((s) => s.suite === suite);
+    const bare = (d, suite, rows) => outcome(d, suite, artifact(d, { [suite]: receipt(suite, { rows }) }, { settled: false })).outcome;
+    it('absent settlement: every registered suite holds; only the reviewed unfinalized suite scores its raw receipt', () => {
+        for (const { d, suite } of cases)
+            expect({ suite, outcome: bare(d, suite, []) }).toEqual({ suite, outcome: UNFINALIZED_SUITES.includes(suite) ? 'PASS' : 'HOLD' });
+    });
+    it('a reviewed no-readback suite passes on its own receipt only with every required row exactly once as PASS', () => {
+        for (const { d, suite } of cases.filter((c) => NO_READBACK_STAGE_SUITES.includes(c.suite))) {
+            // The shared fixture writes the cleanup row; a missing or failed cleanup is its own stop, tested above.
+            const rows = requiredRows(suite, ['run-owned cleanup']);
+            expect({ suite, outcome: bare(d, suite, rows) }).toEqual({ suite, outcome: 'PASS' });
+            for (const [i, row] of rows.entries()) {
+                const rest = rows.filter((_, k) => k !== i);
+                expect({ row: row.step, missing: bare(d, suite, rest) }).toEqual({ row: row.step, missing: 'HOLD' });
+                expect({ row: row.step, renamed: bare(d, suite, [...rest, { ...row, step: `${row.step} (other)` }]) }).toEqual({ row: row.step, renamed: 'HOLD' });
+                expect({ row: row.step, twice: bare(d, suite, [...rows, row]) }).toEqual({ row: row.step, twice: 'HOLD' });
+                expect({ row: row.step, held: bare(d, suite, [...rest, { ...row, verdict: 'HOLD' }]) }).toEqual({ row: row.step, held: 'HOLD' });
+                expect({ row: row.step, reportOnly: ownRowsProven(suite, [...requiredRows(suite, [row.step]), { ...row, verdict: 'HOLD' }]) })
+                    .toEqual({ row: row.step, reportOnly: row.step === REPORT_ONLY_ROW });
+                expect({ row: row.step, failed: bare(d, suite, [...rest, { ...row, verdict: 'FAIL' }]) }).toEqual({ row: row.step, failed: 'FAIL' });
+            }
+            for (const step of REGISTERED_ABSENT)
+                expect({ step, outcome: bare(d, suite, [...rows, { step, verdict: 'PASS', detail: 'ok' }]) }).toEqual({ step, outcome: 'HOLD' });
+        }
+        // J4.b names the account, consent and coaching budget rows (Sam): omitting any of them never passes.
+        const b = requiredRows('save-retry-recovery-response-lost').map((r) => r.step);
+        for (const step of ['run-owned signup', 'canary claim in fresh login', 'practice privacy choice', 'coaching request budget', 'receipt content-free'])
+            expect(b).toContain(step);
+        // J4.a declares a readback, so complete rows never stand in for its settlement.
+        const a = byId('J4.a'), suite = 'save-retry-recovery-request-lost';
+        expect(bare(a, suite, REQUIRED_PRODUCT_STEPS.get(suite).map((step) => ({ step, verdict: 'PASS', detail: 'ok' })))).toBe('HOLD');
+    });
+    it('rejected settlement: one that reports a missing mandatory row, or is bound to other bytes, holds', () => {
+        for (const { d, suite } of cases.filter((c) => !UNFINALIZED_SUITES.includes(c.suite))) for (const bad of [{ errors: ['missing required row'] }, { receiptSha256: '0'.repeat(64) }]) {
+            const files = artifact(d);
+            files.set(`${suite}.automated.json`, JSON.stringify({ ...JSON.parse(files.get(`${suite}.automated.json`)), ...bad }));
+            expect({ suite, outcome: outcome(d, suite, files).outcome }).toEqual({ suite, outcome: 'HOLD' });
+        }
+    });
+    // Sam, 20 Dec: the live path itself — hosted readback → the real finalizer → this scorer. A repeated mandatory PASS is refused there,
+    // so no settlement exists and the suite holds; the same receipt with one copy settles and passes.
+    it('a duplicated mandatory PASS is refused by the real finalizer and never scores PASS', async (t) => {
+        const { coachingReadback } = require('../hosted-coaching-readback.cjs');
+        const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'duplicate-row-'));
+        t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+        const d = byId('J4.a'), suite = 'save-retry-recovery-request-lost', stages = ['session_during'];
+        const ok = (step) => ({ step, verdict: 'PASS', detail: 'fixture' });
+        const steps = ['telemetry decodable', 'signup-stage telemetry (user class)', 'receipt content-free', 'signup-stage telemetry received',
+            'run-owned cleanup', 'run-owned signup', 'canary claim in fresh login', 'coaching request budget', 'practice privacy choice', ...REQUIRED_PRODUCT_STEPS.get(suite)];
+        const base = [...new Set(steps)].map(ok);
+        const port = coachingReadback({ cwd: REPO, env: { PATH: process.env.PATH, HOME: process.env.HOME, RUNNER_TEMP: temp, POSTHOG_PERSONAL_API_KEY: 'fixture', POSTHOG_PROJECT_ID: '1' },
+            inject: { observer: { qualify: async (ask) => ({ status: 0, evidence: { verdict: 'QUALIFIED', release_sha: SHA, journey_id: ask.journeyId, traffic_type: 'canary',
+                stages_declared: ask.stages, attempts_declared: ask.attemptIds } }) } } });
+        const score = async (rows) => {
+            const raw = { suite, release: SHA, meta: {}, rows, readback: { journeys: [{ journeyId: 'j-1', stages }], reportedJourneyIds: [], missingBindings: [] }, testStatus: 'passed' };
+            const { files } = await port({ reservation: { servedSha: SHA }, files: new Map([[`${suite}.receipt.json`, JSON.stringify(raw)]]) });
+            return { settled: files.has(`${suite}.automated.json`), outcome: outcome(d, suite, files).outcome };
+        };
+        expect(await score(base)).toEqual({ settled: true, outcome: 'PASS' });
+        for (const step of [REQUIRED_PRODUCT_STEPS.get(suite)[0], 'coaching request budget', 'run-owned cleanup'])
+            expect({ step, ...await score([...base, ok(step)]) }).toEqual({ step, settled: false, outcome: 'HOLD' });
+    });
+    it('a genuine bound settlement still passes, and an observed FAIL or unproven cleanup keeps its own result without one', () => {
+        for (const { d, suite } of cases) {
+            expect({ suite, outcome: outcome(d, suite, artifact(d)).outcome }).toEqual({ suite, outcome: 'PASS' });
+            const failed = receipt(suite, { rows: [{ step: 'saved exactly once', verdict: 'FAIL', detail: 'two saved' }] });
+            expect({ suite, outcome: outcome(d, suite, artifact(d, { [suite]: failed }, { settled: false })).outcome }).toEqual({ suite, outcome: 'FAIL' });
+        }
+        const d = byId('J3.a');
+        expect(run.scoreDispatch(d, artifact(d, { 'focus-points-session': receipt('focus-points-session', { cleanup: 'FAIL' }) }, { settled: false }), SHA).stop).toContain('cleanup not proven');
     });
 });

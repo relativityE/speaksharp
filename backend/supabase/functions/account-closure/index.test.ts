@@ -18,7 +18,7 @@ async function completionFixture() {
     [1, deploymentId, context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, target],
   ))));
   const scopeDigest = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  const settings: Record<string, string> = { SUPABASE_URL: target, DENO_DEPLOYMENT_ID: deploymentId,
+  const settings: Record<string, string> = { SUPABASE_URL: target, DENO_DEPLOYMENT_ID: deploymentId, PAYMENTS_ENABLED: 'false',
     SUPABASE_SERVICE_ROLE_KEY: 'synthetic-unused-network-key',
     ACCOUNT_COMPLETION_RUNTIME_BINDING: JSON.stringify({ version: 1, deploymentId, context, scopeDigest }) };
   const calls: { name: string; args: unknown }[] = [];
@@ -140,6 +140,7 @@ function fixture() {
     deleteThrows: false, readThrows: false, authorityExpired: false, authorityPhase: 'processing',
     journalResponseLost: '' as '' | 'committed' | 'not-committed', journalFailures: 0,
     authUnknownBeforeDelete: false, pendingFailure: '' as '' | 'missing' | 'lost',
+    issueResult: { outcome: 'issued', requestId: REQUEST } as unknown, confirmResult: null as unknown,
     checkouts: [] as {id:string;status:string;client_reference_id:string;metadata:{userId:string};customer:string|null}[],
     pending: [] as {operation_id:string;session_id:string|null}[] };
   let removed = false; let deleteSent = false;
@@ -170,8 +171,9 @@ function fixture() {
         : name === 'claim_account_closure_token_with_drain' ? [{ user_id: OWNER, email: 'user@example.test',
         customer_id: 'cus', request_id: REQUEST, expires_at: new Date(Date.now() + 900_000).toISOString() }]
         : name === 'list_account_closure_storage' ? (!removed || settings.storageRemains ? [{ bucket_id: 'audio', name: 'owned/file' }] : [])
-        : name === 'begin_account_closure_pending' ? { requestId: REQUEST, phase: 'pending', destructiveEnabled: false, checkoutPending: 1 }
-        : name === 'verify_account_closure_residue_with_drain' ? true : name === 'issue_account_closure_pending_token' ? [{ request_id: REQUEST }] : null;
+        : name === 'begin_account_closure_pending' ? settings.confirmResult
+          ?? { requestId: REQUEST, phase: 'pending', destructiveEnabled: false, checkoutPending: 1 }
+        : name === 'verify_account_closure_residue_with_drain' ? true : name === 'issue_account_closure_pending_token' ? settings.issueResult : null;
       return { data, error: null };
     },
     auth: { admin: {
@@ -483,3 +485,76 @@ for (const failure of ['missing','lost'] as const) {
     });
   }
 }
+
+/** A verified completion binding for the closure fixture's own deployment; returns the scope the worker will claim with. */
+async function liveCompletion(environment: Record<string, string>) {
+  const context = { candidateSha: 'b'.repeat(40), configDigest: 'c'.repeat(64),
+    migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, projectId: 'fixture-project', environment: 'production' };
+  const deploymentId = environment.DENO_DEPLOYMENT_ID, target = environment.SUPABASE_URL;
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(
+    [1, deploymentId, context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, target],
+  ))));
+  const scopeDigest = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  environment.PAYMENTS_ENABLED = 'false';
+  environment.ACCOUNT_COMPLETION_RUNTIME_BINDING = JSON.stringify({ version: 1, deploymentId, context, scopeDigest });
+  return scopeDigest;
+}
+const post = (body: object) => new Request('https://example.test', { method: 'POST', body: JSON.stringify(body) });
+const confirmBody = { action: 'confirm', token: 'a'.repeat(64), confirmIrreversible: true };
+const scopeOf = (calls: { name: string; args: unknown }[], name: string) =>
+  (calls.find(call => call.name === name)?.args as { p_scope_digest?: unknown } | undefined)?.p_scope_digest;
+
+Deno.test('admission: request and confirmation carry the deployed completion worker scope to the database', async () => {
+  const { deps, calls, environment } = fixture(); const scope = await liveCompletion(environment);
+  const requested = await handleClosureRequest(post({ action: 'request' }), deps);
+  assertEquals(requested.status, 200); assertEquals(await requested.json(), { outcome: 'email_requested', expiresInSeconds: 900 });
+  assertEquals(scopeOf(calls, 'issue_account_closure_pending_token'), scope);
+  assertEquals(calls.some(call => call.name === 'sendLink'), true);
+  const confirmed = await handleClosureRequest(post(confirmBody), deps);
+  assertEquals(confirmed.status, 202); assertEquals(scopeOf(calls, 'begin_account_closure_pending'), scope);
+});
+for (const [label, prepare] of [
+  ['no completion binding', (_e: Record<string, string>) => {}],
+  ['payments on', async (e: Record<string, string>) => { await liveCompletion(e); e.PAYMENTS_ENABLED = 'true'; }],
+  ['payments setting absent', async (e: Record<string, string>) => { await liveCompletion(e); delete e.PAYMENTS_ENABLED; }],
+  ['a binding for another deployment', async (e: Record<string, string>) => { await liveCompletion(e); e.DENO_DEPLOYMENT_ID = 'fixture-project_function_9';
+    e.ACCOUNT_CLOSURE_RUNTIME_BINDING = e.ACCOUNT_CLOSURE_RUNTIME_BINDING.replace('fixture-project_function_1', 'fixture-project_function_9'); }],
+] as const) {
+  Deno.test(`admission: ${label} sends no scope, so the database refuses a new request`, async () => {
+    const { deps, calls, environment } = fixture(); await prepare(environment);
+    await handleClosureRequest(post({ action: 'request' }), deps);
+    await handleClosureRequest(post(confirmBody), deps);
+    assertEquals(scopeOf(calls, 'issue_account_closure_pending_token'), null);
+    assertEquals(scopeOf(calls, 'begin_account_closure_pending'), null);
+  });
+}
+Deno.test('admission: an unavailable request is a business answer, with no email and no 503', async () => {
+  const { deps, calls, settings } = fixture(); settings.issueResult = { outcome: 'unavailable' };
+  const response = await handleClosureRequest(post({ action: 'request' }), deps);
+  assertEquals(response.status, 200); assertEquals(response.headers.get('cache-control'), 'no-store');
+  assertEquals(await response.json(), { outcome: 'unavailable', accountDeleted: false });
+  assertEquals(calls.map(call => call.name), ['issue_account_closure_pending_token']);
+});
+Deno.test('admission: a busy request keeps the existing 429 (control)', async () => {
+  const { deps, settings } = fixture(); settings.issueResult = { outcome: 'busy' };
+  const response = await handleClosureRequest(post({ action: 'request' }), deps);
+  assertEquals(response.status, 429); assertEquals(await response.json(), { error: 'verification_request_busy' });
+});
+for (const shape of [null, [], [{ request_id: REQUEST }], 'issued', { outcome: 'other' }]) {
+  Deno.test(`admission: an unverified issue reply ${JSON.stringify(shape)} is a 503, never an email`, async () => {
+    const { deps, calls, settings } = fixture(); settings.issueResult = shape;
+    const response = await handleClosureRequest(post({ action: 'request' }), deps);
+    assertEquals(response.status, 503); assertEquals(calls.some(call => call.name === 'sendLink'), false);
+  });
+}
+Deno.test('admission: confirmation refused as unavailable answers unavailable and enters no legacy adapter', async () => {
+  const { deps, calls, settings } = fixture(); settings.confirmResult = { outcome: 'unavailable' };
+  const response = await handleClosureRequest(post(confirmBody), deps);
+  assertEquals(response.status, 200); assertEquals(await response.json(), { outcome: 'unavailable', accountDeleted: false });
+  assertEquals(calls.map(call => call.name), ['begin_account_closure_pending']);
+});
+Deno.test('admission: an unavailable reply with extra fields is unverified (503), not unavailable', async () => {
+  const { deps, settings } = fixture(); settings.confirmResult = { outcome: 'unavailable', requestId: REQUEST };
+  const response = await handleClosureRequest(post(confirmBody), deps);
+  assertEquals(response.status, 503);
+});

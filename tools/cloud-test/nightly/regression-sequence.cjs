@@ -44,7 +44,7 @@ const DISPATCHES = Object.freeze([
         cleanupBy: { 'returning-signout-j1d': 'open-mic-first-session' },
         coaching: 4, claudeGrantFor: 'J1.b',
         notes: ['one receipt proves J1.a, J1.b and J1.c together, so they share its verdict',
-            'J1.b: the uh/ah conditional waiver (PO 12-01) is Sam\'s adjudication from the receipt; this scorer never applies it'],
+            'filler rows (PO 12-20): they pass when every scripted um and uh is caught in its place as um, uh or ah; a label difference is a known limit'],
     },
     {
         id: 'J3.a', journey: 'J3', spec: 'tests/live/rwt-focus-points-session.live.spec.ts',

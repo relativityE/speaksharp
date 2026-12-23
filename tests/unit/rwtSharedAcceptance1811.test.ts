@@ -1,11 +1,13 @@
 // @vitest-environment node
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { automatedEvaluation, receiptAcceptance, requiredAutomatedRows, type ReceiptRow } from '../live/helpers/rwtAcceptance';
 
-const focus = ['sign-in', 'Focus presentation contract', 'Practice again keeps the saved target', 'repeat result names the measured metric'];
+const focus = ['sign-in', 'Focus presentation contract', 'Practice again keeps the saved target'];
+// J3.a speaks every point, so its repeat has no target: it proves no comparison exists. J3.b has a target and must compare.
 const suites = [
-    ['focus-points-session', focus],
-    ['focus-points-partial', focus],
+    ['focus-points-session', [...focus, 'no repeat comparison is shown or stored without a target']],
+    ['focus-points-partial', [...focus, 'repeat result names the measured metric']],
     ['feedback-association-boundaries-no-session', ['zero residue']],
 ] as const;
 
@@ -36,5 +38,17 @@ describe('#1811 shared acceptance additions', () => {
     it('does not add the no-session cleanup requirement to unrelated suites', () => {
         expect(requiredAutomatedRows('open-mic-first-session')!.product).not.toContain('zero residue');
         expect(requiredAutomatedRows('pending-start-navigation')!.product).not.toContain('zero residue');
+    });
+    it("the nightly scorer's copy of each no-readback suite's rows is exactly the finalizer's registered inventory", () => {
+        const { NO_READBACK_STAGE_SUITES, REGISTERED_ABSENT, REGISTERED_ROWS } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/no-readback-stage.cjs') as
+            { NO_READBACK_STAGE_SUITES: string[]; REGISTERED_ABSENT: string[]; REGISTERED_ROWS: Record<string, string[]> };
+        const registered = NO_READBACK_STAGE_SUITES.filter((suite) => requiredAutomatedRows(suite) !== null);
+        expect(Object.keys(REGISTERED_ROWS).sort()).toEqual([...registered].sort());
+        expect(NO_READBACK_STAGE_SUITES.filter((suite) => !registered.includes(suite))).toEqual(['one-instance-strict']);
+        for (const suite of registered) {
+            const { required, product, absent } = requiredAutomatedRows(suite)!;
+            expect({ suite, rows: [...REGISTERED_ROWS[suite]].sort() }).toEqual({ suite, rows: [...new Set([...required, ...product])].sort() });
+            expect({ suite, absent: [...REGISTERED_ABSENT].sort() }).toEqual({ suite, absent: [...absent].sort() });
+        }
     });
 });

@@ -111,6 +111,30 @@ export interface ReopenObservation {
     listed: boolean; detailShown: boolean; before: string | null; reloadShown: boolean; after: string | null;
 }
 
+/** J7.a follows the product's visible post-save Progress action before the exact-row and real-reload proof. */
+export async function reopenProgressTake(sessionId: string, io: {
+    clickProgress(): Promise<boolean>;
+    waitRoute(matches: (pathname: string) => boolean): Promise<boolean>;
+    clickSavedRow(): Promise<boolean>;
+    readDetail(): Promise<{ shown: boolean; digest: string | null }>;
+    reload(): Promise<void>;
+}): Promise<ReopenObservation> {
+    const result: ReopenObservation = { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
+    const isDetail = (path: string) => path === `/progress/${sessionId}` || path === `/analytics/${sessionId}`;
+    if (!await io.clickProgress() || !await io.waitRoute(path => path === '/progress' || path === '/analytics')) return result;
+    result.listed = await io.clickSavedRow();
+    if (!result.listed || !await io.waitRoute(isDetail)) return result;
+    const before = await io.readDetail();
+    result.detailShown = before.shown;
+    result.before = before.digest;
+    await io.reload();
+    if (!await io.waitRoute(isDetail)) return result;
+    const after = await io.readDetail();
+    result.reloadShown = after.shown;
+    result.after = after.digest;
+    return result;
+}
+
 /**
  * review-reopen (harness source-adapters.cjs `saveReopen` / browser-actions.cjs `reopen`): from `/analytics`, the take's own
  * `open-session-detail-<id>` opens a `session-detail-transcript` whose trimmed text digests to the saved transcript's

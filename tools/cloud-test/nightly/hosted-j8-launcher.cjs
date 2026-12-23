@@ -5,7 +5,7 @@ const path=require('node:path');
 const {isDeepStrictEqual}=require('node:util');
 const {isVerifiedManualRuntime}=require('./hosted-occurrence.cjs');
 const {coachingPlan}=require('./hosted-coaching-plan.cjs');
-const {BASE_URL,CANARY_ACK,WRITES_ACK}=require('./regression-sequence.cjs');
+const {BASE_URL,CANARY_ACK,CLAUDE_GRANT_ID,WRITES_ACK}=require('./regression-sequence.cjs');
 const {spawnRunner}=require('./j8-live-adapters.cjs');
 const {J8_REASON_CODES,J8_SUITE}=require('./j8-receipt-mapping.cjs');
 const {J8_RUNNER_LOG}=require('./artifact-files.cjs');
@@ -15,6 +15,7 @@ const MAX_BYTES=1024*1024;
 const repo='relativityE/speaksharp';
 const runQuietly=spawnRunner({stderr:'ignore'});
 const LEGS=['J8.a','J8.b','J8.c'];
+const {parseTelemetryLine}=require('./j8-telemetry-diagnostic.cjs');
 function safeSummary(r,status){
     if(r?.exitCode!==status)return false;
     if(r.refused===true)return isDeepStrictEqual(r,{exitCode:78,refused:true});
@@ -33,7 +34,7 @@ function safeSummary(r,status){
 }
 
 /** Use the existing one-account J8 parent and its cleanup, never a second privileged browser path. */
-async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietly,clock=Date.now}={}) {
+async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietly,clock=Date.now,fallbackGrant=null}={}) {
     const fail=reason=>({executed:false,drained:false,reason});
     const manual=jobEnv.GITHUB_EVENT_NAME==='workflow_dispatch'&&
         isVerifiedManualRuntime(occurrence,reservation?.servedSha)&&occurrence.runId===reservation.runId&&
@@ -49,7 +50,8 @@ async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietl
         jobEnv.GITHUB_RUN_ID!==reservation.runId||jobEnv.GITHUB_RUN_ATTEMPT!=='1'||jobEnv.GITHUB_SHA!==reservation.orchestrationSha||
         !path.isAbsolute(cwd??'')||!path.isAbsolute(jobEnv.RUNNER_TEMP??'')||!jobEnv.PATH||
         !jobEnv.SUPABASE_URL||!jobEnv.SUPABASE_SERVICE_ROLE_KEY||!jobEnv.LIVE_TEST_EMAIL_DOMAIN||
-        !jobEnv.POSTHOG_PERSONAL_API_KEY||!jobEnv.POSTHOG_PROJECT_ID) return fail('j8-protected-launch-inputs-unverified');
+        !jobEnv.POSTHOG_PERSONAL_API_KEY||!jobEnv.POSTHOG_PROJECT_ID||
+        (fallbackGrant!==null&&!CLAUDE_GRANT_ID.test(fallbackGrant))) return fail('j8-protected-launch-inputs-unverified');
     let executed=false, evidenceDir, privateDir;
     try {
         const results=path.join(cwd,'test-results');
@@ -70,7 +72,9 @@ async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietl
             EVIDENCE_SCOPE:'diagnostic',RWT_RUN_SCOPE:'diagnostic',RWT_WRITES_ACK:WRITES_ACK,
             RWT_CANARY_CLAIM_ACK:CANARY_ACK,RWT_PRACTICE_CONSENT:'save_on_coaching_on',
             VITE_USE_LIVE_DB:'true',VITE_SKIP_MSW:'true',J8_STEP_STARTED_AT:String(clock()),
-            RWT_PRIVATE_EVIDENCE_DIR:privateDir};
+            RWT_PRIVATE_EVIDENCE_DIR:privateDir,
+            // J8's reviewed Claude fallback grant, bound to its digest by the caller (bindFallbackGrant); never a Claude pin.
+            ...(fallbackGrant!==null?{RWT_CLAUDE_FALLBACK_GRANT:fallbackGrant}:{})};
         const argv=[path.join(cwd,'scripts/rwt-j8-parent-runner.cjs'),'--evidence-dir',evidenceDir,
             '--run-dir',cwd,'--run-id',reservation.runId,'--run-attempt','1',
             '--release-sha',reservation.servedSha,'--execute','true'];
@@ -102,16 +106,17 @@ async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietl
         if(receipt?.release!==reservation.servedSha||receipt.suite!==J8_SUITE||
             !Array.isArray(receipt.rows)||!receipt.rows.some(r=>r.step==='receipt content-free'&&r.verdict==='PASS'))
             return {...fail('j8-receipt-binding-unverified'),executed};
-        return {executed,drained:true,reservation,files:new Map([[receiptName,raw],[J8_RUNNER_LOG,resultLines[0]+'\n']])};
+        const j8Diagnostic=parseTelemetryLine(proc.stdout,{runId:reservation.runId,attempt:1,release:reservation.servedSha});
+        return {executed,drained:true,reservation,...(j8Diagnostic?{j8Diagnostic}:{}),files:new Map([[receiptName,raw],[J8_RUNNER_LOG,resultLines[0]+'\n']])};
     } catch{return {...fail('j8-parent-runtime-unreadable'),executed};}
 }
 /** Connect the credential-holding implementation only after the parent verifies interrupted-run recovery coverage. */
-function createJ8LaunchPort({cwd,jobEnv,occurrence,verifyRecovery,run,clock}={}){
+function createJ8LaunchPort({cwd,jobEnv,occurrence,verifyRecovery,run,clock,fallbackGrant=null}={}){
     return async ({plan,reservation}={})=>{
         if(typeof verifyRecovery!=='function'||
             await verifyRecovery({workflow:WORKFLOW,reservation})!==true)
             return {executed:false,drained:false,reason:'j8-interrupted-run-recovery-not-verified'};
-        return launchJ8({plan,reservation,occurrence,cwd,jobEnv,run,clock});
+        return launchJ8({plan,reservation,occurrence,cwd,jobEnv,run,clock,fallbackGrant});
     };
 }
 module.exports={launchJ8,createJ8LaunchPort};

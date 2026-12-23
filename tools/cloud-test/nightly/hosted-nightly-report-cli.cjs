@@ -4,11 +4,12 @@ const {constants}=require('node:fs');
 const path=require('node:path');
 const {isDeepStrictEqual}=require('node:util');
 const {buildHostedNightlyReport}=require('./hosted-nightly-report.cjs');
-const {collectHostedBrowserDispositions}=require('./collect-hosted-browser-dispositions.cjs');
+const {J5C_ISOLATED_ROWS,collectHostedBrowserDispositions}=require('./collect-hosted-browser-dispositions.cjs');
 const {ordinaryBrowserCommand}=require('./ordinary-browser-command.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 const {cleanupProven,cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
+const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -68,7 +69,11 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
     const rows=(ordinary?.rows??[]).filter(x=>x.executed).map(x=>({binding,id:x.id,scope:'deployed-product',
         executed:true,outcome:x.outcome,cleanupVerified:x.cleanup==='verified',reason:x.reason,
         ...(x.product!==undefined?{product:x.product}:{}),...(x.telemetry!==undefined?{telemetry:x.telemetry}:{}),
-        ...(x.reopen!==undefined?{reopen:x.reopen}:{}),...(x.rows!==undefined?{rows:x.rows}:{})}));
+        ...(x.reopen!==undefined?{reopen:x.reopen}:{}),...(x.rows!==undefined?{rows:x.rows}:{}),
+        // Evidence only (PO 2026-12-22): the readback's closed refusal labels, re-checked by the report.
+        ...(x.telemetryRefusal!==undefined?{telemetryRefusal:x.telemetryRefusal}:{}),
+        ...(x.telemetryReadbackCause!==undefined?{telemetryReadbackCause:x.telemetryReadbackCause}:{})}));
+    let j8Telemetry=null;
     for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const bytes=await exactFile(root,'nightly-coaching-'+dispatch+'-'+suffix,dispatch==='J8'?
             'nightly-j8-disposition.json':'nightly-coaching-disposition.json');
@@ -80,14 +85,19 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
             report.qualification!=='nightly-only'||!Array.isArray(report.executedLegs)||
             new Set(report.executedLegs).size!==report.executedLegs.length||
             report.executedLegs.some(id=>!owned.includes(id)))continue;
+        if(dispatch==='J8'&&report.executedLegs.length===owned.length){
+            j8Telemetry=projectTelemetryEnvelope(report.j8Diagnostic,{runId:binding.runId,attempt:binding.attempt,release:binding.servedSha})?.diagnostic??null;
+        }
         for(const id of report.executedLegs){
             const outcome=report.legs?.[id];
             if(!['PASS','FAIL','HOLD'].includes(outcome))continue;
             // #10: a non-PASS J8 leg names its first fixed reason label (closed set) instead of the generic observation.
-            const label=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
-                J8_REASON_CODES.find(c=>report.legReasons[id].includes(c)):undefined;
+            const j8Reasons=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
+                J8_REASON_CODES.filter(c=>report.legReasons[id].includes(c)):[];
+            const label=j8Reasons[0];
             rows.push({binding,id,scope:'deployed-product',executed:true,outcome,
-                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven'});
+                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven',
+                ...(j8Reasons.length?{j8Reasons}:{})});
         }
     }
     let trialBrowser=null;
@@ -145,8 +155,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
             'billing-local-stack-combined/v4');
         if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??''))addSandbox(id,r,r.result);
     }
-    // J5.c's two isolated checks ran on J2's disposable stack. Shown beside the rows, never as one: they prove that stack,
-    // so they can't turn a live J5.c row into a pass. Judged here from the facts, not from the receipt's own word.
+    // J5.c's two isolated checks ran on J2's disposable stack. Judged here from the facts, not from the receipt's own word.
     const closedTabRetention=[];
     const conversion=await readSandbox('billing-local-stack-conversion-'+binding.runId,'billing-local-stack-combined.json',
         'billing-local-stack-combined/v4');
@@ -162,6 +171,15 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         const outcome=!complete||!cleanupVerified?'HOLD':isDeepStrictEqual(r.facts,expected)?'PASS':'FAIL';
         closedTabRetention.push({check:kase,outcome,scope:'disposable-stack',enforcement:r.facts?.enforcement==='ON'?'ON':null,
             enforcementOff:'NOT_EXERCISED',schedule:'NOT_EXERCISED',cleanupVerified});
+    }
+    // PO 12-20: they complete J5.c only when both PASS and they are the only two rows its live run held. Every live row, the
+    // cleanup and the rest of its contract are still judged by the report itself; anything else leaves J5.c as it was.
+    const j5c=rows.filter(r=>r.id==='J5.c');
+    const j5cLive=(ordinary?.rows??[]).filter(r=>r.id==='J5.c');
+    if(j5c.length===1&&j5cLive.length===1&&j5cLive[0].isolatedOnly===true&&closedTabRetention.length===J5C_ISOLATED_ROWS.length
+        &&closedTabRetention.every(c=>c.outcome==='PASS')){
+        j5c[0].product='PASS';
+        j5c[0].rows={...j5c[0].rows,...Object.fromEntries(J5C_ISOLATED_ROWS.map(id=>[id,'PASS']))};
     }
     const deleted=await readSandbox('account-deletion-local-stack-'+binding.runId,'account-deletion-combined.json',
         'account-deletion-combined/v1');
@@ -179,7 +197,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         }
     }
     const plan=await readPlan(root,binding.runId,planDigest);
-    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows,closedTabRetention}};
+    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows,closedTabRetention,...(j8Telemetry?{j8Telemetry}:{})}};
 }
 if(require.main===module){
     const root=process.env.NIGHTLY_DISPOSITIONS_DIRECTORY;

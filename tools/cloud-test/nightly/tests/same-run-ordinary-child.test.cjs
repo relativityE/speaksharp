@@ -12,6 +12,7 @@ const { DISPATCHES, grepFor } = require('../regression-sequence.cjs');
 const file = require.resolve('../same-run-ordinary-child.cjs');
 const dig = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const { requiredRows } = require('./settled-files.cjs');
 async function useFixture(t) {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'same-run-compatibility-'));
     t.after(()=>fs.rmSync(cwd,{force:true,recursive:true}));
@@ -38,7 +39,7 @@ async function useFixture(t) {
         const [suite] = Object.keys(d.suites);
         return res.end(JSON.stringify({[`${suite}.receipt.json`]:JSON.stringify({suite,release:rawRelease,meta:{},testStatus:'passed',
             rows:[{step:'run-owned cleanup',verdict:cleanup?'PASS':'FAIL',detail:'fixture cleanup'},
-                {step:'bounded product step',verdict:d.id==='J5.b'?'FAIL':'PASS',detail:'fixture result'}]})}));
+                {step:'bounded product step',verdict:d.id==='J5.b'?'FAIL':'PASS',detail:'fixture result'},...requiredRows(suite,['run-owned cleanup'])]})}));
     });
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
     t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -113,8 +114,12 @@ test('default CLI refuses and the child requires full-once admission with no dir
     const {needsFor,gateFor}=require('../nightly-job-gates.cjs');
     assert.deepEqual(calls.map(m=>m[2]),sequence.map(job=>needsFor(job).join(', ')));
     assert.deepEqual(calls.map(m=>m[3]),sequence.map(gateFor));
-    for(const [i,job] of sequence.entries())
-        assert.ok(gateFor(job).includes(`needs.${i?sequence[i-1]:'coaching-j3-b'}.outputs.next_safe == 'true'`),job);
+    // Layout A (PO 12-22): the ordinary lane starts after J1.e, J6 is out of the lane and waits on its last job, J7.c.
+    const previous={'ordinary-j4-a':'trial-j1-e','ordinary-j4-b':'ordinary-j4-a','ordinary-j5-a':'ordinary-j4-b',
+        'ordinary-j5-b':'ordinary-j5-a','ordinary-j5-c':'ordinary-j5-b','ordinary-j6':'ordinary-j7-c',
+        'ordinary-j7-a':'ordinary-j5-c','ordinary-j7-b':'ordinary-j7-a','ordinary-j7-c':'ordinary-j7-b'};
+    for(const job of sequence)
+        assert.ok(gateFor(job).includes(`needs.${previous[job]}.outputs.next_safe == 'true'`),job);
     assert.match(p,/^        default: preflight$/m);
     // The only schedule is the daily 03:00 UTC cron, and the issuer admits it only when NIGHTLY_SCHEDULE_RUN is enabled.
     assert.deepEqual([...p.matchAll(/^\s*- cron: '([^']+)'$/gm)].map(m => m[1]), ['0 3 * * *']);

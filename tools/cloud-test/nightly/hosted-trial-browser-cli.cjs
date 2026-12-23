@@ -12,6 +12,7 @@ const SUITE='nightly-trial-expiry-crossing';
 const SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
 const SELECTOR='J1[.]e: an owned take spans expiry and a fresh login sees the wall$';
 const {cleanupReceiptPhase,trialObservedStatus}=require('./leg-proof.cjs');
+const {REFUSAL_HOLD_CODES}=require('./hold-codes.cjs');
 const runQuiet=spawnRunner({stderr:'ignore'});
 
 /** Starts the reviewed UI, expiry and new-start/new-save checks. No provider calls. */
@@ -93,9 +94,12 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const copy=raw.rows.find(row=>row.step==='J1.e: subscribe message before wall')?.detail;
         const observedCopy=knownCopy.find(text=>copy===`Observed: ${text}`)??null;
         const rows=Object.fromEntries(Object.entries(browser).map(([k,v])=>[k,['PASS','FAIL'].includes(v)?v:'NOT RUN']));
+        // PO 12-20: why the coaching refusal is on hold, as one fixed code; `rows` keeps its closed PASS/FAIL/NOT RUN words.
+        const held=raw.rows.filter(row=>row.step==='J1.e: server refuses coaching');
+        const coachingHold=held.length===1&&held[0].verdict==='HOLD'&&REFUSAL_HOLD_CODES.includes(held[0].detail)?held[0].detail:null;
         const executed=Object.values(rows).some(v=>v!=='NOT RUN');
         return {admitted:true,executed,browserObserved:executed,binding:auth.binding,
-            stop:!cleanupVerified,cleanupVerified,rows,observedCopy,observedProduct,cleanupFailurePhase:failurePhase,
+            stop:!cleanupVerified,cleanupVerified,rows,observedCopy,observedProduct,cleanupFailurePhase:failurePhase,...(coachingHold?{coachingHold}:{}),
             reason:cleanupVerified?'trial-browser-and-new-work-checks':'trial-run-owned-cleanup-unproven'};
     }catch{return out('trial-browser-runtime-unreadable');}
 }

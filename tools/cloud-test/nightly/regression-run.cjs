@@ -22,6 +22,7 @@ const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
 const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
+const { ownRowsProven } = require('./no-readback-stage.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
@@ -110,8 +111,9 @@ const DIFFERS_SENTENCE_KINDS = new Map([
 ]);
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
 const G0_ROW = 'one-instance enforcement is on for this run';
-const { instanceTimeline } = require('./instance-timeline.cjs');
+const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
 const { latePoints } = require('./coaching-row-allowlist.cjs');
+const { observedHoldCodes } = require('./hold-codes.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
 function observedInstanceTimeline(row, raw) {
     if (row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
@@ -119,6 +121,12 @@ function observedInstanceTimeline(row, raw) {
     // The receipt carries it flat (one encoded string); any other shape is not a timeline.
     const encoded = matches.length === 1 && matches[0].verdict === row.verdict ? matches[0].evidence?.traceA : null;
     return typeof encoded === 'string' ? instanceTimeline(encoded) : null;
+}
+function observedInstanceTraceGaps(row, raw, suite) {
+    if (suite !== 'one-instance-strict' || row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    return matches.length === 1 && matches[0].verdict === row.verdict
+        ? instanceTraceGaps(matches[0].evidence, true) : null;
 }
 const G0_REFUSAL_KINDS = new Set(['g0-handoff-not-ready', 'g0-refused-stale-login', 'g0-refused-held-same-login-other-document', 'g0-refused-held-prior-login',
     'g0-refused-held-unseen', 'g0-refused-unclassified', 'g0-trace-incomplete', 'g0-pre-handoff-mismatch', 'g0-handoff-target-mismatch', 'g0-post-handoff-mismatch']);
@@ -143,18 +151,27 @@ function bindingFailureKind(e, detail) {
 // J6 (run 50514741032): which of G0's own bounded waits ran out, on its HOLD only (rwtOneInstance.ts G0Wait).
 const G0_WAITS = new Set(['g0-body-timeout', 'g0-settle-timeout', 'g0-page-read-timeout']);
 
+const CLAUDE_GUARD_KINDS = new Set(['claude-answer-without-grant', 'claude-answers-over-cap']);
+/** PO 2026-12-22 (evidence only): the repeated take's closed Stop/hold failure codes (repeat-stop-codes.cjs; a FAIL is never 'none'). */
+const REPEAT_STOP_ROW = 'repeated take stopped, microphone off';
+const REPEAT_STOP_KINDS = new Set(require('./repeat-stop-codes.cjs').REPEAT_STOP_FAIL_CODES);
 function observedFailureKind(row, raw) {
     if (row.verdict === 'HOLD' && row.step === G0_ROW) {
         const held = raw.filter(x => x?.step === row.step);
         return held.length === 1 && held[0].verdict === 'HOLD' && G0_WAITS.has(held[0].evidence?.g0Wait) ? held[0].evidence.g0Wait : null;
     }
-    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', G0_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', 'coaching request budget', G0_ROW, REPEAT_STOP_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
     // J6 G0 (Sam, 12-18): only the helper's fixed refusal class (rwtOneInstance.ts g0RefusalKind); its trace is never copied.
     if (row.step === G0_ROW) return G0_REFUSAL_KINDS.has(e?.g0RefusalKind) ? e.g0RefusalKind : null;
+    if (row.step === REPEAT_STOP_ROW) return REPEAT_STOP_KINDS.has(e?.stopFailure) ? e.stopFailure : null;
     if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
+    // Layout A (PO 12-22): the budget row's closed Claude guard code (rwtCoachingCollector.ts claudeAnswerGuard), only under
+    // the exact sentence prefix its producer writes for that code; the row's other FAIL causes publish no kind.
+    if (row.step === 'coaching request budget') return CLAUDE_GUARD_KINDS.has(e?.claudeReason)
+        && String(matches[0].detail ?? '').startsWith(`${e.claudeReason}: `) ? e.claudeReason : null;
     if (DIFFERS_ROWS.has(row.step)) return DIFFERS_SENTENCE_KINDS.get(matches[0].detail) ?? null;
     if (row.step === 'telemetry decodable') {
         const counts = [e?.events, e?.undecodable, e?.blindBeacons];
@@ -219,7 +236,7 @@ function observedFocusArrival(row, raw, suite) {
  * A suite spanning several legs contributes its assertions once;
  * without a reviewed mapping those checks cannot prove execution of each individual leg.
  */
-function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {}) {
+function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, readback = null } = {}) {
     const notes = new Set((Array.isArray(nonGating) ? nonGating : []).filter((r) => r?.verdict === 'HOLD').map((r) => r.step));
     return rows.filter((r) => typeof r?.step === 'string' && r.step && r.step !== CLEANUP_ROW && r.step !== FENCE_CLEANUP_ROW
         && r.step !== RECEIPT_HYGIENE_ROW
@@ -244,9 +261,11 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows } = {
             const failureKind = observedFailureKind(r, raw);
             const focusArrival = observedFocusArrival(r, raw, suite);
             const timeline = observedInstanceTimeline(r, raw);
+            const traceGaps = observedInstanceTraceGaps(r, raw, suite);
             const late = observedLatePoints(r, raw, suite);
+            const holdCodes = observedHoldCodes(r, raw, suite, readback);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }
@@ -289,6 +308,7 @@ function scoreSuite(d, suite, files, expectedSha) {
     if (folded.external.length) notes.push(`provider outage recorded as EXTERNAL (${folded.external.join(', ')}): not a product failure and not a pass`);
 
     const final = unfinalized ? null : readJson(files, `${suite}.final.json`)?.json;
+    let finalBound = false;
     if (final) {
         // Codex P2 on de0f5446: also bound to the readback it was finalized with (null when there was none), so a stale final
         // result cannot overwrite a current, bound readback settlement.
@@ -297,12 +317,14 @@ function scoreSuite(d, suite, files, expectedSha) {
             outcome = worse(outcome, 'HOLD');
             notes.push('final.json is not bound to this exact receipt, readback and release, so it is ignored');
         } else if (final.status === 'final' && diagnosticScopeOnly(final, receipt)) {
+            finalBound = true;
             // Codex P2 on 91d82517: every nightly dispatch is a diagnostic run, and the finalizer bounds a diagnostic PASS to
             // INCOMPLETE so it can never be Gate 3 acceptance. That is a scope word, not an unresolved journey check: with every
             // automated row and human check PASS and nothing EXTERNAL, the journey observation is a PASS, labelled as such.
             outcome = 'PASS';
             reason = 'finalized by pnpm rwt:finalize: every automated row and human check passed (diagnostic scope: a journey observation, not a Gate 3 acceptance)';
         } else if (final.status === 'final') {
+            finalBound = true;
             // The reviewed finalizer re-scores every row, including the human checks and readback settlement.
             outcome = final.finalAcceptance === 'PASS' ? 'PASS' : final.finalAcceptance === 'FAIL' ? 'FAIL' : 'HOLD';
             reason = `finalized by pnpm rwt:finalize: ${final.finalAcceptance}`;
@@ -312,6 +334,13 @@ function scoreSuite(d, suite, files, expectedSha) {
         }
     } else if (folded.human.length) {
         notes.push(`awaiting rwt:finalize: ${folded.human.length} human check(s) open (${folded.human.join(', ')})`);
+    }
+    // A raw receipt shows only the rows it has, so a missing mandatory row is invisible to it. A suite with a registered
+    // required-row contract passes only on evidence that checked that contract: a bound, error-free settlement or a bound final
+    // result. A reviewed no-readback suite gets no settlement, so its own receipt must carry that whole contract, checked here so
+    // it holds for every caller of this scorer, not only the nightly report. A FAIL stays FAIL.
+    if (outcome === 'PASS' && !unfinalized && !settled && !finalBound && !ownRowsProven(suite, receipt.rows)) {
+        outcome = 'HOLD'; reason = 'the required rows were not proven: no bound settlement, final result or complete set of required rows';
     }
     // Readback is required wherever the receipt declares journeys to read back; its absence is HOLD, never PASS.
     const declared = Array.isArray(receipt.readback?.journeys) && receipt.readback.journeys.length > 0;
@@ -351,7 +380,7 @@ function scoreSuite(d, suite, files, expectedSha) {
             legs.set(leg, outcome === 'FAIL' ? { outcome: 'FAIL', reason: `${reason}; then ${cleanupStop}` } : { outcome: 'HOLD', reason: `stopped: ${cleanupStop}` });
         }
     }
-    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes, assertions: observedAssertions(scoredRows, receipt.nonGating, { suite, raw: receipt.rows }),
+    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes, assertions: observedAssertions(scoredRows, receipt.nonGating, { suite, raw: receipt.rows, readback }),
         cleanup: `${owner}: ${cleanup?.verdict ?? 'missing'}${fence && fence.verdict !== 'PASS' ? `, fence ${fence.verdict}` : ''}`, stop: cleanupStop };
 }
 
@@ -684,4 +713,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { LIVE_ACK, executionEvidence, foldRows, journeyVerdict, readArtifactDir, renderReport, rowCoverage, rowSummary, runSequence, scoreDispatch, scoreSuite, verdictsJson };
+module.exports = { LIVE_ACK, executionEvidence, foldRows, journeyVerdict, readArtifactDir, renderReport, rowCoverage, rowSummary, runSequence, scoreDispatch, scoreSuite, verdictsJson, REPEAT_STOP_KINDS };

@@ -522,6 +522,9 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'coaching request bound to this take',
     // Ordinary saved/reopened persistence only; this row does not qualify the separate after-B causal case.
     'interrupted take coaching saved and shown in its saved review',
+    // PO 2026-12-20 (J1.b D2, condition 1): REQUIRED. B retained before the repeat's save began, expired on the first read
+    // after that save's own acknowledgement (rwtRetentionSuccession.ts).
+    'retention expired the earlier take as designed',
     // J1.a (Sam on run 45014809858): the new account's own 30-day trial, read from its profile.
     'new account starts a 30-day trial',
     'filler display matches saved (all words)', 'coachable filler headline', 'Products menu opened in the session',
@@ -537,7 +540,7 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'feedback diagnostic chain', 'coaching prompt binding',
 ]);
 const FOCUS_PRODUCT_ROWS = Object.freeze([
-    'sign-in', 'Focus presentation contract', 'Practice again keeps the saved target', 'repeat result names the measured metric',
+    'sign-in', 'Focus presentation contract', 'Practice again keeps the saved target',
     'coaching request budget', 'base_q4 primary', 'session bears canary claim', 'Products → Focus Points', 'no mic on navigation', 'new-account entitlement',
     'pace guide', 'Head to session', 'rail legend', 'pending points labelled', 'rail before speaking', 'model identity',
     'live marker changes', 'next point marked', 'marker timing vs audio', 'no red before Stop', 'session saved', 'saved exactly once',
@@ -562,8 +565,11 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'practice privacy choice', 'saved timing matches the take',
 ]);
 /** J3.b (#1904) only: the one repeat take on the same set, saved on its own, against the fixture and reopened. */
-const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points']);
-const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze(['feedback', 'feedback retention', 'feedback outcome (sent)', 'Focus New Set', 'Focus Edit', 'take after switching products is clean',
+const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['repeat result names the measured metric', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points']);
+const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze([
+    // J3.a speaks every point, so its repeat has no target: this row proves nothing was compared (repeatMetricWording.ts).
+    'no repeat comparison is shown or stored without a target',
+    'feedback', 'feedback retention', 'feedback outcome (sent)', 'Focus New Set', 'Focus Edit', 'take after switching products is clean',
     'feedback diagnostic chain',
     // AHT-02 only (#1811): Escape keeps the set; the Open Mic take writes no Focus evidence.
     'Focus Edit cancel keeps the set', 'Open Mic take kept out of Focus']);
@@ -871,7 +877,10 @@ export function validateReceipt(raw: unknown): { receipt: ReceiptForFinalization
         else if (n > 1) errors.push(`receipt carries the automated row "${step}" ${n} times (exactly one is required)`);
     }
     for (const step of automated.product) {
-        if (countOf(step) === 0) errors.push(`receipt is missing the required product row "${step}"`);
+        const n = countOf(step);
+        if (n === 0) errors.push(`receipt is missing the required product row "${step}"`);
+        // Every suite writes each of its product rows once (its other writers are either/or branches), so a repeat is never evidence.
+        else if (n > 1) errors.push(`receipt carries the product row "${step}" ${n} times (exactly one is required)`);
     }
     for (const step of automated.absent) {
         if (countOf(step) > 0) errors.push(`receipt carries "${step}", which the ${receipt.suite} suite never writes`);

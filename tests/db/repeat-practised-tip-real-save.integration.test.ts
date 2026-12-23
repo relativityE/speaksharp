@@ -64,6 +64,15 @@ const AFTER_D2 = [
     '20261217140000_repin_run_owned_start_recovery_j7c.sql',
     // Its lint forward fix: the same function, two constants typed; nothing in sessions, the save or retention.
     '20261217180000_repin_j7c_typed_window_constants.sql',
+    // A refused save is undone whole (session, save record, implicit lease, usage). An accepted save and retention are the
+    // same, so every result below still comes from the real save path, now with this function installed.
+    '20261219235500_refused_save_leaves_no_obligation.sql',
+    // Never-billed deletion: account-completion and checkout functions and a closed activation table; it switches nothing on and
+    // touches nothing in sessions, the save or retention, so the D2 oracles below run unchanged.
+    '20261222160000_account_completion_never_billed_activation.sql',
+    // Deletion admission: replaces the two pending-request entry points and adds one private helper; nothing in sessions, the
+    // save or retention.
+    '20261223020000_account_closure_admission_requires_live_completion.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

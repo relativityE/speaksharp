@@ -5,14 +5,18 @@
  *    exactly two PO-named rows are non-gating (their HOLD reports, never blocks; a FAIL still gates).
  *  - Inventory "received" is proven by qualification stages bound to the recording journey, not claimed.
  */
-import { describe, it, expect } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
     finalizeReceipt, humanWorksheet, NON_GATING_ROWS, parseHumanWorksheet, receiptAcceptance, recordRunOwnedCleanup, requiredAutomatedRows, type ReceiptRow,
 } from '../live/helpers/rwtAcceptance';
+import { coachingReviewRecord, REVIEW_ONLY_RUBRIC, writeCoachingReview } from '../live/helpers/rwtCoachingJudge';
+import { exchangeTimeline } from '../live/helpers/rwtCoachingCollector';
 import { QUALIFICATION_STAGES } from '../../frontend/src/services/telemetry/completenessGate';
 
 const SUITE = 'open-mic-first-session';
@@ -378,6 +382,12 @@ describe('product-row inventory: a receipt missing any product outcome can never
                 const r = finalize(s, { ...base, rows: base.rows.filter((row) => row.step !== step) });
                 expect({ step, acceptance: r.finalAcceptance, bound: r.errors.some((e) => e.includes(`missing the required product row "${step}"`)) })
                     .toEqual({ step, acceptance: 'INCOMPLETE', bound: true });
+                // Sam, 12-20: a second copy of the row is not evidence either, whatever either copy says.
+                for (const verdict of ['PASS', 'FAIL'] as const) {
+                    const twice = finalize(s, { ...base, rows: [...base.rows, { step, verdict, detail: 'again' }] });
+                    expect({ step, pass: twice.finalAcceptance === 'PASS', bound: twice.errors.some((e) => e.includes(`"${step}" 2 times (exactly one is required)`)) })
+                        .toEqual({ step, pass: false, bound: true });
+                }
             }
         });
     }
@@ -398,7 +408,9 @@ describe('product-row inventory: a receipt missing any product outcome can never
             // J3.a/b (#1904): the privacy, saved-timing and repeat rows are named in their own case-only helper.
             'live/helpers/rwtJ3Evidence.ts',
             // J1.a (Sam on run 45014809858): the new account's 30-day trial row is named in its own helper.
-            'live/helpers/rwtTrialGrant.ts'].map(src).join('\n');
+            'live/helpers/rwtTrialGrant.ts',
+            // J1.b D2 (PO 2026-12-20): the retention-succession row is named in its own helper.
+            'live/helpers/rwtRetentionSuccession.ts'].map(src).join('\n');
         for (const s of SUITES) for (const step of requiredAutomatedRows(s.suite)!.product) {
             expect({ step, written: writers.includes(`'${step}'`) }).toEqual({ step, written: true });
         }
@@ -433,4 +445,94 @@ describe('returning-user: the real microphone prompt and the phone Stop are requ
         expect(finalizeReceipt(r, parseHumanWorksheet(humanWorksheet('returning-user-navigation', SHA, [J, 'other'], r.rows))).finalAcceptance).not.toBe('PASS');
         expect(finalizeReceipt(r, worksheet(r, 'FAIL')).finalAcceptance).toBe('FAIL');
     });
+});
+
+/**
+ * Sam, 12-20 — the two coaching results the PO reads and signs after the nightly, from the REAL producers end to end: the test's own
+ * packet writer and request list, a QUALIFIED readback, the exporter, then the same finalizer on the kept copies.
+ */
+describe('human-review evidence: the kept copies finalize like the originals, and only for the take the receipt itself names', () => {
+    const { keepHumanReviewEvidence, reviewDir } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/human-review-evidence.cjs') as {
+        keepHumanReviewEvidence: (a: Record<string, unknown>) => Promise<{ kept: boolean; reason: string }>; reviewDir: (env: Record<string, string>) => string };
+    const live = path.resolve(__dirname, '../live');
+    const source = ['rwt-open-mic-first-session.live.spec.ts', 'helpers/rwtJourney.ts'].map((f) => readFileSync(path.join(live, f), 'utf8')).join('\n');
+    const manifest = JSON.parse(readFileSync(path.resolve(__dirname, '../..', 'tests/fixtures/rwt/rwt-fixtures.manifest.json'), 'utf8'));
+    const entryOf = (key: string) => (manifest.fixtures ?? manifest)[key] as { sha256: string };
+    const human = (id: string): ReceiptRow => {
+        const m = new RegExp(`humanObservation\\(receipt, '${id}', '([^']+)', '([^']+)',\\s*['\`]([^\\n]+)['\`]\\);`).exec(source)!;
+        return { step: `human: ${m[2]}`, verdict: 'HUMAN', detail: 'named human', evidence: { observationId: id, runbookRow: m[1], passCriterion: m[3].replace('${corpus.uh}', '10'), recorded: 'pending' } };
+    };
+    const digest = (v: string) => createHash('sha256').update(v, 'utf8').digest('hex');
+    const ids = (n: number) => ({ requestId: `00000000-0000-4000-8000-00000000000${n}`, attemptId: `10000000-0000-4000-8000-00000000000${n}` });
+    const JID = '7d6c4787-062c-4cca-86a7-b8933a325a9c';
+
+    async function keep(dispatch: 'J1' | 'J3.a', packetTake: number, editSheet: (md: string) => string = (md) => md) {
+        const suite = dispatch === 'J1' ? 'open-mic-first-session' : 'focus-points-session';
+        const product = dispatch === 'J1' ? 'open_mic' : 'focus_points';
+        const fixture = dispatch === 'J1' ? 'open_mic_tts' : 'focus_points_tts';
+        const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'human-review-real-')));
+        const env = { RUNNER_TEMP: root };
+        mkdirSync(reviewDir(env)); mkdirSync(path.join(root, 'test-results', 'rwt'), { recursive: true });
+        vi.stubEnv('GITHUB_RUN_ID', '129'); vi.stubEnv('GITHUB_RUN_ATTEMPT', '1');
+        const meta: Record<string, string | number | boolean | null> = { fixture, fixtureKind: 'synthetic', fixtureSha256: entryOf(fixture).sha256, runScope: 'full-gate' };
+        const provenance = { requestProduct: product, httpStatus: 200, configuredModel: 'model-a', observedModel: 'model-a', promptSha256: digest('p'), attempts: 'gemini success',
+            answerSource: 'fresh', provider: 'google_gemini', ...ids(packetTake), guardDecision: 'kept', preGuardSha256: null } as const;
+        writeCoachingReview(reviewDir(env), coachingReviewRecord({ suite, release: SHA, fixture, rubric: REVIEW_ONLY_RUBRIC, questions: { none: true }, scores: null, rows: [], stage: 'base',
+            input: { well: 'You opened with the plan.', next: 'Pause after it.', labels: [], statuses: [], omission: 'PASS', transcript: 'Here is our plan.', transcriptStatus: 'read', provenance } }),
+        (file, text) => writeFileSync(file, text, { mode: 0o600 }), () => {}, meta);
+        vi.unstubAllEnvs();
+        const expected = { requestSha256: digest(ids(1).requestId), attemptSha256: digest(ids(1).attemptId), product, configuredModel: 'model-a', outcome: 'success' };
+        const sent = (n: number) => ({ sent: { ...ids(n), clientAttempt: 1, sessionId: 's', product }, status: 200, outcome: 'answered', sentAt: 1, at: 2, clientMs: 1, diagnostics: null, suggestions: null });
+        const special: Record<string, ReceiptRow> = {
+            'base_q4 primary': hold('base_q4 primary'),
+            'feedback diagnostic chain': { ...hold('feedback diagnostic chain'), evidence: { reasons: 'telemetry_not_received', expectedRequestSha256: expected.requestSha256,
+                expectedAttemptSha256: expected.attemptSha256, expectedProduct: product, expectedConfiguredModel: 'model-a', expectedOutcome: 'success' } },
+            'coaching request budget': { ...pass('coaching request budget'), evidence: { exchangeTimeline: exchangeTimeline([sent(1), sent(2)] as never) } },
+        };
+        const humans = dispatch === 'J1' ? ['open_mic_coaching_relevant', 'open_mic_uh_detected'] : ['focus_coaching_covers_points'];
+        const required = requiredAutomatedRows(suite)!;
+        const all: ReceiptRow[] = [...new Set([...required.required, ...required.product, 'coaching request budget'])]
+            .map((step) => special[step] ?? (['signup-stage telemetry received', 'journey telemetry received'].includes(step) ? hold(step) : pass(step)));
+        all.push(...humans.map(human));
+        const original = { suite, release: SHA, meta, rows: all, readback: { journeys: [{ journeyId: JID, stages: STAGES }], reportedJourneyIds: [], missingBindings: [] } };
+        const readback = { suite, release: SHA, journeys: [{ journeyId: JID, stages: STAGES, verdict: 'QUALIFIED' }], missingBindings: [],
+            coachingDiagnostic: { release: SHA, verdict: 'PASS', reasons: [], expected } };
+        writeFileSync(path.join(root, 'test-results', 'rwt', `${suite}.human-worksheet.md`), editSheet(humanWorksheet(suite, SHA, [JID], all)));
+        const result = await keepHumanReviewEvidence({ cwd: root, env, dispatch, binding: { runId: '129', attempt: 1, orchestrationSha: 'a'.repeat(40), servedSha: SHA },
+            files: new Map([[`${suite}.receipt.json`, JSON.stringify(original)], [`${suite}.readback-verdicts.json`, JSON.stringify(readback)]]) });
+        return { root, suite, original, readback, result, out: path.join(root, 'nightly-human-review') };
+    }
+    const signed = (md: string) => parseHumanWorksheet(md.split('\n').map((l) => l.replace(/^(\| `(?:open_mic|focus)_.*)\| {2}\| {2}\|$/, '$1| PASS | PO · 2026-12-20 |')).join('\n'));
+
+    for (const dispatch of ['J1', 'J3.a'] as const) {
+        it(`${dispatch}: the matching take is kept and its signed copies finalize PASS, exactly as the originals do`, async () => {
+            const k = await keep(dispatch, 1);
+            try {
+                expect(k.result).toEqual({ kept: true, reason: 'kept' });
+                const read = (name: string) => readFileSync(path.join(k.out, `${k.suite}.${name}`), 'utf8');
+                const sheet = signed(read('human-worksheet.md'));
+                const kept = finalizeReceipt(JSON.parse(read('receipt.json')), sheet, JSON.parse(read('readback-verdicts.json')));
+                const original = finalizeReceipt(k.original, sheet, k.readback);
+                expect([kept.errors, kept.finalAcceptance]).toEqual([[], 'PASS']);
+                expect(original.finalAcceptance).toBe('PASS');
+                expect(kept.rows.map((r) => [r.step, r.verdict])).toEqual(original.rows.map((r) => [r.step, r.verdict]));
+            } finally { rmSync(k.root, { recursive: true, force: true }); }
+        });
+        // Sam, 12-20: the unsigned worksheet is kept only when it is exactly what the generator writes for this receipt.
+        it(`${dispatch}: text added to any line of the worksheet, or a line added or removed, keeps nothing`, async () => {
+            let lines = 0;
+            await keep(dispatch, 1, (md) => { lines = md.split('\n').length; return md; }).then((k) => rmSync(k.root, { recursive: true, force: true }));
+            expect(lines).toBeGreaterThan(13);
+            const edits: Array<(l: string[]) => string[]> = Array.from({ length: lines }, (_, i) => (l: string[]) => l.map((x, at) => (at === i ? `${x} planted` : x)));
+            edits.push((l) => [...l, 'planted'], (l) => l.slice(0, -2), (l) => l.filter((x) => !x.startsWith('passes')), (l) => l.map((x) => x.replace('|  |  |', '| PASS |  |')));
+            for (const edit of edits) {
+                const k = await keep(dispatch, 1, (md) => edit(md.split('\n')).join('\n'));
+                try { expect([k.result, existsSync(k.out)]).toEqual([{ kept: false, reason: 'unexpected-content' }, false]); } finally { rmSync(k.root, { recursive: true, force: true }); }
+            }
+        });
+        it(`${dispatch}: another take of the same run and release keeps nothing`, async () => {
+            const k = await keep(dispatch, 2);
+            try { expect([k.result, existsSync(k.out)]).toEqual([{ kept: false, reason: 'not-the-same-take' }, false]); } finally { rmSync(k.root, { recursive: true, force: true }); }
+        });
+    }
 });

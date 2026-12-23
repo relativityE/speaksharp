@@ -9,9 +9,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, SAME_BROWSER_COPY, OPEN_RPC, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, STRICT_ENFORCED,
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
+    CLOSE_OBSERVATIONS, SLOT_ANSWER_OBSERVATIONS, lastSlotAnswerObservation,
     enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
-    bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleWithin, instanceTrace, requestLogin,
+    bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
+    G0_PAGE_KINDS, g0PageKind, g0UnansweredLeave, type AdmissionScreen, otherDeviceEntersAfterClose,
 } from '../live/helpers/rwtOneInstance';
 import { admittedInstance, observeOwnedExpiryRefusals } from '../live/helpers/rwtTrialRefusalBrowser';
 import { APP_INSTANCE_OCCUPIED_MESSAGE } from '../../frontend/src/services/appInstance';
@@ -143,6 +145,20 @@ describe('G0 enforcement: only an exact true from the first browser\'s own open'
         for (const views of [['unknown', 'unknown'], ['ready', 'unknown'], ['checking', 'checking'], ['blocked', 'blocked']] as const) {
             expect((await captureG0Decision(settle, snapshot, async () => views)).verdict).toMatchObject({ status: 'FAIL', mode: 'REFUSED', admittedBy: null });
         }
+        // An initial timeout can latch even when all requests clear before the final drain.
+        let clock = 0;
+        let timedOut = false;
+        const phases: string[] = [];
+        const drain = async (phase: 'first' | 'final') => {
+            const drained = await settleG0Trace(() => clock < 65, 60, () => clock, async ms => { clock += ms; });
+            timedOut ||= !drained;
+            phases.push(`${phase}:${drained ? 'settled' : 'timeout'}`);
+        };
+        const timedOutThenCleared = await captureG0Decision(drain,
+            () => ({...snapshot(), complete: clock >= 65 && !timedOut}), async () => ['ready', 'ready']);
+        expect(phases).toEqual(['first:timeout', 'final:settled']);
+        expect(timedOutThenCleared.verdict).toMatchObject({status: 'FAIL', admittedBy: null});
+        expect(timedOutThenCleared.evidence.g0RefusalKind).toBe('g0-trace-incomplete');
         const strict = read('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
         const decided = strict.indexOf('await captureG0Decision('), stops = strict.indexOf("if (g0.mode !== 'STRICT_ENFORCED') return;");
         expect(decided).toBeGreaterThan(-1);
@@ -243,12 +259,41 @@ const http = (status: number, body: unknown, at: number, instance: string | null
 
 describe('G4 entry only after a confirmed close of A\'s own instance, never on a lapse', () => {
     const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
-    const good = { held, closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
+    const good = { held, handoffs: [] as RpcRead[], closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
     it('passes: an authenticated true close of A\'s instance (after a 401), entry after it and well before the lapse', () => {
         const v = admittedAfterCloseVerdict(good);
         expect(v.status).toBe('PASS');
         expect(v.evidence).toMatchObject({ instanceKnown: true, closeAnswers: 2, unauthenticatedCloses: 1, closeConfirmed: true, openedBeforeClose: 0, admittingOpens: 1 });
         expect(v.evidence.lapseMarginMs).toBe(15_000 + SLOT_DEADLINE_MS - 21_000);
+    });
+    // Hosted J6 run 50745118765 on 2d64f091: the reopen-by-id reload gave A a new instance, refused on open while its
+    // predecessor held the slot and then admitted by A's own same-login handoff. A's sign-out closed that CURRENT instance.
+    describe('after a reload, the handoff names A\'s current instance', () => {
+        const NEW = '33333333-3333-4333-8333-333333333333';
+        const reloaded = {
+            held: [as(ok(true, 0), A), as(ok(true, 15_000), A), as(ok(false, 30_000), NEW)],
+            handoffs: [as(ok(true, 30_500), NEW)],
+            closes: [http(200, true, 40_000, NEW)], opens: [ok(false, 10_000), ok(true, 41_000)], admitted: true,
+        };
+        it('passes: A\'s close of the handed-off instance is the release', () => {
+            const v = admittedAfterCloseVerdict(reloaded);
+            expect(v.status).toBe('PASS');
+            expect(v.evidence).toMatchObject({ closeAnswers: 1, closeConfirmed: true, openedBeforeClose: 0, firstBrowserLastSlotAnswer: 'verified', firstBrowserClose: 'verified' });
+            expect(v.evidence.lapseMarginMs).toBe(30_500 + SLOT_DEADLINE_MS - 41_000);
+        });
+        it('control: ignoring the handoff reproduces the hosted HOLD exactly', () => {
+            const v = admittedAfterCloseVerdict({ ...reloaded, handoffs: [] });
+            expect(v.status).toBe('HOLD');
+            expect(v.evidence).toMatchObject({ instanceKnown: true, closeAnswers: 0, unauthenticatedCloses: 0, closeConfirmed: false,
+                openedBeforeClose: 1, admittingOpens: 1, lapseMarginMs: -1, firstBrowserLastSlotAnswer: 'refused', firstBrowserClose: 'unverified' });
+        });
+        it('control: a refused handoff does not move the slot, and a close of the predecessor alone still does not count', () => {
+            expect(admittedAfterCloseVerdict({ ...reloaded, handoffs: [as(ok(false, 30_500), NEW)] }).status).toBe('HOLD');
+            expect(admittedAfterCloseVerdict({ ...reloaded, closes: [http(200, true, 40_000, A)] }).status).toBe('HOLD');
+        });
+        it('control: entry before the close of the handed-off instance is still FAIL', () => {
+            expect(admittedAfterCloseVerdict({ ...reloaded, opens: [ok(true, 39_999)] }).status).toBe('FAIL');
+        });
     });
     it('FAIL: admitted before the close was confirmed', () => {
         expect(admittedAfterCloseVerdict({ ...good, opens: [ok(true, 19_999)] }).status).toBe('FAIL');
@@ -282,6 +327,75 @@ describe('G4 entry only after a confirmed close of A\'s own instance, never on a
     it('FAIL: server admitted but the page stayed on the admission screen; HOLD if unreadable', () => {
         expect(admittedAfterCloseVerdict({ ...good, admitted: false }).status).toBe('FAIL');
         expect(admittedAfterCloseVerdict({ ...good, admitted: null }).status).toBe('HOLD');
+    });
+});
+
+describe('G4 report-only observation categories (#2272 item 4): never a verdict input, no instance/timing detail', () => {
+    const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+    const good = { held, handoffs: [] as RpcRead[], closes: [http(401, { code: 'PGRST301' }, 19_000), http(200, true, 20_000)], opens: [ok(false, 10_000), ok(true, 21_000)], admitted: true };
+    const verdictOnly = (v: ReturnType<typeof admittedAfterCloseVerdict>) => {
+        const rest: Partial<typeof v.evidence> = { ...v.evidence };
+        delete rest.firstBrowserLastSlotAnswer;
+        delete rest.firstBrowserClose;
+        return { status: v.status, detail: v.detail, evidence: rest };
+    };
+
+    it.each([
+        ['missing: no slot answer observed', [] as RpcRead[], 'missing'],
+        ['verified: the last observed answer is an exact 200 true', held, 'verified'],
+        ['refused: the last observed answer is an exact 200 false', [...held, http(200, false, 16_000)], 'refused'],
+        ['unverified: the last observed answer was a 401', [...held, http(401, { code: 'PGRST301' }, 16_000)], 'unverified'],
+        ['unverified: the last observed answer was a string "true"', [...held, http(200, 'true', 16_000)], 'unverified'],
+        ['unverified: the last answer arrived without its body', [...held, { state: 'unobserved', reason: 'gone', instance: A, at: 16_000 } as RpcRead], 'unverified'],
+        ['the LAST observed answer decides, not the order received', [http(200, false, 16_000), ...held], 'refused'],
+    ])('slot answer %s', (_label, h, expected) => {
+        expect(lastSlotAnswerObservation(h)).toBe(expected);
+        expect(admittedAfterCloseVerdict({ ...good, held: h }).evidence.firstBrowserLastSlotAnswer).toBe(expected);
+    });
+
+    it('an unreadable later answer (readRpc\'s untimed result) makes the last answer unverified, never an earlier verified', async () => {
+        const unreadable = await readRpc({ status: () => 200, text: async () => { throw new Error('gone'); } }, () => 16_000, A);
+        expect(unreadable.state).toBe('unobserved');
+        for (const h of [[...held, unreadable], [unreadable, ...held], [as(ok(false, 0), A), unreadable]]) {
+            expect(lastSlotAnswerObservation(h)).toBe('unverified');
+            expect(admittedAfterCloseVerdict({ ...good, held: h }).evidence.firstBrowserLastSlotAnswer).toBe('unverified');
+        }
+        const notJson = await readRpc({ status: () => 200, text: async () => 'not json' }, () => 16_000, A);
+        expect(lastSlotAnswerObservation([...held, notJson])).toBe('unverified');
+    });
+
+    it.each([
+        ['verified: the first browser\'s own close confirmed', good.closes, 'verified'],
+        ['unverified: only a 401 close observed', [http(401, { code: 'PGRST301' }, 20_000)], 'unverified'],
+        ['unverified: a true close of ANOTHER instance', [http(200, true, 20_000, OLD)], 'unverified'],
+        ['missing: no close observed', [] as RpcRead[], 'missing'],
+    ])('close %s', (_label, closes, expected) => {
+        expect(admittedAfterCloseVerdict({ ...good, closes }).evidence.firstBrowserClose).toBe(expected);
+    });
+
+    it('negative control: a later refused/unverified slot answer changes ONLY the report field; status, detail and every prior evidence field are identical', () => {
+        for (const base of [good, { ...good, closes: [] }, { ...good, opens: [ok(true, 19_999)] }, { ...good, held: [as(ok(true, 0), null)] }]) {
+            const before = admittedAfterCloseVerdict(base);
+            for (const extra of [http(200, false, 16_000), http(401, { code: 'PGRST301' }, 16_000), http(500, true, 16_000)]) {
+                const after = admittedAfterCloseVerdict({ ...base, held: [...base.held, extra] });
+                expect(verdictOnly(after)).toEqual(verdictOnly(before));
+            }
+        }
+    });
+
+    it('negative control: missing/unverified observations never turn a HOLD into a FAIL or a PASS', () => {
+        const noClose = admittedAfterCloseVerdict({ ...good, closes: [], held: [...held, http(200, false, 16_000)] });
+        expect(noClose.status).toBe('HOLD');
+        expect(noClose.evidence).toMatchObject({ firstBrowserLastSlotAnswer: 'refused', firstBrowserClose: 'missing' });
+    });
+
+    it('the receipt carries only the fixed category words: no instance id, timestamp or body', () => {
+        const v = admittedAfterCloseVerdict({ ...good, held: [...held, http(200, false, 16_000)] });
+        expect(SLOT_ANSWER_OBSERVATIONS).toContain(v.evidence.firstBrowserLastSlotAnswer);
+        expect(CLOSE_OBSERVATIONS).toContain(v.evidence.firstBrowserClose);
+        const text = JSON.stringify({ a: v.evidence.firstBrowserLastSlotAnswer, c: v.evidence.firstBrowserClose });
+        expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/i);
+        expect(text).not.toMatch(/\d/);
     });
 });
 
@@ -357,20 +471,25 @@ describe('requestInstance', () => {
         const plan = makeTrialRefusalPlan({ origin: 'https://yxlapjuovrsvjswkwnrk.supabase.co', expectedRelease: 'a'.repeat(40), ownedAccount: A,
             saveRequestId: randomUUID(), coachingRequestId: randomUUID(), ownedSavedTake: randomUUID() });
         const sent: [string, string | undefined][] = [];
+        let answered = 'session_not_found';
         vi.stubGlobal('location', { origin: 'https://speaksharp-public.vercel.app' });
         vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ access_token: 't', user: { id: A } }) });
         vi.stubGlobal('fetch', async (url: string, init: { headers: Record<string, string> }) => {
             sent.push([url.split('/').pop()!, init.headers['x-speaksharp-app-instance']]);
-            return { status: 200, json: async () => ({ can_start: false, error: 'trial_expired' }) };
+            return { status: 200, json: async () => ({ can_start: false, error: 'trial_expired', code: answered }) };
         });
         const page = { evaluate: (run: (arg: unknown) => unknown, arg: unknown) => run(arg) } as never;
         const observe = (appInstance: string | null) => observeOwnedExpiryRefusals({ page, plan, anonKey: 'k', appInstance,
             saveAuthorized: true, coachingAuthorized: true });
         try {
             expect(await observe(null)).toMatchObject({ start: { status: 200 }, save: null, coaching: null });
-            expect(await observe(OTHER)).toMatchObject({ save: { status: 200 }, coaching: { status: 200 } });
+            // PO 12-20: the wall's "session not found" keeps its own code; any other code stays unnamed.
+            expect(await observe(OTHER)).toMatchObject({ save: { status: 200 }, coaching: { status: 200, body: { code: 'session_not_found' } } });
+            answered = 'a planted code';
+            expect(await observe(OTHER)).toMatchObject({ coaching: { body: { code: 'other' } } });
         } finally { vi.unstubAllGlobals(); }
         expect(sent).toEqual([['check_usage_limit', undefined], ['check_usage_limit', undefined],
+            ['create_session_and_update_usage', OTHER], ['get-ai-suggestions', OTHER], ['check_usage_limit', undefined],
             ['create_session_and_update_usage', OTHER], ['get-ai-suggestions', OTHER]]);
     });
 });
@@ -458,5 +577,132 @@ describe('pins against the product', () => {
         const sequence = read('tools/cloud-test/nightly/regression-sequence.cjs');
         expect(sequence).toContain(`'${ONE_INSTANCE_SUITE}': ['J6']`);
         expect(sequence).toContain(`key: '${ONE_INSTANCE_META_KEY}', value: '${STRICT_ENFORCED}'`);
+    });
+});
+
+describe('G0 trace drain', () => {
+    const testClock = () => {
+        let time = 0;
+        const sleeps: number[] = [];
+        return { now: () => time, sleeps, pause: async (ms: number) => { time += ms; sleeps.push(ms); } };
+    };
+    it('does not wait for an already complete trace', async () => {
+        const { now, sleeps, pause } = testClock();
+        expect(await settleG0Trace(() => false, 100, now, pause)).toBe(true);
+        expect(sleeps).toEqual([]);
+    });
+    it('drains an unanswered request and its body, including work arriving during the drain', async () => {
+        const { now, pause } = testClock();
+        const pending = () => now() < 50 || (now() >= 25 && now() < 75) || (now() >= 50 && now() < 125);
+        expect(await settleG0Trace(pending, 150, now, pause)).toBe(true);
+        expect(now()).toBe(125);
+    });
+    it('does not extend its deadline for a request that does not settle', async () => {
+        const { now, sleeps, pause } = testClock();
+        expect(await settleG0Trace(() => true, 60, now, pause)).toBe(false);
+        expect(sleeps).toEqual([25, 25, 10]);
+    });
+    it('refuses a clock overshoot even when the final request then appears settled', async () => {
+        let time = 0;
+        expect(await settleG0Trace(() => time < 65, 60, () => time, async ms => { time += ms + 50; })).toBe(false);
+        expect(time).toBe(75);
+    });
+});
+
+describe('G0 diagnostic (Sam, 20 Dec): did tab A load a new document after an unanswered call was sent', () => {
+    it('classes a document by its path only, from the closed set', () => {
+        expect(g0PageKind('https://app.test/auth/signin?next=/session#x')).toBe('signin');
+        expect(g0PageKind('https://app.test/auth/signup/')).toBe('signup');
+        expect(g0PageKind('https://app.test/session')).toBe('session');
+        expect(g0PageKind('https://app.test/')).toBe('home');
+        expect(g0PageKind('https://app.test/account')).toBe('other');
+        expect(g0PageKind('not a url')).toBe('other');
+        for (const u of ['https://a.test/auth/signin', 'https://a.test/x/y', 'about:blank']) expect(G0_PAGE_KINDS).toContain(g0PageKind(u));
+    });
+    it('synthetic: two closes sent on the signed-out page, then the sign-in page loaded, are after-load-seen, to signin', () => {
+        // SYNTHETIC history shaped like run 50672132865's two unanswered closes; that run's navigation history is unproven.
+        // signup (1) loaded, then two closes sent on it, then /auth/signin (2) and /session (3) loaded.
+        expect(g0UnansweredLeave([1, 1], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 2, g0UnansweredNoLoadSeen: 0, g0LeaveTo: 'signin' });
+    });
+    it('control: calls sent on the document still loaded are no-load-seen, and no observed load is none', () => {
+        expect(g0UnansweredLeave([3, 3], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 0, g0UnansweredNoLoadSeen: 2, g0LeaveTo: 'none' });
+        expect(g0UnansweredLeave([], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 0, g0UnansweredNoLoadSeen: 0, g0LeaveTo: 'none' });
+    });
+    it('a mix counts each call once, and names the document after the EARLIEST call that saw one', () => {
+        expect(g0UnansweredLeave([2, 1, 3], 3, ['signup', 'signin', 'session']))
+            .toEqual({ g0UnansweredAfterLoadSeen: 2, g0UnansweredNoLoadSeen: 1, g0LeaveTo: 'signin' });
+        // A document past the capped kinds list is published as other, never as a guess.
+        expect(g0UnansweredLeave([5], 7, ['signup'])).toEqual({ g0UnansweredAfterLoadSeen: 1, g0UnansweredNoLoadSeen: 0, g0LeaveTo: 'other' });
+    });
+    it('is diagnostic only: an incomplete capture is still not an admission, whatever the leave status says', () => {
+        const refused = [call('open', false, randomUUID(), 'a'), call('release', true, randomUUID(), 'a'), call('handoff', true, randomUUID(), 'a')];
+        expect(g0HandoffAdmitted(refused, false)).toBe(false);
+        expect(g0RefusalKind(refused, false)).toBe('g0-trace-incomplete');
+        expect(g0Verdict(ok(false), refused, false, true).status).not.toBe('PASS');
+    });
+});
+
+// Nightly 50909366995 (J6 FAIL, `scenario execution`): after A's close, B's own 15 s re-check could admit it before the spec
+// clicked Try again; the button unmounted and the click timed out. The route is now read, never assumed.
+describe('G4 route: B enters by its Try again or by its own re-check, and the order rule is unchanged', () => {
+    const never = () => new Promise<never>(() => undefined);
+    const rejectAfter = (ms: number) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timeout')), ms));
+    // `unmounted`: the click fails and the screen then detaches. `hidden`: the click fails and the screen stays attached but hidden.
+    const screen = (o: { button?: 'shown' | 'absent'; gone?: boolean; click?: 'ok' | 'unmounted' | 'hidden' | 'blocked' }): AdmissionScreen & { clicks: number } => {
+        const s = {
+            clicks: 0,
+            waitFor: () => (o.gone || (s.clicks > 0 && o.click === 'unmounted') ? Promise.resolve() : rejectAfter(20)),
+            isVisible: async () => o.click === 'blocked',
+            getByRole: () => ({
+                waitFor: () => (o.button === 'shown' ? Promise.resolve() : o.gone ? never() : rejectAfter(20)),
+                click: async () => {
+                    s.clicks += 1;
+                    if (o.click && o.click !== 'ok') throw new Error('TimeoutError');
+                },
+            }),
+        };
+        return s;
+    };
+    it('clicks Try again while the refusal screen still offers it', async () => {
+        const s = screen({ button: 'shown', click: 'ok' });
+        expect(await otherDeviceEntersAfterClose(s, 50)).toBe('try-again');
+        expect(s.clicks).toBe(1);
+    });
+    it('does not click when the device\'s own re-check already let it in (the nightly race)', async () => {
+        const s = screen({ gone: true });
+        expect(await otherDeviceEntersAfterClose(s, 50)).toBe('own-recheck');
+        expect(s.clicks).toBe(0);
+    });
+    it('a button that unmounts between being seen and clicked, with the screen then detached, is the re-check winning', async () => {
+        expect(await otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'unmounted' }), 50)).toBe('own-recheck');
+    });
+    it('a failed click with the screen merely hidden (still attached) is unknown, never own-recheck', async () => {
+        expect(await otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'hidden' }), 50)).toBe('unknown');
+    });
+    it('negative control: a click that fails while the refusal screen is still up still throws', async () => {
+        await expect(otherDeviceEntersAfterClose(screen({ button: 'shown', click: 'blocked' }), 50)).rejects.toThrow('TimeoutError');
+    });
+    it('a refusal screen with no Try again and no entry is reported, not hidden', async () => {
+        expect(await otherDeviceEntersAfterClose(screen({ button: 'absent' }), 50)).toBe('no-button');
+    });
+    it('negative control: a re-check entry BEFORE A\'s confirmed close still FAILs the order rule', () => {
+        const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+        const v = admittedAfterCloseVerdict({ held, handoffs: [], closes: [http(200, true, 20_000)], opens: [ok(true, 18_000)], admitted: true });
+        expect(v.status).toBe('FAIL');
+        expect(v.evidence.openedBeforeClose).toBe(1);
+    });
+    it('negative control: a page that left the refusal screen with no admitting open from B is never a PASS (uncorrelated entry)', () => {
+        const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+        const v = admittedAfterCloseVerdict({ held, handoffs: [], closes: [http(200, true, 20_000)], opens: [ok(false, 10_000)], admitted: true });
+        expect(v.status).toBe('FAIL');
+        expect(v.evidence.admittingOpens).toBe(0);
+    });
+    it('negative control: an entry with no confirmed close of A\'s own instance is never a PASS, whichever path B took', () => {
+        const held = [as(ok(true, 0), A), as(ok(true, 15_000), A)];
+        const v = admittedAfterCloseVerdict({ held, handoffs: [], closes: [], opens: [ok(true, 21_000)], admitted: true });
+        expect(v.status).not.toBe('PASS');
     });
 });

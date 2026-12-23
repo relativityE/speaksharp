@@ -114,6 +114,18 @@ export async function collectRunOwnedStartRecovery({ target, pin, repinFrom, rpc
                 return no('repin-unconfirmed');
             pin = repinned.pin;
         }
+        // J1.e: the corrected recovery and both its migrations must be installed BEFORE the pin. After a partial apply the check
+        // does not exist (an rpc error) and the uncorrected recovery is never reached.
+        const j1e = target.key === J1E_COMPLETED_TAKE_KEY && target.runId === '50509789181' && target.attempt === 1 && target.leg === 'J1.e';
+        if (j1e) {
+            let install;
+            try {
+                install = await rpc('read_run_owned_j1e_recovery_install_v1', {});
+            } catch {
+                return no('recovery-not-installed');
+            }
+            if (install?.installed !== true || install.ledger !== true || install.body !== true) return no('recovery-not-installed');
+        }
         // Pin first (#2225 follow-up, PO-approved): register the owner's digest for THIS exact target and require the database
         // to confirm it is pinned with this same digest (`pinned: true`, first time or `repeated`). Any other answer — another
         // digest already pinned, malformed, unknown target, or an error — holds with no recovery call. Write-once in SQL.
@@ -125,7 +137,7 @@ export async function collectRunOwnedStartRecovery({ target, pin, repinFrom, rpc
         }
         if (pinned?.pinned !== true) return no('pin-unconfirmed');
         try {
-            receipt = target.key === J1E_COMPLETED_TAKE_KEY && target.runId === '50509789181' && target.attempt === 1 && target.leg === 'J1.e'
+            receipt = j1e
                 ? await rpc('recover_run_owned_j1e_completed_take_v1', { p_owner_digest: pin })
                 : await rpc('recover_run_owned_interrupted_start_v1', { p_target: target.key, p_owner_digest: pin });
         } catch {

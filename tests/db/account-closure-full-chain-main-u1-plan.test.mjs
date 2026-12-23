@@ -182,9 +182,12 @@ const CLOSED_TAB_CHECKPOINT=Object.freeze({name:'20261208010000_closed_tab_take_
 const CANARY_READINESS_OBSERVER=Object.freeze({name:'20261209023000_canary_runtime_readiness_v1.sql',version:'20261209023000',sha256:'95454759b7533d81f58eb0eee38e280b0d193996d8b75a4b0536450910f84965'});
 const CANARY_READINESS_REFRESH=Object.freeze({name:'20261219020000_refresh_canary_runtime_readiness.sql',version:'20261219020000',sha256:'c3fa6352e66aa6927677ec8a19ae488c85fc338ef4830c828af9cbb6dc4aabb0'});
 const J1E_RECOVERY=Object.freeze({name:'20261219210000_recover_j1e_completed_take.sql',version:'20261219210000',sha256:'9ececcf794217003265bf1391567c3fe97ed42a31eb107351ebc8c16971abacb'});
+const REFUSED_SAVE=Object.freeze({name:'20261219235500_refused_save_leaves_no_obligation.sql',version:'20261219235500',sha256:'d322abc9f07ce00bb4c31a397125a585b774a80b8c02e563af447ddd75b9814c'});
+const NEVER_BILLED_DELETION=Object.freeze({name:'20261222160000_account_completion_never_billed_activation.sql',version:'20261222160000',sha256:'bc2aa9a41f61fc8e0a040256607bca0e5b1f0c4ed472a8bcc29f991853993222'});
+const DELETION_ADMISSION=Object.freeze({name:'20261223020000_account_closure_admission_requires_live_completion.sql',version:'20261223020000',sha256:'d3bef31edabbffd5f16ff72cbd1b2132236a7372283f7735442db72005023dfb'});
 const STRICT_APP_INSTANCE=Object.freeze({name:'20261203180000_strict_app_instance.sql',
   version:'20261203180000',sha256:'df952050eb596337568fea8876516696a9286b11c1cd4148e31da6d7eabe1f55'});
-const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name,J6_RELOAD_GRACE.name,FEEDBACK_FENCE_OPEN_LOCK.name,RUN_OWNED_START_RECOVERY.name,RUN_OWNED_START_RECOVERY_REPIN.name,RUN_OWNED_START_RECOVERY_REPIN_TYPED.name,CANARY_READINESS_REFRESH.name,J1E_RECOVERY.name].includes(row.name));
+const physical=repositoryPhysical.filter(row=>![WITHHELD.name,START_ABANDONMENT.name,REFUND.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name,J6_RELOAD_GRACE.name,FEEDBACK_FENCE_OPEN_LOCK.name,RUN_OWNED_START_RECOVERY.name,RUN_OWNED_START_RECOVERY_REPIN.name,RUN_OWNED_START_RECOVERY_REPIN_TYPED.name,CANARY_READINESS_REFRESH.name,J1E_RECOVERY.name,REFUSED_SAVE.name,NEVER_BILLED_DELETION.name,DELETION_ADMISSION.name].includes(row.name));
 const main = physical.filter(row => ![U1.name, ANALYTICS.name, ...ACCOUNT.map(row=>row.name), FENCE.name, RETENTION.name, BILLING.name].includes(row.name));
 const receiving = [...main, U1].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 const analyticsReceiving=[...receiving,ANALYTICS].sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -213,8 +216,8 @@ test('reviewed withheld retirement is repository inventory, never historical rep
   // Adding the exact withheld pin does not let an old profile accept later applied members.
   assert.throws(()=>buildMainU1ReplayPlan(repositoryPhysical,'main-t2-retention-128'),/unreviewed migration/);
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-completion-billing-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,158);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name,J6_RELOAD_GRACE.name,FEEDBACK_FENCE_OPEN_LOCK.name,RUN_OWNED_START_RECOVERY.name,RUN_OWNED_START_RECOVERY_REPIN.name,RUN_OWNED_START_RECOVERY_REPIN_TYPED.name,CANARY_READINESS_REFRESH.name,J1E_RECOVERY.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,161);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[WITHHELD.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name,J6_RELOAD_GRACE.name,FEEDBACK_FENCE_OPEN_LOCK.name,RUN_OWNED_START_RECOVERY.name,RUN_OWNED_START_RECOVERY_REPIN.name,RUN_OWNED_START_RECOVERY_REPIN_TYPED.name,CANARY_READINESS_REFRESH.name,J1E_RECOVERY.name,REFUSED_SAVE.name,NEVER_BILLED_DELETION.name,DELETION_ADMISSION.name]);
 });
 // Repository registration is NOT an installed-schema or release attestation.
 test('the feedback fence is pinned and excluded from every profile before main-feedback-fence-131',()=>{
@@ -301,8 +304,8 @@ test('the refund follow-up migration is pinned inventory that no profile replays
     assert.throws(()=>buildMainU1ReplayPlan([...rows,{...REFUND,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
   const plan=buildMainU1ReplayPlan(repositoryPhysical,'main-coaching-retirement-129');
-  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,158);
-  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name,J6_RELOAD_GRACE.name,FEEDBACK_FENCE_OPEN_LOCK.name,RUN_OWNED_START_RECOVERY.name,RUN_OWNED_START_RECOVERY_REPIN.name,RUN_OWNED_START_RECOVERY_REPIN_TYPED.name,CANARY_READINESS_REFRESH.name,J1E_RECOVERY.name]);
+  assert.equal(plan.migrations,129);assert.equal(plan.repositoryMigrations,161);
+  assert.deepEqual(plan.withheld.map(row=>row.name),[BILLING.name,REFUND.name,START_ABANDONMENT.name,FEEDBACK_FENCE.name,PAYMENT_WALL.name,PRACTICE_PRIVACY.name,REPEAT_TIP.name,SAVE_JOURNAL_CLEANUP.name,COACHING_READINESS.name,COACHING_CHECKS.name,FOCUS_PARTIAL.name,COMPLETION_QUALIFICATION.name,REVIEW_EVIDENCE.name,CLAUDE_PROVIDER.name,TERMINAL_EMAIL_MINIMIZATION.name,STRICT_APP_INSTANCE.name,COACHING_FALLBACK.name,TAKE_CROSSES_EXPIRY.name,AT_CAP_LEASE.name,AT_CAP_FIRST_COMPLETION.name,CLOSED_TAB_CHECKPOINT.name,CANARY_READINESS_OBSERVER.name,J6_RELOAD_GRACE.name,FEEDBACK_FENCE_OPEN_LOCK.name,RUN_OWNED_START_RECOVERY.name,RUN_OWNED_START_RECOVERY_REPIN.name,RUN_OWNED_START_RECOVERY_REPIN_TYPED.name,CANARY_READINESS_REFRESH.name,J1E_RECOVERY.name,REFUSED_SAVE.name,NEVER_BILLED_DELETION.name,DELETION_ADMISSION.name]);
 });
 test('the deleted-account save-journal cleanup is digest-pinned inventory that no profile replays',()=>{
   const observed=repositoryPhysical.find(row=>row.name===SAVE_JOURNAL_CLEANUP.name);
@@ -942,7 +945,7 @@ test('J6 reload grace is exact inventory, never staged by a historical account r
   for(const profile of MAIN_PROFILES) {
     // Early proof profiles intentionally refuse later source migrations other than reviewed withheld inventory.
     // The later #2223 fence-lock inventory row is dropped too, so J6 is the last withheld row in this comparison.
-    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==J6_RELOAD_GRACE.name && row.name!==FEEDBACK_FENCE_OPEN_LOCK.name && row.name!==RUN_OWNED_START_RECOVERY.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name);
+    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==J6_RELOAD_GRACE.name && row.name!==FEEDBACK_FENCE_OPEN_LOCK.name && row.name!==RUN_OWNED_START_RECOVERY.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name && row.name!==REFUSED_SAVE.name && row.name!==NEVER_BILLED_DELETION.name && row.name!==DELETION_ADMISSION.name);
     const old=buildMainU1ReplayPlan(base,profile), next=buildMainU1ReplayPlan([...base,J6_RELOAD_GRACE],profile);
     assert.deepEqual(next.stages,old.stages,profile);
     assert.deepEqual(next.replayFiles,old.replayFiles,profile);
@@ -958,7 +961,7 @@ test('the #2223 feedback fence open lock is exact inventory, never staged by a h
     ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);
   for(const profile of MAIN_PROFILES) {
     // Early proof profiles intentionally refuse later source migrations other than reviewed withheld inventory.
-    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==FEEDBACK_FENCE_OPEN_LOCK.name && row.name!==RUN_OWNED_START_RECOVERY.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name);
+    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==FEEDBACK_FENCE_OPEN_LOCK.name && row.name!==RUN_OWNED_START_RECOVERY.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name && row.name!==REFUSED_SAVE.name && row.name!==NEVER_BILLED_DELETION.name && row.name!==DELETION_ADMISSION.name);
     const old=buildMainU1ReplayPlan(base,profile), next=buildMainU1ReplayPlan([...base,FEEDBACK_FENCE_OPEN_LOCK],profile);
     assert.deepEqual(next.stages,old.stages,profile);
     assert.deepEqual(next.replayFiles,old.replayFiles,profile);
@@ -974,7 +977,7 @@ test('the J7.c run-owned start recovery is exact inventory, never staged by a hi
     ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);
   for(const profile of MAIN_PROFILES) {
     // Early proof profiles intentionally refuse later source migrations other than reviewed withheld inventory.
-    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==RUN_OWNED_START_RECOVERY.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name);
+    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==RUN_OWNED_START_RECOVERY.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name && row.name!==REFUSED_SAVE.name && row.name!==NEVER_BILLED_DELETION.name && row.name!==DELETION_ADMISSION.name);
     const old=buildMainU1ReplayPlan(base,profile), next=buildMainU1ReplayPlan([...base,RUN_OWNED_START_RECOVERY],profile);
     assert.deepEqual(next.stages,old.stages,profile);
     assert.deepEqual(next.replayFiles,old.replayFiles,profile);
@@ -990,7 +993,7 @@ test('the J7.c recovery-pin repair is exact inventory, never staged by a histori
     ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);
   for(const profile of MAIN_PROFILES) {
     // Early proof profiles intentionally refuse later source migrations other than reviewed withheld inventory.
-    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name);
+    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==RUN_OWNED_START_RECOVERY_REPIN.name && row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name && row.name!==REFUSED_SAVE.name && row.name!==NEVER_BILLED_DELETION.name && row.name!==DELETION_ADMISSION.name);
     const old=buildMainU1ReplayPlan(base,profile), next=buildMainU1ReplayPlan([...base,RUN_OWNED_START_RECOVERY_REPIN],profile);
     assert.deepEqual(next.stages,old.stages,profile);
     assert.deepEqual(next.replayFiles,old.replayFiles,profile);
@@ -1007,7 +1010,7 @@ test('the J7.c repair lint forward fix is exact inventory, never staged by a his
     ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);
   for(const profile of MAIN_PROFILES) {
     // Early proof profiles intentionally refuse later source migrations other than reviewed withheld inventory.
-    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name);
+    const base=profilesOnEarlierSource.get(profile) ?? repositoryPhysical.filter(row=>row.name!==RUN_OWNED_START_RECOVERY_REPIN_TYPED.name && row.name!==CANARY_READINESS_REFRESH.name && row.name!==J1E_RECOVERY.name && row.name!==REFUSED_SAVE.name && row.name!==NEVER_BILLED_DELETION.name && row.name!==DELETION_ADMISSION.name);
     const old=buildMainU1ReplayPlan(base,profile), next=buildMainU1ReplayPlan([...base,RUN_OWNED_START_RECOVERY_REPIN_TYPED],profile);
     assert.deepEqual(next.stages,old.stages,profile);
     assert.deepEqual(next.replayFiles,old.replayFiles,profile);
@@ -1019,6 +1022,17 @@ test('the J7.c repair lint forward fix is exact inventory, never staged by a his
     assert.deepEqual(withRecovery.stages,withRefresh.stages,profile);
     assert.deepEqual(withRecovery.replayFiles,withRefresh.replayFiles,profile);
     assert.deepEqual(withRecovery.withheld,[...withRefresh.withheld,{...J1E_RECOVERY,status:'NOT REPLAYED'}],profile);
+    const withRefusedSave=buildMainU1ReplayPlan([...base,RUN_OWNED_START_RECOVERY_REPIN_TYPED,CANARY_READINESS_REFRESH,J1E_RECOVERY,REFUSED_SAVE],profile);
+    assert.deepEqual([withRefusedSave.stages,withRefusedSave.replayFiles],[withRecovery.stages,withRecovery.replayFiles],profile);
+    assert.deepEqual(withRefusedSave.withheld,[...withRecovery.withheld,{...REFUSED_SAVE,status:'NOT REPLAYED'}],profile);
+    // Never-billed deletion is pinned inventory, never replayed by a historical profile (its own suites prove it).
+    const withNeverBilled=buildMainU1ReplayPlan([...base,RUN_OWNED_START_RECOVERY_REPIN_TYPED,CANARY_READINESS_REFRESH,J1E_RECOVERY,REFUSED_SAVE,NEVER_BILLED_DELETION],profile);
+    assert.deepEqual([withNeverBilled.stages,withNeverBilled.replayFiles],[withRefusedSave.stages,withRefusedSave.replayFiles],profile);
+    assert.deepEqual(withNeverBilled.withheld,[...withRefusedSave.withheld,{...NEVER_BILLED_DELETION,status:'NOT REPLAYED'}],profile);
+    // Deletion admission is pinned inventory too, never replayed by a historical profile (its own suite proves it).
+    const withAdmission=buildMainU1ReplayPlan([...base,RUN_OWNED_START_RECOVERY_REPIN_TYPED,CANARY_READINESS_REFRESH,J1E_RECOVERY,REFUSED_SAVE,NEVER_BILLED_DELETION,DELETION_ADMISSION],profile);
+    assert.deepEqual([withAdmission.stages,withAdmission.replayFiles],[withNeverBilled.stages,withNeverBilled.replayFiles],profile);
+    assert.deepEqual(withAdmission.withheld,[...withNeverBilled.withheld,{...DELETION_ADMISSION,status:'NOT REPLAYED'}],profile);
     assert.deepEqual(withRefresh.stages,next.stages,profile);
     assert.deepEqual(withRefresh.replayFiles,next.replayFiles,profile);
     assert.equal(withRefresh.repositoryMigrations,next.repositoryMigrations+1,profile);

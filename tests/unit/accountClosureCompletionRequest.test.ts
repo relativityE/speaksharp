@@ -108,7 +108,7 @@ describe('inactive completion status HTTP contract', () => {
   it('composes cap-only HTTP with the real accepted wrapper without any Auth or effect call', async () => {
     const authenticate = vi.fn(), rpc = vi.fn(async () => ({ data: { outcome: 'completed', requestId, accountDeleted: true, canRetry: false, expiresAt: 2000 }, error: null }));
     const binding = { projectId: 'http-fixture', environment: 'disposable' as const, url: 'http://127.0.0.1:54321', scopeDigest: 'a'.repeat(64) };
-    const status = createAccountCompletionStatus(binding, { createAdminClient: () => ({ rpc }), currentBinding: async () => binding, authenticate, now: () => 1000 });
+    const status = createAccountCompletionStatus(binding, { createAdminClient: () => ({ rpc }), currentBinding: async () => binding, paymentsSetting: () => 'false', authenticate, now: () => 1000 });
     const response = await handleAccountCompletionRequest(req({ action: 'completion_status_read', requestId, token }, null), status);
     expect(await response.json()).toEqual({ outcome: 'completed', requestId, accountDeleted: true, canRetry: false });
     expect(authenticate).not.toHaveBeenCalled(); expect(rpc).toHaveBeenCalledTimes(1);

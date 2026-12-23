@@ -39,8 +39,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { AdmissionRefused, admitRun, beginRun, journeyCreateRecord, recordCreateAttempt, writeCleanupEvidence } = require('./cleanup-evidence.cjs');
-const { J8_REASON_CODES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { j8ParentRecovery } = require('./j8-parent-recovery.cjs');
+const { FILE_NAME: TELEMETRY_DIAGNOSTIC_FILE, readBrowserDiagnostic, telemetryDiagnostic } = require('./j8-telemetry-diagnostic.cjs');
 
 const JOURNEY = 'J8';
 /** The leg that signs the account up (J8.a opens the journey); the attempt is the journey's one create. */
@@ -242,6 +243,7 @@ function legJourneyIds(receipt) {
 async function j8ReadbackVerdicts(receipt, { qualify, coaching }, { binding, deadlines = DEADLINES, state = {}, startable = () => true } = {}) {
     const journeys = [];
     const legs = legJourneyIds(receipt);
+    const familyStatesByJourney = new Map();
     // After a call passes its deadline, no later readback or coaching call is made in this run (Codex on 46fe2e02): its process may
     // still be running, and the budget it was given is spent. That journey and every later one is HOLD, and so is the coaching
     // diagnostic, as after an unconfirmed readback; a journey read back before it keeps its final answer.
@@ -274,8 +276,14 @@ async function j8ReadbackVerdicts(receipt, { qualify, coaching }, { binding, dea
             else cutOff = STEP_CUT_OFF;
         }
         const { verdict, received } = boundReadback(r, ask);
-        journeys.push({ journeyId: ask.journeyId, stages: ask.stages, attemptIds: ask.attemptIds, verdict, received });
+        // PO option B (diagnostic only): this journey's closed family states, never read by any verdict below.
+        if (r?.familyStates) familyStatesByJourney.set(ask.journeyId, r.familyStates);
+        journeys.push({ journeyId: ask.journeyId, stages: ask.stages, attemptIds: ask.attemptIds, verdict, received,
+            ...(verdict === 'HOLD' && READBACK_HOLD_CAUSES.includes(r?.cause) ? { cause: r.cause } : {}) });
     }
+    // Each leg's ONE bound journey's states (PO option B), kept off the readback object the finalizer validates.
+    state.legReadback = Object.fromEntries(['J8.a', 'J8.b', 'J8.c'].map((leg) => [leg,
+        legs && legs[leg].length === 1 && familyStatesByJourney.has(legs[leg][0]) ? familyStatesByJourney.get(legs[leg][0]) : 'not-read']));
     const out = { suite: J8_SUITE, release: receipt.release, binding: binding ?? null, journeys,
         missingBindings: Array.isArray(receipt.readback.missingBindings) ? receipt.readback.missingBindings : [] };
     if (!legs) out.missingBindings = [...out.missingBindings, 'J8:duplicate_leg_journey'];
@@ -492,6 +500,7 @@ async function runJ8Nightly({ evidenceDir, runDir, runId, runAttempt, configured
     // Sam on 586d50fb and f07fea31: set by the readback, or by the evaluation, when any process it started is not confirmed stopped;
     // read by teardown, which then neither looks the account up nor deletes it.
     const readbackState = { unconfirmed: null };
+    let telemetry = null;
     try {
         // The file clock is the bound, so the spec's start is taken from it (floored to the second some filesystems keep).
         const specStart = Math.floor(Date.now() / 1000) * 1000;
@@ -520,6 +529,14 @@ async function runJ8Nightly({ evidenceDir, runDir, runId, runAttempt, configured
         else {
             receipt = read.receipt;
             readback = await j8ReadbackVerdicts(receipt, deps, { binding: { runId: String(runId), runAttempt: String(runAttempt), createAttempt: admission.attemptId }, deadlines, state: readbackState, startable });
+            // Sam (6cd2a664): the time the first bound readback query actually started (after the ingestion wait), on the same host
+            // clock as the page's 2xx send times. Not sampled before the readbacks; null when no query started (bucket `unknown`).
+            const firstReadbackQueryAt = typeof deps.firstReadbackQueryAt === 'function' ? deps.firstReadbackQueryAt() : null;
+            // PO option B: the content-free per-family diagnostic. Read after the readbacks, never by anything that decides a result.
+            try {
+                telemetry = telemetryDiagnostic(readBrowserDiagnostic(fs, path.join(path.dirname(receiptFile), TELEMETRY_DIAGNOSTIC_FILE),
+                    { release: expectedRelease, runnerAttempt: admission.attemptId, notBeforeMs: specStart }), readbackState.legReadback, { firstReadbackQueryAt });
+            } catch { telemetry = null; }
             // Sam on f07fea31: the evaluation starts its own process, so it runs only once every readback and coaching process is
             // confirmed stopped, and it sits behind the same cleanup gate: an evaluation past its deadline, one that throws, or one
             // whose process was not confirmed stopped leaves the account for protected recovery. Every row is HOLD in all of these.
@@ -546,7 +563,7 @@ async function runJ8Nightly({ evidenceDir, runDir, runId, runAttempt, configured
     const exitCode = results.includes('FAIL') ? 1
         : results.every((r) => r === 'PASS') && cleanup.cleanup === 'complete' && createJournal === 'resolved' ? 0 : 78;
     return { exitCode, caseResult, readback, cleanup: { result: cleanup.cleanup, reasons: cleanup.incompleteReasons }, createJournal, blocks,
-        stepDeadline: stepHeld || readback?.cutOff === STEP_CUT_OFF ? 'held' : 'clear' };
+        stepDeadline: stepHeld || readback?.cutOff === STEP_CUT_OFF ? 'held' : 'clear', ...(telemetry ? { telemetry: { runId: String(runId), attempt: Number(runAttempt), release: expectedRelease, diagnostic: telemetry } } : {}) };
 }
 
 /**

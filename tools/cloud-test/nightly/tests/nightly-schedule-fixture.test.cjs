@@ -140,10 +140,22 @@ test('subset plan: a selected job with no next_safe stops every later selected j
     assert.deepEqual(del.ran.filter(n => n !== ISSUER && !AFTER.includes(n)), ['trial-j1-e', 'sandbox-deletion']);
 });
 
-test('full plan: the chain is exactly as strict as before (any unsafe job stops all later ones)', () => {
+test('full plan: an unsafe job stops the rest of its own lane and J6, and only those; the other lanes still run', () => {
+    // Layout A (PO 12-22): within a lane this is exactly as strict as the old serial chain.
     const { ran } = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: ['ordinary-j5-b'] });
     const kids = ran.filter(n => n !== ISSUER && !AFTER.includes(n));
-    assert.deepEqual(kids, CHILDREN.slice(0, CHILDREN.indexOf('ordinary-j5-b') + 1));
+    const stopped = ['ordinary-j5-c', 'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c', 'ordinary-j6'];
+    assert.deepEqual([...kids].sort(), CHILDREN.filter(n => !stopped.includes(n)).sort());
+    // A stop before the lanes (J1 or J1.e) still stops every later job, as before.
+    for (const first of ['coaching-j1', 'trial-j1-e']) {
+        const early = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: [first] }).ran
+            .filter(n => n !== ISSUER && !AFTER.includes(n));
+        assert.deepEqual(early, CHILDREN.slice(0, CHILDREN.indexOf(first) + 1), first);
+    }
+    // An unsafe Stripe-lane job stops only the Stripe lane after it, and J6.
+    const stripe = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: ['sandbox-deletion'] }).ran
+        .filter(n => n !== ISSUER && !AFTER.includes(n));
+    assert.deepEqual([...stripe].sort(), CHILDREN.filter(n => !['sandbox-j2', 'sandbox-j9-a', 'ordinary-j6'].includes(n)).sort());
 });
 
 test('every leg job\'s needs and if are exactly the shared plan gate (nightly-job-gates.cjs)', () => {

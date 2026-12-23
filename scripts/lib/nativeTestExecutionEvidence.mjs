@@ -44,7 +44,18 @@ export const SQL_CONTRACTS=Object.freeze([
     files:Object.freeze(['backend/supabase/migrations/20261217180000_repin_j7c_typed_window_constants.sql',
       'scripts/run-owned-start-recovery-repin-typed-db-postflight.sql',
       'backend/supabase/migrations/20261219210000_recover_j1e_completed_take.sql',
+      'backend/supabase/migrations/20261219235500_refused_save_leaves_no_obligation.sql',
       'scripts/j1e-recovery-db-postflight.sql'])}),
+  // Never-billed deletion: the exact migration and its read-only postflight (with negative controls) run in PGlite on the
+  // completion chain. The native PG17 two-session races run in tests/db/account-completion-never-billed-realpg.test.mjs.
+  Object.freeze({consumer:'tests/db/account-completion-never-billed.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261222160000_account_completion_never_billed_activation.sql',
+      'scripts/never-billed-deletion-db-postflight.sql'])}),
+  // Deletion admission: the exact migration and its read-only postflight (with negative controls) run in PGlite on the
+  // completion chain (single session, WASM). The native PG17 two-session races run in tests/db/account-closure-admission-realpg.test.mjs.
+  Object.freeze({consumer:'tests/db/account-closure-admission.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261223020000_account_closure_admission_requires_live_completion.sql',
+      'scripts/deletion-admission-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),
@@ -851,7 +862,22 @@ const coachingClaudeSecondProfiles=coachingViteSecurityProfiles.map(item=>({...i
     'backend/supabase/functions/get-ai-suggestions/index.ts':'6885b4b0b3c643c76d641136ae942db30338b2c2f04194564c27daddb83b606e',
     [coachingTest]:'0de494c27d22e350e593bd10372df4a8fc489935d864bbb740c4a934e01968da',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles];
+// PO 2026-12-21 (Option A): in Auto the selected Gemini's attempt is cut at 8 s instead of the shared 15 s cap. Only the handler
+// and its test change; the selection record and the Auto pair are the same. Admit exactly those bytes; inherit the rest.
+const coachingSelectedGeminiCapProfiles=coachingClaudeSecondProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'c99a2b59c7c245243e7ba9295956abeb4f93e06a85dcac87c0c24ff8283fa45f',
+    [coachingTest]:'0b70d92d3214c7567fe197805186f52cac27564e34b7f4c0e0b9680e129dd3ce',
+}}));
+// Three-signal delivery contract: exact reviewed handler, mock tests, provider schema and wire fixture.
+// Retain every historical profile, selection and synthetic-only permission limit.
+const coachingThreeSignalProfiles=coachingSelectedGeminiCapProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'99eec3ffcb08076948349968052a295120777dddfa21bf452ab53f085a9a29b0',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'6cc863ba062d831486607dc6b362ed680fa81b62fd4998619f9c1f660fcdab20',
+    'backend/supabase/functions/get-ai-suggestions/contract.json':'ee9df796abec4f866bc54f66ddd5d2c7445e7e183dfbf2bfd0083ffa63713ebb',
+    'backend/supabase/functions/get-ai-suggestions/providers/claude.ts':'86269a6dcfe7fdb5ac454bed37ceec4ce2bb69d3d9910cc8352ba4afac1a9989',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'b854e2c1e6513001e8fd6fdbabe5479517e2a58c65460372b333d2ae3dedc224',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

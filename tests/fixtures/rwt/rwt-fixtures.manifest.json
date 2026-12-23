@@ -171,6 +171,53 @@
         null
       ],
       "pointAudioWindowsProvenance": "Pinned from the WAV waveform with the same recipe as focus_points_partial_tts (ffmpeg silencedetect noise=-45dB d=0.18 over this exact file; each window runs from the end of the pause before the point's sentence to the start of the pause after it). Seconds from audio start. Point 3 is the finished sentence; point 4 is never spoken (null) and must never be marked."
+    },
+    "open_mic_repeat_tts": {
+      "file": "open_mic_repeat_tts.wav",
+      "sha256": "3e83b18e7c3d4b1d1fc3963fcb3580665cf9f3de60d5a9bb71033dff0825c396",
+      "kind": "synthetic",
+      "speechSeconds": 40.8,
+      "trailingSilenceSeconds": 15,
+      "script": "Dev fixture (not the PO script): the J1.b review's repeat take (PO 2026-12-20 condition 2). The PO Open Mic script with every um/uh/'you know' removed, the behaviour the first take's coaching flags; otherwise word-for-word the same",
+      "spokenText": "Good morning. Today I want to explain a change to how our team schedules work. Deadlines live in different places, which makes updates easy to miss. I propose a shared board showing each task's owner and due date. We will pilot it with one team for two weeks. Each morning the board will highlight work due soon. That gives us time to ask for help before a deadline passes. Every Friday we will review which reminders helped. Success means fewer missed deadlines and less time asking for status. If the pilot works, we will invite a second team. I will share the results and ask for feedback before expanding. Everyone should know what comes next and who can help.",
+      "groundTruthFillers": {
+        "um": 0,
+        "uh": 0,
+        "you know": 0
+      },
+      "generation": "Recorded once on macOS with the generator's recipe (say -v Samantha -r 150 to AIFF, sha256 6e3df6e698db46bb304a7861df0cbbe2dedd72ab913f0fcc10a5b9458ea07402), then the generator's own ffmpeg line (apad 15 s, 16 kHz mono s16, -bitexact, -map_metadata -1). Not added to generate-rwt-tts-fixtures.sh, whose reviewed script list is pinned by the source contract."
+    },
+    "open_mic_save_fast_tts": {
+      "file": "open_mic_save_fast_tts.wav",
+      "sha256": "1ddce6f1dadd3023e1df2d895a0dd76018a02df1ee9f36b432d02b8efa562b06",
+      "kind": "synthetic",
+      "speechSeconds": 36.56,
+      "trailingSilenceSeconds": 12.0,
+      "script": "Dev fixture: J1's save take B (fast baseline, above 150 wpm), a ~1.25x faster copy of open_mic_tts. Same words as open_mic_tts.",
+      "groundTruthFillers": {
+        "um": 4,
+        "uh": 3,
+        "you know": 1
+      },
+      "knownFixtureLimits": [
+        "Offline whisper-base.en (transformers.js 2.17.2, Node) recognizes 0/3 of this file's sentence-initial 'Uh,' as 'uh' (heard as 'Ah' or dropped); um 4/4 and you know 1/1 are recognized. A 2026-11-11 offline same-audio swap moved one voice's 'uh' token between positions: recognized as 'uh' mid-sentence, as 'Ah' sentence-initially. That points at sentence-initial recognition, not at the fixture; browser (ORT-Web WASM) confirmation is pending. Per-word filler rows are judged without exemption. A separate human recording observation also applies, and that recording must never be committed to this public repository."
+      ],
+      "generation": "python3 -I tempo.py (stdlib wave+array only): 16 kHz mono s16 linear-interpolation resample of open_mic_tts.wav (sha256 7f4d6bb6073b580acca4630fef04b74e04279098458782b87598099ae8b19867) by speed factor 1.25 (pitch moves with speed), no other processing. PO 2026-12-22 J1.b pace proof."
+    },
+    "open_mic_repeat_slow_tts": {
+      "file": "open_mic_repeat_slow_tts.wav",
+      "sha256": "8afe873b071e9e7077a837229224ccb65a757c4ec445b14e903f70f9972d1502",
+      "kind": "synthetic",
+      "speechSeconds": 48.0,
+      "trailingSilenceSeconds": 17.65,
+      "script": "Dev fixture: J1's repeat take C (inside 130-150 wpm), a ~0.85x slower copy of open_mic_repeat_tts. Same words as open_mic_repeat_tts.",
+      "spokenText": "Good morning. Today I want to explain a change to how our team schedules work. Deadlines live in different places, which makes updates easy to miss. I propose a shared board showing each task's owner and due date. We will pilot it with one team for two weeks. Each morning the board will highlight work due soon. That gives us time to ask for help before a deadline passes. Every Friday we will review which reminders helped. Success means fewer missed deadlines and less time asking for status. If the pilot works, we will invite a second team. I will share the results and ask for feedback before expanding. Everyone should know what comes next and who can help.",
+      "groundTruthFillers": {
+        "um": 0,
+        "uh": 0,
+        "you know": 0
+      },
+      "generation": "python3 -I tempo.py (stdlib wave+array only): 16 kHz mono s16 linear-interpolation resample of open_mic_repeat_tts.wav (sha256 3e83b18e7c3d4b1d1fc3963fcb3580665cf9f3de60d5a9bb71033dff0825c396) by speed factor 0.85 (pitch moves with speed), no other processing. PO 2026-12-22 J1.b pace proof."
     }
   }
 }

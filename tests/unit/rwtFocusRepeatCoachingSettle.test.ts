@@ -33,6 +33,15 @@ describe('J3.b — the repeat take\'s coaching request settles before the next S
         expect(next).toBeGreaterThan(settle);
     });
 
+    it('J3.a: the Open Mic take\'s coaching request settles before the switch to Focus Points leaves its page', () => {
+        const saved = journey.indexOf("await waitForBenchmarkSaveCandidate(page, `${suite}-switch-openmic`, 180_000);");
+        const leave = journey.indexOf("await openProduct('focus-points');", saved);
+        const settle = journey.indexOf('await generations.settle();', saved);
+        expect(saved).toBeGreaterThan(-1);
+        expect(settle).toBeGreaterThan(saved);
+        expect(leave).toBeGreaterThan(settle);
+    });
+
     it('nextStartEvidence opens /session as a new document first, which is why the order matters', () => {
         const start = shared.indexOf('export async function nextStartEvidence(');
         expect(start).toBeGreaterThan(-1);

@@ -27,6 +27,7 @@
 // comes from a client the caller builds. Every malformed input is refused before a process starts (HOLD), never guessed.
 const path = require('node:path');
 const { enumerateUsers, exactEmailLookup } = require('./account-lookup.cjs');
+const { readbackFamilyStates } = require('./j8-telemetry-diagnostic.cjs');
 
 const SPEC = 'tests/live/rwt-feedback-association-boundaries.live.spec.ts';
 const LIVE_CONFIG = 'playwright.deployed-live.config.ts';
@@ -284,10 +285,12 @@ async function loadParentOps(repoRoot) {
     return tsImport(require('node:url').pathToFileURL(path.join(repoRoot, OPS_SCRIPT)).href, __filename);
 }
 
-function readbackSession({ run, sleep, repoRoot, baseEnv, held = [] }) {
+function readbackSession({ run, sleep, repoRoot, baseEnv, held = [], clock = Date.now }) {
     let waited = false;
     let unconfirmed = false;
-    return async function readback(release, journeyId, extraEnv) {
+    // Sam (6cd2a664): the host-clock time the FIRST bound readback query process actually starts, after the ingestion wait.
+    let firstQueryAt = null;
+    const readback = async function readback(release, journeyId, extraEnv) {
         if (unconfirmed) return UNCONFIRMED;
         if (!waited) { waited = true; await sleep(INGESTION_WAIT_MS); }
         let last = { status: null, stdout: '' };
@@ -295,6 +298,7 @@ function readbackSession({ run, sleep, repoRoot, baseEnv, held = [] }) {
             const env = { ...baseEnv, ...extraEnv };
             // A held credential in the readback's env: nothing is started, and the answer is not final (HOLD).
             if (carriesHeld(env, held)) return { status: null, stdout: '' };
+            if (firstQueryAt === null) { const t = clock(); firstQueryAt = Number.isSafeInteger(t) ? t : null; }
             try { last = await run('pnpm', readbackArgs(release, journeyId), { env, cwd: repoRoot, timeout: READBACK_TIMEOUT_MS }); }
             catch { last = null; }
             if (last?.drained !== true) { unconfirmed = true; return UNCONFIRMED; }
@@ -304,6 +308,8 @@ function readbackSession({ run, sleep, repoRoot, baseEnv, held = [] }) {
         }
         return last;
     };
+    readback.firstQueryAt = () => firstQueryAt;
+    return readback;
 }
 
 /** Exactly one prefixed JSON line, or null. */
@@ -334,6 +340,18 @@ function readbackEvidence(stdout, status) {
         stages_declared: o.stages_declared, attempts_declared: o.attempts_declared };
 }
 
+/**
+ * PO 12-20: why a held readback (exit 1) did not qualify, as one fixed label from its own evidence line, or null. The line itself,
+ * its reasons and its ids are never carried on. Diagnostic only: a held readback stays held.
+ */
+function readbackHoldCause(stdout, status, { release, journeyId }) {
+    const o = status === 1 ? oneLine(stdout, EVIDENCE_PREFIX) : null;
+    if (!o || o.gate !== 'TELEMETRY-READBACK-COMPLETENESS' || o.verdict !== 'HOLD' || o.release_sha !== release || o.journey_id !== journeyId) return null;
+    if (typeof o.boot_id !== 'string' || !o.boot_id) return 'readback-journey-not-identified';
+    if (Array.isArray(o.missing) && o.missing.length > 0) return 'readback-events-missing';
+    return Array.isArray(o.stage_reasons) && o.stage_reasons.length > 0 ? 'readback-stage-unproven' : null;
+}
+
 /** A promise bounded by `ms`: past it, `onTimeout()` is the answer. */
 async function bounded(promise, ms, onTimeout) {
     let timer;
@@ -350,8 +368,10 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
     startOps = startParentOps, readAdmission = undefined } = {}) {
     const held = heldValues(heldEnv);
     if (!listUsers && admin?.auth?.admin && typeof admin.auth.admin.listUsers === 'function') listUsers = (args) => admin.auth.admin.listUsers(args);
-    const readback = readbackSession({ run, sleep, repoRoot, baseEnv, held });
+    const readback = readbackSession({ run, sleep, repoRoot, baseEnv, held, clock });
     const adapters = {
+        /** Diagnostic only: when the first bound readback query started (null before one starts). Never read by a verdict. */
+        firstReadbackQueryAt: () => readback.firstQueryAt(),
         /**
          * Where the spec writes its receipt: Playwright runs with `cwd: repoRoot` and the receipt writer resolves `test-results/rwt`
          * against its working directory. The entry admits a run only when its run directory is this one (Codex on 4a5d718a).
@@ -400,7 +420,10 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
             // Sam on 586d50fb: the entry must know, so teardown leaves the account for protected recovery.
             if (r?.unconfirmed === true) return { status: 1, evidence: null, unconfirmed: true };
             const status = typeof r?.status === 'number' ? r.status : 1;
-            return { status, evidence: readbackEvidence(r?.stdout ?? '', status) };
+            const cause = readbackHoldCause(r?.stdout ?? '', status, { release, journeyId });
+            // PO option B (diagnostic only, see j8-telemetry-diagnostic.cjs): closed family states from the same bound line.
+            const familyStates = readbackFamilyStates(oneLine(r?.stdout ?? '', EVIDENCE_PREFIX), status, { release, journeyId, stages, attemptIds });
+            return { status, evidence: readbackEvidence(r?.stdout ?? '', status), ...(cause ? { cause } : {}), ...(familyStates ? { familyStates } : {}) };
         },
         async coaching({ journeyId, expectation, release }) {
             if (!SHA.test(String(release)) || !ID.test(String(journeyId)) || !expectation || typeof expectation !== 'object') return null;

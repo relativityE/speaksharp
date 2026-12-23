@@ -173,7 +173,7 @@ const ex = (sessionId: string, requestId: string, attemptId: string, over: Parti
     sent: { sessionId, product: 'open_mic', requestId, attemptId, clientAttempt: 1, clientReleaseId: SHA },
     status: 200,
     diagnostics: { request_id: requestId, attempt_id: attemptId, outcome: 'success', reason: 'none', status: 200, provider_status: 200,
-        configured_model: MODEL, observed_model: `${MODEL}-001`, source: 'fresh', provider_attempts: 1, retry_count: 0,
+        configured_model: MODEL, observed_model: `${MODEL}-001`, source: 'fresh', provider: 'google_gemini', provider_attempts: 1, retry_count: 0,
         provider_duration_ms: 600, total_duration_ms: 900 },
     suggestions: null, clientMs: 900, at: 1, ...over,
 });

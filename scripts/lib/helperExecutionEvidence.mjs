@@ -158,10 +158,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/billing/user-journey/accountDeletionJourney.ts',testFile:'tests/unit/accountDeletionJourney.test.ts',
   callables:['deletionLink','terminalMessage','deletionLoopStep','legReceipt','scorerAccount','combinedDeletionReceipt','legScorerFile','combineLegScorerFiles','classifyRetainedData','retainedGaps','signInOutcome'],
 }, {
-  // J1.f / J7.d: the run's disposable deletion grant, its seed and env lines, the request-scoped coverage seed and the
-  // read-only retained-data count.
+  // J1.f / J7.d: the run's disposable deletion grant, its proposal seed and env lines, the served worker's confirmation, the
+  // live-completion read and the read-only retained-data count.
   helperFile:'tests/billing/user-journey/accountDeletionLocalStack.mjs',testFile:'tests/unit/accountDeletionLocalStack.test.ts',
-  callables:['buildDeletionGrant','seedSql','envFileLines','coverageSql','localDbUrl','closurePhaseSql','retainedDataSql'],
+  callables:['buildDeletionGrant','seedSql','envFileLines','localDbUrl','closurePhaseSql','retainedDataSql','proposedActivationId',
+    'liveCompletionSql','activationUrl','confirmActivation'],
 }, {
   // J1.f / J7.d scoring: each leg's deletion facts plus the stack's teardown, destruction proof and Stripe residue.
   helperFile:'tests/billing/user-journey/deletionReceipt.mjs',testFile:'tests/billing/user-journey/deletionReceipt.test.ts',
@@ -215,7 +216,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['characterCeilingVerdict','fillerAdviceVerdict','takesDifferVerdict','openPointReferenceVerdict','readTwoTakesCoaching','omissionClaimVerdict'],
 }, {
   helperFile:'tests/live/helpers/rwtCoachingEvidence.ts',testFile:'tests/unit/rwtCoachingEvidence.test.ts',
-  callables:['canonicalSuggestionSha256','coachingSessionBindingSha256','recomputeCoachingPromptSha256','buildRwtCoachingEvidenceArtifact','writeRwtCoachingEvidenceArtifact','approvedCoachingProvider'],
+  callables:['canonicalSuggestionSha256','coachingSessionBindingSha256','recomputeCoachingPromptSha256','buildRwtCoachingEvidenceArtifact','writeRwtCoachingEvidenceArtifact','approvedCoachingProvider','coachingTakeContractVerdict'],
 }, {
   helperFile:'tests/live/helpers/rwtHarnessParity.ts',testFile:'tests/unit/rwtHarnessParityExecution1812.test.ts',
   callables:['HarnessParityTap#takeBindings','HarnessParityTap#attach','HarnessParityTap#noCloudSttRow','HarnessParityTap#startPressRow','HarnessParityTap#ownedPagesClosedRow','probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility','repeatEligibilityEvidence'],
@@ -239,7 +240,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // #2106 (#2055): J1's interrupted take — the in-window timing claim and the after-Stop visible claim in the admitted document.
   helperFile:'tests/live/helpers/rwtInterruptedTakeClaims.ts',testFile:'tests/unit/rwtInterruptedTakeClaims2106.test.ts',
-  callables:['combineInterruptedClaims','interruptedTimingClaim','interruptedVisibleClaim'],
+  callables:['combineInterruptedClaims','interruptedTimingClaim','interruptedVisibleClaim','expiredNextActionBinding'],
 }, {
   helperFile:'tests/live/helpers/rwtWatchdog.ts',testFile:'tests/unit/rwtCleanupExecution1812.test.ts',
   callables:['OwnedCleanup#run','OwnedCleanup#settle','finalizeOwnedCleanup'],
@@ -266,7 +267,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["mergeCapture","captureRunReports","writeUncertainty","zeroResidueVerdict","cleanupRunReports","zeroResidueNotRun"],
 }, {
   helperFile:'tests/live/helpers/rwtAdverseRecovery.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
-  callables:["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reviewReopenVerdict","betweenFilesFailureVerdict",
+  callables:["isRecoveryControl","retrySetupOutcome","recoverySavedVerdict","savedTranscriptDigest","reopenProgressTake","reviewReopenVerdict","betweenFilesFailureVerdict",
     "bytesCounted","betweenFilesGate","attemptPhase","phaseAcrossPendingStart","runBetweenFilesFault","offlineNotExercisedVerdict","coldTakeSettledVerdict","unprovenRestoreVerdict","faultUnprovenRecoveryVerdict",
     "shownFailureVerdict","shownFailureSettled","pollShownFailure","worstVerdict"],
 }, {
@@ -371,6 +372,21 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtSaveRetryAttempts.ts',testFile:'tests/unit/rwtSaveRetryAttempts.test.ts',
   callables:["parseCompletionAttempt","attemptEvidence","completionAttemptsVerdict","exactRetrySaveVerdict","reviewReopenVerdict","transcriptDigest"],
 }, {
+  // J1.b D2 (PO 2026-12-20): retention succession, the scripted-change precondition and the repeat's audio source.
+  helperFile:'tests/live/helpers/rwtRetentionSuccession.ts',testFile:'tests/unit/rwtRetentionSuccession.test.ts',
+  callables:["observeRetention","retentionSuccessionVerdict","observeCompletions","coachableFillerTotal","coachingNamesFillers","scriptedChangeVerdict","paceChangeVerdict","savedEndingHeard"],
+}, {
+  helperFile:'tests/live/helpers/rwtRepeatMicSource.ts',testFile:'tests/unit/rwtRetentionSuccession.test.ts',
+  callables:["armRepeatMicSource","disarmRepeatMicSource","repeatAudioOf"],
+}, {
+  // J3.b (Sam): the interrupted repeat's coaching request origin, bounded to its own take window, through its own unit consumer.
+  helperFile:'tests/live/helpers/rwtInterruptedCoachingOrigin.ts',testFile:'tests/unit/rwtInterruptedCoachingOrigin.test.ts',
+  callables:["interruptedCoachingRequestOrigin"],
+}, {
+  // J8 (PO option B): the per-family analytics diagnostic, pure counting over tap events, through its own unit consumer.
+  helperFile:'tests/live/helpers/j8TelemetryDiagnostic.ts',testFile:'tests/unit/j8TelemetryDiagnostic.test.ts',
+  callables:["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"],
+}, {
   helperFile:'tests/live/helpers/rwtJ3Evidence.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
   callables:["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],
 }, {
@@ -392,6 +408,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtOneInstance.ts',testFile:'tests/unit/rwtOneInstance.test.ts',
   callables:["enforcementOf","enforcementVerdict","sameBrowserTabVerdict","refusedAtBoundaryVerdict","admittedAfterCloseVerdict",
     "staysSignedInVerdict","revokedCodeOf","serverSignOutVerdict","readRpc","requestInstance"],
+}, {
+  // #2272: the Private warm-failure observation line (bounded count + closed readiness category), through its own unit consumer.
+  helperFile:'tests/live/helpers/privateWarmObservation.ts',testFile:'tests/unit/privateWarmObservation.test.ts',
+  callables:["warmObservationLine"],
 }, {
   // #1835 (J5.b/c, J6): the lease press reads consent back at the click; its verdicts and that press run offline.
   helperFile:'tests/live/helpers/rwtAbandonTakeover.ts',testFile:'tests/unit/rwtAbandonTakeover1258.test.ts',

@@ -190,7 +190,26 @@ export function retrySaveReopenVerdict(o: { savedId: string | null; nextId: stri
     return v.status === 'PASS' ? { status: 'PASS', detail: 'the Retry Save take reopened from Analytics shows its saved transcript, before and after a reload' } : v;
 }
 
+/** What the next take's start showed: the saved take's route and its Practice action, then the Start presses around it. */
+export type NextTakeOrigin = { route: string | null; practiceEnabled: boolean; sessionOpened: boolean; pressesBefore: number; pressesAfter: number };
+/**
+ * J4.b (Sam, Dec 20): the next take must come from the saved Retry take's own enabled Practice action, and be the journey's
+ * second and last Start press. A saved next take without that witness is a HOLD, never a PASS; a take that did not save as it
+ * should keeps its own verdict.
+ */
+export function nextTakeOriginVerdict(savedId: string | null, o: NextTakeOrigin, take: Verdict): Verdict {
+    if (take.status !== 'PASS') return take;
+    if (savedId === null || o.route !== savedId || !o.practiceEnabled || !o.sessionOpened) {
+        return { status: 'HOLD', detail: 'the next take was not shown to start from the saved Retry take\'s own Practice action' };
+    }
+    if (o.pressesBefore !== 1 || o.pressesAfter !== 2) return { status: 'HOLD', detail: 'the two takes were not shown to be exactly one Start press each' };
+    return take;
+}
+
 export const transcriptDigest = (text: string): string => sha256(text.trim());
+/** The digest of a saved transcript, or null when none was read or it is blank: blank text is never reopen evidence. */
+export const savedTranscriptDigest = (text: unknown): string | null =>
+    typeof text === 'string' && text.trim() ? transcriptDigest(text) : null;
 
 /**
  * #9 (J4.a, Sam 16 Dec) — THE TAKE THE READBACK BINDS IS THE ONE TAKE THE DATABASE SAVED.
@@ -247,4 +266,79 @@ export function j4aRetrySaveTake(e: J4aTakeEvidence): J4aRetrySaveTake {
         && e.ownerSessionIds !== null && e.ownerSessionIds.length === 1 && e.ownerSessionIds[0] === id;
     if (!dbProven) return { reason: 'db_take_mismatch' };
     return { take: { attemptId: sole.attemptId, journeyId: sole.journeyId } };
+}
+
+/**
+ * J4.a: what the browser was seen sending after the Retry Save click. `this_take` only when a receipt's SUBJECT and its boot are
+ * those of the one take started since `takeFrom`; a receipt for another take, or with no single identified take to compare, is only
+ * `family_only` (Sam, 20 Dec). An observation for the run's notes, never a verdict: the independent readback alone decides.
+ * With `expectedPath` (Sam V2 review, 20 Dec), `this_take` also needs that closed `receipt_path`: a receipt for this take on another
+ * path is `this_take_other_path`, so the bounded wait keeps watching for the expected path instead of ending on any same-take receipt.
+ */
+export type RetryReceiptSighting = 'this_take' | 'this_take_other_path' | 'family_only' | 'not_seen';
+type SightedEvent = {
+    event: string; journeyId?: string; attemptId?: string; bootId?: string; subjectJourneyId?: string; subjectAttemptId?: string; receiptPath?: string;
+};
+export function retryReceiptSighting(events: readonly SightedEvent[], takeFrom: number, retryFrom: number, expectedPath?: string): RetryReceiptSighting {
+    const receipts = events.slice(Math.max(0, retryFrom)).filter((e) => e.event === 'model_attribution_receipt');
+    if (receipts.length === 0) return 'not_seen';
+    const starts = events.slice(Math.max(0, takeFrom)).filter((e) => e.event === 'session_started');
+    const take = starts.length === 1 ? starts[0] : null;
+    if (!take?.journeyId || !take.attemptId || !take.bootId) return 'family_only';
+    const mine = receipts.filter((r) => r.subjectAttemptId === take.attemptId && r.subjectJourneyId === take.journeyId && r.bootId === take.bootId);
+    if (mine.length === 0) return 'family_only';
+    if (expectedPath === undefined) return 'this_take';
+    return mine.some((r) => r.receiptPath === expectedPath) ? 'this_take' : 'this_take_other_path';
+}
+
+/**
+ * J4.a diagnostic (#2262, runs 50678081753 and 50687470855): the browser sent a `retry_full_save` receipt naming the take, yet
+ * the readback, which selects by the ENVELOPE `journey_id`, received none. Which envelope journey did the receipts naming this
+ * take go out under? `same-journey` (all under the take's journey), `other-journey` (all under another), `mixed`, `none` (no
+ * receipt names the take) or `take-unidentified`. Closed words only; never a verdict.
+ */
+// Sam (6cd2a664): a receipt whose envelope names no journey is `envelope-unknown`, never inferred to be another journey.
+export const RECEIPT_ENVELOPE_JOURNEYS = Object.freeze(['same-journey', 'other-journey', 'mixed', 'envelope-unknown', 'none', 'take-unidentified'] as const);
+export function retryReceiptEnvelopeJourney(events: readonly SightedEvent[], takeFrom: number, retryFrom: number): typeof RECEIPT_ENVELOPE_JOURNEYS[number] {
+    const starts = events.slice(Math.max(0, takeFrom)).filter((e) => e.event === 'session_started');
+    const take = starts.length === 1 ? starts[0] : null;
+    if (!take?.journeyId || !take.attemptId || !take.bootId) return 'take-unidentified';
+    const mine = events.slice(Math.max(0, retryFrom)).filter((r) => r.event === 'model_attribution_receipt'
+        && r.subjectAttemptId === take.attemptId && r.subjectJourneyId === take.journeyId && r.bootId === take.bootId);
+    if (mine.length === 0) return 'none';
+    if (mine.some((r) => typeof r.journeyId !== 'string' || r.journeyId.trim() === '')) return 'envelope-unknown';
+    const same = mine.filter((r) => r.journeyId === take.journeyId).length;
+    return same === mine.length ? 'same-journey' : same === 0 ? 'other-journey' : 'mixed';
+}
+
+/**
+ * J4.a diagnostic (Sam, 20 Dec; PO 12-20 "every finding a measurable result"): the receipts naming the ONE take started since
+ * `takeFrom`, counted by their closed `receipt_path` (`first_try`, `retry_attribution`, `retry_full_save`, anything else
+ * `other`), plus receipts naming another take. One closed string for the receipt's meta; `take-unidentified` when no single
+ * identified take was started. Observation only: never a verdict, and the independent readback alone still decides. A SNAPSHOT
+ * of what the browser had sent when the bounded wait ended (Sam V2 review): not proof that no later receipt or path followed.
+ */
+export const RECEIPT_PATHS = Object.freeze(['first_try', 'retry_attribution', 'retry_full_save'] as const);
+export function retryReceiptPathCounts(events: readonly SightedEvent[], takeFrom: number): string {
+    const since = events.slice(Math.max(0, takeFrom));
+    const starts = since.filter((e) => e.event === 'session_started');
+    const take = starts.length === 1 ? starts[0] : null;
+    if (!take?.journeyId || !take.attemptId || !take.bootId) return 'take-unidentified';
+    const counts: Record<string, number> = { first_try: 0, retry_attribution: 0, retry_full_save: 0, other: 0, other_take: 0 };
+    for (const r of since.filter((e) => e.event === 'model_attribution_receipt')) {
+        const mine = r.subjectAttemptId === take.attemptId && r.subjectJourneyId === take.journeyId && r.bootId === take.bootId;
+        if (!mine) counts.other_take += 1;
+        else counts[(RECEIPT_PATHS as readonly string[]).includes(r.receiptPath ?? '') ? r.receiptPath as string : 'other'] += 1;
+    }
+    return Object.entries(counts).map(([k, v]) => `${k}:${v}`).join(',');
+}
+
+/** Waits, bounded, until `read` says `this_take`; otherwise returns the last sighting. Never throws and never sends anything. */
+export async function awaitRetryReceipt(
+    page: { waitForTimeout(ms: number): Promise<void>; isClosed(): boolean }, read: () => RetryReceiptSighting, timeoutMs = 8_000, pollMs = 100,
+): Promise<RetryReceiptSighting> {
+    for (let waited = 0; read() !== 'this_take' && waited < timeoutMs && !page.isClosed(); waited += pollMs) {
+        try { await page.waitForTimeout(pollMs); } catch { break; }
+    }
+    return read();
 }

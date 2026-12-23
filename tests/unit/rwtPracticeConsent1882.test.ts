@@ -314,15 +314,18 @@ describe('J1.a (#1835): the Open Mic first session opts its own account in to sa
 
     it('Sam (Nov 20; #1916 hold): the final readback runs INSIDE each first-take capture-capable press, at its click, cold and warm', () => {
         // Cold first use: the model helper itself presses Download to start speaking, so it gets the readback as its click hook.
-        expect(spec).toMatch(/\n\s*const setup = await preparePrivateModelIfPrompted\(page, 900_000, \{ beforeClick: \(\) => captureGate\(\)\.confirm\(\) \}\);\n\s*takeAlreadyRunning = setup\.recordingAlreadyStarted;\n\s*if \(takeAlreadyRunning\) captureGate\(\)\.recordPass\(\);/);
+        expect(spec).toMatch(/\n\s*const setup = await stopOnPrivateModelStartFailure\(receipt, 'row 3 — first microphone use and model acquisition', \(\) => preparePrivateModelIfPrompted\(page, 900_000, \{ beforeClick: \(\) => captureGate\(\)\.confirm\(\) \}\)\);\n\s*takeAlreadyRunning = setup\.recordingAlreadyStarted;\n\s*if \(takeAlreadyRunning\) captureGate\(\)\.recordPass\(\);/);
         // Warm (or a cold helper that did not record): the ordinary Start reads it back at its own click.
         expect(spec).toMatch(/if \(!takeAlreadyRunning\) \{\n(\s*\/\/[^\n]*\n)*\s*await startBenchmarkRecording\(page, SUITE, undefined, \{ beforeClick: \(\) => captureGate\(\)\.confirm\(\) \}\);\n\s*captureGate\(\)\.recordPass\(\);\n\s*\}/);
         // No first-take capture call runs without the hook, and no readback runs as a statement before a press (where the
         // helper's own waits, scroll and reflex pause would sit between it and the click).
-        expect(spec.split('await preparePrivateModelIfPrompted(').length - 1).toBe(1);
+        expect(spec.split('() => preparePrivateModelIfPrompted(').length - 1).toBe(1);
         expect(spec.split('await startBenchmarkRecording(').length - 1).toBe(1);
         // #2106: the only awaited readbacks are inside the two later press hooks, each followed by its document fence.
-        const laterHooks = /async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('(a Practice-again press|the next Start)'\); \}/g;
+        // J1.b (#2282): the Practice-again hook first arms the save take's own fixture source (no readback), then reads back.
+        const laterHooks = /async \(\) => \{ (?:await armBaselineSource\(\); )?await captureGate\(\)\.confirm\(\); await pressFence\('(a Practice-again press|the next Start)'\); \}/g;
+        expect(spec).toContain("beforeCapture: async () => { await armBaselineSource(); await captureGate().confirm(); await pressFence('a Practice-again press'); }");
+        expect(spec.split('await armBaselineSource();').length - 1).toBe(1);
         expect(spec.match(laterHooks)).toHaveLength(2);
         expect(spec.replace(laterHooks, '')).not.toMatch(/await captureGate\(\)\.confirm\(\)/);
         expect(spec).not.toContain('if (!takeAlreadyRunning) await startBenchmarkRecording(');
@@ -331,7 +334,7 @@ describe('J1.a (#1835): the Open Mic first session opts its own account in to sa
     it('Sam (Nov 21): J1\'s later presses (the Practice-again save take, its repeat and the next Start) read back inside each press', () => {
         // The shared helpers pass the hook as each press's own click hook (behaviour: rwtJ3ConsentGate.test.ts); J1 hands it to both.
         // J1 option B (Sam, 21 Nov): the same consent readback, now with takes 3 and 4 held past the 5 s save minimum.
-        expect(spec).toMatch(/practiceAgainEvidence\(page, `\$\{SUITE\}-again`, persistedId, 'open_mic', \[\], [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*\{ saveTakeMs, openDetail: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\),\n(?:\s*\/\/[^\n]*\n)*\s*beforeCapture: async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('a Practice-again press'\); \}, holdRepeatPastSaveMinimum: true,\n(?:\s*\/\/[^\n]*\n)*\s*duringRepeatHold: /);
+        expect(spec).toMatch(/practiceAgainEvidence\(page, `\$\{SUITE\}-again`, persistedId, 'open_mic', \[\], [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*\{ saveTakeMs, openDetail: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\),\n(?:\s*\/\/[^\n]*\n)*\s*beforeCapture: async \(\) => \{ await armBaselineSource\(\); await captureGate\(\)\.confirm\(\); await pressFence\('a Practice-again press'\); \}, holdRepeatPastSaveMinimum: true,\n\s*repeatHoldMaxMs: J1_REPEAT_HOLD_MAX_MS,\n(?:\s*\/\/[^\n]*\n)*\s*duringRepeatHold: /);
         expect(spec).toMatch(/const next = await nextStartEvidence\(page, `\$\{SUITE\}-next`, async \(\) => \{ await captureGate\(\)\.confirm\(\); await pressFence\('the next Start'\); \},\s*\{ holdPastSaveMinimum: true, openSession: \(\) => openFreshSessionInJourneyDocument\(page, journeyDoc\) \}\);/);
         // Each helper is called exactly once, and never without the hook.
         expect(spec.split('await practiceAgainEvidence(').length - 1).toBe(1);

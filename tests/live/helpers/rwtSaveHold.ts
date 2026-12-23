@@ -13,6 +13,10 @@ import type { Page } from '@playwright/test';
 
 export const SAVE_MINIMUM_MS = 5_000;
 export const SAVE_HOLD_BUFFER_MS = 1_500;
+/** PO 12-20 (J1.b): the longest the repeat records while the earlier take's coaching is still being saved. */
+export const REPEAT_HOLD_MAX_MS = 45_000;
+/** PO 2026-12-22 (J1.b pace proof): J1's repeat C alone may record up to 60 s, so its whole pinned clip fits. */
+export const J1_REPEAT_HOLD_MAX_MS = 60_000;
 export const RECORDER_BAR_SELECTOR = '[data-testid="recorder-bar"]';
 export const RECORDER_STOP_SELECTOR = '[data-testid="recorder-stop"]';
 const PIN = '__SS_SAVE_HOLD_BAR__';
@@ -44,6 +48,36 @@ export function stopClickVerdict(hold: SaveHold, click: StopClick | null): SaveH
         : click === 'not-stoppable' ? 'the recording was not stoppable at Stop' : 'the recorder could not be read at Stop' };
 }
 
+/**
+ * PO 2026-12-22 (evidence only): the repeated take's Stop/hold failure as ONE closed code, so the kept receipt copy and the
+ * nightly disposition can say which predicate failed without any text. Mapped from the exact reasons this module and the
+ * Practice-again pass write, by lookup; any other reason is `unlisted`. It never changes the row's verdict.
+ */
+export const REPEAT_STOP_FAILURES = Object.freeze(['none', 'hold-never-observed', 'hold-replaced', 'hold-not-stoppable', 'hold-below-minimum',
+    'stop-replaced', 'stop-not-stoppable', 'stop-unreadable', 'stop-not-confirmed', 'mic-live-after-stop', 'unlisted'] as const);
+export type RepeatStopFailure = typeof REPEAT_STOP_FAILURES[number];
+const HOLD_REASON_CODES: ReadonlyMap<string, RepeatStopFailure> = new Map([
+    ['the recording was never observed during the hold', 'hold-never-observed'],
+    ['the recording was dropped or replaced during the hold', 'hold-replaced'],
+    ['the recording stopped being stoppable during the hold', 'hold-not-stoppable'],
+    ['the take was not held past the 5 s save minimum', 'hold-below-minimum'],
+    ['the recording was replaced just before Stop', 'stop-replaced'],
+    ['the recording was not stoppable at Stop', 'stop-not-stoppable'],
+    ['the recorder could not be read at Stop', 'stop-unreadable'],
+]);
+/** The reasons the Practice-again pass itself writes after the hold (rwtJourney.ts practiceAgainEvidence). */
+export const REPEAT_NOT_STOPPED_REASON = 'the repeated take could not be stopped';
+export const MIC_LIVE_AFTER_STOP_REASON = 'the microphone stayed live after Stop';
+
+/** The closed code for one repeated take: the first failed predicate in the order the pass checks them (stop, hold, microphone). */
+export function repeatStopFailure(ev: { stopped: boolean; liveTracksAfterStop: number | null; saveHold?: SaveHold | null; reason: string | null }): RepeatStopFailure {
+    const holdOk = ev.saveHold == null || ev.saveHold.ok;
+    if (ev.stopped && ev.liveTracksAfterStop === 0 && holdOk) return 'none';
+    if (!ev.stopped) return ev.reason === REPEAT_NOT_STOPPED_REASON ? 'stop-not-confirmed' : 'unlisted';
+    if (!holdOk) return HOLD_REASON_CODES.get(ev.saveHold!.reason ?? '') ?? 'unlisted';
+    return ev.liveTracksAfterStop !== 0 && ev.reason === MIC_LIVE_AFTER_STOP_REASON ? 'mic-live-after-stop' : 'unlisted';
+}
+
 export interface SaveHoldDeps {
     pin: () => Promise<boolean | null>;
     read: () => Promise<{ same: boolean | null; stopEnabled: boolean | null }>;
@@ -52,8 +86,14 @@ export interface SaveHoldDeps {
     sleep: (ms: number) => Promise<void>;
 }
 
-/** The hold and its Stop, over injectable seams (tested with a fake clock). Clicks Stop only after a full, validated hold. */
-export async function holdThenStopWith(deps: SaveHoldDeps, recordingAt: number, pollMs = 250): Promise<{ hold: SaveHold; clicked: boolean }> {
+/**
+ * The hold and its Stop, over injectable seams (tested with a fake clock). Clicks Stop only after a full, validated hold.
+ * `waiting` (J1.b) keeps a full hold recording while it answers true, never past `maxMs` (default `REPEAT_HOLD_MAX_MS`; PO
+ * 2026-12-22: J1's repeat C alone passes `J1_REPEAT_HOLD_MAX_MS`); the recorder is still
+ * validated on every poll.
+ */
+export async function holdThenStopWith(deps: SaveHoldDeps, recordingAt: number, pollMs = 250, waiting: () => boolean = () => false,
+    maxMs: number = REPEAT_HOLD_MAX_MS): Promise<{ hold: SaveHold; clicked: boolean }> {
     const polls: SaveHoldPoll[] = [];
     if ((await deps.pin().catch(() => null)) !== true) {
         return { hold: { ok: false, heldMs: 0, reason: 'the recording was never observed during the hold' }, clicked: false };
@@ -67,8 +107,9 @@ export async function holdThenStopWith(deps: SaveHoldDeps, recordingAt: number, 
         // Codex P2 on a1e49105: decide from the RECORDED poll time, never a second clock read, so the loop only exits on a
         // poll that itself was taken at or after the deadline.
         const left = target - t;
-        if (left <= 0) break;
-        await deps.sleep(Math.min(pollMs, left));
+        const most = recordingAt + maxMs - t;
+        if (left <= 0 && (most <= 0 || !waiting())) break;
+        await deps.sleep(Math.min(pollMs, left > 0 ? left : most));
     }
     const hold = saveHoldVerdict(recordingAt, polls);
     if (!hold.ok) return { hold, clicked: false };
@@ -106,6 +147,6 @@ export function pageSaveHoldDeps(page: Page): SaveHoldDeps {
 }
 
 /** Holds the live take past the save minimum and, only then, clicks the pinned recorder's own Stop. */
-export function holdThenStop(page: Page, recordingAt: number): Promise<{ hold: SaveHold; clicked: boolean }> {
-    return holdThenStopWith(pageSaveHoldDeps(page), recordingAt);
+export function holdThenStop(page: Page, recordingAt: number, waiting?: () => boolean, maxMs?: number): Promise<{ hold: SaveHold; clicked: boolean }> {
+    return holdThenStopWith(pageSaveHoldDeps(page), recordingAt, 250, waiting, maxMs);
 }

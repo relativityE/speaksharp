@@ -134,3 +134,12 @@ describe('#1882 — every Focus take is measured live through its own Stop', () 
         expect(src).toMatch(/savedProduct, finalStatuses, railRowCount, staleCoachingBeforeStart, markerSupport,/);
     });
 });
+
+it('J3.a keeps the acquisition clock separate and releases cue mode only after exact persisted outcome', () => {
+  const code = src;
+  expect(code).toMatch(/const markerStartedAt = firstCueOnce \? playback!\.lo : startedAt/);
+  expect(code).toMatch(/markerWindow\.record\(atMs - markerStartedAt, now\)/);
+  expect(code).toMatch(/atSec: Math\.round\(\(atMs - markerStartedAt\)/);
+  expect(code).toMatch(/firstOutcome\?\.kind !== 'saved' \|\| firstOutcome\.id !== persistedId[\s\S]{0,170}await finishFirstFixtureCue/);
+  expect(code.indexOf('await awaitTakeOutcome(page, firstMonitor.token')).toBeLessThan(code.indexOf('await finishFirstFixtureCue(page)'));
+});

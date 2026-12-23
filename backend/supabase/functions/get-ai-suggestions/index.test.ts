@@ -13,6 +13,7 @@ import {
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
   deadlineHooks,
+  AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG, geminiRequestBody } from './providers/gemini.ts';
@@ -150,7 +151,9 @@ let fetchStatus = 200;
  * SECOND one. Without this the harness cannot tell a retry that recovered from a retry that never happened.
  */
 let fetchStatusQueue: number[] = [];
-let geminiText = JSON.stringify(suggestionA);
+const modelPhrases = (pair: { what_worked: string; what_to_try_next: string }) =>
+  JSON.stringify({ what_worked: pair.what_worked, what_to_try_next: pair.what_to_try_next });
+let geminiText = modelPhrases(suggestionA);
 let adaptiveGemini = false;
 let beforeProviderReply: ((prompt: string) => Promise<void>) | null = null;
 /** #1258: the provider's reported model version (null = absent) and a transport failure, per call. */
@@ -304,7 +307,7 @@ globalThis.fetch = async (url, init) => {
     });
   }
   const text = adaptiveGemini && lastPrompt.includes('renewal story')
-    ? JSON.stringify(suggestionB)
+    ? modelPhrases(suggestionB)
     : geminiText;
   await beforeProviderReply?.(lastPrompt);
   const response = new Response(JSON.stringify({
@@ -591,7 +594,7 @@ function resetProvider() {
   fetchStatus = 200;
   fetchStatusQueue = [];
   capturedProviderRequests.length = 0;
-  geminiText = JSON.stringify(suggestionA);
+  geminiText = modelPhrases(suggestionA);
   adaptiveGemini = false;
   beforeProviderReply = null;
   geminiModelVersion = SERVED_MODEL;
@@ -1126,7 +1129,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     resetProvider();
     const mock = mockSupabase();
     assertEquals((await handler(request(), mock.create)).status, 200);
-    assertStringIncludes(lastPrompt, 'Words Per Minute (WPM): 0');
+    assertStringIncludes(lastPrompt, 'Words Per Minute (WPM): unavailable.');
     assertStringIncludes(lastPrompt, 'Filler measurements are unavailable for this take.');
     assertEquals(lastPrompt.includes('"count":0'), false);
   });
@@ -1191,9 +1194,9 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   await t.step('rejects malformed, blank, extra-key, and wrong-version provider schemas', async () => {
     const invalid = [
       'not json',
-      JSON.stringify({ ...suggestionA, what_worked: '   ' }),
-      JSON.stringify({ ...suggestionA, extra: true }),
-      JSON.stringify({ ...suggestionA, version: 'legacy' }),
+      JSON.stringify({ what_worked: '   ', what_to_try_next: suggestionA.what_to_try_next }),
+      JSON.stringify({ what_worked: suggestionA.what_worked, what_to_try_next: suggestionA.what_to_try_next, extra: true }),
+      JSON.stringify(suggestionA), // Even a recognized saved version is not a model output.
     ];
     for (const value of invalid) {
       resetProvider();
@@ -1220,7 +1223,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     // say", which is a false statement about their speaking.
     const shifts = [
       // Markdown-fenced JSON — the single most common cross-model difference.
-      '```json\n' + JSON.stringify(suggestionA) + '\n```',
+      '```json\n' + modelPhrases(suggestionA) + '\n```',
       // Renamed to the labels the UI now shows.
       JSON.stringify({ version: 'gemini_coaching_v1', what_went_well: 'a', what_to_improve: 'b' }),
       // Wrapped in an envelope.
@@ -1228,7 +1231,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       // Arrays instead of strings — a 1+1 contract returned as a list.
       JSON.stringify({ version: 'gemini_coaching_v1', what_worked: ['a'], what_to_try_next: ['b'] }),
       // Prose preamble before the JSON.
-      'Here is your coaching:\n' + JSON.stringify(suggestionA),
+      'Here is your coaching:\n' + modelPhrases(suggestionA),
     ];
     for (const value of shifts) {
       resetProvider();
@@ -1934,7 +1937,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     geminiExtra = {
       usageMetadata: { promptTokenCount: 812, candidatesTokenCount: 46, thoughtsTokenCount: 1903, totalTokenCount: 2761 },
     };
-    geminiText = JSON.stringify(suggestionA);
+    geminiText = modelPhrases(suggestionA);
     const response = await handler(request(), mockSupabase({ session: savedSession() }).create);
     assertEquals(response.status, 200);
     const diagnostics = (await response.json()).diagnostics;
@@ -1976,7 +1979,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   // a body that stalls cannot hold the retry; the attempt still reports its received 503 and the second attempt answers.
   await t.step('a 503 whose error body stalls still reaches its retry promptly, with the 503 recorded', async () => {
     resetProvider();
-    geminiText = JSON.stringify(suggestionA);
+    geminiText = modelPhrases(suggestionA);
     const original = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       if (new URL(url.toString()).origin === APPROVED_GEMINI_ORIGIN && fetchCount === 0) {
@@ -2048,7 +2051,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     ['200 with the wrong JSON shape', () => { geminiText = '{"advice":"speak slower"}'; }, 'invalid_shape'],
     // Over the generous operational CHARACTER ceiling (241 > 240): the one size rule the server enforces.
     ['200 above the 240-character ceiling', () => {
-      geminiText = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: OVER_CEILING, what_to_try_next: 'Pause before your key point.' });
+      geminiText = JSON.stringify({ what_worked: OVER_CEILING, what_to_try_next: 'Pause before your key point.' });
     }, 'over_character_ceiling'],
     ['200 with no modelVersion', () => { geminiModelVersion = null; }, 'missing_model_version'],
   ];
@@ -2136,7 +2139,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     await t.step(`#1258: a ${words}-word phrase in each field is SERVED intact — 200, exact text, measured`, async () => {
       resetProvider();
       const pair = { version: 'gemini_coaching_v1', what_worked: phraseOf(words), what_to_try_next: phraseOf(words) };
-      geminiText = JSON.stringify(pair);
+      geminiText = modelPhrases(pair);
       const logged: string[] = [];
       const originalLog = console.log;
       console.log = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
@@ -2163,10 +2166,10 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals(atCeiling.length, 240);
     for (const field of ['what_worked', 'what_to_try_next'] as const) {
       resetProvider();
-      geminiText = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: field === 'what_worked' ? atCeiling : 'Clear opening.', what_to_try_next: field === 'what_to_try_next' ? atCeiling : 'Pause first.' });
+      geminiText = JSON.stringify({ what_worked: field === 'what_worked' ? atCeiling : 'Clear opening.', what_to_try_next: field === 'what_to_try_next' ? atCeiling : 'Pause first.' });
       assertEquals((await handler(request(), mockSupabase({ session: savedSession() }).create)).status, 200, `${field} at the ceiling`);
       resetProvider();
-      geminiText = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: field === 'what_worked' ? OVER_CEILING : 'Clear opening.', what_to_try_next: field === 'what_to_try_next' ? OVER_CEILING : 'Pause first.' });
+      geminiText = JSON.stringify({ what_worked: field === 'what_worked' ? OVER_CEILING : 'Clear opening.', what_to_try_next: field === 'what_to_try_next' ? OVER_CEILING : 'Pause first.' });
       const over = await handler(request(), mockSupabase({ session: savedSession() }).create);
       assertEquals(over.status, 502, `${field} one character over`);
       assertEquals((await over.json() as { reason?: string }).reason, 'over_character_ceiling');
@@ -2184,7 +2187,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals(isMetricRecital('You used 4 fillers; pause silently instead of saying um.'), false);
     assertEquals(isMetricRecital('Your opening clearly established the budget problem.'), false);
     resetProvider();
-    geminiText = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Your opening clearly established the budget problem.', what_to_try_next: 'You used 4 fillers.' });
+    geminiText = JSON.stringify({ what_worked: 'Your opening clearly established the budget problem.', what_to_try_next: 'You used 4 fillers.' });
     const logged: string[] = [];
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
@@ -2222,7 +2225,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   /*
    * #1258 (PM 5952231855) — THE COACHING INPUT CONTRACT: only the reliable signals, asserted on what is SENT.
    */
-  await t.step('#1258: Open Mic sends transcript + finalized fillers + WPM, and NOT clarity, pauses, total words or duration', async () => {
+  await t.step('Open Mic sends transcript and validated delivery signals, never composite clarity or raw totals', async () => {
     resetProvider();
     const saved = {
       transcript: 'We launch on Monday because the support rota is finally covered.',
@@ -2233,7 +2236,9 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals((await handler(request(), mockSupabase({ session: savedSession(saved) }).create)).status, 200);
     assertStringIncludes(lastPrompt, saved.transcript);
     assertStringIncludes(lastPrompt, `Words Per Minute (WPM): ${saved.wpm}`);
-    assertStringIncludes(lastPrompt, `Detected filler words (lower bound; some may be missed): ${JSON.stringify(saved.filler_counts)}`);
+    assertStringIncludes(lastPrompt, 'Detected filler rate (lower bound, fillers/min): 6.25');
+    assertStringIncludes(lastPrompt, 'Pause rhythm: unavailable');
+    assertEquals(lastPrompt.includes('gemini_coaching_v1'), false);
     for (const excluded of ['Clarity Score', 'Pause Metrics', 'Total Words', 'Duration:', '"totalPauses"', '82%']) {
       assertEquals(lastPrompt.includes(excluded), false, `${excluded} must not be a coaching input`);
     }
@@ -2243,75 +2248,62 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertStringIncludes(lastPrompt, 'logical structure, vocabulary variety, sentence variety, transitions, specificity, and audience impact');
   });
 
-  await t.step('#1258: Focus Points sends at most ONE delivery signal — the one its saved next action is about', () => {
+  await t.step('Open Mic and Focus both send the three measured take-bound signals', () => {
     const focus = { kind: 'focus' as const, topic: 'Weekly handoff', points: [] };
-    const base = { transcript: 't', transcript_state: 'available', duration: 48, total_words: 118, filler_words: null,
-      filler_counts: { um: 6 }, clarity_score: 82, wpm: 171, pause_metrics: { totalPauses: 7 }, ai_suggestions: null };
-    const fillersChosen = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, focus);
-    assertStringIncludes(fillersChosen, 'Detected filler words (lower bound; some may be missed): {"um":6}');
-    assertEquals(fillersChosen.includes('Words Per Minute'), false);
-    const paceChosen = buildDeliverySignals({ ...base, next_action_signal: { metric: 'wpm' } }, focus);
-    assertStringIncludes(paceChosen, 'Words Per Minute (WPM): 171');
-    assertEquals(paceChosen.includes('Detected filler words'), false);
-    for (const metric of ['none', 'clarity_score', 'extended_pauses', undefined]) {
-      const none = buildDeliverySignals({ ...base, next_action_signal: metric === undefined ? undefined : { metric } }, focus);
-      assertEquals(none.includes('Detected filler words') || none.includes('Words Per Minute'), false, `metric ${metric} → no delivery signal`);
-      assertStringIncludes(none, 'coach from the Focus Points results');
-    }
-    for (const text of [fillersChosen, paceChosen]) {
-      for (const excluded of ['Clarity', 'Pause', 'Total Words', 'Duration']) assertEquals(text.includes(excluded), false);
-    }
-    // Open Mic, for contrast: both direct delivery signals, nothing else.
-    const openMic = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, { kind: 'none' });
-    assertStringIncludes(openMic, 'Words Per Minute (WPM): 171');
-    assertStringIncludes(openMic, 'Detected filler words (lower bound; some may be missed): {"um":6}');
-  });
-
-  await t.step('R7: filler counts reach the coach as a lower bound, never as an exact count or a next-step target', () => {
-    const focus = { kind: 'focus' as const, topic: 'Weekly handoff', points: [] };
-    const base = { transcript: 't', transcript_state: 'available', duration: 48, total_words: 118, filler_words: null,
-      filler_counts: { um: 6 }, clarity_score: 82, wpm: 171, pause_metrics: { totalPauses: 7 }, ai_suggestions: null };
-    const label = 'Detected filler words (lower bound; some may be missed): {"um":6}';
-    const rule = [
-      'Detected filler words are a lower bound, not an exact count.',
-      'never state an exact filler count',
-      'never praise a low filler count',
-      'never make filler words the next step or a target, numeric or otherwise',
-      'do not recommend "pause instead of um"',
-    ];
-    // Open Mic sends fillers: labelled a lower bound, with the rule.
-    const openMic = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, { kind: 'none' });
-    assertStringIncludes(openMic, label);
-    for (const line of rule) assertStringIncludes(openMic, line);
-    // The legacy Focus `filler_rate` cue still sends fillers, so it carries the same prohibition, drill example included.
-    const legacyCue = buildDeliverySignals({ ...base, next_action_signal: { metric: 'filler_rate' } }, focus);
-    assertStringIncludes(legacyCue, label);
-    for (const line of rule) assertStringIncludes(legacyCue, line);
-    // A take whose signal is pace, or no signal, sends no filler evidence and so no filler rule.
-    for (const metric of ['wpm', 'none', undefined]) {
-      const other = buildDeliverySignals({ ...base, next_action_signal: metric === undefined ? undefined : { metric } }, focus);
-      assertEquals(/filler/i.test(other), false, `metric ${metric} → no filler label or rule`);
-    }
-    // Missing evidence is not a measured lower bound. Neither surface may use it to coach about fillers.
-    const unavailable = 'Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
+    const base = { transcript: 'Point one [inaudible].', transcript_state: 'available', duration: 48, total_words: 118,
+      filler_words: null, filler_counts: { um: 6 }, clarity_score: 82, wpm: 171,
+      pause_metrics: { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2 }, ai_suggestions: null };
     for (const context of [{ kind: 'none' as const }, focus]) {
-      for (const counts of [null, {}, { um: 0, uh: 0 }, { um: '2' }, { um: 2, uh: -1 }]) {
-        const noCounts = buildDeliverySignals({ ...base, filler_counts: counts, next_action_signal: { metric: 'filler_rate' } }, context);
-        assertStringIncludes(noCounts, unavailable);
-        assertEquals(noCounts.includes('Detected filler words (lower bound'), false);
-        assertEquals(noCounts.includes('You may mention filler words neutrally'), false);
+      const prompt = buildDeliverySignals(base, context);
+      assertStringIncludes(prompt, 'Words Per Minute (WPM): 171');
+      assertStringIncludes(prompt, 'Pause rhythm: 10% measured silence; 1 extended pauses; longest 2s.');
+      assertStringIncludes(prompt, 'Detected filler rate (lower bound, fillers/min): 7.50');
+      assertStringIncludes(prompt, 'never make filler words the next step or a target');
+      assertStringIncludes(prompt, 'not a speaking-clarity assessment');
+      assertEquals(prompt.includes('82'), false);
+      const legacy = { total: { count: 3 }, um: { count: 9 } };
+      const legacyPrompt = (filler_words: unknown, filler_counts: unknown = null) =>
+        buildDeliverySignals({ ...base, duration: 60, filler_words, filler_counts }, context);
+      const rateLabel = 'Detected filler rate (lower bound, fillers/min): ';
+      assertStringIncludes(legacyPrompt(legacy), rateLabel + '3.00');
+      assertStringIncludes(legacyPrompt({ um: { count: 2 }, uh: { count: 1 } }), rateLabel + '3.00');
+      assertStringIncludes(legacyPrompt({ total: { count: 'bad' }, um: { count: 2 } }), rateLabel + '2.00');
+      assertStringIncludes(legacyPrompt(legacy, { um: 1 }), rateLabel + '1.00');
+      for (const filler_words of [null, [], {}, { um: 2 }, { um: { count: 2 }, uh: { count: '1' } },
+        { um: { count: 5 }, uh: { count: -2 } }, { um: { count: 2.5 }, uh: { count: 0.5 } },
+        { um: { count: 2_147_483_648 } }, { um: { count: 2_147_483_647 }, uh: { count: 1 } },
+        ...[0, -1, 1.5, 2_147_483_648].map(count => ({ total: { count }, um: { count: 3 } }))]) {
+        assertStringIncludes(legacyPrompt(filler_words), 'Filler measurements are unavailable for this take');
+      }
+      for (const current of [{}, { um: 0 }, { um: '1' }, { um: 1_000_001 }]) {
+        assertStringIncludes(legacyPrompt(legacy, current), 'Filler measurements are unavailable for this take');
+      }
+      for (const counts of [null, {}, { um: 0 }, { um: 1_000_001 }, { unknown: 2 }, { um: '2' }, { um: 2, uh: -1 }]) {
+        const unavailable = buildDeliverySignals({ ...base, filler_counts: counts, pause_metrics: { totalPauses: 7 }, wpm: 0 }, context);
+        assertStringIncludes(unavailable, 'Filler measurements are unavailable for this take');
+        assertStringIncludes(unavailable, 'Pause rhythm: unavailable');
+        assertStringIncludes(unavailable, 'Words Per Minute (WPM): unavailable');
+        assertEquals(unavailable.includes('You may mention filler words neutrally'), false);
       }
     }
-    // An empty current map is authoritative; don't fill it with detections from an older field.
-    const emptyWithLegacy = buildDeliverySignals({ ...base, filler_counts: {}, filler_words: { um: 2 } }, { kind: 'none' });
-    assertStringIncludes(emptyWithLegacy, unavailable);
-    assertEquals(emptyWithLegacy.includes('{"um":2}'), false);
-    const legacy = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: 2 } }, { kind: 'none' });
-    assertStringIncludes(legacy, 'Detected filler words (lower bound; some may be missed): {"um":2}');
-    const nestedLegacy = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: { count: 2 } } }, { kind: 'none' });
-    assertStringIncludes(nestedLegacy, 'Detected filler words (lower bound; some may be missed): {"um":{"count":2}}');
-    const legacyZero = buildDeliverySignals({ ...base, filler_counts: null, filler_words: { um: { count: 0 } } }, { kind: 'none' });
-    assertStringIncludes(legacyZero, unavailable);
+  });
+
+  await t.step('current saved pace action informs coaching only when corroborated; no arbitrary stored data is forwarded', async () => {
+    const fast = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 171,
+      comparator: 'above_target', templateVersion: 'rec_v1' };
+    const base = { transcript: 'We launch on Monday because the support rota is finally covered.', wpm: 171,
+      total_words: 118, duration: 48, filler_counts: { um: 4 }, pause_metrics: null };
+    resetProvider();
+    assertEquals((await handler(request(), mockSupabase({ session: savedSession({ ...base, next_action_signal: fast }) }).create)).status, 200);
+    assertStringIncludes(lastPrompt, 'Verified current practice action: slow the pace');
+    assertEquals(lastPrompt.includes(JSON.stringify(fast)), false);
+    for (const action of [{ ...fast, value: 170 }, { ...fast, reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate' },
+        { ...fast, copy: 'NOT_FOR_PROVIDER' }, { ...fast, templateVersion: 'unknown' }, { ...fast, comparator: 'below_target' }]) {
+      resetProvider();
+      assertEquals((await handler(request(), mockSupabase({ session: savedSession({ ...base, next_action_signal: action }) }).create)).status, 200);
+      assertEquals(lastPrompt.includes('Verified current practice action:'), false);
+      assertEquals(lastPrompt.includes('NOT_FOR_PROVIDER'), false);
+    }
   });
 
   await t.step('coaching a user ALREADY received stays readable after the budget lands', async () => {
@@ -2345,7 +2337,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       const long = field === 'what_worked'
         ? 'You clearly identified the problem in your opening and then proposed a direct, practical solution to it in under twenty seconds'
         : 'Replace tentative phrasing and filler words with one strong, dated commitment that your audience can actually act on before the next review';
-      geminiText = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: field === 'what_worked' ? long : 'Clear opening.', what_to_try_next: field === 'what_to_try_next' ? long : 'Pause first.' });
+      geminiText = JSON.stringify({ what_worked: field === 'what_worked' ? long : 'Clear opening.', what_to_try_next: field === 'what_to_try_next' ? long : 'Pause first.' });
       const response = await handler(request(), mockSupabase({ session: savedSession() }).create);
       assertEquals(response.status, 200);
       assertEquals((await response.json() as { suggestions: Record<string, string> }).suggestions[field], long);
@@ -2384,8 +2376,8 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       clarity_score: 88,
       total_words: 16,
       duration: 8,
-      pause_metrics: { extendedPauses: 2 },
-      filler_words: { um: { count: 3 } },
+      pause_metrics: { silencePercentage: 12, transitionPauses: 1, extendedPauses: 2, longestPause: 1.5 },
+      filler_counts: { um: 3 },
     };
     const mock = mockSupabase({ session: savedSession(fabricated) });
     assertEquals((await handler(request(), mock.create)).status, 200);
@@ -2411,11 +2403,12 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     // 3. The expected prompt is built INDEPENDENTLY from the contract — this test's own substitution over
     //    `contract.promptTemplate`, with the fabricated transcript and a metrics block assembled here —
     //    and compared for EQUALITY. Reordering it, or appending an instruction, changes the string.
-    // #1258 (PM 5952231855): the Open Mic input contract — the two direct delivery signals, nothing derived.
+    // PO three-signal contract: independent literal for each measured quantity and unit.
     const expectedMetrics = `
       Delivery signals:
-      - Words Per Minute (WPM): ${fabricated.wpm}
-      - Detected filler words (lower bound; some may be missed): ${JSON.stringify(fabricated.filler_words)}
+      - Words Per Minute (WPM): 132
+      - Pause rhythm: 12% measured silence; 2 extended pauses; longest 1.5s.
+      - Detected filler rate (lower bound, fillers/min): 22.50
       Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").
     `;
     const expectedPrompt = coachingContract.promptTemplate.replace(
@@ -2469,11 +2462,9 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     // contract and then reject its obedient answer against another — a 502 we cause ourselves.
     const schema = (config as { responseSchema?: { properties?: Record<string, unknown>; required?: string[] } }).responseSchema;
     const schemaKeys = Object.keys(schema?.properties ?? {}).sort();
-    assertEquals(schemaKeys, ['version', 'what_to_try_next', 'what_worked']);
-    // Key sets agreeing is not enough (Codex finding). A bare STRING `version` lets the model return any
-    // version the schema calls valid and parseSuggestions then rejects — a 502 we asked for ourselves. The
-    // values the schema PERMITS must be the values the parser ACCEPTS.
-    assertEquals((schema?.properties?.version as { enum?: string[] } | undefined)?.enum, ['gemini_coaching_v1']);
+    assertEquals(schemaKeys, ['what_to_try_next', 'what_worked']);
+    // Contract/provenance is stamped by the server, not emitted by a model.
+    assertEquals(schema?.properties?.version, undefined);
 
     // The schema carries the operational CHARACTER ceiling for the two coaching fields — the one size rule the server
     // also enforces (PO 2026-10-02). It must be GENEROUS: far above any phrase near the word target.
@@ -2493,7 +2484,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       assertEquals(fieldSchema?.minLength, 1, `${field} must reject an empty string upstream`);
       assertEquals(fieldSchema?.pattern, '.*\\S.*', `${field} must reject whitespace-only strings upstream`);
     }
-    assertEquals((schema?.required ?? []).slice().sort(), ['version', 'what_to_try_next', 'what_worked']);
+    assertEquals((schema?.required ?? []).slice().sort(), ['what_to_try_next', 'what_worked']);
     // And the exported constant is the one actually sent, not a second copy that can drift from it.
     assertEquals(config, GEMINI_GENERATION_CONFIG);
   });
@@ -2512,7 +2503,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
 
   await t.step('the prompt exemplar obeys the same word target it asks Gemini to follow', () => {
     const built = buildCoachingPrompt('fabricated transcript', 'fabricated metrics');
-    const exemplarMatch = /\{\s*"version": "gemini_coaching_v1",\s*"what_worked": "([^"]+)",\s*"what_to_try_next": "([^"]+)"\s*\}/.exec(built);
+    const exemplarMatch = /\{\s*"what_worked": "([^"]+)",\s*"what_to_try_next": "([^"]+)"\s*\}/.exec(built);
     assertEquals(exemplarMatch !== null, true, 'the exact two-field response exemplar must remain present');
     const [, whatWorked, whatToTryNext] = exemplarMatch!;
     assertEquals(countWords(whatWorked) <= COACHING_WORD_TARGET.what_worked, true);
@@ -2537,10 +2528,10 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
 
   await t.step('#1258 the prompt reads the SAVED filler counts; the stripped legacy field is only a fallback', async () => {
     resetProvider();
-    const mock = mockSupabase({ session: savedSession({ filler_words: null, filler_counts: { um: 4, uh: 3, you_know: 1 } }) });
+    const mock = mockSupabase({ session: savedSession({ duration: 60, filler_words: null, filler_counts: { um: 4, uh: 3, you_know: 1 } }) });
     assertEquals((await handler(request(), mock.create)).status, 200);
-    assertStringIncludes(lastPrompt, '- Detected filler words (lower bound; some may be missed): {"um":4,"uh":3,"you_know":1}');
-    assertEquals(lastPrompt.includes('- Detected filler words (lower bound; some may be missed): N/A'), false);
+    assertStringIncludes(lastPrompt, '- Detected filler rate (lower bound, fillers/min): 8.00');
+    assertEquals(lastPrompt.includes('Filler measurements are unavailable for this take.'), false);
   });
 
   await t.step('Nat F1: a PARTLY made point reaches the coach as partly made, never as detected (coverage = partial)', async () => {
@@ -2633,7 +2624,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   // The matcher cannot know a point was missed, so such a phrase must never reach the saved or returned coaching.
   const OMISSION_NEXT = 'You never mentioned the pilot plan; open with it next time.';
   const CLEAN_WELL = 'Naming scattered tools first made the problem concrete.';
-  const omissionAnswer = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: CLEAN_WELL, what_to_try_next: OMISSION_NEXT });
+  const omissionAnswer = JSON.stringify({ what_worked: CLEAN_WELL, what_to_try_next: OMISSION_NEXT });
 
   await t.step('J3.b omission guard: a fresh Focus answer claiming a point was missed is never saved or returned; only that phrase is replaced, with no extra provider attempt', async () => {
     resetProvider();
@@ -2673,7 +2664,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   await t.step('J3.b omission guard (live run 46544653921): forward-looking metric advice with a HYPHENATED participle is saved and shown verbatim', async () => {
     resetProvider();
     const METRIC_NEXT = 'Next time, name the missed-deadline measures.';
-    geminiText = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: CLEAN_WELL, what_to_try_next: METRIC_NEXT });
+    geminiText = JSON.stringify({ what_worked: CLEAN_WELL, what_to_try_next: METRIC_NEXT });
     const withMetricPoint = {
       ...FOCUS,
       points: [...FOCUS.points, { id: 'p4', label: 'Measure missed deadlines and time spent on status requests.', sort_order: 3 }],
@@ -3010,7 +3001,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   await t.step('#1538 CASUALTY: a Focus take with a cached GENERIC v1 pair regenerates once from the saved results and persists focus_v1', async () => {
     for (const session of [focusSession({ ai_suggestions: suggestionA }), legacySession({ ai_suggestions: suggestionA })]) {
       resetProvider();
-      geminiText = JSON.stringify(suggestionB);
+      geminiText = modelPhrases(suggestionB);
       const mock = mockSupabase({ session, focus: FOCUS });
       const res = await handler(request({ sessionId: 'session-a', accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
       assertEquals(res.status, 200);
@@ -3027,7 +3018,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
 
   await t.step('#1538 CASUALTY: after the repair, a reload replays the persisted focus_v1 pair unchanged — zero provider', async () => {
     resetProvider();
-    geminiText = JSON.stringify(suggestionB);
+    geminiText = modelPhrases(suggestionB);
     const first = mockSupabase({ session: focusSession({ ai_suggestions: suggestionA }), focus: FOCUS });
     const repaired = (await (await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), first.create)).json()).suggestions;
     resetProvider();
@@ -3059,7 +3050,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
 
   await t.step('#1538 CASUALTY (skew): a legacy request on a Focus take gets a v1-labelled copy of the fresh pair; the stored pair stays focus_v1', async () => {
     resetProvider();
-    geminiText = JSON.stringify(suggestionB);
+    geminiText = modelPhrases(suggestionB);
     const mock = mockSupabase({ session: focusSession(), focus: FOCUS });
     const res = await handler(request({ sessionId: 'session-a' }), mock.create);
     assertEquals(res.status, 200);
@@ -3085,7 +3076,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
 
   await t.step('#1538 CONTROL (skew): a capable request gets exactly the stored focus_v1 pair, fresh and cached', async () => {
     resetProvider();
-    geminiText = JSON.stringify(suggestionB);
+    geminiText = modelPhrases(suggestionB);
     const fresh = mockSupabase({ session: focusSession(), focus: FOCUS });
     const f = (await (await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), fresh.create)).json()).suggestions;
     assertEquals(f.version, 'gemini_coaching_focus_v1');
@@ -3309,7 +3300,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
       }
       clock.mono += answer.ms;
       if (answer.kind === 'status') return new Response('upstream unavailable', { status: answer.status });
-      return new Response(JSON.stringify({ modelVersion: SERVED_MODEL, candidates: [{ content: { parts: [{ text: JSON.stringify(PAIR) }] } }] }),
+      return new Response(JSON.stringify({ modelVersion: SERVED_MODEL, candidates: [{ content: { parts: [{ text: modelPhrases(PAIR) }] } }] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } });
     }) as typeof fetch;
 
@@ -3564,8 +3555,8 @@ Deno.test('PO 11-29 + review of #2011: only a TERMINAL 503 for the exact served 
 /**
  * Adapter refactor (PO 2026-11-29: "Prove byte-identical Gemini request bodies and unchanged model selection, retries, telemetry,
  * and persistence for coaching"). Each scenario's exact outbound wire, response status, response body (diagnostics = telemetry
- * fields) and persisted row are compared with the golden captured from the code BEFORE the refactor. Volatile values (ids,
- * durations, timestamps) are dropped; everything else must be identical.
+ * fields) and persisted row are compared with the golden. The three-signal product change deliberately updates the prompt
+ * and response schema; all other fields remain pinned. Volatile values (ids, durations, timestamps) are dropped.
  */
 const VOLATILE = /(^request_id$|^attempt_id$|operation_id$|_ms$|_at$|duration)/;
 const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable)
@@ -3624,7 +3615,7 @@ async function coachingWireScenarios(fallback?: Parameters<typeof handler>[6]) {
   const gemErr = (status: string, reason?: string) => JSON.stringify({ error: { code: 1, status, message: 'echo SECRET',
     details: reason ? [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason }] : [] } });
   await run('open_mic_ok', () => {
-    geminiExtra = { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(suggestionA) }] } }],
+    geminiExtra = { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: modelPhrases(suggestionA) }] } }],
       usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30, thoughtsTokenCount: 5, totalTokenCount: 155 } };
   }, { session: savedSession() }, { sessionId: 'session-a', product: 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT });
   await run('focus_ok', () => {}, { session: focusSession(), focus: GOLDEN_FOCUS }, { sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT });
@@ -3646,7 +3637,7 @@ async function coachingWireScenarios(fallback?: Parameters<typeof handler>[6]) {
   }, { session: savedSession() }, { sessionId: 'session-a' }, 'gemini-4-hydrogen');
   return out;
 }
-Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-identical to the pre-refactor golden', async () => {
+Deno.test('coaching wire, telemetry and persistence match the reviewed three-signal golden', async () => {
   // The quota day is read by the handler during the scenarios; bound it by the UTC dates read just before and just after,
   // so a run that crosses 00:00 UTC still accepts exactly the dates the handler could have read.
   const utcDay = () => new Date().toISOString().slice(0, 10);
@@ -3656,7 +3647,7 @@ Deno.test('adapter refactor: coaching wire, telemetry and persistence are byte-i
     const dayBefore = utcDay();
     const actual = JSON.parse(JSON.stringify(await coachingWireScenarios(fallback)));
     const dayAfter = utcDay();
-    // Regenerate only deliberately, from reviewed pre-change code: deno test --allow-all index.test.ts -- --write-golden
+    // Regenerate only for an intentional, reviewed wire-contract change using the mocked scenarios.
     if (Deno.args.includes('--write-golden')) {
       await Deno.writeTextFile(new URL('./__golden__/coaching-wire.json', import.meta.url), `${JSON.stringify(actual, null, 2)}\n`);
       return;
@@ -3748,7 +3739,7 @@ Deno.test('adapter refactor: one provider and model per coaching request — eve
 });
 
 Deno.test('PR 2 review evidence: an authorized synthetic run records the model\'s own pair; nobody else does; it never changes the answer', async (t) => {
-  const OMISSION = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Naming scattered tools first made the problem concrete.',
+  const OMISSION = JSON.stringify({ what_worked: 'Naming scattered tools first made the problem concrete.',
     what_to_try_next: 'You never mentioned the pilot plan; open with it next time.' });
   const sha = async (pair: { what_worked: string; what_to_try_next: string }) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
     new TextEncoder().encode(JSON.stringify({ what_worked: pair.what_worked, what_to_try_next: pair.what_to_try_next }))))]
@@ -3872,7 +3863,7 @@ Deno.test('PO 2026-11-29 Claude: pin beats automatic selection, every attempt is
   const GRANT = '7a1c2e3d-4b5f-4a6b-8c7d-9e0f1a2b3c4d';
   // Sam on #2018: only an owner whose server-issued claim names an authorized run AND its grant reaches the pin.
   const AUTHORIZED = { canary: true, rwt_evidence_run: '46282594793-1', rwt_claude_grant: GRANT, rwt_claude_journey: 'J3.b' };
-  const CLAUDE_ANSWER = JSON.stringify({ version: 'gemini_coaching_v1', what_worked: 'Opening with the risk made the decision concrete.',
+  const CLAUDE_ANSWER = JSON.stringify({ what_worked: 'Opening with the risk made the decision concrete.',
     what_to_try_next: 'Name the weekend owner before you close.' });
   type Scripted = { status: number; body?: unknown; requestId?: string; retryAfter?: string };
   const run = async (opts: {
@@ -4154,7 +4145,7 @@ async function fallbackRun(opts: {
         return new Response(JSON.stringify(s.body ?? { type: 'error', error: { type: s.status === 529 ? 'overloaded_error' : 'api_error', message: 'x' } }),
           { status: s.status, headers: { 'request-id': `req_${anthropicBodies.length}` } });
       }
-      return Response.json(s.body ?? { model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(suggestionB) }],
+      return Response.json(s.body ?? { model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: modelPhrases(suggestionB) }],
         usage: { input_tokens: 1500, output_tokens: 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
       { headers: { 'request-id': `req_${anthropicBodies.length}` } });
     }
@@ -4191,7 +4182,7 @@ async function fallbackRun(opts: {
       }
       const version = s.version === undefined ? model : s.version;
       return Response.json(s.body ?? { ...(version === null ? {} : { modelVersion: version }),
-        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(suggestionA) }] } }] });
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: modelPhrases(suggestionA) }] } }] });
     }
     return savedFetch(url, init);
   };
@@ -4274,11 +4265,11 @@ async function fallbackRun(opts: {
   }
 }
 
-Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s hang reaches Claude in the SAME request, saved as Claude', async (t) => {
+Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or hang reaches Claude in the SAME request, saved as Claude', async (t) => {
   for (const [label, step, moveReason] of [
     ['503', { status: 503 }, 'provider_http_5xx'],
     ['429', { status: 429 }, 'provider_429'],
-    ['15 s hang', { hang: true }, 'provider_timeout'],
+    ['8 s hang', { hang: true }, 'provider_timeout'],
   ] as const) {
     await t.step(label, async () => {
       const r = await fallbackRun({ gemini: [step] });
@@ -4287,8 +4278,10 @@ Deno.test('PO 2026-12-04 fallback: in Auto a selected-Gemini 503, 429 or 15 s ha
       // One try on the selected Gemini, then Claude — reserved against the monthly cap BEFORE it is sent, settled after.
       assertEquals(r.calls, [`gemini:${INCUMBENT}:${geminiOutcome}`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
       assertEquals(r.sleeps, [], 'a move is to a DIFFERENT model: no backoff before it');
-      assertEquals(r.timeouts, [15_000, 15_000], 'the selected Gemini is cut at 15 s and Claude gets its full 15 s');
-      assertEquals(r.elapsed, 'hang' in step ? 15_000 : 0);
+      // PO 2026-12-21 (Option A): the selected Gemini is cut at 8 s, so a hung Gemini costs the user 8 s, not 15 s.
+      assertEquals(r.timeouts, [AUTO_SELECTED_GEMINI_CAP_MS, 15_000], 'the selected Gemini is cut at 8 s and Claude gets its full 15 s');
+      assertEquals(AUTO_SELECTED_GEMINI_CAP_MS, 8_000);
+      assertEquals(r.elapsed, 'hang' in step ? 8_000 : 0);
       // Every answer records the model that answered.
       assertEquals([r.saved?.p_provider, r.saved?.p_model], ['anthropic_claude', SONNET]);
       assertEquals([r.d.provider, r.d.observed_model, r.d.fallback_mode, r.d.fallback_path, r.d.fallback_moved, r.d.fallback_claude, r.d.fallback_override],
@@ -4342,7 +4335,7 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
       ['google_gemini', HYDROGEN, 'selected_gemini>claude>other_gemini', 'reserved', 'none']);
     assertEquals(r.rpc('settle_coaching_fallback_spend_v1')[0].p_cause, 'overloaded');
     assertEquals(r.rpc('set_coaching_fallback_override_v1').length, 0, 'only a Claude ANSWER starts the override');
-    assertEquals(r.timeouts, [15_000, 15_000, 15_000]);
+    assertEquals(r.timeouts, [8_000, 15_000, 15_000], 'only the selected Gemini is cut at 8 s; the later Gemini keeps the shared 15 s cap');
   });
   await t.step('an Anthropic spend-limit 429 (never retried on Claude) still moves on to the free Gemini', async () => {
     const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], state: ranked,
@@ -4379,7 +4372,7 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
     assertEquals([gemini.status, gemini.d.reason, gemini.mock.state.updated], [502, 'missing_model_version', null]);
     assertEquals(gemini.calls.at(-1), `gemini:${HYDROGEN}:200`);
     const claude = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], state: ranked, claude: [{ status: 200, body: { model: 'claude-haiku-5-5',
-      stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(suggestionB) }], usage: { input_tokens: 10, output_tokens: 10 } } }] });
+      stop_reason: 'end_turn', content: [{ type: 'text', text: modelPhrases(suggestionB) }], usage: { input_tokens: 10, output_tokens: 10 } } }] });
     // PO 2026-12-18 policy: Claude's refused answer is a Claude failure, so the lower Gemini is asked; Claude's answer is never saved.
     assertEquals(claude.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:200`, 'settle', `gemini:${HYDROGEN}:200`]);
     assertEquals([claude.status, claude.saved?.p_provider, claude.saved?.p_model], [200, 'google_gemini', HYDROGEN]);
@@ -4393,7 +4386,7 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
     const lastOrder = { enabled: () => true, plan: () => ({ ...FALLBACK_PLAN, order: ['selected_gemini', 'other_gemini', 'claude'] as const }) };
     const r = await fallbackRun({ gemini: [{ hang: true }, { hang: true }], state: ranked, fallback: lastOrder });
     assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, `gemini:${HYDROGEN}:hang`]);
-    assertEquals([r.status, r.d.fallback_claude, r.anthropicBodies.length, r.elapsed], [502, 'no_time', 0, 30_000]);
+    assertEquals([r.status, r.d.fallback_claude, r.anthropicBodies.length, r.elapsed], [502, 'no_time', 0, 23_000]);
     // Control: with time left, the same order reaches Claude third.
     const ok = await fallbackRun({ gemini: [{ status: 503 }, { status: 503 }], state: ranked, fallback: lastOrder });
     assertEquals(ok.calls, [`gemini:${INCUMBENT}:503`, `gemini:${HYDROGEN}:503`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
@@ -4877,7 +4870,7 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
 const J3A_USAGE = { promptTokenCount: 1159, candidatesTokenCount: 79, thoughtsTokenCount: 341, totalTokenCount: 1579 };
 const j3aAnswer = (parts: unknown[]) => ({ status: 200, body: { modelVersion: HYDROGEN, usageMetadata: J3A_USAGE,
   candidates: [{ finishReason: 'STOP', content: { role: 'model', parts } }] } });
-const PAIR_JSON = JSON.stringify(suggestionA);
+const PAIR_JSON = modelPhrases(suggestionA);
 const CUT = PAIR_JSON.indexOf('Move the');
 
 Deno.test('J3.a: a valid Focus answer Gemini sends in more than one part is the answer, not a 502 (no Claude call, fallback unchanged)', async (t) => {
@@ -4942,30 +4935,30 @@ const R8_FOCUS_RESULTS = {
 } as const;
 type R8Metric = 'wpm' | 'filler_rate' | 'none';
 type R8Case = { product: 'open_mic' | 'focus_points'; metric: R8Metric };
+type R8Approved = { transcript?: string; wpm?: number; fillerCount?: number; silence?: number; duration?: number; label0?: string };
 
 /**
  * One take's stored evidence. `approved` is what 1A lets a request carry, and is the same in every variant of a case;
  * `noise` fills every other column, id and request field the function can see. Variant B's noise is made of canaries:
  * values that must never appear in any byte that leaves.
  */
-function r8Take(c: R8Case, noise: 'a' | 'b', approved: { transcript?: string; wpm?: number; label0?: string } = {}) {
+function r8Take(c: R8Case, noise: 'a' | 'b', approved: R8Approved = {}) {
   const b = noise === 'b';
   const transcript = approved.transcript ?? R8_TRANSCRIPT;
   const wpm = approved.wpm ?? 141;
-  const fillers = { um: { count: 3 }, like: { count: 1 } };
-  // In Focus only the one measurement the take's next action is about is approved; the other one is noise here.
-  const wpmApproved = c.product === 'open_mic' || c.metric === 'wpm';
-  const fillersApproved = c.product === 'open_mic' || c.metric === 'filler_rate';
+  const fillers = { um: approved.fillerCount ?? 3, like: 1 };
+  // Both modes receive the same three measurements; malformed next-action objects and unrelated fields remain noise.
+  const pause = { silencePercentage: approved.silence ?? 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2.1 };
   const session = {
     transcript,
     transcript_state: 'available',
-    wpm: wpmApproved ? wpm : b ? 7_310_429 : 96,
-    filler_counts: fillersApproved ? fillers : b ? { R8CANARYFILLER: { count: 6_120_377 } } : { so: { count: 2 } },
-    // Not coaching signals (#1258): composite score, raw pauses, totals and the legacy filler field all stay home.
-    duration: b ? 8_264_119 : 61,
+    wpm,
+    filler_counts: fillers,
+    // Duration is used only to derive the filler rate; the raw total, composite and legacy metrics stay home.
+    duration: approved.duration ?? 60,
     total_words: b ? 9_173_351 : 143,
     clarity_score: b ? 6_401_723 : 74,
-    pause_metrics: b ? { extendedPauses: 5_550_123, longestPauseMs: 4_440_127, note: 'R8CANARYPAUSE' } : { extendedPauses: 1, longestPauseMs: 2100 },
+    pause_metrics: { ...pause, ...(b ? { longestPauseMs: 4_440_127, note: 'R8CANARYPAUSE' } : { note: 'unused' }) },
     filler_words: b ? { R8CANARYLEGACY: { count: 3_330_119 } } : { um: { count: 9 } },
     ai_suggestions: null,
     product: c.product,
@@ -5002,15 +4995,13 @@ const R8_CANARIES = ['R8CANARY', '7310429', '6120377', '8264119', '9173351', '64
   '7000000', '7000011', 'cafe0b8a', 'deadbeef', 'facade00', 'feedface'];
 
 /** The prompt built from the approved inputs ONLY: nothing else is given to the reviewed builders. */
-function r8ExpectedPrompt(c: R8Case, approved: { transcript?: string; wpm?: number; label0?: string } = {}) {
+function r8ExpectedPrompt(c: R8Case, approved: R8Approved = {}) {
   const transcript = approved.transcript ?? R8_TRANSCRIPT;
   const sent = transcript.length > 8000 ? `${transcript.slice(0, 8000)}\n\n[Transcript truncated for coaching request length.]` : transcript;
   const wpm = approved.wpm ?? 141;
-  const fillers = { um: { count: 3 }, like: { count: 1 } };
-  const measurements = c.product === 'open_mic' ? { wpm, filler_counts: fillers }
-    : c.metric === 'wpm' ? { wpm, next_action_signal: { metric: 'wpm' } }
-    : c.metric === 'filler_rate' ? { filler_counts: fillers, next_action_signal: { metric: 'filler_rate' } }
-    : { next_action_signal: { metric: 'point_coverage' } };
+  const measurements = { transcript, wpm, duration: approved.duration ?? 60,
+    filler_counts: { um: approved.fillerCount ?? 3, like: 1 },
+    pause_metrics: { silencePercentage: approved.silence ?? 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2.1 } };
   const context: Parameters<typeof buildFocusCoachingText>[0] = c.product === 'open_mic' ? { kind: 'none' } : {
     kind: 'focus', topic: R8_FOCUS_RESULTS.topic,
     points: R8_FOCUS_RESULTS.points.map((point, i) => ({ label: i === 0 && approved.label0 ? approved.label0 : point.label,
@@ -5074,8 +5065,14 @@ Deno.test('R8 (#2172) 1A: with coaching consent, each provider request is exactl
           'no audio or audio part in any request');
 
         // And the comparison is not blind: each approved input does reach the request.
-        const changed = await run('a', c.product === 'open_mic' ? { wpm: 157 } : { label0: 'Updates vanish between tools.' });
-        assertNotEquals(changed.wire[0].body, a.wire[0].body, 'an approved measurement or point is sent');
+        for (const approved of [{ wpm: 157 }, { fillerCount: 5 }, { silence: 15 }, { duration: 90 }]) {
+          const changed = await run('a', approved);
+          assertNotEquals(changed.wire[0].body, a.wire[0].body, 'each approved measured signal changes the wire');
+        }
+        if (c.product === 'focus_points') {
+          const changed = await run('a', { label0: 'Updates vanish between tools.' });
+          assertNotEquals(changed.wire[0].body, a.wire[0].body, 'the saved Focus point is sent');
+        }
         const retold = await run('a', { transcript: 'We keep the launch on Friday.' });
         assertNotEquals(retold.wire[0].body, a.wire[0].body, 'the transcript is sent');
       });

@@ -437,12 +437,12 @@ describe('J1.b evaluation packet (PO 2026-11-29: "i need the same data for j1.b"
         expect(capture).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
         // Bounded read before; the base packet (input and output) written right after, before any advisory evaluation.
         expect(spec.lastIndexOf('await readTakeTranscript(admin as never, persistedId, capturedUid);', capture)).toBeGreaterThan(spec.indexOf('openMicCoachingRenderedRow(receipt, {'));
-        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');", capture)).toBeGreaterThan(capture);
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);", capture)).toBeGreaterThan(capture);
         expect(spec).not.toContain(".select('transcript').eq('id', persistedId)");
         const stepAt = spec.indexOf("await steps.step('coaching review packet'");
         expect(stepAt).toBeGreaterThan(spec.indexOf("await steps.step('harness parity counts'"));
         const step = spec.slice(stepAt, spec.indexOf('}, 5_000);', stepAt));
-        expect(step).toContain("writeOpenMicReview(openMicReviewRubric, review, 'judged');");
+        expect(step).toContain("writeOpenMicReview(openMicReviewRubric, review, 'judged', aliveReceipt(receipt, alive).meta);");
         expect(step).not.toContain('receipt.row(');
         const writer = spec.slice(spec.indexOf('function writeOpenMicReview('), spec.indexOf('\n}\n', spec.indexOf('function writeOpenMicReview(')));
         expect(writer).toContain("stage === 'judged' ? openMicAdvisoryRows(rubric, review, [], null, 'lexical_only') : []");
@@ -491,6 +491,28 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         // No provider answer at all: no digest in the diagnostic.
         expect((await readReviewEvidence(admin() as never, take({ provenance: prov({ preGuardSha256: null }) }) as never)).providerAnswered).toBe(false);
         expect(ev.promptInputs?.transcript).toBe(row.transcript);
+    });
+    it('the review reader independently recognizes the aligned three-signal prompt, but rejects changed delivery evidence', async () => {
+        const fast = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 171,
+            comparator: 'above_target', templateVersion: 'rec_v1' };
+        const alignedRow = { ...row, duration: 60, wpm: 171, total_words: 123, next_action_signal: fast,
+            pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
+        const alignedDigest = recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
+            metrics: { wpm: alignedRow.wpm, duration: alignedRow.duration, filler_counts: row.filler_counts, filler_words: null,
+                pace_action_words_verified: true, pause_metrics: alignedRow.pause_metrics, next_action_signal: fast },
+            promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never, 'aligned');
+        expect(alignedDigest).toMatch(/^[0-9a-f]{64}$/);
+        expect(alignedDigest).not.toBe(digest);
+        const bound = take({ provenance: prov({ promptSha256: alignedDigest }) });
+        const verified = await readReviewEvidence(admin({ session: alignedRow }) as never, bound as never);
+        expect(verified).toMatchObject({ promptInputsStatus: 'exact', recomputedPromptSha256: alignedDigest });
+        expect(verified.promptInputs?.metrics).toMatchObject({ duration: 60, pause_metrics: alignedRow.pause_metrics, wpm: 171, pace_action_words_verified: true });
+        expect(verified.promptInputs?.metrics).not.toHaveProperty('total_words');
+        expect((await readReviewEvidence(admin({ session: { ...alignedRow, next_action_signal: null } }) as never, bound as never)).promptInputsStatus).toBe('unverified');
+        expect((await readReviewEvidence(admin({ session: { ...alignedRow, total_words: 2 } }) as never, bound as never)).promptInputsStatus).toBe('unverified');
+        const changed = await readReviewEvidence(admin({ session: { ...alignedRow, pause_metrics: { ...alignedRow.pause_metrics, silencePercentage: 24 } } }) as never, bound as never);
+        expect(changed.promptInputsStatus).toBe('unverified');
+        expect((await readReviewEvidence(admin({ session: alignedRow }) as never, take({ provenance: prov({ promptSha256: '0'.repeat(64) }) }) as never)).promptInputsStatus).toBe('unverified');
     });
     it('controls: tampered inputs are unverified; expired inputs say so; another request, a wrong digest, no run, an error or a stall never yield text', async () => {
         expect((await readReviewEvidence(admin({ session: { ...row, transcript: 'Something else entirely.' } }) as never, take() as never)).promptInputsStatus).toBe('unverified');
@@ -652,7 +674,7 @@ describe('review of #2015 (privacy): exact-text evidence only for a checksum-ver
         const noAnswer = journey.slice(journey.indexOf('if (!two && packet) {'), journey.indexOf('    if (!two) {'));
         expect(noAnswer).toContain('await recordNoAnswerPacket(packet, failedInput, () => readReviewEvidence(admin as never,');
         expect(noAnswer).not.toMatch(/packet\.record\(/);
-        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base');")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
+        expect(spec.indexOf("writeOpenMicReview(openMicReviewRubric, openMicReview, 'base', receipt.meta);")).toBeLessThan(spec.indexOf("review: await readReviewEvidence(admin as never, { userId: capturedUid"));
     });
 });
 

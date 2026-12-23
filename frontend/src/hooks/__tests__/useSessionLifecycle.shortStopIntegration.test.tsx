@@ -14,6 +14,16 @@ import { act, renderHook } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // --- controller leaf-dep mocks (so the REAL controller loads + runs in jsdom without real IO) ---
+// This suite does not run a Private engine. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
 vi.mock('@/lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ session: { id: 's' }, usageExceeded: false }),
@@ -151,8 +161,9 @@ describe('G5 INTEGRATED — page Stop under the minimum → real controller → 
         expect(completions('completed')).toHaveLength(0);
         expect(controller.pendingResolutionKind(), 'the take is an explicit unsettled discard').toBe('discard');
         const lockCalls = vi.mocked(store.getState().setEngineSelectionLock).mock.calls;
+        // Third value: no LEFT take's save is outstanding, so the hold is the discard's own Try again, not a finishing notice.
         expect(lockCalls[lockCalls.length - 1], 'the page is told to show Try again')
-            .toEqual([true, 'discard']);
+            .toEqual([true, 'discard', false]);
         expect(statusesShown().some((m) => /couldn't finish clearing it/i.test(m))).toBe(true);
         expect(statusesShown().some((m) => /Minimum 5s required/i.test(m)), 'no clean-discard message').toBe(false);
         expect(controller.getState()).toBe('READY');

@@ -1,21 +1,23 @@
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
-import { computeClarityRaw } from '@/utils/sessionAnalysis';
 import { PROGRESS_ELIGIBILITY, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 
-/** Delivery assessment v1. The persisted Progress formula and linked-repeat behavior are unchanged. */
+/** Three-signal delivery assessment. The persisted Progress formula and linked-repeat behavior are unchanged. */
 export const SESSION_IMPROVEMENT_WINDOW = 4;
-const METRICS = ['filler', 'clarity', 'pace', 'pause'] as const;
+const METRICS = ['filler', 'pace', 'pause'] as const;
 type DeliveryEvidence = Record<typeof METRICS[number], number>;
+type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null>;
+type SeparateTrend = { metric: 'pace' | 'pause'; before: number; after: number };
 export type SessionImprovement =
     | { status: 'unavailable' | 'baseline' }
+    | { status: 'partial'; trends: SeparateTrend[] }
     | { status: 'comparison'; before: number; after: number; percent: number; reference: DeliveryEvidence; current: DeliveryEvidence };
 
 export type ImprovementEvaluation = {
     session_id: string; user_id: string; eligible: boolean; cohort_key: string | null;
-    duration_seconds: number; word_count: number; clarity_raw: number | null;
-    filler_count: number | null; error_marker_count: number | null; wpm: number | null;
+    duration_seconds: number; word_count: number;
+    filler_count: number | null; wpm: number | null;
     previous_comparable_session_id: string | null; baseline_session_id: string | null;
 };
 export type ImprovementSession = {
@@ -29,45 +31,65 @@ const clamp = (n: number) => Math.max(0, Math.min(100, n));
 const inBand = (n: number, [lo, hi]: [number, number], tolerance: number) => clamp(100 * (1 - Math.max(lo - n, n - hi, 0) / tolerance));
 
 /** Use content-free measurements saved from the final transcript; never fetch transcript text or call AI. */
-export function assessDelivery(row: ImprovementEvaluation, session: ImprovementSession): DeliveryEvidence | null {
+function assessAvailableDelivery(row: ImprovementEvaluation, session: ImprovementSession): AvailableDeliveryEvidence | null {
     if (row.session_id !== session.id || row.user_id !== session.user_id || !row.eligible ||
         session.status !== 'completed' || !['open_mic', 'focus_points'].includes(session.product ?? '') ||
         !finiteIn(row.duration_seconds, PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS, Number.MAX_SAFE_INTEGER) ||
-        !integerIn(row.word_count, PROGRESS_ELIGIBILITY.MIN_WORD_COUNT, Number.MAX_SAFE_INTEGER) ||
-        !finiteIn(row.clarity_raw, 0, 100) || !integerIn(row.filler_count, 0, Number.MAX_SAFE_INTEGER) ||
-        !integerIn(row.error_marker_count, 0, row.word_count) || !finiteIn(row.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER) ||
-        !hasValidPauseEvidence(session.pause_metrics)) return null;
+        !integerIn(row.word_count, PROGRESS_ELIGIBILITY.MIN_WORD_COUNT, Number.MAX_SAFE_INTEGER)) return null;
 
-    const { silencePercentage, transitionPauses, extendedPauses, longestPause } = session.pause_metrics as Record<string, unknown>;
-    // Older rows may carry a zero-filled placeholder, not a measured pause snapshot.
-    if (!finiteIn(silencePercentage, 0, 100) || !integerIn(transitionPauses, 0, Number.MAX_SAFE_INTEGER) ||
-        !integerIn(extendedPauses, 0, Number.MAX_SAFE_INTEGER) || transitionPauses + extendedPauses <= 0 ||
-        !finiteIn(longestPause, Number.MIN_VALUE, row.duration_seconds)) return null;
-
+    let pause: number | null = null;
+    if (hasValidPauseEvidence(session.pause_metrics)) {
+        const { silencePercentage, transitionPauses, extendedPauses, longestPause } = session.pause_metrics as Record<string, unknown>;
+        // Older rows may carry a zero-filled placeholder rather than a measured snapshot.
+        if (finiteIn(silencePercentage, 0, 100) && integerIn(transitionPauses, 0, Number.MAX_SAFE_INTEGER) &&
+            integerIn(extendedPauses, 0, Number.MAX_SAFE_INTEGER) && transitionPauses + extendedPauses > 0 &&
+            finiteIn(longestPause, Number.MIN_VALUE, row.duration_seconds)) {
+            pause = inBand(silencePercentage, SILENCE_IDEAL, SILENCE_TOLERANCE);
+        }
+    }
     return {
-        filler: clamp(100 * (1 - (60 * row.filler_count / row.duration_seconds) / FILLER_RATE_ZERO_QUALITY)),
-        // The legacy total already penalizes filler and pace. Keep only its transcript-clarity
-        // component here, so the same filler or pace cannot influence the aggregate twice.
-        clarity: computeClarityRaw({ wordCount: row.word_count, errorCount: row.error_marker_count, fillerCount: 0, wpm: PACE_IDEAL[0] }),
-        pace: inBand(row.wpm, PACE_IDEAL, PACE_TOLERANCE),
-        pause: inBand(silencePercentage, SILENCE_IDEAL, SILENCE_TOLERANCE),
+        filler: integerIn(row.filler_count, 1, Number.MAX_SAFE_INTEGER)
+            ? clamp(100 * (1 - (60 * row.filler_count / row.duration_seconds) / FILLER_RATE_ZERO_QUALITY)) : null,
+        pace: finiteIn(row.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER) ? inBand(row.wpm, PACE_IDEAL, PACE_TOLERANCE) : null,
+        pause,
     };
+}
+
+const complete = (take: AvailableDeliveryEvidence): take is DeliveryEvidence => METRICS.every(key => finiteIn(take[key], 0, 100));
+
+/** The combined assessment requires every signal; partial evidence is never promoted to a full assessment. */
+export function assessDelivery(row: ImprovementEvaluation, session: ImprovementSession): DeliveryEvidence | null {
+    const take = assessAvailableDelivery(row, session);
+    return take && complete(take) ? take : null;
 }
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const round1 = (value: number) => Math.round(value * 10) / 10 || 0;
 
-export function calculateSessionImprovement(oldestFirst: readonly DeliveryEvidence[]): SessionImprovement {
-    if (!oldestFirst.length || oldestFirst.some(take => METRICS.some(key => !finiteIn(take[key], 0, 100)))) return unavailable;
-    if (oldestFirst.length === 1) return { status: 'baseline' };
+export function calculateSessionImprovement(oldestFirst: readonly AvailableDeliveryEvidence[]): SessionImprovement {
+    if (!oldestFirst.length || oldestFirst.some(take => METRICS.some(key => take[key] !== null && !finiteIn(take[key], 0, 100)))) return unavailable;
+    if (oldestFirst.length === 1) return complete(oldestFirst[0]) ? { status: 'baseline' } : unavailable;
     const prior = oldestFirst.slice(0, -1).slice(-SESSION_IMPROVEMENT_WINDOW);
     const latest = oldestFirst.slice(-SESSION_IMPROVEMENT_WINDOW);
-    const smooth = (takes: readonly DeliveryEvidence[]): DeliveryEvidence => ({
-        filler: mean(takes.map(take => take.filler)), clarity: mean(takes.map(take => take.clarity)),
-        pace: mean(takes.map(take => take.pace)), pause: mean(takes.map(take => take.pause)),
+    const smooth = (takes: readonly AvailableDeliveryEvidence[], key: typeof METRICS[number]): number | null => {
+        const values = takes.map(take => take[key]);
+        return values.every((value): value is number => finiteIn(value, 0, 100)) ? mean(values) : null;
+    };
+    const vector = (takes: readonly AvailableDeliveryEvidence[]): AvailableDeliveryEvidence => ({
+        filler: smooth(takes, 'filler'), pace: smooth(takes, 'pace'), pause: smooth(takes, 'pause'),
     });
-    const reference = smooth(prior);
-    const current = smooth(latest);
+    const reference = vector(prior);
+    const current = vector(latest);
+    if (!complete(reference) || !complete(current)) {
+        // Only compare like-for-like windows. Never skip an unmeasured value or invent a two-signal headline.
+        const trends: SeparateTrend[] = [];
+        for (const metric of ['pace', 'pause'] as const) {
+            const before = reference[metric];
+            const after = current[metric];
+            if (before !== null && after !== null) trends.push({ metric, before, after });
+        }
+        return trends.length ? { status: 'partial', trends } : unavailable;
+    }
     const before = mean(Object.values(reference));
     const after = mean(Object.values(current));
     // The denominator shown in the breakdown must not round to zero.
@@ -97,7 +119,7 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
     if (next && chain.some(row => row.session_id === next)) return unavailable;
     const rows = await ports.sessions(chain.map(row => row.session_id));
     if (!rows || rows.length !== chain.length) return unavailable;
-    const evidence: DeliveryEvidence[] = [];
+    const evidence: AvailableDeliveryEvidence[] = [];
     let current: { id: string; date: number; product: string | null } | null = null;
     for (const row of chain) {
         const matches = rows.filter(session => session.id === row.session_id);
@@ -106,7 +128,7 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
         const date = Date.parse(session.created_at ?? '');
         if (!Number.isFinite(date) || (current && (session.product !== current.product ||
             date > current.date || (date === current.date && session.id >= current.id)))) return unavailable;
-        const delivery = assessDelivery(row, session);
+        const delivery = assessAvailableDelivery(row, session);
         if (!delivery) return unavailable;
         evidence.push(delivery);
         current = { id: session.id, date, product: session.product };
@@ -119,7 +141,7 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
     return readSessionImprovement(sessionId, ownerId, {
         async evaluation(id) {
             const { data, error } = await supabase.from('session_progress_evaluations')
-                .select('session_id,user_id,eligible,cohort_key,duration_seconds,word_count,clarity_raw,filler_count,error_marker_count,wpm,previous_comparable_session_id,baseline_session_id')
+                .select('session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id')
                 .eq('user_id', ownerId).eq('session_id', id).eq('formula_version', PROGRESS_FORMULA_VERSION).maybeSingle();
             return error ? null : data as ImprovementEvaluation | null;
         },

@@ -15,15 +15,15 @@ const contract = {
   uncachedGenerationCapPerUtcDay: 10,
   wordTarget: { what_worked: 10, what_to_try_next: 10 },
   generationConfig: {
+    thinkingConfig: { thinkingLevel: 'low' },
     responseMimeType: 'application/json',
     responseSchema: {
       type: 'OBJECT',
       properties: {
-        version: { type: 'STRING', enum: ['gemini_coaching_v1'] },
         what_worked: { type: 'STRING', minLength: 1, maxLength: 240, pattern: '.*\\S.*' },
         what_to_try_next: { type: 'STRING', minLength: 1, maxLength: 240, pattern: '.*\\S.*' },
       },
-      required: ['version', 'what_worked', 'what_to_try_next'],
+      required: ['what_worked', 'what_to_try_next'],
     },
   },
   promptTemplate: 'about 8-10 words each\nTranscript: {{TRANSCRIPT}}\nMetrics: {{METRICS}}',
@@ -39,7 +39,6 @@ const providerBody = (suggestions: Record<string, unknown>, modelVersion = 'gemi
 });
 
 const validSuggestions = {
-  version: 'gemini_coaching_v1',
   // About 8-10 words each (9 and 9), inside the measured target band (#1258, Codex r4188372867).
   what_worked: 'Your clear opening named the decision and its owner.',
   what_to_try_next: 'End with one dated commitment the room can repeat.',
@@ -79,7 +78,6 @@ describe('trusted Gemini model proof', () => {
         responseSchema: {
           ...contract.generationConfig.responseSchema,
           properties: {
-            version: contract.generationConfig.responseSchema.properties.version,
             what_worked: contract.generationConfig.responseSchema.properties.what_worked,
           },
         },
@@ -110,7 +108,7 @@ describe('trusted Gemini model proof', () => {
     expect(built).not.toContain('{{TRANSCRIPT}}');
   });
 
-  it('applies the exact production key, version, nonblank, and character-ceiling checks to every response, measuring words without refusing them', () => {
+  it('applies the exact production keys, nonblank, and character-ceiling checks to every response, measuring words without refusing them', () => {
     expect(validateProviderBody(providerBody(validSuggestions), contract).valid).toBe(true);
     expect(validateProviderBody(providerBody(validSuggestions, 'gemini-3.8-flash'), contract)).toMatchObject({
       valid: false,
@@ -124,7 +122,7 @@ describe('trusted Gemini model proof', () => {
     });
     const invalid = [
       { ...validSuggestions, extra: true },
-      { ...validSuggestions, version: 'wrong' },
+      { ...validSuggestions, version: 'gemini_coaching_v1' },
       { ...validSuggestions, what_worked: '   ' },
       { ...validSuggestions, what_to_try_next: 'word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word w' },
     ];
@@ -170,7 +168,7 @@ describe('trusted Gemini model proof', () => {
       'over the character ceiling',
       'a blank coaching field',
       'an extra key',
-      'a wrong response version',
+      'a model-supplied response version',
       'a response from a different model',
     ]);
   });

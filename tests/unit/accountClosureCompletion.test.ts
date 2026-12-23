@@ -206,6 +206,50 @@ describe('inactive durable pending account completion controller', () => {
     expect((await completePendingAccount(request, f.ports)).outcome).toBe('hold'); expect(effects(f)).toEqual([]);
   });
 
+  describe('stages carried from a superseded execution', () => {
+    const carrying = (f: ReturnType<typeof fixture>, keys: string[], rowFor = (key: string) => f.row(key, 'carried')) => {
+      const begin = vi.mocked(f.ports.beginStage).getMockImplementation()!;
+      vi.mocked(f.ports.beginStage).mockImplementation(async (grant, key) => {
+        if (!keys.includes(key)) return begin(grant, key);
+        f.events.push(`begin:${key}`); return rowFor(key);
+      });
+    };
+    it('skips exactly the carried stages, dispatches the rest once, and completes', async () => {
+      const f = fixture(); carrying(f, ['retain_trial', 'remove_storage']);
+      expect(await completePendingAccount(request, f.ports)).toMatchObject({ outcome: 'completed', result: { outcome: 'deleted' } });
+      expect(f.events).toEqual(['begin:retain_trial', 'begin:remove_storage',
+        'begin:delete_auth', 'effect:auth', 'finish:delete_auth:completed', 'complete']);
+      expect(f.policy.preserveTrialEmail).not.toHaveBeenCalled(); expect(f.policy.removeOwnedStorage).not.toHaveBeenCalled();
+    });
+    it('re-reads authority after a carried receipt: a scope change there stops before the next effect', async () => {
+      const f = fixture(); carrying(f, ['retain_trial']);
+      vi.mocked(f.ports.beginStage).mockImplementationOnce(async (_grant, key) => {
+        vi.mocked(f.ports.currentScopeDigest).mockResolvedValue('b'.repeat(64));
+        f.events.push(`begin:${key}`); return f.row(key, 'carried');
+      });
+      expect((await completePendingAccount(request, f.ports)).outcome).toBe('hold');
+      expect(f.events).toEqual(['begin:retain_trial']);
+    });
+    it.each(['delete_auth', 'delete_customer', 'settle_billing', 'cancel:sub'])('never accepts a carried receipt for %s', async key => {
+      const f = fixture(key === 'delete_auth' ? null : 'customer'); carrying(f, [key]);
+      expect((await completePendingAccount(request, f.ports)).outcome).toBe('hold');
+      expect(f.events.at(-1)).toBe(`begin:${key}`);
+      expect(f.events).not.toContain('complete');
+      expect(f.events.filter(e => e === `effect:${{ delete_auth: 'auth', delete_customer: 'customer', settle_billing: 'billing' }[key] ?? 'cancel'}`)).toEqual([]);
+    });
+    it.each<[string, (f: ReturnType<typeof fixture>, key: string) => unknown]>([
+      ['another key', f => f.row('remove_storage', 'carried')],
+      ['another execution', (f, key) => ({ ...f.row(key, 'carried'), executionId: '44444444-4444-4444-8444-444444444444' })],
+      ['another scope', (f, key) => ({ ...f.row(key, 'carried'), scopeDigest: 'b'.repeat(64) })],
+      ['an extra field', (f, key) => ({ ...f.row(key, 'carried'), verified: true })],
+      ['no reply', () => null],
+    ])('a carried receipt for %s skips nothing and dispatches nothing', async (_name, forged) => {
+      const f = fixture(); carrying(f, ['retain_trial'], key => forged(f, key));
+      expect((await completePendingAccount(request, f.ports)).outcome).toBe('hold');
+      expect(f.events).toEqual(['begin:retain_trial']);
+    });
+  });
+
   it.each(['started', 'unknown', 'completed'])('does not replay a prior %s stage', async phase => {
     const f = fixture(); f.journal.set('retain_trial', phase);
     expect((await completePendingAccount(request, f.ports)).outcome).toBe('hold'); expect(effects(f)).toEqual([]);

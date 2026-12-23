@@ -214,7 +214,31 @@ export const CANARY_READINESS_REFRESH_MIGRATION = Object.freeze({
 // Exact, owner-pinned J1.e recovery. Installing the function and target never performs the deletion.
 export const J1E_COMPLETED_TAKE_RECOVERY_MIGRATION = Object.freeze({
     version: '20261219210000', file: '20261219210000_recover_j1e_completed_take.sql', sha256: '9ececcf794217003265bf1391567c3fe97ed42a31eb107351ebc8c16971abacb',
-    classification: 'staged', afterRuntimeReadinessContract: true,
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+});
+
+// A refused save leaves no obligation, and the J1.e recovery accepts the one it left. It corrects J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, which is
+// therefore never applied alone: one dispatch applies exactly that file and then this one.
+export const REFUSED_SAVE_MIGRATION = Object.freeze({
+    version: '20261219235500', file: '20261219235500_refused_save_leaves_no_obligation.sql', sha256: 'd322abc9f07ce00bb4c31a397125a585b774a80b8c02e563af447ddd75b9814c',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+    appliesAfterInSameDispatch: J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
+});
+
+// Never-billed account deletion (PO 12-22, build scope). Schema and functions only: applying it switches nothing on, and its own
+// guard refuses unless completion is disabled with no live qualification grant. It replaces three account-completion functions
+// installed by the qualification migration, so it requires that migration (and the retention entry allowlisted with it) applied.
+export const NEVER_BILLED_DELETION_MIGRATION = Object.freeze({
+    version: '20261222160000', file: '20261222160000_account_completion_never_billed_activation.sql', sha256: 'bc2aa9a41f61fc8e0a040256607bca0e5b1f0c4ed472a8bcc29f991853993222',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
+});
+
+// Deletion admission (PO 12-22, build scope): a new deletion request needs live general completion for the worker's own scope and a
+// never-billed account. It replaces the two pending-request entry points installed by the pending-checkout migration and reads the
+// never-billed migration's helpers, so it requires that migration applied, on the same terms. Applying it switches nothing on.
+export const DELETION_ADMISSION_MIGRATION = Object.freeze({
+    version: '20261223020000', file: '20261223020000_account_closure_admission_requires_live_completion.sql', sha256: 'd3bef31edabbffd5f16ff72cbd1b2132236a7372283f7735442db72005023dfb',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
 });
 
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
@@ -561,6 +585,9 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
     CANARY_READINESS_REFRESH_MIGRATION,
     J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
+    REFUSED_SAVE_MIGRATION,
+    NEVER_BILLED_DELETION_MIGRATION,
+    DELETION_ADMISSION_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -568,6 +595,10 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
         classification: 'commercial-activation',
     }),
 ]);
+
+/** Targets a dispatch may select: a migration that another one applies first in its own dispatch is never selected alone. */
+export const SELECTABLE_MIGRATION_TARGETS = Object.freeze(EXACT_MIGRATION_ALLOWLIST
+    .filter(entry => !EXACT_MIGRATION_ALLOWLIST.some(({ appliesAfterInSameDispatch }) => appliesAfterInSameDispatch === entry)));
 
 export function validateExactMigrationAllowlist(entries = EXACT_MIGRATION_ALLOWLIST) {
     if (!Array.isArray(entries) || entries.length === 0) throw new Error('exact migration allowlist is empty');
@@ -636,6 +667,9 @@ export function resolveExactMigrationConfig(env = process.env) {
         const targetIndex = EXACT_MIGRATION_ALLOWLIST.findIndex(({ version }) => version === env.SELECTED_TARGET_VERSION);
         if (targetIndex < 0) throw new Error('selected migration is not in the checked-in allowlist');
         const target = EXACT_MIGRATION_ALLOWLIST[targetIndex];
+        const successor = EXACT_MIGRATION_ALLOWLIST.find(entry => entry.appliesAfterInSameDispatch === target);
+        if (successor) throw new Error(`migration ${target.version} is retired as a standalone target; select ${successor.version}, which applies both`);
+        const first = target.appliesAfterInSameDispatch;
         // A coaching-chain target requires exactly the chain members before it; every other target requires none of them.
         const isCanaryObserver = target === CANARY_READINESS_OBSERVER_MIGRATION;
         const isCanaryRefresh = target === CANARY_READINESS_REFRESH_MIGRATION;
@@ -650,7 +684,8 @@ export function resolveExactMigrationConfig(env = process.env) {
         const afterAppInstance = target === CLOSED_TAB_CHECKPOINT_MIGRATION || target === APP_INSTANCE_RELOAD_HANDOFF_MIGRATION
             || target === FEEDBACK_FENCE_OPEN_LOCK_MIGRATION || target === RUN_OWNED_START_RECOVERY_MIGRATION
             || target === RUN_OWNED_START_RECOVERY_REPIN_MIGRATION || target === RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION
-            || target === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION;
+            || target === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION || target === REFUSED_SAVE_MIGRATION
+            || target === NEVER_BILLED_DELETION_MIGRATION || target === DELETION_ADMISSION_MIGRATION;
         const chainBefore = new Set(COACHING_CHAIN.slice(0, Math.max(chainIndex, 0)).map(({ version }) => version));
         const chainVersions = new Set(COACHING_CHAIN.map(({ version }) => version));
         // The fallback is allowlisted after the privacy entries but independent of them: it neither requires them nor
@@ -675,6 +710,7 @@ export function resolveExactMigrationConfig(env = process.env) {
             targetVersion: target.version,
             targetFile: target.file,
             targetSha256: target.sha256,
+            ...(first ? { appliedFirst: { version: first.version, file: first.file, sha256: first.sha256 } } : {}),
             classification: target.classification,
             requiresIncludeAll: targetIndex === 0 || OUT_OF_ORDER_TARGETS.includes(target.version),
             requiredAppliedVersions: isCanaryObserver
@@ -685,21 +721,22 @@ export function resolveExactMigrationConfig(env = process.env) {
                     .slice(0, targetIndex).filter(m => m.classification === 'staged').map(m => m.version)]
                 : [
                 APPLIED_WEBHOOK_PREREQUISITE,
-                ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).map(({ version }) => version)
+                ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).filter(entry => entry !== first).map(({ version }) => version)
                     // Only a migration allowlisted after the observer's fixed contract (J6) requires the observer itself.
                     .filter(version => (version !== CANARY_READINESS_OBSERVER_MIGRATION.version || target.afterRuntimeReadinessContract === true)
                         && (!(inChain || afterChain || inAppInstanceRollout || afterAppInstance) || version !== independentBilling.version)
                         // Each chain member sits after (and requires) its chain predecessors, matching the T2 ledger order.
                         && (!coachingVersions.has(version) || chainBefore.has(version) || inPrivacyRollout || afterChain || afterAppInstance
                             || (inAppInstanceRollout && chainVersions.has(version)))
-                        && (!privacyVersions.has(version) || inPrivacyRollout)
+                        && (!privacyVersions.has(version) || inPrivacyRollout || target.requiresPrivacyRollout === true)
                         && ((version !== STRICT_APP_INSTANCE_MIGRATION.version && version !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
                             && version !== APP_INSTANCE_RELOAD_HANDOFF_MIGRATION.version && version !== FEEDBACK_FENCE_OPEN_LOCK_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_MIGRATION.version
                             && version !== RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION.version
                             && version !== CANARY_READINESS_REFRESH_MIGRATION.version
-                            && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version)
+                            && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version && version !== REFUSED_SAVE_MIGRATION.version
+                            && version !== NEVER_BILLED_DELETION_MIGRATION.version && version !== DELETION_ADMISSION_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -713,14 +750,16 @@ export function resolveExactMigrationConfig(env = process.env) {
                     ? [{ ...ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, mustRemainPending: true }] : [])] : []),
                 ...((inChain || afterChain || inAppInstanceRollout || afterAppInstance) ? [independentBilling, ...((independentOfPrivacy || inAppInstanceRollout)
                     // #2062 also leaves #1900, #2079 and #2090 as they are (allowlisted before it, not required): applied stays applied, pending stays pending.
-                    ? [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION] : [])]
+                    // A target that requires the privacy entries (never-billed deletion) requires them applied instead.
+                    ? [...(target.requiresPrivacyRollout === true ? [] : [ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION]),
+                        ...(inAppInstanceRollout ? [TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION] : [])]
                         .map(({ version, file }) => ({ version, file }))
                     : []), ABANDONMENT_WITHHELD_REFUND, ...((independentOfPrivacy || inAppInstanceRollout) ? [] : [COMPLETION_QUALIFICATION_WITHHELD])] : []),
                 ...(target.classification === 'commercial-activation'
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
-                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION]
-                        .map(({ version, file }) => ({ version, file })) : []),
+                        RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
+                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -753,6 +792,10 @@ export const HELD_FILE = EXCLUDED_MIGRATIONS[0]?.file ?? '';
 const LIST_ROW = /^\s*(\d{8,14})?\s*\|\s*(\d{8,14})?\s*\|/;
 const MIGRATION_FILE = /\b(\d{8,14}_[A-Za-z0-9_.-]+\.sql)\b/g;
 
+/** What one dispatch applies, in order: the target, after the one migration it corrects when there is one. */
+const applySet = (config) => [...(config.appliedFirst ? [config.appliedFirst] : []),
+    { version: config.targetVersion, file: config.targetFile, sha256: config.targetSha256 }];
+
 function assertRegularFile(path, label) {
     if (!existsSync(path) || !lstatSync(path).isFile()) {
         throw new Error(`${label} is missing`);
@@ -784,6 +827,7 @@ export function verifyMigrationSourceIdentity(sourceSupabaseDir, config = CONFIG
         targetVersion: config.targetVersion,
         targetFile: config.targetFile,
         targetSha256: config.targetSha256,
+        applySet: applySet(config),
         classification: config.classification,
         requiresIncludeAll: config.requiresIncludeAll,
         excludedVersions: config.excludedMigrations.map(({ version }) => version),
@@ -796,7 +840,8 @@ export function expectedAuthorizationPhrase(expectedHeadSha, config = CONFIG) {
         ? 'ACTIVATE COMMERCIAL TRIAL WITH'
         : 'APPLY';
     const outOfOrderDisclosure = config.requiresIncludeAll ? ' USING ISOLATED --include-all' : '';
-    return `${prefix} ${config.targetVersion} ${config.targetFile} SHA256 ${config.targetSha256}${outOfOrderDisclosure} AT ${expectedHeadSha}`;
+    const named = applySet(config).map(({ version, file, sha256 }) => `${version} ${file} SHA256 ${sha256}`).join(' THEN ');
+    return `${prefix} ${named}${outOfOrderDisclosure} AT ${expectedHeadSha}`;
 }
 
 /** Return a stable relative-path and SHA-256 inventory, rejecting non-file tree entries. */
@@ -869,7 +914,7 @@ export function prepareExactMigrationWorkspace(sourceSupabaseDir, tempRoot, conf
 
     assertRegularFile(join(source, 'config.toml'), 'source supabase/config.toml');
     assertDirectory(join(source, 'migrations'), 'source supabase/migrations directory');
-    assertRegularFile(join(source, 'migrations', config.targetFile), 'source target migration');
+    for (const { file } of applySet(config)) assertRegularFile(join(source, 'migrations', file), 'source target migration');
     for (const { file, sha256, mustRemainPending } of config.excludedMigrations) {
         assertRegularFile(join(source, 'migrations', file), `source excluded migration ${file}`);
         if (mustRemainPending && fileHash(join(source, 'migrations', file)) !== sha256) {
@@ -966,7 +1011,7 @@ export function assertBeforeApply(output, config = CONFIG) {
     config = ledgerAwareConfig(output, config);
     const rows = parseMigrationList(output);
     const pending = rows.filter((row) => row.local && !row.remote).map((row) => row.local);
-    const expected = new Set([...config.excludedMigrations.map(({ version }) => version), config.targetVersion]);
+    const expected = new Set([...config.excludedMigrations.map(({ version }) => version), ...applySet(config).map(({ version }) => version)]);
     if (pending.length !== expected.size || pending.some((version) => !expected.has(version))) {
         const unexpected = pending.filter((version) => !expected.has(version));
         const missing = [...expected].filter((version) => !pending.includes(version));
@@ -992,7 +1037,7 @@ export function assertExactDryRun(output, config = CONFIG) {
     if (!output.includes('Would push these migrations:')) {
         throw new Error('dry-run did not advertise a migration apply set');
     }
-    if (unique.length !== 1 || unique[0] !== config.targetFile) {
+    if (JSON.stringify(unique) !== JSON.stringify(applySet(config).map(({ file }) => file))) {
         throw new Error(`dry-run was not target-only: ${unique.join(',') || 'none'}`);
     }
     return { files: unique };
@@ -1007,12 +1052,19 @@ export function assertAfterApply(beforeOutput, afterOutput, config = CONFIG) {
 
     const before = historyMap(beforeRows);
     const after = historyMap(rows);
+    const applying = new Set(applySet(config).map(({ version }) => version));
+    // Each migration commits separately. Name exactly what landed; nothing is retried, and a pair that did not both land
+    // fails here, so its postflight never passes.
+    const landed = [...applying].filter((version) => after.get(version)?.remote === version);
+    if (applying.size > 1 && landed.length !== applying.size) {
+        throw new Error(`partial apply: landed ${landed.join(',') || 'none'}, not landed ${[...applying].filter((version) => !landed.includes(version)).join(',')}`);
+    }
     if (before.size !== after.size || [...before.keys()].some((version) => !after.has(version))) {
         throw new Error('post-apply migration history contains added, removed, or replaced rows');
     }
     for (const [version, beforeRow] of before) {
         const afterRow = after.get(version);
-        const expectedRemote = version === config.targetVersion ? config.targetVersion : beforeRow.remote;
+        const expectedRemote = applying.has(version) ? version : beforeRow.remote;
         if (afterRow.local !== beforeRow.local || afterRow.remote !== expectedRemote) {
             throw new Error(`unexpected migration history delta at ${version}`);
         }
@@ -1034,7 +1086,7 @@ export function assertAfterApply(beforeOutput, afterOutput, config = CONFIG) {
     if (pending.length !== expectedPending.size || pending.some((version) => !expectedPending.has(version))) {
         throw new Error(`unexpected post-apply pending set: ${pending.join(',') || 'none'}`);
     }
-    return { pending, appliedDelta: `${config.targetVersion}:pending->applied` };
+    return { pending, appliedDelta: [...applying].map((version) => `${version}:pending->applied`).join(',') };
 }
 
 const IGNORED_LINT_LINE = /^(Connecting to (?:remote|local) database|No schema errors found)/i;
@@ -1136,7 +1188,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     // Its lint forward fix: the function exact with the typed window literals, service-role-only, the target unchanged.
     Object.freeze({ id: 'postflight_20261217180000', targetFile: '20261217180000_repin_j7c_typed_window_constants' }),
     Object.freeze({ id: 'postflight_20261219020000', targetFile: '20261219020000_refresh_canary_runtime_readiness' }),
-    Object.freeze({ id: 'postflight_20261219210000', targetFile: '20261219210000_recover_j1e_completed_take' }),
+    Object.freeze({ id: 'postflight_20261219235500', targetFile: '20261219235500_refused_save_leaves_no_obligation' }),
 ]);
 
 /**

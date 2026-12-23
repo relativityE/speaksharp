@@ -641,6 +641,12 @@ export async function pressCaptureControl(page: Page, testIds: readonly string[]
     }
 }
 
+export class PrivateModelReadinessError extends Error {
+    constructor(readonly code: 'setup-deadline' | 'setup-unobserved' | 'setup-ambiguous' | 'model-init-failed') {
+        super(code);
+    }
+}
+
 export async function preparePrivateModelIfPrompted(page: Page, timeout = 600_000, opts: StartActivationOptions = {}): Promise<{ recordingAlreadyStarted: boolean }> {
     // STATE-SPECIFIC CONTROL. MicCard renders a DIFFERENT testid per model state:
     //   download-required -> 'mic-download'   (aria-label "Download to start speaking")
@@ -653,12 +659,38 @@ export async function preparePrivateModelIfPrompted(page: Page, timeout = 600_00
     //
     // A static "does this selector exist in source" check cannot catch this: `session-start-stop-button`
     // DOES exist elsewhere in the app. Only asserting the control that renders IN THIS STATE does.
-    const modelStatus = await page.evaluate(
-        () => document.documentElement.getAttribute('data-model-status'),
-    ).catch(() => null);
-    const firstRunNoteVisible = await page.locator('[data-testid="private-first-run-note"]')
-        .isVisible({ timeout: 5_000 }).catch(() => false);
-    const setupNeeded = modelStatus === 'download-required' || firstRunNoteVisible;
+    const deadline = Date.now() + timeout;
+    const remaining = () => {
+        const ms = deadline - Date.now();
+        if (!Number.isFinite(ms) || ms <= 0) throw new PrivateModelReadinessError('setup-deadline');
+        return ms;
+    };
+    const readStatus = () => page.evaluate(() => document.documentElement.getAttribute('data-model-status')).catch(() => null);
+    let modelStatus = await readStatus();
+    const isSettled = (state: string | null) => state === 'ready' || state === 'download-required' || state === 'init-failed' || state === 'error';
+    if (!isSettled(modelStatus)) {
+        let witness;
+        try {
+            witness = await page.waitForFunction(() => {
+                const state = document.documentElement.getAttribute('data-model-status');
+                return state === 'ready' || state === 'download-required' || state === 'init-failed' || state === 'error';
+            }, undefined, { timeout: remaining() });
+        } catch (error) {
+            if (error instanceof PrivateModelReadinessError || (error instanceof Error && error.name === 'TimeoutError')) {
+                throw new PrivateModelReadinessError('setup-deadline');
+            }
+            throw new PrivateModelReadinessError('setup-unobserved');
+        }
+        await witness.dispose();
+        modelStatus = await readStatus();
+    }
+    remaining();
+    if (modelStatus === 'init-failed' || modelStatus === 'error') throw new PrivateModelReadinessError('model-init-failed');
+    if (modelStatus !== 'ready' && modelStatus !== 'download-required') throw new PrivateModelReadinessError('setup-unobserved');
+    if (modelStatus === 'ready' && await page.locator('[data-testid="private-first-run-note"]').isVisible()) {
+        throw new PrivateModelReadinessError('setup-ambiguous');
+    }
+    const setupNeeded = modelStatus === 'download-required';
 
     if (!setupNeeded) {
         await logBenchmarkPhase(page, 'SETUP_MODEL_NOT_REQUIRED_WARM_CACHE');
@@ -691,7 +723,7 @@ export async function preparePrivateModelIfPrompted(page: Page, timeout = 600_00
 
     await downloadCta.scrollIntoViewIfNeeded().catch(() => undefined);
     if (!opts.beforeClick) {
-        await downloadCta.click({ timeout: 10_000 });
+        await downloadCta.click({ timeout: Math.min(10_000, remaining()) });
     } else {
         // #1835: pin the CTA node, take the human-reflex pause explicitly (an ElementHandle click is not delayed by the RWT
         // reflex wrapper, so the pause still happens exactly once), re-check that the SAME node is still the one enabled
@@ -715,7 +747,7 @@ export async function preparePrivateModelIfPrompted(page: Page, timeout = 600_00
             await opts.beforeClick();
             // The readback is a server read and can take a while: the CTA must still be the same enabled node when it returns.
             await requireSameCta();
-            await handle.click({ timeout: 10_000 });
+            await handle.click({ timeout: Math.min(10_000, remaining()) });
         } finally {
             await handle.dispose().catch(() => undefined);
         }
@@ -730,19 +762,28 @@ export async function preparePrivateModelIfPrompted(page: Page, timeout = 600_00
         const status = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
         expect(status, `status must leave download-required after the CTA click (got ${String(status)})`)
             .not.toBe('download-required');
-    }).toPass({ timeout: 30_000, intervals: [250, 500, 1_000] });
+    }).toPass({ timeout: Math.min(30_000, remaining()), intervals: [250, 500, 1_000] });
 
     const afterClick = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
     await logBenchmarkPhase(page, `SETUP_MODEL_STATE_AFTER_CTA_${String(afterClick).toUpperCase()}`);
 
     // Now wait for acquisition to COMPLETE (or fail with a named state) within the full budget.
+    // Sam (6cd2a664): a model still loading when this bounded wait ends is the setup DEADLINE (a typed HOLD), never a
+    // generic assertion that a wrapper would report as a product failure. Only a terminal failure state is a product FAIL.
+    const TERMINAL = ['ready', 'init-failed', 'error'];
+    let terminalWait: unknown = null;
     await expect(async () => {
         const status = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
-        expect(['ready', 'init-failed', 'error'], `terminal model state (got ${String(status)})`)
-            .toContain(String(status));
-    }).toPass({ timeout, intervals: [1_000, 2_000, 5_000] });
+        expect(TERMINAL, `terminal model state (got ${String(status)})`).toContain(String(status));
+    }).toPass({ timeout: remaining(), intervals: [1_000, 2_000, 5_000] }).catch((error: unknown) => { terminalWait = error; });
+    if (terminalWait !== null) {
+        const stuck = await page.evaluate(() => document.documentElement.getAttribute('data-model-status')).catch(() => undefined);
+        if (stuck !== undefined && !TERMINAL.includes(String(stuck))) throw new PrivateModelReadinessError('setup-deadline');
+        throw terminalWait;
+    }
 
     const finalStatus = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
+    if (finalStatus === 'init-failed' || finalStatus === 'error') throw new PrivateModelReadinessError('model-init-failed');
     if (finalStatus !== 'ready') {
         const snapshot = await collectBenchmarkPreconditionSnapshot(page, `private-model-${finalStatus}`);
         throw new Error(
@@ -879,15 +920,29 @@ export async function startBenchmarkRecording(page: Page, label: string, modelRe
         await logBenchmarkPhase(page, `${label.toUpperCase()}_TAKE_ALREADY_RUNNING_FROM_SETUP`);
         return;
     }
-    let status = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
-    if (status === 'loading') {
+    // J5.b (#2276): the control follows the status the mic card PRESENTS, which is availability-aware. <html> keeps the
+    // published value: `idle` there can be a card still `checking`, the cold control after a missing-model answer, or
+    // the conditional cold control once the availability check ended unanswered. Read <html> only with no card mounted.
+    const readPresentedStatus = () => page.evaluate(() =>
+        document.querySelector('[data-testid="mic-card"]')?.getAttribute('data-model-status')
+        ?? document.documentElement.getAttribute('data-model-status'));
+    let status = await readPresentedStatus();
+    if (status === 'loading' || status === 'checking') {
         // #1593 case2: loading deliberately disables Start. A product switch may still be warming the model, so one
         // snapshot cannot prove a missing control. Bound this wait; never press Retry/Download to hide its terminal.
+        // J5.b: `checking` (availability not answered yet) holds the control the same way and gets the same bounded wait.
+        const waitedOn = status;
         const budget = Math.min(modelReadinessTimeoutMs, 30_000);
         await logBenchmarkPhase(page, `${label.toUpperCase()}_MODEL_READINESS_WAIT_START`);
         try {
-            await page.waitForFunction((stopId) => document.querySelector(`[data-testid="${stopId}"]`) !== null
-                || document.documentElement.getAttribute('data-model-status') !== 'loading', RECORDER_STOP, { timeout: budget });
+            // From `checking` a warm device usually passes through `loading` (model init) on its way to `ready`.
+            const held = waitedOn === 'checking' ? ['checking', 'loading'] : ['loading'];
+            await page.waitForFunction(({ stopId, heldStates }) => {
+                if (document.querySelector(`[data-testid="${stopId}"]`) !== null) return true;
+                const presented = document.querySelector('[data-testid="mic-card"]')?.getAttribute('data-model-status')
+                    ?? document.documentElement.getAttribute('data-model-status');
+                return !heldStates.includes(presented ?? '');
+            }, { stopId: RECORDER_STOP, heldStates: held }, { timeout: budget });
         } catch (error) {
             const timeout = error !== null && typeof error === 'object' && 'name' in error && error.name === 'TimeoutError';
             const reason = timeout ? 'MODEL_READINESS_TIMEOUT' : 'MODEL_READINESS_OBSERVATION_FAILED';
@@ -898,8 +953,11 @@ export async function startBenchmarkRecording(page: Page, label: string, modelRe
             await logBenchmarkPhase(page, `${label.toUpperCase()}_TAKE_ALREADY_RUNNING_DURING_MODEL_WAIT`);
             return;
         }
-        status = await page.evaluate(() => document.documentElement.getAttribute('data-model-status'));
-        if (status !== 'ready') {
+        status = await readPresentedStatus();
+        // From `loading` only `ready` is a start. From `checking`, a start is Start or Download & start (the cold or the
+        // conditional cold control); a setup failure is a terminal to report, never a Retry pressed to hide it.
+        const startControls: ReadonlyArray<string | null> = [MIC_CONTROL_BY_STATUS.ready, MIC_CONTROL_BY_STATUS['download-required']];
+        if (waitedOn === 'loading' ? status !== 'ready' : (status === 'init-failed' || status === 'error' || !startControls.includes(micControlFor(status)))) {
             const reason = status === null ? 'MODEL_READINESS_OBSERVATION_FAILED' : 'MODEL_READINESS_FAILED';
             const snapshot = await collectBenchmarkPreconditionSnapshot(page, `${label}-model-not-ready`);
             throw new Error(`Benchmark start precondition failed for ${label}: ${reason} terminal status '${String(status)}'\n${JSON.stringify(snapshot, null, 2)}`);

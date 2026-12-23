@@ -15,6 +15,7 @@ import {
     installMicAcquisitionCounter, loadRwtFixture, markRunOwnedAccountCanary, newDisposableEmail,
     requireApprovedSurface, rwtLaunchArgs, rwtPreconditionFailures, runOwnedIdentityFailures, suppressPageSnapshot,
     signUpDisposableAccount, telemetryClassRows,
+    stopOnPrivateModelStartFailure,
 } from './helpers/rwtJourney';
 import { bindReadbackJourneys } from './helpers/rwtOracles';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
@@ -41,8 +42,9 @@ import {
     j8bFinalSentFeedbackVerdict, j8cSessionChoices, legReadback, legReceipt, legSink, mergeLegReadback, readTakeDigests, takesReadComplete, takesUnchangedVerdict, writerDrainedVerdict,
     type StartPressCounts, legStartPressVerdict, startPressSnapshot,
 } from './helpers/rwtJ8Journey';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import { type J8TelemetryDiagnosticFile, j8TelemetryDiagnostic } from './helpers/j8TelemetryDiagnostic';
 import { captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate } from './helpers/rwtPracticeConsent';
 import { currentRunBinding } from './helpers/runBinding';
 import { openProductsItem } from './helpers/productsMenu';
@@ -148,6 +150,7 @@ async function settleJ8PracticeConsent(page: Page, ownerUid: string, anonKey: st
 }
 
 async function createSavedOpenMicTake(
+    receipt: RwtReceipt,
     page: Page,
     index: number,
     first: boolean,
@@ -155,7 +158,7 @@ async function createSavedOpenMicTake(
     const previousSessionId = first ? null : await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
     if (first) {
         await selectBenchmarkMode(page, 'private');
-        const setup = await preparePrivateModelIfPrompted(page, 900_000);
+        const setup = await stopOnPrivateModelStartFailure(receipt, 'model acquisition', () => preparePrivateModelIfPrompted(page, 900_000));
         if (!setup.recordingAlreadyStarted) {
             await waitForPrivateEngineReady(page, 600_000);
             await startBenchmarkRecording(page, `feedback-boundary-${index}`);
@@ -607,6 +610,24 @@ async function finishJ8Receipt(
         oneEach ? 'each leg is bound to exactly one journey of its own' : 'a leg has no journey of its own bound (see readback journey binding)',
         Object.fromEntries(J8_LEGS.map((leg) => [leg, merged.legJourneys[leg].join(',')])));
     receipt.write(testInfo, merged, tap.trafficTypes());
+    writeJ8TelemetryDiagnostic(receipt, tap, merged.legJourneys);
+}
+
+/**
+ * PO option B (2026-12-20): the per-family analytics diagnostic beside the receipt — see `j8TelemetryDiagnostic`. Diagnostic
+ * only: written after the receipt, never a row, and a failure here is swallowed so it can never change the receipt or the run.
+ */
+function writeJ8TelemetryDiagnostic(receipt: RwtReceipt, tap: AnalyticsTap, legJourneys: Readonly<Record<string, readonly string[]>>): void {
+    try {
+        const runnerAttempt = receipt.meta.runnerAttempt;
+        if (typeof runnerAttempt !== 'string') return;
+        const out: J8TelemetryDiagnosticFile | null = j8TelemetryDiagnostic({ suite: J8_SUITE, release: expectedReleaseSha(), runnerAttempt,
+            blindBeacons: tap.blindBeacons, legs: J8_LEGS, legJourneys, events: tap.events, transports: tap.transports });
+        if (out === null) return;
+        const dir = resolvePath('test-results', 'rwt');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(resolvePath(dir, `${J8_SUITE}.telemetry-diagnostic.json`), JSON.stringify(out));
+    } catch { /* diagnostic only: absence is reported by the runner as not written */ }
 }
 
 /** #1593 (live case 12): the journey's finalization must survive a test timeout — see `JourneyFinalizer`. */
@@ -765,8 +786,8 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
             await page.goto('/practice');
             await openProductsItem(page, 'open-mic');
             await page.waitForURL(/\/session/, { timeout: 45_000 });
-            const olderId = await createSavedOpenMicTake(page, 1, true);
-            const newerId = await createSavedOpenMicTake(page, 2, false);
+            const olderId = await createSavedOpenMicTake(receipt, page, 1, true);
+            const newerId = await createSavedOpenMicTake(receipt, page, 2, false);
             takes.push(olderId, newerId);
             await generations.settle();
             receipt.row('two saved takes', olderId !== newerId ? 'PASS' : 'FAIL',
@@ -979,8 +1000,8 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
             const confirmed = await settled.gate.confirm().then(() => null, (e: unknown) =>
                 /^HOLD practice consent: ([a-z0-9_]+)/.exec(e instanceof Error ? e.message : '')?.[1] ?? 'not_confirmed');
             if (confirmed) { receipt.halt('practice privacy choice', `HOLD before the first take: ${confirmed}`); return; }
-            const olderId = await createSavedOpenMicTake(page, 1, true);
-            const newerId = await createSavedOpenMicTake(page, 2, false);
+            const olderId = await createSavedOpenMicTake(receipt, page, 1, true);
+            const newerId = await createSavedOpenMicTake(receipt, page, 2, false);
             takes.push(olderId, newerId);
             await generations.settle();
             b.row('two saved takes', olderId !== newerId ? 'PASS' : 'FAIL',

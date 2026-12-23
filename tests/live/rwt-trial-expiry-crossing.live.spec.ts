@@ -12,6 +12,7 @@ import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import {
     AnalyticsTap, RwtReceipt, expectedReleaseSha, firstTakeSavedExactlyOnce, loadRwtFixture, requireApprovedSurface, rwtLaunchArgs,
     signOutThroughProduct, waitForNewPersistedSession,
+    stopOnPrivateModelStartFailure,
 } from './helpers/rwtJourney';
 import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from './helpers/rwtPracticeConsent';
 import { openProductsItem } from './helpers/productsMenu';
@@ -197,7 +198,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 await openProductsItem(page, 'open-mic');
                 await page.waitForURL(/\/session/, { timeout: 45_000 });
                 await selectBenchmarkMode(page, 'private');
-                const ready = await preparePrivateModelIfPrompted(page, 180_000, { beforeClick: () => capture.confirm() });
+                const ready = await stopOnPrivateModelStartFailure(receipt, 'model acquisition', () => preparePrivateModelIfPrompted(page, 180_000, { beforeClick: () => capture.confirm() }));
                 if (!ready.recordingAlreadyStarted) {
                     await waitForPrivateEngineReady(page);
                     await startBenchmarkRecording(page, suite, undefined, { beforeClick: () => capture.confirm() });
@@ -276,6 +277,9 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                         const checks = await observeOwnedExpiryRefusals({ page: freshPage, plan, anonKey, appInstance: await admittedInstance(freshPage),
                             saveAuthorized: admission.saveAuthorized, coachingAuthorized: admission.coachingAuthorized });
                         const ownedTakeCountAfter = await countOwnedTakes();
+                        // The service role's own read: a 404 refusal counts only beside proof that the take is still there, unreviewed.
+                        const afterCoaching = checks.coaching && observedTake ? await Promise.resolve(readSavedTake(observedTake)).catch(() => null) : null;
+                        const takeAfter = afterCoaching && !afterCoaching.error ? afterCoaching.data : null;
                         const afterRelease = await servedSha().catch(() => null);
                         const observed = judgeTrialRefusalReceipts({
                             binding: { expectedRelease: admission.servedSha, beforeRelease, afterRelease,
@@ -283,20 +287,16 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                             start: checks.start,
                             save: checks.save && { ...checks.save, ownedTakeCountBefore, ownedTakeCountAfter },
                             coaching: checks.coaching && { ...checks.coaching,
-                                requestId: plan.coaching.body.diagnostic_request_id },
+                                requestId: plan.coaching.body.diagnostic_request_id,
+                                savedTakePresent: Boolean(takeAfter), coachingSaved: takeAfter ? takeAfter.ai_suggestions !== null : null },
                         });
                         receipt.row('J1.e: server refuses new start', observed.start.outcome, observed.start.reason);
                         receipt.row('J1.e: server refuses new save', observed.save.outcome, observed.save.reason);
                         refusalRowsWritten = true;
-                        if (checks.coaching && observedTake) {
-                            const afterCoaching = await readSavedTake(observedTake);
-                            if (!afterCoaching.error && afterCoaching.data) {
-                                const savedCoaching = afterCoaching.data.ai_suggestions !== null;
-                                const coaching = observed.coaching;
-                                receipt.row('J1.e: server refuses coaching', savedCoaching ? 'FAIL' : coaching.outcome,
-                                    savedCoaching ? 'coaching was saved for the expired take' : coaching.reason);
-                            }
-                        }
+                        const savedCoaching = Boolean(takeAfter) && takeAfter!.ai_suggestions !== null;
+                        const coaching = takeAfter || observed.coaching.outcome === 'FAIL' ? observed.coaching : { outcome: 'HOLD' as const, reason: checks.coaching ? 'coaching-take-unproven' : 'coaching-answer-unobserved' };
+                        receipt.row('J1.e: server refuses coaching', savedCoaching ? 'FAIL' : coaching.outcome,
+                            savedCoaching ? 'coaching was saved for the expired take' : coaching.reason);
                     }
                 }
                 if (wall.wallShown) {

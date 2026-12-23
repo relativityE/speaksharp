@@ -12,6 +12,7 @@ const env={
     GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',
     GITHUB_RUN_ID:'129',GITHUB_SHA:checkoutSha,
 };
+const { withSettlement } = require('./settled-files.cjs');
 function fixture(dispatch,{fail=false,clean=true,untrusted=false}={}){
     const plan=coachingPlan(dispatch);
     const calls=[];
@@ -39,7 +40,7 @@ function fixture(dispatch,{fail=false,clean=true,untrusted=false}={}){
         },
         reserve:async()=>{calls.push('reserve');return true;},
         launchBrowser:launch,launchJ8:launch,
-        settle:async ({reservation,files})=>({reservation,files,telemetryVerified:true}),
+        settle:async ({reservation,files})=>({reservation,files:withSettlement(files),telemetryVerified:true}),
     };
     return {args:{env,checkoutSha,servedSha,dispatch,ports},ports,calls};
 }

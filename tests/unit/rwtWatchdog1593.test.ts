@@ -1397,7 +1397,7 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
     it('65dd #2: unknown page provenance blocks a clean finish even with NO queued event (lost source; untracked page)', async () => {
         const lost = await setup();
         lost.b.cdp.emit('Inspector.detached', { reason: 'test' });
-        expect(await recordRows(lost.w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unattributedRequests: 0 }) })]);
+        expect(await recordRows(lost.w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unattributedRequests: 0, unprovenCauses: 'source-lost' }) })]);
         const untracked = await setup({ track: false });
         expect(await recordRows(untracked.w)).toEqual([expect.objectContaining({ verdict: 'HOLD' })]);
     });
@@ -1423,6 +1423,27 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'PASS' })]);
     });
 
+    // J5.c/J6 12-21 (unprovenPages 1, every other count 0; cause not in the receipt): an analytics request the page sends
+    // as it closes (a pagehide flush) is paused, and its continuation is still unacknowledged when the planned close lands.
+    // The source is then lost, by design. Report-only: the receipt now names that cause; the verdict is HOLD exactly as before.
+    it('report-only: a request sent at a planned close leaves its continuation pending; the cause is named, the verdict unchanged', async () => {
+        const settled = await setup();
+        settled.b.send('L1', [saved('boot-1', settled.b.wallMs())]);
+        expect(await settled.w.tick()).toBeNull();
+        planPageClose(settled.b.page as never);
+        settled.b.page.closed = true; settled.b.page.emit('close');
+        const settledRows = await recordRows(settled.w);
+        expect(settledRows).toEqual([expect.objectContaining({ verdict: 'PASS' })]);
+        expect(settledRows[0].evidence).not.toHaveProperty('unprovenCauses');
+        const { b, w } = await setup();
+        b.send('L1', [saved('boot-1', b.wallMs())]);
+        planPageClose(b.page as never);
+        b.page.closed = true; b.page.emit('close');
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({
+            unprovenPages: 1, unprovenCauses: 'closed-with-continuation-pending', unattributedRequests: 0, provenanceConflicts: 0,
+        }) })]);
+    });
+
     // Sam, review of #2072 at 4f6633ea: only a close the journey PLANNED may absorb an earlier detach.
     it('an UNPLANNED detach that a later ordinary close follows is still a loss (HOLD)', async () => {
         const { b, w } = await setup();
@@ -1430,7 +1451,7 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         expect(await w.tick()).toBeNull();
         b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
         b.page.closed = true; b.page.emit('close');
-        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1 }) })]);
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unprovenCauses: 'source-lost' }) })]);
     });
 
     it('a detach that no close ever follows stays unproven (HOLD), even inside a planned-close window', async () => {
@@ -1439,7 +1460,7 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         expect(await w.tick()).toBeNull();
         planPageClose(b.page as never);
         b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
-        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1 }) })]);
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unprovenCauses: 'detach-awaiting-close' }) })]);
     });
 
     it('detach-before-close with a browser continuation still pending stays HOLD', async () => {
@@ -1451,7 +1472,7 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
         b.page.closed = true; b.page.emit('close');
         done({}); await flush();
-        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1 }) })]);
+        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unprovenCauses: 'closed-with-continuation-pending' }) })]);
     });
 
     it('a crash between a detach and the close is still a loss (HOLD)', async () => {

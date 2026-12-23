@@ -244,6 +244,41 @@ jobs:
             }
             if (browserExit !== '0') {
               reason = 'execution-failed';
+              const proofStages = {"cache":["session","cold-model","cache-witness","cold-save","warm-ready","warm-start","warm-recording","warm-stop","warm-readback","warm-network","model-start-failed"],"longform":["session","start","partial","save","timing","coverage","model-start-failed"]};
+              const holdStages = ['release', 'signup', 'trial', 'consent', 'final-release', 'receipt-unavailable', 'setup-deadline', 'setup-unobserved', 'setup-ambiguous', 'cold-unproven',
+                'final-surface-origin', 'final-surface-release', 'final-surface-test-mode', 'final-surface-mock-flag', 'final-surface-unreadable'];
+              let recorded = 0;
+              for (const [file, pin] of expected) {
+                const matching = specs.filter(spec => spec.file === file && spec.title === pin.title);
+                if (matching.length !== 1 || matching[0].tests.length !== 1) continue;
+                const [test] = matching[0].tests;
+                if (test.projectName !== 'deployed-live-chromium' || test.expectedStatus !== 'passed' || test.results.length !== 1) continue;
+                const [result] = test.results;
+                if (result.retry !== 0 || !['passed', 'failed', 'interrupted'].includes(result.status)) continue;
+                recorded++;
+                if (result.status !== 'failed') continue;
+                const proof = pin.prefix === 'LIVE_PRIVATE_CACHE_EVIDENCE ' ? 'cache' : 'longform';
+                // `errors[].message` is Playwright's formatted text (message, snippet, stack). The raw structured
+                // `error.message` is compared instead, exactly, still only when there is exactly one error.
+                // Nothing from either is ever printed.
+                const message = result.errors?.length === 1 ? result.error?.message : undefined;
+                const normalized = typeof message === 'string' ? message.replace(/^Error: /, '') : undefined;
+                const stage = proofStages[proof].find(code => normalized === 'FAIL private benchmark: ' + proof + '/' + code)
+                  ?? holdStages.find(code => normalized === 'HOLD private benchmark: ' + code) ?? 'unknown';
+                console.error('PRIVATE_BENCHMARK_DIAGNOSTIC ' + proof + ' ' + stage);
+                // #2272 report-only: after a warm-stage failure, surface the spec's one content-free warm observation, only if
+                // it is exactly one line of closed values; anything else is `unknown`. Never a qualification input.
+                if (proof === 'cache' && stage.startsWith('warm-')) {
+                  const notes = linesOf(result).filter(line => line.startsWith('PRIVATE_WARM_OBSERVATION '));
+                  const warm = notes.length === 1 && /^PRIVATE_WARM_OBSERVATION (attempted=(?:[0-9]|[1-9][0-9]{1,2}|unknown) readiness=(?:ready|idle|loading|download-required|init-failed|error|missing|other))$/.exec(notes[0]);
+                  console.error('PRIVATE_BENCHMARK_WARM_OBSERVATION ' + (warm ? warm[1] : 'unknown'));
+                  // Report-only cached-Start capture: what the warm Start offered, in closed values only. Never a qualification input.
+                  const starts = linesOf(result).filter(line => line.startsWith('PRIVATE_WARM_START_OBSERVATION '));
+                  const start = starts.length === 1 && /^PRIVATE_WARM_START_OBSERVATION (probe=(?:ok|unavailable) control=(?:start|download|checking|retry|recording|none|other) enabled=(?:yes|no|none) notice=(?:gate|checking|none|other) enabled_after=(?:lt8s|8to20s|20to40s|over40s|never|expired|unavailable) pressed=(?:yes|no) press_to_fail=(?:lt8s|8to20s|20to40s|over40s|none|unavailable) recording=(?:yes|no))$/.exec(starts[0]);
+                  console.error('PRIVATE_BENCHMARK_WARM_START ' + (start ? start[1] : 'unknown'));
+                }
+              }
+              console.error('PRIVATE_BENCHMARK_RECORDED ' + recorded + '/' + expected.size);
               throw new Error('unqualified');
             }
             require(Array.isArray(report.errors) && report.errors.length === 0
