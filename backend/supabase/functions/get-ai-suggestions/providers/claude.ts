@@ -11,12 +11,11 @@ import { type CoachingProvider, type MeteredUsage, type ProviderAttemptInput, ty
  * normalized result.
  *
  *  - One user turn: the shared coaching prompt, unchanged.
- *  - Structured output: a JSON schema for the same three fields the shared classifier validates (its 240-character limits and
+ *  - Structured output: a JSON schema for the same two fields the shared classifier validates (its 240-character limits and
  *    non-blank rules stay enforced by the shared flow; Anthropic's schema subset has no string-length constraints).
  *  - `effort: low`; thinking stays the model's default (adaptive). No temperature (rejected by the 5.5 models) and no prefill.
  */
 export const ANTHROPIC_VERSION = '2026-10-21';
-const COACHING_VERSION = 'gemini_coaching_v1'; // the coaching payload contract version the browser accepts, any provider
 
 export function claudeRequestBody(model: string, prompt: string): string {
   return JSON.stringify({
@@ -30,11 +29,10 @@ export function claudeRequestBody(model: string, prompt: string): string {
         schema: {
           type: 'object',
           properties: {
-            version: { type: 'string', enum: [COACHING_VERSION] },
             what_worked: { type: 'string' },
             what_to_try_next: { type: 'string' },
           },
-          required: ['version', 'what_worked', 'what_to_try_next'],
+          required: ['what_worked', 'what_to_try_next'],
           additionalProperties: false,
         },
       },
