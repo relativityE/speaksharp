@@ -64,6 +64,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
     // The engine has the authoritative lock for Start, recording, and unfinished save/recovery.
     const hasUnfinishedTake = useSessionStore((state) => state.engineSelectionLocked);
     const refresh = useRef<(() => void) | null>(null);
+    const retryDeferred = useRef<(() => boolean) | null>(null);
     useEffect(() => {
         const update = (status: AppInstanceStatus) => setResult({ attempt, status });
         let lease: ReturnType<typeof ownAppInstance>;
@@ -227,7 +228,16 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                     return false;
                 }
             });
+            // An occupied first admission can be waiting for this same document's bounded recovery.
+            // Keep the existing attempt; a button press must not recreate it or extend its deadline.
+            retryDeferred.current = () => {
+                if (retired || !departed?.releaseRefused || Date.now() >= departed.until
+                    || !sameRequestSession(departed.auth, current)) return false;
+                lease.refresh();
+                return true;
+            };
         } catch {
+            retryDeferred.current = null;
             unsubscribe?.();
             update('unavailable');
             return;
@@ -253,6 +263,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             window.removeEventListener('online', show);
             document.removeEventListener('visibilitychange', visible);
             refresh.current = null;
+            retryDeferred.current = null;
             retired = true;
             unsubscribe?.();
             lease.stop();
@@ -272,6 +283,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             {status === 'occupied' && <p>{APP_INSTANCE_OCCUPIED_MESSAGE}</p>}
             {(status === 'unavailable' || status === 'reconnecting') && <p>SpeakSharp couldn’t confirm this is your only open instance. Check your connection and try again.</p>}
             {status !== 'checking' && <button type="button" onClick={() => {
+                if (status === 'occupied' && retryDeferred.current?.()) return;
                 if (status !== 'occupied' && refresh.current) refresh.current();
                 else retry((n) => n + 1);
             }}>Try again</button>}

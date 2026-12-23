@@ -16,6 +16,7 @@ import { createAccountCompletionExecutor } from '../_shared/accountClosureComple
 import { createServerCompletionPolicyPorts, type CompletionPolicyPorts } from '../_shared/accountClosureCompletionPolicy.ts';
 import { ACCOUNT_COMPLETION_EXECUTION_PATH, handleAccountCompletionExecutionRequest } from '../_shared/accountClosureCompletionExecutionRequest.ts';
 import type { CompletionBinding } from '../_shared/accountClosureCompletionAdapter.ts';
+import { ACCOUNT_COMPLETION_ACTIVATION_PATH, handleAccountCompletionActivation } from '../_shared/accountClosureCompletionActivation.ts';
 
 type Env = (key: string) => string | undefined;
 export const ACCOUNT_COMPLETION_STATUS_PATH = '/account-closure/completion-status';
@@ -334,6 +335,7 @@ export async function handler(req: Request, env: Env = (key) => Deno.env.get(key
         enabled: true, // Server composition only; SQL/config remains independently default-disabled.
         createAdminClient: url => { if (url !== binding.url) throw new Error('completion_target_changed'); return client; },
         currentBinding: () => readAccountClosureCompletionRuntimeBinding(env),
+        paymentsSetting: () => env('PAYMENTS_ENABLED'),
         authenticate: (request, url) => {
           if (url !== binding.url) throw new Error('completion_target_changed');
           return client.auth.getUser((request.headers.get('authorization') ?? '').slice(7));
@@ -341,6 +343,30 @@ export async function handler(req: Request, env: Env = (key) => Deno.env.get(key
         policy: executionPolicy(binding, client, env),
       });
       response = await handleAccountCompletionExecutionRequest(req, executor);
+    } catch {
+      response = new Response(JSON.stringify({ outcome: 'unavailable', canRetry: false }), {
+        status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      });
+    }
+    for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
+    return response;
+  }
+  if ([ACCOUNT_COMPLETION_ACTIVATION_PATH, `/functions/v1${ACCOUNT_COMPLETION_ACTIVATION_PATH}`].includes(path)) {
+    let response: Response;
+    try {
+      // Missing/mismatched binding refuses before SDK construction or body access.
+      const binding = await readAccountClosureCompletionRuntimeBinding(env);
+      const secret = env('SUPABASE_SERVICE_ROLE_KEY');
+      if (!secret) throw new Error('account_completion_unavailable');
+      const client = completionClient(binding.url, secret, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      response = await handleAccountCompletionActivation(req, binding, {
+        operatorCredential: () => env('SUPABASE_SERVICE_ROLE_KEY'),
+        currentBinding: () => readAccountClosureCompletionRuntimeBinding(env),
+        paymentsSetting: () => env('PAYMENTS_ENABLED'),
+        confirm: async args => await client.rpc('confirm_account_completion_activation_v1', args),
+      });
     } catch {
       response = new Response(JSON.stringify({ outcome: 'unavailable', canRetry: false }), {
         status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
@@ -367,6 +393,7 @@ export async function handler(req: Request, env: Env = (key) => Deno.env.get(key
           return client;
         },
         currentBinding: () => readAccountClosureCompletionRuntimeBinding(env),
+        paymentsSetting: () => env('PAYMENTS_ENABLED'),
         authenticate: (request, url) => {
           if (url !== binding.url) throw new Error('account_completion_unavailable');
           // Explicit JWT; never adopt an SDK session, metadata or service identity.

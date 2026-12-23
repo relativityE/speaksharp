@@ -17,7 +17,7 @@ async function fixture() {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(
     [1, deploymentId, context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, url]))));
   const scopeDigest = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
-  const settings: Record<string, string> = { SUPABASE_URL: url, DENO_DEPLOYMENT_ID: deploymentId,
+  const settings: Record<string, string> = { SUPABASE_URL: url, DENO_DEPLOYMENT_ID: deploymentId, PAYMENTS_ENABLED: 'false',
     SUPABASE_SERVICE_ROLE_KEY: 'synthetic-unused-key', ACCOUNT_COMPLETION_RUNTIME_BINDING: JSON.stringify({ version: 1, deploymentId, context, scopeDigest }) };
   const state = { clients: 0, auth: 0, calls: [] as string[], complete: false, claimed: false, authenticated: true,
     stages: new Map<string, string>(), effects: [] as string[] };
@@ -67,6 +67,19 @@ Deno.test('actual handler with missing/wrong binding refuses before SDK or reque
   a.equal((await handler(req, f.env, f.factory, () => f.policy)).status, 503); a.equal(f.state.clients, 0);
   f.settings.ACCOUNT_COMPLETION_RUNTIME_BINDING = '{}';
   a.equal((await handler(request(), f.env, f.factory, () => f.policy)).status, 503); a.equal(f.state.clients, 0);
+});
+Deno.test('actual handler refuses every deletion RPC unless PAYMENTS_ENABLED is exactly "false" (live, per call)', async () => {
+  for (const value of [undefined, 'true', 'False', ' false', '']) {
+    const f = await fixture(); f.state.complete = true;
+    if (value === undefined) delete f.settings.PAYMENTS_ENABLED; else f.settings.PAYMENTS_ENABLED = value;
+    a.equal((await handler(request(), f.env, f.factory, () => f.policy)).status, 503);
+    a.deepEqual(f.state.calls, []); a.deepEqual(f.state.effects, []);
+  }
+  // Payments switched on after the claim: the next irreversible step refuses and nothing further runs.
+  const f = await fixture(); f.state.complete = true; let reads = 0;
+  const env = (name: string) => name === 'PAYMENTS_ENABLED' ? (++reads <= 2 ? 'false' : 'true') : f.settings[name];
+  a.equal((await handler(request(), env, f.factory, () => f.policy)).status, 503);
+  a.deepEqual(f.state.calls, ['claim_account_pending_completion_v1']); a.deepEqual(f.state.effects, []);
 });
 Deno.test('actual handler rejects nonowner and never invokes legacy closure/token RPC', async () => {
   const f = await fixture(); f.state.authenticated = false;

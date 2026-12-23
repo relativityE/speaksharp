@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AccountAppInstance } from '../AccountAppInstance';
 import { getSupabaseClient } from '@/lib/supabaseClient';
@@ -103,6 +103,61 @@ it.each([0, 2_000])('same-tab saved review recovers without waiting 90 s (final 
     expect(s.ops().slice(-3)).toEqual(['open_app_instance', 'release_app_instance', 'handoff_app_instance']);
     expect(s.ops()).not.toContain('close_app_instance');
     expect(s.otherDeviceOpen()).toBe(false);
+});
+
+it('Try again during a deferred saved-review recovery preserves the same bounded attempt', async () => {
+    vi.useFakeTimers();
+    const s = model();
+    render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText(APP_INSTANCE_OCCUPIED_MESSAGE)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(8_000));
+    fireEvent.click(screen.getByText('Try again'));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.queryByText('saved review')).toBeNull();
+    expect(s.otherDeviceOpen()).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(8_000));
+    expect(screen.getByText('saved review')).toBeTruthy();
+    expect(s.otherDeviceOpen()).toBe(false);
+    expect(sessionStorage.getItem(NOTE)).toBeNull();
+});
+
+it('Try again cannot extend the deferred recovery deadline', async () => {
+    vi.useFakeTimers();
+    const s = model();
+    render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const continuing = setInterval(s.heartbeat, 5_000);
+    for (const wait of [8_000, 8_000, 15_000]) {
+        await act(() => vi.advanceTimersByTimeAsync(wait));
+        fireEvent.click(screen.getByText('Try again'));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        expect(screen.queryByText('saved review')).toBeNull();
+    }
+    clearInterval(continuing);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    fireEvent.click(screen.getByText('Try again'));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const releases = s.ops().filter(op => op === 'release_app_instance').length;
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(s.ops().filter(op => op === 'release_app_instance')).toHaveLength(releases);
+    expect(s.ops()).not.toContain('handoff_app_instance');
+    expect(s.holder()).toBe(PREDECESSOR);
+    expect(screen.queryByText('saved review')).toBeNull();
+});
+
+it('Try again after a login change cannot resume the prior recovery', async () => {
+    vi.useFakeTimers();
+    const s = model();
+    render(<AccountAppInstance><span>saved review</span></AccountAppInstance>);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    act(() => { s.authChanged({ ...OWNER, access_token: 'different-login' }); s.authChanged(OWNER); });
+    fireEvent.click(screen.getByText('Try again'));
+    await act(() => vi.advanceTimersByTimeAsync(45_000));
+    expect(s.ops().filter(op => op === 'release_app_instance')).toHaveLength(1);
+    expect(s.ops()).not.toContain('handoff_app_instance');
+    expect(s.holder()).toBe(PREDECESSOR);
+    expect(screen.queryByText('saved review')).toBeNull();
 });
 
 it('same-tab control with settled recording release still uses the immediate handoff', async () => {
