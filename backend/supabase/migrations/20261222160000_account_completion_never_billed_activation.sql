@@ -52,7 +52,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
         AND p.stripe_customer_id IS NULL AND p.stripe_subscription_id IS NULL AND p.subscription_status IS DISTINCT FROM 'pro')
       OR (p_execution_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.user_profiles p WHERE p.id=p_user_id)
         AND EXISTS(SELECT 1 FROM public.account_completion_executions e JOIN public.account_completion_stages s ON s.execution_id=e.execution_id
-          WHERE e.execution_id=p_execution_id AND e.user_id=p_user_id AND s.key='delete_auth' AND s.phase IN ('started','completed'))))
+          WHERE e.execution_id=p_execution_id AND e.user_id=p_user_id AND s.key='delete_auth' AND s.phase IN ('started','completed','unknown'))))
     -- Checkout history of any phase, settled included, and anything attached to it (rejections cascade from the operation).
     AND NOT EXISTS(SELECT 1 FROM public.account_checkout_operations o WHERE o.user_id=p_user_id)
     AND NOT EXISTS(SELECT 1 FROM public.account_checkout_snapshot_permits sp WHERE sp.user_id=p_user_id)
@@ -373,8 +373,11 @@ CREATE FUNCTION public._account_completion_carried_verified_v1(p_user_id uuid, p
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE claimed text; k text;
 BEGIN
+  -- Released, never-started history carries no stage, so it does not bind the request to its old scope.
   IF EXISTS(SELECT 1 FROM public.account_completion_superseded_executions h
-      WHERE h.request_id=p_request_id AND h.scope_digest IS DISTINCT FROM p_scope_digest) THEN RETURN false; END IF;
+      WHERE h.request_id=p_request_id AND h.scope_digest IS DISTINCT FROM p_scope_digest
+        AND (h.reason<>'unstarted' OR EXISTS(SELECT 1 FROM public.account_completion_superseded_stages s WHERE s.execution_id=h.execution_id)))
+    THEN RETURN false; END IF;
   SELECT a.claimed_email INTO claimed FROM public.account_closure_attempts a WHERE a.user_id=p_user_id AND a.request_id=p_request_id;
   FOR k IN SELECT DISTINCT s.key FROM public.account_completion_superseded_stages s
       JOIN public.account_completion_superseded_executions h ON h.execution_id=s.execution_id

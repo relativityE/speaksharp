@@ -457,6 +457,35 @@ describe('completion under general activation', () => {
         expect(await coverage(a)).toBe(0);
         expect(await reconcile()).toEqual({ outcome: 'refused', reason: 'not_interrupted' });
     });
+    it('owner reconciliation recognizes an Auth delete whose reply was lost (stage unknown); with the identity still present it holds', async () => {
+        const reconcile = async (exec: string) => { const d = await drain();
+            return one('SELECT reconcile_interrupted_account_completion_v1($1,$2,$3,$4,$5,$6::jsonb)', [exec, scope, d.id, d.generation, BINDING, quote(CONTEXT)], 'closure_owner'); };
+        const toUnknownAuthDelete = async (deleted: boolean) => {
+            const { a, exec } = await claimed();
+            for (const key of ['retain_trial', 'remove_storage']) {
+                expect((await stage(a, exec, 'begin', key))?.phase).toBe('dispatch');
+                if (key === 'retain_trial') await owner(`SELECT preserve_account_trial_email('${a.user}');`);
+                expect((await stage(a, exec, 'finish', key))?.phase).toBe('completed');
+            }
+            expect((await stage(a, exec, 'begin', 'delete_auth'))?.phase).toBe('dispatch');
+            if (deleted) await rows('DELETE FROM auth.users WHERE id=$1', [a.user]);
+            // The worker recorded that it could not read the outcome, then vanished; deletion was switched off.
+            expect((await one('SELECT finish_account_completion_stage_v1($1,$2,$3,$4,$5,$6)', [a.user, a.request, exec, scope, 'delete_auth', 'unknown'], 'service_role') as { phase: string } | null)?.phase).toBe('unknown');
+            // The worker itself can never complete on an unknown outcome, whether or not the identity is gone.
+            expect(await complete(a, exec)).toBeNull();
+            await rows("UPDATE account_completion_executions SET expires_at=now()-interval '1 second' WHERE execution_id=$1", [exec]);
+            expect((await deactivate()).outcome).toBe('deactivated');
+            return { a, exec };
+        };
+        // Negative control: the identity is still there, so the unknown outcome is not treated as deleted.
+        const kept = await toUnknownAuthDelete(false);
+        expect(await reconcile(kept.exec)).toEqual({ outcome: 'held', reason: 'stage_unverified', stage: 'delete_auth' });
+        expect(await coverage(kept.a)).toBe(1);
+        await rows('UPDATE account_completion_coverage SET consumed_at=now() WHERE consumed_at IS NULL');
+        const gone = await toUnknownAuthDelete(true);
+        expect(await reconcile(gone.exec)).toEqual({ outcome: 'completed', requestId: gone.a.request });
+        expect(await coverage(gone.a)).toBe(0);
+    });
     describe('release of an interrupted completion that never began a stage', () => {
         const expire = (exec: string) => rows("UPDATE account_completion_executions SET expires_at=now()-interval '1 second' WHERE execution_id=$1", [exec]);
         const release = async (exec: string, sc = scope, role = 'closure_owner') => {
@@ -900,6 +929,31 @@ describe('coverage left outstanding by a disable', () => {
             expect((await stage(a, c!.executionId as string, 'finish', key))?.phase).toBe('completed');
         }
         expect((await complete(a, c!.executionId as string))?.phase).toBe('completed');
+    });
+
+    it('a released, retired request is claimable under a redeployed worker scope: unstarted history carries nothing and does not bind the old scope', async () => {
+        const next = 'e'.repeat(64);
+        await activate(); const a = await pendingAccount(); expect(await acknowledge(a)).toBe(true);
+        const exec = (await claim(a))!.executionId as string;
+        await deactivate();
+        await rows("UPDATE account_completion_executions SET expires_at=now()-interval '1 second' WHERE execution_id=$1", [exec]);
+        const d = await drain();
+        expect(await one('SELECT release_unstarted_account_completion_v1($1,$2,$3,$4,$5,$6::jsonb)', [exec, scope, d.id, d.generation, BINDING, quote(CONTEXT)], 'closure_owner'))
+            .toEqual({ outcome: 'released', requestId: a.request });
+        expect(await retire(a)).toEqual({ outcome: 'retired', requestId: a.request });
+        expect(await rows('SELECT reason,scope_digest FROM account_completion_superseded_executions WHERE request_id=$1', [a.request])).toEqual([{ reason: 'unstarted', scope_digest: scope }]);
+        // The worker is redeployed: a different scope is activated and the owner acknowledges under it.
+        expect((await activateRaw({ scope: next })).outcome).toBe('activated');
+        expect(await acknowledge(a, next)).toBe(true);
+        const claimNext = () => one('SELECT claim_account_pending_completion_v1($1,$2,$3)', [a.user, a.request, next], 'service_role') as Promise<Record<string, unknown> | null>;
+        // Negative control: history that carries a stage from the old scope still holds the claim.
+        await db.exec('BEGIN');
+        try {
+            await rows('ALTER TABLE account_completion_superseded_executions DISABLE TRIGGER USER');
+            await rows("UPDATE account_completion_superseded_executions SET reason='resumed' WHERE request_id=$1", [a.request]);
+            expect(await claimNext()).toEqual({ outcome: 'pending' });
+        } finally { await db.exec('ROLLBACK'); }
+        expect((await claimNext())?.executionId).toBeTruthy();
     });
 
     it('is owner-only, needs deletion disabled with nothing open, the exact scope, and current drain authority', async () => {

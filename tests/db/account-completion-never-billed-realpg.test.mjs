@@ -14,6 +14,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { completionBootstrap } from './account-completion-fixture.mjs';
+import { t2CatalogQuery } from '../../scripts/lib/t2MigrationPostflight.mjs';
 
 const MIG = 'backend/supabase/migrations';
 const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
@@ -144,6 +145,23 @@ test('never-billed deletion: native two-session serialization of payments, billi
       assert.throws(() => sql(`BEGIN; GRANT SELECT ON public.account_completion_retired_coverage TO service_role; ${postflight}`),
         /superseded history is not closed to the API roles: public\.account_completion_retired_coverage/);
       assert.equal(sql(postflight).split('\n').at(-1), DORMANT);
+    });
+
+    await t.test('native release catalog comparison: the six replaced functions carry exactly the pinned release fingerprints on real PostgreSQL', () => {
+      // A different check from the install postflight above: these are the values the release readback compares.
+      const source = readFileSync('scripts/lib/t2MigrationPostflight.mjs', 'utf8');
+      const block = source.slice(source.indexOf('[NEVER_BILLED_DELETION_MIGRATION, {'));
+      const pins = Object.fromEntries([...block.slice(0, block.indexOf('}],')).matchAll(/'(function:public\.[^']+)': '([0-9a-f]{32})'/g)].map(m => [m[1], m[2]]));
+      const names = Object.keys(pins).map(key => key.slice('function:public.'.length).split('(')[0]).sort();
+      assert.equal(names.length, 6);
+      const query = t2CatalogQuery({functions: names, tables: ['no_such_table'], triggers: ['no_such_trigger']}).replace(/;\s*$/, '');
+      const snapshot = prefix => JSON.parse(sql(`${prefix}${query};`).split('\n').at(-1));
+      assert.deepEqual(snapshot(''), pins);
+      // Negative control, rolled back when its session ends: a widened grant moves exactly that function off its pin.
+      const claimKey = 'function:public.claim_account_pending_completion_v1(uuid, uuid, text)';
+      const drifted = snapshot('BEGIN; GRANT EXECUTE ON FUNCTION public.claim_account_pending_completion_v1(uuid,uuid,text) TO authenticated; ');
+      assert.deepEqual(Object.keys(pins).filter(key => drifted[key] !== pins[key]), [claimKey]);
+      assert.deepEqual(snapshot(''), pins);
     });
 
     await t.test('checkout admission holding the config row: confirmation waits, then refuses on the unsettled checkout', async () => {
