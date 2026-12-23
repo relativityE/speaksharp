@@ -4,11 +4,25 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { CANDIDATES } from '../../frontend/src/services/transcription/candidateRegistry';
 
 const read = (path) => parse(readFileSync(path, 'utf8'));
 const rc = read('.github/workflows/specialized-release-proofs.yml');
 const admission = rc.jobs['specialized-proof-admission'];
 const sha = 'a'.repeat(40);
+// The exact-site evidence a passing cache receipt must carry, derived here from the same config, registry and shipped bytes.
+const configuredCandidate = JSON.parse(readFileSync('frontend/src/config/private-stt.config.json', 'utf8')).candidate;
+const servedFrom = CANDIDATES[configuredCandidate].assets.servedFrom;
+const verifiedFiles = CANDIDATES[configuredCandidate].execution.cacheFiles
+    .map((file) => ({ path: `${servedFrom}/${file}`, sha256: createHash('sha256').update(readFileSync(`frontend/public${servedFrom}/${file}`)).digest('hex') }))
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+const exactSite = () => ({
+    candidate: configuredCandidate,
+    cold: { ok: true, mode: 'cold', bytes: 'network-response', required: verifiedFiles.length, fetchedVerified: structuredClone(verifiedFiles), cachedVerified: [], modelRequests: 9, violations: [] },
+    warm: { ok: true, mode: 'warm', bytes: 'cache-storage', required: verifiedFiles.length, fetchedVerified: [], cachedVerified: structuredClone(verifiedFiles), modelRequests: 1, violations: [] },
+    offSiteControl: { pageOk: true, workerOk: true, paths: ['/page/whisper-base.en/config.json', '/worker/whisper-base.en/onnx/encoder_model_quantized.onnx'] },
+});
 
 describe('specialized release proofs consolidated without running on ordinary CI', () => {
     it('retains exact legacy proof steps and replies, with explicit isolated dispatch gates', () => {
@@ -40,7 +54,8 @@ describe('specialized release proofs consolidated without running on ordinary CI
                 results:[{status:'passed', retry:0, stdout:[{text:'RUN_OWNED_CLEANUP cleanup_verified residue=0 tables_verified=12\n'}, {text:line}]}],
             }] });
             const cache = 'LIVE_PRIVATE_CACHE_EVIDENCE ' + JSON.stringify({release:sha,models:[{cachePersisted:true,
-                secondStartReadyWithoutDownloadPrompt:true,warmModelRequests:0,coldPersistedPrivateTakeWithWords:true,warmPersistedPrivateTakeWithWords:true}],
+                secondStartReadyWithoutDownloadPrompt:true,warmModelRequests:0,coldPersistedPrivateTakeWithWords:true,warmPersistedPrivateTakeWithWords:true,
+                exactSite:exactSite()}],
                 redactionProbe:'MUST_NOT_PRINT'});
             const longform = 'PRIVATE_LONGFORM_TIMING_EVIDENCE ' + JSON.stringify({release:sha,fixture:'washington_01',fixtureSeconds:65.81,
                 scoringTrack:'track_a',coverage:{verdict:'PASS',ordered:true,openingMatches:1,middleMatches:1,tailMatches:1},finalizeDecodeMs:5,wer:0});
@@ -58,6 +73,43 @@ describe('specialized release proofs consolidated without running on ordinary CI
             expect(good.status).toBe(0);
             expect(good.stdout).toContain('PRIVATE_BENCHMARK_QUALIFIED ');
             expect(good.stdout + good.stderr).not.toContain('MUST_NOT_PRINT');
+            expect(good.stdout).toContain(`"exactSiteModelFiles":${verifiedFiles.length},"exactSiteBytes":"cold-network-and-warm-cache"`);
+            // Exact-site model loading is required and verified independently of the receipt's own verdict: a missing
+            // receipt, an OK status over incomplete, unreadable, wrong-candidate or wrong-byte evidence, a warm result
+            // that is only key presence, or an off-site control not seen from both page and worker is never qualified.
+            const exactSiteVariant = (edit) => {
+                const variant = structuredClone(fixtures);
+                const line = variant.suites[0].specs[0].tests[0].results[0].stdout[1];
+                const receipt = JSON.parse(line.text.slice('LIVE_PRIVATE_CACHE_EVIDENCE '.length));
+                edit(receipt.models[0]);
+                line.text = 'LIVE_PRIVATE_CACHE_EVIDENCE ' + JSON.stringify(receipt);
+                return execute(variant);
+            };
+            for (const edit of [
+                (m) => { delete m.exactSite; },
+                (m) => { m.exactSite.candidate = 'v4:base:q4'; },
+                (m) => { m.exactSite.cold.ok = false; },
+                (m) => { m.exactSite.warm.ok = false; },
+                (m) => { m.exactSite.cold.violations = [{ code: 'off-site-model-asset' }]; },
+                (m) => { delete m.exactSite.warm.violations; },
+                (m) => { m.exactSite.cold.fetchedVerified.pop(); },
+                (m) => { m.exactSite.warm.cachedVerified.pop(); },
+                (m) => { m.exactSite.cold.fetchedVerified[0].sha256 = 'unreadable'; },
+                (m) => { m.exactSite.warm.cachedVerified[1].sha256 = '0'.repeat(64); },
+                (m) => { m.exactSite.cold.fetchedVerified.push({ path: `${servedFrom}/extra.onnx`, sha256: '0'.repeat(64) }); },
+                (m) => { m.exactSite.cold.fetchedVerified[0].extra = true; },
+                (m) => { m.exactSite.cold.fetchedVerified.reverse(); },
+                (m) => { m.exactSite.cold.required = 0; m.exactSite.cold.fetchedVerified = []; m.exactSite.warm.required = 0; m.exactSite.warm.cachedVerified = []; },
+                (m) => { m.exactSite.warm.bytes = 'network-response'; },
+                (m) => { m.exactSite.warm.cachedVerified = []; m.exactSite.warm.fetchedVerified = structuredClone(verifiedFiles); },
+                (m) => { m.exactSite.cold.mode = 'warm'; },
+                (m) => { m.exactSite.offSiteControl.workerOk = false; },
+                (m) => { m.exactSite.offSiteControl.paths = m.exactSite.offSiteControl.paths.slice(0, 1); },
+            ]) {
+                const refused = exactSiteVariant(edit);
+                expect(refused.status).toBe(1);
+                expect(refused.stdout).not.toContain('PRIVATE_BENCHMARK_QUALIFIED');
+            }
             const timeout = structuredClone(fixtures);
             timeout.suites[0].specs[0].tests[0].results[0].status = 'timedOut';
             expect(execute(timeout, '1').stderr).toContain('failed: timeout');

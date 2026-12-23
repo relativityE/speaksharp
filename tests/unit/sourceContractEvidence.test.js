@@ -727,6 +727,8 @@ test('#1811 browser drivers select source-only contracts, detect verdict and bin
     "tests/live/private-longform-timing.live.spec.ts",
     "tests/live/helpers/zeroHuggingFaceAudit.mjs",
     "tests/live/helpers/zeroHuggingFaceAudit.d.mts",
+    "tests/live/helpers/exactSiteModelAudit.mjs",
+    "tests/live/helpers/exactSiteModelAudit.d.mts",
     "tests/fixtures/stt-isomorphic/washington-speeches.ts"
 ];
   for(const [file,required] of [
@@ -735,6 +737,11 @@ test('#1811 browser drivers select source-only contracts, detect verdict and bin
     ["tests/live/private-longform-timing.live.spec.ts", "await stopBenchmarkRecording(page, 'private-longform-washington', 90_000)"],
     ["tests/live/helpers/zeroHuggingFaceAudit.mjs", "stop: () => context.unroute(isModelAsset, block)"],
     ["tests/live/helpers/zeroHuggingFaceAudit.d.mts", "stop: () => Promise<void>"],
+    ["tests/live/helpers/exactSiteModelAudit.mjs", "if (warmModelRequests) violations.push({ code: 'warm-take-refetched-model', count: warmModelRequests });"],
+    ["tests/live/helpers/exactSiteModelAudit.d.mts", "export function runOffSiteModelControl(page: Page): Promise<{ pageOk: boolean; workerOk: boolean }>;"],
+    ["tests/live/private-cache.live.spec.ts", "const offSiteControl = await runOffSiteModelControl(page)"],
+    ["tests/live/private-cache.live.spec.ts", "exactSiteTrackers.push(coldSite);\n          await clearPrivateModelStorage(page);"],
+    ["tests/live/private-cache.live.spec.ts", "for (const tracker of exactSiteTrackers) tracker.stop();"],
     ["tests/fixtures/stt-isomorphic/washington-speeches.ts", "opening.length === 1 && middle.length === 1 && tail.length === 1"],
   ]) {
     const source=fs.readFileSync(path.join(root,file),'utf8');

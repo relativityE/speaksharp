@@ -81,15 +81,15 @@ describe('Private cached-Start: leave the restored saved take with its own Pract
 
     it('negative controls: no press, a press after Private is chosen, a second reload, or an early unblock are rejected', () => {
         const spec = src(SPEC);
-        const press = '          await practiceAgainFromSavedReturn(page, coldTakeId);\n';
+        const press = '            await practiceAgainFromSavedReturn(page, coldTakeId);\n';
         expect(spec).toContain(press);
         expect(warmOrderFailures(spec.replace(press, ''))).toContain('missing: await practiceAgainFromSavedReturn(page, coldTakeId);');
-        const choose = "          await selectBenchmarkMode(page, 'private');\n";
+        const choose = "            await selectBenchmarkMode(page, 'private');\n";
         const late = spec.replace(press, '').replace(choose, choose + press);
         expect(warmOrderFailures(late).some(f => f.startsWith('out of order:'))).toBe(true);
-        const reloadTwice = spec.replace(press, press + "          await page.reload({ waitUntil: 'domcontentloaded' });\n");
+        const reloadTwice = spec.replace(press, press + "            await page.reload({ waitUntil: 'domcontentloaded' });\n");
         expect(warmOrderFailures(reloadTwice)).toContain("twice: await page.reload({ waitUntil: 'domcontentloaded' });");
-        const unblockEarly = spec.replace(press, press + '          await warmNetwork.stop();\n');
+        const unblockEarly = spec.replace(press, press + '            await warmNetwork.stop();\n');
         expect(warmOrderFailures(unblockEarly).length).toBeGreaterThan(0);
         const navigate = spec.replace('  await practice.click();\n', "  await page.goto('/session');\n");
         expect(helperFailures(navigate).length).toBeGreaterThan(0);
