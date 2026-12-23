@@ -826,3 +826,45 @@ describe('J1.f/J7.d step 6: the server readiness decision (no injected readiness
     expect(button()).not.toBeInTheDocument();
   });
 });
+
+describe('deletion not available yet (server admission refused; nothing was written)', () => {
+  const UNAVAILABLE = "Account deletion isn't available yet. Your account has not been changed.";
+  it('a request answered unavailable says so and offers no link request or confirmation', async () => {
+    mocks.invoke.mockResolvedValue({ data: { outcome: 'unavailable', accountDeleted: false }, error: null });
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Email me a verification link' }));
+    await screen.findByText(UNAVAILABLE);
+    expect(screen.queryByRole('button', { name: 'Email me a verification link' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Check your account email/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/We could not send a verification link/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/contact support/i)).not.toBeInTheDocument();
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+  it('a confirmation answered unavailable says so once, with no confirmation control and no sign-out', async () => {
+    mocks.token = secret;
+    mocks.invoke.mockResolvedValue({ data: { outcome: 'unavailable', accountDeleted: false }, error: null });
+    await mount();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Permanently delete my account' }));
+    await screen.findByText(UNAVAILABLE);
+    expect(screen.getAllByText(UNAVAILABLE)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Permanently delete my account' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/We could not verify the deletion result/)).not.toBeInTheDocument();
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+  it('control: a transport failure is still an error, not the unavailable state', async () => {
+    mocks.invoke.mockResolvedValue({ data: null, error: new Error('503') });
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Email me a verification link' }));
+    await screen.findByText(/We could not send a verification link/);
+    expect(screen.queryByText(UNAVAILABLE)).not.toBeInTheDocument();
+  });
+  it('control: an unavailable reply without accountDeleted:false is unverified, not the unavailable state', async () => {
+    mocks.invoke.mockResolvedValue({ data: { outcome: 'unavailable' }, error: null });
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Email me a verification link' }));
+    await screen.findByText(/We could not send a verification link/);
+    expect(screen.queryByText(UNAVAILABLE)).not.toBeInTheDocument();
+  });
+});

@@ -51,6 +51,11 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/db/account-completion-never-billed.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261222160000_account_completion_never_billed_activation.sql',
       'scripts/never-billed-deletion-db-postflight.sql'])}),
+  // Deletion admission: the exact migration and its read-only postflight (with negative controls) run in PGlite on the
+  // completion chain (single session, WASM). The native PG17 two-session races run in tests/db/account-closure-admission-realpg.test.mjs.
+  Object.freeze({consumer:'tests/db/account-closure-admission.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261223020000_account_closure_admission_requires_live_completion.sql',
+      'scripts/deletion-admission-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),

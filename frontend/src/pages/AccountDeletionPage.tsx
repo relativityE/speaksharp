@@ -21,8 +21,10 @@ const CONFIRMATION_MESSAGES: Readonly<Record<DeletionConfirmation, string>> = Ob
   deleted_cleanup_unverified: 'Your account was deleted, but complete cleanup could not be verified. Please contact support.',
 });
 
+const UNAVAILABLE_MESSAGE = "Account deletion isn't available yet. Your account has not been changed.";
+
 interface DeletionResponse {
-  outcome?: 'email_requested' | 'deleted' | 'refused' | 'incomplete' | 'verification_pending';
+  outcome?: 'email_requested' | 'unavailable' | 'deleted' | 'refused' | 'incomplete' | 'verification_pending';
   accountDeleted?: boolean | null;
   billingClosed?: boolean;
   customerDeleted?: boolean;
@@ -31,6 +33,8 @@ interface DeletionResponse {
 function closureResponse(value: unknown, action: 'request' | 'confirm'): DeletionResponse | null {
   if (!value || typeof value !== 'object') return null;
   const row = value as Record<string, unknown>;
+  // Deletion cannot finish for this account right now (the server writes nothing): a business state, never an error.
+  if (row.outcome === 'unavailable') return row.accountDeleted === false ? { outcome: 'unavailable', accountDeleted: false } : null;
   if (action === 'request') return row.outcome === 'email_requested' ? { outcome: 'email_requested' } : null;
   if (!['deleted', 'refused', 'incomplete', 'verification_pending'].includes(String(row.outcome))
     || (row.accountDeleted !== null && typeof row.accountDeleted !== 'boolean') || typeof row.billingClosed !== 'boolean'
@@ -56,6 +60,8 @@ export default function AccountDeletionPage({ completionReadiness }:
   const token = accountDeletionToken();
   const [acknowledgement, setAcknowledgement] = useState<{ ownerId: string; checked: boolean } | null>(null);
   const [email, setEmail] = useState<{ ownerId: string; busy: boolean; message: string | null } | null>(null);
+  /** The owner for whom the server answered that deletion is not available yet; no request or confirmation control is offered. */
+  const [unavailableOwner, setUnavailableOwner] = useState<string | null>(null);
   // A verified deletion signs out, and the one-instance wrapper then remounts this page (see
   // accountDeletionConfirmation.ts). The remounted page reads the handed-off confirmation while rendering. It carries no
   // owner (`ownerId: ''` never equals a signed-in id), so `currentCompletion` shows it only while signed out.
@@ -355,6 +361,7 @@ export default function AccountDeletionPage({ completionReadiness }:
       }
       if (action === 'request') {
         if (operationEpoch.current !== submittingEpoch) return;
+        if (result?.outcome === 'unavailable') { setEmail(null); setUnavailableOwner(ownerId); return; }
         if (error || result?.outcome !== 'email_requested') throw new Error('Email unavailable');
         setEmail({ ownerId, busy: false, message: 'Check your account email. The verification link expires after 15 minutes. Opening it does not delete your account.' });
         return;
@@ -373,6 +380,11 @@ export default function AccountDeletionPage({ completionReadiness }:
       }
       if (!result) throw new Error('Deletion result unverified');
       if (!confirmationId) throw new Error('Missing confirmation operation');
+      if (result.outcome === 'unavailable') {
+        accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'ready', message: UNAVAILABLE_MESSAGE });
+        setUnavailableOwner(ownerId);
+        return;
+      }
       if (result.accountDeleted === null) {
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'reconciliation',
           message: 'Account deletion could not be verified. It may already have happened. Do not request another link or retry deletion; contact support for reconciliation.' });
@@ -478,7 +490,9 @@ export default function AccountDeletionPage({ completionReadiness }:
       <p className="mt-3">Deletion requires confirmed billing cancellation and settlement of previously accepted work. It forfeits remaining paid time without a refund. Unverified outcomes remain pending.</p>
       <p className="mt-3">Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.</p>
       <p className="mt-3">To keep your account and use the rest of your paid period, cancel membership instead and return here later. Cancelling membership never schedules account deletion.</p>
-      {confirmationBlocked ? null : loading ? <p role="status" className="mt-6">Checking your sign-in…</p> : !user ?
+      {confirmationBlocked ? null : loading ? <p role="status" className="mt-6">Checking your sign-in…</p>
+        : user && unavailableOwner === user.id ? (attempt.message === UNAVAILABLE_MESSAGE ? null
+          : <p role="status" className="mt-6">{UNAVAILABLE_MESSAGE}</p>) : !user ?
         <p className="mt-6"><Link to="/auth/signin">Sign in</Link> before requesting a verification link.</p> : token ?
           <div className="mt-6 space-y-4">
             <label className="flex items-start gap-3"><input type="checkbox" checked={confirmed}
