@@ -114,10 +114,12 @@ beforeEach(async () => {
     await rows('UPDATE account_completion_qualification_grants SET ended_at=now(),end_reason=$1 WHERE ended_at IS NULL', ['revoked']);
     await rows('UPDATE account_completion_coverage SET consumed_at=now() WHERE consumed_at IS NULL');
 });
-// SQL evidence witness: the exact candidate bytes this file executes in PGlite, unchanged across the run. PGlite is WASM, not
-// native PostgreSQL; the native two-session races and the postflight run in tests/db/account-closure-admission-realpg.test.mjs.
+// SQL evidence witness: the exact candidate and postflight bytes this file executes in PGlite, unchanged across the run. PGlite
+// is WASM, not native PostgreSQL; the native two-session races (and the postflight again) run in
+// tests/db/account-closure-admission-realpg.test.mjs.
 const fileSha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
-const consumedBefore = [ADMISSION].map(file => ({ file, sha256: fileSha(file) }));
+const POSTFLIGHT = 'scripts/deletion-admission-db-postflight.sql';
+const consumedBefore = [ADMISSION, POSTFLIGHT].map(file => ({ file, sha256: fileSha(file) }));
 afterAll(async () => {
     await db?.close();
     const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
@@ -250,6 +252,40 @@ describe('catalog', () => {
         expect(defs).toEqual(['_account_closure_admission_v1', 'begin_account_closure_pending', 'issue_account_closure_pending_token']
             .map(name => ({ name, definer: true, config: ['search_path=""'] })));
     });
+});
+
+describe('install postflight', () => {
+    it('passes on the exact dormant install and refuses each drift', async () => {
+        const postflight = readFileSync(POSTFLIGHT, 'utf8');
+        const d = new PGlite();
+        try {
+            await applyPrior(d);
+            await d.exec('CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
+            await d.exec(asOwner(ADMISSION));
+            // Negative control: no ledger row.
+            await expect(d.exec(postflight)).rejects.toThrow('deletion admission ledger row absent');
+            await d.exec("INSERT INTO supabase_migrations.schema_migrations VALUES ('20261223020000')");
+            await d.exec(postflight);
+            // Negative control: the helper is no longer SECURITY DEFINER.
+            await d.exec('SET ROLE closure_owner; ALTER FUNCTION public._account_closure_admission_v1(uuid,text) SECURITY INVOKER; RESET ROLE;');
+            await expect(d.exec(postflight)).rejects.toThrow('deletion admission routine differs: public._account_closure_admission_v1(uuid,text)');
+            await d.exec('SET ROLE closure_owner; ALTER FUNCTION public._account_closure_admission_v1(uuid,text) SECURITY DEFINER; RESET ROLE;');
+            await d.exec(postflight);
+            // Negative control: a request entry point widened to signed-in users.
+            await d.exec('GRANT EXECUTE ON FUNCTION public.issue_account_closure_pending_token(uuid,text,text) TO authenticated');
+            await expect(d.exec(postflight)).rejects.toThrow('deletion admission routine grants differ: public.issue_account_closure_pending_token(uuid,text,text)');
+            await d.exec('REVOKE EXECUTE ON FUNCTION public.issue_account_closure_pending_token(uuid,text,text) FROM authenticated');
+            await d.exec(postflight);
+            // Negative control: an old, unadmitted signature reappears.
+            await d.exec("SET ROLE closure_owner; CREATE FUNCTION public.issue_account_closure_pending_token(p_user_id uuid, p_token_hash text) RETURNS void LANGUAGE sql AS 'SELECT NULL'; RESET ROLE;");
+            await expect(d.exec(postflight)).rejects.toThrow('an unadmitted deletion entry point remains');
+            await d.exec('SET ROLE closure_owner; DROP FUNCTION public.issue_account_closure_pending_token(uuid,text); RESET ROLE;');
+            await d.exec(postflight);
+            // Negative control: deletion switched on.
+            await d.exec(`UPDATE account_completion_configuration SET enabled=true,scope_digest='${scope}'`);
+            await expect(d.exec(postflight)).rejects.toThrow('deletion is not dormant after apply');
+        } finally { await d.close(); }
+    }, 60_000);
 });
 
 describe('release snapshot', () => {
