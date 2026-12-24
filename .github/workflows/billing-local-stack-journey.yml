@@ -119,6 +119,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/download-artifact@v4
         if: ${{ inputs.nightly_sandbox_scope != '' }}
@@ -213,7 +216,10 @@ jobs:
             exit 1
           fi
 
+      # Cut (d): a dispatch checks out the exact commit here. The nightly already has it: its first checkout is github.sha
+      # (hosted-sandbox-admission-cli proves HEAD == github.sha) and dispatch_check above proves commit_sha == github.sha.
       - uses: actions/checkout@v6
+        if: ${{ inputs.nightly_sandbox_scope == '' }}
         with:
           ref: ${{ inputs.commit_sha }}
           persist-credentials: false
@@ -238,13 +244,15 @@ jobs:
             || grep -Fq 'billing ${journey}:' "tests/billing/user-journey/$spec" \
             || blocked "$spec has no test titled for $JOURNEY."
 
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      # Cut (c), #1195: the shared setup, as every other nightly leg: exact Node 22.23.4 and pnpm through Corepack from
+      # packageManager (never pnpm/action-setup), the lockfile install, then Playwright's apt deps and Chromium (restore-only
+      # caches by exact key, else the network path). It replaces pnpm/action-setup, a floating Node '22' and the separate
+      # `playwright install --with-deps chromium` step (pinned by tests/unit/localStackJourneyParity.test.js).
+      - name: Install dependencies, Playwright and Chromium (shared setup)
+        uses: ./.github/actions/setup-environment
         with:
-          node-version: '22'
-          cache: pnpm
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          install-playwright: 'true'
+          playwright-cache: 'restore'
 
       - name: Refuse a journey whose source prerequisites are not in this commit (before anything is provisioned)
         env:
@@ -420,9 +428,6 @@ jobs:
             > "$RUNNER_TEMP/app.log" 2>&1 &
           for _ in $(seq 1 30); do curl -fsS -o /dev/null "$LOCAL_APP_URL/" && break; sleep 2; done
           curl -fsS -o /dev/null "$LOCAL_APP_URL/" || { echo '::error::Local app did not come up.'; exit 1; }
-
-      - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
 
       - name: Run the billing journey against the local stack
         # Keep an assertion failure in the nightly report. The finalizer below still blocks on unsafe teardown.
@@ -678,6 +683,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/download-artifact@v4
         if: ${{ inputs.nightly_sandbox_scope != '' }}
@@ -764,18 +772,23 @@ jobs:
           done
           [ "$dirty" = '0' ] || { echo '::error::BLOCKED PREREQUISITE: the test account already holds live subscriptions from another run. This run refuses and deletes nothing.'; exit 1; }
 
+      # Cut (d): a dispatch checks out the exact commit here. The nightly already has it: its first checkout is github.sha
+      # (hosted-sandbox-admission-cli proves HEAD == github.sha) and dispatch_check above proves commit_sha == github.sha.
       - uses: actions/checkout@v6
+        if: ${{ inputs.nightly_sandbox_scope == '' }}
         with:
           ref: ${{ inputs.commit_sha }}
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      # Cut (c), #1195: the shared setup, as every other nightly leg: exact Node 22.23.4 and pnpm through Corepack from
+      # packageManager (never pnpm/action-setup), the lockfile install, then Playwright's apt deps and Chromium (restore-only
+      # caches by exact key, else the network path). It replaces pnpm/action-setup, a floating Node '22' and the separate
+      # `playwright install --with-deps chromium` step (pinned by tests/unit/localStackJourneyParity.test.js).
+      - name: Install dependencies, Playwright and Chromium (shared setup)
+        uses: ./.github/actions/setup-environment
         with:
-          node-version: '22'
-          cache: pnpm
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          install-playwright: 'true'
+          playwright-cache: 'restore'
 
       - uses: supabase/setup-cli@v2
         env:
@@ -831,9 +844,6 @@ jobs:
           nohup pnpm --dir frontend exec vite preview --host localhost --port 5173 --strictPort > "$RUNNER_TEMP/app.log" 2>&1 &
           for _ in $(seq 1 30); do curl -fsS -o /dev/null "$LOCAL_APP_URL/" && break; sleep 2; done
           curl -fsS -o /dev/null "$LOCAL_APP_URL/" || { echo '::error::Local app did not come up.'; exit 1; }
-
-      - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
 
       # Last before the functions and the journeys: the grant's attestation is valid for 14 minutes.
       - name: Propose deletion on THIS stack only (the run's disposable grant; completion stays off)

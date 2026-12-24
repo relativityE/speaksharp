@@ -266,7 +266,9 @@ describe('short-stop-no-save', () => {
     const read = (o = {}) => ({
         settled: true, rowsBefore: [{ id: 'old', status: 'completed' }], rowsAfter: [{ id: 'old', status: 'completed' }],
         stopPressedWhileRecording: true, acceptedCompletingSaves: 0, acceptedFailedMarks: 0, savedConfirmationShown: false,
-        notSavedShown: true, unsettledDiscardShown: false, ...o,
+        notSavedShown: true, unsettledDiscardShown: false,
+        // Nightly audit Dec 23 (J1.c, #8): what the step already observes, healthy.
+        coachingRequests: 0, liveTracksAfterStop: 0, sessionSavedSent: 0, persistedIdBefore: { id: null }, persistedIdAfter: { id: null }, ...o,
     });
     it('holds when the short Stop was never exercised, and never passes on a missing flag', () => {
         expect(shortStopVerdict(read({ stopPressedWhileRecording: false })).outcome).toBe('HOLD');
@@ -347,6 +349,40 @@ describe('short-stop-no-save', () => {
         }
         expect(shortStopVerdict(read({ rowsAfter: [{ status: 'failed' }] })).outcome).toBe('HOLD');
         expect(shortStopVerdict(read({ rowsBefore: ['old'] })).outcome).toBe('HOLD');
+    });
+    // Nightly audit Dec 23 (J1.c, finding #8): observed today, judged now.
+    it('fails a coaching request or a live microphone track after a short Stop', () => {
+        expect(shortStopVerdict(read({ coachingRequests: 1 })).outcome).toBe('FAIL');
+        expect(shortStopVerdict(read({ coachingRequests: 1 })).detail).toContain('coaching request');
+        expect(shortStopVerdict(read({ liveTracksAfterStop: 1 })).outcome).toBe('FAIL');
+        expect(shortStopVerdict(read({ liveTracksAfterStop: 2 })).detail).toContain('still live after Stop');
+    });
+    it('fails a false success receipt: session_saved sent for the discarded take', () => {
+        const r = shortStopVerdict(read({ sessionSavedSent: 1 }));
+        expect(r.outcome).toBe('FAIL');
+        expect(r.detail).toContain('session_saved');
+    });
+    it('fails a persisted session id the page bound after the short Stop: a new take, or the previous take\'s review leaking', () => {
+        // A new id where the page had none: the discarded take saved, or take 4's review is shown for it.
+        expect(shortStopVerdict(read({ persistedIdAfter: { id: 'take-4' } })).outcome).toBe('FAIL');
+        expect(shortStopVerdict(read({ persistedIdBefore: { id: 'take-4' }, persistedIdAfter: { id: 'new' } })).outcome).toBe('FAIL');
+        // Unchanged (or still absent) is not a change.
+        expect(shortStopVerdict(read({ persistedIdBefore: { id: 'take-4' }, persistedIdAfter: { id: 'take-4' } })).outcome).toBe('PASS');
+        expect(shortStopVerdict(read({ persistedIdBefore: { id: 'take-4' }, persistedIdAfter: { id: null } })).outcome).toBe('PASS');
+    });
+    it('holds, never passes, when the coaching, microphone, telemetry or persisted-id observation is missing or malformed', () => {
+        for (const f of ['coachingRequests', 'liveTracksAfterStop', 'sessionSavedSent', 'persistedIdBefore', 'persistedIdAfter']) {
+            const r = read();
+            delete r[f];
+            expect(shortStopVerdict(r).outcome).toBe('HOLD');
+            expect(shortStopVerdict(r).detail).toContain(f);
+            expect(shortStopVerdict(read({ [f]: null })).outcome).toBe('HOLD');
+        }
+        for (const bad of [Number.NaN, -1, 0.5, '0'])
+            for (const f of ['coachingRequests', 'liveTracksAfterStop', 'sessionSavedSent'])
+                expect(shortStopVerdict(read({ [f]: bad })).outcome).toBe('HOLD');
+        for (const bad of ['take-4', { id: '' }, { id: 4 }, { id: null, extra: 1 }, [], {}])
+            expect(shortStopVerdict(read({ persistedIdAfter: bad })).outcome).toBe('HOLD');
     });
 });
 describe('what counts as an observed count', () => {

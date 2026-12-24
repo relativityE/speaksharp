@@ -7,6 +7,10 @@
  * passed as null, so the oracle holds it as "not observed" and never guesses it.
  *
  * Content-free: the row carries counts, booleans and one duration. Session ids stay in memory for the oracle only.
+ *
+ * Nightly audit Dec 23 (J1.c, finding #8): the oracle also judges what this step already observes — coaching requests, live
+ * microphone tracks after Stop, `session_saved` events sent after the Start (from the journey's own analytics tap, no new wait),
+ * and the page's persisted session id read at rest before Start and after the page settles (two same-page attribute reads).
  */
 import { createRequire } from 'node:module';
 import type { BrowserContext, Page, Request } from '@playwright/test';
@@ -30,6 +34,8 @@ const RECORDER_STOP_SELECTOR = '[data-testid="recorder-stop"]';
 const RECORDER_BAR_SELECTOR = '[data-testid="recorder-bar"]';
 
 export type SessionRow = { id: string; status: string | null };
+/** One read of `html[data-session-persisted-id]`: `{ id }` (id null when the attribute is absent), or null when it could not be read. */
+export type PersistedIdRead = { id: string | null } | null;
 export type Verdict = 'PASS' | 'FAIL' | 'HOLD';
 interface RowSink { row: (step: string, verdict: Verdict, detail: string, evidence?: Record<string, string | number | boolean | null>) => void }
 
@@ -52,6 +58,11 @@ export interface ShortStopObservation {
     unsettledDiscardShown: boolean | null;
     coachingRequests: number | null;
     liveTracksAfterStop: number | null;
+    /** `session_saved` events the page sent after this step's Start (a false success receipt for a discarded take). */
+    sessionSavedSent: number | null;
+    /** The page's persisted session id at rest before Start, and after the page settled. */
+    persistedIdBefore: PersistedIdRead;
+    persistedIdAfter: PersistedIdRead;
     /** Why the step ended early, in closed words; never a Playwright message (it can carry ids). */
     reason: string | null;
 }
@@ -60,7 +71,8 @@ export function emptyShortStopObservation(): ShortStopObservation {
     return {
         startPressed: null, settled: false, rowsBefore: null, rowsAfter: null, acceptedCompletingSaves: null, acceptedFailedMarks: null, acceptedUnreadableSaves: null,
         pendingSaves: null, stopPressedWhileRecording: null, startToStopMs: null, savedConfirmationShown: null, notSavedShown: null,
-        unsettledDiscardShown: null, coachingRequests: null, liveTracksAfterStop: null, reason: null,
+        unsettledDiscardShown: null, coachingRequests: null, liveTracksAfterStop: null, sessionSavedSent: null, persistedIdBefore: null,
+        persistedIdAfter: null, reason: null,
     };
 }
 
@@ -220,6 +232,38 @@ export class ShortStopSaveTap {
     get acceptedUnreadable(): number { return [...this.saves.values()].filter((s) => s.accepted && s.status !== 'completed' && s.status !== 'failed').length; }
 }
 
+/** The page's persisted session id, one bounded same-page read. Absent is `{ id: null }`; an unreadable page is null (not observed). */
+export async function readPersistedId(page: Pick<Page, 'evaluate'>): Promise<PersistedIdRead> {
+    try {
+        const id: unknown = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
+        // harness author W1-1: two returns, so `id` is narrowed to string by typeof in both tsconfigs (tsconfig.e2e.json is not strict, and
+        // `id === null` alone does not narrow `unknown` there). Same results as before.
+        if (id === null) return { id: null };
+        return typeof id === 'string' && id.length > 0 ? { id } : null;
+    } catch {
+        return null;
+    }
+}
+
+/** What this step needs of the journey's analytics tap (rwtJourney.ts `AnalyticsTap`), structurally: this file imports nothing from the runner. */
+export interface SentEventsView {
+    readonly events: ReadonlyArray<{ event: string; at: number; capturedAt?: number }>;
+    readonly blindAt: readonly number[];
+    readonly undecodable: number;
+}
+/** Where the step's telemetry window opens: just before its Start, with the tap's undecodable count at that moment. */
+export type SentFrom = { at: number; undecodable: number };
+export const sentFrom = (tap: SentEventsView, at: number): SentFrom => ({ at, undecodable: tap.undecodable });
+/**
+ * Pure: `session_saved` events the page captured after the step's Start. Unknown (null) when a body sent in the window could have
+ * carried one unseen — a beacon whose body the browser hides, or an analytics body that did not decode — never a guessed zero.
+ */
+export function sessionSavedSince(tap: SentEventsView, from: SentFrom | null): number | null {
+    if (!from || !Number.isFinite(from.at) || !Number.isInteger(from.undecodable)) return null;
+    if (tap.blindAt.some((t) => t >= from.at) || tap.undecodable > from.undecodable) return null;
+    return tap.events.filter((e) => e.event === 'session_saved' && (e.capturedAt ?? e.at) >= from.at).length;
+}
+
 type RowsAdmin = { from: (t: 'sessions') => { select: (c: string) => { eq: (k: string, v: string) => PromiseLike<{ data: unknown; error: unknown }> } } };
 
 /**
@@ -267,6 +311,11 @@ export function shortStopInput(o: ShortStopObservation): Record<string, unknown>
         savedConfirmationShown: o.savedConfirmationShown,
         notSavedShown: o.notSavedShown,
         unsettledDiscardShown: o.unsettledDiscardShown,
+        coachingRequests: o.coachingRequests,
+        liveTracksAfterStop: o.liveTracksAfterStop,
+        sessionSavedSent: o.sessionSavedSent,
+        persistedIdBefore: o.persistedIdBefore,
+        persistedIdAfter: o.persistedIdAfter,
     };
 }
 
@@ -281,6 +330,11 @@ export function shortStopRow(receipt: RowSink, o: ShortStopObservation, judge: O
         acceptedCompletingSaves: o.acceptedCompletingSaves, acceptedFailedMarks: o.acceptedFailedMarks, acceptedUnreadableSaves: o.acceptedUnreadableSaves,
         pendingSaves: o.pendingSaves, savedConfirmationShown: o.savedConfirmationShown, notSavedShown: o.notSavedShown,
         unsettledDiscardShown: o.unsettledDiscardShown, coachingRequests: o.coachingRequests, liveTracksAfterStop: o.liveTracksAfterStop,
+        sessionSavedSent: o.sessionSavedSent,
+        // Booleans only: the ids themselves never reach the receipt.
+        persistedIdBeforeSet: o.persistedIdBefore ? o.persistedIdBefore.id !== null : null,
+        persistedIdAfterSet: o.persistedIdAfter ? o.persistedIdAfter.id !== null : null,
+        persistedIdChanged: o.persistedIdBefore && o.persistedIdAfter ? o.persistedIdAfter.id !== o.persistedIdBefore.id : null,
     });
     return outcome;
 }

@@ -100,7 +100,9 @@ describe('guards — the spec, the acceptance map and the product stay in step',
                 // J7.a: the no-take row is written through its shared constant (rwtAdverse.ts), so the acceptance and the journey share one name.
                 // J7.a same-page recovery: the saved-take row is written through its constant too (rwtMicRecovery.ts).
                 const viaConstant = (step === NO_TAKE_SAVED_ROW && spec.includes('receipt.row(NO_TAKE_SAVED_ROW,'))
-                    || (step === MIC_RECOVERY_SAVED_ROW && spec.includes('receipt.row(MIC_RECOVERY_SAVED_ROW,'));
+                    || (step === MIC_RECOVERY_SAVED_ROW && spec.includes('receipt.row(MIC_RECOVERY_SAVED_ROW,'))
+                    // Audit Dec 23 (#7): the immediate-review row is written through its constant, in reopenRow, on every path.
+                    || (spec.includes(`export const IMMEDIATE_REVIEW_ROW = "${step}";`) && spec.includes('receipt.row(IMMEDIATE_REVIEW_ROW,'));
                 expect({ suite, step, written: written.includes(`'${step}'`) || viaConstant || step === 'coaching request budget' }).toEqual({ suite, step, written: true });
             }
         }

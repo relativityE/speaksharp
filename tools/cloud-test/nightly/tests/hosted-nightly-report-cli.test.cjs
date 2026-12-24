@@ -260,3 +260,53 @@ test('report revalidates J8 count-only diagnostics, removes binding, and leaves 
         assert.equal(v.journeys.find(j=>j.journey==='J8').subtests[0].outcome,report.executedLegs.length&&report.binding===binding?'HOLD':'NOT RUN');
     }
 });
+
+// Nightly audit Dec 23 (sandbox-and-infra): a sandbox leg whose own receipt recorded a product failure, with verified teardown, is
+// FAIL; billing-sandbox-receipt.cjs's scorer decides it from the artifact's exact files. Missing or unbound evidence stays HOLD.
+test('a recorded sandbox product failure with verified cleanup is FAIL; unverified or unreadable evidence stays HOLD',async t=>{
+    const {billingFixture}=require('./billing-sandbox-fixture.cjs');
+    const put=async (root,journey,files,skip=[])=>{
+        const home=path.join(root,'billing-local-stack-'+journey+'-126');
+        await fs.rm(home,{recursive:true,force:true});
+        await fs.mkdir(home,{recursive:true});
+        for(const [name,bytes] of files)if(!skip.includes(name))await fs.writeFile(path.join(home,name),bytes);
+    };
+    const sandbox=async (files,skip)=>{
+        const f=await fixture(t);
+        await put(f.root,'conversion',files,skip);
+        return reportFromHostedArtifacts({root:f.root,binding});
+    };
+    const failed=billingFixture('J2',{failureStage:'hosted_checkout',id:126});
+    const combined=JSON.parse(failed.files.get('billing-local-stack-combined.json').toString('utf8'));
+    assert.ok(combined.defects.includes('failure_recorded'));
+    assert.equal(combined.result,'NOT_PROVEN');
+    const v=await sandbox(failed.files);
+    assert.deepEqual(v.supplemental.sandboxRows,[{id:'J2',outcome:'FAIL',cleanupVerified:true}]);
+    const j2=v.journeys.find(j=>j.journey==='J2');
+    assert.equal(j2.subtests[0].sandboxOutcome,'FAIL');
+    assert.equal(j2.plannedOutcome,'FAIL');
+    // J9.a, the same rule.
+    const kept=billingFixture('J9.a',{failureStage:'progress_opens',id:126});
+    const f9=await fixture(t);
+    await put(f9.root,'paid_account_kept',kept.files);
+    assert.deepEqual((await reportFromHostedArtifacts({root:f9.root,binding})).supplemental.sandboxRows,
+        [{id:'J9.a',outcome:'FAIL',cleanupVerified:true}]);
+    // Teardown not verified: HOLD, never FAIL or PASS.
+    const dirty=billingFixture('J2',{failureStage:'hosted_checkout',id:126,cleanup:'failure'});
+    assert.deepEqual((await sandbox(dirty.files)).supplemental.sandboxRows,[{id:'J2',outcome:'HOLD',cleanupVerified:false}]);
+    // The raw receipt (or any file the scorer reads) missing: the failure cannot be confirmed, so HOLD.
+    for(const missing of ['billing-local-stack-receipt.json','billing-local-stack-receipt.sha256','billing-local-stack-identity.json',
+        'billing-local-stack-destroyed.json','billing-local-stack-combined.sha256']){
+        assert.deepEqual((await sandbox(failed.files,[missing])).supplemental.sandboxRows,[{id:'J2',outcome:'HOLD',cleanupVerified:true}],missing);
+    }
+    // A raw receipt that no longer matches the combined receipt's digest (re-checksummed to look whole): HOLD.
+    const swapped=billingFixture('J2',{failureStage:'hosted_checkout',id:126});
+    const other=billingFixture('J2',{failureStage:'checkout_retried',id:126});
+    for(const tag of ['receipt.json','receipt.sha256'])swapped.files.set('billing-local-stack-'+tag,other.files.get('billing-local-stack-'+tag));
+    assert.deepEqual((await sandbox(swapped.files)).supplemental.sandboxRows,[{id:'J2',outcome:'HOLD',cleanupVerified:true}]);
+    // Another run's stack: the combined receipt is not this run's, so the leg adds no row at all.
+    const foreign=billingFixture('J2',{failureStage:'hosted_checkout',id:125});
+    assert.deepEqual((await sandbox(foreign.files)).supplemental.sandboxRows,[]);
+    // A passing receipt still passes (unchanged).
+    assert.deepEqual((await sandbox(billingFixture('J2',{id:126}).files)).supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true}]);
+});

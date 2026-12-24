@@ -712,3 +712,38 @@ export async function otherDeviceEntersAfterClose(admission: AdmissionScreen, ti
         return 'unknown';
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Nightly audit Dec 23 (#34 and J6's fixed waits): another window must not reset consent or lose the saved take.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** J6 #34's row: the other device, once it entered, is a second window of the same account. */
+export const OTHER_WINDOW_ROW = 'another window keeps the privacy choice and the saved take';
+/**
+ * #34 (no new take): after the other device entered, (1) its Practice shows NO privacy prompt (the owner already chose), (2) the
+ * owner's consent row read back on the server is still the run's fixed choice, and (3) the first browser's saved take reopens on
+ * the other device by id with the same transcript digest (`reopen`, the reopen row's verdict). A prompt, a changed or missing
+ * consent row, or a lost take FAILs; an unreadable part HOLDs.
+ */
+export function otherWindowKeepsChoiceVerdict(o: {
+    promptShown: boolean | null; choice: { verdict: 'PASS' | 'FAIL'; reason: string } | null; reopen: Verdict;
+}): Verdict {
+    if (o.promptShown === true) return { status: 'FAIL', detail: 'the other window asked the owner\'s privacy choice again' };
+    if (o.choice !== null && o.choice.verdict === 'FAIL' && o.choice.reason !== 'unreadable') {
+        return { status: 'FAIL', detail: `the owner's consent row after the other window entered is ${o.choice.reason}` };
+    }
+    if (o.reopen.status === 'FAIL') return { status: 'FAIL', detail: `on the other window, ${o.reopen.detail}` };
+    if (o.promptShown === null) return { status: 'HOLD', detail: 'the other window\'s Practice page could not be read' };
+    if (o.choice === null || o.choice.verdict !== 'PASS') return { status: 'HOLD', detail: 'the owner\'s consent row could not be read back' };
+    if (o.reopen.status !== 'PASS') return { status: 'HOLD', detail: `on the other window, ${o.reopen.detail}` };
+    return { status: 'PASS', detail: 'the other window showed no privacy prompt, the owner\'s choice is unchanged on the server, and the first browser\'s take reopens there with its saved transcript' };
+}
+
+/**
+ * J6 G4's former fixed 2 s after the product sign-out, as a condition: a 2xx close of A's instance answered at or after the
+ * sign-out began, and a new logout answer. The caller polls until this holds or its cap passes.
+ */
+export function signOutLanded(o: { closes: readonly RpcRead[]; closedFrom: number; logoutsBefore: number; logoutsNow: number }): boolean {
+    const closed = o.closes.some((r) => r.state === 'observed' && r.at >= o.closedFrom && r.status >= 200 && r.status < 300);
+    return closed && o.logoutsNow > o.logoutsBefore;
+}

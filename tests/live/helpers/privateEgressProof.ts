@@ -857,11 +857,55 @@ export function reportOf(judgements: readonly Judgement[], scope: TakeScope, ext
 
 // ── The browser's own record ─────────────────────────────────────────────────────────────────────────────────────────
 interface Sent { url: string; method: string; headers: Record<string, string>; hasPostData?: boolean; postDataEntries?: { bytes?: string }[] }
-type Send = (method: string, params?: object) => Promise<unknown>;
-type Message = { id?: number; error?: unknown; method?: string; params?: Record<string, unknown> };
+export type Send = (method: string, params?: object) => Promise<unknown>;
+export type Message = { id?: number; error?: unknown; method?: string; params?: Record<string, unknown> };
 
 /** How long a worker, or the browser holding a request, has to answer before the take is unproven. */
 const CHILD_REPLY_MS = 10_000;
+
+/**
+ * What one page session and every worker below it announces, each worker watched before it runs. `by` names the session: the page
+ * is 1, and request ids are unique within a session only.
+ */
+export function watchTargets(root: Send, onMessage: (by: number, message: Message) => void,
+    onFault: (fault: 'worker_not_watched' | 'other_target_opened') => void): (message: Message) => void {
+    let watched = 0;
+    const watch = (send: Send): (message: Message) => void => {
+        const children = new Map<string, (message: Message) => void>(), by = watched += 1;
+        return (message: Message) => {
+            const { method, params = {} } = message;
+            onMessage(by, message);
+            if (method === 'Target.receivedMessageFromTarget') {
+                const { sessionId, message } = params as { sessionId: string; message: string };
+                children.get(sessionId)?.(JSON.parse(message) as Message);
+            } else if (method === 'Target.attachedToTarget') {
+                const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
+                let id = 0;
+                const waiting = new Map<number, (reply: Message) => void>();
+                // Settles on the worker's OWN reply, not on the browser having passed the message along.
+                const sendChild: Send = (m, p = {}) => new Promise((resolve, reject) => {
+                    const mine = id += 1;
+                    const timer = setTimeout(() => { waiting.delete(mine); reject(new Error('no reply')); }, CHILD_REPLY_MS);
+                    waiting.set(mine, (reply) => { waiting.delete(mine); clearTimeout(timer); if (reply.error) reject(new Error('refused')); else resolve(undefined); });
+                    send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: mine, method: m, params: p }) }).catch(reject);
+                });
+                const worker = targetInfo.type === 'worker';
+                // An audio worklet has no network of its own; any other kind of target is outside this record.
+                if (!worker && !/worklet/.test(targetInfo.type)) onFault('other_target_opened');
+                const onChild = worker ? watch(sendChild) : null;
+                children.set(sessionId, (message) => { if (message.id === undefined) onChild?.(message); else waiting.get(message.id)?.(message); });
+                void (async () => {
+                    if (worker) {
+                        await sendChild('Network.enable');
+                        await sendChild('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
+                    }
+                    await sendChild('Runtime.runIfWaitingForDebugger');
+                })().catch(() => { onFault('worker_not_watched'); });
+            }
+        };
+    };
+    return watch(root);
+}
 
 /**
  * Two records from the browser itself, joined on the browser's own request id:
@@ -879,7 +923,6 @@ export class EgressRecorder {
     private readonly cached = new Set<string>();
     /** `by`: which DevTools session (the page's, or one worker's) announced it. Ids are unique within a session only. */
     private readonly announced: Array<{ id: string; by: number; request: Sent }> = [];
-    private watched = 0;
     private readonly sockets: string[] = [];
     private readonly faults = new Set<RecorderFault>();
     private cdp: CDPSession | null = null;
@@ -935,10 +978,9 @@ export class EgressRecorder {
         await raw.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
     }
 
-    /** One page or worker: keep what it announces, and watch each worker it starts before that worker runs. */
+    /** One page or worker: keep what it announces. */
     private watch(send: Send): (message: Message) => void {
-        const children = new Map<string, (message: Message) => void>(), by = this.watched += 1;
-        return ({ method, params = {} }) => {
+        return watchTargets(send, (by, { method, params = {} }) => {
             if (method === 'Network.requestWillBeSent') {
                 const { requestId, request } = params as { requestId: string; request: Sent };
                 if (!/^(?:data|blob|about):/.test(request.url)) this.announced.push({ id: requestId, by, request });
@@ -949,34 +991,8 @@ export class EgressRecorder {
                 this.cached.add(String(params.requestId));
             } else if (method === 'Network.webSocketCreated') {
                 this.sockets.push(String(params.url));
-            } else if (method === 'Target.receivedMessageFromTarget') {
-                const { sessionId, message } = params as { sessionId: string; message: string };
-                children.get(sessionId)?.(JSON.parse(message) as Message);
-            } else if (method === 'Target.attachedToTarget') {
-                const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
-                let id = 0;
-                const waiting = new Map<number, (reply: Message) => void>();
-                // Settles on the worker's OWN reply, not on the browser having passed the message along.
-                const sendChild: Send = (m, p = {}) => new Promise((resolve, reject) => {
-                    const mine = id += 1;
-                    const timer = setTimeout(() => { waiting.delete(mine); reject(new Error('no reply')); }, CHILD_REPLY_MS);
-                    waiting.set(mine, (reply) => { waiting.delete(mine); clearTimeout(timer); if (reply.error) reject(new Error('refused')); else resolve(undefined); });
-                    send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: mine, method: m, params: p }) }).catch(reject);
-                });
-                const worker = targetInfo.type === 'worker';
-                // An audio worklet has no network of its own; any other kind of target is outside this record.
-                if (!worker && !/worklet/.test(targetInfo.type)) this.faults.add('other_target_opened');
-                const onChild = worker ? this.watch(sendChild) : null;
-                children.set(sessionId, (message) => { if (message.id === undefined) onChild?.(message); else waiting.get(message.id)?.(message); });
-                void (async () => {
-                    if (worker) {
-                        await sendChild('Network.enable');
-                        await sendChild('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
-                    }
-                    await sendChild('Runtime.runIfWaitingForDebugger');
-                })().catch(() => { if (!this.stopping) this.faults.add('worker_not_watched'); });
             }
-        };
+        }, (fault) => { if (fault !== 'worker_not_watched' || !this.stopping) this.faults.add(fault); });
     }
 
     private onPaused(send: Send, params: Record<string, unknown>): void {

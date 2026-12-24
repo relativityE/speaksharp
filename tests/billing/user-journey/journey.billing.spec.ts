@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
@@ -20,6 +21,9 @@ import { fillHostedEmail } from './hostedEmail';
 import { ROLLBACK_REHEARSAL_JOURNEYS, assertEventId, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered,
   assertLedgerUnchanged, assertOneSubscription, assertPaymentsDisabled, switchFailure } from './rollbackRehearsal';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
+import { readWall } from '../../live/helpers/paymentWallRead';
+import { progressRowValuesFailure, type ProgressRowCells } from './progressRowValues';
+import { DELIVERY_KEYS, deliverySignalsVerdict, savedDeliverySignals, type DeliveryKey, type MarkerRead } from '../../live/helpers/rwtDeliveryMarkers';
 import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
 import type { PROOF_JOURNEYS } from './journeySteps.mjs';
 
@@ -54,6 +58,9 @@ const env = process.env;
 const useLocalStack = env.BILLING_SANDBOX_TARGET === 'local-disposable-stack';
 const committedTarget = useLocalStack ? localStackTarget : sandboxTarget;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// Nightly audit Dec 23 (J2): the same payment-wall oracle J1.e uses, so both legs judge the wall alike.
+const { paymentWallVerdict } = createRequire(import.meta.url)('../../../tools/cloud-test/nightly/oracles/payment-wall.cjs') as
+  { paymentWallVerdict: (w: unknown) => { outcome: 'PASS' | 'FAIL' | 'HOLD'; detail: string } };
 const id = (value: unknown): string => typeof value === 'string' ? value
   : value && typeof value === 'object' && 'id' in value ? String(value.id) : '';
 
@@ -411,6 +418,18 @@ class SandboxJourney {
     if (this.journey !== 'restore_access' && this.journey !== 'paid_account_kept') await this.login();
   }
 
+  /**
+   * J2 (nightly audit Dec 23): /practice shows the payment wall and the wall oracle passes. A field it could not read is a HOLD
+   * there and a stopped journey here (`_unobserved`); a wall that fails the oracle is `_failed`. Content-free codes only.
+   */
+  async walledOnScreen(code: 'paid_wall_before_payment' | 'abandoned_checkout_stays_walled'): Promise<void> {
+    await this.page.goto(`${this.targets.app}/practice`);
+    requireFact(new URL(this.page.url()).origin === new URL(this.targets.app).origin, `${code}_left_app`);
+    const wall = paymentWallVerdict(await readWall(this.page).catch(() => null));
+    requireFact(wall.outcome !== 'HOLD', `${code}_unobserved`);
+    requireFact(wall.outcome === 'PASS', `${code}_failed`);
+  }
+
   /** Fills Stripe's hosted card form (Checkout or the portal) and submits. Never reads or reports its content. */
   async fillCard(card: string, email: 'required' | 'after-binding' | 'none'): Promise<void> {
     // `selector`: one selector, or several in PRIORITY order (the observed control first). Every match of every selector is checked,
@@ -694,6 +713,10 @@ class SandboxJourney {
     };
     let checkoutUrl: string | null;
     if (this.journey === 'conversion') {
+      // Nightly audit Dec 23 (J2): the expired member SEES the payment wall before paying, judged by the same wall oracle as
+      // J1.e (pay offered, delete available but not promoted, no History, Progress, PDF, export or Start). The server-side
+      // checks below never looked at the screen.
+      await this.walledOnScreen('paid_wall_before_payment');
       // Repeated click: two requests at the same moment lead to ONE Checkout session. A request refused while
       // the other holds the reservation is allowed; a second session is not.
       const answers = (await Promise.all([invoke(), invoke()])).filter((answer): answer is string => Boolean(answer));
@@ -717,6 +740,8 @@ class SandboxJourney {
       requireFact(stillOpen.status === 'open' && stillOpen.payment_status === 'unpaid', 'cancelled_checkout_not_open');
       requireFact((await this.usage()).can_start === false, 'cancelled_checkout_granted_access');
       requireFact((await this.profile()).subscription_status !== 'pro', 'cancelled_checkout_granted_access');
+      // Nightly audit Dec 23 (J2): back in the app after the cancelled Checkout, the member is still walled on screen.
+      await this.walledOnScreen('abandoned_checkout_stays_walled');
       this.steps.add('checkout_cancelled');
 
       // Retry after cancel: the still-open session is reused, never a second one.
@@ -1033,6 +1058,46 @@ class SandboxJourney {
       await expect(other.getByTestId('trial-payment-wall')).toHaveCount(0);
       for (const sessionId of [this.older, this.newest]) {
         await expect(other.getByTestId(`session-history-item-${sessionId}`)).toBeVisible({ timeout: 60_000 });
+      }
+      // Nightly audit Dec 23 (#24): visible rows are not enough. Each row's own Pace (wpm) is its saved wpm: the seeded older
+      // session's fixed value, and the newest take's value read back from the server as the member. The seeded row has no filler
+      // map, so its fillers cell may not show a number, and no row shows the clarity cell #2300 removed (the reasons and the pauses
+      // and filler-rate values against the saved row are the rwtDeliveryMarkers.ts check below).
+      const cells = async (sessionId: string): Promise<ProgressRowCells> => {
+        const row = other.getByTestId(`session-history-item-${sessionId}`);
+        const cell = (label: string) => row.locator('span', { hasText: label }).locator('strong').first().textContent({ timeout: 5_000 })
+          .then((t) => (t ?? '').trim(), () => null);
+        // #2300 removed the row's clarity cell: counted with no wait (a 5 s wait for a cell that should not exist is waste).
+        const clarityCells = await row.locator('span', { hasText: 'Clear delivery' }).count().then((n) => n, () => null);
+        return { pace: await cell('Pace (wpm)'), fillers: await cell('Fillers (/min)'), clarityCells };
+      };
+      const newestRow = (await this.retentionRows())?.find((r) => (r as { id?: unknown }).id === this.newest) as { wpm?: unknown } | undefined;
+      const progressMiss = progressRowValuesFailure({ older: await cells(this.older), newest: await cells(this.newest) },
+        { olderWpm: OLDER_SESSION.wpm, newestWpm: typeof newestRow?.wpm === 'number' ? newestRow.wpm : null });
+      if (progressMiss) throw new Error(`BILLING_JOURNEY:${progressMiss}`);
+      // #2300 (#2, #24, #25, #26; markers session-row-<key>-<id>): each owned row's pace, pauses and filler-rate markers
+      // agree with the visible value AND with the saved row the member reads back. The seeded row has no filler map and no pause
+      // metrics, so its fillers and pauses must be unavailable with a reason, never a number (a "0" fabricates a measured zero).
+      // A failed marker or saved read stops the journey as `_unobserved` (missing evidence), never as a pass.
+      const { data: savedRows, error: savedError } = await this.member.from('sessions').select('id,wpm,duration,filler_counts,pause_metrics')
+        .eq('user_id', this.uid).in('id', [this.older, this.newest]);
+      const savedOf = (sid: string) => (savedError || !Array.isArray(savedRows) ? null : (savedRows.find((r) => r.id === sid) ?? null));
+      const marker = async (sid: string, key: DeliveryKey): Promise<MarkerRead | null | undefined> => {
+        const el = other.getByTestId(`session-row-${key}-${sid}`);
+        const n = await el.count().catch(() => -1);
+        if (n < 0) return undefined;
+        if (n === 0) return null;
+        if (n > 1) return { state: 'duplicated', value: null, reason: null, text: null };
+        const read = await Promise.all([el.getAttribute('data-state'), el.getAttribute('data-value'), el.getAttribute('data-reason'), el.textContent()]
+          .map((p) => p.catch(() => undefined)));
+        return read.some((x) => x === undefined) ? undefined : { state: read[0] ?? null, value: read[1] ?? null, reason: read[2] ?? null, text: read[3] ?? null };
+      };
+      for (const [label, sid] of [['older', this.older], ['newest', this.newest]] as const) {
+        const markers = Object.fromEntries(await Promise.all(DELIVERY_KEYS.map(async (k) => [k, await marker(sid, k)] as const))) as Record<DeliveryKey, MarkerRead | null | undefined>;
+        const v = deliverySignalsVerdict(markers, savedDeliverySignals(savedOf(sid)));
+        const key = DELIVERY_KEYS.find((k) => v.perKey[k] === v.reason) ?? 'row';
+        if (v.status === 'HOLD') throw new Error(`BILLING_JOURNEY:progress_${label}_${key}_unobserved`);
+        if (v.status === 'FAIL') throw new Error(`BILLING_JOURNEY:progress_${label}_${key}_${v.reason}`);
       }
       this.steps.add('progress_opens');
 

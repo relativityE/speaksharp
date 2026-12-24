@@ -219,14 +219,10 @@ export async function readReviewEvidence(admin: ReviewEvidenceAdmin, take: {
             if (observed.state === 'available') {
                 promptInputs = { transcript: observed.saved.transcript, metrics: observed.saved.metrics, promptContext: observed.saved.promptContext };
                 const readback = { sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never;
-                // The deployed receipt must identify the exact prompt, not merely a supported format. The historical
-                // and aligned contracts are independently pinned; neither a missing nor a mismatched digest can pass.
-                const legacy = recomputeCoachingPromptSha256(readback, 'legacy');
-                const aligned = recomputeCoachingPromptSha256(readback, 'aligned');
-                const expected = take.provenance?.promptSha256;
-                const matching = [legacy, aligned].filter(hash => hash !== null && hash === expected);
-                recomputed = matching.length === 1 ? matching[0] ?? null : aligned ?? legacy;
-                promptInputsStatus = matching.length === 1 ? 'exact' : 'unverified';
+                // The deployed receipt must identify the exact released prompt (all three signals, #38). A missing, mismatched or
+                // legacy-shaped digest is never 'exact'.
+                recomputed = recomputeCoachingPromptSha256(readback, 'aligned');
+                promptInputsStatus = recomputed !== null && recomputed === take.provenance?.promptSha256 ? 'exact' : 'unverified';
             }
         }
         let preGuard: ReviewEvidence['preGuard'] = null;

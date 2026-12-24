@@ -19,11 +19,13 @@ import {
     type StartActivationOptions,
 } from './benchmark-utils';
 import { MODEL_COMPARISON_AUTH_KEY } from './practiceLoopJourney';
+import { MODEL_REUSE_DETAIL, trackModelReuse, shippedModelSite } from './modelReuseWitness';
 import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict, detectedCountExpected, expectsLiveChange, focusPointMeetsExpectation, liveChangeFailures, persistedVerdictMismatches, newSetSourcePoints, newSetEditVerdicts, setupIsBlank, switchIsolationVerdict, switchSaveOffVerdicts, switchSavedFocusProduct, completingPageMarkersInPage, SWITCH_METRICS_ONLY_ROW, SWITCH_CARRY_OVER_TESTED_ROW, switchSourceState, railShowsExactFourPoints, labelHeardIn, focusBackReloadVerdict, focusIdentityObservation, firstTakeSavedExactlyOnceVerdict, type SwitchSourceSnapshot } from './rwtOracles';
 import { cleanupRunOwnedAccount } from './runOwnedCleanup';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, armWatchdog, watchProfileFor, type JourneyFinalizer } from './rwtWatchdog';
 import { savedFocusIdentityVerdict } from './rwtSavedFocusIdentity';
-import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, focusSavedTimingVerdict, j3ConsentRowRecorder, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
+import { FIRST_TAKE_SAVED_BINDING_ROW, FOCUS_DETECTION_ENGINE_ROW, firstTakeSessionSavedVerdict, focusDetectionEngineVerdict, notDetectedTrueMissVerdict, readFocusDetectionInPage } from './rwtJ3Strengthen';
+import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, averagePerPointVerdict, focusSavedTimingVerdict, fullyCoveredCountExpected, j3ConsentRowRecorder, paceBasisOf, type PaceShown, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 import { railSettled, readRailRowCount } from './rwtLiveTimedTake';
 import { armTakeMonitor, awaitTakeOutcome, disposeTakeMonitor, holdMeasuredLiveTake, readTakeMonitor, stopMeasuredTake, stopMonitoredTake, takeEvidenceRows, type ArmedTakeMonitor, type TakeOutcome } from './rwtLiveTakeMonitor';
@@ -105,13 +107,17 @@ import { FOCUS_TAKES_DIFFER_ROW, focusTakesDifferRow } from './rwtFocusTakesDiff
 import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type EditCancelObservation } from './rwtFocusEditCancel';
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
+import { DELIVERY_KEYS, deliverySaveConfirmed, focusDeliveryAfterSaveVerdict, savedDeliverySignals, type DeliveryKey, type MarkerRead, type SaveConfirmationRead } from './rwtDeliveryMarkers';
 import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import {
     FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, LOCAL_MEANING_LABEL, readCueInPage, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage,
     type CueRead, type FocusSet, type SessionRow, type TargetRead,
 } from './rwtFocusSameTarget';
 import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, type PanelReading } from './repeatMetricWording';
+import { PARAPHRASED_POINT, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, type ParaphraseObservation, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
+// #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
+import { FOCUS_DECIDED_CONTRACT, FOCUS_DECIDED_ROW, focusDecidedDetail, focusDecidedEventVerdict, focusDecidedEvidence, savedVerdictsByPosition, type FocusDecidedInput } from './rwtFocusDecidedEvent';
 
 /** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
 const FEEDBACK_FENCE_STEP_MS = 10_000;
@@ -232,7 +238,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         return { cueAtMs, lo: lo!, hi: hi! };
     };
     const topic = fixture.entry.topic ?? '';
-    const points = fixture.entry.points ?? [];
+    // J3.a types one point in other words than the recording uses; what was heard is still judged by the recorded wording.
+    const recordedPoints = fixture.entry.points ?? [];
+    const points = briefPointsFor(fixtureKey, recordedPoints);
     const expectedFinal = fixture.entry.expectedFinal ?? [];
     // J3.b: the Practice-again take plays its own recording, which finishes point 3 (the behaviour the first take's coaching
     // flags), so the two takes' saved evidence differs for a known reason. Every marker row stays on the first take.
@@ -241,6 +249,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
 
     const receipt = new RwtReceipt(suite);
     receipt.forbid(SERVICE_ROLE, topic, ...points);
+    receipt.forbid(...recordedPoints);
     let feedbackReportId: string | null = null;
     // #1811 (Sam, #1859 review): the full Focus journey's (AHT-02) feedback fence — confirmed open before its one feedback write,
     // closed at the final boundary, cleaned (fence-recorded reports only) after the account deletion and retention proof.
@@ -252,8 +261,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     receipt.meta.webgpu = WEBGPU;
     receipt.meta.points = points.length;
     receipt.row('base_q4 primary', 'HOLD', 'the one-run switch cannot select v4 base_q4 yet; this run is not base_q4 evidence');
-
     const tap = new AnalyticsTap();
+    let modelReuse: Awaited<ReturnType<typeof trackModelReuse>> | null = null;
     tap.attach(page);
     // #1593 fail early: an unexpected failure, refusal or stall ends the journey in seconds, not at the timeout.
     const watch = armWatchdog({ page, tap, profile: watchProfileFor(suite), label: suite });
@@ -330,6 +339,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let firstObjectiveId: string | null = null;
     /** The first take's rail after Stop, in point order: the expected per-point verdicts for the saved-identity proof. */
     let firstTakeRail: (RailStatus | null)[] = [];
+    /** #14: the first take's saved result per point position (brief sort_order: covered | partial | missing); null until read. */
+    let firstSavedVerdicts: (string | null)[] | null = null;
     // The take's own generation count, snapshotted before the Practice-again pass records more takes.
     let generationsForTake: number | null = null;
     // #1532 Codex P1 r4124290575: sent-stream windows around each take's Start, so the takes are identified by the Start the
@@ -426,12 +437,16 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let rowsGenerationsAt = 0;
     // #1593 case 3: the take-bound marker observer, disposed (bounded, idempotent) by the one finalization.
     let markerToken: string | null = null;
+    // #12: what the page showed for the reworded point; judged at the end, beside the first take's own decision event.
+    let paraphraseSeen: Omit<ParaphraseObservation, 'receipt'> | null = null;
     const finish = finalizer.once(async () => {
         // Sam, #1662 RETURN: every step is bounded and isolated, so the account cleanup and the receipt always run.
         const steps = new FinalizationSteps();
         await steps.step('coaching capture disposed', () => coachingCapture?.dispose());
+        // #9 (nightly audit Dec 23): the speech-model fetch tap stops inside the one finalization, so the body's finally stays
+        // exactly `await finish();` (rwtWatchdog1593: every journey finalizes through ONE JourneyFinalizer).
         // #1258 R8/R9: wait (bounded) until the events the "sent" rows need are observed, before counting them.
-        const observed = await steps.step('telemetry observed', () => tap.awaitObserved(page, { coverage_evaluation: 1 }));
+        const observed = await steps.step('telemetry observed', () => tap.awaitObserved(page, { coverage_evaluation: 1, [FOCUS_DECIDED_CONTRACT.event]: 1 }));
         receipt.meta.finalTelemetryObserved = observed?.observed ?? false;
         // Codex P2 r4316425029: an event-specific wait returns at once when its events were decoded after the FIRST take,
         // so a lifecycle failure from the LAST take may still be queued — settle every attached page's own flush first.
@@ -451,6 +466,29 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             receipt.row('coverage_evaluation sent', sentVerdict(coverageSeen, tap, rowsStoppedAt),
                 sentDetail('the coverage evaluation left the page (sent, not yet received)', coverageSeen, tap, rowsStoppedAt, coverageReceivedBy),
                 { sent: tap.sent('coverage_evaluation').length, blindBeacons: tap.blindBeacons, ...readbackSettlement(coverageReceivedBy, tap, rowsStoppedAt) });
+            // #14: ONE focus_points_decided for the first take — its attempt, every point in order, the
+            // deciding engine and the fallback reason, each result equal to the saved verdict. Kept beside 'coverage_evaluation sent':
+            // that row's blind HOLD settles from the session_after_focus_points readback stage; no stage reads this event's values,
+            // so a hidden body between Stop and the next take's Start HOLDs this row and nothing settles it.
+            const decidedWindowEnd = repeatWindow ? (tap.events[repeatWindow[0]]?.at ?? Date.now()) : Date.now();
+            const decidedInput: FocusDecidedInput = {
+                events: tap.events,
+                take: takeStartedAfter(tap.events, firstTakeFrom, repeatWindow?.[0] ?? tap.events.length),
+                expectedPoints: points.length,
+                savedVerdicts: firstSavedVerdicts,
+                // Every J3 first take speaks its fixture, so the live legs never exercise the zero-word branch (unit-covered).
+                words: fixture.entry.speechSeconds > 0 ? 'spoken' : 'none',
+                blindInWindow: tap.blindAt.filter((t) => t >= rowsStoppedAt && t <= decidedWindowEnd).length,
+            };
+            const decided = focusDecidedEventVerdict(decidedInput);
+            // #14 residual: a silent take (or a keyword take with every point missing) is a known telemetry limitation, said as such.
+            receipt.row(FOCUS_DECIDED_ROW, decided.status, focusDecidedDetail(decided), { reason: decided.reason, ...focusDecidedEvidence(decidedInput) });
+            if (paraphraseSeen) {
+                const seen = { ...paraphraseSeen, receipt: focusDecidedPointReceipt(decidedInput, PARAPHRASED_POINT.index) };
+                const said = paraphraseVerdict(seen);
+                receipt.row('a point in other words is marked by meaning before Stop', said.verdict, said.detail, { reason: said.reason, point: PARAPHRASED_POINT.index + 1,
+                    live: seen.liveStatus ?? 'none', timing: seen.timing ?? 'none', engine: seen.finalEngine ?? 'none', event: seen.receipt.reason });
+            }
             // The Focus review's coaching receipts (the readback's Focus stage now requires the coaching card's rendered
             // receipt, not only the rail's) and the PM's inventory events. SENT here; RECEIVED = the PostHog readback.
             const focusTelemetry = {
@@ -612,6 +650,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             await page.goto('/auth/signup');
             await expect(page.getByTestId('auth-form')).toBeVisible({ timeout: 30_000 });
             await requireApprovedSurface(page, receipt);
+            // #9: listening before either model can load, or a later "nothing was downloaded" would prove nothing.
+            modelReuse = await trackModelReuse(page, shippedModelSite(new URL(page.url()).origin));
             owner.email = newDisposableEmail('focus-points');
             receipt.forbid(owner.email);
             const account = await signUpDisposableAccount(page, owner.email);
@@ -700,6 +740,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
 
         // ── Row 10 — live markers ───────────────────────────────────────────────────────────────────────
         let startedAt = 0;
+        // #12: the reworded point, as the sealed live window left it.
+        let paraphraseLive: { sealed: boolean; status: string | null } = { sealed: false, status: null };
+        let paraphraseTiming: string | null = null;
         let stoppedAt = 0;
         let firstTakeMonitor: ArmedTakeMonitor | null = null;
         /** Node time just before the journey's own Start press; null when the model setup started the take itself. */
@@ -715,6 +758,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             receipt.row('rail before speaking', neutral ? 'PASS' : 'FAIL', neutral ? 'every point starts pending' : 'a point was marked before any speech',
                 { rows: before.statuses.length });
             await railStateRows(page, receipt, points.length, 'before');
+            // #10: before anything that may press Start.
+            const meaningSetup = await settleMeaningSetup(page);
+            const meaningReadAt = Date.now();
             // #1593 case 3: arm BEFORE preparePrivateModelIfPrompted, which can itself start the take.
             const armed = await armMarkerObserver(page, points.length, true);
             markerToken = armed.token;
@@ -736,6 +782,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 try { await startBenchmarkRecording(page, suite, undefined, firstClick); } finally { firstPressedAt += firstClick.spentMs(); }
                 captureGate().recordPass();
             }
+            const meaningReady = meaningReadyVerdict({ state: meaningSetup, readAtMs: meaningReadAt, startedAtMs: Date.now() });
+            receipt.row('meaning check ready before the recording starts', meaningReady.verdict, meaningReady.detail, { reason: meaningReady.reason });
             if (firstCueOnce) startedAt = Date.now(); // Preserve the original Start-to-Stop metrics boundary.
             const playback = cueAligned || firstCueOnce ? await playAfterCue() : null;
             if (!firstCueOnce) startedAt = Date.now();
@@ -759,6 +807,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const nextMarker = nextPointMarkedVerdict(markerWindow.freeze());
             // #1593 case 3: drain and freeze the live window before any verdict or Stop; later callbacks cannot change it.
             const sealed: MarkerObserverSnapshot | null = armed.ok ? await freezeMarkerObserver(page, armed.token) : null;
+            if (sealed) paraphraseLive = { sealed: true, status: sealed.observations.filter((o) => o.point === PARAPHRASED_POINT.index).slice(-1)[0]?.status ?? null };
             // J3.b overlap marker pass counters for this take (numbers only), so a Stop fallback is recorded, never silent.
             const focusDetect = await page.evaluate(() => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: FocusDetectCounters }).__PRIVATE_FOCUS_DETECT__ ?? null)
                 .catch(() => null) as FocusDetectCounters | null;
@@ -800,6 +849,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     ...(playback ? { audioStartLatestMs: playback.hi } : {}),
                     expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs };
                 const verdicts = classifyMarkerTiming(timing);
+                paraphraseTiming = verdicts[PARAPHRASED_POINT.index] ?? null;
                 const status = markerTimingStatus(verdicts);
                 receipt.row('marker timing vs audio', status,
                     status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 5 s after, with no definite reversal'
@@ -849,9 +899,16 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 }
                 await finishFirstFixtureCue(page);
             }
-            receipt.row('session saved', persistedId ? 'PASS' : 'FAIL', persistedId ? 'the take saved' : 'no persisted session id');
             // The first take must be live for the whole spoken fixture, measured from capture live (it is held past that).
-            if (firstTakeMonitor) await measuredTakeRows('Focus first take', firstTakeMonitor, fixture.entry.speechSeconds, firstPressedAt, persistedId);
+            const firstRows = firstTakeMonitor ? await measuredTakeRows('Focus first take', firstTakeMonitor, fixture.entry.speechSeconds, firstPressedAt, persistedId) : null;
+            // M3 (nightly audit Dec 23, PM-accepted): "session saved" no longer counts an id; it is the "Focus first take saved row
+            // is this take" binding (the monitor's own persisted id equals the id the journey read), kept under its catalog name.
+            // PM + the journey author's condition: the binding row itself is a required product row on both legs (rwtAcceptance FOCUS_PRODUCT_ROWS).
+            const savedIsThisTake = firstTakeSessionSavedVerdict({ persistedId, binding: firstRows ? firstRows.binding : null });
+            receipt.row('session saved', savedIsThisTake.status, savedIsThisTake.status === 'PASS' ? 'the take saved, and the saved row is this take\'s own'
+                : savedIsThisTake.status === 'HOLD' ? 'the first take\'s monitor was not read, so the saved row is not proved to be this take\'s'
+                    : savedIsThisTake.reason === 'no_persisted_id' ? 'no persisted session id' : 'the saved row is not bound to this take',
+            { reason: savedIsThisTake.reason, merged: FIRST_TAKE_SAVED_BINDING_ROW });
 
             // The rail's after-state settles only with all four actual rows on screen, none pending (#1882: an empty rail reads
             // null statuses, and null is not 'pending', so "nothing pending" settled at once and graded four nulls).
@@ -859,15 +916,44 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 { timeout: 60_000 }).toBe(true).catch(() => undefined);
             const final = (await readRail(page, points.length)).statuses;
             firstTakeRail = final;
+            if (fixtureKey === PARAPHRASED_POINT.fixture) {
+                const decided = await readTakeEngine(page);
+                paraphraseSeen = { sealed: paraphraseLive.sealed, liveStatus: paraphraseLive.status, timing: paraphraseTiming,
+                    finalStatus: final[PARAPHRASED_POINT.index] ?? null, finalEngine: decided.engine, fallbackShown: decided.fallbackShown };
+            }
             const perPoint = final.map((s, i) => meetsExpectation(expectedFinal[i] ?? '', s));
             receipt.row('final point verdicts', perPoint.every(Boolean) ? 'PASS' : 'FAIL',
                 perPoint.every(Boolean) ? 'every point ended as the fixture expects' : 'a point ended differently from the fixture',
                 { final: final.join(','), expected: expectedFinal.join(',') });
-            const notDetectedExplained = await Promise.all(final.map(async (s, i) => s !== 'missing'
-                || (await page.getByTestId(`focus-point-${i}-not-detected`).count()) > 0));
-            receipt.row('not-detected explained', notDetectedExplained.every(Boolean) ? 'PASS' : 'FAIL',
-                'every not-detected point carries its explanation (colour never alone)');
+            // Nightly audit Dec 23 (J3.b): the explanation must carry the rail's own cause sentence, not merely exist (an empty or
+            // reworded element passed the old testid count).
+            // R5 (PM-accepted): written only where the fixture has a true miss (J3.b). J3.a's copy always passed (no missing point)
+            // and is retired: its AHT-02 catalog home is archival (journey-plan.cjs) and the acceptance lists it as absent on J3.a.
+            // Every point is read, tri-state: absent = null, a failed read = undefined (HOLD), more than one element = a FAIL text.
+            if (expectedFinal.includes('missing')) {
+                const explanations = await Promise.all(final.map(async (_s, i) => {
+                    const el = page.getByTestId(`focus-point-${i}-not-detected`);
+                    const n = await el.count().catch(() => -1);
+                    if (n < 0) return undefined;
+                    if (n === 0) return null;
+                    if (n > 1) return '(more than one explanation)';
+                    const text = await el.textContent().catch(() => undefined);
+                    return text === undefined ? undefined : (text ?? '').trim();
+                }));
+                const explained = notDetectedTrueMissVerdict({ expectedFinal, statuses: final, explanations });
+                receipt.row('not-detected explained', explained.status,
+                    explained.status === 'PASS' ? 'the fixture\'s missed point shows as not detected with the rail\'s cause text, and no detected point carries one'
+                        : explained.status === 'HOLD' ? 'the rail or a point\'s explanation was not read'
+                            : 'the missed point is not shown with the rail\'s cause text, or a detected point carries a not-detected explanation', { reason: explained.reason });
+            }
             await railStateRows(page, receipt, points.length, 'after');
+            // #13 (nightly audit Dec 23): the detection note names the engine it shows, and never claims meaning for a keyword
+            // verdict or beside the keyword fallback label. Read after Stop on the settled rail, both legs.
+            const engineRow = focusDetectionEngineVerdict(await page.evaluate(readFocusDetectionInPage).catch(() => null));
+            receipt.row(FOCUS_DETECTION_ENGINE_ROW, engineRow.status, engineRow.status === 'PASS'
+                ? 'the detection note\'s words match the engine it names' : engineRow.status === 'HOLD'
+                    ? 'the detection note was not read after Stop' : 'the detection note claims a different engine from the one it names',
+            { reason: engineRow.reason });
 
             const covered = Number(await page.getByTestId('coverage-pace-covered').innerText().catch(() => 'NaN'));
             const total = Number((await page.getByTestId('coverage-pace-total').innerText().catch(() => '')).replace('/', ''));
@@ -876,18 +962,47 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             receipt.row('coverage count', covered === detectedExpected && total === points.length ? 'PASS' : 'FAIL',
                 `${covered}/${total} detected`, { covered, total, expected: detectedExpected });
 
-            const average = parseClock(await page.getByTestId('coverage-pace-perpoint').innerText().catch(() => ''));
+            // M4 main half (nightly audit Dec 23): read tri-state, so a missing average on the saved take FAILs the saved-timing row
+            // and only a failed read HOLDs it. More than one element is read as shown-but-not-one-average (FAIL).
+            const perPointEl = page.getByTestId('coverage-pace-perpoint');
+            // Bounded wait for it first (the old innerText waited too), so a late render is not read as absent.
+            await perPointEl.first().waitFor({ state: 'attached', timeout: 10_000 }).catch(() => undefined);
+            const perPointCount = await perPointEl.count().catch(() => -1);
+            const perPointText = perPointCount === 1 ? await perPointEl.innerText().catch(() => undefined) : perPointCount === 0 || perPointCount > 1 ? '' : undefined;
+            const averageRead: 'read' | 'absent' | 'unread' = perPointText === undefined ? 'unread' : perPointCount === 0 ? 'absent' : 'read';
+            const average = parseClock(perPointText ?? '');
+            // A02 (PM): pace is independent of the semantic result. The engine the detection note named above decides what the card
+            // owes: a number when meaning verified a fully covered point, else "Unavailable" with its real reason. Read tri-state.
+            const reasonEl = page.getByTestId('coverage-pace-unavailable-reason');
+            const reasonCount = await reasonEl.count().catch(() => -1);
+            const unavailableReason = reasonCount === 0 ? null : reasonCount > 1 ? '(more than one reason)'
+                : reasonCount === 1 ? await reasonEl.innerText().then((t: string) => t.trim()).catch(() => undefined) : undefined;
+            // Any point left "Meaning unverified" makes the page withhold the whole pace, so the rail is read beside it.
+            const paceRail = (await readRail(page, points.length)).statuses;
+            const pace: PaceShown = { basis: paceBasisOf(engineRow, paceRail), dialText: perPointText, unavailableReason };
             const elapsedSec = (stoppedAt - startedAt) / 1000;
-            const expectedAverage = covered > 0 ? elapsedSec / covered : null;
-            const close = average !== null && expectedAverage !== null && Math.abs(average - expectedAverage) <= AVERAGE_TOLERANCE_SECONDS;
-            const echoesGuide = average === GUIDE_SECONDS && expectedAverage !== null && Math.abs(expectedAverage - GUIDE_SECONDS) > AVERAGE_TOLERANCE_SECONDS;
-            receipt.row('average per point', close && !echoesGuide ? 'PASS' : 'FAIL',
-                close ? 'average = elapsed ÷ detected' : echoesGuide ? 'the average echoes the 1:00 guide' : 'the average does not match elapsed ÷ detected',
-                { averageSec: average, elapsedSec: Math.round(elapsedSec), expectedAverageSec: expectedAverage === null ? null : Math.round(expectedAverage) });
+            // #2302: the pace per point divides by the points meaning found FULLY covered (CoveragePace.tsx:54-56), from the
+            // fixture: a partly made point (J3.b point 3) is detected but not covered, so it is not in the divisor.
+            const coveredExpected = fullyCoveredCountExpected(expectedFinal);
+            const expectedAverage = coveredExpected > 0 ? elapsedSec / coveredExpected : null;
+            // journey author (Dec 24): the pure verdict, so the old covered + partial divisor has an executing negative (rwtJ3Evidence.test.ts).
+            const averageRow = averagePerPointVerdict({ shownAverageSec: average, elapsedSec, coveredExpected, guideSec: GUIDE_SECONDS, toleranceSec: AVERAGE_TOLERANCE_SECONDS, pace });
+            receipt.row('average per point', averageRow.status,
+                averageRow.status === 'PASS' ? (averageRow.reason === 'elapsed_over_covered' ? 'average = elapsed ÷ points fully covered'
+                    : averageRow.reason === 'unavailable_meaning_unverified' ? 'meaning did not verify every point, and the pace reads Unavailable for that reason'
+                        : 'meaning verified every point and none is fully covered, and the pace reads Unavailable for that reason')
+                    : averageRow.status === 'HOLD' ? 'the pace card or the engine that decided the take was not read'
+                        : averageRow.reason === 'echoes_guide' ? 'the average echoes the 1:00 guide'
+                            : averageRow.reason === 'number_without_verified_covered' || averageRow.reason.startsWith('reason_') || averageRow.reason === 'unavailable_not_shown'
+                                ? 'the pace must be Unavailable (meaning did not verify every point, or verified none fully covered), but it shows a number or the wrong reason'
+                                : 'the average does not match elapsed ÷ points fully covered',
+                { averageSec: average, elapsedSec: Math.round(elapsedSec), expectedAverageSec: expectedAverage === null ? null : Math.round(expectedAverage), coveredExpected,
+                    paceBasis: pace.basis ?? 'unread', reason: averageRow.reason });
 
             const timingRow = (v: { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string }, extra: Record<string, number | null> = {}) =>
                 receipt.row(J3_SAVED_TIMING_ROW, v.status, v.status === 'PASS'
-                    ? 'the saved duration is this take\'s Start to Stop, the shown average is that saved duration ÷ detected, and each saved detection is inside the take'
+                    ? (v.reason === 'saved_timing' ? 'the saved duration is this take\'s Start to Stop, the shown average is that saved duration ÷ the points saved fully covered, and each saved detection is inside the take'
+                        : 'the saved duration is this take\'s Start to Stop, each saved detection is inside the take, and the pace reads Unavailable for its real reason (meaning did not verify every point, or verified none fully covered)')
                     : 'the saved timing does not prove this take\'s measured timing', { reason: v.reason, elapsedSec: Math.round(elapsedSec), shownAverageSec: average, ...extra });
             if (!persistedId) { timingRow({ status: 'HOLD', reason: 'no_saved_take' }); return; }
             const { data: session, error } = await admin!.from('objective_session').select('id,actual_duration_seconds,time_budget_seconds')
@@ -900,7 +1015,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             }
             // #1532 Codex P2 r4120338752: compared PER POINT (by brief_point_id -> sort_order), never by counts — a swapped
             // detected / not-detected pair keeps both counts.
-            const { data: evidence, error: eErr } = await admin!.from('objective_evidence').select('brief_point_id,verdict,detected_at_seconds')
+            const { data: evidence, error: eErr } = await admin!.from('objective_evidence').select('brief_point_id,verdict,detected_at_seconds,coverage')
                 .eq('session_id', session.id).eq('user_id', owner.uid);
             if (eErr) throw new Error(`objective evidence read failed (fail closed): ${eErr.code ?? 'unknown'}`);
             const pointIds = [...new Set((evidence ?? []).map((r) => r.brief_point_id as string))];
@@ -914,6 +1029,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const mismatches = persistedVerdictMismatches(final,
                 (allPoints ?? []).map((p) => ({ id: p.id as string, sort_order: p.sort_order as number })),
                 (evidence ?? []).map((r) => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string })));
+            firstSavedVerdicts = briefIds.size === 1 ? savedVerdictsByPosition((allPoints ?? []).map((p) => ({ id: p.id as string, sort_order: p.sort_order as number })),
+                (evidence ?? []).map((r) => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string, coverage: (r.coverage as string | null) ?? null }))) : null;
             receipt.row('persisted verdicts', mismatches.length === 0 && briefIds.size === 1 ? 'PASS' : 'FAIL',
                 mismatches.length === 0 && briefIds.size === 1 ? 'each point\'s saved verdict matches what the rail showed for that point'
                     : 'a saved verdict differs from the rail for its point, or the evidence does not map to one brief',
@@ -922,16 +1039,67 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // J3 step 3 (#1904): the measured timing on the exact saved take, from saved state.
             const savedDuration = typeof session.actual_duration_seconds === 'number' ? session.actual_duration_seconds as number : null;
             firstObjectiveId = session.id as string;
-            timingRow(focusSavedTimingVerdict({ elapsedSec, savedDurationSec: savedDuration, shownAverageSec: average, detectedExpected,
-                evidence: (evidence ?? []).map((r) => ({ verdict: r.verdict as string, detected_at_seconds: (r.detected_at_seconds as number | null) ?? null })) }),
+            timingRow(focusSavedTimingVerdict({ elapsedSec, savedDurationSec: savedDuration, shownAverageSec: average, averageRead, detectedExpected, coveredExpected,
+                evidence: (evidence ?? []).map((r) => ({ verdict: r.verdict as string, detected_at_seconds: (r.detected_at_seconds as number | null) ?? null,
+                    coverage: (r.coverage as string | null) ?? null })), pace }),
             { savedDurationSec: savedDuration });
+        });
+
+        // #17 (#2300's markers focus-delivery-<key> with data-state/data-value, reason text in focus-delivery-signals-reason):
+        // the Focus review's delivery detail shows this take's three saved measures (pace, pauses, filler rate under the #38 rule),
+        // or a reason for each unavailable one; never an empty panel, an invented number or a value that differs from the saved row
+        // (read here as the service role, not from the page). Right after the save a complete all-zero pause snapshot may be
+        // shown as 0.0 (the take's own detector heard audio) or as not known with a reason (savedTakeMetrics.ts resolveReviewPauses).
+        await test.step('row 11 — Focus delivery signals (#17)', async () => {
+            // A21: #2300 renders the signals only once this take's save is confirmed, so the read is tied to that confirmation (the
+            // page's save marker for this take, set in the same callback as completedSessionId). One condition wait for it (returns at
+            // once when it is already set, as it is after the Stop step's saved read); then the marker itself is read. Unconfirmed → HOLD, no
+            // marker judged. Confirmed → one condition wait for the panel (absent 5 s after the confirmation → each marker FAILs
+            // missing). No wait on the reason node: it exists only when a signal is unavailable. A failed read is unread (HOLD).
+            if (persistedId) {
+                await page.waitForFunction((id) => document.documentElement.getAttribute('data-session-persisted') === 'true'
+                    && document.documentElement.getAttribute('data-session-persisted-id') === id, persistedId, { timeout: 5_000 }).catch(() => undefined);
+            }
+            const confirmation: SaveConfirmationRead | undefined = await page.evaluate(() => ({
+                persisted: document.documentElement.getAttribute('data-session-persisted'),
+                id: document.documentElement.getAttribute('data-session-persisted-id'),
+            })).catch(() => undefined);
+            if (deliverySaveConfirmed(confirmation, persistedId)) {
+                await page.getByTestId('focus-delivery-signals').first().waitFor({ state: 'attached', timeout: 5_000 }).catch(() => undefined);
+            }
+            const reasonEl = page.getByTestId('focus-delivery-signals-reason');
+            const reasonCount = await reasonEl.count().catch(() => -1);
+            const reasonText: string | null | undefined = reasonCount < 0 ? undefined
+                : reasonCount === 0 ? null : await reasonEl.first().textContent().then((t) => t, () => undefined);
+            const marker = async (key: DeliveryKey): Promise<MarkerRead | null | undefined> => {
+                const el = page.getByTestId(`focus-delivery-${key}`);
+                const n = await el.count().catch(() => -1);
+                if (n < 0) return undefined;
+                if (n === 0) return null;
+                if (n > 1) return { state: 'duplicated', value: null, reason: null, text: null };
+                const read = await Promise.all([el.getAttribute('data-state'), el.getAttribute('data-value'), el.textContent()].map((p) => p.catch(() => undefined)));
+                if (read.some((x) => x === undefined)) return undefined;
+                if (read[0] === 'unavailable' && reasonText === undefined) return undefined;
+                return { state: read[0] ?? null, value: read[1] ?? null, reason: read[0] === 'unavailable' ? reasonText ?? null : null, text: read[2] ?? null };
+            };
+            const markers = Object.fromEntries(await Promise.all(DELIVERY_KEYS.map(async (k) => [k, await marker(k)] as const))) as Record<DeliveryKey, MarkerRead | null | undefined>;
+            const saved = persistedId && admin ? await admin.from('sessions').select('id,wpm,duration,filler_counts,pause_metrics')
+                .eq('id', persistedId).eq('user_id', owner.uid).maybeSingle() : null;
+            const v = focusDeliveryAfterSaveVerdict({ confirmation, persistedId, markers,
+                saved: savedDeliverySignals(!saved || saved.error || !saved.data ? null : saved.data, { allZeroPauses: 'either', pace: 'rounded' }) });
+            receipt.row('Focus delivery signals shown = saved', v.status, v.status === 'PASS'
+                ? 'the review shows this take\'s saved pace, pauses and filler rate, or a reason for each unavailable one'
+                : v.status === 'HOLD' ? (v.reason === 'save_unconfirmed' ? 'the page did not confirm this take\'s save, so its delivery signals were not judged'
+                    : 'a delivery signal, the page\'s save marker or the saved take was not read')
+                    : 'a delivery signal is missing, invented, hidden, or differs from the saved take', { reason: v.reason, ...v.perKey });
         });
 
         // ── Row 11 (continued) — the Focus Points coaching pair after Stop ─────────────────────────────────
         // AHT-02/03 focus-presentation-contract (review fix 9): the harness group() over its ten FOCUS_ROWS, applied to this journey's
-        // own ten rows by name. Every one of them is written by row 9 to row 11 above; a missing or repeated row holds the group.
+        // own rows by name (per suite, R5). Every one of them is written by row 9 to row 11 above; a missing or repeated row holds the group.
         await test.step('Focus presentation contract', async () => {
-            const group = focusPresentationRow(receipt.rows);
+            // R5: the group is this suite's own list (J3.a nine rows, J3.b all ten), each required exactly once.
+            const group = focusPresentationRow(receipt.rows, suite);
             receipt.row(FOCUS_PRESENTATION_ROW, group.verdict, group.detail, group.evidence);
         });
 
@@ -1536,12 +1704,15 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const firstFocusBefore = await firstFocusEvidence();
                 // 1. A full Open Mic take: the replayed Focus fixture speaks all four points into it.
                 const before = await lastSaved();
+                // #9: both models have served a take. Model bytes over the network from this switch on are a second download.
+                modelReuse?.startReuse();
                 await openProduct('open-mic');
                 await page.waitForURL(/\/session/, { timeout: 45_000 });
                 // #1897 (Sam, f2bb1ae HOLD): armed before the press so its Stop is the same atomic check-and-click, bound to
                 // this Open Mic take; a dropped, replaced or never-live take gets no click and the switch step stops here.
                 const openMicMonitor = await armTakeMonitor(page, `${suite}-switch-openmic`);
                 await startBenchmarkRecording(page, `${suite}-switch-openmic`, undefined, atClick());
+                modelReuse?.switched('open-mic', true);
                 await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
                 const openMicStop = await stopMonitoredTake(page, openMicMonitor,
                     () => confirmBenchmarkStopped(page, `${suite}-switch-openmic`, 180_000));
@@ -1560,8 +1731,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 // page, and nothing is saved or logged). No reading leaves them empty, and isolation HOLDs.
                 const switchSavingOff = Boolean(consent.choice && !consent.choice.transcriptSave);
                 const pageMarkers = switchSavingOff && savedOpenMicId
-                    ? await page.evaluate(completingPageMarkersInPage, { sessionId: savedOpenMicId, labels: points.slice(1) }).catch(() => null) : null;
-                const markerSupport = switchSavingOff ? (pageMarkers ?? []) : points.slice(1).map((label) => labelHeardIn(label, openMicBefore.transcript));
+                    ? await page.evaluate(completingPageMarkersInPage, { sessionId: savedOpenMicId, labels: recordedPoints.slice(1) }).catch(() => null) : null;
+                const markerSupport = switchSavingOff ? (pageMarkers ?? []) : recordedPoints.slice(1).map((label) => labelHeardIn(label, openMicBefore.transcript));
 
                 // 2. Products → Focus Points, the fixture's four points, then a short take that hears only point 1.
                 // Leaving /session aborts this take's own coaching request, so let every sent request reach its bounded end first
@@ -1579,6 +1750,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 await page.waitForURL(/\/session/, { timeout: 45_000 }).catch(() => undefined);
                 await expect(page.getByTestId('focus-points-rail')).toBeVisible({ timeout: 45_000 }).catch(() => undefined);
                 const railPendingBefore = (await readRail(page, points.length)).statuses.every((s) => s === 'pending');
+                const meaningReadyAfterSwitch = await page.getByTestId('focus-meaning-ready').waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false);
                 // Pre-Start boundary: no Focus review can exist yet, so any coaching pair here is the Open Mic take's.
                 const staleCoachingBeforeStart = (await page.getByTestId('ai-suggestions-pair').count()) > 0;
                 const windows = fixture.entry.pointAudioWindows ?? [];
@@ -1649,6 +1821,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     receipt.row(SWITCH_CARRY_OVER_TESTED_ROW, parts.carryOverTested.verdict, parts.carryOverTested.detail,
                         { markerSource: 'completing_page', markersRead: pageMarkers !== null, markerSupport: markerSupport.join(',') });
                 }
+                modelReuse?.switched('focus-points', meaningReadyAfterSwitch && switchStop.pressed);
+                const reuse = await modelReuse?.result();
+                await modelReuse?.stop();
+                receipt.row('switching products downloads no model again', reuse?.verdict ?? 'HOLD', MODEL_REUSE_DETAIL[reuse?.verdict ?? 'HOLD'], {
+                    codes: reuse?.codes.join(',') ?? 'not-listening', switches: reuse?.switches ?? 0,
+                    speechFirstBytes: reuse?.evidence.speech.first.networkBytes ?? null, runtimeAgainRequests: reuse?.evidence.runtime.reuse.requests ?? null, runtimeAgainBytes: reuse?.evidence.runtime.reuse.networkBytes ?? null, speechAgainRequests: reuse?.evidence.speech.reuse.requests ?? null, speechAgainBytes: reuse?.evidence.speech.reuse.networkBytes ?? null, speechFromCache: reuse?.evidence.speech.reuse.answeredFromCache ?? null,
+                    meaningFirstBytes: reuse?.evidence.meaning.first.networkBytes ?? null, meaningAgainRequests: reuse?.evidence.meaning.reuse.requests ?? null, meaningAgainBytes: reuse?.evidence.meaning.reuse.networkBytes ?? null, meaningFromCache: reuse?.evidence.meaning.reuse.answeredFromCache ?? null,
+                });
                 receipt.row('take after switching products is clean', iso.verdict, iso.detail, {
                     railPendingBefore, shortTakeSeconds, pressToLiveMs: switchTake.timing.pressToLiveMs, liveSecondsAtStop: switchTake.timing.liveSecondsAtStop,
                     liveTiming: switchTake.timing.reason, holdEnded: switchHold.ended, stopPressed: switchStop.pressed, switchOutcome: switchOutcome.kind,

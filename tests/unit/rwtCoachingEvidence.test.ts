@@ -57,12 +57,14 @@ const attachPromptGenerationReceipt = (value: RwtCoachingTakeEvidence): RwtCoach
   value.promptSha256 = value.source === 'fresh' ? digest : null;
   return value;
 };
+/** The rest of the released three-signal prompt's saved inputs (#38). */
+const DELIVERY = { duration: 60, pace_action_words_verified: true, pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
 const take = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingTakeEvidence => {
   const sessionId = `10000000-0000-4000-8000-${suffix.padStart(12, '0')}`;
   const userId = '20000000-0000-4000-8000-000000000001';
   const metrics = {
     totalWords: 14, fillerCounts: { um: 1 }, durationSeconds: 8.1,
-    wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null,
+    wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null, ...DELIVERY,
   };
   return attachPromptGenerationReceipt({
     runId: 'rwt-run-42', suiteId: 'coaching-live-suite', product: 'open_mic',
@@ -111,7 +113,7 @@ const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_t
   value.runOwnedBinding.fixtureSha256 = focusFixture.sha256;
   value.metrics = {
     totalWords: 129, focusVerdicts: ['covered', 'covered', 'covered', 'covered'],
-    wpm: 112, filler_counts: { uh: 2 }, filler_words: null, next_action_signal: { metric: 'filler_rate' },
+    wpm: 112, filler_counts: { uh: 2 }, filler_words: null, next_action_signal: { metric: 'filler_rate' }, ...DELIVERY,
   };
   value.savedInputReadback = {
     ...value.savedInputReadback,
@@ -174,23 +176,35 @@ describe('Focus Points: what the review must show right after the take, and when
 });
 
 describe('RWT restricted synthetic coaching evidence', () => {
-  it('requires the exact measured inputs when the aligned contract is requested', () => {
-    const captured = take('9');
-    const metrics = { ...captured.savedInputReadback.metrics, duration: 60, pace_action_words_verified: true,
-      pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
-    captured.savedInputReadback = { ...captured.savedInputReadback, metrics };
+  it.each([['Open Mic', () => take('9')], ['Focus Points', () => focusTake('9')]] as const)('%s: the released prompt binds pace, pauses and counted fillers together; each changed one FAILs', (_product, make) => {
+    const captured = make();
+    const metrics = { ...captured.savedInputReadback.metrics };
     const released = 'a'.repeat(40);
     expect(evaluateCoachingPromptBinding(captured, released).verdict).toBe('PASS');
-    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
-    const digest = recomputeCoachingPromptSha256(captured.savedInputReadback, 'aligned');
-    expect(digest).toMatch(/^[a-f0-9]{64}$/);
-    captured.promptGenerationReceipt!.response.prompt_sha256 = digest;
-    captured.promptSha256 = digest;
-    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('PASS');
-    captured.savedInputReadback.metrics = { ...metrics, duration: 90 };
-    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
-    captured.savedInputReadback.metrics = { ...metrics, pause_metrics: { ...metrics.pause_metrics, silencePercentage: 24 } };
-    expect(evaluateCoachingPromptBinding(captured, released, 'aligned').verdict).toBe('FAIL');
+    for (const changed of [{ wpm: 116.5 }, { duration: 90 }, { filler_counts: { um: 5 } }, { pause_metrics: { ...DELIVERY.pause_metrics, silencePercentage: 24 } }]) {
+      captured.savedInputReadback.metrics = { ...metrics, ...changed };
+      expect([changed, evaluateCoachingPromptBinding(captured, released).verdict]).toEqual([changed, 'FAIL']);
+    }
+    // A take without the pause input cannot prove the released prompt.
+    const noPauses: { pause_metrics?: unknown } & Record<string, unknown> = { ...metrics };
+    delete noPauses.pause_metrics;
+    captured.savedInputReadback.metrics = noPauses;
+    expect(evaluateCoachingPromptBinding(captured, released).verdict).toBe('HOLD');
+  });
+
+  it.each([['Open Mic', () => take('9'), () => repeat('10')], ['Focus Points', () => focusTake('9'), () => focusTake('10')]] as const)(
+    '%s: an exact LEGACY-shaped digest FAILs the qualified release; only a historical read that names it accepts it (#38)', (_product, first, second) => {
+    const released = 'a'.repeat(40);
+    const [captured, other] = [first(), second()];
+    expect(coachingTakeContractVerdict(captured, released).verdict).toBe('PASS');
+    const legacy = recomputeCoachingPromptSha256(captured.savedInputReadback, 'legacy');
+    expect(legacy).toMatch(/^[a-f0-9]{64}$/);
+    captured.promptGenerationReceipt!.response.prompt_sha256 = legacy;
+    captured.promptSha256 = legacy;
+    expect(evaluateCoachingPromptBinding(captured, released)).toMatchObject({ verdict: 'FAIL', reason: 'server_prompt_digest_mismatch' });
+    expect(coachingTakeContractVerdict(captured, released)).toEqual({ verdict: 'FAIL', reason: 'prompt-binding-failed' });
+    expect(buildRwtCoachingEvidenceArtifact({ releaseSha: released, firstTake: captured, repeatTake: other }).firstTake.promptBinding.verdict).toBe('FAIL');
+    expect(evaluateCoachingPromptBinding(captured, released, 'legacy').verdict).toBe('PASS');
   });
 
   it('reconstructs the current verified pace action in the aligned prompt, without exposing word count or stored prose', () => {

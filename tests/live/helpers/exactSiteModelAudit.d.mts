@@ -43,3 +43,5 @@ export function trackExactSiteModelLoad(context: BrowserContext, inventory: { or
   audit(page: Page, opts: { mode: 'cold' | 'warm'; required: readonly string[] }): Promise<ExactSiteAuditResult>;
 };
 export function runOffSiteModelControl(page: Page): Promise<{ pageOk: boolean; workerOk: boolean }>;
+export const MODEL_HOST: RegExp;
+export const MODEL_FILE: RegExp;

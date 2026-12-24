@@ -11,7 +11,7 @@ import {
     aiControlsVerdict, answerPracticePrivacyPrompt, CONSENT_MODES, consentModeFrom, consentReadbackVerdict, fixedConsentBeforeStartVerdict,
     OPEN_MIC_FIRST_SESSION_CONSENT_MODE, PRACTICE_PRIVACY_PROMPT, PRIVACY_MIGRATION_1835, privacyBuildOf, privacyChoiceVerdict, probePrivacyTable,
     captureConsentGate, readPracticeChoice, SAVE_RETRY_CONSENT_MODE, settleFixedConsentOnPractice, settlePracticeConsent, type ChoiceClient, type ChoiceRead,
-    type SavedSessionRead,
+    type SavedSessionRead, PRIVACY_CONTINUE_REASON, PROMPT_REASON_TIED_TO_CONTINUE, promptPreStateVerdict, type PromptPreStateRead,
 } from '../live/helpers/rwtPracticeConsent';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
 
@@ -28,22 +28,25 @@ const verdict = (over: Partial<Parameters<typeof consentReadbackVerdict>[0]>) =>
  * that is aria-disabled ("element is not enabled") and waits until its timeout. Continue is enabled only once both answers
  * are settled, and "Don't save" settles the AI answer to off by itself.
  */
-function modelPrompt(opts: { aiStaysAvailable?: boolean; hideNeedsSave?: boolean; aiPressIgnored?: boolean; onContinue?: () => void; shown?: boolean } = {}) {
-    const state = { save: null as boolean | null, ai: null as boolean | null, open: true };
+function modelPrompt(opts: { aiStaysAvailable?: boolean; hideNeedsSave?: boolean; aiPressIgnored?: boolean; onContinue?: () => void; shown?: boolean;
+    preselectSave?: boolean; continueOnEarly?: boolean; hideReason?: boolean; reasonText?: string; describedBy?: boolean; unreadable?: boolean } = {}) {
+    const state = { save: (opts.preselectSave ? true : null) as boolean | null, ai: null as boolean | null, open: true };
     const clicks: string[] = [];
     let submitted: { save: boolean; ai: boolean } | null = null;
     const aiUnavailable = () => state.save === false && !opts.aiStaysAvailable;
     const ready = () => state.save !== null && (state.save === false ? true : state.ai !== null);
+    const reasonShown = () => !ready() && !opts.hideReason;
     const attrs = (id: string): Record<string, string | null> => {
         if (id === 'privacy-ai-yes' || id === 'privacy-ai-no') {
             const value = id === 'privacy-ai-yes';
             return { 'aria-disabled': aiUnavailable() ? 'true' : null, 'aria-checked': String(!aiUnavailable() && state.ai === value) };
         }
         if (id === 'privacy-save-yes' || id === 'privacy-save-no') return { 'aria-disabled': null, 'aria-checked': String(state.save === (id === 'privacy-save-yes')) };
-        if (id === 'privacy-continue') return { disabled: ready() ? null : '' };
+        if (id === 'privacy-continue') return { disabled: ready() || opts.continueOnEarly ? null : '',
+            'aria-describedby': opts.describedBy !== false && !ready() ? 'privacy-continue-reason' : null };
         return {};
     };
-    const notEnabled = (id: string) => (id.startsWith('privacy-ai-') && aiUnavailable()) || (id === 'privacy-continue' && !ready());
+    const notEnabled = (id: string) => (id.startsWith('privacy-ai-') && aiUnavailable()) || (id === 'privacy-continue' && !ready() && !opts.continueOnEarly);
     const control = (id: string) => ({
         click: async () => {
             if (notEnabled(id)) throw new Error(`locator.click: Timeout exceeded. element is not enabled (${id})`);
@@ -53,8 +56,10 @@ function modelPrompt(opts: { aiStaysAvailable?: boolean; hideNeedsSave?: boolean
             if ((id === 'privacy-ai-yes' || id === 'privacy-ai-no') && !opts.aiPressIgnored) state.ai = id === 'privacy-ai-yes';
             if (id === 'privacy-continue') { submitted = { save: state.save as boolean, ai: state.save ? state.ai as boolean : false }; state.open = false; opts.onContinue?.(); }
         },
-        getAttribute: async (name: string) => attrs(id)[name] ?? null,
-        isVisible: async () => id === 'privacy-ai-needs-save' ? state.save === false && !opts.hideNeedsSave : true,
+        getAttribute: async (name: string) => { if (opts.unreadable) throw new Error('Target closed'); return attrs(id)[name] ?? null; },
+        isVisible: async () => id === 'privacy-ai-needs-save' ? state.save === false && !opts.hideNeedsSave
+            : id === 'privacy-continue-reason' ? reasonShown() : true,
+        textContent: async () => (id === 'privacy-continue-reason' ? (opts.reasonText ?? 'Choose both options to continue.') : null),
     });
     const prompt = {
         waitFor: async (o?: { state?: string }) => {
@@ -129,6 +134,47 @@ describe('#1882 consent — the build and the choice', () => {
         const ignoredPress = modelPrompt({ aiPressIgnored: true });
         await expect(answerPracticePrivacyPrompt(ignoredPress.page, CONSENT_MODES.save_on, 50)).rejects.toThrow('ai_choice_not_checked');
         expect(ignoredPress.clicks).not.toContain('privacy-continue');
+    });
+
+    it('#33: before the first press nothing is chosen, Continue is off, and the reason is shown in the app\'s words', async () => {
+        // The copy is the app's own (privacyCopy.ts continueReason), pinned so a wording change is caught here.
+        expect(readFileSync('frontend/src/components/privacy/privacyCopy.ts', 'utf8')).toContain(`continueReason: '${PRIVACY_CONTINUE_REASON}',`);
+        const fine = modelPrompt();
+        expect(await answerPracticePrivacyPrompt(fine.page, CONSENT_MODES.save_on, 50)).toBe(true);
+        expect(fine.clicks).toEqual(['privacy-save-yes', 'privacy-ai-no', 'privacy-continue']);
+        // FAIL-before: a preselected save option used to go straight through (one press fewer, then Continue).
+        // Now the prompt is read once as it shows, and nothing is pressed.
+        const preselected = modelPrompt({ preselectSave: true });
+        await expect(answerPracticePrivacyPrompt(preselected.page, CONSENT_MODES.save_on, 50)).rejects.toThrow('HOLD practice consent: prompt_option_preselected');
+        expect(preselected.clicks).toEqual([]);
+        expect(preselected.submitted).toBeNull();
+        const early = modelPrompt({ continueOnEarly: true });
+        await expect(answerPracticePrivacyPrompt(early.page, CONSENT_MODES.save_on, 50)).rejects.toThrow('prompt_continue_enabled_early');
+        expect(early.clicks).toEqual([]);
+        const noReason = modelPrompt({ hideReason: true });
+        await expect(answerPracticePrivacyPrompt(noReason.page, CONSENT_MODES.save_off, 50)).rejects.toThrow('prompt_reason_missing');
+        const otherWords = modelPrompt({ reasonText: 'Continue' });
+        await expect(answerPracticePrivacyPrompt(otherWords.page, CONSENT_MODES.save_off, 50)).rejects.toThrow('prompt_reason_text_differs');
+        const untied = modelPrompt({ describedBy: false });
+        await expect(answerPracticePrivacyPrompt(untied.page, CONSENT_MODES.save_on, 50)).rejects.toThrow('prompt_reason_not_tied_to_continue');
+        const unreadable = modelPrompt({ unreadable: true });
+        await expect(answerPracticePrivacyPrompt(unreadable.page, CONSENT_MODES.save_on, 50)).rejects.toThrow('prompt_state_unreadable');
+        expect(unreadable.clicks).toEqual([]);
+    });
+
+    it('#33: the pre-press verdict, both ways; tying the reason to Continue is required only with PR-A', () => {
+        const ok: PromptPreStateRead = { state: 'read', checked: [], continueDisabled: true, continueDescribedBy: null, reasonShown: true,
+            reasonText: ` ${PRIVACY_CONTINUE_REASON} ` };
+        expect(promptPreStateVerdict(ok)).toEqual({ ok: true });
+        expect(promptPreStateVerdict({ ...ok, checked: ['privacy-ai-no'] })).toEqual({ ok: false, reason: 'prompt_option_preselected' });
+        expect(promptPreStateVerdict({ ...ok, continueDisabled: false })).toEqual({ ok: false, reason: 'prompt_continue_enabled_early' });
+        expect(promptPreStateVerdict({ ...ok, reasonShown: false, reasonText: null })).toEqual({ ok: false, reason: 'prompt_reason_missing' });
+        expect(promptPreStateVerdict({ ...ok, reasonText: '' })).toEqual({ ok: false, reason: 'prompt_reason_text_differs' });
+        expect(promptPreStateVerdict({ state: 'unreadable' })).toEqual({ ok: false, reason: 'prompt_state_unreadable' });
+        // With PR-A (#2300) the reason is Continue's accessible description while it is off.
+        expect(PROMPT_REASON_TIED_TO_CONTINUE).toBe(true);
+        expect(promptPreStateVerdict(ok, { requireReasonTiedToContinue: true })).toEqual({ ok: false, reason: 'prompt_reason_not_tied_to_continue' });
+        expect(promptPreStateVerdict({ ...ok, continueDescribedBy: 'privacy-continue-reason' }, { requireReasonTiedToContinue: true })).toEqual({ ok: true });
     });
 
     it('#1897 review 1: the AI controls verdict, both ways', () => {
@@ -314,9 +360,9 @@ describe('J1.a (#1835): the Open Mic first session opts its own account in to sa
 
     it('Sam (Nov 20; #1916 hold): the final readback runs INSIDE each first-take capture-capable press, at its click, cold and warm', () => {
         // Cold first use: the model helper itself presses Download to start speaking, so it gets the readback as its click hook.
-        expect(spec).toMatch(/\n\s*const setup = await stopOnPrivateModelStartFailure\(receipt, 'row 3 — first microphone use and model acquisition', \(\) => preparePrivateModelIfPrompted\(page, 900_000, \{ beforeClick: \(\) => captureGate\(\)\.confirm\(\) \}\)\);\n\s*takeAlreadyRunning = setup\.recordingAlreadyStarted;\n\s*if \(takeAlreadyRunning\) captureGate\(\)\.recordPass\(\);/);
+        expect(spec).toMatch(/\n\s*const setup = await stopOnPrivateModelStartFailure\(receipt, 'row 3 — first microphone use and model acquisition', \(\) => preparePrivateModelIfPrompted\(page, 900_000, \{ beforeClick: async \(\) => \{ await noMicBeforeFirstCapture\(page, receipt\); await captureGate\(\)\.confirm\(\); \} \}\)\);\n\s*takeAlreadyRunning = setup\.recordingAlreadyStarted;\n\s*if \(takeAlreadyRunning\) captureGate\(\)\.recordPass\(\);/);
         // Warm (or a cold helper that did not record): the ordinary Start reads it back at its own click.
-        expect(spec).toMatch(/if \(!takeAlreadyRunning\) \{\n(\s*\/\/[^\n]*\n)*\s*await startBenchmarkRecording\(page, SUITE, undefined, \{ beforeClick: \(\) => captureGate\(\)\.confirm\(\) \}\);\n\s*captureGate\(\)\.recordPass\(\);\n\s*\}/);
+        expect(spec).toMatch(/if \(!takeAlreadyRunning\) \{\n(\s*\/\/[^\n]*\n)*\s*await startBenchmarkRecording\(page, SUITE, undefined, \{ beforeClick: async \(\) => \{ await noMicBeforeFirstCapture\(page, receipt\); await captureGate\(\)\.confirm\(\); \} \}\);\n\s*captureGate\(\)\.recordPass\(\);\n\s*\}/);
         // No first-take capture call runs without the hook, and no readback runs as a statement before a press (where the
         // helper's own waits, scroll and reflex pause would sit between it and the click).
         expect(spec.split('() => preparePrivateModelIfPrompted(').length - 1).toBe(1);
@@ -327,7 +373,10 @@ describe('J1.a (#1835): the Open Mic first session opts its own account in to sa
         expect(spec).toContain("beforeCapture: async () => { await armBaselineSource(); await captureGate().confirm(); await pressFence('a Practice-again press'); }");
         expect(spec.split('await armBaselineSource();').length - 1).toBe(1);
         expect(spec.match(laterHooks)).toHaveLength(2);
-        expect(spec.replace(laterHooks, '')).not.toMatch(/await captureGate\(\)\.confirm\(\)/);
+        // Nightly audit Dec 23 (J1.a): the two first-take hooks read the no-mic counter, then the readback, immediately before the click.
+        const firstTakeHooks = /async \(\) => \{ await noMicBeforeFirstCapture\(page, receipt\); await captureGate\(\)\.confirm\(\); \}/g;
+        expect(spec.match(firstTakeHooks)).toHaveLength(2);
+        expect(spec.replace(laterHooks, '').replace(firstTakeHooks, '')).not.toMatch(/await captureGate\(\)\.confirm\(\)/);
         expect(spec).not.toContain('if (!takeAlreadyRunning) await startBenchmarkRecording(');
     });
 

@@ -72,6 +72,13 @@ function serverRefusesVerdict(probes, required) {
  * The leg must show it exercised the case: `stopPressedWhileRecording` true (recording started and Stop was pressed
  * before the minimum length), or nothing happened and the row is HOLD, never PASS. The page must also tell the user
  * nothing was saved (`notSavedShown`); a page that says neither that nor "not settled" FAILs.
+ *
+ * Nightly audit Dec 23 (J1.c, finding #8): what the step already observes is judged too. A discarded take asks for no
+ * coaching (`coachingRequests`), leaves no live microphone track (`liveTracksAfterStop`), sends no `session_saved`
+ * after its Start (`sessionSavedSent`, no false success receipt), and the page does not bind a persisted session id it
+ * did not have before Start (`persistedIdBefore` / `persistedIdAfter`, each `{ id }` with the attribute's value or null):
+ * a new id after the Stop is a save, or the previous take's review shown for the discarded one. Each is FAIL when seen;
+ * any of them not observed is HOLD, never PASS.
  */
 const SETTLED_DISCARD = 'failed';
 const SAVED_TAKE = 'completed';
@@ -79,6 +86,9 @@ const SAVED_TAKE = 'completed';
 const PLACEHOLDER = new Set(['active', 'pending', null]);
 const isRow = (r) => typeof r?.id === 'string' && r.id.length > 0 && (r.status === null || typeof r.status === 'string');
 const uniqueIds = (rows) => new Set(rows.map((x) => x.id)).size === rows.length;
+/** One read of `html[data-session-persisted-id]`: `{ id }` with the id, or null when the attribute was absent. */
+const isIdRead = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 1
+    && (v.id === null || (typeof v.id === 'string' && v.id.length > 0));
 function shortStopVerdict(r) {
     if (r?.settled !== true)
         return { outcome: 'HOLD', detail: 'the page did not settle after Stop' };
@@ -86,6 +96,8 @@ function shortStopVerdict(r) {
         ...(Array.isArray(r.rowsBefore) && r.rowsBefore.every(isRow) ? [] : ['rowsBefore']),
         ...(Array.isArray(r.rowsAfter) && r.rowsAfter.every(isRow) ? [] : ['rowsAfter']),
         ...notCounts(r, ['acceptedCompletingSaves', 'acceptedFailedMarks']),
+        ...notCounts(r, ['coachingRequests', 'liveTracksAfterStop', 'sessionSavedSent']),
+        ...['persistedIdBefore', 'persistedIdAfter'].filter((f) => !isIdRead(r[f])),
         ...notObserved(r, ['stopPressedWhileRecording', 'savedConfirmationShown', 'notSavedShown', 'unsettledDiscardShown'], 'boolean'),
     ];
     if (missing.length > 0)
@@ -116,6 +128,14 @@ function shortStopVerdict(r) {
         problems.push(`${r.acceptedCompletingSaves} request(s) to complete the take accepted`);
     if (r.savedConfirmationShown)
         problems.push('the page said the take was saved');
+    if (r.sessionSavedSent > 0)
+        problems.push(`${r.sessionSavedSent} session_saved event(s) sent for the discarded take`);
+    if (r.persistedIdAfter.id !== null && r.persistedIdAfter.id !== r.persistedIdBefore.id)
+        problems.push('the page bound a persisted session id after the short Stop');
+    if (r.coachingRequests > 0)
+        problems.push(`${r.coachingRequests} coaching request(s) sent for the discarded take`);
+    if (r.liveTracksAfterStop > 0)
+        problems.push(`${r.liveTracksAfterStop} microphone track(s) still live after Stop`);
     if (!r.notSavedShown && !r.unsettledDiscardShown)
         problems.push('the page did not tell the user the take was not saved');
     if (problems.length > 0)

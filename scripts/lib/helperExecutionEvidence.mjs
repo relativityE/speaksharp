@@ -209,6 +209,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/runOwnedCleanup.ts',testFile:'tests/unit/rwtRunBoundCleanup.test.ts',
   callables:['cleanupFailureStep','cleanupRunOwnedAccount','requireZeroResidue'],
 }, {
+  // Run-owned cleanup (A01): an Auth re-read proves a deletion only on the documented answers (both cleanup wrappers use it).
+  helperFile:'tests/live/helpers/authDeletionRead.ts',testFile:'tests/unit/authDeletionRead.test.ts',
+  callables:["authUserGoneVerdict"],
+}, {
   helperFile:'tests/live/helpers/rwtAcceptance.ts',testFile:'tests/unit/rwtAcceptanceExecution1812.test.ts',
   callables:['externalParentProofGaps','receiptAcceptance','requiredAutomatedRows','validateReceipt','finalizeReceipt'],
 }, {
@@ -301,7 +305,26 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtJ1dJourney.ts',testFile:'tests/unit/rwtJ1dJourney.test.ts',
   callables:["j1dRunnerAdmission","historyPreservedVerdict","returnOwnerPreservedVerdict","noRecordingOrSessionWriteVerdict",
     "deepLinkExactReturnVerdict","deepLinkRenderedOwnDetailVerdict","j1dVerdicts","j1dCaseAssertions","classifyJourneyWrite",
-    "loadedReviewSessionId","pollUntil","digestOf","j1dKnownTakes","isOwnerHistoryRead","historyResponseIds"],
+    "loadedReviewSessionId","pollUntil","digestOf","j1dKnownTakes","isOwnerHistoryRead","historyResponseIds",
+    // Nightly audit Dec 23 (#7, #8): the saved values before sign-out and the values shown after the return.
+    "savedTakeFactsOf","readSavedTakeFacts","savedValuesShownVerdict"],
+}, {
+  // Nightly audit Dec 23 (#36): J1.a's "known script retained" row against the pinned OPEN_MIC script.
+  helperFile:'tests/live/helpers/rwtScriptRetention.ts',testFile:'tests/unit/rwtScriptRetention.test.ts',
+  callables:["pinnedScriptFor","retentionWords","alignScriptWords","keptScriptWords","anchorStart","scriptRetentionVerdict","reopenedTranscriptOf"],
+}, {
+  // Nightly audit Dec 23 (M1/M2, pending PM): J1's "coaching visible = saved" proves each phrase is shown whole on screen.
+  helperFile:'tests/live/helpers/rwtCoachingClip.ts',testFile:'tests/unit/rwtCoachingClip.test.ts',
+  callables:["collectCoachingClipInPage","readCoachingClip","coachingClipVerdict","cutShortOf"],
+}, {
+  // Nightly audit Dec 23 (#5, #8, #37, #40): J1 review values against the saved row, and the next-step rules.
+  helperFile:'tests/live/helpers/rwtJ1aReviewChecks.ts',testFile:'tests/unit/rwtJ1aReviewChecks.test.ts',
+  callables:["afterStatsWordCount","afterStatsWordsVerdict","reviewHighlightCounts","savedKeyCounts","reviewHighlightsVerdict",
+    "fillerHeadlineVerdict","paceDirectionOf","nextStepRuleVerdict","worstOf"],
+}, {
+  // Nightly audit Dec 23 J1 #2 #6, over #2300's review markers.
+  helperFile:'tests/live/helpers/rwtPrAReviewChecks.ts',testFile:'tests/unit/rwtPrAReviewChecks.test.ts',
+  callables:["countedFillerTotal","savedRatePerMinute","savedPauseCount","shownNumber","markerValueVerdict","fillerRateVerdict","thisRunPausesVerdict","runShapeLegendVerdict","worstDraft"],
 }, {
   helperFile:'tests/live/helpers/rwtSignOutRecorder.ts',testFile:'tests/unit/rwtSignOutRecorder.test.ts',
   callables:["routeOf","signOutUnauthorizedReadVerdict","signOutStaleRequestVerdict","SignOutRecorder#onRequest","SignOutRecorder#onResponse",
@@ -328,7 +351,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // #1882 on the post-#1835 build: the run's consent settled before any take, and each saved take read back against it.
   helperFile:'tests/live/helpers/rwtPracticeConsent.ts',testFile:'tests/unit/rwtPracticeConsent1882.test.ts',
-  callables:["consentModeFrom","privacyBuildOf","privacyChoiceVerdict","aiControlsVerdict","answerPracticePrivacyPrompt","consentReadbackVerdict","readPracticeChoice","probePrivacyTable","settlePracticeConsent","fixedConsentBeforeStartVerdict","settleFixedConsentOnPractice","captureConsentGate"],
+  callables:["consentModeFrom","privacyBuildOf","privacyChoiceVerdict","aiControlsVerdict","answerPracticePrivacyPrompt","consentReadbackVerdict","readPracticeChoice","probePrivacyTable","settlePracticeConsent","fixedConsentBeforeStartVerdict","settleFixedConsentOnPractice","captureConsentGate","promptPreStateVerdict"],
 }, {
   // #1897 review 4: with coaching off or saving off on a #1835 build, the Focus review checks use affirmative evidence.
   helperFile:'tests/live/helpers/rwtCoachingOff.ts',testFile:'tests/unit/rwtCoachingOff1897.test.ts',
@@ -388,7 +411,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"],
 }, {
   helperFile:'tests/live/helpers/rwtJ3Evidence.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
-  callables:["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],
+  callables:["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","averagePerPointVerdict","fullyCoveredCountExpected","paceAvailabilityVerdict","paceBasisOf","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],
 }, {
   helperFile:'tests/live/helpers/rwtSavedFocusIdentity.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
   callables:["savedFocusIdentityVerdict"],
@@ -399,7 +422,8 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // J1.c: the short Stop that saves nothing, its probe, save tap, rows reader and oracle row, through its own unit consumer.
   helperFile:'tests/live/helpers/rwtShortStop.ts',testFile:'tests/unit/rwtShortStop.test.ts',
   callables:["emptyShortStopObservation","armShortStopProbe","readShortStopProbe","stopFacts","shownFacts","awaitShortStopSettled",
-    "sessionRowsReader","shortStopInput","shortStopRow","shortStopTakeOf","ShortStopSaveTap#attach","ShortStopSaveTap#detach"],
+    "sessionRowsReader","shortStopInput","shortStopRow","shortStopTakeOf","ShortStopSaveTap#attach","ShortStopSaveTap#detach",
+    "readPersistedId","sentFrom","sessionSavedSince"],
 }, {
   helperFile:'tests/live/helpers/rwtTwoPlaces.ts',testFile:'tests/unit/rwtTwoPlaces.test.ts',
   callables:["sameBrowserRefusedVerdict","displacedFenceVerdict"],
@@ -433,6 +457,66 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'frontend/tests/unit/factories/storeFactory.ts',
   testFile:'frontend/tests/unit/factories/storeFactory.objectiveDetection.test.ts',
   callables:['createTestSessionStore'],
+}, {
+  // Nightly audit Dec 23 (W20): the ten helpers the audit series changes and the new #14 reader, each through the unit test
+  // that calls it. Without these the full-evidence job reports them UNCOVERED (no executionRoute).
+  // J9.a #24: each Progress row's shown numbers against its saved row.
+  helperFile:'tests/billing/user-journey/progressRowValues.ts',testFile:'tests/unit/nightlySandboxStrengthen.test.ts',
+  callables:["progressRowValuesFailure"],
+}, {
+  // J5.c C1 (#8, #36): the accepted late Retry Save is the lost save, and the saved row keeps it.
+  helperFile:'tests/billing/user-journey/retryBodyIdentity.ts',testFile:'tests/unit/nightlySandboxStrengthen.test.ts',
+  callables:["sameJson","retryBodyIdentity"],
+}, {
+  // J1.e / J2: the shared payment wall reader, executed on a stub page.
+  helperFile:'tests/live/helpers/paymentWallRead.ts',testFile:'tests/unit/nightlySandboxStrengthen.test.ts',
+  callables:["readWall"],
+}, {
+  // J1.e #8: the saved word count and pace are the saved transcript's.
+  helperFile:'tests/live/helpers/savedMetricsConsistency.ts',testFile:'tests/unit/nightlySandboxStrengthen.test.ts',
+  callables:["countTranscriptWords","calculateWpm","savedMetricsConsistency"],
+}, {
+  // J3 #17 and J9.a #2/#24/#25/#26: delivery markers = shown = saved; the Focus read only after this take's confirmed save (A21).
+  helperFile:'tests/live/helpers/rwtDeliveryMarkers.ts',testFile:'tests/unit/rwtDeliveryMarkers.test.ts',
+  callables:["savedFillerRate","savedDeliverySignals","deliveryMarkerVerdict","deliverySignalsVerdict","deliverySaveConfirmed","focusDeliveryAfterSaveVerdict","readSessionRowMarkersInPage"],
+}, {
+  // J1 #5/#8: the filler breakdown and the review's filler marks, read within their bound.
+  helperFile:'tests/live/helpers/rwtFillerBreakdown.ts',testFile:'tests/unit/rwtFillerBreakdown1550.test.ts',
+  callables:["readFillerBreakdown","readReviewFillerMarks"],
+}, {
+  // J3 P1: the Focus coaching shown whole and equal to the saved pair.
+  helperFile:'tests/live/helpers/rwtFocusCoachingIntegrity.ts',testFile:'tests/unit/rwtFocusCoachingIntegrity.test.ts',
+  callables:["focusCoachingIntegrityVerdict"],
+}, {
+  // J3 #14: one ordered focus_points_decided event for the first take, against #2302's contract; a silent take is never counted as observed.
+  helperFile:'tests/live/helpers/rwtFocusDecidedEvent.ts',testFile:'tests/unit/rwtFocusDecidedEvent.test.ts',
+  callables:["savedResultOf","focusDecidedFieldsOf","savedVerdictsByPosition","focusDecidedEventVerdict","focusDecidedEvidence","focusDecidedDetail"],
+}, {
+  // J3 #9/#13/#16/R5: the detection note's engine, not-detected cause, undetected praise and the speech-model reuse check.
+  helperFile:'tests/live/helpers/rwtJ3Strengthen.ts',testFile:'tests/unit/rwtJ3Strengthen.test.ts',
+  callables:["focusDetectionEngineVerdict","notDetectedExplainedVerdict","undetectedPraiseVerdict"],
+}, {
+  // Run-owned cleanup (RF): a 42501 on the leg's own journal delete is never success by itself.
+  helperFile:'tests/live/helpers/saveJournalDenialVerdict.ts',testFile:'tests/unit/saveJournalDenialVerdict.test.ts',
+  callables:["journalDenialSettledVerdict","canonicalRunKey"],
+}, {
+  // Run-owned cleanup (SW): a sweep's 42501 is never success by itself.
+  helperFile:'tests/live/helpers/saveJournalSweepDenialVerdict.ts',testFile:'tests/unit/saveJournalSweepDenialVerdict.test.ts',
+  callables:["sweepDenialSettledVerdict"],
+}, {
+  // J3 #18 (lands with the journey author's E03R): the rail before a take and the final rail, judged by the engine #2302 shows.
+  helperFile:'tests/live/helpers/rwtRailByEngine.ts',testFile:'tests/unit/rwtRailByEngine.test.ts',
+  callables:["legendBeforeVerdict","finalRailByEngineVerdict"],
+}, {
+  // #9: the witness that switching products downloads neither on-device model again.
+  helperFile:'tests/live/helpers/modelReuseWitness.ts',
+  testFile:'tests/unit/modelReuseWitness.test.ts',
+  callables:['modelFamilyOf','judgeModelReuse','trackModelReuse','shippedModelSite'],
+}, {
+  // #10/#12: meaning detection ready before Start, and a reworded point marked by meaning live.
+  helperFile:'tests/live/helpers/rwtFocusMeaning.ts',
+  testFile:'tests/unit/rwtFocusMeaning.test.ts',
+  callables:['focusDecidedPointReceipt','briefPointsFor','settleMeaningSetup','meaningReadyVerdict','paraphraseVerdict','readTakeEngine'],
 }]);
 export const HELPER_CONFIG = 'scripts/efficacy-helper-vitest.config.mjs';
 

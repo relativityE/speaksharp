@@ -45,10 +45,10 @@ sessionId: savedId,
 waitForSettledTake: () => page.waitForFunction(isOwnedStopSettledInPage, savedId, { timeout: remainingMs() }),
 reloadSavedTake: () => page.reload({ timeout: remainingMs() })
 }); const route = \`/progress/\${savedId}\`.replace(/\\/$/, ''); expect(outcome.kind).toBe('saved');`;
-const filler=`import {corpusRows,crossCheckCounts,fillerAnnotationsOf,hesitationTotals} from './helpers/rwtFillerReference';
+// R2 (journey author E-0003R): the counter cross-check is a unit test now, so the J1 spec carries no crossCheckCounts wire.
+const filler=`import {corpusRows,fillerAnnotationsOf,hesitationTotals} from './helpers/rwtFillerReference';
 hesitationTotals(transcript, corpus);
 for(const row of corpusRows(corpus, transcript, fillerAnnotationsOf(fixture.entry), fixture.entry.kind)) receipt.row('reference', row.verdict, row.detail, {});
-for(const [key,c] of Object.entries(crossCheckCounts(transcript, productFillerCount))) receipt.row(key,c.verdict,{});
 humanObservation(receipt, 'open_mic_uh_detected', 'human');
 const returned = await back.click({ timeout: 20_000 }).then(() => page.waitForURL((url) => url.pathname === '/progress', { timeout: 30_000 }));`;
 // #1548 route contracts (#1724), as each spec carries them.
@@ -247,7 +247,7 @@ test('saved matcher must assert the owned collector result in the same statement
 test('source contracts reject missing wires and comments posing as execution',()=>{
   for(const [file,source] of [[SOURCE_CONTRACTS[0],canary],[SOURCE_CONTRACTS[1],filler]]) {
     const proof=inspectSourceContract(root,file,source);
-    assert.equal(proof.liveExecution,'NOT RUN');assert.equal(proof.detectedFaults,file===SOURCE_CONTRACTS[0]?7:7);
+    assert.equal(proof.liveExecution,'NOT RUN');assert.equal(proof.detectedFaults,file===SOURCE_CONTRACTS[0]?7:5);
     assert.throws(()=>inspectSourceContract(root,file,`/* ${source} */`),/wiring contract failed/);
   }
   for(const [from,to] of [['sessionId: savedId','sessionId: foreignId'],['await collectCanaryStopSave','collectCanaryStopSave'],
@@ -255,7 +255,7 @@ test('source contracts reject missing wires and comments posing as execution',()
     ["'./canaryStopSaveOracle'","'./fakeOracle'"],[".toBe('saved')",".toBe('anything')"]]) {
     assert.throws(()=>inspectSourceContract(root,SOURCE_CONTRACTS[0],canary.replace(from,to)),/wiring contract failed/);
   }
-  for(const [from,to] of [['row.verdict',"'PASS'"],['c.verdict',"'PASS'"],['crossCheckCounts','ignoredCounter'],['humanObservation','ignoredObservation']]) {
+  for(const [from,to] of [['row.verdict',"'PASS'"],['corpusRows','ignoredRows'],['hesitationTotals(transcript','ignoredTotals(transcript'],['humanObservation','ignoredObservation']]) {
     assert.throws(()=>inspectSourceContract(root,SOURCE_CONTRACTS[1],filler.replace(from,to)),/wiring contract failed/);
   }
   assert.throws(()=>inspectSourceContract(root,'tests/live/unregistered.live.spec.ts',canary),/Unregistered/);

@@ -32,8 +32,9 @@ import { nextTakeIdArrived, type SessionRowFacts } from './helpers/rwtSaveRetry'
 import {
     type RecoveryControl, armRecoveryClickGuard, disarmRecoveryClickGuard, driveRecoveryPress, recoveryPressVerdict, recoveryTakePlan,
     recoveryTakeVerdict, PENDING_START_CONSENT_MODE, coldStartPress, consentRefusalReason, stillTheOneEnabledControl,
+    type MicControlsRead, coldPendingVerdict, loadingControlsVerdict, micControlsInPage, abandonedStartCancelledVerdict, leaveStateInPage,
 } from './helpers/rwtPendingStartRecovery';
-import { captureConsentGate, settleFixedConsentOnPractice, type ChoiceClient } from './helpers/rwtPracticeConsent';
+import { captureConsentGate, coachingMaximumForConsent, settleFixedConsentOnPractice, type ChoiceClient } from './helpers/rwtPracticeConsent';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import { HarnessParityTap, type StartPressBudget } from './helpers/rwtHarnessParity';
 
@@ -182,9 +183,10 @@ test('leaving during a cold Start does not leave a recording or session behind @
         await steps.step('telemetry settle', () => tap.settleEveryPage((ms) => new Promise((resolve) => setTimeout(resolve, ms))));
         await steps.step('watchdog', () => watch.record(receipt));
         await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
-        // Abandoning a pending Start and returning saves nothing; only the deliberate recovery take may ask for coaching, once.
+        // Abandoning a pending Start and returning saves nothing. The recovery take's consent is Coaching: No
+        // (PENDING_START_CONSENT_MODE), so it may not ask for coaching either: the ceiling follows the consent (audit Dec 23 #B1).
         await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations,
-            recoveryId ? { maximum: 1, oneRequestPerSession: [recoveryId] } : { maximum: 0 }));
+            recoveryId ? { maximum: coachingMaximumForConsent(PENDING_START_CONSENT_MODE, 1), oneRequestPerSession: [recoveryId] } : { maximum: 0 }));
         // Harness parity rows (catalog AHT-04: no-cloud-stt, start-press-budget, owned-pages-closed), before the account is
         // deleted. Bounded steps, rows only while each step is alive, and the page close in its own step, last before cleanup.
         await steps.step('harness parity counts', (alive) => {
@@ -267,7 +269,23 @@ test('leaving during a cold Start does not leave a recording or session behind @
         await page.waitForFunction(() => document.documentElement.getAttribute('data-model-status') === 'download-required', undefined, { timeout: 60_000 });
         const sessionIdentityBefore = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
         const sessionIdsBefore = await readSessionIds(uid);
-        receipt.row('cold Start is pending', 'PASS', 'the cold private model is waiting for the person’s Start action', { priorSessions: sessionIdsBefore.length });
+        // Audit Dec 23 (#11): one atomic read of the cold page — the enabled Download & start is the person's only action, Start is
+        // absent or disabled, and the status line does not claim ready. Was a hard-coded PASS.
+        // The card may render its button a frame after the root status flips, so the read settles for up to 5 s on the enabled
+        // Download & start; any read showing an enabled Start or a ready claim stops at once (it FAILs below).
+        const coldRead: MicControlsRead = await (async () => {
+            const until = Date.now() + 5_000;
+            let read: MicControlsRead = null;
+            do {
+                read = await page.evaluate(micControlsInPage).catch(() => null);
+                if (read && (read.start === 'enabled' || /ready/i.test(read.micStatus) || read.download === 'enabled')) return read;
+                await page.waitForTimeout(100);
+            } while (Date.now() < until);
+            return read;
+        })();
+        const coldVerdict = coldPendingVerdict(coldRead);
+        receipt.row('cold Start is pending', coldVerdict.status, coldVerdict.detail, { priorSessions: sessionIdsBefore.length,
+            startControl: coldRead?.start ?? null, downloadControl: coldRead?.download ?? null, readyClaimed: coldRead ? /ready/i.test(coldRead.micStatus) : null });
 
         // This is the normal product CTA, not a synthetic network delay. Navigate away as soon as the real UI
         // reports its acquisition phase; the route change is the user's cancellation action under test.
@@ -304,12 +322,21 @@ test('leaving during a cold Start does not leave a recording or session behind @
         consentGate.recordPass();
         // Codex P1 r4247193674: TranscriptionService publishes BOTH DOWNLOADING and ENGINE_INITIALIZING as the root
         // `data-model-status="loading"`; `downloading`/`initializing` are never written, so only `loading` is the pending Start.
-        const pendingObserved = await page.waitForFunction(
-            () => document.documentElement.getAttribute('data-model-status') === 'loading',
-            undefined, { timeout: 15_000 }).then(() => true).catch(() => false);
-        receipt.row('Start transition observed', pendingObserved ? 'PASS' : 'HOLD', pendingObserved
-            ? 'the user-triggered Start left the cold waiting state before navigation'
-            : 'the pending Start transition was too brief or could not be observed; cancellation is not qualified');
+        // Audit Dec 23 (#11): the controls and status line are read IN THE SAME page task that first sees `loading`, so an enabled
+        // Start/Download or a "ready" claim during loading is caught at that moment, never paired with a later read.
+        const loadingRead = await (async (): Promise<MicControlsRead> => {
+            const until = Date.now() + 15_000;
+            while (Date.now() < until) {
+                const read: MicControlsRead = await page.evaluate(micControlsInPage).catch(() => null);
+                if (read?.status === 'loading') return read;
+            }
+            return null;
+        })();
+        const pendingObserved = loadingRead !== null;
+        const loadingVerdict = loadingControlsVerdict(pendingObserved, loadingRead);
+        receipt.row('Start transition observed', loadingVerdict.status, loadingVerdict.detail,
+            { loadingStartControl: loadingRead?.start ?? null, loadingDownloadControl: loadingRead?.download ?? null,
+                loadingReadyClaimed: loadingRead ? /ready/i.test(loadingRead.micStatus) : null });
         const micAtLeave = await readMicEvidence(page);
         // AHT-04: leaving now abandons the pending acquisition; its one `aborted` acquisition failure is this leave's own.
         watch.markNavigationIntent(page);
@@ -325,13 +352,19 @@ test('leaving during a cold Start does not leave a recording or session behind @
         // Codex P1 r4247193687: a correctly CANCELLED Start retires the engine on unmount and publishes `idle` (or returns
         // to `download-required`); completion publishes `ready`, failure `error`/`init-failed`. Any readable status other
         // than `loading` is a settled abandoned Start — requiring completion or failure would HOLD every good cancellation.
-        const startSettledAfterLeave = await page.waitForFunction(() => {
+        // Audit Dec 23 round 2 (PM: "'ready' after leave is not cancellation proof: old intent/lease retired, no active mic/recording
+        // or save; cache ready can be legitimate"): the settled status is only the moment the leg reads; the row's verdict is
+        // `abandonedStartCancelledVerdict` over the reads below, written after them. WHICH status it settled on and how long
+        // after the leave it took stay evidence.
+        const settleFrom = Date.now();
+        const settledStatus = await page.waitForFunction(() => {
             const status = document.documentElement.getAttribute('data-model-status');
-            return status !== null && status !== 'loading';
-        }, undefined, { timeout: 600_000 }).then(() => true).catch(() => false);
-        receipt.row('abandoned Start settles after leaving', startSettledAfterLeave ? 'PASS' : 'HOLD', startSettledAfterLeave
-            ? 'the pending model/start operation reached a terminal state after navigation'
-            : 'the operation did not reach a readable terminal state; delayed Start remains unproven');
+            return status !== null && status !== 'loading' ? status : false;
+        }, undefined, { timeout: 600_000 }).then((h) => h.jsonValue() as Promise<string>).catch(() => null);
+        const settleMs = settledStatus === null ? null : Date.now() - settleFrom;
+        const startSettledAfterLeave = settledStatus !== null;
+        // The lease ids the abandoned Start sent to `acquire_recording_lease` before the leave (in memory; never in a receipt).
+        const abandonedLeaseIds = [...parity.leaseIds];
         if (startSettledAfterLeave) await page.waitForTimeout(2_000);
         // The leave's own abort was captured while the abandoned Start settled; none after this point is excused.
         watch.closeNavigationIntent();
@@ -348,6 +381,19 @@ test('leaving during a cold Start does not leave a recording or session behind @
         receipt.row('leaving pending Start creates no session', sameSessionIdentityAfterLeave ? 'PASS' : 'FAIL',
             sameSessionIdentityAfterLeave ? 'abandonment left the account session identities unchanged' : 'abandonment created or changed a session identity',
             { priorSessions: sessionIdsBefore.length, sessionsAfterLeave: sessionIdsAfterLeave.length });
+        // The cancellation verdict, from the reads above plus two instant ones (no wait): the root's runtime state and saved-take
+        // identity in one page task, and the owner's recording-lease rows by the service role (`lease_id` only, kept in memory).
+        const leave = await page.evaluate(leaveStateInPage).catch(() => null);
+        const leases = await admin!.from('active_recording_lease').select('lease_id').eq('user_id', uid)
+            .then(({ data, error }) => (error || !Array.isArray(data) ? null : data as Array<{ lease_id?: unknown }>), () => null);
+        const cancelled = abandonedStartCancelledVerdict({ settledStatus, leave, persistedIdBefore: sessionIdentityBefore,
+            recorderVisible: recorderStillVisible, liveTracks: micAfterLeave.liveTracks, lateAcquisition: !noLateAcquisition,
+            sessionsUnchanged: sameSessionIdentityAfterLeave, leases, abandonedLeaseIds });
+        receipt.row('abandoned Start settles after leaving', cancelled.status, cancelled.detail, {
+            settledStatus: ['idle', 'download-required', 'ready', 'error', 'init-failed', 'absent'].includes(settledStatus ?? '') ? settledStatus : (settledStatus === null ? null : 'other'), settleMs,
+            runtimeState: leave?.runtimeState && /^[A-Z_]{1,24}$/.test(leave.runtimeState) ? leave.runtimeState : (leave ? 'other' : null),
+            leasesHeld: leases === null ? null : leases.length, abandonedLeaseAcquired: abandonedLeaseIds.length > 0,
+            persistedIdUnchanged: leave ? leave.persistedId === sessionIdentityBefore : null });
 
         // Return through the real Products navigation. The previously abandoned operation must not resume recording,
         // reopen the microphone, or leave stale session state; the visible primary action must match the model state.

@@ -14,7 +14,9 @@ import { extractUidFromAuthStorage } from './proofAuthority';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
 import { liveMicTracks, micAcquisitions, signOutThroughProduct } from './rwtJourney';
 import { classifyJourneyWrite, digestOf, historyResponseIds, isOwnerHistoryRead, pollUntil, RECENT_SESSIONS_SHOWN, type J1dObservations,
-    loadedReviewSessionId, type MicState } from './rwtJ1dJourney';
+    loadedReviewSessionId, type MicState, type RecentRowValues, type SavedTakeFacts, type ShownTranscript } from './rwtJ1dJourney';
+import { DELIVERY_KEYS, type DeliveryKey, readSessionRowMarkersInPage } from './rwtDeliveryMarkers';
+import { PR_A_MARKERS } from './rwtPrAReviewChecks';
 import { routeOf, SignOutRecorder } from './rwtSignOutRecorder';
 
 export interface J1dLegContext {
@@ -29,6 +31,44 @@ export interface J1dLegContext {
     knownTakesHold?: string | null;
     /** J1.a's closure: sign in on the auth form the page already shows. */
     signInOnShownForm: () => Promise<void>;
+    /** Nightly audit Dec 23: each known take's saved values, read before sign-out (readSavedTakeFacts), by take id; null when unread. */
+    savedTakes?: Readonly<Record<string, SavedTakeFacts>> | null;
+}
+
+/**
+ * Nightly audit Dec 23 (#7): what the reopened detail shows of its transcript, in one page snapshot, polled (bounded) until a
+ * transcript kind renders. Only a digest of the shown (trimmed) text leaves the page, computed IN the page.
+ */
+async function shownTranscript(page: Page, timeoutMs = 10_000): Promise<ShownTranscript> {
+    const once = () => page.evaluate(async () => {
+        const byId = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
+        const available = byId('session-detail-transcript');
+        const others = (['expired', 'not_captured', 'unavailable'] as const).filter((k) => byId(`session-detail-transcript-${k}`).length > 0);
+        const kinds = [...(available.length > 0 ? ['available'] : []), ...others];
+        const kind = available.length > 1 || kinds.length > 1 ? 'several' : (kinds[0] ?? 'none');
+        let digest: string | null = null;
+        if (kind === 'available') {
+            const bytes = new TextEncoder().encode(available[0].innerText.trim());
+            digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).map((b) => b.toString(16).padStart(2, '0')).join('');
+        }
+        return { kind, digest } as ShownTranscript;
+    }).catch((): ShownTranscript => ({ kind: 'none', digest: null }));
+    let seen: ShownTranscript = { kind: 'none', digest: null };
+    await pollUntil(() => seen.kind !== 'none', async (ms) => { seen = await once(); if (seen.kind === 'none') await page.waitForTimeout(ms); }, timeoutMs);
+    return seen.kind === 'none' ? once() : seen;
+}
+
+/** Nightly audit Dec 23 (#8): the Recent sessions row's shown pace, pauses, fillers and duration (AnalyticsDashboard SessionHistoryItem). */
+async function recentRowValues(page: Page, takeId: string): Promise<RecentRowValues> {
+    const ids = Object.fromEntries(DELIVERY_KEYS.map((k) => [k, PR_A_MARKERS.sessionRow(k, takeId)])) as Record<DeliveryKey, string>;
+    const unread = Object.fromEntries(DELIVERY_KEYS.map((k) => [k, undefined])) as Record<DeliveryKey, undefined>;
+    const markers = await page.evaluate(readSessionRowMarkersInPage, ids).catch(() => unread);
+    const duration = await page.evaluate((id) => {
+        const row = document.querySelector(`[data-testid="session-history-item-${id}"]`);
+        const shown = Array.from(row?.querySelectorAll('span') ?? []).map((s) => s.textContent?.trim() ?? '').filter((t) => /^\d+:\d{2}$/.test(t));
+        return shown.length === 1 ? shown[0] : null;
+    }, takeId).catch(() => null);
+    return { markers, duration };
 }
 
 /** Bound on waiting for the product's logout call to answer after the sign-out click. */
@@ -132,6 +172,8 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
         signOut: null, deepLink: null, rendered: null, requestedTakeDigest: requestedId ? digestOf(requestedId) : null,
         micAtReturnEntry: null, micOnDeepLink: null, writes: null, finalSignOut: null, recorder: null,
+        savedTakes: ctx.savedTakes ? Object.fromEntries(Object.entries(ctx.savedTakes).map(([id, f]) => [digestOf(id), f])) : null,
+        shownTranscripts: null, recentRowValues: null,
     };
     try {
         // Owner and the paired control (before): the signed-in owner reads the exact take.
@@ -210,20 +252,29 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         obs.historyResponse = historyIds === null ? null : historyIds.map(digestOf);
         if (historyIds !== null) {
             const listed: string[] = [];
+            const values: Record<string, RecentRowValues> = {};
             for (const id of historyIds.slice(0, RECENT_SESSIONS_SHOWN)) {
                 const row = page.getByTestId(`download-pdf-btn-${id}`).or(page.getByTestId(`download-pdf-btn-mobile-${id}`)).first();
-                if (await row.waitFor({ state: 'visible', timeout: 30_000 }).then(() => true).catch(() => false)) listed.push(digestOf(id));
+                if (await row.waitFor({ state: 'visible', timeout: 30_000 }).then(() => true).catch(() => false)) {
+                    listed.push(digestOf(id));
+                    values[digestOf(id)] = await recentRowValues(page, id);
+                }
             }
             obs.listedAfterReturn = listed;
+            obs.recentRowValues = values;
         }
         await countAcquisitions();
         const reopened: Record<string, boolean> = {};
+        const transcripts: Record<string, ShownTranscript> = {};
         for (const id of known) {
             await page.goto(`/progress/${id}`);
             reopened[digestOf(id)] = (await loadedReviewSessionId(page)) === id;
+            // Only a detail that loaded THIS take is read; another take's transcript is never attributed to it.
+            if (reopened[digestOf(id)]) transcripts[digestOf(id)] = await shownTranscript(page);
             await countAcquisitions();
         }
         obs.reopened = reopened;
+        obs.shownTranscripts = transcripts;
 
         // The paired control (after): the same owner reads the exact take again.
         if (anonKey && requestedId && (await pageUid(page)) === ownerUid) {

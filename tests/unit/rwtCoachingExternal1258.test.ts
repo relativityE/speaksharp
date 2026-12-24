@@ -238,8 +238,8 @@ describe('PM 6173420642 §1 — Focus success-dependent rows read the exact save
     });
     it('a confirmed ABSENCE lets every success-dependent row be "not exercised"', async () => {
         const rows = await focusExternalDependentRows(parent(provider503), async () => ({ ok: true, raw: null }), true);
-        // Six, plus the two #1258 R4 rows (character ceiling, open-point reference).
-        expect(rows).toHaveLength(8);
+        // Six, plus the two #1258 R4 rows (character ceiling, open-point reference) and #16 (praises no undetected point).
+        expect(rows).toHaveLength(9);
         expect(rows.every((r) => r.verdict === 'EXTERNAL')).toBe(true);
     });
     it('no EXTERNAL parent → no rows are written here (the success path judges them)', async () => {
@@ -528,8 +528,10 @@ describe('Codex P1 r4275387520 — EXTERNAL is a closed claim: only the proved c
     });
     it('a dependent row is EXTERNAL only under an EXTERNAL parent', () => {
         const absent = { ...external('coaching visible = saved'), evidence: { savedCoachingAbsent: true, visibleCoachingAbsent: true } };
-        expect(errorsOf(openMic([provedParent('coaching rendered'), absent, external('coaching length'), external('one practice action')]))).toBe('');
-        expect(errorsOf(openMic([external('coaching length')]))).toMatch(/"coaching length" is EXTERNAL without an EXTERNAL "coaching rendered" parent/);
+        // Nightly audit Dec 23 M1: 'coaching length' is no longer a J1 row; 'coaching phrases distinct' is a remaining dependent.
+        expect(errorsOf(openMic([provedParent('coaching rendered'), absent, external('coaching phrases distinct'), external('one practice action')]))).toBe('');
+        expect(errorsOf(openMic([external('coaching phrases distinct')]))).toMatch(/"coaching phrases distinct" is EXTERNAL without an EXTERNAL "coaching rendered" parent/);
+        expect(errorsOf(openMic([provedParent('coaching rendered'), absent, external('coaching length')]))).toMatch(/allowed only on the coaching rows/);
         // Another suite's coaching row is not this suite's dependent.
         expect(errorsOf(openMic([provedParent('coaching rendered'), external('Focus coaching length')]))).toMatch(/allowed only on the coaching rows/);
     });
@@ -910,7 +912,7 @@ describe('Codex P1 r4277621600 (PM 6182054477) — EXTERNAL needs a confirmed VI
         expect(read).toBeLessThan(om.indexOf("receipt.row('coaching visible = saved'"));
         expect(om).toContain("coachingParent.verdict === 'EXTERNAL' && visibleCoachingAbsent === false");
         expect(om).toContain("coachingParent.verdict === 'EXTERNAL' && visibleCoachingAbsent === null");
-        expect(om).toContain('savedCoachingAbsent: !savedPresent, visibleCoachingAbsent });');
+        expect(om).toContain('savedCoachingAbsent: !savedPresent, visibleCoachingAbsent,');
     });
     it.each([['missing', undefined], ['false', false], ['null', null]])('validator: a forged EXTERNAL visible = saved row with %s visible absence is refused, and so are the Analytics rows', (_l, v) => {
         const visibleRow = { ...external('coaching visible = saved'), evidence: { savedCoachingAbsent: true, ...(v === undefined ? {} : { visibleCoachingAbsent: v }) } };

@@ -90,7 +90,9 @@ describe('the AHT-04 spec wiring', () => {
     });
     it('raises the Start budget to the two designed presses and lets only the recovery session ask for coaching', () => {
         expect(spec).toContain("{ total: 2, perControl: { 'mic-download': 2, 'mic-start': 1 } }");
-        expect(spec).toContain('recoveryId ? { maximum: 1, oneRequestPerSession: [recoveryId] } : { maximum: 0 }');
+        // Audit Dec 23 #B1: the recovery take's consent is Coaching: No, so its ceiling is 0 too, derived from that consent.
+        expect(spec).toContain('recoveryId ? { maximum: coachingMaximumForConsent(PENDING_START_CONSENT_MODE, 1), oneRequestPerSession: [recoveryId] } : { maximum: 0 }');
+        expect(spec).not.toContain('{ maximum: 1, oneRequestPerSession: [recoveryId] }');
         expect(spec).toContain('test.setTimeout(2_400_000);');
     });
 });

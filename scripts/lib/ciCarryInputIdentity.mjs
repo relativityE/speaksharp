@@ -9,6 +9,11 @@ const CLEANUP_INPUTS = new Set([
     'tests/live/helpers/runOwnedCleanup.ts',
     'tests/live/helpers/proofAuthority.ts',
     'tests/live/helpers/runBinding.ts',
+    // The cleanup helper's own verdicts (set-race-fix, set-sweep-fix): they decide whether a 42501 settles, so they are cleanup.
+    'tests/live/helpers/saveJournalDenialVerdict.ts',
+    'tests/live/helpers/saveJournalSweepDenialVerdict.ts',
+    // A01: what an Auth re-read proves; both wrappers' deletion proofs come from it.
+    'tests/live/helpers/authDeletionRead.ts',
 ]);
 
 function git(root, args) {

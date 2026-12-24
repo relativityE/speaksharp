@@ -251,7 +251,9 @@ describe('exactCountVerdict — an exact count is proven only with every in-wind
     it('SOURCE CONTRACT: both products grade "revisit is not a generation" with exactCountVerdict over Stop → count snapshot', () => {
         const om = readFileSync(resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
         const focus = readFileSync(resolve(__dirname, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
-        expect(om).toContain("exactCountVerdict(generationsForFirstTake, 1, tap, stoppedAt, generationsForTake === null ? Date.now() : generationsAt)");
+        // Nightly audit Dec 23 (#1): one more on the first take's Try again path only (firstCoachingRetries is 0 otherwise).
+        expect(om).toContain("exactCountVerdict(generationsForFirstTake, 1 + firstCoachingRetries, tap, stoppedAt, generationsForTake === null ? Date.now() : generationsAt)");
+        expect(om).toContain('let firstCoachingRetries = 0;');
         expect(focus).toContain("exactCountVerdict(generationsForFirstTake, 1, tap, rowsStoppedAt, generationsForTake === null ? Date.now() : rowsGenerationsAt)");
         for (const src of [om, focus]) expect(src).toMatch(/receipt\.row\('revisit is not a generation', generationVerdict,/);
     });

@@ -14,10 +14,10 @@ const { HOLD_CODE_SUITES, publishedHoldCodes } = require('./hold-codes.cjs');
 // J1.b; short Stop: J1.c). Anything cross-cutting or ambiguous is `shared`.
 const SHARED = 'shared';
 const FILLERS = Object.freeze([['um', 'um'], ['uh', 'uh'], ['ah', 'ah'], ['you know', 'you-know']]);
-const COUNTED = Object.freeze([['um', 'um'], ['uh', 'uh'], ['ah', 'ah'], ['you_know', 'you-know']]);
 
 const OPEN_MIC = [
-    ['base_q4 primary', 'model-primary', SHARED],
+    // Nightly audit Dec 23 (pending PM): R2 reference-vs-product counts (a unit test), R3 base_q4 (receipt.meta), M1 coaching length
+    // and M2 character ceiling (merged into 'coaching visible = saved') are no longer J1 rows.
     ['signup', 'signup', 'J1.a'],
     ['new account starts a 30-day trial', 'trial-thirty-days', 'J1.a'],
     ['session bears canary claim', 'canary-claim', 'J1.a'],
@@ -32,9 +32,7 @@ const OPEN_MIC = [
     ['saved exactly once', 'saved-once', 'J1.a'],
     ['coaching rendered', 'coaching-rendered', 'J1.a'],
     ['coaching request bound to this take', 'coaching-bound-to-take', 'J1.a'],
-    ['coaching length', 'coaching-length', 'J1.a'],
     ['coaching phrases distinct', 'coaching-distinct', 'J1.a'],
-    ['coaching within the character ceiling', 'coaching-character-ceiling', 'J1.a'],
     ['coaching visible = saved', 'coaching-visible-saved', 'J1.a'],
     ['human: coaching is about this speech', 'human-coaching-about-speech', 'J1.a'],
     ['coaching server receipt', 'coaching-server-receipt', 'J1.a'],
@@ -42,9 +40,15 @@ const OPEN_MIC = [
     ['filler display matches saved (all words)', 'filler-display-saved', 'J1.a'],
     ['coachable filler headline', 'coachable-filler-headline', 'J1.a'],
     ['coaching consistent with saved fillers', 'coaching-filler-consistent', 'J1.a'],
+    // Nightly audit Dec 23: #36 script retention, #8 review word count, #1 the first take's Try again (error path only).
+    ['known script retained', 'known-script-retained', 'J1.a'],
+    ['review word count matches saved', 'review-word-count-saved', 'J1.a'],
+    ['first-take coaching Try again recovers', 'first-take-coaching-retry', 'J1.a'],
+    // #2300: the review's measures and the run-shape legend against the saved row (J1 #2 #6).
+    ['review measures = saved', 'review-measures-saved', 'J1.a'],
+    ['run shape legend = saved fillers', 'run-shape-legend-saved', 'J1.a'],
     ['human: spoken "uh" detected and saved (human speech)', 'human-uh-detected', 'J1.a'],
     ...FILLERS.map(([word, id]) => [`filler "${word}" vs corpus`, `filler-${id}-corpus`, 'J1.a']),
-    ...COUNTED.map(([word, id]) => [`filler count reference vs product (${word})`, `filler-${id}-reference-count`, 'J1.a']),
     ['Products menu opened in the session', 'products-menu-in-session', 'J1.a'],
     ['Back from Progress restores the session', 'back-from-progress', 'J1.a'],
     ['restored review', 'restored-review', 'J1.a'],
@@ -138,14 +142,18 @@ const FOCUS_COMMON = Object.freeze([
     ['pending points labelled', 'pending-points-labelled'],
     ['rail before speaking', 'rail-before-speaking'],
     ['model identity', 'model-identity'],
+    ['meaning check ready before the recording starts', 'meaning-check-ready-before-start'],
     ['live marker changes', 'live-marker-changes'],
     ['next point marked', 'next-point-marked'],
     ['marker timing vs audio', 'marker-timing-vs-audio'],
     ['no red before Stop', 'no-red-before-stop'],
     ['session saved', 'session-saved'],
+    // M3 (nightly audit Dec 23, PM + journey author): 'session saved' is this binding's verdict, and the binding row is required on both legs.
+    ['Focus first take saved row is this take', 'focus-first-take-saved-row-is-this-take'],
+    // #17 (#2300): the Focus review's delivery detail = the saved take.
+    ['Focus delivery signals shown = saved', 'focus-delivery-signals-shown-saved'],
     ['saved exactly once', 'saved-once'],
     ['final point verdicts', 'final-point-verdicts'],
-    ['not-detected explained', 'not-detected-explained'],
     ['coverage count', 'coverage-count'],
     ['average per point', 'average-per-point'],
     ['final rail colours and words', 'final-rail-colours-and-words'],
@@ -156,6 +164,8 @@ const FOCUS_COMMON = Object.freeze([
     ['Focus coaching length', 'focus-coaching-length'],
     ['Focus coaching distinct', 'focus-coaching-distinct'],
     ['Focus coaching makes no omission claim', 'focus-coaching-makes-no-omission-claim'],
+    // #16 (nightly audit Dec 23): its writer is rwtJourney.ts (the journey author's hunk E01).
+    ['Focus coaching praises no undetected point', 'focus-coaching-praises-no-undetected-point'],
     ['Focus coaching provenance', 'focus-coaching-provenance'],
     ['Focus coaching within the character ceiling', 'focus-coaching-within-the-character-ceiling'],
     ['Focus coaching refers to an open point', 'focus-coaching-refers-to-an-open-point'],
@@ -188,6 +198,10 @@ const FOCUS_COMMON = Object.freeze([
     ['coaching prompt binding', 'coaching-prompt-binding'],
     ['practice privacy choice', 'privacy-choice'],
     ['saved timing matches the take', 'saved-timing-matches-the-take'],
+    // Nightly audit Dec 23 (#13). #16's praise row is mapped with its writer (rwtJourney.ts).
+    ['Focus detection note names its engine', 'focus-detection-engine'],
+    // #14 (#2302): one ordered focus_points_decided event for the first take, with its engine and reason.
+    ['Focus points decided: one ordered event for this take', 'focus-points-decided-event'],
 ]);
 const FOCUS_FULL_ONLY = Object.freeze([
     ['no repeat comparison is shown or stored without a target', 'no-comparison-without-a-target'],
@@ -197,6 +211,8 @@ const FOCUS_FULL_ONLY = Object.freeze([
     ['Focus New Set', 'focus-new-set'],
     ['Focus Edit', 'focus-edit'],
     ['take after switching products is clean', 'take-after-switching-products-is-clean'],
+    ['switching products downloads no model again', 'switching-downloads-no-model-again'],
+    ['a point in other words is marked by meaning before Stop', 'reworded-point-marked-by-meaning-live'],
     ['feedback diagnostic chain', 'feedback-diagnostic-chain'],
     ['Focus Edit cancel keeps the set', 'focus-edit-cancel-keeps-the-set'],
     ['Open Mic take kept out of Focus', 'open-mic-take-kept-out-of-focus'],
@@ -206,6 +222,8 @@ const FOCUS_PARTIAL_ONLY = Object.freeze([
     ['run-owned cleanup', 'run-owned-cleanup'],
     ['J3.b: repeat take saved and reopened against the fixture', 'repeat-take-saved-and-reopened'],
     ['Focus coaching helps cover the chosen points', 'focus-coaching-helps-cover-the-chosen-points'],
+    // R5 (nightly audit Dec 23, PM-accepted): J3.b only, where the fixture has a true miss; J3.a's copy is retired.
+    ['not-detected explained', 'not-detected-explained'],
 ]);
 const ORDINARY_BASE = Object.freeze([
     ['telemetry decodable', 'telemetry-decodable'],
@@ -232,12 +250,17 @@ const SAVE_RETRY_REQUEST_LOST_ONLY = Object.freeze([
     ['J4.a: one take, nothing after Retry', 'one-take-nothing-after-retry'],
     ['J4.a: cleanup removed the privacy choice', 'cleanup-removed-privacy-choice'],
     ['J4.a: no coaching request left the browser', 'no-coaching-request-left-browser'],
+    // Audit Dec 23 (#36): the transcript shown after Retry Save holds the saved words.
+    ['J4.a: the review after Retry Save shows the saved transcript', 'review-after-retry-shows-saved-transcript'],
 ]);
 const SAVE_RETRY_RESPONSE_LOST_ONLY = Object.freeze([
     ['next take saves only itself', 'next-take-saves-only-itself'],
     ['review reopens the saved take', 'review-reopens-the-saved-take'],
     ['review reopens the Retry Save take', 'review-reopens-the-retry-save-take'],
     ['J4.b: cleanup removed the privacy choice', 'cleanup-removed-privacy-choice'],
+    // Audit Dec 23 (#8): both reopened details show the saved pace and um/uh/ah filler headline.
+    ['review reopens the saved take with its saved pace and fillers', 'reopened-saved-take-shows-saved-numbers'],
+    ['review reopens the Retry Save take with its saved pace and fillers', 'reopened-retry-save-take-shows-saved-numbers'],
 ]);
 /** J4.b has no readback to settle, so the harness checks its contract names (AHT-06) are required rows of its own receipt. */
 const SAVE_RETRY_RESPONSE_LOST_HARNESS = Object.freeze([
@@ -267,12 +290,17 @@ const ABANDON_COMMON = Object.freeze([
 const ABANDON_NAVIGATE_ONLY = Object.freeze([
     ['leave prompt answered Leave', 'leave-prompt-answered-leave'],
     ['leaving saved the left take', 'leaving-saved-the-left-take'],
+    // Audit Dec 23 (#11): the cold first press's own row (was a throw recorded only as scenario execution).
+    ['cold first press keeps the mic disabled while the model loads', 'cold-first-press-mic-disabled-while-loading'],
 ]);
 const ABANDON_CLOSE_TAB_ONLY = Object.freeze([
     ['left take recovered once, as interrupted, after the tab closed', 'left-take-recovered-once-as-interrupted'],
     ['replacement take appears once as completed in History', 'exact-replacement-completed-history-once'],
     ['late Retry Save after the keep saves its take once', 'late-retry-save-saves-once'],
     ['never-return take keeps nothing past its keep', 'never-return-take-keeps-nothing-past-its-keep'],
+    // Audit Dec 23 (#8, #36): the successor's review and its reopened detail show the saved values.
+    ['the review of the next take shows its saved words and pace', 'next-take-review-shows-saved-values'],
+    ['the next take reopens with its saved transcript, pace and fillers', 'next-take-reopens-with-saved-values'],
 ]);
 const ADVERSE_MIC_DENIED = Object.freeze([
     ['blocked microphone is stated truthfully', 'blocked-microphone-is-stated-truthfully'],
@@ -280,12 +308,15 @@ const ADVERSE_MIC_DENIED = Object.freeze([
     ['no Cloud STT request', 'no-cloud-stt-request'],
     ['after allowing the microphone a take saves', 'after-allowing-the-microphone-a-take-saves'],
     ['the recovered take reopens from Analytics', 'the-recovered-take-reopens-from-analytics'],
+    // Audit Dec 23 (#7): the review right after the recovered take saved shows its saved transcript.
+    ["the recovered take's review shows its saved transcript", 'recovered-take-review-shows-saved-transcript'],
 ]);
 const ADVERSE_DOWNLOAD = Object.freeze([
     ['model download failure is stated truthfully', 'model-download-failure-is-stated-truthfully'],
     ['Retry downloads the model and a take saves', 'retry-downloads-the-model-and-a-take-saves'],
     ['no Cloud STT request', 'no-cloud-stt-request'],
     ['the recovered take reopens from Analytics', 'the-recovered-take-reopens-from-analytics'],
+    ["the recovered take's review shows its saved transcript", 'recovered-take-review-shows-saved-transcript'],
 ]);
 const ONE_INSTANCE = Object.freeze([
     ['one-instance enforcement is on for this run', 'enforcement-on-for-this-run'],
@@ -299,6 +330,9 @@ const ONE_INSTANCE = Object.freeze([
     ['the other device stays signed in through a normal refresh', 'other-device-survives-refresh'],
     ['scenario execution', 'scenario-execution'],
     ['no Cloud STT request', 'no-cloud-stt-request'],
+    // Audit Dec 23 (#8, #34): A's review after Stop shows the saved values; another window keeps consent and the take.
+    ["the first browser's review shows its saved words and pace", 'first-browser-review-shows-saved-values'],
+    ['another window keeps the privacy choice and the saved take', 'other-window-keeps-choice-and-take'],
 ]);
 
 // Rows the shared harness records outside the acceptance list, so before these groups a failing one was published only as

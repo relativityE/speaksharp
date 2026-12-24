@@ -174,7 +174,7 @@ const FOCUS_EXTERNAL_SCOPE: ExternalScope = Object.freeze({
     telemetry: 'Focus coaching telemetry sent',
     dependents: Object.freeze([
         'Focus coaching length', 'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching server receipt',
-        'Focus coaching within the character ceiling', 'Focus coaching refers to an open point',
+        'Focus coaching within the character ceiling', 'Focus coaching refers to an open point', 'Focus coaching praises no undetected point',
         'Focus coaching provenance', 'Focus coaching visible = saved', 'Focus coaching telemetry sent', ...COACHING_DEPENDENT_ANALYTICS_ROWS,
     ]),
 });
@@ -184,9 +184,10 @@ const EXTERNAL_SCOPES: Readonly<Record<string, ExternalScope>> = Object.freeze({
         binding: 'coaching request bound to this take',
         absence: Object.freeze(['coaching visible = saved']),
         telemetry: 'coaching telemetry sent',
+        // Nightly audit Dec 23 M1/M2: 'coaching length' and 'coaching within the character ceiling' merged into 'coaching visible = saved'.
         dependents: Object.freeze([
-            'coaching length', 'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt', 'coaching telemetry sent',
-            'coaching within the character ceiling', 'coaching consistent with saved fillers', 'coaching differs between takes',
+            'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt', 'coaching telemetry sent',
+            'coaching consistent with saved fillers', 'coaching differs between takes',
             ...COACHING_DEPENDENT_ANALYTICS_ROWS,
         ]),
     }),
@@ -510,14 +511,16 @@ export async function recordRunOwnedCleanup(
  */
 // #1593 (Sam decision (a); Codex on #1655): the whole-scenario `coaching request budget` row is REQUIRED for Open Mic, both
 // Focus suites and returning-user navigation (maximum 0), so a receipt with the row stripped can never finalize PASS.
+// Nightly audit Dec 23 (pending PM): R3 'base_q4 primary' is receipt.meta ('model identity' stays required); M1 'coaching length'
+// and M2 'coaching within the character ceiling' merged into 'coaching visible = saved' (text equal and shown whole).
 const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
-    'coaching request budget', 'base_q4 primary', 'signup', 'sign-in', 'session bears canary claim', 'Products → Open Mic', 'no mic on navigation',
+    'coaching request budget', 'signup', 'sign-in', 'session bears canary claim', 'Products → Open Mic', 'no mic on navigation',
     // J1.a (#1835): this run's own account chose Save: Yes, Coaching: Yes in the Practice prompt, read back before Start.
     'practice privacy choice',
     'model identity', 'new-account entitlement', 'live filler highlighting', 'session saved', 'saved exactly once',
-    'coaching rendered', 'coaching length', 'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt',
-    // #1258 R4: the coaching checks text can prove — ceiling, no contradiction with saved fillers, not identical across takes.
-    'coaching within the character ceiling', 'coaching consistent with saved fillers', 'coaching differs between takes',
+    'coaching rendered', 'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt',
+    // #1258 R4: the coaching checks text can prove — no contradiction with saved fillers, not identical across takes.
+    'coaching consistent with saved fillers', 'coaching differs between takes',
     // #1258 (Codex P2 r4274573839, PM 6175763509 §3): request provenance is mandatory evidence on every path.
     'coaching request bound to this take',
     // Ordinary saved/reopened persistence only; this row does not qualify the separate after-B causal case.
@@ -528,6 +531,11 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     // J1.a (Sam on run 45014809858): the new account's own 30-day trial, read from its profile.
     'new account starts a 30-day trial',
     'filler display matches saved (all words)', 'coachable filler headline', 'Products menu opened in the session',
+    // Nightly audit Dec 23: #36 the saved transcript keeps the pinned script (rwtScriptRetention.ts); #8 the review's word count
+    // equals the saved total_words (rwtJ1aReviewChecks.ts). 'live filler highlighting' is now judged after Stop, per key (#37).
+    'known script retained', 'review word count matches saved',
+    // #2300 (PR-A, merged): J1 #2 the review's measures and #6 the run-shape legend against the saved row.
+    'review measures = saved', 'run shape legend = saved fillers',
     'Back from Progress restores the session', 'restored review', 'Back requests no coaching',
     'Analytics action', 'analytics session detail', 'reopen after reload', 'analytics detail shows both AI suggestions',
     'saved review is the first block', '"From this session" evidence', 'one practice action', 'session PDF',
@@ -544,11 +552,13 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'coaching request budget', 'base_q4 primary', 'session bears canary claim', 'Products → Focus Points', 'no mic on navigation', 'new-account entitlement',
     'pace guide', 'Head to session', 'rail legend', 'pending points labelled', 'rail before speaking', 'model identity',
     'live marker changes', 'next point marked', 'marker timing vs audio', 'no red before Stop', 'session saved', 'saved exactly once',
-    'final point verdicts', 'not-detected explained', 'coverage count', 'average per point', 'final rail colours and words',
+    'final point verdicts', 'coverage count', 'average per point', 'final rail colours and words',
     'persisted verdicts', 'Focus coaching rendered', 'Focus coaching request marked focus_points', 'Focus coaching request bound to this take',
     'Focus coaching length',
     'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching provenance',
     'Focus coaching within the character ceiling', 'Focus coaching refers to an open point',
+    // #16 (nightly audit Dec 23): written in rwtJourney.ts by the journey author's hunk E01; required with it (E02).
+    'Focus coaching praises no undetected point',
     'Focus coaching visible = saved', 'Focus coaching server receipt', 'Products menu opened in the session',
     // AHT-02/03 (#1811): grounded coaching differs between the two takes.
     'Focus coaching differs between takes',
@@ -563,14 +573,32 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'coaching prompt binding',
     // J3.a/b (#1904): the privacy choice bound before Start, and the measured timing of the exact saved take.
     'practice privacy choice', 'saved timing matches the take',
+    // M3 (nightly audit Dec 23, PM + journey author): 'session saved' is now this binding's verdict; the binding row itself is required too.
+    'Focus first take saved row is this take',
+    // #17 (#2300): the review's delivery detail = the saved take (focus-delivery-* markers).
+    'Focus delivery signals shown = saved',
+    // Nightly audit Dec 23 (#13): the detection note names its engine. (#16's praise row is
+    // written in rwtJourney.ts.)
+    'Focus detection note names its engine',
+    // #14 (#2302; written from rwtFocusDecidedEvent.ts): ONE ordered focus_points_decided event for the first take,
+    // with its engine and reason. Required beside 'coverage_evaluation sent', which keeps the readback-settled delivery proof.
+    'Focus points decided: one ordered event for this take',
+    // #10: the on-device meaning check is ready before the recording starts, full and partial alike.
+    'meaning check ready before the recording starts',
 ]);
 /** J3.b (#1904) only: the one repeat take on the same set, saved on its own, against the fixture and reopened. */
-const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['no repeat comparison is shown or stored without a target', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points']);
+const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['no repeat comparison is shown or stored without a target', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points',
+    // R5 (nightly audit Dec 23, PM-accepted): only J3.b has a true miss; J3.a's always-passing copy is retired (and absent below).
+    'not-detected explained']);
+/** R5: rows J3.a must never carry (its fixture covers every point, so a not-detected row there could only pass vacuously). */
+const FOCUS_FULL_ABSENT_ROWS = Object.freeze(['not-detected explained']);
 const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze([
     // J3.a speaks every point, so its repeat has no target: this row proves nothing was compared (repeatMetricWording.ts).
     'no repeat comparison is shown or stored without a target',
-    'feedback', 'feedback retention', 'feedback outcome (sent)', 'Focus New Set', 'Focus Edit', 'take after switching products is clean',
+    'feedback', 'feedback retention', 'feedback outcome (sent)', 'Focus New Set', 'Focus Edit', 'take after switching products is clean', 'switching products downloads no model again',
     'feedback diagnostic chain',
+    // #12: J3.a types one point in other words than the recording uses.
+    'a point in other words is marked by meaning before Stop',
     // AHT-02 only (#1811): Escape keeps the set; the Open Mic take writes no Focus evidence.
     'Focus Edit cancel keeps the set', 'Open Mic take kept out of Focus']);
 /**
@@ -655,9 +683,12 @@ const SAVE_RETRY_PRODUCT_ROWS = Object.freeze([
     'Retry Save saved the exact payload once', 'review reopens the saved take', 'completion attempts are the fault and one Retry',
     // J4.b (Sam, Dec 15): the original Retry Save take reopens too, on its own row.
     'review reopens the Retry Save take',
+    // Audit Dec 23 (#8): both reopened details show the saved pace and um/uh/ah filler headline.
+    'review reopens the saved take with its saved pace and fillers', 'review reopens the Retry Save take with its saved pace and fillers',
 ]);
 /** The rows only J4.b's second take writes. J4.a stops right after the Retry readback, so it must never carry them. */
-const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 'review reopens the saved take', 'review reopens the Retry Save take']);
+const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 'review reopens the saved take', 'review reopens the Retry Save take',
+    'review reopens the saved take with its saved pace and fillers', 'review reopens the Retry Save take with its saved pace and fillers']);
 /**
  * J4.a (request lost), bounded (Sam, Nov 18-19; PO's approved run: one take, coaching off): Save: Yes / Coaching: No proven on
  * the post-#1835 build before Start; the save request never reached the server; Retry Save saved one take for the run-owned
@@ -667,6 +698,8 @@ const SAVE_RETRY_NEXT_TAKE_ROWS = Object.freeze(['next take saves only itself', 
 const SAVE_RETRY_J4A_ROWS = Object.freeze([
     'practice privacy choice', 'J4.a: the first save request never reached the server', 'J4.a: Retry Save saved one take for this account only',
     'J4.a: one take, nothing after Retry', 'J4.a: cleanup removed the privacy choice', 'J4.a: no coaching request left the browser',
+    // Audit Dec 23 (#36): the transcript shown after Retry Save holds the saved words.
+    'J4.a: the review after Retry Save shows the saved transcript',
 ]);
 const SAVE_RETRY_REQUEST_LOST_PRODUCT_ROWS = Object.freeze([
     ...SAVE_RETRY_PRODUCT_ROWS.filter((row) => !SAVE_RETRY_NEXT_TAKE_ROWS.includes(row)), ...SAVE_RETRY_J4A_ROWS,
@@ -695,7 +728,9 @@ const ABANDON_PRODUCT_ROWS = Object.freeze([
  * Navigate away also answers the product's in-app leave prompt (#1258 run 38876623812) and, because Leave is "Stop and
  * save", requires the left take's saved row (Codex P1 r4296551953). Closing the tab has neither.
  */
-const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'leave prompt answered Leave', 'leaving saved the left take']);
+const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'leave prompt answered Leave', 'leaving saved the left take',
+    // Audit Dec 23 (#11): the cold first press's own row.
+    'cold first press keeps the mic disabled while the model loads']);
 /**
  * J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): closing the tab reports the left take's own recovery on its own row, apart
  * from whether the person could record again ('return Start is truthful'): once in History as Interrupted, the notice with
@@ -704,7 +739,9 @@ const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'l
  * (BROWSER-CASES C1 and C3); this journey exercises neither, so it records each as HOLD and the run stays INCOMPLETE until
  * those receipts exist. A missing receipt is HOLD, never PASS.
  */
-const ABANDON_CLOSE_TAB_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, CLOSED_TAB_TAKE_ROW, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW]);
+const ABANDON_CLOSE_TAB_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, CLOSED_TAB_TAKE_ROW, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW,
+    // Audit Dec 23 (#8, #36): the successor's review and its reopened detail show the saved values.
+    'the review of the next take shows its saved words and pace', 'the next take reopens with its saved transcript, pace and fillers']);
 const TWO_TAB_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'same-browser tab is refused', 'another device is refused by the account lease',
     'take-over moves the one engine',
@@ -732,10 +769,13 @@ export const ADVERSE_OFFLINE_SUITE = `${ADVERSE_SUITE}-offline-mid-download`;
 const ADVERSE_MIC_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'practice privacy choice', 'blocked microphone is stated truthfully', NO_TAKE_SAVED_ROW,
     'no Cloud STT request', 'coaching request budget', ...MIC_DENIED_RECOVERY_ROWS,
+    // Audit Dec 23 (#7): the recovered take's immediate review shows its saved transcript.
+    "the recovered take's review shows its saved transcript",
 ]);
 const ADVERSE_DOWNLOAD_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'practice privacy choice', 'model download failure is stated truthfully', 'Retry downloads the model and a take saves',
     'no Cloud STT request', 'coaching request budget', 'the recovered take reopens from Analytics',
+    "the recovered take's review shows its saved transcript",
 ]);
 const RETURNING_USER_PRODUCT_ROWS = Object.freeze([
     'returning-user sign-in', 'returning account state', 'Products → Open Mic', 'returning-user access', 'Products → Focus Points',
@@ -751,7 +791,7 @@ export function requiredAutomatedRows(suite: string): { required: readonly strin
         case 'open-mic-first-session':
             return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: OPEN_MIC_PRODUCT_ROWS, absent: [] };
         case 'focus-points-session':
-            return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_FULL_ONLY_PRODUCT_ROWS], absent: [] };
+            return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_FULL_ONLY_PRODUCT_ROWS], absent: FOCUS_FULL_ABSENT_ROWS };
         case 'focus-points-partial':
             // #1532 Codex P1 r4126745141: the partial run deletes its account in-body, before write(), and records it.
             return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS, RUN_OWNED_CLEANUP_ROW], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_PARTIAL_ONLY_PRODUCT_ROWS], absent: [] };

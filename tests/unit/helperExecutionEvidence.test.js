@@ -40,7 +40,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtLiveTimedTake.ts','tests/unit/rwtFocusSwitchLiveClock1882.test.ts',["readRailRowCount","railSettled"]],
   ['tests/live/helpers/rwtLiveTakeMonitor.ts','tests/unit/rwtLiveTakeMonitor1882.test.ts',["installTakeMonitor","readTakeMonitorInPage","disposeTakeMonitorInPage","armTakeMonitor","readTakeMonitor","disposeTakeMonitor","firstLiveEdge","firstBreakAfter","holdMeasuredLiveTake","stopGuardVerdict","guardedStopInPage","guardedStopClick","stopMeasuredTake","stopMonitoredTake","awaitTakeOutcome","takeOutcomeOf","liveTakeVerdict","savedTakeBinding","takeEvidenceRows"]],
   ['tests/live/helpers/benchmark-utils.ts','tests/unit/rwtStopClickCallback1258.test.ts',["confirmBenchmarkStopped"]],
-  ['tests/live/helpers/rwtPracticeConsent.ts','tests/unit/rwtPracticeConsent1882.test.ts',["consentModeFrom","privacyBuildOf","privacyChoiceVerdict","aiControlsVerdict","answerPracticePrivacyPrompt","consentReadbackVerdict","readPracticeChoice","probePrivacyTable","settlePracticeConsent","fixedConsentBeforeStartVerdict","settleFixedConsentOnPractice","captureConsentGate"]],
+  ['tests/live/helpers/rwtPracticeConsent.ts','tests/unit/rwtPracticeConsent1882.test.ts',["consentModeFrom","privacyBuildOf","privacyChoiceVerdict","aiControlsVerdict","answerPracticePrivacyPrompt","consentReadbackVerdict","readPracticeChoice","probePrivacyTable","settlePracticeConsent","fixedConsentBeforeStartVerdict","settleFixedConsentOnPractice","captureConsentGate","promptPreStateVerdict"]],
   ['tests/live/helpers/rwtCoachingOff.ts','tests/unit/rwtCoachingOff1897.test.ts',["reviewModeOf","expectedSavedFocus","savedFocusMatches","coachingOffVerdict","offBackReloadVerdict","offAnalyticsRows","readSavedFocusStatuses","readCoachingOffAfterStop","readOffRestoredView","analyticsOffThroughActions","offNoCoachingVerdict","offRepeatVerdict"]],
   ['tests/live/helpers/rwtFocusNextMarker.ts','tests/unit/rwtFocusNextMarker.test.ts',["expectedNextMarker","nextPointMarkedVerdict","sampleFocusRail"]],
   ['tests/live/helpers/rwtFocusOpenMicIsolation.ts','tests/unit/rwtFocusOpenMicIsolation.test.ts',["openMicIsolationVerdict"]],
@@ -52,7 +52,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtNavigationRows.ts','tests/unit/rwtNavigationRows.test.ts',["sessionFactsFromRows","sessionWritesVerdict","historyPreservedVerdict","deepLinkTarget","listedOwnTarget","returnEntryMicVerdict","renderedOwnDetailVerdict","renderedOwnDetailRow"]],
   ['tests/live/helpers/rwtPendingStartRecovery.ts','tests/unit/rwtPendingStartRecovery.test.ts',["recoveryTakePlan","recoveryTakeVerdict"]],
   ['tests/live/helpers/rwtSaveRetryAttempts.ts','tests/unit/rwtSaveRetryAttempts.test.ts',["parseCompletionAttempt","attemptEvidence","completionAttemptsVerdict","exactRetrySaveVerdict","reviewReopenVerdict","transcriptDigest"]],
-  ['tests/live/helpers/rwtJ3Evidence.ts','tests/unit/rwtJ3Evidence.test.ts',["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"]],
+  ['tests/live/helpers/rwtJ3Evidence.ts','tests/unit/rwtJ3Evidence.test.ts',["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","averagePerPointVerdict","fullyCoveredCountExpected","paceAvailabilityVerdict","paceBasisOf","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"]],
   ['tests/live/helpers/rwtSavedFocusIdentity.ts','tests/unit/rwtJ3Evidence.test.ts',["savedFocusIdentityVerdict"]],
   ['tests/live/helpers/rwtJ4aEvidence.ts','tests/unit/rwtJ4aEvidence.test.ts',["j4aRequestNeverReachedVerdict","j4aOneSaveForAccountVerdict","saveRetryPrivacyVerdict","j4aNoSecondTakeVerdict","j4aPrivacyCleanupVerdict","j4aCoachingGuard","j4aCoachingBlockedVerdict","j4aCoachingBlockedRow"]],
   ['tests/live/helpers/rwtTwoPlaces.ts','tests/unit/rwtTwoPlaces.test.ts',["sameBrowserRefusedVerdict","displacedFenceVerdict"]],
@@ -64,6 +64,21 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtInterruptedCoachingOrigin.ts','tests/unit/rwtInterruptedCoachingOrigin.test.ts',["interruptedCoachingRequestOrigin"]],
   // J8 (PO option B): the per-family analytics diagnostic and its own unit consumer.
   ['tests/live/helpers/j8TelemetryDiagnostic.ts','tests/unit/j8TelemetryDiagnostic.test.ts',["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"]],
+  // Run-owned cleanup (A01): what an Auth re-read proves, through its own unit consumer.
+  ['tests/live/helpers/authDeletionRead.ts','tests/unit/authDeletionRead.test.ts',["authUserGoneVerdict"]],
+  // Nightly audit Dec 23 (W20): the audit series' changed helpers, each through the unit test that calls it (never UNCOVERED).
+  ['tests/billing/user-journey/progressRowValues.ts','tests/unit/nightlySandboxStrengthen.test.ts',["progressRowValuesFailure"]],
+  ['tests/billing/user-journey/retryBodyIdentity.ts','tests/unit/nightlySandboxStrengthen.test.ts',["sameJson","retryBodyIdentity"]],
+  ['tests/live/helpers/paymentWallRead.ts','tests/unit/nightlySandboxStrengthen.test.ts',["readWall"]],
+  ['tests/live/helpers/savedMetricsConsistency.ts','tests/unit/nightlySandboxStrengthen.test.ts',["countTranscriptWords","calculateWpm","savedMetricsConsistency"]],
+  ['tests/live/helpers/rwtDeliveryMarkers.ts','tests/unit/rwtDeliveryMarkers.test.ts',["savedFillerRate","savedDeliverySignals","deliveryMarkerVerdict","deliverySignalsVerdict","deliverySaveConfirmed","focusDeliveryAfterSaveVerdict","readSessionRowMarkersInPage"]],
+  ['tests/live/helpers/rwtFillerBreakdown.ts','tests/unit/rwtFillerBreakdown1550.test.ts',["readFillerBreakdown","readReviewFillerMarks"]],
+  ['tests/live/helpers/rwtFocusCoachingIntegrity.ts','tests/unit/rwtFocusCoachingIntegrity.test.ts',["focusCoachingIntegrityVerdict"]],
+  ['tests/live/helpers/rwtFocusDecidedEvent.ts','tests/unit/rwtFocusDecidedEvent.test.ts',["savedResultOf","focusDecidedFieldsOf","savedVerdictsByPosition","focusDecidedEventVerdict","focusDecidedEvidence","focusDecidedDetail"]],
+  ['tests/live/helpers/rwtJ3Strengthen.ts','tests/unit/rwtJ3Strengthen.test.ts',["focusDetectionEngineVerdict","notDetectedExplainedVerdict","undetectedPraiseVerdict"]],
+  ['tests/live/helpers/saveJournalDenialVerdict.ts','tests/unit/saveJournalDenialVerdict.test.ts',["journalDenialSettledVerdict","canonicalRunKey"]],
+  ['tests/live/helpers/saveJournalSweepDenialVerdict.ts','tests/unit/saveJournalSweepDenialVerdict.test.ts',["sweepDenialSettledVerdict"]],
+  ['tests/live/helpers/rwtRailByEngine.ts','tests/unit/rwtRailByEngine.test.ts',["legendBeforeVerdict","finalRailByEngineVerdict"]],
 ];
 test('AHT-02 through AHT-15 helpers select exact offline callable consumers on helper-only changes',()=>{
   for(const [helperFile,testFile,callables] of AHT1811_HELPERS) {

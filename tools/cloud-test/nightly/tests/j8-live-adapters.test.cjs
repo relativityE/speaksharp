@@ -102,6 +102,49 @@ describe('J8 live adapters', () => {
         expect(h.waits).toEqual([live.INGESTION_WAIT_MS, live.RETRY_WAIT_MS, live.RETRY_WAIT_MS]);
     });
 
+    it('nightly audit Dec 23: a held answer that observed a duplicate receipt is returned at once, with no 60 s retry', async () => {
+        const dup = (o = {}) => ({ status: 1, stdout: evidenceLine({ verdict: 'HOLD', missing: [], stage_reasons: [],
+            duplicate_families: ['feedback_submit'], received_counts: { feedback_submit: 2 }, ...o }) });
+        // The duplicate is the first answer; a QUALIFIED answer queued behind it must never be reached.
+        const h = harness([dup(), { status: 0, stdout: evidenceLine({ verdict: 'QUALIFIED' }) }]);
+        const r = await h.adapters.qualify(qualifyArgs());
+        expect({ status: r.status, evidence: r.evidence }).toEqual({ status: 1, evidence: null });
+        expect(h.calls.length).toBe(1);
+        // The 120 s ingestion wait is unchanged and is the only wait.
+        expect(h.waits).toEqual([live.INGESTION_WAIT_MS]);
+        expect(live.INGESTION_WAIT_MS).toBe(120_000);
+        // An attempt-scoped duplicate (tagged family@attempt) is observed the same way.
+        const scoped = harness([dup({ duplicate_families: ['session_saved@a1'], received_counts: { 'session_saved@a1': 3 } })]);
+        expect((await scoped.adapters.qualify(qualifyArgs())).status).toBe(1);
+        expect({ calls: scoped.calls.length, waits: scoped.waits }).toEqual({ calls: 1, waits: [live.INGESTION_WAIT_MS] });
+        // A duplicate on a retry (after a non-final first answer) stops the remaining retries there.
+        const later = harness([{ status: 1, stdout: '' }, { status: 1, stdout: evidenceLine({ verdict: 'HOLD', duplicate_families: ['feedback_submit'],
+            received_counts: { feedback_submit: 2 } }) }, { status: 0, stdout: evidenceLine({ verdict: 'QUALIFIED' }) }]);
+        expect((await later.adapters.qualify(qualifyArgs())).status).toBe(1);
+        expect({ calls: later.calls.length, waits: later.waits }).toEqual({ calls: 2, waits: [live.INGESTION_WAIT_MS, live.RETRY_WAIT_MS] });
+    });
+
+    it('nightly audit Dec 23: a held answer with no observed duplicate keeps its retries (unchanged behaviour)', async () => {
+        const held = (o) => ({ status: 1, stdout: evidenceLine({ verdict: 'HOLD', missing: ['feedback_submit'], stage_reasons: [], ...o }) });
+        for (const answer of [
+            held({}), // missing only
+            held({ duplicate_families: [], received_counts: { feedback_submit: 0 } }), // nothing duplicated
+            held({ duplicate_families: ['feedback_submit'] }), // a label with no count behind it is not an observation
+            held({ duplicate_families: ['feedback_submit'], received_counts: { feedback_submit: 1 } }), // count does not show a second copy
+            held({ duplicate_families: ['feedback_submit'], received_counts: { feedback_submit: '2' } }),
+            held({ duplicate_families: ['feedback_submit'], received_counts: { feedback_submit: 2 }, release_sha: 'f'.repeat(40) }), // unbound line
+            held({ duplicate_families: ['feedback_submit'], received_counts: { feedback_submit: 2 }, journey_id: 'other' }),
+            held({ duplicate_families: ['feedback_submit'], received_counts: { feedback_submit: 2 }, verdict: 'QUALIFIED' }),
+            { status: 2, stdout: evidenceLine({ verdict: 'HOLD', duplicate_families: ['feedback_submit'], received_counts: { feedback_submit: 2 } }) },
+            { status: 1, stdout: '' },
+        ]) {
+            const h = harness([answer, answer, answer]);
+            expect((await h.adapters.qualify(qualifyArgs())).status).toBe(answer.status);
+            expect({ calls: h.calls.length, waits: h.waits }).toEqual({ calls: live.ATTEMPTS,
+                waits: [live.INGESTION_WAIT_MS, live.RETRY_WAIT_MS, live.RETRY_WAIT_MS] });
+        }
+    });
+
     it('three non-final answers are a HOLD code, never retried past three, and a thrown or signalled run is not a pass', async () => {
         const h = harness([{ status: 2, stdout: '' }, { status: null, stdout: '' }, { status: 1, stdout: '' }]);
         const r = await h.adapters.qualify(qualifyArgs());

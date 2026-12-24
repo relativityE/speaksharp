@@ -68,9 +68,17 @@ describe('J7.a: the journey checks exactly the agreed scope', () => {
         const row = branch.indexOf('receipt.row(NO_TAKE_SAVED_ROW, noTake.status, noTake.detail,');
         const unforbid = branch.indexOf('watch.setForbidRecording(false);');
         expect([copyRow, firstRead, settle, secondRead, verdict, row, unforbid].every((i) => i > 0)).toBe(true);
-        expect(copyRow < firstRead && firstRead < settle && settle < secondRead && secondRead < verdict && verdict < row && row < unforbid).toBe(true);
+        // M7 (audit Dec 23, pending PM): the tab state and the denial row come after the one 10 s settle; no separate 2 s sleep.
+        expect(firstRead < settle && settle < copyRow && copyRow < secondRead && secondRead < verdict && verdict < row && row < unforbid).toBe(true);
+        expect(branch.indexOf('const state = await tabState(page);')).toBeGreaterThan(settle);
+        expect(branch).not.toContain('await page.waitForTimeout(2_000);');
         expect(branch.indexOf('watch.setForbidRecording(true);')).toBeLessThan(copyRow);
         expect(journey).toMatch(/const NO_TAKE_SETTLE_MS = \d[\d_]*;/);
+        // M7 round 2 (PM: "state-conditioned settle if same full absence window"): the one settle between the two account reads
+        // stays the full 10 s; the removed 2 s sleep never shortened it.
+        expect(journey).toContain('const NO_TAKE_SETTLE_MS = 10_000;');
+        expect(branch.slice(firstRead, secondRead).match(/waitForTimeout\(/g)).toEqual(['waitForTimeout(']);
+        expect(branch.slice(firstRead, secondRead)).toContain('await page.waitForTimeout(NO_TAKE_SETTLE_MS);');
     });
     it('allows the microphone only after both denial rows, then presses ONCE more on the same page; meta records EXERCISED apart from PASS', () => {
         // Same page only: no second browser, sign-in, Playwright grant, new page, reload, recovery helper or locator click.
@@ -92,7 +100,7 @@ describe('J7.a: the journey checks exactly the agreed scope', () => {
         const live = branch.indexOf('liveTrack = await boundLiveMicTracks(page);');
         const boundAfter = branch.indexOf('const boundAfterPress = recoveryRead !== null && sameDocument(expectedDocument, liveTrack ? [recoveryRead, liveTrack] : [recoveryRead]);');
         const savedRow = branch.indexOf('receipt.row(MIC_RECOVERY_SAVED_ROW, recovery.status, recovery.detail,');
-        const reopen = branch.indexOf('await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null }, true);');
+        const reopen = branch.indexOf('await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null,');
         const meta = branch.indexOf('receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });');
         const order = [denied, noTakeRow, unforbid, allow, allowRead, probe, boundBefore, plan, gated, ownIndex, recovery, settled, live, boundAfter, savedRow, reopen, meta];
         expect(order.every((i) => i > 0)).toBe(true);
@@ -121,7 +129,9 @@ describe('J7.a: the journey checks exactly the agreed scope', () => {
     });
     it('budgets two Start presses (the denied one and ONE recovery press) and no coaching request (Coaching No)', () => {
         expect(journey).toContain("const AHT12_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 2, 'mic-start': 2 } };");
-        expect(journey).toContain("maximum: variant === 'mic-denied' ? 0 : 1");
+        // Audit Dec 23 #B1: every variant's ceiling follows its Coaching: No consent, so J7.b/c are 0 too, not 1.
+        expect(journey).toContain("maximum: coachingMaximumForConsent(adverseConsentMode(variant), variant === 'mic-denied' ? 0 : 1)");
+        expect(journey).not.toContain("{ maximum: variant === 'mic-denied' ? 0 : 1,");
     });
 });
 
@@ -407,12 +417,16 @@ describe('J7.a/b/c: no Start-control press without the variant\'s verified saved
                 if (id === P.continue) { state.open = false; onContinue(state.save, state.save === false ? false : state.ai); }
             },
             getAttribute: async (name: string) => {
+                // #33: Continue stays off, with its reason beside it, until both answers are in (as the product renders it).
+                if (id === P.continue) { const off = !(state.save !== null && (state.save === false || state.ai !== null));
+                    return name === 'disabled' && off ? '' : name === 'aria-describedby' && off ? P.continueReason : null; }
                 if (name === 'aria-disabled') return isAi(id) && state.save === false ? 'true' : null;
                 if (name !== 'aria-checked') return null;
                 if (isAi(id)) return String(state.ai !== null && state.ai === (id === P.aiYes));
                 return String(state.save !== null && state.save === (id === P.saveYes));
             },
-            isVisible: async () => (id === P.aiNeedsSave ? state.save === false : true),
+            isVisible: async () => (id === P.aiNeedsSave ? state.save === false : id === P.continueReason ? !(state.save !== null && (state.save === false || state.ai !== null)) : true),
+            textContent: async () => (id === P.continueReason ? 'Choose both options to continue.' : null),
         });
         const root = { waitFor: async (o?: { state?: string }) => { if (o?.state === 'hidden' && state.open) throw new Error('Timeout'); }, getByTestId: control };
         return { page: { getByTestId: (id: string) => (id === P.root ? root : control(id)) } as unknown as Page, clicks };

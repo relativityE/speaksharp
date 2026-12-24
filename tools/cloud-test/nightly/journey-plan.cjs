@@ -220,7 +220,8 @@ const NATIVE_LEG_ROWS = Object.freeze({
 const RETIRED_CASES = Object.freeze(['AHT-15']);
 function rowsForLeg(legId) {
     legById(legId);
-    const homed = CATALOG_ROW_HOMES.filter((r) => r.legs.includes(legId) && !RETIRED_CASES.includes(r.caseId))
+    // A retired row (its whole case, or the row alone: R5) is an archival home only and is routed to no leg.
+    const homed = CATALOG_ROW_HOMES.filter((r) => r.legs.includes(legId) && !RETIRED_CASES.includes(r.caseId) && r.retired !== true)
         .map((r) => `${r.caseId}:${r.assertion}`);
     const added = NEW_ROWS.filter((r) => r.leg === legId).map((r) => `new:${r.assertion}`);
     const native = (NATIVE_LEG_ROWS[legId] ?? []).map((a) => `${legId}:${a}`);
@@ -274,7 +275,11 @@ const CATALOG_ROW_HOMES = Object.freeze([
     { caseId: 'AHT-02', assertion: 'focus-pending-labelled', legs: ['J3.a'], change: 'kept' },
     { caseId: 'AHT-02', assertion: 'focus-next-point-marked', legs: ['J3.a'], change: 'kept' },
     { caseId: 'AHT-02', assertion: 'focus-no-red-before-stop', legs: ['J3.a'], change: 'kept' },
-    { caseId: 'AHT-02', assertion: 'focus-not-detected-explained', legs: ['J3.a'], change: 'kept' },
+    // R5 (nightly audit Dec 23, PM: "ACCEPT J3.b true-miss/unknown negative"): J3.a's fixture covers every point, so this row
+    // could only pass there. The catalog is additive-only (verify_catalog_history.py), so the row stays as an archival home routed
+    // to no leg; the behaviour is proved on J3.b by AHT-03 focus-not-detected-explained (a true miss, its cause text, no
+    // explanation on a detected point, unknown = HOLD).
+    { caseId: 'AHT-02', retired: true, assertion: 'focus-not-detected-explained', legs: ['J3.a'], change: 'merged', mergedInto: 'AHT-03:focus-not-detected-explained' },
     { caseId: 'AHT-02', assertion: 'focus-coverage-count', legs: ['J3.a'], change: 'kept' },
     { caseId: 'AHT-02', assertion: 'focus-average-per-point', legs: ['J3.a'], change: 'kept' },
     { caseId: 'AHT-02', assertion: 'focus-final-rail-colours-words', legs: ['J3.a'], change: 'kept' },

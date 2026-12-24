@@ -44,11 +44,13 @@ import {
 } from './helpers/benchmark-utils';
 import {
     ABANDON_SUITE, type AbandonVariant, BLOCKED_COPY, DISPLACED_COPY, type RowFacts, SAME_BROWSER_TAB_COPY,
-    TWO_TAB_SUITE, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict,
+    TWO_TAB_SUITE, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, newLeaveDialogs, newRowsSince, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict,
     LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntry, type ReturnEntryFacts, type StartRefusalCopy,
     type ClosedTabRecoveryFacts, type RecoveryCharge, type RecoveryRowFacts, COMPLETED_ONLY_FILTER, RECOVERY_ROW_COLUMNS, closedTabNoticeExact,
     type ClosedTabReplacementHistory, closedTabReplacementHistoryVerdict,
     closedTabRecoveryVerdict, emptyClosedTabRecoveryFacts, isStorageWrite, lateRetrySaveVerdict, leftTakeIdOf, type LeftTakeBinding, neverReturnVerdict, recoveryEnforcementOf, recoveryRowOf, recoveryRowsSince,
+    type ColdTransition, coldFirstPressVerdict, leftTakeValuesVerdict, type ReturnControlProbe, returnControlProbeVerdict,
+    worseVerdict, closeTabReleaseVerdict, MID_TAKE_CAP_MS, midTakeReached, liveDraftInPage, enabledCaptureControlInPage,
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
 import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displacedFenceVerdict, sameBrowserRefusedVerdict } from './helpers/rwtTwoPlaces';
@@ -59,11 +61,16 @@ import {
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict, otherDeviceEntersAfterClose,
     type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleG0Trace, settleWithin, requestHandoffTarget, requestLogin,
     type G0PageKind, g0PageKind, g0UnansweredLeave,
+    otherWindowKeepsChoiceVerdict, signOutLanded,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
 import {
-    ABANDON_TWO_PLACES_CONSENT_MODE, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
+    type CardRowRead, type SavedRow, type StatRead, reviewCardRowsInPage, reviewShownValuesVerdict, savedRowForTake, savedStatCardsInPage, savedStatsShownVerdict,
+} from './helpers/rwtSaveRetryAttempts';
+import {
+    ABANDON_TWO_PLACES_CONSENT_MODE, captureConsentGate, coachingMaximumForConsent, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
+    PRACTICE_PRIVACY_PROMPT, ownerChoiceStillRecorded,
 } from './helpers/rwtPracticeConsent';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -72,8 +79,37 @@ const admin = SUPABASE_URL && SERVICE_ROLE
     ? createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } })
     : null;
 const fixture = loadRwtFixture('open_mic_tts');
-/** Long enough to pass the 5 s no-persist guard, short enough that the take is still mid-speech when it is left. */
-const MID_TAKE_MS = 8_000;
+
+/**
+ * Audit Dec 23: J5.b/J5.c's former fixed 8 s mid-take wait ("long enough to pass the 5 s no-persist guard, short enough that the
+ * take is still mid-speech when it is left"), as a condition — RECORDING, the live draft shows a word, and at least 5.5 s since
+ * recording was seen (`midTakeReached`), polled every 250 ms up to `capMs`. Returns whether it was reached and when.
+ */
+async function waitForMidTake(page: Page, recordingSeenAt: number, capMs: number): Promise<{ reached: boolean; atMs: number }> {
+    for (;;) {
+        const read = await page.evaluate(liveDraftInPage).catch(() => null);
+        const sinceRecordingMs = Date.now() - recordingSeenAt;
+        if (read && midTakeReached({ ...read, sinceRecordingMs })) return { reached: true, atMs: sinceRecordingMs };
+        if (sinceRecordingMs >= capMs) return { reached: false, atMs: sinceRecordingMs };
+        await page.waitForTimeout(250);
+    }
+}
+
+/** Audit Dec 23 (#8): the saved row's numbers and transcript, by id, kept in memory only (never in a receipt). */
+async function readSavedValues(uid: string, id: string | null): Promise<SavedRow | null> {
+    if (!admin || !uid || !id) return null;
+    const { data, error } = await admin.from('sessions').select('id,user_id,status,duration,total_words,wpm,filler_counts,transcript,transcript_state')
+        .eq('user_id', uid).eq('id', id);
+    // the PM's review of set 2: bound on the row too (exactly one row, this id, this owner), not only by the query's filters.
+    return error ? null : savedRowForTake(data as SavedRow[] | null, uid, id).row;
+}
+
+/** Audit Dec 23 (#8): the after-Stop review's ThisRunCard words and pace, polled up to 15 s for the card to render. */
+async function readReviewCardRows(page: Page): Promise<{ words: CardRowRead; pace: CardRowRead }> {
+    const shown = await page.getByTestId('this-run-card').waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+    if (!shown) return { words: { absent: true }, pace: { absent: true } };
+    return page.evaluate(reviewCardRowsInPage).catch(() => ({ words: null, pace: null }));
+}
 
 test.use({
     permissions: ['microphone'], trace: 'off', video: 'off', screenshot: 'off',
@@ -278,7 +314,7 @@ async function readHistory(page: Page, leftId: string, replacementId: string | n
     return { abandoned: { interruptedItems, otherInterruptedItems, savedItems, itemControls }, replacement };
 }
 /** J5.c: the reopened tab whose recovery is judged at the end, and the left take's id as its own Start's creation bound it. */
-type RecoveryProbe = { page: Page; leftId: string | null; admitted: boolean; replacementId: string | null };
+type RecoveryProbe = { page: Page; leftId: string | null; admitted: boolean; replacementId: string | null; leftAt: number };
 /** J5.c: the replay may wait out one closed slot (as on return) before it opens Open Mic again. */
 const RECOVERY_REPLAY_STEP_MS = 300_000;
 const RECOVERY_HISTORY_STEP_MS = 150_000;
@@ -305,7 +341,9 @@ async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtRece
                 const rowsBefore = recoveryRowsSince(baseline, await readRecoveryRows(o.uid));
                 const chargeBefore = await readRecoveryCharge(o.uid, leftId);
                 if (!chargeBefore) return;
-                const entry = await enterAfterClose(probe.page, Date.now());
+                // Audit Dec 23: the slot wait counts from the ORIGINAL leave, never from now, so a replay whose first look is not
+                // admitted no longer waits a fresh 100 s (an admitted first look still goes on at once).
+                const entry = await enterAfterClose(probe.page, probe.leftAt);
                 if (entry.final !== 'admitted') return;
                 await openProductsItem(probe.page, 'open-mic');
                 await probe.page.waitForURL(/\/session/, { timeout: 45_000 });
@@ -441,6 +479,7 @@ async function startJ5bFirstTake(page: Page, gate: CaptureConsentGate, receipt: 
         beforeClick: async () => { await gate.confirm(); beforePress(); },
     });
     receipt.meta.firstMicControl = pressed;
+    let coldTransition: ColdTransition = null;
     const deadline = performance.now() + (pressed === 'mic-download' ? 900_000 : 600_000);
     // Cold setup can be too fast to sample loading; distinguish that from an observed enabled mic while loading.
     if (pressed === 'mic-download') {
@@ -453,8 +492,13 @@ async function startJ5bFirstTake(page: Page, gate: CaptureConsentGate, receipt: 
             return control.disabled ? 'loading-disabled' : 'loading-enabled';
         }, RECORDER_BAR, { timeout: 30_000 }).then(h => h.jsonValue()).catch(() => null);
         receipt.meta.firstColdMicTransition = transition;
-        if (transition === 'loading-enabled') throw new Error('J5.b: mic remained enabled during observed Private setup');
+        coldTransition = transition as ColdTransition;
     }
+    // Audit Dec 23 (#11): the cold-press check is its own row, so an enabled mic while loading is a named FAIL (and a warm or
+    // unsampled first press a named HOLD), not only a throw recorded as "scenario execution".
+    const cold = coldFirstPressVerdict({ pressed, transition: coldTransition });
+    receipt.row('cold first press keeps the mic disabled while the model loads', cold.status, cold.detail, { pressed, transition: coldTransition });
+    if (coldTransition === 'loading-enabled') throw new Error('J5.b: mic remained enabled during observed Private setup');
     if (!await isRecording(page, Math.max(1, deadline - performance.now())))
         throw new Error('J5.b: the single mic action did not begin recording');
     gate.recordPass();
@@ -653,6 +697,22 @@ async function forceNormalAuthRefresh(page: Page): Promise<boolean> {
     }).catch(() => false);
 }
 
+/** Audit Dec 23: whether this page's stored session expires in the future (a refresh landed). Only a boolean leaves the page. */
+const storedSessionLive = (page: Page): Promise<boolean> => page.evaluate(() => Object.keys(localStorage)
+    .filter((k) => /^sb-.*-auth-token$/.test(k))
+    .some((k) => {
+        try { const v = JSON.parse(localStorage.getItem(k) ?? '{}') as { expires_at?: unknown }; return typeof v.expires_at === 'number' && v.expires_at > Date.now() / 1000; } catch { return false; }
+    })).catch(() => false);
+
+/** Audit Dec 23: the answered (2xx) lease heartbeats of one page, counted from now. */
+function countLeaseHeartbeats(page: Page): { answered: number } {
+    const seen = { answered: 0 };
+    page.on('response', (r) => {
+        try { if (/\/rest\/v1\/rpc\/heartbeat_recording_lease$/.test(new URL(r.url()).pathname) && r.status() >= 200 && r.status() < 300) seen.answered += 1; } catch { /* not a URL */ }
+    });
+    return seen;
+}
+
 /** Whether this page's stored session still belongs to the run's account (compared in the page; only a boolean leaves). */
 const holdsSessionFor = (page: Page, uid: string): Promise<boolean | null> => page.evaluate((expected) => Object.keys(localStorage)
     .filter((k) => /^sb-.*-auth-token(-user)?$/.test(k))
@@ -757,7 +817,10 @@ async function finishJourney(receipt: RwtReceipt, testInfo: TestInfo, tap: Analy
     await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
     await steps.step('coaching budget', async () => {
         const sessionIdsVerified = await refreshCompletedTakeIds(takes, takeBaseline, () => readRows(owner.uid));
-        coachingRequestBudgetRow(receipt, generations, { maximum: 2, oneRequestPerSession: takes, sessionIdsVerified });
+        // Audit Dec 23 (PM: Coaching No → zero expected product requests; any attempted request FAILs): J5.b, J5.c and J6 run
+        // Save: Yes, Coaching: No (ABANDON_TWO_PLACES_CONSENT_MODE), so their ceiling is 0, not 2. The journey plan's separate
+        // reservation (journey-plan.cjs coachingRequests) is a conservative cap and is unchanged.
+        coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximumForConsent(ABANDON_TWO_PLACES_CONSENT_MODE, 2), oneRequestPerSession: takes, sessionIdsVerified });
     });
     // Harness parity rows (catalog: no-cloud-stt, start-press-budget, owned-pages-closed), before the account is deleted. The
     // journey's own 'no Cloud STT request' row above counts only the pages it observes; the harness's definition is every page
@@ -882,20 +945,27 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         } else {
             await startFirstPrivateTake(receipt, page, `abandon-${variant}-1`, requireGate(consentGate));
         }
+        // Audit Dec 23: the mid-take point counts from here, the moment the first take was seen recording (never from the
+        // press, which on a cold model includes the download).
+        const recordingSeenAt = Date.now();
         if (startObservationArmed) {
             const observation = new FinalizationSteps();
             await observation.step('first Private model observation', recordFirstSetup, 1_500);
         }
-        await page.waitForTimeout(MID_TAKE_MS);
+        // Audit Dec 23: was a fixed 8 s. Now RECORDING + a non-empty draft + at least 5.5 s since recording was seen (cap 30 s).
+        const midTakeAt = await waitForMidTake(page, recordingSeenAt, MID_TAKE_CAP_MS);
+        receipt.meta.midTakeReachedMs = midTakeAt.reached ? midTakeAt.atMs : null;
         const during = await tabState(page);
         // Case 10 A: the first take as it records — strict live-track read, complete rows and current authority.
         const firstRead = await readSnapshot(recoveryDb, recoveryRunId, owner.uid);
         fence.first = { recording: await readRecording(page), snapshot: firstRead.snapshot, duplicate: firstRead.duplicateIdentity };
         creations.arm(null);
-        const midTake = during.runtimeState === 'RECORDING' && during.liveTracks > 0;
+        const midTake = during.runtimeState === 'RECORDING' && during.liveTracks > 0 && midTakeAt.reached;
         receipt.row('take is recording before leaving', midTake ? 'PASS' : 'HOLD', midTake
-            ? 'a Private take was recording with a live microphone when the person left'
-            : 'the take was not recording when the person left, so abandonment was not exercised', { ...during });
+            ? 'a Private take was recording with a live microphone and a draft, past the 5 s floor, when the person left'
+            : !midTakeAt.reached
+                ? 'the take showed no recording with a draft past the 5 s floor within 30 s, so abandonment was not exercised'
+                : 'the take was not recording when the person left, so abandonment was not exercised', { ...during, midTakeReached: midTakeAt.reached });
         if (!midTake) return;
 
         let returned = page;
@@ -966,9 +1036,9 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             leftAt = Date.now();
             await page.close({ runBeforeUnload: true });
             const tabClosed = await closed;
-            receipt.row('leaving mid-recording releases the microphone', tabClosed ? 'PASS' : 'FAIL', tabClosed
-                ? 'the tab closed, ending its document and every microphone track it held'
-                : 'the tab did not close after the person chose Leave', { leavePrompt, tabClosed });
+            // Audit Dec 23: the close alone always passed; the product's own leave prompt is now required too.
+            const release = closeTabReleaseVerdict({ tabClosed, leavePrompt });
+            receipt.row('leaving mid-recording releases the microphone', release.status, release.detail, { leavePrompt, tabClosed });
             returned = await context.newPage();
             // #1593: its identity and proven document tracking are in place before its first navigation.
             await rwtPageReady(returned);
@@ -990,7 +1060,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                 recoveryFacts.enforcement = recoveryEnforcementOf(returnedRpc.opens.map(enforcementOf));
                 recoveryFacts.atReturn = await readRecoveryRows(owner.uid).then((rows) => recoveryRowsSince(baseline, rows), () => null);
                 if (recoveryFacts.atReturn) addCompletedTakeIds(takes, recoveryFacts.atReturn);
-                recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false, replacementId: null };
+                recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false, replacementId: null, leftAt };
                 const refused = returnStartVerdict({ entry, firstPressRecorded: false, refusal: 'none', boundedPressRecorded: null });
                 receipt.row('return Start is truthful', refused.status, refused.detail, entryEvidence(entry));
                 return;
@@ -1020,8 +1090,12 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         const leftTakeRowCounts = { newRows: leftTakeRows.length, newCompleted: leftTakeRows.filter((r) => r.status === 'completed').length };
         if (variant === 'navigate-away') {
             // Codex P1 r4296551953 / r4297070691: Leave is "Stop and save" — exactly one completed row for the left take.
-            const kept = leftTakeSavedVerdict(leftTakeOnce);
-            receipt.row('leaving saved the left take', kept.status, kept.detail, { leftTakeOnce, leftTakeSaved, ...leftTakeRowCounts });
+            // Audit Dec 23 (#8): the one completed row also holds words and a duration within [5 s, first press → leave].
+            const leftRow = leftTakeOnce ? await readSavedValues(owner.uid, leftTakeRows[0]?.id ?? null) : null;
+            const pressToLeaveMs = firstPressAt === null ? null : leftAt - firstPressAt;
+            const kept = leftTakeValuesVerdict({ savedOnce: leftTakeOnce, duration: leftRow?.duration, totalWords: leftRow?.total_words, pressToLeaveMs });
+            receipt.row('leaving saved the left take', kept.status, kept.detail, { leftTakeOnce, leftTakeSaved, ...leftTakeRowCounts,
+                valuesRead: leftRow !== null, pressToLeaveMs });
         } else {
             // J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): the take left by closing the tab, reported apart from whether the person
             // can record again. Read on return, before the next take; judged with the replay and History at the end. With
@@ -1042,7 +1116,7 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                     ? closedTabNoticeExact(noticeText, leftRow.recoveredSeconds) : null,
             };
             recoveryFacts.chargeAtReturn = leftRow ? await readRecoveryCharge(owner.uid, leftRow.id) : null;
-            recoveryProbe = { page: returned, leftId, admitted: true, replacementId: null };
+            recoveryProbe = { page: returned, leftId, admitted: true, replacementId: null, leftAt };
         }
         const recovery = recoveryNoticeVerdict({
             shown,
@@ -1058,10 +1132,20 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         const rowsBeforeNext = await readRows(owner.uid);
         // Case 10: the baseline before the successor's first possible Start, and phase B armed before that press.
         fence.beforeSuccessor = await readBaselineRows(recoveryDb, owner.uid);
-        await waitForPrivateEngineReady(returned, 600_000);
+        // Audit Dec 23 (#11): no readiness wait before the press. The first moment a capture control is enabled is caught with the
+        // model status of that same page task: enabled while `loading` is a false ready (FAIL), judged on the return Start row.
+        const returnProbe: ReturnControlProbe = await returned.waitForFunction(enabledCaptureControlInPage, undefined, { timeout: 600_000 })
+            .then((h) => h.jsonValue() as Promise<ReturnControlProbe>).catch(() => null);
+        const probeVerdict = returnControlProbeVerdict(returnProbe);
+        if (probeVerdict.status !== 'PASS') {
+            receipt.row('return Start is truthful', probeVerdict.status, probeVerdict.detail,
+                { returnControl: returnProbe?.control ?? null, returnStatus: returnProbe?.status ?? null, ...entryEvidence(entry) });
+            watch.setFaultPhase(false);
+            return;
+        }
         creations.arm('B');
         // #1835 (Sam, #1916): the owner's row is read back inside each later capture-capable press too, immediately before its click.
-        await pressCaptureControl(returned, ['mic-start'], { beforeClick: () => requireGate(consentGate).confirm() });
+        await pressCaptureControl(returned, ['mic-start'], { waitMs: 600_000, beforeClick: () => requireGate(consentGate).confirm() });
         const firstPressRecorded = await isRecording(returned, 30_000);
         let refusal: StartRefusalCopy = 'none';
         let boundedPressRecorded: boolean | null = null;
@@ -1083,9 +1167,10 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                 boundedPressRecorded = await isRecording(returned, 60_000);
             }
         }
-        const start = returnStartVerdict({ entry, firstPressRecorded, refusal, boundedPressRecorded });
+        const start = worseVerdict(returnStartVerdict({ entry, firstPressRecorded, refusal, boundedPressRecorded }), probeVerdict);
         receipt.row('return Start is truthful', start.status, start.detail,
-            { firstPressRecorded, refusal, boundedPressRecorded, ...timing, ...entryEvidence(entry) });
+            { firstPressRecorded, refusal, boundedPressRecorded, ...timing, ...entryEvidence(entry),
+                returnControl: returnProbe?.control ?? null, returnStatus: returnProbe?.status ?? null });
         watch.setFaultPhase(false);
         if (start.status !== 'PASS') return;
         // Case 10 B: the successor as it records, BEFORE Stop — the displaced take's fence must already hold.
@@ -1097,6 +1182,8 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         await expect(returned.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
         const nextId = await persistedId(returned);
         if (nextId) takes.push(nextId);
+        // Audit Dec 23 (#8, J5.c): the successor's review as the person sees it right after Stop, read before anything navigates.
+        const successorReview = variant === 'close-tab' ? await readReviewCardRows(returned) : null;
         // Case 10 C: the saved successor, the final rows and a successfully read absent authority; the displaced take must
         // remain permanently fenced (CLI's oracle b6fab3a9, replacing the zero-active rule that rejected it).
         // The app releases the take's lease just after it marks the take saved: wait for that answer, then read once.
@@ -1106,6 +1193,23 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         const only = recoveryFenceRow(creations, fence, afterSave, savedSessionId, recoveryRunId, owner.uid, successorReleased);
         receipt.row('next take saves only itself', only.status, only.detail, { ...only.evidence, rowsBefore: rowsBeforeNext.length });
         if (recoveryProbe && only.status === 'PASS' && nextId) recoveryProbe.replacementId = nextId;
+        if (variant === 'close-tab' && successorReview) {
+            // Audit Dec 23 (#8, #36): the successor's review right after Stop shows the SAVED words and pace, and the take reopened
+            // from Analytics by its id shows the saved transcript (digest, before and after a reload) and the saved pace and
+            // um/uh/ah headline. The row is read by id; numbers and text stay in memory, only verdicts reach the receipt.
+            const successorRow = await readSavedValues(owner.uid, nextId);
+            const review = reviewShownValuesVerdict({ row: successorRow, ...successorReview });
+            receipt.row('the review of the next take shows its saved words and pace', review.status, review.detail, { reason: review.reason, savedRowRead: successorRow !== null });
+            const successorDigest = savedTranscriptDigest(successorRow);
+            const seen = nextId && successorDigest ? await reopenSavedTake(returned, nextId)
+                : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
+            const statReads: { pace: StatRead; fillers: StatRead }[] = seen.reloadShown
+                ? [await returned.evaluate(savedStatCardsInPage).catch(() => ({ pace: null, fillers: null }))] : [];
+            const reopened = worseVerdict(reviewReopenVerdict({ ...seen, savedId: nextId, savedDigest: successorDigest }),
+                savedStatsShownVerdict({ row: successorRow, reads: statReads }));
+            receipt.row('the next take reopens with its saved transcript, pace and fillers', reopened.status, reopened.detail,
+                { listed: seen.listed, detailShown: seen.detailShown, reloadShown: seen.reloadShown, statReads: statReads.length });
+        }
     } catch (error) {
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
         throw error;
@@ -1376,8 +1480,15 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             rpcA.endTrace();
             if (g0.mode !== 'STRICT_ENFORCED') return; // OFF or unverified: the strict rule cannot be judged; the runner HOLDs J6.
 
+            // Audit Dec 23: was a fixed 3 s. Now A is recording and its take's lease heartbeat has been answered (the app beats
+            // every 5 s), cap 15 s; the G1/G2 reads below still judge whether A records.
+            const beatsA = countLeaseHeartbeats(tabA);
             await startFirstPrivateTake(receipt, tabA, 'one-instance-a', requireGate(consentGate));
-            await tabA.waitForTimeout(3_000);
+            const aSettledFrom = Date.now();
+            const aRecording = await isRecording(tabA, 15_000);
+            const aBeat = await expect.poll(() => beatsA.answered, { timeout: Math.max(1, aSettledFrom + 15_000 - Date.now()) })
+                .toBeGreaterThan(0).then(() => true, () => false);
+            receipt.meta.firstBrowserRecordingSettled = aRecording && aBeat;
 
             // G1: a second tab of the SAME browser. It loads the app and must stop at the admission screen.
             sameBrowserTab = await tabA.context().newPage();
@@ -1430,8 +1541,13 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             await expect(tabA.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
             const savedId = await persistedId(tabA);
             if (savedId) takes.push(savedId);
+            // Audit Dec 23 (#8): A's review right after Stop, read before anything navigates, against the saved row by id.
+            const reviewA = await readReviewCardRows(tabA);
             const saved = await readSavedTake(owner.uid, rowsBeforeFirst, savedId);
             receipt.row('the first browser\'s take saved once', saved.status, saved.detail, saved.evidence);
+            const savedRowA = await readSavedValues(owner.uid, savedId);
+            const reviewValues = reviewShownValuesVerdict({ row: savedRowA, ...reviewA });
+            receipt.row('the first browser\'s review shows its saved words and pace', reviewValues.status, reviewValues.detail, { reason: reviewValues.reason, savedRowRead: savedRowA !== null });
             const seen = savedId && saved.digest ? await reopenSavedTake(tabA, savedId)
                 : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
             const reopen = reviewReopenVerdict({ ...seen, savedId, savedDigest: saved.digest });
@@ -1444,7 +1560,9 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const logoutsBefore = rpcA.logouts.length;
             const keptPriorLogin = await keepPriorLogin(tabA);
             await signOutThroughProduct(tabA as never);
-            await tabA.waitForTimeout(2_000);
+            // Audit Dec 23: was a fixed 2 s. Now the close of A's instance (2xx) and the logout have been answered, cap 15 s.
+            receipt.meta.signOutLanded = await expect.poll(() => signOutLanded({ closes: rpcA.closes, closedFrom, logoutsBefore, logoutsNow: rpcA.logouts.length }),
+                { timeout: 15_000 }).toBe(true).then(() => true, () => false);
             await rpcA.settle();
             watch.setPage(deviceB);
             const entryPath = await otherDeviceEntersAfterClose(deviceB.getByTestId(ADMISSION_TEST_ID));
@@ -1473,7 +1591,10 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const refreshFrom = rpcB.refreshes.length;
             const prepared = admitted && await forceNormalAuthRefresh(deviceB);
             if (prepared) await expect.poll(() => rpcB.refreshes.length, { timeout: 30_000 }).toBeGreaterThan(refreshFrom).catch(() => undefined);
-            await deviceB.waitForTimeout(3_000);
+            // Audit Dec 23: was a fixed 3 s. Now B's stored session has been renewed (expires in the future) and still belongs to
+            // the account, cap 30 s; the reads below judge it as before.
+            receipt.meta.otherDeviceRefreshLanded = prepared && await expect.poll(async () => (await storedSessionLive(deviceB)) && (await holdsSessionFor(deviceB, owner.uid)) === true,
+                { timeout: 30_000 }).toBe(true).then(() => true, () => false);
             const appB = await deviceB.locator('[data-testid="mic-start"], [data-testid="mic-download"]').first()
                 .waitFor({ timeout: 30_000 }).then(() => true, () => false);
             const g4b = staysSignedInVerdict({
@@ -1483,6 +1604,23 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             });
             receipt.row('the other device stays signed in through a normal refresh', g4b.status, g4b.detail,
                 { refreshAnswers: rpcB.refreshes.length - refreshFrom, prepared });
+
+            // Audit Dec 23 (#34), no new take: the other device is a second window of the same account. Its Practice must not ask
+            // the privacy choice again (5 s absence window), the owner's consent row must still read back as the run's choice, and
+            // A's saved take must reopen there by id with the same digest.
+            let promptShown: boolean | null = null;
+            if (admitted) {
+                await deviceB.goto('/practice', { waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => undefined);
+                const ready = await waitForAppVisibleReady(deviceB, 15_000).then(() => true, () => false);
+                promptShown = ready ? await deviceB.getByTestId(PRACTICE_PRIVACY_PROMPT.root).waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false) : null;
+            }
+            const choice = admin && owner.uid ? await ownerChoiceStillRecorded(admin as unknown as ChoiceClient, owner.uid, ABANDON_TWO_PLACES_CONSENT_MODE) : null;
+            const seenB = admitted && savedId && saved.digest ? await reopenSavedTake(deviceB, savedId)
+                : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
+            const reopenB = reviewReopenVerdict({ ...seenB, savedId, savedDigest: saved.digest });
+            const other = otherWindowKeepsChoiceVerdict({ promptShown, choice, reopen: admitted ? reopenB : { status: 'HOLD', detail: 'the other device was never admitted' } });
+            receipt.row('another window keeps the privacy choice and the saved take', other.status, other.detail, { promptShown, choiceReason: choice?.reason ?? null,
+                listed: seenB.listed, detailShown: seenB.detailShown, reloadShown: seenB.reloadShown });
         } catch (error) {
             receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
             throw error;

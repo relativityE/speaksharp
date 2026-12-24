@@ -17,7 +17,8 @@
  *
  * VERDICTS. Every row is PASS, FAIL or HOLD. A FAIL is a finding about the product and turns the test red. A HOLD
  * is an evidence state — something this run cannot establish (a synthetic "uh" no recognizer hears, speech
- * specificity that needs a human reader, the base_q4 primary the switch cannot select yet) — and is never a pass.
+ * specificity that needs a human reader) — and is never a pass. (R3, nightly audit Dec 23: the base_q4 placeholder is receipt
+ * meta, not a row; 'model identity' still FAILs when no model or a fallback engine ran.)
  * Coaching is never stubbed: if the #1473 path fails on Production, this suite fails visibly.
  *
  * DISPATCH (Production writes to one disposable account; needs PO authorization per run):
@@ -28,13 +29,23 @@
 import { createClient } from '@supabase/supabase-js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
-import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dRunnerAdmission, j1dVerdicts } from './helpers/rwtJ1dJourney';
+import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dRunnerAdmission, j1dVerdicts, readSavedTakeFacts } from './helpers/rwtJ1dJourney';
 import { runJ1dLeg } from './helpers/rwtJ1dLeg';
 import { J1C_LEG, J1C_ROW, sessionRowsReader, shortStopRow, shortStopTakeOf, type ShortStopTake } from './helpers/rwtShortStop';
 import { test } from './helpers/rwtProductionTest';
 import { MainThreadTrace, TRACE_OP_TIMEOUT_MS, TRACE_START_WORST_CASE_MS, TRACE_STOP_WORST_CASE_MS, boundedStopWithTrace, withDeadline } from './helpers/rwtMainThreadTrace';
 import { DiagnosticRecord, ProcessSampler, diagnosticWindowFor, requireWindowBudget, runBoundedWindow } from './helpers/rwtDiagnosticWindow';
-import { readFillerBreakdown } from './helpers/rwtFillerBreakdown';
+import { readFillerBreakdown, readReviewFillerMarks, type BreakdownRead } from './helpers/rwtFillerBreakdown';
+import { SCRIPT_RETENTION_ROW, pinnedScriptFor, reopenedTranscriptOf, scriptRetentionVerdict, type ReopenedTranscript } from './helpers/rwtScriptRetention';
+import {
+    REVIEW_HIGHLIGHT_ROW, REVIEW_WORD_COUNT_ROW, afterStatsWordsVerdict, fillerHeadlineVerdict, nextStepRuleVerdict, reviewHighlightsVerdict, worstOf,
+    type CheckVerdict,
+} from './helpers/rwtJ1aReviewChecks';
+// J1 #2 and #6 over #2300's review markers (rwtPrAReviewChecks.ts, series patch 54).
+import {
+    PR_A_MARKERS, countedFillerTotal, fillerRateVerdict, runShapeLegendVerdict, savedPauseCount, savedRatePerMinute, thisRunPausesVerdict, worstDraft,
+    type MarkerRead,
+} from './helpers/rwtPrAReviewChecks';
 import { expect, type Response } from '@playwright/test';
 import {
     selectBenchmarkMode,
@@ -50,7 +61,8 @@ import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepe
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
-import { characterCeilingVerdict, fillerAdviceVerdict } from './helpers/rwtCoachingConsistency';
+import { fillerAdviceVerdict } from './helpers/rwtCoachingConsistency';
+import { coachingClipVerdict, cutShortOf, readCoachingClip } from './helpers/rwtCoachingClip';
 import { coachingReviewRecord, evidenceRunId, exchangeProvenance, openMicAdvisoryRows, openMicReviewRubricFor, readReviewEvidence, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type ReviewEvidence, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
 import { transientPrivateDir } from './helpers/rwtTransientFile';
 import { MODEL_COMPARISON_AUTH_KEY } from './helpers/practiceLoopJourney';
@@ -101,7 +113,7 @@ import {
     expectedReleaseSha,
     entitlementRow,
     runOwnedIdentityFailures,
-    type RunTarget, readCoachingFailureReason, readCoachingFailureUi, settleCoachingReason, COACHING_REASON_UNKNOWN, bandSide,
+    type RunTarget, readCoachingFailureReason, readCoachingFailureUi, settleCoachingReason, COACHING_REASON_UNKNOWN,
     sentVerdict,
     sentDetail,
     readbackSettlement,
@@ -123,7 +135,7 @@ import {
 } from './helpers/coachingExternal';
 import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict } from './helpers/rwtOracles';
 import { productFillerCount } from './helpers/rwtFillerOracle';
-import { corpusRows, crossCheckCounts, fillerAnnotationsOf, hesitationTotals } from './helpers/rwtFillerReference';
+import { corpusRows, fillerAnnotationsOf, hesitationTotals } from './helpers/rwtFillerReference';
 import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
 import { armOneCoachingProviderBoundary, singleCoachingProof } from './helpers/rwtSingleCoachingProof';
 import { feedbackDiagnosticChainRow } from './helpers/coachingFeedbackAdapter';
@@ -272,6 +284,19 @@ test.describe('RWT — Open Mic first session @live', () => {
         if (!consentGate) throw new Error('HOLD practice consent: not_settled');
         return consentGate;
     };
+    // Nightly audit Dec 23 (J1.a negative control): the microphone stays closed from navigation until the FIRST capture-capable
+    // click, read inside that click's own hook immediately before it (cold Download or ordinary Start). Written once.
+    let noMicRowWritten = false;
+    const noMicBeforeFirstCapture = async (page: Parameters<typeof micAcquisitions>[0], receipt: RwtReceipt): Promise<void> => {
+        if (noMicRowWritten) return;
+        noMicRowWritten = true;
+        const opened = await micAcquisitions(page).then((l) => l.length, () => null);
+        receipt.row('no mic on navigation', opened === 0 ? 'PASS' : opened === null ? 'HOLD' : 'FAIL',
+            opened === 0 ? 'from reaching Open Mic until the first capture-capable click, the microphone did not open'
+                : opened === null ? 'the microphone acquisition counter could not be read before the first capture-capable click'
+                    : 'the microphone opened before any consent or Start',
+            { acquisitionsBeforeConsent: opened, readAt: 'first-capture-click' });
+    };
     let feedbackReportId: string | null = null;
     // #1811 (Sam, #1859 review): the run's feedback fence — confirmed open before the one feedback write, closed at the final
     // boundary, cleaned (fence-recorded reports only) after the account deletion and its retention proof.
@@ -294,6 +319,7 @@ test.describe('RWT — Open Mic first session @live', () => {
         capturedUid = '';
         feedbackReportId = null;
         feedbackFence = null;
+        noMicRowWritten = false;
     });
 
     test('a new person completes a first Open Mic session end to end', async ({ page, browser }, testInfo) => {
@@ -320,7 +346,9 @@ test.describe('RWT — Open Mic first session @live', () => {
         diag.update({ diag_window: 'not_entered' });
         const sampler = new ProcessSampler(diag, { suite: SUITE });
         activeSampler = sampler;
-        receipt.row('base_q4 primary', 'HOLD', 'the one-run switch cannot select v4 base_q4 yet; this run is not base_q4 evidence');
+        // R3 (nightly audit Dec 23): a placeholder, not a check — recorded as meta, never a row. The selected model and any fallback
+        // stay gating in 'model identity' (modelIdentityRow, rwtJourney.ts).
+        receipt.meta.baseQ4Primary = 'not-selectable';
 
         const tap = new AnalyticsTap();
         tap.attach(page);
@@ -372,6 +400,9 @@ test.describe('RWT — Open Mic first session @live', () => {
         // Codex r4199883470: where the inventory step starts — blind beacons before it cannot carry its events.
         let inventoryFrom = 0;
         let transcriptDigest = ''; // compared in Node only; never written to the receipt
+        // #36 (nightly audit Dec 23): take A's saved transcript as saved (undefined = never read) and the reopened detail's proof.
+        let scriptRetentionSaved: unknown;
+        let scriptRetentionReopened: ReopenedTranscript = 'unread';
         let transcriptCanonical = ''; // in memory only, for the PDF match; never written anywhere
         let claimed = false;
         // Coaching text, in memory only for the visible/saved/after-reload comparisons; never written anywhere.
@@ -423,6 +454,8 @@ test.describe('RWT — Open Mic first session @live', () => {
         let signInOnShownForm: (() => Promise<void>) | null = null;
         // J1.c: what its take means for probe-save-isolation (a no-save probe only when the short Stop was exercised).
         let shortStopTake: ShortStopTake = 'not-started';
+        // #1 (nightly audit Dec 23): 1 when the first take's failed coaching was retried once (its only extra request).
+        let firstCoachingRetries = 0;
         const finish = finalizer.once(async () => {
             // Sam, #1662 RETURN: every step is bounded and isolated, so the account cleanup and the receipt always run.
             const steps = new FinalizationSteps();
@@ -439,7 +472,8 @@ test.describe('RWT — Open Mic first session @live', () => {
             // tap after a bounded settle of every sent exchange. Unanswered or unreadable stays HOLD — never a zero or the max.
             await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
             if (!oneCoachingRequest) {
-                await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: 4 }));
+                // #1: one more on the first-take Try again path only (the take's own Retry, no new recording).
+                await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: 4 + firstCoachingRetries }));
             }
             // #1258: stop sampling and carry the diagnostic record (content-free by construction) into the receipt.
             sampler.stop();
@@ -514,7 +548,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     { ...inventory, blindBeacons: tap.blindBeacons, ...readbackSettlement(inventoryReceivedBy, tap, inventoryFrom) });
                 // Counted up to the Practice-again pass: that pass records its own take, which generates its own review.
                 const generationsForFirstTake = generationsForTake ?? inventory.reviewGenerationsRequested;
-                const generationVerdict = exactCountVerdict(generationsForFirstTake, 1, tap, stoppedAt, generationsForTake === null ? Date.now() : generationsAt);
+                const generationVerdict = exactCountVerdict(generationsForFirstTake, 1 + firstCoachingRetries, tap, stoppedAt, generationsForTake === null ? Date.now() : generationsAt);
                 receipt.row('revisit is not a generation', generationVerdict,
                     generationVerdict === 'PASS' ? 'one generated review for the take; the Analytics revisits added none'
                         : generationVerdict === 'HOLD' ? 'unproven: a PostHog beacon in the Stop-to-count window carried a body the browser does not expose (a second request could be hidden); no readback stage counts generation requests, so this row stays HOLD'
@@ -641,11 +675,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const reached = await page.waitForURL(/\/session/, { timeout: 45_000 }).then(() => true).catch(() => false);
                 receipt.row('Products → Open Mic', reached ? 'PASS' : 'FAIL', reached ? 'the header Products menu opened Open Mic' : 'Products → Open Mic did not reach the session');
                 if (!reached) throw new Error('FAIL Products → Open Mic');
-                await page.waitForTimeout(3_000); // give an eager acquisition time to show itself
-                const opened = (await micAcquisitions(page)).length;
-                receipt.row('no mic on navigation', opened === 0 ? 'PASS' : 'FAIL',
-                    opened === 0 ? 'reaching Open Mic did not open the microphone' : 'the microphone opened before any consent or Start',
-                    { acquisitionsBeforeConsent: opened });
+                // Nightly audit Dec 23 (J1.a): no fixed wait here. "no mic on navigation" is read just before the first
+                // capture-capable click (noMicBeforeFirstCapture below), a longer window that also covers model setup.
             });
 
             // ── Row 3 — first microphone use: model identity and acquisition time ───────────────────────
@@ -660,7 +691,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // #1835 final readback (Sam, #1916): on a cold first use this helper itself presses Download to start speaking, which
                 // captures, so it reads consent back inside that press, immediately before the click. A warm cache presses nothing here
                 // and reads nothing back: the ordinary Start below then reads it back at its own click.
-                const setup = await stopOnPrivateModelStartFailure(receipt, 'row 3 — first microphone use and model acquisition', () => preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => captureGate().confirm() }));
+                const setup = await stopOnPrivateModelStartFailure(receipt, 'row 3 — first microphone use and model acquisition', () => preparePrivateModelIfPrompted(page, 900_000, { beforeClick: async () => { await noMicBeforeFirstCapture(page, receipt); await captureGate().confirm(); } }));
                 takeAlreadyRunning = setup.recordingAlreadyStarted;
                 if (takeAlreadyRunning) captureGate().recordPass();
                 if (!takeAlreadyRunning) await waitForPrivateEngineReady(page, 600_000);
@@ -672,9 +703,14 @@ test.describe('RWT — Open Mic first session @live', () => {
             await entitlementRow(receipt, entitlement, 120);
 
             // ── Row 4 — the take ────────────────────────────────────────────────────────────────────────
-            let visibleFillers: number | null = null;
             const liveDisplay: Record<string, number> = {};   // the per-word counts the person sees (after Stop: FillerBreakdown)
             const liveMarks: Record<string, number> = {};     // the highlighted words in the live transcript
+            let duringTakeMarks: number | null = null;          // their total, evidence for the after-Stop highlight row
+            let reviewMarks: string[] | null = null;            // after Stop: the review transcript's highlighted words (memory only)
+            let breakdownRead: BreakdownRead | null = null;     // after Stop: the whole FillerBreakdown read (#5, #8)
+            // #2 #6 (#2300): one bounded page read of the review's markers after Stop (null = unread → HOLD).
+            let prAMarkers: { fillerRate: MarkerRead | null; pauses: MarkerRead | null; pausesUnavailable: MarkerRead | null; pausesReason: string | null;
+                legend: { fillerCount: string | null; markCount: string | null; text: string | null } | null } | null = null;
             // #1258 Stop-stall diagnostic: one content-free browser-level trace across the take and Stop (summary → meta and
             // the diagnostic record). Recording it is idempotent and bounded, so every exit path below may ask for it.
             let mainThreadTrace: MainThreadTrace | null = null;
@@ -706,7 +742,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                             if (!takeAlreadyRunning) {
                                 // #1835 final readback (Sam, #1916), inside the ordinary Start immediately before its click (the model
                                 // helper did not record): after the control wait, the reflex pause and the click guard.
-                                await startBenchmarkRecording(page, SUITE, undefined, { beforeClick: () => captureGate().confirm() });
+                                await startBenchmarkRecording(page, SUITE, undefined, { beforeClick: async () => { await noMicBeforeFirstCapture(page, receipt); await captureGate().confirm(); } });
                                 captureGate().recordPass();
                             }
                             diag.mark('row4_take_running');
@@ -718,10 +754,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                                 liveMarks[key] = (liveMarks[key] ?? 0) + 1;
                             }
                             diag.mark('row4_live_fillers_read');
-                            const markTotal = Object.values(liveMarks).reduce((a, b) => a + b, 0);
-                            receipt.row('live filler highlighting', markTotal > 0 ? 'PASS' : 'FAIL',
-                                markTotal > 0 ? 'fillers were highlighted in the live transcript' : 'no filler was highlighted live',
-                                { liveFillerMarks: markTotal });
+                            // #37 (nightly audit Dec 23): the during-take highlights are evidence only; the row's verdict is the
+                            // review's highlights per key after Stop against the saved counts (the fillers step below).
+                            duringTakeMarks = Object.values(liveMarks).reduce((a, b) => a + b, 0);
                             // #1258: the during-state shows fillers only as transcript highlights (above). The per-word counts
                             // and the filler headline are read after Stop from FillerBreakdown, where the person sees them — the
                             // during-state badges and `filler-count-value` belonged to the retired FillerWordsCard.
@@ -747,6 +782,12 @@ test.describe('RWT — Open Mic first session @live', () => {
             } finally {
                 // A Row-4 failure never reached Stop's own recording; ask once more (idempotent, bounded).
                 await withDeadline(recordTrace, TRACE_STOP_WORST_CASE_MS);
+                // The negative control's window never closed on a capture click: unobserved, never a PASS.
+                if (!noMicRowWritten) {
+                    noMicRowWritten = true;
+                    receipt.row('no mic on navigation', 'HOLD', 'no capture-capable click was reached, so the no-microphone window was not observed',
+                        { acquisitionsBeforeConsent: null, readAt: 'not-reached' });
+                }
                 // #1549 Codex P1 r4158574092: the process peaks describe the first-take window only — never coaching, PDF
                 // or the repeat recording. The outer finally and afterEach remain the backstop for an earlier failure.
                 sampler.stop();
@@ -774,10 +815,25 @@ test.describe('RWT — Open Mic first session @live', () => {
                     boundMs: BREAKDOWN_READ_BOUND_MS, visibleTimeoutMs: 60_000, readTimeoutMs: LIVE_READ_TIMEOUT_MS, normaliseKey,
                 });
                 receipt.meta.fillerBreakdownRead = breakdown.state;
-                if (breakdown.state === 'read') {
-                    Object.assign(liveDisplay, breakdown.perWord);
-                    visibleFillers = breakdown.headline;
-                }
+                breakdownRead = breakdown;
+                if (breakdown.state === 'read') Object.assign(liveDisplay, breakdown.perWord);
+                // #37: the review transcript's highlights after Stop, read once the breakdown is on screen (bounded; text stays here).
+                reviewMarks = await readReviewFillerMarks(page, { boundMs: LIVE_READ_TIMEOUT_MS });
+                // #2 #6 (#2300): the review's filler rate, pauses and run-shape legend, attributes and visible text in ONE page
+                // read (no wait added: the breakdown above is already on screen). Bounded; a failed read stays null (HOLD).
+                prAMarkers = await withDeadline(() => page.evaluate((ids) => {
+                    const one = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+                    const marker = (id: string) => { const n = one(id); return n ? { state: n.getAttribute('data-state'), value: n.getAttribute('data-value'),
+                        reason: n.getAttribute('data-reason'), text: n.innerText } : null; };
+                    const legend = one(ids.runShapeLegend);
+                    return {
+                        fillerRate: marker(ids.thisRunFillerRate), pauses: marker(ids.thisRunPauses), pausesUnavailable: marker(ids.thisRunPausesUnavailable),
+                        pausesReason: one(ids.thisRunPausesReason)?.innerText ?? null,
+                        legend: legend ? { fillerCount: legend.getAttribute('data-filler-count'), markCount: legend.getAttribute('data-mark-count'), text: legend.innerText } : null,
+                    };
+                }, { thisRunFillerRate: PR_A_MARKERS.thisRunFillerRate, thisRunPauses: PR_A_MARKERS.thisRunPauses,
+                    thisRunPausesUnavailable: PR_A_MARKERS.thisRunPausesUnavailable, thisRunPausesReason: PR_A_MARKERS.thisRunPausesReason,
+                    runShapeLegend: PR_A_MARKERS.runShapeLegend }), LIVE_READ_TIMEOUT_MS).then((r) => (r.kind === 'ok' ? r.value : null), () => null);
 
                 const card = page.getByTestId('ai-suggestions-card');
                 const terminal = await expect.poll(async () => card.getAttribute('data-review-state', { timeout: LIVE_READ_TIMEOUT_MS }).catch(() => null), { timeout: 180_000 })
@@ -838,6 +894,34 @@ test.describe('RWT — Open Mic first session @live', () => {
                 });
                 coachingParentOutcome = coachingParent;
                 openMicCoachingRenderedRow(receipt, { state, coaching, take, parent: coachingParent, rendered, ui, firstSave, coachingMs });
+                // #1 (nightly audit Dec 23): when the first take's coaching settled on its error state for a cause NOT proved external
+                // ('coaching rendered' is already FAIL above and stays FAIL), press that take's own Try again ONCE (no new recording)
+                // and require ready + visible = saved. A proved provider outage (EXTERNAL) is never retried: the PO's rule keeps it
+                // non-blocking, and its proof needs exactly one first-take request. Only this path may add one coaching request.
+                if (!oneCoachingRequest && coachingParent.verdict === 'FAIL' && state === 'error' && ui.retryEnabled) {
+                    firstCoachingRetries = 1;
+                    const pressed = await card.getByTestId('ai-suggestions-retry').first().click({ timeout: LIVE_READ_TIMEOUT_MS }).then(() => true, () => false);
+                    const ready = pressed && await expect.poll(async () => card.getAttribute('data-review-state', { timeout: LIVE_READ_TIMEOUT_MS }).catch(() => null), { timeout: 180_000 })
+                        .toBe('ready').then(() => true, () => false);
+                    const retryWell = ready ? await phrase(WELL_HEADINGS) : '';
+                    const retryNextState = ready ? await readShownNext(card) : ({ kind: 'none' } as ShownNext);
+                    const { data: retrySaved, error: retrySavedErr } = await admin!.from('sessions').select('ai_suggestions,next_action_signal')
+                        .eq('id', persistedId).eq('user_id', capturedUid).single();
+                    const retryPair = retrySavedErr ? null : classifySavedCoaching(retrySaved?.ai_suggestions ?? null);
+                    if (retryPair?.state === 'pair') receipt.forbid(retryPair.well, retryPair.next);
+                    receipt.forbid(retryWell, retryNextState.kind === 'saved_action' && retryNextState.source === 'ai' ? retryNextState.title : '');
+                    // #2300: the one step shown is this take's own saved action (or the "no measured next step" sentence), as on
+                    // the first read; the AI's saved tip is shown only when it names the same saved target.
+                    const retryExpected = retrySavedErr ? 'unread' as const : expectedOpenMicNext(retrySaved as { next_action_signal?: unknown } | null);
+                    const retryMatches = ready && retryPair?.state === 'pair' && samePhrase(retryWell, retryPair.well)
+                        && shownNextAgrees(retryNextState, persistedId, retryPair.next, retryExpected);
+                    receipt.row('first-take coaching Try again recovers', retryMatches ? 'PASS' : 'FAIL',
+                        retryMatches ? 'after one Try again, the take\'s coaching rendered and both visible phrases equal the saved response'
+                            : !pressed ? 'Try again could not be pressed on the first take\'s failed coaching'
+                                : !ready ? 'one Try again did not bring the first take\'s coaching to ready'
+                                    : 'after Try again, a visible phrase differs from the saved coaching response (or none was saved)',
+                        { leg: 'J1.a', pressed, ready, savedPair: retryPair?.state ?? null });
+                }
                 // PO 2026-11-29 ("i need the same data for j1.b"): capture this first take's evaluation packet NOW (its transcript
                 // expires when a later take saves), judged advisory-only after the timing-sensitive steps. Never a receipt row.
                 // Review of #2015 (privacy): exact-text review packets only for the checksum-verified SYNTHETIC fixture.
@@ -857,24 +941,15 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // PM 6171519534 §4: request provenance is its own row on every path — never waived by an external outcome.
                 const binding = coachingRequestBindingRow(generations, persistedId);
                 receipt.row('coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
-                const lengthRow = successDependentRow(coachingParent, {
-                    verdict: twoPhrases ? 'PASS' : 'HOLD',
-                    detail: !twoPhrases ? 'no phrases to measure'
-                        : withinTarget ? `both phrases within the ${COACHING_WORD_TARGET_MIN}-${COACHING_WORD_TARGET}-word target`
-                            : `served whole; a phrase is outside the ${COACHING_WORD_TARGET_MIN}-${COACHING_WORD_TARGET}-word band (${bandSide(well!, next!, COACHING_WORD_TARGET_MIN, COACHING_WORD_TARGET)}; a quality measure, not a failure)`,
-                });
-                receipt.row('coaching length', lengthRow.verdict, lengthRow.detail, { wellWords: well, nextWords: next, withinTarget });
                 const distinct = twoPhrases && samePhrase(shownWell, modelNext) === false;
                 const distinctRow = successDependentRow(coachingParent, {
                     verdict: distinct ? 'PASS' : twoPhrases ? 'FAIL' : 'HOLD',
                     detail: distinct ? 'the two phrases are different suggestions' : twoPhrases ? 'both headings show the same phrase' : 'no phrases to compare',
                 });
                 receipt.row('coaching phrases distinct', distinctRow.verdict, distinctRow.detail);
-                // #1258 R4: the provider schema's own ceiling (240 characters per phrase), on what the person sees.
-                const ceiling = characterCeilingVerdict(shownWell ?? '', modelNext ?? '');
-                const ceilingRow = successDependentRow(coachingParent, { verdict: ceiling.status, detail: ceiling.detail });
-                receipt.row('coaching within the character ceiling', ceilingRow.verdict, ceilingRow.detail,
-                    { wellChars: (shownWell ?? '').length, nextChars: (modelNext ?? '').length });
+                // M1/M2 (nightly audit Dec 23, PM): "coaching length" (a soft target that never FAILs) and "coaching within the
+                // character ceiling" merge into "coaching visible = saved" below, which also proves each phrase is shown whole. The
+                // hard 240-character ceiling stays the server's (get-ai-suggestions/index.test.ts); the soft target is evidence only.
 
                 // The visible text must BE the saved coaching response, field for field (compared in Node only), and the ONE next
                 // step must be the one this take's saved pace cue gives; the AI's own step is never shown by itself.
@@ -897,7 +972,15 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const visibleCoachingAbsent = coachingParent.verdict === 'EXTERNAL'
                     ? await coachingWordsAbsent(card)
                     : null;
-                const visibleRow = coachingParent.verdict === 'EXTERNAL' && savedPresent
+                // M1/M2: each phrase is shown WHOLE — its text equals the saved phrase (above; a phrase cut short in its text FAILs)
+                // and no phrase node is clipped on screen (innerText returns CSS-hidden text, so the box itself is read). #2300: the
+                // AI's own step is never shown, so What went well is the one coaching phrase node; the one step shown is checked
+                // for a cut-short AI tip only when it is the saved tip itself.
+                const clip = coachingParent.verdict === 'EXTERNAL' ? null : coachingClipVerdict(await readCoachingClip(card), 1);
+                const shownAiTip = shownNextState.kind === 'saved_action' && shownNextState.source === 'ai' ? shownNextState.title : '';
+                const cutShort = (savedWell !== '' && cutShortOf(shownWell, savedWell, normalisePhraseText))
+                    || (savedNext !== '' && shownAiTip !== '' && cutShortOf(shownAiTip, savedNext, normalisePhraseText));
+                const textRow = coachingParent.verdict === 'EXTERNAL' && savedPresent
                     ? { verdict: 'FAIL' as const, detail: 'a coaching response was saved for a request whose provider was unavailable' }
                     : coachingParent.verdict === 'EXTERNAL' && visibleCoachingAbsent === false
                         ? { verdict: 'FAIL' as const, detail: 'a coaching phrase is visible but no coaching was saved for this take' }
@@ -907,12 +990,21 @@ test.describe('RWT — Open Mic first session @live', () => {
                         verdict: wellMatches && nextMatches ? 'PASS' : twoPhrases ? 'FAIL' : 'HOLD',
                         detail: wellMatches && nextMatches ? `What went well equals the saved coaching response, and the one next step is ${savedNextStep === null ? 'the "no measured next step" sentence, as this take saved no measured action' : 'this take\'s own saved action'}`
                             : savedWell === '' || savedNext === '' ? 'the session row holds no complete saved coaching response'
-                                : 'What went well differs from the saved response, or the next step shown is not the one this take\'s saved row gives',
+                                : cutShort ? 'a visible phrase is cut short of the saved coaching response'
+                                    : 'What went well differs from the saved response, or the next step shown is not the one this take\'s saved row gives',
                     });
+                // Text equal and not EXTERNAL: the on-screen read decides. A clipped phrase FAILs; an unread box is HOLD, never PASS.
+                const visibleRow = textRow.verdict !== 'PASS' || clip === null ? textRow
+                    : clip.verdict === 'FAIL' ? { verdict: 'FAIL' as const, detail: 'a visible phrase equals the saved one but is clipped on screen (not shown whole)' }
+                        : clip.verdict === 'HOLD' ? { verdict: 'HOLD' as const, detail: 'the visible coaching equals the saved response, but whether it is shown whole could not be read' }
+                            : { verdict: 'PASS' as const, detail: `${textRow.detail}, shown whole` };
                 receipt.row('coaching visible = saved', visibleRow.verdict, visibleRow.detail,
                     { wellMatchesSaved: wellMatches, nextMatchesSaved: nextMatches, savedResponsePresent: savedWell !== '' && savedNext !== '',
                         // The read above fails closed, so this is a CONFIRMED absence (Codex P1 r4276518654).
-                        savedCoachingAbsent: !savedPresent, visibleCoachingAbsent });
+                        savedCoachingAbsent: !savedPresent, visibleCoachingAbsent,
+                        // M1/M2 evidence: cut-short text, the on-screen clip read, the lengths and the soft 8-10-word target (never a verdict).
+                        cutShort, shownWhole: clip ? clip.reason : null, phraseNodes: clip?.evidence.phraseNodes ?? null, clippedNodes: clip?.evidence.clippedNodes ?? null,
+                        wellChars: (shownWell ?? '').length, nextChars: (modelNext ?? '').length, wellWords: well, nextWords: next, withinWordTarget: withinTarget });
                 humanObservation(receipt, 'open_mic_coaching_relevant', 'Product 1 row 5', 'coaching is about this speech',
                     'each phrase relates to what was said in this take — not generic advice');
 
@@ -930,7 +1022,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── Row 4 (continued) — fillers: seen vs saved vs the corpus ────────────────────────────────
             await test.step('row 4 — fillers against the saved row and the corpus', async () => {
                 if (!persistedId) { receipt.row('fillers', 'HOLD', 'no saved session to compare'); return; }
-                const { data: row, error } = await admin!.from('sessions').select('filler_counts,transcript')
+                const { data: row, error } = await admin!.from('sessions').select('filler_counts,transcript,total_words,duration,pause_metrics')
                     .eq('id', persistedId).eq('user_id', capturedUid).single();
                 if (error) throw new Error(`session read failed (fail closed): ${error.code ?? 'unknown'}`);
                 const counts = (row?.filler_counts ?? {}) as Record<string, number>;
@@ -965,20 +1057,73 @@ test.describe('RWT — Open Mic first session @live', () => {
                     shownOnly.length === 0 ? 'every displayed word count equals its saved count' : 'a displayed word count differs from its saved count',
                     { mismatchedWords: shownOnly.length });
 
-                // The headline is every counted word: um + uh + ah + "you know" (PO 2026-12-23).
+                // The headline is every counted word: um + uh + ah + "you know" (PO 2026-12-23; COACHABLE_KEYS). #5 (nightly audit
+                // Dec 23): the headline is the after-stats number alone; an empty state shown for a take that saved fillers is an
+                // unverified zero (FAIL), read from its own data-evidence, never turned into 0.
                 const coachable = COACHABLE_KEYS.reduce((sum, k) => sum + (counts[k] ?? 0), 0);
-                const headlineOk = visibleFillers === coachable;
-                const omitsYouKnow = (counts.you_know ?? 0) > 0 && visibleFillers === coachable - (counts.you_know ?? 0);
-                receipt.row('coachable filler headline', headlineOk ? 'PASS' : 'FAIL',
-                    headlineOk ? 'the headline equals the saved um+uh+ah+you know'
-                        : omitsYouKnow ? 'the headline leaves out "you know", which is counted' : 'the headline differs from the saved coachable count',
-                    { headline: visibleFillers, coachable, youKnowTracked: counts.you_know ?? 0 });
-                // #1258 R4: the advice never contradicts the saved count — no "cut your fillers" for a take with none.
+                const read = breakdownRead as BreakdownRead | null;
+                const headline = fillerHeadlineVerdict({
+                    read: read?.state === 'read' ? { headline: read.headline, emptyShown: read.emptyShown, emptyEvidence: read.emptyEvidence } : null,
+                    coachable,
+                });
+                // #2300's diagnostic, kept as evidence: the headline left out "you know", which is counted.
+                const omitsYouKnow = read?.state === 'read' && (counts.you_know ?? 0) > 0 && read.headline === coachable - (counts.you_know ?? 0);
+                receipt.row('coachable filler headline', headline.verdict, headline.detail,
+                    { ...headline.evidence, reason: headline.reason, youKnowTracked: counts.you_know ?? 0, omitsYouKnow });
+                // #8: the review's after-stats "N words" equals the saved total_words.
+                const words = afterStatsWordsVerdict({ stats: read?.state === 'read' ? read.stats : null, savedTotalWords: row?.total_words });
+                receipt.row(REVIEW_WORD_COUNT_ROW, words.verdict, words.detail, { ...words.evidence, reason: words.reason, leg: 'J1.a' });
+                // #37: after Stop, the review transcript's highlights per key equal the saved um, uh, ah and "you know" counts; the
+                // during-take highlights stay evidence.
+                const highlights = reviewHighlightsVerdict({ marks: reviewMarks, savedFillerCounts: row?.filler_counts ?? null, duringTakeMarks });
+                receipt.row(REVIEW_HIGHLIGHT_ROW, highlights.verdict, highlights.detail, { ...highlights.evidence, reason: highlights.reason, liveFillerMarks: duringTakeMarks });
+                // #1258 R4: the advice never contradicts the saved count — no "cut your fillers" for a take with none. #40 (nightly
+                // audit Dec 23): and, by the Edge prompt's own rule, neither the saved AI tip nor the one step shown is filler advice
+                // (#2300's shownNextAgrees already proves the shown step is this take's own action).
                 const fillerAdvice = fillerAdviceVerdict({ next: savedNext, savedFillerTotal: coachable });
+                const shownStepText = shownNextState.kind === 'saved_action' ? shownNextState.title : '';
+                const aNextStep = nextStepRuleVerdict({ take: 'A', steps: [shownStepText, savedNext], actionCode: null, paceRequired: false });
+                const aConsistent = fillerAdvice.status === 'FAIL' || aNextStep.verdict === 'FAIL'
+                    ? { verdict: 'FAIL' as const, detail: fillerAdvice.status === 'FAIL' ? fillerAdvice.detail : aNextStep.detail }
+                    : fillerAdvice.status === 'HOLD' || aNextStep.verdict === 'HOLD'
+                        ? { verdict: 'HOLD' as const, detail: fillerAdvice.status === 'HOLD' ? fillerAdvice.detail : aNextStep.detail }
+                        : { verdict: 'PASS' as const, detail: 'the next step is not filler advice and is consistent with the saved count' };
                 const fillerAdviceRow = coachingParentOutcome
-                    ? successDependentRow(coachingParentOutcome, { verdict: fillerAdvice.status, detail: fillerAdvice.detail })
+                    ? successDependentRow(coachingParentOutcome, aConsistent)
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
-                receipt.row('coaching consistent with saved fillers', fillerAdviceRow.verdict, fillerAdviceRow.detail, { savedCoachable: coachable });
+                receipt.row('coaching consistent with saved fillers', fillerAdviceRow.verdict, fillerAdviceRow.detail,
+                    { savedCoachable: coachable, nextStepRule: aNextStep.reason });
+
+                // #36 (nightly audit Dec 23): the saved transcript, as saved, for "known script retained" (written after the reopened
+                // detail below, so a saved/reopened mismatch FAILs it too). A non-string is an unavailable transcript (HOLD).
+                scriptRetentionSaved = typeof row?.transcript === 'string' ? row.transcript : null;
+
+                // ── #2 (#2300) the review's filler rate and pauses = the saved row (visible = saved at #2300's one decimal; unknown
+                // shows a reason or no row, never 0); #6 the run-shape legend's counts = the saved counted fillers (count only). ──
+                {
+                    const mk = prAMarkers as typeof prAMarkers;
+                    const savedCounted = countedFillerTotal(row?.filler_counts ?? null, COACHABLE_KEYS);
+                    // #2300 (SessionOverhaulView.tsx reviewFillerCount): a rate only for a claimable count (a counted 0 is no claim),
+                    // over the SAVED duration (calculateRatePerMinute, one decimal).
+                    const savedRate = savedCounted !== null && savedCounted > 0 ? savedRatePerMinute(savedCounted, row?.duration) : null;
+                    // #2300 (resolveReviewPauses): transition + extended pauses from a complete snapshot, per minute of the saved duration.
+                    const pauses = savedPauseCount(row?.pause_metrics ?? null);
+                    const savedPauses = pauses.kind === 'all_zero' ? 'all_zero' as const
+                        : pauses.kind === 'measured' ? savedRatePerMinute(pauses.count, row?.duration) : null;
+                    const measures = worstDraft([
+                        fillerRateVerdict({ cardRead: mk !== null, marker: mk?.fillerRate ?? null, saved: savedRate }),
+                        thisRunPausesVerdict({ read: mk !== null, measured: mk?.pauses ?? null, unavailable: mk?.pausesUnavailable ?? null,
+                            reasonText: mk?.pausesReason ?? null, saved: savedPauses }),
+                    ]);
+                    receipt.row('review measures = saved', measures.verdict,
+                        measures.verdict === 'PASS' ? 'the review\'s filler rate and pauses equal the saved row as shown; unknown values show a reason or no rate'
+                            : `a review measure is not the saved value (${measures.reason})`, { leg: 'J1.a', reason: measures.reason });
+                    const legend = runShapeLegendVerdict({ read: mk !== null, fillerCount: mk?.legend?.fillerCount ?? null, markCount: mk?.legend?.markCount ?? null,
+                        text: mk?.legend?.text ?? null, savedCounted });
+                    receipt.row('run shape legend = saved fillers', legend.verdict,
+                        legend.verdict === 'PASS' ? 'the run-shape legend counts each saved counted filler once, and marks each once'
+                            : `the run-shape legend is not the saved fillers (${legend.reason})`, { leg: 'J1.a', ...legend.evidence, reason: legend.reason });
+                }
 
                 // Against the corpus (APP-G1h, Sam 1792982426.848739 / 1792984801.229109). The independent reference aligns each
                 // scripted hesitation to its unique anchor, over every declared key (expected 0 where the corpus has none). PO
@@ -996,13 +1141,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                     receipt.row(`filler "${row.word}" vs corpus`, row.verdict, row.detail,
                         { ...row.evidence, leg: 'J1.a', hesitationTotalExpected: totals.expected, hesitationTotalTranscript: totals.transcript });
                 }
-                // The independent reference and the product counter must agree on this transcript; a disagreement is drift.
-                for (const [key, c] of Object.entries(crossCheckCounts(transcript, productFillerCount))) {
-                    receipt.row(`filler count reference vs product (${key})`, c.verdict,
-                        c.verdict === 'PASS' ? 'the product counter and the independent reference agree'
-                            : 'the product counter disagrees with the independent reference (counter drift)',
-                        { product: c.product, reference: c.reference });
-                }
+                // R2 (nightly audit Dec 23): "filler count reference vs product" is two pure functions from the test checkout, so it
+                // is a unit test (tests/unit/rwtFillerReference1258.test.ts, FAILs on counter drift), not a live row. The live
+                // displayed-vs-saved count rows above ("transcript / display / saved", "filler display matches saved") stay.
             });
 
             await test.step('Products menu opened on the session page (inventory, recording journey)', async () => {
@@ -1067,6 +1208,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const requestsBeforeAnalytics = coaching.requests;
                 // Open Mic evidence is the stored delivery measurement ("6.2 filler words a minute, above your target").
                 const analytics = await analyticsThroughActions(page, persistedId, transcriptDigest, savedCoaching, /\ba minute\b/i, downloadPdf);
+                scriptRetentionReopened = reopenedTranscriptOf(analytics);
                 const savedSignal = admin && persistedId && capturedUid
                     ? await Promise.resolve(admin.from('sessions').select('next_action_signal').eq('id', persistedId).eq('user_id', capturedUid).maybeSingle()).catch(() => null) : null;
                 analyticsRows(receipt, analytics, externalCoaching, savedSignalOf(savedSignal));
@@ -1076,6 +1218,22 @@ test.describe('RWT — Open Mic first session @live', () => {
                     { coachingRequestsBefore: requestsBeforeAnalytics, coachingRequestsAfter: coaching.requests });
                 // Fail closed: the PDF is attempted only after the detail and its reload; never reaching them is a FAIL row, not a missing one.
                 if (!pdfAttempted) receipt.row('session PDF', 'FAIL', 'the saved session was not reached in Analytics, so no PDF was attempted');
+            });
+
+            // ── #36 (nightly audit Dec 23) — known script retained: take A's saved transcript against the pinned OPEN_MIC script ─
+            // (the PM's rule: LCS retention >= 0.90 of the non-filler words, opening/middle/tail anchors, no duplicate credit or padding,
+            // and the reopened detail equal to the saved text). Counts only; HOLD only without a pinned script or a saved transcript.
+            await test.step('row 4 (continued) — known script retained, saved and reopened', async () => {
+                const retained = scriptRetentionVerdict(pinnedScriptFor(fixture.entry), scriptRetentionSaved, scriptRetentionReopened);
+                const e = retained.evidence;
+                receipt.row(SCRIPT_RETENTION_ROW, retained.verdict,
+                    retained.verdict === 'PASS' ? `the saved transcript keeps ${e.retained} of the pinned script's words in order, with its opening, middle and tail`
+                        : retained.reason === 'saved-reopened-mismatch' ? 'the reopened transcript differs from the saved one'
+                            : retained.reason === 'anchor-missing' ? `a known segment of the pinned script is missing from the saved transcript (${e.retained} kept)`
+                                : retained.reason === 'duplicated-segment' ? `a stretch of the pinned script is repeated in the saved transcript (${e.retained} kept)`
+                                    : retained.reason === 'too-few-words-kept' ? `the saved transcript keeps only ${e.retained} of the pinned script's words (minimum 90%)`
+                                        : retained.reason === 'no-pinned-script' ? 'this fixture has no pinned script to compare' : 'the saved transcript was not available',
+                    { ...e, reason: retained.reason, leg: 'J1.a' });
             });
 
             // ── Row 7 — Share feedback — AFTER Analytics, in the PO's manual v12 order (PM RETURN 5870036039). The row-6 reload
@@ -1337,15 +1495,24 @@ test.describe('RWT — Open Mic first session @live', () => {
                     : pace.verdict === 'FAIL'
                         ? { status: 'FAIL' as const, detail: 'a saved next step contradicts its own saved pace' }
                         : { status: 'HOLD' as const, detail: 'the repeat\'s change in coached behaviour was not proven' };
+                // #40 (nightly audit Dec 23): B's and C's saved next steps follow the coaching rules: never filler advice, and never
+                // against their own saved pace action (B is SLOW_DOWN: no "speed up"; C is MAINTAIN: neither "slow down" nor "speed up").
+                const nextSteps: CheckVerdict = worstOf([
+                    nextStepRuleVerdict({ take: 'B', steps: baselinePair ? [baselinePair.next] : [], actionCode: bPace?.actionCode ?? null, paceRequired: true }),
+                    nextStepRuleVerdict({ take: 'C', steps: repeatPair ? [repeatPair.next] : [], actionCode: repeatPace?.actionCode ?? null, paceRequired: true }),
+                ]);
+                const differWithSteps = nextSteps.verdict === 'FAIL' ? { status: 'FAIL' as const, detail: nextSteps.detail }
+                    : differ.status === 'PASS' && nextSteps.verdict !== 'PASS' ? { status: 'HOLD' as const, detail: nextSteps.detail }
+                        : differ;
                 const differRow = coachingParentOutcome
-                    ? successDependentRow(coachingParentOutcome, { verdict: differ.status, detail: differ.detail })
+                    ? successDependentRow(coachingParentOutcome, { verdict: differWithSteps.status, detail: differWithSteps.detail })
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row('coaching differs between takes', oneCoachingRequest ? 'HOLD' : differRow.verdict,
                     oneCoachingRequest ? 'later provider sends were withheld; distinct saved replies are checked in controlled CI' : differRow.detail,
                     { leg: 'J1.b', compared: 'save-take-and-repeat', bothPairsBound: baselinePair !== null && repeatPair !== null,
                         scripted: pace.reason, baselineAudio, repeatAudio, repeatEndingSaved, repeatContract: cContract.reason, baselineContract: bContract.reason,
                         baselineWpm: bPace?.wpm ?? null, repeatWpm: repeatPace?.wpm ?? null,
-                        baselineAction: bPace?.actionCode ?? null, repeatAction: repeatPace?.actionCode ?? null });
+                        baselineAction: bPace?.actionCode ?? null, repeatAction: repeatPace?.actionCode ?? null, nextStepRule: nextSteps.reason });
                 // #1258 / #1537: every session this journey saved (its take, the save take and the repeat) is marked Open Mic.
                 await productMarkerRows(receipt, admin as never, capturedUid, 'open_mic', [persistedId, again.savedSessionId, ...(repeatTakeId ? [repeatTakeId] : [])]);
             });
@@ -1580,7 +1747,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             await test.step('J1.c — a short Stop saves nothing', async () => {
                 try {
                     const obs = await shortStopEvidence(page, `${SUITE}-short-stop`, sessionRowsReader(admin as never, capturedUid),
-                        () => captureGate().confirm());
+                        () => captureGate().confirm(), tap);
                     shortStopTake = shortStopTakeOf(obs);
                     shortStopRow(receipt, obs);
                 } catch (error) {
@@ -1606,7 +1773,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                     const origin = (() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })();
                     try {
                         if (!signInOnShownForm || !capturedUid || takeIds.length === 0 || !origin) throw new Error('J1.a left no account, sign-in or saved take');
-                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm });
+                        // Nightly audit Dec 23 (#7, #8): each known take's saved transcript state/digest, wpm, duration and fillers, read
+                        // before sign-out, so the return is judged on values, not only ids (history-preserved). Unread stays HOLD.
+                        const savedTakes = await readSavedTakeFacts(admin as never, capturedUid, takeIds);
+                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm, savedTakes });
                         const verdicts = j1dVerdicts(obs);
                         for (const a of j1dCaseAssertions(verdicts)) j1d.row(a.id, a.result, verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts].detail);
                     } catch (error) {

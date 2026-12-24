@@ -17,10 +17,14 @@ const finalization = (s: string) => {
 const SETTLE = "await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);";
 
 describe('#1593 whole-scenario coaching request budget rows (cases 1–3 and 15)', () => {
-    it('Open Mic: maximum 4, emitted in the scenario finalization AFTER settling every sent exchange', () => {
-        const f = finalization(src('tests/live/rwt-open-mic-first-session.live.spec.ts'));
+    it('Open Mic: maximum 4 (5 only on the first take\'s Try again path), emitted in the scenario finalization AFTER settling every sent exchange', () => {
+        const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
+        const f = finalization(spec);
         const settle = f.indexOf(SETTLE);
-        const row = f.indexOf('coachingRequestBudgetRow(receipt, generations, { maximum: 4 })');
+        const row = f.indexOf('coachingRequestBudgetRow(receipt, generations, { maximum: 4 + firstCoachingRetries })');
+        // Nightly audit Dec 23 (#1): the only path that raises it presses the first take's own Try again once.
+        expect(spec).toContain('let firstCoachingRetries = 0;');
+        expect(spec.match(/firstCoachingRetries = 1;/g)?.length).toBe(1);
         expect(settle).toBeGreaterThan(-1);
         expect(row).toBeGreaterThan(settle);
     });

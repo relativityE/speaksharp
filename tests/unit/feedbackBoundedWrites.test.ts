@@ -21,7 +21,7 @@ import {
 } from '../live/helpers/feedbackAttemptLedger';
 import {
     type CapturedReports, type ReportCleanupAdmin, type WriteUncertainty, ZERO_RESIDUE_ROW, captureRunReports, cleanupRunReports, mergeCapture,
-    writeUncertainty, zeroResidueNotRun,
+    readResidue, writeUncertainty, zeroResidueNotRun,
     zeroResidueVerdict,
 } from '../live/helpers/feedbackReportCleanup';
 import {
@@ -461,6 +461,21 @@ describe('zero residue — capture, account deletion, re-capture, delete by id, 
         const v = await cleanupRunReports(admin, USER, K.slice(0, 4), captured, CERTAIN);
         expect(v).toMatchObject({ verdict: 'PASS', evidence: { capturedReports: 4, recapturedReports: 1, deleted: 4 } });
         expect(s.reports.filter((r) => r.id !== 'other')).toEqual([]);
+    });
+    it('the auth residue read: only the recognized not-found answer or an explicit null user is gone; a malformed success HOLDs', async () => {
+        const readWith = async (answer: unknown) => {
+            const s = fresh();
+            const base = fakeAdmin(s);
+            const admin = { ...base, auth: { admin: { getUserById: () => Promise.resolve(answer) } } } as unknown as ReportCleanupAdmin;
+            const captured = await captureRunReports(admin, USER, K.slice(0, 4), null);
+            deleteAccount(s);
+            return { read: (await readResidue(admin, USER, captured)).authUser, row: (await cleanupRunReports(admin, USER, K.slice(0, 4), captured, CERTAIN)).verdict };
+        };
+        const NOT_FOUND = { status: 404, code: 'user_not_found', message: 'User not found' };
+        for (const answer of [{ data: { user: null }, error: NOT_FOUND }, { data: { user: null }, error: null }]) expect(await readWith(answer)).toEqual({ read: 'gone', row: 'PASS' });
+        expect(await readWith({ data: { user: { id: USER } }, error: null })).toEqual({ read: 'present', row: 'FAIL' });
+        for (const answer of [{ data: undefined, error: null }, { data: null, error: null }, { data: {}, error: null }, { data: { user: undefined }, error: null },
+            { data: { user: null } }, undefined, { data: { user: null }, error: { status: 500 } }]) expect(await readWith(answer)).toEqual({ read: 'unknown', row: 'HOLD' });
     });
     it('a survivor → FAIL with the surviving report ids only; an exact-count miss → FAIL', async () => {
         const s = fresh({ deleteCount: 4 });

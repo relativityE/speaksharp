@@ -100,6 +100,33 @@ export function completionAttemptsVerdict(attempts: readonly CompletionAttempt[]
 export const SAVED_ROW_COLUMNS = 'id,user_id,status,idempotency_key,lease_id,duration,status_reason,total_words,clarity_score,wpm,filler_counts,pause_metrics,next_action_signal,transcript,transcript_state';
 export type SavedRow = Record<string, unknown>;
 
+/** Why `savedRowForTake` bound a row, or why it did not. Anything but `bound` leaves the comparison without a saved row (HOLD). */
+export type TakeBindingReason = 'bound' | 'unread' | 'no_take' | 'missing' | 'duplicate' | 'wrong_owner';
+
+/**
+ * the PM's review of set 2: a shown value is compared only with THIS owner's THIS take, checked on the saved row itself, not just by
+ * the query that fetched it. `rows` is what the owner-filtered read returned (null: the read failed); `ownerId` the run-owned
+ * account; `takeId` the page-bound id of the take on screen. Exactly one row must carry the take id and it must be the owner's
+ * (`user_id`, so every read that feeds this selects it). A missing, duplicated or other owner's row binds nothing.
+ */
+export function savedRowForTake(rows: readonly SavedRow[] | null | undefined, ownerId: string | null | undefined,
+    takeId: string | null | undefined): { row: SavedRow | null; reason: TakeBindingReason } {
+    if (!Array.isArray(rows)) return { row: null, reason: 'unread' };
+    if (typeof ownerId !== 'string' || ownerId === '' || typeof takeId !== 'string' || takeId === '') return { row: null, reason: 'no_take' };
+    const matches = rows.filter((r) => r !== null && typeof r === 'object' && r.id === takeId);
+    if (matches.length === 0) return { row: null, reason: 'missing' };
+    if (matches.length > 1) return { row: null, reason: 'duplicate' };
+    if (matches[0].user_id !== ownerId) return { row: null, reason: 'wrong_owner' };
+    return { row: matches[0], reason: 'bound' };
+}
+
+/** The bound take's saved transcript, for `shownTranscriptVerdict` (null when nothing is bound). In memory only. */
+export function savedTranscriptForTake(rows: readonly SavedRow[] | null | undefined, ownerId: string | null | undefined,
+    takeId: string | null | undefined): { state: unknown; text: unknown } | null {
+    const { row } = savedRowForTake(rows, ownerId, takeId);
+    return row ? { state: row.transcript_state, text: row.transcript } : null;
+}
+
 const COMPLETION_ARGS = ['p_session_id', 'p_status', 'p_final_duration', 'p_reason', 'p_next_action', 'p_total_words', 'p_clarity_score', 'p_wpm', 'p_filler_counts', 'p_pause_metrics', 'p_final_transcript'] as const;
 const ROW_COLUMNS = SAVED_ROW_COLUMNS.split(',');
 
@@ -341,4 +368,179 @@ export async function awaitRetryReceipt(
         try { await page.waitForTimeout(pollMs); } catch { break; }
     }
     return read();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Nightly audit Dec 23 (#8, #36, #7): what the person SEES equals what was SAVED. Pure, shared by J4, J5.c, J6 and J7.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * The words of a transcript as a person reads them: lower case, every run of characters that is not a letter or a digit
+ * (punctuation, apostrophes, whitespace) turned into one space. The review renders the saved text through its own tokenizer, which separates fillers from
+ * punctuation and joins tokens with single spaces (SessionOverhaulView.tsx renderedReviewText; LiveTranscript.tsx), so a raw
+ * text digest would call an honest review different. This compares WORDS: a dropped, added, changed or reordered word differs.
+ */
+export const normalizedWords = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+/** SHA-256 of `normalizedWords`, or null when there is no text or no word in it (blank text is never evidence). */
+export const wordSequenceDigest = (text: unknown): string | null => {
+    if (typeof text !== 'string') return null;
+    const words = normalizedWords(text);
+    return words === '' ? null : sha256(words);
+};
+
+/** One read of a transcript surface on the page: which surface showed text (null: none did), and that text (memory only). */
+export type ShownTranscript = { surface: string | null; text: string | null } | null;
+/**
+ * #36 / #7: the transcript the person sees right after the take (or after Retry Save) holds exactly the saved words. A saved
+ * transcript that is not available, or empty, HOLDs (nothing to compare); an unreadable page HOLDs; a review with no transcript
+ * surface or different words FAILs.
+ */
+export function shownTranscriptVerdict(o: { savedState: unknown; savedText: unknown; shown: ShownTranscript; where: string }): Verdict & { reason: string } {
+    const saved = o.savedState === 'available' ? wordSequenceDigest(o.savedText) : null;
+    if (saved === null) return { status: 'HOLD', reason: 'saved_unavailable', detail: `the saved transcript is not available, so ${o.where} cannot be compared` };
+    if (o.shown === null) return { status: 'HOLD', reason: 'page_unreadable', detail: `${o.where} could not be read` };
+    if (o.shown.surface === null) return { status: 'FAIL', reason: 'no_transcript_shown', detail: `${o.where} shows no transcript although one was saved` };
+    const shown = wordSequenceDigest(o.shown.text);
+    if (shown === null) return { status: 'FAIL', reason: 'blank_transcript_shown', detail: `${o.where} shows a blank transcript although one was saved` };
+    if (shown !== saved) return { status: 'FAIL', reason: 'words_differ', detail: `${o.where} shows different words than the saved transcript` };
+    return { status: 'PASS', reason: 'words_equal', detail: `${o.where} shows exactly the saved transcript's words` };
+}
+
+/** The approved persisted filler keys (frontend/src/contracts/fillerCounts.ts APPROVED_FILLER_KEYS), and the #38 counted keys. */
+const APPROVED_FILLER_KEYS = new Set(['um', 'uh', 'ah', 'like', 'you_know', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
+// #38 (#2300, settled by PM and journey author): the counted fillers are exactly um, uh, ah and you_know; the other nine
+// approved keys are discourse and never count.
+export const HEADLINE_FILLER_KEYS = Object.freeze(['um', 'uh', 'ah', 'you_know'] as const);
+/**
+ * The saved take's filler headline as the saved detail shows it since #2300 (PR-A): the sum of `um`, `uh`, `ah` and `you_know` from a VALID
+ * flat persisted map (#38). Missing, malformed, legacy (nested `{ count }` values, display-cased keys such as "You Know", a
+ * `total`), total-only or unapproved maps, and a take with no saved words, are `unavailable` — the whole map, never a partial sum
+ * and never a 0. A valid map whose counted sum is 0 (`{}`, discourse only) is `zero` (shown as "Not enough data", never a
+ * fabricated 0). Only `measured` carries a number.
+ */
+export type FillerHeadline = { kind: 'measured'; value: number } | { kind: 'zero' } | { kind: 'unavailable' };
+export function savedFillerHeadline(fillerCounts: unknown, totalWords: unknown): FillerHeadline {
+    if (fillerCounts === null || typeof fillerCounts !== 'object' || Array.isArray(fillerCounts)) return { kind: 'unavailable' };
+    const entries = Object.entries(fillerCounts as Record<string, unknown>);
+    if (entries.some(([k, v]) => !APPROVED_FILLER_KEYS.has(k) || !Number.isSafeInteger(v) || (v as number) < 0)) return { kind: 'unavailable' };
+    if (!Number.isSafeInteger(totalWords) || (totalWords as number) <= 0) return { kind: 'unavailable' };
+    const value = HEADLINE_FILLER_KEYS.reduce((sum, k) => sum + (((fillerCounts as Record<string, number>)[k]) ?? 0), 0);
+    return value > 0 ? { kind: 'measured', value } : { kind: 'zero' };
+}
+
+/**
+ * One read of a saved-detail stat card's value (AnalyticsDashboard StatCard: the value span carries `data-evidence`
+ * present|missing). null: unreadable. `absent`: no such card on the page.
+ */
+export type StatRead = { absent: true } | { absent: false; evidence: string | null; text: string | null } | null;
+const shownNumber = (r: StatRead): number | 'missing' | 'absent' | null => {
+    if (r === null) return null;
+    if (r.absent === true) return 'absent';
+    // harness author S2-1: `'text' in r` narrows the union in both tsconfig.live.json (strict) and tsconfig.e2e.json (not strict, where the
+    // `absent` check alone does not); a read without its fields is unreadable, as before.
+    if (!('text' in r)) return null;
+    if (r.evidence === 'missing') return 'missing';
+    if (r.evidence !== 'present' || r.text === null || r.text.trim() === '') return null;
+    const n = Number(r.text.trim());
+    return Number.isFinite(n) ? n : null;
+};
+/** A shown pace equals the saved wpm, as stored or rounded to the whole number the review prints. */
+const paceMatches = (shown: number, wpm: number): boolean => shown === wpm || shown === Math.round(wpm);
+
+/**
+ * #8 (J4.b, J5.c, J6 reopen): a reopened saved take's detail shows the SAVED pace (`stat-card-speaking_pace`) and the SAVED filler
+ * headline (`filler-count-value`), on every read given (before and after a reload). A mismatch, a card missing, a number shown
+ * for a take with no measured headline, or "Not enough data" for a saved value FAILs. A saved take whose headline is zero or
+ * unavailable must show "Not enough data" (the product's rule: never a fabricated 0); that is compared, not skipped. An unreadable
+ * card, or a saved row without a pace (nothing measured to compare), HOLDs.
+ */
+export function savedStatsShownVerdict(o: { row: SavedRow | null; reads: readonly { pace: StatRead; fillers: StatRead }[] }): Verdict & { reason: string } {
+    if (!o.row) return { status: 'HOLD', reason: 'row_unread', detail: 'the saved row was not read, so the shown numbers cannot be compared' };
+    if (o.reads.length === 0) return { status: 'HOLD', reason: 'not_read', detail: 'the reopened detail was not read' };
+    const wpm = typeof o.row.wpm === 'number' && Number.isFinite(o.row.wpm) ? o.row.wpm : null;
+    const headline = savedFillerHeadline(o.row.filler_counts, o.row.total_words);
+    let unreadable = false;
+    for (const read of o.reads) {
+        const pace = shownNumber(read.pace);
+        const fillers = shownNumber(read.fillers);
+        if (pace === 'absent' || fillers === 'absent') return { status: 'FAIL', reason: 'card_missing', detail: 'the reopened detail does not show its pace or filler card' };
+        if (pace === null || fillers === null) { unreadable = true; continue; }
+        if (wpm !== null && (pace === 'missing' || !paceMatches(pace, wpm))) {
+            return { status: 'FAIL', reason: 'pace_differs', detail: 'the reopened detail shows a different pace than the saved wpm' };
+        }
+        if (wpm === null && pace !== 'missing') return { status: 'FAIL', reason: 'pace_without_saved', detail: 'the reopened detail shows a pace the saved take does not hold' };
+        if (headline.kind === 'measured' && fillers !== headline.value) {
+            return { status: 'FAIL', reason: 'fillers_differ', detail: 'the reopened detail shows a different filler count than the saved um/uh/ah headline' };
+        }
+        if (headline.kind !== 'measured' && fillers !== 'missing') {
+            return { status: 'FAIL', reason: 'fillers_without_saved', detail: 'the reopened detail shows a filler number the saved take does not measure' };
+        }
+    }
+    if (unreadable) return { status: 'HOLD', reason: 'card_unreadable', detail: 'a reopened stat card could not be read' };
+    if (wpm === null) return { status: 'HOLD', reason: 'nothing_measured', detail: 'the saved take holds no pace, so the shown numbers prove nothing' };
+    const fillers = headline.kind === 'measured' ? 'the saved um/uh/ah filler headline' : `"Not enough data" for its ${headline.kind} filler headline`;
+    return { status: 'PASS', reason: 'equal', detail: `the reopened detail shows the saved pace and ${fillers} on ${o.reads.length} read(s)` };
+}
+
+/** One read of the after-take review's ThisRunCard row (`this-run-card-words` / `this-run-card-pace`). null: unreadable. */
+export type CardRowRead = { absent: true } | { absent: false; text: string } | null;
+/**
+ * #8 (J5.c successor, J6 first browser): the review right after Stop shows the SAVED words (`total_words`) and pace
+ * (`Math.round(wpm)`, as ThisRunCard prints it). A row omitted while the saved take holds a value, or a different number, FAILs
+ * (the PO's 135 → 121 words / 92 → 81 wpm). Unreadable rows, or a saved take without words or wpm, HOLD.
+ */
+export function reviewShownValuesVerdict(o: { row: SavedRow | null; words: CardRowRead; pace: CardRowRead }): Verdict & { reason: string } {
+    if (!o.row) return { status: 'HOLD', reason: 'row_unread', detail: 'the saved row was not read, so the review cannot be compared' };
+    const totalWords = Number.isSafeInteger(o.row.total_words) && (o.row.total_words as number) > 0 ? o.row.total_words as number : null;
+    const wpm = typeof o.row.wpm === 'number' && Number.isFinite(o.row.wpm) ? o.row.wpm : null;
+    if (totalWords === null || wpm === null) return { status: 'HOLD', reason: 'nothing_saved', detail: 'the saved take holds no word count or no wpm to compare' };
+    if (o.words === null || o.pace === null) return { status: 'HOLD', reason: 'review_unreadable', detail: 'the review\'s words or pace could not be read' };
+    if (o.words.absent === true || o.pace.absent === true) return { status: 'FAIL', reason: 'value_omitted', detail: 'the review omits its words or pace although the saved take holds them' };
+    // harness author S2-1: narrowed with `in` so both tsconfigs type-check; a read without its text is unreadable.
+    if (!('text' in o.words) || !('text' in o.pace) || typeof o.words.text !== 'string' || typeof o.pace.text !== 'string') {
+        return { status: 'HOLD', reason: 'review_unreadable', detail: 'the review\'s words or pace could not be read' };
+    }
+    const words = Number(o.words.text.trim());
+    const pace = Number(o.pace.text.trim());
+    if (!Number.isFinite(words) || !Number.isFinite(pace)) return { status: 'HOLD', reason: 'review_unreadable', detail: 'the review\'s words or pace is not a number' };
+    if (words !== totalWords) return { status: 'FAIL', reason: 'words_differ', detail: 'the review shows a different word count than the saved take' };
+    if (pace !== Math.round(wpm)) return { status: 'FAIL', reason: 'pace_differs', detail: 'the review shows a different pace than the saved take' };
+    return { status: 'PASS', reason: 'equal', detail: 'the review right after Stop shows the saved word count and pace' };
+}
+
+/**
+ * Runs IN THE PAGE (passed as is to `page.evaluate`; it uses nothing outside itself): the after-take review's transcript and the
+ * surface that showed it. The saved review renders `review-transcript` (SessionAfterState.tsx, LiveTranscript tokens); a take
+ * whose transcript is not saved shows its local text in `local-review-transcript` (SessionOverhaulView.tsx). The text stays in
+ * test memory and is reduced to a word digest at once; it never reaches a receipt.
+ */
+export function shownReviewTranscriptInPage(): { surface: string | null; text: string | null } {
+    const review = document.querySelector('[data-testid="review-transcript"]');
+    if (review && (review.textContent ?? '').trim() !== '') return { surface: 'review-transcript', text: review.textContent };
+    const local = document.querySelector('[data-testid="local-review-transcript"] p:last-of-type');
+    if (local && (local.textContent ?? '').trim() !== '') return { surface: 'local-review-transcript', text: local.textContent };
+    return { surface: null, text: null };
+}
+
+/**
+ * Runs IN THE PAGE: the saved detail's pace and filler stat cards (AnalyticsDashboard StatCard testIds `stat-card-speaking_pace`
+ * and `filler-count-value`; the value span carries `data-evidence`). Scoped to the stat card's value span, so the filler
+ * breakdown card's own `filler-count-value` span is never read as the headline.
+ */
+export function savedStatCardsInPage(): { pace: StatRead; fillers: StatRead } {
+    const card = (id: string): StatRead => {
+        const value = document.querySelector(`[data-testid="${id}"] [data-evidence]`);
+        if (value) return { absent: false, evidence: value.getAttribute('data-evidence'), text: (value.textContent ?? '').trim() };
+        return document.querySelector(`[data-testid="${id}"]`) ? { absent: false, evidence: null, text: null } : { absent: true };
+    };
+    return { pace: card('stat-card-speaking_pace'), fillers: card('filler-count-value') };
+}
+
+/** Runs IN THE PAGE: the after-take review's ThisRunCard words and pace rows (absent when the card omits them). */
+export function reviewCardRowsInPage(): { words: CardRowRead; pace: CardRowRead } {
+    const row = (id: string): CardRowRead => {
+        const el = document.querySelector(`[data-testid="${id}"]`);
+        return el ? { absent: false, text: (el.textContent ?? '').trim() } : { absent: true };
+    };
+    return { words: row('this-run-card-words'), pace: row('this-run-card-pace') };
 }

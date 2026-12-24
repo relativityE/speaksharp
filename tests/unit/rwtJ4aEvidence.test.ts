@@ -193,7 +193,9 @@ describe('J4.a bounds (Sam, Nov 19; PO: one take, coaching off): stop after the 
         expect(J4A_START_PRESS_BUDGET).toEqual({ total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } });
         expect(J4A_COACHING_MAXIMUM).toBe(0);
         expect(spec).toContain('j4a ? J4A_START_PRESS_BUDGET : SAVE_RETRY_START_PRESS_BUDGET');
-        expect(spec).toContain('{ maximum: j4a ? J4A_COACHING_MAXIMUM : 2, oneRequestPerSession: takes }');
+        // Audit Dec 23 #B1: J4.b's ceiling is its Coaching: No consent's, 0 — never the plan's 2.
+        expect(spec).toContain('{ maximum: j4a ? J4A_COACHING_MAXIMUM : coachingMaximumForConsent(SAVE_RETRY_CONSENT_MODE, 2), oneRequestPerSession: takes }');
+        expect(spec).not.toContain('J4A_COACHING_MAXIMUM : 2,');
     });
     it('fails before (Sam, Nov 19): J4.a returns right after its Retry readback, before the second take and the Analytics reopen', () => {
         const ret = spec.indexOf('            return;\n        }\n\n        // The next Start');

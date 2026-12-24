@@ -149,14 +149,31 @@ test('negative: any GitHub token name set in the inventory process is refused, a
     for (const bad of [null, undefined, 'env', []]) assert.deepEqual(inventoryTokenVerdict(bad), { ok: false, reason: 'github_token_env_unreadable' });
 });
 
+/**
+ * #2253: the J1.e recovery spec reads the same claim, so the claim step's condition and its literal shell check name exactly
+ * these two specs (and nothing else), with no test filter. Returns the problems found; an empty list is the contract.
+ */
+const CLAIM_SPECS = ['tests/live/nightly-j1e-recovery.live.spec.ts', 'tests/live/nightly-run-inventory.live.spec.ts'];
+function claimStepConditionProblems(step) {
+    const problems = [];
+    const IF = "        if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-run-inventory.live.spec.ts' || " +
+        "github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-j1e-recovery.live.spec.ts' }}\n";
+    if (!step.includes(IF)) problems.push('if_not_two_spec');
+    if ((step.match(/^        if: /gm) || []).length !== 1) problems.push('if_count');
+    if (!step.includes("if { [ \"$DIAGNOSTIC_SPEC\" != 'tests/live/nightly-run-inventory.live.spec.ts' ] && " +
+        "[ \"$DIAGNOSTIC_SPEC\" != 'tests/live/nightly-j1e-recovery.live.spec.ts' ]; } || [ -n \"$DIAGNOSTIC_GREP\" ]; then")) problems.push('shell_check_not_two_spec');
+    const named = [...new Set(step.match(/tests\/live\/[\w.-]+\.spec\.ts/g) || [])].sort();
+    if (JSON.stringify(named) !== JSON.stringify(CLAIM_SPECS)) problems.push('specs_named');
+    return problems;
+}
+
 test('the workflow reads the claim in its own step: the token never reaches the spec step, and the spec gets only the receipt path', () => {
     const wf = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../../.github/workflows/rc-gates.yml'), 'utf8');
     const NAME = '      - name: Nightly run inventory claim (read-only token; exact spec, first attempt, default branch)\n';
     const at = wf.indexOf(NAME);
     assert.ok(at > -1 && wf.indexOf(NAME, at + 1) === -1);
     const step = wf.slice(at, wf.indexOf('\n      - name: ', at + 1));
-    assert.ok(step.includes("        if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-run-inventory.live.spec.ts' }}\n"));
-    assert.ok(step.includes("if [ \"$DIAGNOSTIC_SPEC\" != 'tests/live/nightly-run-inventory.live.spec.ts' ] || [ -n \"$DIAGNOSTIC_GREP\" ]; then"));
+    assert.deepEqual(claimStepConditionProblems(step), []);
     assert.ok(step.includes('[ "${GITHUB_RUN_ATTEMPT:-}" != "1" ] || [ "$GITHUB_REF" != "refs/heads/main" ] || [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]'));
     assert.ok(step.includes('          node tools/cloud-test/nightly/nightly-run-inventory-claim.cjs "$INVENTORY_CLAIM_FILE"\n'));
     assert.doesNotMatch(step, /secrets\.|SERVICE_ROLE|SUPABASE/);
@@ -174,12 +191,14 @@ test('the workflow reads the claim in its own step: the token never reaches the 
     assert.ok(spec.includes(`          NIGHTLY_RUN_INVENTORY_CLAIM_FILE: ${PATH}\n`));
     // The workflow env gives the inventory selector an empty read token, so its shell never receives one; every other spec
     // receives it as before. The unset is a second line of defence and runs before the first node or Playwright call.
-    const READ_TOKEN = "          MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && github.token || '' }}\n";
+    const READ_TOKEN = "          MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && " +
+        "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1e-recovery.live.spec.ts' && github.token || '' }}\n";
     assert.ok(spec.includes(READ_TOKEN));
     assert.deepEqual(wf.split('\n').filter((line) => line.includes('MODEL_COMPARISON_GITHUB_TOKEN:')), [READ_TOKEN.slice(0, -1)]);
     // No other env line in the spec step carries a GitHub token expression.
     assert.equal(spec.match(/github\.token|secrets\.GITHUB_TOKEN/g).length, 1);
-    const UNSET = "          if [ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-run-inventory.live.spec.ts' ]; then\n" +
+    const UNSET = "          if [ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-run-inventory.live.spec.ts' ] || " +
+        "[ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-j1e-recovery.live.spec.ts' ]; then\n" +
         '            unset MODEL_COMPARISON_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN INVENTORY_CLAIM_GITHUB_TOKEN\n          fi\n';
     const unsetAt = spec.indexOf(UNSET);
     assert.ok(unsetAt > -1 && spec.indexOf(UNSET, unsetAt + 1) === -1);
@@ -192,7 +211,8 @@ test('the workflow reads the claim in its own step: the token never reaches the 
     // The Gate 3 checkout persists no git credential for the inventory, and keeps the default for every other path.
     const jobAt = wf.indexOf('    name: Gate 3 - DAST / Running App\n');
     const checkout = wf.slice(wf.indexOf('      - uses: actions/checkout@v6\n', jobAt), wf.indexOf('\n      - ', wf.indexOf('      - uses: actions/checkout@v6\n', jobAt) + 1));
-    assert.ok(checkout.includes("          persist-credentials: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' }}"));
+    assert.ok(checkout.includes("          persist-credentials: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && " +
+        "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1e-recovery.live.spec.ts' }}"));
     assert.ok(jobAt > -1 && jobAt < at);
 });
 
@@ -354,4 +374,23 @@ test('private proof lookup: it can only read, and the nightly claim stays the de
     const inOrder = (steps) => { let at = -1; for (const step of steps) { const next = spec.indexOf(step, at + 1); assert.ok(next > at, step); at = next; } };
     inOrder(['if (!authority.ok) throw', 'if (!tokens.ok) throw', 'if (PRIVATE_PROOF_LOOKUP_TARGET !== null) { await lookUpProofAccount(run); return; }', 'readRunInventoryClaim(process.env']);
     inOrder(['async function lookUpProofAccount', 'if (!receipt.ok) throw', 'if (!configured.ok) throw', 'createClient(', 'listAuthUsersBounded(', 'console.log(lookupReportLine(found, run))', 'expect(outcome.ok']);
+});
+
+test('negative: the claim step condition refuses the old single-spec form, a third spec, and a dropped shell check', () => {
+    const wf = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../../.github/workflows/rc-gates.yml'), 'utf8');
+    const NAME = '      - name: Nightly run inventory claim (read-only token; exact spec, first attempt, default branch)\n';
+    const at = wf.indexOf(NAME);
+    const step = wf.slice(at, wf.indexOf('\n      - name: ', at + 1));
+    assert.deepEqual(claimStepConditionProblems(step), []);
+    const J1E = " || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-j1e-recovery.live.spec.ts' }}";
+    // The pre-#2253 single-spec condition (main before #2253; what the stale assertion expected).
+    assert.ok(claimStepConditionProblems(step.replace(J1E, ' }}')).includes('if_not_two_spec'));
+    // A third spec let into the claim step.
+    const third = step.replace(J1E, J1E.replace(' }}', " || github.event.inputs.diagnostic_dast_spec == 'tests/live/other.live.spec.ts' }}"));
+    assert.ok(claimStepConditionProblems(third).includes('specs_named'));
+    // The literal shell check dropped back to one spec.
+    const shell = step.replace(" && [ \"$DIAGNOSTIC_SPEC\" != 'tests/live/nightly-j1e-recovery.live.spec.ts' ]; }", '; }');
+    assert.ok(claimStepConditionProblems(shell).includes('shell_check_not_two_spec'));
+    // A second if: in the step.
+    assert.ok(claimStepConditionProblems(step + '\n        if: ${{ true }}\n').includes('if_count'));
 });

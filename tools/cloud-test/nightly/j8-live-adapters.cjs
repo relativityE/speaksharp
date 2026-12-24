@@ -304,12 +304,29 @@ function readbackSession({ run, sleep, repoRoot, baseEnv, held = [], clock = Dat
             if (last?.drained !== true) { unconfirmed = true; return UNCONFIRMED; }
             if (last.timedOut === true) last = { status: null, stdout: '' };
             if (finalCode(last?.status)) return last;
+            // Nightly audit Dec 23 (J8): a held answer that OBSERVED a duplicate receipt is returned at once. Ingestion only adds rows,
+            // so another try cannot un-see the second copy; it would spend RETRY_WAIT_MS and end held all the same.
+            if (observedDuplicate(last?.stdout, last?.status, { release, journeyId })) return last;
             if (attempt < ATTEMPTS) await sleep(RETRY_WAIT_MS);
         }
         return last;
     };
     readback.firstQueryAt = () => firstQueryAt;
     return readback;
+}
+
+/**
+ * A held readback (exit 1) whose own bound evidence line (this release and journey) names at least one duplicate family, each with a
+ * received count above one (scripts/telemetry-readback-qualification.mts `duplicate_families` and `received_counts`, from
+ * deliveryReceiptGate.ts). Anything else, a missing or unbound line included, is not an observed duplicate, so it keeps its retries.
+ */
+function observedDuplicate(stdout, status, { release, journeyId }) {
+    const o = status === 1 ? oneLine(stdout ?? '', EVIDENCE_PREFIX) : null;
+    if (!o || o.gate !== 'TELEMETRY-READBACK-COMPLETENESS' || o.verdict !== 'HOLD' || o.release_sha !== release || o.journey_id !== journeyId) return false;
+    const dup = o.duplicate_families;
+    const counts = o.received_counts;
+    return Array.isArray(dup) && dup.length > 0 && !!counts && typeof counts === 'object' && !Array.isArray(counts)
+        && dup.every((f) => typeof f === 'string' && Object.hasOwn(counts, f) && Number.isSafeInteger(counts[f]) && counts[f] > 1);
 }
 
 /** Exactly one prefixed JSON line, or null. */
@@ -479,7 +496,7 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
 }
 
 module.exports = {
-    CLOSE_GRACE_MS, DELETE_SCRIPT, DELETE_TIMEOUT_MS, DRAIN_TIMEOUT_MS, PROC_TAG_ENV, SETTLE_MS, drainTagged, scanTaggedPids, taggedPids, J8_DESCRIBE, J8_TEST, SPEC_GREP, LIST_TIMEOUT_MS, listsOnlyJ8, SPEC, LIVE_CONFIG, LIVE_PROJECT, INGESTION_WAIT_MS, RETRY_WAIT_MS, ATTEMPTS, READBACK_TIMEOUT_MS, SPEC_TIMEOUT_MS, LOOKUP_TIMEOUT_MS, EVIDENCE_PREFIX,
+    CLOSE_GRACE_MS, DELETE_SCRIPT, DELETE_TIMEOUT_MS, DRAIN_TIMEOUT_MS, PROC_TAG_ENV, SETTLE_MS, drainTagged, scanTaggedPids, taggedPids, J8_DESCRIBE, J8_TEST, SPEC_GREP, LIST_TIMEOUT_MS, listsOnlyJ8, SPEC, LIVE_CONFIG, LIVE_PROJECT, INGESTION_WAIT_MS, RETRY_WAIT_MS, ATTEMPTS, observedDuplicate, READBACK_TIMEOUT_MS, SPEC_TIMEOUT_MS, LOOKUP_TIMEOUT_MS, EVIDENCE_PREFIX,
     boundCoachingReceipt, j8LiveAdapters, readbackEvidence, spawnRunner,
     SPEC_WITHHELD_ENV, OPS_SCRIPT, admittedEmail, startParentOps,
 };

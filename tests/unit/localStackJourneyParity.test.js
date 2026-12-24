@@ -55,6 +55,29 @@ function manualView(job, archived) {
         expect(keep.with.name).toBe('billing-local-stack-closed-tab-retention-${{ github.run_id }}');
         view.steps = view.steps.filter(s => !isolated.includes(s));
     }
+    // Nightly cut (d): the exact-commit checkout runs for a dispatch only; the nightly's first checkout is already github.sha and
+    // dispatch_check proves commit_sha == github.sha before it. Exactly that condition on exactly that one step.
+    const commitCheckouts = view.steps.filter(s => s.uses === 'actions/checkout@v6');
+    expect(commitCheckouts.map(s => [s.if, s.with])).toEqual([["${{ inputs.nightly_sandbox_scope == '' }}",
+        { ref: '${{ inputs.commit_sha }}', 'persist-credentials': false }]]);
+    expect(view.steps.indexOf(commitCheckouts[0])).toBeGreaterThan(view.steps.findIndex(s => s.id === 'dispatch_check'));
+    delete commitCheckouts[0].if;
+    // Nightly cut (c), #1195: one shared setup step replaces the archived pnpm/action-setup, floating Node '22' and lockfile
+    // install, and absorbs the archived `playwright install --with-deps chromium` step. Exactly that step and nothing else of
+    // the old setup remains; it is mapped back to the archived steps here, so every other step must still equal the contract.
+    const shared = view.steps.filter(s => s.uses === './.github/actions/setup-environment');
+    expect(shared).toEqual([{ name: 'Install dependencies, Playwright and Chromium (shared setup)',
+        uses: './.github/actions/setup-environment', with: { 'install-playwright': 'true', 'playwright-cache': 'restore' } }]);
+    expect(view.steps.filter(s => /^(pnpm\/action-setup|actions\/setup-node)@/.test(s.uses ?? '') || /playwright install/.test(s.run ?? '')))
+        .toEqual([]);
+    const oldSetup = archived.steps.findIndex(s => s.uses === 'pnpm/action-setup@v6');
+    expect(archived.steps.slice(oldSetup, oldSetup + 3)).toEqual([{ uses: 'pnpm/action-setup@v6' },
+        { uses: 'actions/setup-node@v6', with: { 'node-version': '22', cache: 'pnpm' } },
+        { name: 'Install dependencies', run: 'pnpm install --frozen-lockfile' }]);
+    view.steps.splice(view.steps.indexOf(shared[0]), 1, ...archived.steps.slice(oldSetup, oldSetup + 3));
+    const oldChromium = archived.steps.findIndex(s => s.name === 'Install Chromium');
+    expect(archived.steps[oldChromium]).toEqual({ name: 'Install Chromium', run: 'pnpm exec playwright install --with-deps chromium' });
+    view.steps.splice(oldChromium, 0, archived.steps[oldChromium]);
     for (const [index, step] of view.steps.entries()) {
         const previous = archived.steps[index];
         if ('continue-on-error' in step) {

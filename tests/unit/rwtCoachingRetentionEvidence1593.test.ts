@@ -25,7 +25,7 @@ const identity = (n: number): TakeIdentity => ({ runId: 'retention-run', suiteId
     fixtureName: fixtureKeyFor(n), fixtureSha256: manifest.fixtures[fixtureKeyFor(n)].sha256,
     sessionId: `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`, userId: USER });
 const saved = (): SavedPromptInputs => ({ transcript: 'Synthetic um opening and one example.',
-    metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
+    metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null, duration: 60, pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 }, pace_action_words_verified: true },
     promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } });
 const fixture = (n: number, words = 100, p = pair(n)) => {
     const id = identity(n);

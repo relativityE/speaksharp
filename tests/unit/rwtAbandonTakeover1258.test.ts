@@ -864,7 +864,7 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         expect(wait).toContain('all.find((r) => r.id === id)');
         expect(wait).not.toContain('.some((r) => r.hasCheckpoint)');
         expect(spec, 'the left take is never "the only new row"').not.toMatch(/atReturn\?\.length === 1|atReturn\[0\]/);
-        expect(spec).toContain('recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false, replacementId: null };');
+        expect(spec).toContain('recoveryProbe = { page: returned, leftId: leftTakeIdOf(recoveryFacts), admitted: false, replacementId: null, leftAt };');
         // On return: the enforcement from the reopened page's OWN open answers, recorded from before its first navigation.
         const reopen = spec.slice(spec.indexOf('returned = await context.newPage();'), spec.indexOf('entry = await enterAfterClose(returned, leftAt);'));
         expect(reopen).toContain('const returnedRpc = recordInstanceRpc(returned);');
@@ -875,7 +875,7 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
             'recoveryFacts.atReturn = await readRecoveryRows(owner.uid)', 'const leftId = leftTakeIdOf(recoveryFacts);',
             'const leftRow = leftId ? recoveryFacts.atReturn?.find((r) => r.id === leftId) ?? null : null;',
             'recoveryFacts.chargeAtReturn = leftRow ? await readRecoveryCharge(owner.uid, leftRow.id) : null;',
-            'recoveryProbe = { page: returned, leftId, admitted: true, replacementId: null };',
+            'recoveryProbe = { page: returned, leftId, admitted: true, replacementId: null, leftAt };',
         ]) expect(admitted).toContain(read);
         // The judge runs in the one finalization: after the watchdog's window, before finishJourney closes pages and deletes.
         const fin = spec.slice(spec.indexOf("await steps.step('watchdog', () => watch.record(receipt));"), spec.indexOf('    try {\n        await parity.attach(page.context());'));
@@ -883,7 +883,9 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         expect(fin.indexOf('await judgeClosedTabRecovery(steps, receipt,')).toBeLessThan(fin.indexOf('await finishJourney('));
         // The judge: the replay is the person opening SpeakSharp again, then the end reads, History, and all three rows always.
         const judge = spec.slice(spec.indexOf('async function judgeClosedTabRecovery('), spec.indexOf('/** Every page of the scenario'));
-        const order = ["'closed-tab recovery replay'", 'enterAfterClose(probe.page, Date.now())', "openProductsItem(probe.page, 'open-mic')",
+        // Audit Dec 23: the replay's slot wait counts from the ORIGINAL leave, never a fresh `Date.now()` (a second 100 s wait).
+        expect(judge).not.toContain('enterAfterClose(probe.page, Date.now())');
+        const order = ["'closed-tab recovery replay'", 'enterAfterClose(probe.page, probe.leftAt)', "openProductsItem(probe.page, 'open-mic')",
             "getByTestId('session-closed-tab-saved')", "'closed-tab recovery end'", 'readCompletedOnlyIds(o.uid)', 'settledForSession(leftId)',
             "'closed-tab recovery history'", 'readHistory(probe.page, leftId, probe.replacementId)', "'closed-tab recovery rows'"].map((t) => judge.indexOf(t));
         expect(order.every((at) => at > 0), 'every judge step is present').toBe(true);
@@ -963,9 +965,10 @@ describe('guards — the spec, the acceptance map and the product copy stay in s
         // Codex P1 r4296551963 (Sam 6219377681 option a): the OBSERVED persistence judges the notice for both variants.
         expect(spec, 'persistence is read from the server against the pre-take baseline')
             .toContain('const leftTakeSaved = priorTakeSaved(rowsBeforeFirst, rowsAtReturn);');
-        expect(spec, 'the gate is the saved-ONCE observation').toContain('const kept = leftTakeSavedVerdict(leftTakeOnce);');
+        // Audit Dec 23 (#8): the saved-ONCE observation still gates, and the row's duration and words are judged too.
+        expect(spec, 'the gate is the saved-ONCE observation').toContain('const kept = leftTakeValuesVerdict({ savedOnce: leftTakeOnce, duration: leftRow?.duration, totalWords: leftRow?.total_words, pressToLeaveMs });');
         expect(spec, 'idempotency is read from the same complete new-row set').toContain('const leftTakeOnce = leftTakeSavedOnce(rowsBeforeFirst, rowsAtReturn);');
-        expect(spec, 'the row counts are recorded as evidence').toContain('receipt.row(\'leaving saved the left take\', kept.status, kept.detail, { leftTakeOnce, leftTakeSaved, ...leftTakeRowCounts });');
+        expect(spec, 'the row counts are recorded as evidence').toContain('receipt.row(\'leaving saved the left take\', kept.status, kept.detail, { leftTakeOnce, leftTakeSaved, ...leftTakeRowCounts,');
         expect(spec.indexOf('const rowsAtReturn = await readRows(owner.uid);'), 'observed before the next-take baseline').toBeLessThan(spec.indexOf('const rowsBeforeNext = await readRows(owner.uid);'));
         expect(spec, 'the notice is judged against observed persistence').toContain('            priorTakeSaved: leftTakeSaved,');
         expect(spec, 'no forced close-tab value').not.toMatch(/priorTakeSaved: variant/);
@@ -1082,7 +1085,9 @@ describe('J5.b uses the mic presented by the Private-only product', () => {
         expect(path.match(/pressCaptureControl\(/g)).toHaveLength(1);
         expect(path).toContain("['mic-download', 'mic-start']");
         expect(path).toContain('await gate.confirm()');
-        expect(path).toContain("transition === 'loading-enabled'");
+        // Audit Dec 23 (#11): the cold check has its own row, and an enabled mic while loading still stops the journey.
+        expect(path).toContain("if (coldTransition === 'loading-enabled') throw");
+        expect(path).toContain("receipt.row('cold first press keeps the mic disabled while the model loads', cold.status, cold.detail,");
         expect(path).toContain('isRecording(page, Math.max(1, deadline - performance.now()))');
         expect(path).not.toMatch(/selectBenchmarkMode|waitForPrivateEngineReady|startBenchmarkRecording/);
         expect(spec).toMatch(/if \(variant === 'navigate-away'\) \{\s*await startJ5bFirstTake/);

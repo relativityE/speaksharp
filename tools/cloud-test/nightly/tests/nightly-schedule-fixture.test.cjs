@@ -111,11 +111,14 @@ function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true, planLegs
 }
 const CHILDREN = WRITER_JOBS.map(j => j.job);
 const AFTER = ['nightly-journey-report', 'nightly-cleanup-writer'];
+// Cut (c): the one helper job. It holds no credential, starts only after the issuer admitted, and nothing waits on it.
+const HELPERS = ['playwright-cache-warm'];
+const isChild = n => n !== ISSUER && !AFTER.includes(n) && !HELPERS.includes(n);
 
 test('enabled schedule with blank manual inputs: issuer, all 17 children, report and writer run; 23 rows owned', () => {
     const { ran, jobs } = simulate({ event: 'schedule', inputs: {}, vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' } });
-    assert.deepEqual(ran.filter(n => n !== ISSUER && !AFTER.includes(n)).sort(), [...CHILDREN].sort());
-    assert.ok(ran.includes(ISSUER) && AFTER.every(n => ran.includes(n)), ran.join(','));
+    assert.deepEqual(ran.filter(isChild).sort(), [...CHILDREN].sort());
+    assert.ok(ran.includes(ISSUER) && AFTER.every(n => ran.includes(n)) && HELPERS.every(n => ran.includes(n)), ran.join(','));
     assert.ok(!ran.includes('preflight') && !ran.includes('weekly-billing-single-account'));
     // The report and the writer each wait for every child, and the children own exactly the 23 required rows.
     for (const n of AFTER) assert.deepEqual([...jobs[n].needs].sort(), [ISSUER, ...CHILDREN].sort(), n);
@@ -124,37 +127,37 @@ test('enabled schedule with blank manual inputs: issuer, all 17 children, report
 
 test('J4.a-only plan: only ordinary-j4-a launches; the report and the cleanup writer still run', () => {
     const { ran } = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J4.a'] });
-    assert.deepEqual(ran.filter(n => n !== ISSUER && !AFTER.includes(n)), ['ordinary-j4-a']);
+    assert.deepEqual(ran.filter(isChild), ['ordinary-j4-a']);
     assert.ok(AFTER.every(n => ran.includes(n)), ran.join(','));
 });
 
 test('subset plan: a selected job with no next_safe stops every later selected job; unselected ones never gate', () => {
     const plan = ['J3.a', 'J4.a', 'J5.a'];
     assert.deepEqual(simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: plan }).ran
-        .filter(n => n !== ISSUER && !AFTER.includes(n)), ['coaching-j3-a', 'ordinary-j4-a', 'ordinary-j5-a']);
+        .filter(isChild), ['coaching-j3-a', 'ordinary-j4-a', 'ordinary-j5-a']);
     const stopped = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: plan, unsafe: ['ordinary-j4-a'] });
-    assert.deepEqual(stopped.ran.filter(n => n !== ISSUER && !AFTER.includes(n)), ['coaching-j3-a', 'ordinary-j4-a']);
+    assert.deepEqual(stopped.ran.filter(isChild), ['coaching-j3-a', 'ordinary-j4-a']);
     assert.ok(AFTER.every(n => stopped.ran.includes(n)), 'report and cleanup still run after a stop');
     // A grouped job runs whole: selecting J7.d's job is by its group's leg (the plan always carries the whole group).
     const del = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.e', 'J1.f', 'J7.d'] });
-    assert.deepEqual(del.ran.filter(n => n !== ISSUER && !AFTER.includes(n)), ['trial-j1-e', 'sandbox-deletion']);
+    assert.deepEqual(del.ran.filter(isChild), ['trial-j1-e', 'sandbox-deletion']);
 });
 
 test('full plan: an unsafe job stops the rest of its own lane and J6, and only those; the other lanes still run', () => {
     // Layout A (PO 12-22): within a lane this is exactly as strict as the old serial chain.
     const { ran } = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: ['ordinary-j5-b'] });
-    const kids = ran.filter(n => n !== ISSUER && !AFTER.includes(n));
+    const kids = ran.filter(isChild);
     const stopped = ['ordinary-j5-c', 'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c', 'ordinary-j6'];
     assert.deepEqual([...kids].sort(), CHILDREN.filter(n => !stopped.includes(n)).sort());
     // A stop before the lanes (J1 or J1.e) still stops every later job, as before.
     for (const first of ['coaching-j1', 'trial-j1-e']) {
         const early = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: [first] }).ran
-            .filter(n => n !== ISSUER && !AFTER.includes(n));
+            .filter(isChild);
         assert.deepEqual(early, CHILDREN.slice(0, CHILDREN.indexOf(first) + 1), first);
     }
     // An unsafe Stripe-lane job stops only the Stripe lane after it, and J6.
     const stripe = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: ['sandbox-deletion'] }).ran
-        .filter(n => n !== ISSUER && !AFTER.includes(n));
+        .filter(isChild);
     assert.deepEqual([...stripe].sort(), CHILDREN.filter(n => !['sandbox-j2', 'sandbox-j9-a', 'ordinary-j6'].includes(n)).sort());
 });
 
@@ -179,6 +182,33 @@ test('the report gets the plan digest and GitHub\'s job results, and its last st
     assert.match(verdict, /if \[ "\$verdict" != "PASS" \]; then\n\s+echo "::error::[^\n]+\n\s+exit 1\n/);
     // The cleanup writer never waits on the report, so a red verdict cannot stop cleanup.
     assert.equal(jobsOf(YML)['nightly-cleanup-writer'].needs.includes('nightly-journey-report'), false);
+});
+
+test('cut (c) cache helper: admitted runs only, no credential, and no leg, report or writer waits on it', () => {
+    const jobs = jobsOf(YML);
+    assert.deepEqual(Object.keys(jobs).filter(n => !isChild(n) && n !== ISSUER && !AFTER.includes(n) &&
+        !['preflight', 'weekly-billing-single-account'].includes(n)), HELPERS);
+    const body = YML.slice(YML.indexOf('\n  playwright-cache-warm:\n'), YML.indexOf('\n  coaching-j1:\n'));
+    assert.deepEqual(jobs['playwright-cache-warm'].needs, [ISSUER]);
+    assert.equal(jobs['playwright-cache-warm'].if,
+        "needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true'");
+    assert.doesNotMatch(body, /secrets\.|^    environment:|contents: write|actions: read|GH_TOKEN/m);
+    assert.match(body, /^    permissions:\n      contents: read\n    steps:/m);
+    assert.match(body, /^          playwright-cache: 'warm'$/m);
+    for (const [name, job] of Object.entries(jobs)) assert.ok(!job.needs.includes('playwright-cache-warm'), name);
+    // Only this helper may warm; every credentialed setup restores and never writes.
+    for (const f of ['nightly-node.yml', 'nightly-ordinary-journey.yml', 'billing-local-stack-journey.yml']) {
+        const text = fs.readFileSync(path.resolve(__dirname, '../../../../.github/workflows', f), 'utf8');
+        const modes = [...text.matchAll(/^ +playwright-cache: '([a-z]+)'$/gm)].map(m => m[1]);
+        assert.deepEqual(modes.filter(m => m !== 'restore'), f === 'nightly-node.yml' ? ['warm'] : [], f);
+        assert.doesNotMatch(text, /actions\/cache(\/save)?@/, f);
+    }
+    // Negative controls: a refused issuer starts no helper; a leg that waited on it would be caught above.
+    assert.deepEqual(simulate({ event: 'schedule', vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' }, issuerAdmits: false }).ran, [ISSUER]);
+    const waited = YML.replace('    needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion]\n',
+        '    needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion, playwright-cache-warm]\n');
+    assert.notEqual(waited, YML);
+    assert.ok(Object.entries(jobsOf(waited)).some(([, j]) => j.needs.includes('playwright-cache-warm')));
 });
 
 test('schedule while disabled (unset, empty or any other value): nothing runs at all', () => {

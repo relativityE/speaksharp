@@ -11,7 +11,8 @@ const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const readback = {
   sessionId: 'a', userId: 'owner', product: 'open_mic' as const,
   transcript: 'A concrete statement.',
-  metrics: { wpm: 120, filler_counts: {}, filler_words: null, next_action_signal: null },
+  metrics: { wpm: 120, filler_counts: {}, filler_words: null, next_action_signal: null,
+    duration: 60, pause_metrics: null, pace_action_words_verified: true },
   promptContext: { transcriptState: 'available' as const, focusContext: { kind: 'none' as const } },
 };
 

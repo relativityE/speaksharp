@@ -9,8 +9,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
     J1C_LEG, J1C_ROW, SHORT_STOP_MAX_MS, SHORT_STOP_SETTLE_MS, SETTLED_DISCARD_TEXT, ShortStopSaveTap, UNSETTLED_DISCARD_TEXT, armShortStopProbe,
-    awaitShortStopSettled, emptyShortStopObservation, readShortStopProbe, sessionRowsReader, shortStopInput, shortStopRow, shortStopTakeOf,
-    shownFacts, stopFacts, type ShortStopObservation, type ShortStopProbeState,
+    awaitShortStopSettled, emptyShortStopObservation, readPersistedId, readShortStopProbe, sentFrom, sessionRowsReader, sessionSavedSince, shortStopInput,
+    shortStopRow, shortStopTakeOf, shownFacts, stopFacts, type ShortStopObservation, type ShortStopProbeState,
 } from '../live/helpers/rwtShortStop';
 
 type Row = { step: string; verdict: string; detail: string; evidence?: Record<string, unknown> };
@@ -24,7 +24,8 @@ const SAVED = [{ id: 's1', status: 'completed' }, { id: 's2', status: 'completed
 const good = (o: Partial<ShortStopObservation> = {}): ShortStopObservation => ({
     ...emptyShortStopObservation(), startPressed: true, settled: true, rowsBefore: SAVED, rowsAfter: [...SAVED, { id: 'probe', status: 'failed' }],
     acceptedCompletingSaves: 0, acceptedFailedMarks: 1, acceptedUnreadableSaves: 0, pendingSaves: 0, stopPressedWhileRecording: true,
-    startToStopMs: 1_800, savedConfirmationShown: false, notSavedShown: true, unsettledDiscardShown: false, coachingRequests: 0, liveTracksAfterStop: 0, ...o,
+    startToStopMs: 1_800, savedConfirmationShown: false, notSavedShown: true, unsettledDiscardShown: false, coachingRequests: 0, liveTracksAfterStop: 0,
+    sessionSavedSent: 0, persistedIdBefore: { id: null }, persistedIdAfter: { id: null }, ...o,
 });
 const judge = (o: ShortStopObservation) => { const r = sink(); shortStopRow(r, o); expect(r.rows).toHaveLength(1); return r.rows[0]; };
 
@@ -58,10 +59,24 @@ describe('shortStopRow: the real oracle on what the step observed', () => {
         expect(judge(good({ settled: false })).verdict).toBe('HOLD');
         expect(judge(good({ notSavedShown: false, unsettledDiscardShown: true, rowsAfter: [...SAVED, { id: 'probe', status: 'active' }] })).verdict).toBe('HOLD');
         for (const k of ['rowsBefore', 'rowsAfter', 'acceptedCompletingSaves', 'acceptedFailedMarks', 'acceptedUnreadableSaves', 'stopPressedWhileRecording',
-            'savedConfirmationShown', 'notSavedShown', 'unsettledDiscardShown'] as const) {
+            'savedConfirmationShown', 'notSavedShown', 'unsettledDiscardShown', 'coachingRequests', 'liveTracksAfterStop', 'sessionSavedSent',
+            'persistedIdBefore', 'persistedIdAfter'] as const) {
             expect({ k, v: judge(good({ [k]: null })).verdict }).toEqual({ k, v: 'HOLD' });
         }
         expect(judge(emptyShortStopObservation()).verdict).toBe('HOLD');
+    });
+    it('nightly audit Dec 23 (#8): FAIL on coaching, a live track, a false session_saved or a newly bound persisted id', () => {
+        expect(judge(good({ coachingRequests: 1 })).verdict).toBe('FAIL');
+        expect(judge(good({ liveTracksAfterStop: 1 })).verdict).toBe('FAIL');
+        expect(judge(good({ sessionSavedSent: 1 })).verdict).toBe('FAIL');
+        expect(judge(good({ persistedIdAfter: { id: 's4' } })).verdict).toBe('FAIL');
+        expect(judge(good({ persistedIdBefore: { id: 's4' }, persistedIdAfter: { id: 's4' } })).verdict).toBe('PASS');
+        // The oracle sees exactly what the step observed.
+        expect(shortStopInput(good({ coachingRequests: 2, liveTracksAfterStop: 1, sessionSavedSent: 3 }))).toMatchObject({
+            coachingRequests: 2, liveTracksAfterStop: 1, sessionSavedSent: 3, persistedIdBefore: { id: null }, persistedIdAfter: { id: null } });
+        const row = judge(good({ persistedIdAfter: { id: 's4' } }));
+        expect(row.evidence).toMatchObject({ persistedIdBeforeSet: false, persistedIdAfterSet: true, persistedIdChanged: true, sessionSavedSent: 0 });
+        expect(JSON.stringify(row)).not.toContain('"s4"');
     });
     it('carries the step\'s closed reason, and counts and booleans only: no session id reaches the row', () => {
         const row = judge(good({ settled: false, reason: 'the short-Stop take could not be stopped' }));
@@ -293,6 +308,30 @@ describe('sessionRowsReader', () => {
     });
 });
 
+describe('J1.c telemetry window and persisted-id read (nightly audit Dec 23, #8)', () => {
+    const tap = (events: Array<{ event: string; at: number; capturedAt?: number }>, blindAt: number[] = [], undecodable = 0) => ({ events, blindAt, undecodable });
+    it('counts only session_saved captured after the Start; an earlier take\'s late-decoded event is not counted', () => {
+        const from = sentFrom(tap([]), 1_000);
+        expect(sessionSavedSince(tap([{ event: 'session_saved', at: 1_200, capturedAt: 900 }, { event: 'session_started', at: 1_100 }]), from)).toBe(0);
+        expect(sessionSavedSince(tap([{ event: 'session_saved', at: 1_500, capturedAt: 1_400 }]), from)).toBe(1);
+        expect(sessionSavedSince(tap([{ event: 'session_saved', at: 1_500 }]), from)).toBe(1);
+    });
+    it('is unknown (null), never zero, when a hidden or undecodable body in the window could carry one, or no window opened', () => {
+        expect(sessionSavedSince(tap([], [1_100]), sentFrom(tap([]), 1_000))).toBeNull();
+        expect(sessionSavedSince(tap([], [900]), sentFrom(tap([]), 1_000))).toBe(0);
+        expect(sessionSavedSince(tap([], [], 2), sentFrom(tap([], [], 1), 1_000))).toBeNull();
+        expect(sessionSavedSince(tap([]), null)).toBeNull();
+    });
+    it('reads the persisted id as { id }, absent as { id: null }, and an unreadable page as null', async () => {
+        expect(await readPersistedId({ evaluate: async () => 'abc' } as never)).toEqual({ id: 'abc' });
+        expect(await readPersistedId({ evaluate: async () => null } as never)).toEqual({ id: null });
+        expect(await readPersistedId({ evaluate: async () => '' } as never)).toBeNull();
+        // A non-string attribute value is unreadable, never an id.
+        expect(await readPersistedId({ evaluate: async () => 42 } as never)).toBeNull();
+        expect(await readPersistedId({ evaluate: async () => { throw new Error('closed'); } } as never)).toBeNull();
+    });
+});
+
 describe('J1.c wiring (the Open Mic journey and the shared runner)', () => {
     const spec = readFileSync(resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
     const runner = readFileSync(resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
@@ -302,7 +341,7 @@ describe('J1.c wiring (the Open Mic journey and the shared runner)', () => {
         const j1d = spec.indexOf("await test.step('J1.d — sign out, deep link, sign back in, history preserved'");
         expect([numeric > -1, j1c > numeric, j1d > j1c]).toEqual([true, true, true]);
         const step = spec.slice(j1c, j1d);
-        expect(step).toContain("const obs = await shortStopEvidence(page, `${SUITE}-short-stop`, sessionRowsReader(admin as never, capturedUid),\n                        () => captureGate().confirm());");
+        expect(step).toContain("const obs = await shortStopEvidence(page, `${SUITE}-short-stop`, sessionRowsReader(admin as never, capturedUid),\n                        () => captureGate().confirm(), tap);");
         // #1835: a changed privacy choice is the run's stop, rethrown after J1.c records its own HOLD.
         const caught = step.slice(step.indexOf('} catch (error) {'));
         expect(caught.indexOf("receipt.row(J1C_ROW, 'HOLD'")).toBeGreaterThan(0);
@@ -320,8 +359,10 @@ describe('J1.c wiring (the Open Mic journey and the shared runner)', () => {
     });
     it('the runner arms the probe and reads the rows before its one Start, and waits for the page to settle before the rows after', () => {
         const fn = runner.slice(runner.indexOf('export async function shortStopEvidence('), runner.indexOf('async function boundedTeardown('));
-        const order = ['await armShortStopProbe(page);', 'obs.rowsBefore = await readRows();', 'await startBenchmarkRecording(page, label, undefined, consent);',
-            'await stopBenchmarkRecording(page, label, SHORT_STOP_SETTLE_MS);', 'await awaitShortStopSettled({', 'obs.rowsAfter = await readRows();'].map((x) => fn.indexOf(x));
+        const order = ['await armShortStopProbe(page);', 'obs.rowsBefore = await readRows();', 'obs.persistedIdBefore = await readPersistedId(page);',
+            'const sentWindow = telemetry ? sentFrom(telemetry, Date.now()) : null;', 'await startBenchmarkRecording(page, label, undefined, consent);',
+            'await stopBenchmarkRecording(page, label, SHORT_STOP_SETTLE_MS);', 'await awaitShortStopSettled({', 'obs.rowsAfter = await readRows();',
+            'obs.persistedIdAfter = await readPersistedId(page);', 'obs.sessionSavedSent = telemetry ? sessionSavedSince(telemetry, sentWindow) : null;'].map((x) => fn.indexOf(x));
         expect(order.every((i) => i > -1)).toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
         expect(fn.match(/startBenchmarkRecording\(/g)).toHaveLength(1);

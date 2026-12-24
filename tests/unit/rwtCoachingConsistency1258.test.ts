@@ -105,9 +105,11 @@ describe('openPointReferenceVerdict — Focus advice and the points still open',
 describe('guards — the journeys write every R4 row, and a provider outage settles them', () => {
     it('Open Mic and Focus require the R4 rows', () => {
         const openMic = requiredAutomatedRows('open-mic-first-session')!.product;
-        for (const step of ['coaching within the character ceiling', 'coaching consistent with saved fillers', 'coaching differs between takes']) {
+        // Nightly audit Dec 23 M2: J1's ceiling row merged into 'coaching visible = saved' (the server enforces the ceiling).
+        for (const step of ['coaching consistent with saved fillers', 'coaching differs between takes']) {
             expect(openMic).toContain(step);
         }
+        expect(openMic).not.toContain('coaching within the character ceiling');
         for (const suite of ['focus-points-session', 'focus-points-partial']) {
             const focus = requiredAutomatedRows(suite)!.product;
             expect(focus).toContain('Focus coaching within the character ceiling');
@@ -116,9 +118,11 @@ describe('guards — the journeys write every R4 row, and a provider outage sett
     });
     it('each row is written on the success path, and the Focus rows also on the outage path', () => {
         const openMic = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
-        for (const step of ['coaching within the character ceiling', 'coaching consistent with saved fillers', 'coaching differs between takes']) {
+        for (const step of ['coaching consistent with saved fillers', 'coaching differs between takes']) {
             expect(openMic).toContain(`'${step}'`);
         }
+        expect(openMic).not.toContain("'coaching within the character ceiling'");
+        expect(openMic).toContain('wellChars: (shownWell ?? \'\').length, nextChars: (modelNext ?? \'\').length, wellWords: well, nextWords: next, withinWordTarget: withinTarget });');
         const journey = src('tests/live/helpers/rwtJourney.ts');
         const outage = src('tests/live/helpers/coachingExternal.ts');
         for (const step of ['Focus coaching within the character ceiling', 'Focus coaching refers to an open point']) {
@@ -142,7 +146,7 @@ describe('guards — the journeys write every R4 row, and a provider outage sett
     });
     it('the Open Mic outage scope lists its R4 rows as provider-dependent', () => {
         const acceptance = src('tests/live/helpers/rwtAcceptance.ts');
-        expect(acceptance).toContain("'coaching within the character ceiling', 'coaching consistent with saved fillers', 'coaching differs between takes',\n            ...COACHING_DEPENDENT_ANALYTICS_ROWS,");
+        expect(acceptance).toContain("'coaching consistent with saved fillers', 'coaching differs between takes',\n            ...COACHING_DEPENDENT_ANALYTICS_ROWS,");
     });
 });
 

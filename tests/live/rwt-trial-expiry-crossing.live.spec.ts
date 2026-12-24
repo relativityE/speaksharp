@@ -25,6 +25,8 @@ import { FINALIZE_CLEANUP_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup,
 import { applyRwtIdentity, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { applyHumanReflex, resolveHumanReflexMs } from './helpers/rwtHumanReflex';
 import { admittedInstance, observeOwnedExpiryRefusals } from './helpers/rwtTrialRefusalBrowser';
+import { readWall } from './helpers/paymentWallRead';
+import { savedMetricsConsistency } from './helpers/savedMetricsConsistency';
 
 const require = createRequire(import.meta.url);
 // The CJS driver owns ordering and the shared single-account expiry and result oracles.
@@ -70,28 +72,6 @@ async function servedSha(): Promise<string | null> {
 }
 
 const visible = async (page: Page, id: string) => page.getByTestId(id).first().isVisible();
-async function readWall(page: Page) {
-    const wall = page.getByTestId('trial-payment-wall');
-    const wallShown = await wall.waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false);
-    const deletePromoted = await wall.evaluate(node => {
-        const pay = node.querySelector('a[href="/pricing"]');
-        const deletion = node.querySelector('a[href="/account/delete"]');
-        return !pay || !deletion || deletion.classList.contains('bg-primary') ||
-            !(pay.compareDocumentPosition(deletion) & Node.DOCUMENT_POSITION_FOLLOWING);
-    }).catch(() => true);
-    return {
-        wallShown,
-        payActionVisible: await wall.getByRole('link', { name: 'View payment options' }).isVisible(),
-        deleteOffered: await wall.getByRole('link', { name: /delete account/i }).isVisible(),
-        deletePromoted,
-        historyVisible: await visible(page, 'history-root'),
-        progressVisible: await visible(page, 'progress-root'),
-        pdfVisible: await visible(page, 'download-pdf-button'),
-        exportVisible: await visible(page, 'export-button'),
-        recordStartEnabled: await page.getByTestId('mic-start').isVisible().then(on => on && page.getByTestId('mic-start').isEnabled()),
-    };
-}
-
 test('J1.e: an owned take spans expiry and a fresh login sees the wall', async ({ page, browser }, testInfo) => {
     test.setTimeout(9 * 60_000);
     const receipt = new RwtReceipt(suite);
@@ -227,12 +207,14 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 const read = await firstTakeSavedExactlyOnce(admin as never, owner.uid, take);
                 const saved = await readSavedTake(take);
                 const content = saved.data;
-                if (!saved.error) {
-                    const complete = typeof content?.transcript === 'string' && content.transcript.trim().length > 0 &&
-                        Number(content.total_words) > 0 && Number(content.wpm) > 0 && Number(content.duration) > 0;
-                    receipt.row('J1.e: saved transcript and metrics', complete ? 'PASS' : 'FAIL',
-                        complete ? 'exact owned take contains transcript, word count, pace and duration' : 'exact owned take or its transcript or metrics missing');
-                }
+                // Nightly audit Dec 23 (#8): present is not enough; the saved word count is the saved transcript's and the saved pace
+                // is that count per minute of the saved duration, within the product's own rounding. An unread row HOLDs.
+                const metrics = saved.error ? { status: 'HOLD' as const, reason: 'saved_unread' }
+                    : content ? savedMetricsConsistency(content) : { status: 'FAIL' as const, reason: 'no_completed_row' };
+                receipt.row('J1.e: saved transcript and metrics', metrics.status,
+                    metrics.status === 'PASS' ? 'exact owned take contains its transcript, and its word count and pace are that transcript\'s'
+                        : metrics.status === 'HOLD' ? 'the exact owned take could not be read'
+                            : 'exact owned take is missing its transcript or metrics, or they disagree with its transcript', { reason: metrics.reason });
                 if (read.thisTakeCompleted === true) observedTake = take;
                 await coachingScreen;
                 return { stopTick, settledTick: Date.now(), sameTake: take === confirmed, confirmed: read.proven,
