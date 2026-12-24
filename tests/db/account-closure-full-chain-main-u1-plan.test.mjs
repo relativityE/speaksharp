@@ -131,10 +131,14 @@ const RUN_OWNED_START_RECOVERY_REPIN=Object.freeze({name:'20261217140000_repin_r
   version:'20261217140000',sha256:'f0ab32bb50726e3a2b38af3722cac729f226cd515c5afd9377795da6cb6eed7c'});
 const RUN_OWNED_START_RECOVERY_REPIN_TYPED=Object.freeze({name:'20261217180000_repin_j7c_typed_window_constants.sql',
   version:'20261217180000',sha256:'045c63ca154b66a0197e46b9a4007286a1ac8283f50e0cb2707d8ef211ffb360'});
-const repositoryPhysical = readdirSync(join(root, 'backend/supabase/migrations')).filter(name => name.endsWith('.sql')).sort().map(name => ({
+const currentRepositoryPhysical = readdirSync(join(root, 'backend/supabase/migrations')).filter(name => name.endsWith('.sql')).sort().map(name => ({
   name, version: name.match(/^(\d{8}|\d{14})_.+\.sql$/)?.[1] ?? null,
   sha256: hash(readFileSync(join(root, 'backend/supabase/migrations', name))),
 }));
+// Preserve historical fixture counts exactly. The separate current-inventory test verifies the new unrelated grant
+// against every applicable profile, including an altered-byte refusal.
+const GOAL_SYNC=Object.freeze({name:'20261224025117_goal_sync_weekly_column_grant_29.sql',version:'20261224025117',sha256:'d26ec1a88663819b563188a098ce0d3b1ac5e5124f492357bf2acd1a7a90b290'});
+const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name);
 const START_ABANDONMENT=Object.freeze({name:'20261112133000_recording_start_abandonment_1643.sql',
   version:'20261112133000',sha256:'37bbfd561ef825cae92fa6787adc87f786a97a6c219fc1941572a6dd714e158e'});
 // #1829's refund follow-up table: outside the account-closure chain, pinned here independently of the planner.
@@ -1039,5 +1043,21 @@ test('the J7.c repair lint forward fix is exact inventory, never staged by a his
     assert.deepEqual(withRefresh.withheld,[...next.withheld,{...CANARY_READINESS_REFRESH,status:'NOT REPLAYED'}],profile);
     assert.throws(()=>buildMainU1ReplayPlan([...base,RUN_OWNED_START_RECOVERY_REPIN_TYPED,
       {...CANARY_READINESS_REFRESH,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
+  }
+});
+
+test('weekly-only goal grant is pinned inventory, not historical closure replay authority',()=>{
+  assert.deepEqual(currentRepositoryPhysical.find(row=>row.name===GOAL_SYNC.name), GOAL_SYNC);
+  const early=new Map([['main-120',main],['main-u1-121',receiving],['main-analytics-u1-122',analyticsReceiving],
+    ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);
+  for(const profile of MAIN_PROFILES) {
+    const original=early.get(profile) ?? repositoryPhysical;
+    const before=buildMainU1ReplayPlan(original,profile);
+    const after=buildMainU1ReplayPlan([...original,GOAL_SYNC],profile);
+    assert.deepEqual(after.stages,before.stages,profile);
+    assert.deepEqual(after.replayFiles,before.replayFiles,profile);
+    assert.equal(after.repositoryMigrations,before.repositoryMigrations+1,profile);
+    assert.deepEqual(after.withheld,[...before.withheld,{...GOAL_SYNC,status:'NOT REPLAYED'}],profile);
+    assert.throws(()=>buildMainU1ReplayPlan([...original,{...GOAL_SYNC,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
 });

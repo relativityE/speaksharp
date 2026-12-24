@@ -149,6 +149,12 @@ export const SUITE_PATHS = {
         "backend/supabase/migrations/20260903140000_feedback_kind_severity_contract.sql",
         "backend/supabase/migrations/20260904150000_share_feedback_redesign.sql",
         "scripts/feedback-postgrest-bootstrap.sh",
+        "scripts/goal-sync-postgrest-bootstrap.py",
+        "scripts/goal-sync-postgrest-proof.mjs",
+        "scripts/goal-sync-db-preflight.sql",
+        "scripts/goal-sync-db-postflight.sql",
+        "backend/supabase/migrations/*goal_sync_weekly_column_grant_29.sql",
+        "backend/supabase/rollbacks/*goal_sync_weekly_column_grant_29.rollback.sql",
         "tests/http/**"
     ],
     "practice_streak": [

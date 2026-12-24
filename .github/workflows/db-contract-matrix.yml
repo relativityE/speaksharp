@@ -131,6 +131,12 @@ on:
       - 'backend/supabase/migrations/20260903140000_feedback_kind_severity_contract.sql'
       - 'backend/supabase/migrations/20260904150000_share_feedback_redesign.sql'
       - 'scripts/feedback-postgrest-bootstrap.sh'
+      - 'scripts/goal-sync-postgrest-bootstrap.py'
+      - 'scripts/goal-sync-postgrest-proof.mjs'
+      - 'scripts/goal-sync-db-preflight.sql'
+      - 'scripts/goal-sync-db-postflight.sql'
+      - 'backend/supabase/migrations/*goal_sync_weekly_column_grant_29.sql'
+      - 'backend/supabase/rollbacks/*goal_sync_weekly_column_grant_29.rollback.sql'
       - 'tests/http/**'
       - 'backend/supabase/migrations/20260730000000_practice_streak.sql'
       - 'tests/db/practice-streak-bootstrap.sql'
@@ -1292,6 +1298,14 @@ jobs:
           # pipefail is REQUIRED: GitHub runs steps with `bash -e` only, and a tee would otherwise mask a FAIL.
           set -o pipefail
           pnpm exec vitest run --config tests/http/vitest.http.config.mjs --reporter=verbose 2>&1 | tee -a feedback-pgrst-${{ matrix.pg }}.txt
+
+      - name: Weekly-only goal sync through the same disposable PostgREST
+        env:
+          FEEDBACK_PGRST_URL: http://127.0.0.1:3999
+          GOAL_SYNC_DISPOSABLE_ONLY: '1'
+        run: |
+          set -o pipefail
+          node scripts/goal-sync-postgrest-proof.mjs | tee -a feedback-pgrst-${{ matrix.pg }}.txt
 
       - name: PostgREST logs on failure
         if: failure()

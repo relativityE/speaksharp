@@ -29,6 +29,7 @@ const J1E_RECOVERY = '20261219210000';
 const REFUSED_SAVE = '20261219235500';
 const NEVER_BILLED = '20261222160000';
 const DELETION_ADMISSION = '20261223020000';
+const GOAL_SYNC = '20261224025117';
 const FENCE = '20261114100000';
 const CLOSED_TAB = '20261208010000';
 const CANARY_OBSERVER = '20261209023000';
@@ -73,9 +74,9 @@ describe('J7.c fence-open lock migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, REFUND]);
             const after = applied(before, LOCK);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, REFUND], appliedDelta: `${LOCK}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, REFUND], appliedDelta: `${LOCK}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${LOCK_FILE}`, config)).toEqual({ files: [LOCK_FILE] });
