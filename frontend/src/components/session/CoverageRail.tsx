@@ -29,6 +29,8 @@ export interface CoverageRailPoint {
     id: string;
     label: string;
     status: CoverageStatus;
+    /** #18: true only when the meaning model itself evaluated this point. Absent means unverified, never a guess. */
+    meaningVerified?: boolean;
 }
 
 const STATUS_STYLE: Record<CoverageStatus, { dot: string; text: string; word: string }> = {

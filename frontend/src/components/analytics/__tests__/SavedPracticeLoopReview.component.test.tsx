@@ -1,3 +1,4 @@
+import { POINTS_NOT_CREDITED } from '@/services/review/focusMeaningReview';
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
@@ -94,6 +95,14 @@ describe('SavedPracticeLoopReview (Analytics detail, #1258 G20)', () => {
         expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.');
         expect(screen.getByTestId('review-evidence')).toHaveTextContent('6.2 filler words a minute');
         expect(screen.getAllByRole('button')).toHaveLength(1);
+    });
+
+    it('a reopened Focus review credits no point and does not call that line AI coaching (#16)', async () => {
+        load.mockResolvedValue({ ...base, product: 'focus_points', focusBrief: { briefId: 'b1', projectId: 'p1', topic: 'T' }, focusPoints: ['One'] });
+        render(<SavedPracticeLoopReview sessionId="s1" />);
+        await waitFor(() => expect(screen.getByTestId('review-what-went-well')).toHaveTextContent(POINTS_NOT_CREDITED));
+        expect(screen.queryByText('Opening definition landed clearly.')).toBeNull();
+        expect(screen.queryByTestId('review-what-went-well-source')).toBeNull();
     });
 
     it('Open Mic: opens Open Mic with no Focus Points brief left bound', async () => {

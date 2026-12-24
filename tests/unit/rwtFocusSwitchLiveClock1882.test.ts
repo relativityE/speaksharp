@@ -28,6 +28,7 @@ describe('#1882 — the rail settles only with four actual rows', () => {
     it('pending, truncated, extra, unreadable or uncountable rails are not settled; four settled rows are', () => {
         expect(railSettled(4, ['pending', 'pending', 'pending', 'pending'], 4)).toBe(false);
         expect(railSettled(4, ['covered', 'missing', 'pending', 'missing'], 4)).toBe(false);
+        expect(railSettled(4, ['covered', 'missing', 'unverified', 'missing'], 4), 'the on-device check has not finished').toBe(false);
         expect(railSettled(3, ['covered', 'missing', 'missing', null], 4)).toBe(false);
         expect(railSettled(5, ['covered', 'missing', 'missing', 'missing'], 4)).toBe(false);
         expect(railSettled(4, ['covered', 'missing', null, 'missing'], 4)).toBe(false);

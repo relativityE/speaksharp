@@ -10,7 +10,13 @@
  * These drive the REAL parent chain — SessionPage → SessionOverhaulView → FocusPointsRail — because a
  * leaf test that hands the rail a callback directly cannot see the missing wiring that WAS the bug.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+import { act } from '@testing-library/react';
 import { render, screen, waitFor } from '../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
 import SessionPage from '../SessionPage';
@@ -18,6 +24,9 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import * as SessionLifecycleHook from '@/hooks/useSessionLifecycle';
 import * as RecoveryHook from '@/hooks/useUnresolvedRecovery';
 import { reconcileFinalizedFillers } from '@/utils/finalizedSessionAnalysis';
+import { authEpoch, setCurrentLogin } from '@/services/loginSessionLog';
+import { clearLocalMeaning, localMeaningGeneration, publishLocalMeaning } from '@/services/objective/localMeaningEvaluation';
+import { acceptPracticeCue, clearPracticeCue, practiceCueSnapshot } from '@/services/progress/practiceCue';
 
 vi.mock('@/hooks/useSessionLifecycle', () => ({ useSessionLifecycle: vi.fn() }));
 vi.mock('@/hooks/useUnresolvedRecovery', () => ({ useUnresolvedRecovery: vi.fn() }));
@@ -290,6 +299,68 @@ describe('#1407 — Retry and Open Mic are untouched', () => {
         await user.click(screen.getByTestId('focus-points-retry'));
         expect(handleStartStop).toHaveBeenCalled();
         expect(useSessionStore.getState().activeObjectiveBrief).toMatchObject({ briefId: 'brief-1' });
+    });
+
+    describe('item 7: Practice again repeats the sentence the review showed, in that one recording', () => {
+        const CUE = 'Make this point next run: “The ask”.';
+        const checkedByMeaning = (statuses = ['covered', 'missing']) => {
+            setCurrentLogin('user-1', 1);
+            givenAfterReview();
+            act(() => {
+                useSessionStore.getState().setObjectiveCoverageResult(BRIEF.points.map((label, i) => ({ id: `p${i}`, label, status: statuses[i], meaningVerified: true })) as never, { engine: 'nli', fallback: false });
+                publishLocalMeaning({ startedAtGeneration: localMeaningGeneration(), sessionId: 'session-1', ownerId: 'user-1', epoch: authEpoch(),
+                    judged: 'Opening hook. The ask.', engine: 'nli', fallbackReason: undefined,
+                    points: BRIEF.points.map((label, i) => ({ id: `p${i}`, label, status: statuses[i] })) });
+            });
+        };
+        beforeEach(() => { reviewRead.current = { data: { transcript_state: 'available', transcript: 'Opening hook. The ask.' }, isFetching: false }; });
+        afterEach(() => { act(() => { clearPracticeCue(); clearLocalMeaning(); setCurrentLogin(null, null); }); handleStartStop.mockReset(); });
+
+        it('the recording it starts shows exactly that sentence', async () => {
+            const user = userEvent.setup();
+            checkedByMeaning();
+            handleStartStop.mockImplementation(async (options?: { practiceCue?: string }) => { acceptPracticeCue('rec-2', useSessionStore.getState().activeObjectiveBrief, options?.practiceCue); });
+            await user.click(screen.getByTestId('focus-points-retry'));
+            expect(practiceCueSnapshot()).toMatchObject({ instruction: CUE, recordingId: 'rec-2', source: { sessionId: 'session-1' } });
+            promptOn = false;
+            mockLifecycle.mockImplementation(() => lifecycle({ isListening: true }) as unknown as ReturnType<typeof SessionLifecycleHook.useSessionLifecycle>);
+            act(() => { useSessionStore.setState({ captureLive: true }); rerenderPage?.(); });
+            expect(await screen.findByTestId('practice-cue-text')).toHaveTextContent(CUE);
+        });
+        // Sam's review of 3eb1fd52 (#13/#18): the result from Stop may only show as checked once it matches this take's words.
+        it.each([
+            ['the saved words are still loading and no finished check is held', false, 'pending', () => { reviewRead.current = { data: undefined, isFetching: true }; }],
+            ['the saved words are being read again and differ from what was checked', true, 'unverified', () => { reviewRead.current = { data: { transcript_state: 'available', transcript: 'Something else entirely.' }, isFetching: true }; }],
+            ['the saved words are being read again and no finished check is held', false, 'unverified', () => { reviewRead.current = { data: { transcript_state: 'available', transcript: 'Opening hook. The ask.' }, isFetching: true }; }],
+            ['the saved words differ from what was checked', true, 'unverified', () => { reviewRead.current = { data: { transcript_state: 'available', transcript: 'Something else entirely.' }, isFetching: false }; }],
+            ['no finished check is held for this take', false, 'unverified', () => {}],
+        ])('NC: no point shows a checked result while %s, although their rows say meaning-verified', async (_label, heldCheck, shown, given) => {
+            given();
+            checkedByMeaning();
+            if (!heldCheck) act(() => { clearLocalMeaning(); });
+            const marks = await screen.findAllByTestId(/^focus-point-\d+$/);
+            expect(marks.length).toBe(2);
+            for (const mark of marks) expect(mark).toHaveAttribute('data-status', shown);
+        });
+        it('CONTROL: with the exact words loaded, the same rows show their checked results', async () => {
+            checkedByMeaning();
+            await waitFor(() => expect(screen.getAllByTestId(/^focus-point-\d+$/).map((m) => m.getAttribute('data-status'))).not.toContain('unverified'));
+        });
+        it('NC: a start that never records leaves no cue behind', async () => {
+            const user = userEvent.setup();
+            checkedByMeaning();
+            await user.click(screen.getByTestId('focus-points-retry'));
+            expect(handleStartStop).toHaveBeenCalled();
+            await waitFor(() => expect(practiceCueSnapshot()).toBeNull());
+        });
+        it('NC: no cue when every point was found', async () => {
+            const user = userEvent.setup();
+            checkedByMeaning(['covered', 'covered']);
+            handleStartStop.mockImplementation(async (options?: { practiceCue?: string }) => { acceptPracticeCue('rec-2', useSessionStore.getState().activeObjectiveBrief, options?.practiceCue); });
+            await user.click(screen.getByTestId('focus-points-retry'));
+            expect(handleStartStop).toHaveBeenCalled();
+            expect(practiceCueSnapshot()).toBeNull();
+        });
     });
 
     it('CASUALTY: Retry starts a take even while the saved-transcript read is STILL PENDING', async () => {

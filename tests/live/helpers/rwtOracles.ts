@@ -13,7 +13,7 @@ export function surfaceReadinessFailures(appVisibleReady: boolean): string[] {
     return appVisibleReady ? [] : ['the app never reported data-app-visible-ready; the route is not committed'];
 }
 
-export type FocusRailStatus = 'pending' | 'partial' | 'covered' | 'missing';
+export type FocusRailStatus = 'pending' | 'partial' | 'covered' | 'missing' | 'unverified';
 
 /**
  * r4105978619 — exact per-point expectations. `partial` must be PARTIAL (the partial fixture exists to exercise the
@@ -41,7 +41,7 @@ export function liveChangeFailures(
     expectedFinal: readonly string[],
     firstChange: ReadonlyArray<{ status: string } | null | undefined>,
 ): number[] {
-    return expectedFinal.flatMap((expected, i) => (expectsLiveChange(expected) && !firstChange[i] ? [i] : []));
+    return expectedFinal.flatMap((expected, i) => (expectsLiveChange(expected) && !expectsLiveChange(firstChange[i]?.status ?? '') ? [i] : []));
 }
 
 /**

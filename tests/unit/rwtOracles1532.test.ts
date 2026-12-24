@@ -167,7 +167,10 @@ describe('r4127572206 — the expected-partial point must visibly change during 
     it('GREEN: covered points and the partial point change live; the missing point is not required to', () => {
         expect(liveChangeFailures(PARTIAL, [at('covered'), at('covered'), at('partial'), null])).toEqual([]);
     });
-    it('any visible non-pending live state counts; the final verdict is checked separately after Stop', () => {
+    it('an unverified point is not a live mark: only a detected or partial one is', () => {
+        expect(liveChangeFailures(PARTIAL, [at('unverified'), at('covered'), at('partial'), null])).toEqual([0]);
+    });
+    it('any visible detected live state counts; the final verdict is checked separately after Stop', () => {
         expect(liveChangeFailures(PARTIAL, [at('covered'), at('covered'), at('covered'), null])).toEqual([]);
     });
     it('per point, not by count: a wrong point changing cannot stand in for the partial one', () => {

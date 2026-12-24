@@ -16,6 +16,8 @@ export type SavedPointStatus = 'detected' | 'not_detected' | 'unavailable';
 export interface SavedFocusPoint {
     label: string;
     status: SavedPointStatus;
+    /** Actual completed semantic verdict for this exact saved point. Missing/false is unverified. */
+    meaningVerified?: boolean;
     /** Seconds into the take where the point was detected; null unless detected. */
     detectedAtSeconds: number | null;
     /**
@@ -36,7 +38,13 @@ export interface SavedFocusBrief {
 export type SavedFocusPointsCoverage =
     | { kind: 'none' }
     | {
-        kind: 'coverage'; points: SavedFocusPoint[]; detected: number; total: number; brief: SavedFocusBrief | null;
+        kind: 'coverage'; points: SavedFocusPoint[];
+        /** Raw historical matcher count, only for retained evidence; never a semantic display/action. */
+        detected: number; total: number; brief: SavedFocusBrief | null;
+        /** Null means the saved set has incomplete semantic provenance, not measured zero. */
+        verifiedDetected?: number | null;
+        /** Fully verified covered points for pace; null when none. Partial is not full coverage. */
+        verifiedCovered?: number | null;
         /** #1535: the point set could not be READ (a failed request, not an absent brief) — retryable, never "no set". */
         briefReadFailed?: true;
         /**
@@ -46,6 +54,16 @@ export type SavedFocusPointsCoverage =
         evidenceRows?: number;
     }
     | { kind: 'error' };
+
+/** Pure summary. A raw detected verdict or time must never substitute for actual meaning provenance. */
+export function summarizeSavedMeaning(points: readonly SavedFocusPoint[]): { verifiedDetected: number | null; verifiedCovered: number | null } {
+    const verified = points.filter(p => p.meaningVerified === true && (p.status === 'detected' || p.status === 'not_detected'));
+    const covered = verified.filter(p => p.status === 'detected' && p.partial !== true).length;
+    return {
+        verifiedDetected: points.length > 0 && verified.length === points.length ? verified.filter(p => p.status === 'detected').length : null,
+        verifiedCovered: covered > 0 ? covered : null,
+    };
+}
 
 const STATUSES: ReadonlySet<string> = new Set(['detected', 'not_detected', 'unavailable']);
 
@@ -104,7 +122,9 @@ export async function loadSavedFocusPointsCoverage(sourceSessionId: string): Pro
             // A point with no evidence row, or an unknown verdict, was not evaluated — never shown as detected.
             const status: SavedPointStatus = row && STATUSES.has(row.verdict) ? row.verdict as SavedPointStatus : 'unavailable';
             const at = status === 'detected' && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
-            return { label: point.label, status, detectedAtSeconds: at, partial: status === 'detected' && row?.coverage === 'partial' };
+            // Existing durable rows do not carry the actual deciding meaning engine. A raw verdict, predicate version,
+            // coverage or timestamp cannot certify meaning. Fail closed without changing stored results or schema.
+            return { label: point.label, status, detectedAtSeconds: at, partial: status === 'detected' && row?.coverage === 'partial', meaningVerified: false };
         });
         if (rows.length === 0) return { kind: 'error' }; // a saved Focus Points session always has its points
         const briefRow = brief as { project_id?: unknown; event_goal?: unknown } | null;
@@ -114,6 +134,7 @@ export async function loadSavedFocusPointsCoverage(sourceSessionId: string): Pro
         if (briefError) logger.warn({ error: briefError }, '[savedFocusPointsCoverage] brief read failed');
         return {
             kind: 'coverage', points: rows, detected: rows.filter((r) => r.status === 'detected').length, total: rows.length,
+            ...summarizeSavedMeaning(rows),
             brief: briefError ? null : savedBrief,
             ...(briefError ? { briefReadFailed: true as const } : {}),
             evidenceRows: (evidence ?? []).length,

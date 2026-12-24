@@ -287,7 +287,7 @@ const HARNESS_ROWS=[['fail-early watchdog','fail-early-watchdog'],['journey fina
     ['Start presses within budget','start-press-budget'],['no Cloud speech-to-text request','no-cloud-stt'],
     ['owned pages closed','owned-pages-closed'],['readback journey binding','readback-journey-binding']];
 const ORDINARY_ONLY=[['scenario execution','scenario-execution']];
-const FOCUS_ONLY=[['probe saves isolated','probe-saves-isolated'],['saved and displayed comparison numbers match','comparison-numbers-match'],
+const FOCUS_ONLY=[['probe saves isolated','probe-saves-isolated'],
     ['analytics','analytics'],['feedback fence open','feedback-fence-open'],['feedback fence close','feedback-fence-close']];
 const metaOf=id=>id==='J6'?{oneInstance:'STRICT_ENFORCED'}:id==='J7.a'?{samePageRecovery:'EXERCISED'}:{};
 

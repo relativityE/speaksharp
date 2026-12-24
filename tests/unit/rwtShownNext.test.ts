@@ -7,9 +7,11 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    AI_ACTION_LABEL, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedOpenMicNext, nextStepShownFor,
+    AI_ACTION_LABEL, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocusWell, expectedLiveFocusWell,
+    expectedOpenMicNext, nextStepShownFor,
     renderedCoachingOf, shownNextAgrees, type ShownActionRaw, type ShownNext,
 } from '../live/helpers/rwtShownNext';
+import { ALL_POINTS_FOUND_NOTE, KEYWORDS_ONLY_NOTE, RECHECK_PENDING_NOTE } from '../../frontend/src/services/review/focusMeaningReview';
 import { NO_MEASURED_STEP } from '../e2e/helpers/shownNextStep';
 
 const ID = '00000000-0000-4000-8000-0000000000a2';
@@ -28,6 +30,8 @@ describe('classifyShownNext', () => {
         expect(classifyShownNext(page({ actions: [raw()] }))).toEqual(shown());
         expect(classifyShownNext(page({ actions: [raw({ source: 'ai', label: AI_ACTION_LABEL, title: 'Slow down a little.' })] }))).toEqual(shown({ source: 'ai', title: 'Slow down a little.' }));
         expect(classifyShownNext(page({ noStep: [`  ${NO_MEASURED_STEP_TEXT} `] }))).toEqual(NONE);
+        expect(classifyShownNext(page({ noStep: [ALL_POINTS_FOUND_NOTE] }))).toEqual({ kind: 'all_points_found' });
+        for (const note of [KEYWORDS_ONLY_NOTE, `${KEYWORDS_ONLY_NOTE} ${RECHECK_PENDING_NOTE}`]) expect(classifyShownNext(page({ noStep: [note] }))).toEqual({ kind: 'keywords_only' });
         expect(classifyShownNext(page())).toEqual({ kind: 'none' });
     });
     it.each([
@@ -59,16 +63,39 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         expect(shownNextAgrees(shown({ source: 'ai', title: 'Pause before key points.' }), ID, 'Pause before key points.', pace), 'an unsupported tip').toBe(false);
         expect(shownNextAgrees(shown({ source: 'ai', title: 'Speak faster.' }), ID, 'Speak faster.', pace), 'the opposite target').toBe(false);
     });
-    it('Focus names the points the saved results missed, and never the AI tip', () => {
-        const focus = expectedFocusNext(['detected', 'not_detected', 'partial', null]);
-        const step = shown({ actionKind: 'focus_coverage', title: 'Cover point 2 next run.', measure: 'This take: 2 of 4 points detected.' });
-        expect(shownNextAgrees(step, ID, 'Slow down.', focus)).toBe(true);
-        expect(shownNextAgrees(shown({ actionKind: 'focus_coverage', title: 'Cover point 1 next run.', measure: 'This take: 2 of 4 points detected.' }), ID, 'x', focus)).toBe(false);
-        expect(shownNextAgrees(shown(), ID, 'x', focus), 'a pace action on a Focus take').toBe(false);
+    const POINTS = [['Costs fell', 'detected'], ['Hiring plan', 'not_detected'], ['Launch date', 'partial']].map(([label, verdict]) => ({ label, verdict }));
+    const FOUND: ShownNext = { kind: 'all_points_found' }, KEYWORDS: ShownNext = { kind: 'keywords_only' };
+    it('Focus right after the take names the points its check missed, and never the AI tip', () => {
+        const focus = expectedLiveFocusNext(POINTS);
+        const step = (title: string) => shown({ actionKind: 'focus_coverage', title, measure: 'This take: 2 of 3 points detected.' });
+        expect(shownNextAgrees(step('Make this point next run: “Hiring plan”.'), ID, 'Slow down.', focus)).toBe(true);
+        for (const other of [step('Make this point next run: “Costs fell”.'), step('Cover point 2 next run.'), shown(), NONE, FOUND, KEYWORDS]) {
+            expect(shownNextAgrees(other, ID, 'x', focus), `${other.kind} is not this step`).toBe(false);
+        }
+    });
+    it('every point found: only that sentence agrees; a reopened take: only the ordinary one', () => {
+        const all = expectedLiveFocusNext(POINTS.map((p) => ({ ...p, verdict: 'detected' })));
+        expect([FOUND, NONE, KEYWORDS].map((s) => shownNextAgrees(s, ID, 'x', all))).toEqual([true, false, false]);
+        expect([FOUND, NONE, KEYWORDS].map((s) => shownNextAgrees(s, ID, 'x', expectedFocusNext(['detected', 'not_detected'])))).toEqual([false, true, false]);
+    });
+    it('a point with no usable result, or no name, is unread right after the take', () => {
+        for (const points of [null, [], [{ label: 'A', verdict: null }], [{ label: 'A', verdict: 'unavailable' }], [{ label: ' ', verdict: 'detected' }], [{ label: 'A', verdict: 'toString' }]]) {
+            expect(expectedLiveFocusNext(points)).toBe('unread');
+            expect(expectedLiveFocusWell(points, 'Clear.')).toBeNull();
+        }
+    });
+    it('"What went well": the coach\'s sentence only when every point was fully made; reopened, no point is credited', () => {
+        expect(expectedLiveFocusWell(POINTS.map((p) => ({ ...p, verdict: 'detected' })), ' You kept a steady pace. ')).toBe('You kept a steady pace.');
+        expect(expectedLiveFocusWell(POINTS, ' You kept a steady pace. '), 'a paraphrase could hide in any sentence').toBe('You made “Costs fell”.');
+        expect(expectedReopenedFocusWell('Your hiring update was clear.')).toMatch(/none are credited here/);
+        expect(expectedReopenedFocusWell(' '), 'no saved sentence').toBeNull();
+        expect(expectedLiveFocusWell(POINTS, 'Your hiring update was clear.')).toBe('You made “Costs fell”.');
+        expect(expectedLiveFocusWell(POINTS, ' '), 'no saved sentence').toBeNull();
     });
     it.each([
         ['on target', expectedOpenMicNext({ next_action_signal: null })],
-        ['every point covered', expectedFocusNext(['detected', 'detected'])],
+        ['a reopened Focus take that missed a point', expectedFocusNext(['detected', 'not_detected', 'partial', null])],
+        ['a reopened Focus take with every point found', expectedFocusNext(['detected', 'detected'])],
         ['no usable point result', expectedFocusNext(['unavailable', null])],
     ])('no saved action (%s): only the sentence agrees', (_label, expected) => {
         expect(expected).toBeNull();
@@ -94,10 +121,10 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
 
 describe('renderedCoachingOf', () => {
     it('keeps What went well with the one step shown for this take; anything else is null', () => {
-        expect(renderedCoachingOf('gemini_coaching_v1', ' Clear opening. ', shown(), ID)).toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', next_step: shown() });
-        expect(renderedCoachingOf('gemini_coaching_v1', 'Clear opening.', NONE, ID)).toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', next_step: NONE });
+        expect(renderedCoachingOf('gemini_coaching_v1', ' Clear opening. ', shown(), ID, 'live')).toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', next_step: shown(), view: 'live' });
+        expect(renderedCoachingOf('gemini_coaching_v1', 'Clear opening.', NONE, ID, 'saved')).toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', next_step: NONE, view: 'saved' });
         for (const [well, step] of [['', shown()], ['Clear.', shown({ sessionId: OTHER })], ['Clear.', { kind: 'none' }], ['Clear.', { kind: 'conflict' }]] as const) {
-            expect(renderedCoachingOf('gemini_coaching_v1', well, step, ID)).toBeNull();
+            expect(renderedCoachingOf('gemini_coaching_v1', well, step, ID, 'live')).toBeNull();
         }
         expect(nextStepShownFor(NONE, null)).toBe(false);
     });

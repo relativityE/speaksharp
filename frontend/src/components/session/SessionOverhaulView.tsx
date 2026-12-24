@@ -38,9 +38,10 @@ import { FocusPointsRail } from './FocusPointsRail';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import type { ObjectiveCoverageDetection } from '@/stores/useSessionStore';
 import { useFocusNudge } from '@/hooks/useFocusNudge';
+import { useLiveFocusMeaning, useMeaningReady } from '@/hooks/useLiveFocusMeaning';
 import { FocusDeliveryStrip } from './FocusDeliveryStrip';
 import { fillerCountClaimable, fillerEvidenceKind, type FillerEvidenceKind } from '@/contracts/fillerEvidence';
-import { applyFinalizedCoverageAuthority, deriveFocusCoverage, latchDetectionCoverage, markCoveredTokens, mergeDetectionLatch, type FocusCoverage, type FocusCoverageRow } from '@/utils/focusCoverage';
+import { applyFinalizedCoverageAuthority, deriveFocusCoverage, latchDetectionCoverage, markCoveredTokens, mergeDetectionLatch, summarizeVerifiedFocus, type FocusCoverage, type FocusCoverageRow } from '@/utils/focusCoverage';
 import type { PracticeFocus } from '@/constants/practiceFocus';
 import { tokensFromTranscript, waveformFromLevels } from '@/utils/transcriptTokens';
 import { liveTipFromMetrics, type TwoTakeaways } from '@/utils/liveCoaching';
@@ -67,6 +68,11 @@ const REVIEW_RECEIPT_UNBOUND_SETTLE_MS = 2_000;
 const WAVEFORM_SOURCE_LEVELS = 480;
 
 /** Meaning-based detection (on by default behind `config/focusMeaningMatcher.ts`): its own chunk, loaded only when shown. */
+/** #12: shown under the live points while keywords stand in for the meaning model. */
+const LIVE_KEYWORD_NOTE = 'Keyword-based for now: meaning-based detection isn’t ready.';
+/** The model is ready and has not judged any words yet, so no point has a result and none is keyword-based. */
+const LIVE_READY_NOTE = 'Points are checked by meaning as you speak.';
+
 const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
 
 /**
@@ -89,6 +95,8 @@ const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
  */
 export interface SessionOverhaulViewProps {
     practiceTarget?: RepeatPracticeTargetView;
+    /** Focus Points: the last review's on-device suggestion, for the one recording Practice again started. */
+    practiceCue?: string | null;
     authUserId: string | null;
     /** PO 2026-12-23 (#8, A6): the take's pace authority, resolved by the parent (`resolveReviewPace`). `saved`
      *  = the owned snapshot or the same-take/owner persisted row; `unavailable` = confirmed save with neither; `live`
@@ -236,6 +244,7 @@ const gateBlocksStartFor = (
 
 export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     practiceTarget,
+    practiceCue = null,
     authUserId,
     reviewPace = LIVE_PACE,
     reviewTotals = LIVE_TOTALS,
@@ -886,6 +895,26 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
             transcriptHighlightQuotes = transcriptOnly.coveredQuotes;
         }
     }
+    // #12: what the meaning model has judged so far replaces the keyword rows, so the marks, count, pace and highlights all come
+    // from one result. Until it has judged anything, the keyword rows stand and are labelled as keyword-based.
+    const liveMeaning = useLiveFocusMeaning({
+        recording: isObjective && sessionState === 'during', points: effObjectivePoints ?? [], transcript: transcriptContent,
+        elapsedSeconds: elapsedTime, detectionTexts,
+    });
+    const meaningReady = useMeaningReady(isObjective && sessionState === 'during');
+    const liveByMeaning = sessionState === 'during' && coverage !== null && liveMeaning?.length === coverage.rows.length;
+    if (liveByMeaning && coverage && liveMeaning) {
+        const rows = liveMeaning;
+        const next = rows.findIndex((row) => !row.covered);
+        const coveredQuotes = rows.map((row) => row.quote).filter((quote): quote is string => Boolean(quote));
+        coverage = {
+            rows, total: rows.length, coveredCount: rows.filter((row) => row.covered).length,
+            ...summarizeVerifiedFocus(rows), nextIndex: next === -1 ? null : next, coveredQuotes,
+        };
+        transcriptHighlightQuotes = coveredQuotes;
+    }
+    /** Fully covered points for the pace reading: a number only when the model judged every point, otherwise unknown. */
+    const paceCoveredCount = coverage?.verifiedDetected == null ? null : coverage.verifiedCovered ?? 0;
     const pendingObjectiveRows: FocusCoverageRow[] = (effObjectivePoints ?? []).map((label) => ({
         label,
         status: 'missing',
@@ -946,7 +975,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         coveredCount: coverage?.coveredCount ?? 0,
         totalPoints: coverage?.total ?? 0,
         guideSecPerPoint,
-        nextPointNumber: coverage && coverage.nextIndex != null ? coverage.nextIndex + 1 : null,
+        // Never tell someone to bring in a point on keyword evidence alone: they may have just made it in other words.
+        nextPointNumber: paceCoveredCount !== null && coverage?.nextIndex != null ? coverage.nextIndex + 1 : null,
     });
     // §2 Slot C — Coverage & pace, in the fixed Slot C across all three states (#1255). before is guide-only
     // (`0/N points covered` + the configured guide, no measured pace); during carries the live nudge; after
@@ -955,7 +985,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         ? <CoveragePace covered={0} total={coverage.total} elapsedSec={0} guideSecPerPoint={guideSecPerPoint} sessionState="before" onEditPace={onEditPoints} />
         : undefined;
     const objectiveDuringSlotC = coverage
-        ? <CoveragePace covered={coverage.coveredCount} total={coverage.total} elapsedSec={elapsedTime} guideSecPerPoint={guideSecPerPoint} sessionState="during" />
+        ? <CoveragePace covered={coverage.coveredCount} verifiedCovered={paceCoveredCount} total={coverage.total} elapsedSec={elapsedTime} guideSecPerPoint={guideSecPerPoint} sessionState="during" />
         : undefined;
     // #1258 (Codex P2 r4111548230): a Focus check that has ENDED without results (`objectiveCoverageFailed`) is terminal
     // whether or not the saved transcript can be read — it must never promise that coverage will appear later.
@@ -1024,7 +1054,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         && objectiveCoverage === null
         && !objectiveCoverageFailed;
     const objectiveAfterSlotC = coverage
-        ? <CoveragePace covered={coverage.coveredCount} total={coverage.total} elapsedSec={reviewSeconds} guideSecPerPoint={guideSecPerPoint} sessionState="after" />
+        ? <CoveragePace covered={coverage.coveredCount} verifiedCovered={paceCoveredCount} total={coverage.total} elapsedSec={reviewSeconds} guideSecPerPoint={guideSecPerPoint} sessionState="after" />
         : isObjective && coverageMayBecomeAvailable
             ? <section data-testid="coverage-awaiting-transcript" role="status" className="rounded-2xl border border-[hsl(var(--border-strong))] bg-card p-5 text-[14px] font-semibold text-neutral-secondary">Coverage will appear when your transcript is available.</section>
             : coverageStillChecking
@@ -1042,7 +1072,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         ? <><FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="before" onEdit={onEditPoints} />{meaningOptIn}</>
         : undefined;
     const objectiveDuringSlotD = coverage
-        ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="during" nextIndex={coverage.nextIndex} />
+        ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="during" nextIndex={coverage.nextIndex}
+            detection={liveByMeaning ? { engine: 'nli' } : meaningReady ? { engine: 'nli', unavailableReason: LIVE_READY_NOTE } : { engine: 'keyword', fallback: isFocusMeaningMatcherEnabled(), unavailableReason: LIVE_KEYWORD_NOTE }} />
         : undefined;
     const objectiveAfterSlotD = coverage
         ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="after" onRetry={chooseRetryPoints} onNewSet={onNewSet ? chooseNewSet : undefined}
@@ -1136,6 +1167,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         return (
             <SessionDuringState
                 practiceTarget={practiceTarget}
+                practiceCue={practiceCue}
                 recorder={{ elapsedSeconds: elapsedTime, amplitudes, recordedCount, onStop: onStartStop }}
                 transcript={{
                     tokens: isObjective ? fpDuringTokens : duringTokens,

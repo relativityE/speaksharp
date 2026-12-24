@@ -118,6 +118,13 @@ export type FieldRule =
 
 const enumOf = (values: readonly string[]): FieldRule => ({ kind: 'enum', values });
 
+/** #14 — the meaning model's own failure codes (meaningWorkerProtocol / MeaningMatcher). Closed: error text never leaves. */
+export const MEANING_SETUP_FAILURES = Object.freeze([
+    'MEANING_CONSENT_NOT_PERSISTED', 'MEANING_MODEL_CACHE_UNAVAILABLE', 'MEANING_MODEL_DOWNLOAD_FAILED',
+    'MEANING_MODEL_INTEGRITY_FAILED', 'MEANING_MODEL_LABELS_MISSING', 'MEANING_MODEL_LOAD_FAILED',
+    'MEANING_MODEL_UNPINNED_REQUEST', 'MEANING_WORKER_ERROR', 'MEANING_WORKER_PROTOCOL', 'OTHER',
+] as const);
+
 /** #1593 — the coaching request lifecycle's closed vocabularies (practiceLoopTelemetry's producer types mirror them). */
 export const COACHING_LIFECYCLE_STAGES = Object.freeze([
     // `response_received` only when a response actually arrived (an HTTP error response counts); `transport_failed` when
@@ -444,6 +451,20 @@ export const EVENT_SCHEMAS = Object.freeze({
         keyword_count: { kind: 'int', min: 0, max: 1_000 } as FieldRule,
         verdict: enumOf(['covered', 'partial', 'missing']),
         latched: { kind: 'bool' } as FieldRule,
+    },
+    /** #14 — each time the Focus Points meaning model is loaded: when it started, from where, and how it ended. */
+    focus_meaning_setup: {
+        setup_stage: enumOf(['started', 'ready', 'not_cached', 'failed']),
+        setup_source: enumOf(['cache', 'download']),
+        failure_code: enumOf(MEANING_SETUP_FAILURES),
+        elapsed_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+    },
+    /** #14 — what decided the take's SAVED points, why if it was not the meaning model, and every point's result in order. */
+    focus_points_decided: {
+        decided_by: enumOf(['meaning', 'keyword', 'none']),
+        fallback_reason: enumOf(['none', 'feature_off', 'not_ready', 'timeout', 'error', 'no_result', 'no_words', 'unknown']),
+        points_decided: { kind: 'int', min: 0, max: 100 } as FieldRule,
+        point_verdicts: { kind: 'enum[]', values: ['covered', 'partial', 'missing'], maxLength: 100 } as FieldRule,
     },
 
     /**

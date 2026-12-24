@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, cleanup, waitFor } from '../../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { POINTS_NOT_CREDITED } from '@/services/review/focusMeaningReview';
 import AISuggestions from '@/components/session/AISuggestions';
 import { deriveReviewState } from '@/components/session/reviewState';
 import { OnDeviceCountsContext } from '@/components/session/onDeviceCounts';
@@ -158,7 +159,9 @@ describe('AISuggestions Integration', () => {
                     version: 'gemini_coaching_focus_v1', what_worked: 'Clear opening on the problem.', what_to_try_next: 'Signpost the second point.',
                 } }, error: null });
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-pending" product="focus_points" retryBackoffMs={10} />);
-            expect(await screen.findByText('Clear opening on the problem.')).toBeInTheDocument();
+            // No finished meaning check here, so the review renders without the coach's sentence about the points (#16).
+            expect(await screen.findByText(POINTS_NOT_CREDITED)).toBeInTheDocument();
+            expect(screen.queryByText('Clear opening on the problem.')).not.toBeInTheDocument();
             expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(3);
             expect(trackPracticeLoopReviewFailed).not.toHaveBeenCalled();
             expect(screen.queryByTestId('ai-suggestions-retry')).not.toBeInTheDocument();
@@ -749,7 +752,9 @@ describe('AISuggestions Integration', () => {
             });
             render(<AISuggestions transcript="Hello world" sessionId="session-focus" product="focus_points" />);
 
-            await waitFor(() => expect(screen.getByText('Named the price first.')).toBeInTheDocument());
+            // No finished meaning check here, so the review renders without the coach's sentence about the points (#16).
+            await waitFor(() => expect(screen.getByText(POINTS_NOT_CREDITED)).toBeInTheDocument());
+            expect(screen.queryByText('Named the price first.')).not.toBeInTheDocument();
             expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledWith('get-ai-suggestions', {
                 signal: expect.any(AbortSignal), // #1593: route exit aborts the wait; not body content
                 body: expect.objectContaining({
@@ -1385,6 +1390,7 @@ describe('#1422 P1 — the Open Mic review receipt belongs to the rendered revie
         render(<AISuggestions transcript="hello" sessionId={`session-mismatch-${product}`} product={product} retryBackoffMs={1} />);
         expect(await screen.findByText(ambiguousCopy)).toBeInTheDocument();
         expect(screen.queryByText('Clear opening.')).not.toBeInTheDocument();
+        expect(screen.queryByText(POINTS_NOT_CREDITED)).not.toBeInTheDocument();
         expect(receipts().filter((r) => r?.review_surface === 'coaching_verdict' && r?.phase === 'rendered')).toEqual([]);
     });
 
@@ -1394,7 +1400,8 @@ describe('#1422 P1 — the Open Mic review receipt belongs to the rendered revie
     ] as const)('#1538 CONTROL: a %s take given a %s pair renders and emits its receipt', async (product, version) => {
         mockSupabaseClient.functions.invoke.mockResolvedValue({ data: { suggestions: { ...VALID, version } }, error: null });
         render(<AISuggestions transcript="hello" sessionId={`session-match-${product}`} product={product} />);
-        await waitFor(() => expect(screen.getByText('Clear opening.')).toBeInTheDocument());
+        const shown = product === 'focus_points' ? POINTS_NOT_CREDITED : 'Clear opening.';
+        await waitFor(() => expect(screen.getByText(shown)).toBeInTheDocument());
         revealReview();
         expect(receipts().filter((r) => r?.review_surface === 'coaching_verdict' && r?.phase === 'rendered')).toHaveLength(1);
     });

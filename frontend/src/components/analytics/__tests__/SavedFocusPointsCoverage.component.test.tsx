@@ -5,7 +5,8 @@ import type { SavedFocusPointsCoverage as Coverage } from '@/services/objective/
 
 const load = vi.fn<(id: string) => Promise<Coverage>>();
 const readProduct = vi.fn<(id: string) => Promise<'open_mic' | 'focus_points' | 'unknown' | 'error'>>();
-vi.mock('@/services/objective/savedFocusPointsCoverage', () => ({
+vi.mock('@/services/objective/savedFocusPointsCoverage', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/services/objective/savedFocusPointsCoverage')>(),
     loadSavedFocusPointsCoverage: (id: string) => load(id),
     readSavedSessionProduct: (id: string) => readProduct(id),
 }));
@@ -19,9 +20,9 @@ describe('SavedFocusPointsCoverage (Analytics session detail)', () => {
         load.mockResolvedValue({
             kind: 'coverage', detected: 2, total: 3, brief: null,
             points: [
-                { label: 'Budget and launch', status: 'detected', detectedAtSeconds: 9, partial: true },
-                { label: 'Shared board', status: 'detected', detectedAtSeconds: 74, partial: false },
-                { label: 'Pilot', status: 'not_detected', detectedAtSeconds: null, partial: false },
+                { label: 'Budget and launch', status: 'detected', detectedAtSeconds: 9, partial: true, meaningVerified: true },
+                { label: 'Shared board', status: 'detected', detectedAtSeconds: 74, partial: false, meaningVerified: true },
+                { label: 'Pilot', status: 'not_detected', detectedAtSeconds: null, partial: false, meaningVerified: true },
             ],
         });
         render(<SavedFocusPointsCoverage sessionId="s1" />);
@@ -39,10 +40,10 @@ describe('SavedFocusPointsCoverage (Analytics session detail)', () => {
         load.mockResolvedValue({
             kind: 'coverage', detected: 2, total: 4, brief: null,
             points: [
-                { label: 'Updates get lost', status: 'detected', detectedAtSeconds: 5, partial: false },
-                { label: 'Shared board', status: 'detected', detectedAtSeconds: 74, partial: false },
-                { label: 'Pilot', status: 'not_detected', detectedAtSeconds: null, partial: false },
-                { label: 'Measure', status: 'unavailable', detectedAtSeconds: null, partial: false },
+                { label: 'Updates get lost', status: 'detected', detectedAtSeconds: 5, partial: false, meaningVerified: true },
+                { label: 'Shared board', status: 'detected', detectedAtSeconds: 74, partial: false, meaningVerified: true },
+                { label: 'Pilot', status: 'not_detected', detectedAtSeconds: null, partial: false, meaningVerified: true },
+                { label: 'Measure', status: 'not_detected', detectedAtSeconds: null, partial: false, meaningVerified: true },
             ],
         });
         render(<SavedFocusPointsCoverage sessionId="s1" />);
@@ -57,14 +58,32 @@ describe('SavedFocusPointsCoverage (Analytics session detail)', () => {
         expect(screen.getByTestId('focus-point-2-not-detected')).toHaveTextContent(/^We couldn’t detect this point in the transcript\.$/);
         // G20: the limitation is stated once, below the list; no row repeats it.
         expect(screen.getAllByTestId('saved-focus-points-note')).toHaveLength(1);
-        expect(screen.queryAllByText(/different words|covered it differently/i)).toHaveLength(1);
+        expect(screen.queryAllByText(/different words/i)).toHaveLength(1);
         const list = screen.getByTestId('focus-point-0').closest('ol')!;
         expect(list).not.toContainElement(screen.getByTestId('saved-focus-points-note'));
         expect(list.compareDocumentPosition(screen.getByTestId('saved-focus-points-note')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(screen.getByTestId('focus-point-3')).toHaveAttribute('data-status', 'pending');
-        expect(screen.getByTestId('focus-point-3')).toHaveTextContent('Not evaluated');
+        expect(screen.getByTestId('focus-point-3')).toHaveAttribute('data-status', 'missing');
+        expect(screen.getByTestId('focus-point-3')).toHaveTextContent('Not detected');
         // No point is shown as detected unless it was saved as detected.
         expect(screen.getAllByText(/^Detected/)).toHaveLength(2);
+    });
+
+    it('CASUALTY #18: unknown saved detected, partial and missed results remain neutral, never red or green', async () => {
+        load.mockResolvedValue({ kind: 'coverage', detected: 2, total: 3, brief: null, points: [
+            { label: 'a', status: 'detected', detectedAtSeconds: 12, partial: false },
+            { label: 'b', status: 'detected', detectedAtSeconds: 8, partial: true, meaningVerified: false },
+            { label: 'c', status: 'not_detected', detectedAtSeconds: null, meaningVerified: false },
+        ] });
+        render(<SavedFocusPointsCoverage sessionId="s1" />);
+        await waitFor(() => expect(screen.getByTestId('saved-focus-points')).toBeInTheDocument());
+        expect(screen.getByTestId('saved-coverage-total')).toHaveTextContent('Meaning unverified');
+        for (let i = 0; i < 3; i++) {
+            expect(screen.getByTestId(`focus-point-${i}`)).toHaveAttribute('data-status', 'unverified');
+            expect(screen.getByTestId(`focus-point-${i}-verdict`)).toHaveTextContent(/^Meaning unverified$/);
+            expect(screen.getByTestId(`focus-point-${i}-verdict`)).not.toHaveClass('text-status','text-state-error');
+        }
+        expect(screen.queryByTestId('focus-point-2-not-detected')).not.toBeInTheDocument();
+        expect(screen.queryByText('2/3 points detected')).not.toBeInTheDocument();
     });
 
     it('renders nothing for an Open Mic session', async () => {
@@ -112,12 +131,12 @@ describe('SavedFocusPointsCoverage colours match the live rail (#1258 RWT)', () 
         expect(readProduct).not.toHaveBeenCalled();
     });
 
-    it('green Detected, red Not detected, grey Not evaluated', async () => {
+    it('green Detected and red Not detected only with verified provenance; unverified grey', async () => {
         load.mockResolvedValue({
             kind: 'coverage', detected: 1, total: 3, brief: null,
             points: [
-                { label: 'a', status: 'detected', detectedAtSeconds: 5, partial: false },
-                { label: 'b', status: 'not_detected', detectedAtSeconds: null, partial: false },
+                { label: 'a', status: 'detected', detectedAtSeconds: 5, partial: false, meaningVerified: true },
+                { label: 'b', status: 'not_detected', detectedAtSeconds: null, partial: false, meaningVerified: true },
                 { label: 'c', status: 'unavailable', detectedAtSeconds: null, partial: false },
             ],
         });

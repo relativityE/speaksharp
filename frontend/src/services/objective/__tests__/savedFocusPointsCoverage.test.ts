@@ -23,7 +23,7 @@ function builder(table: string) {
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ from: (table: string) => builder(table) }) }));
 vi.mock('@/lib/logger', () => ({ default: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() } }));
 
-const { loadSavedFocusPointsCoverage, readSavedSessionProduct } = await import('../savedFocusPointsCoverage');
+const { loadSavedFocusPointsCoverage, readSavedSessionProduct, summarizeSavedMeaning } = await import('../savedFocusPointsCoverage');
 
 const POINTS = [
     { id: 'p1', label: 'Updates get lost across scattered tools.', sort_order: 0 },
@@ -55,11 +55,12 @@ describe('loadSavedFocusPointsCoverage', () => {
             kind: 'coverage',
             detected: 2,
             total: 4,
+            verifiedDetected: null, verifiedCovered: null,
             points: [
-                { label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial: false },
-                { label: POINTS[1].label, status: 'detected', detectedAtSeconds: 14, partial: false },
-                { label: POINTS[2].label, status: 'not_detected', detectedAtSeconds: null, partial: false },
-                { label: POINTS[3].label, status: 'unavailable', detectedAtSeconds: null, partial: false },
+                { label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial: false, meaningVerified: false },
+                { label: POINTS[1].label, status: 'detected', detectedAtSeconds: 14, partial: false, meaningVerified: false },
+                { label: POINTS[2].label, status: 'not_detected', detectedAtSeconds: null, partial: false, meaningVerified: false },
+                { label: POINTS[3].label, status: 'unavailable', detectedAtSeconds: null, partial: false, meaningVerified: false },
             ],
             // The saved set, so "Practice this again" rebinds exactly these points.
             brief: { briefId: 'b1', projectId: 'proj1', topic: 'A better weekly team handoff' },
@@ -92,6 +93,16 @@ describe('loadSavedFocusPointsCoverage', () => {
         }
     });
 
+    it('CASUALTY #18: saved raw verdicts without an actual engine carrier do not establish semantic meaning', async () => {
+        const result = await loadSavedFocusPointsCoverage('s1');
+        expect(result.kind).toBe('coverage');
+        if (result.kind !== 'coverage') throw new Error('fixture');
+        expect(result.points.map(p => p.meaningVerified)).toEqual([false, false, false, false]);
+        expect(result.verifiedDetected).toBeNull();
+        expect(result.verifiedCovered).toBeNull();
+        expect(result.detected).toBe(2); // retained raw historical matcher evidence, not a user-visible semantic claim
+    });
+
     it('reads the objective session for exactly this saved take, newest first', async () => {
         await loadSavedFocusPointsCoverage('s1');
         expect(calls).toContainEqual({ table: 'objective_session', op: 'eq', args: ['source_session_id', 's1'] });
@@ -103,7 +114,7 @@ describe('loadSavedFocusPointsCoverage', () => {
     it('never shows an unknown verdict as detected', async () => {
         tables.objective_evidence = { data: [{ brief_point_id: 'p1', verdict: 'maybe', detected_at_seconds: 3 }], error: null };
         const result = await loadSavedFocusPointsCoverage('s1');
-        expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'unavailable', detectedAtSeconds: null, partial: false });
+        expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'unavailable', detectedAtSeconds: null, partial: false, meaningVerified: false });
         expect(result.kind === 'coverage' && result.detected).toBe(0);
     });
 
@@ -130,7 +141,7 @@ describe('loadSavedFocusPointsCoverage', () => {
         try {
             const result = await loadSavedFocusPointsCoverage('s1');
             expect(result.kind).toBe('coverage');
-            expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial: false });
+            expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial: false, meaningVerified: false });
             expect(calls.filter((c) => c.table === 'objective_evidence' && c.op === 'select').map((c) => c.args[0]))
                 .toEqual(['brief_point_id, verdict, detected_at_seconds, coverage', 'brief_point_id, verdict, detected_at_seconds']);
         } finally { delete (tables as Record<string, unknown>).objective_evidence; }
@@ -175,5 +186,20 @@ describe('readSavedSessionProduct', () => {
         tables.sessions = result as { data: unknown; error: unknown };
         expect(await readSavedSessionProduct('s1')).toBe(expected);
         expect(calls.filter((c) => c.table === 'sessions').map((c) => [c.op, c.args[0]])).toEqual([['select', 'product'], ['eq', 'id']]);
+    });
+});
+
+
+describe('summarizeSavedMeaning', () => {
+    it('only accepts explicit verified point results; missing proof and partial coverage cannot create a denominator', () => {
+        const full = { label: 'a', status: 'detected' as const, detectedAtSeconds: 4, meaningVerified: true };
+        const partial = { ...full, label: 'b', partial: true };
+        const miss = { label: 'c', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true };
+        expect(summarizeSavedMeaning([full, partial, miss])).toEqual({ verifiedDetected: 2, verifiedCovered: 1 });
+        expect(summarizeSavedMeaning([partial, miss])).toEqual({ verifiedDetected: 1, verifiedCovered: null });
+        expect(summarizeSavedMeaning([miss])).toEqual({ verifiedDetected: 0, verifiedCovered: null });
+        expect(summarizeSavedMeaning([full, { ...partial, meaningVerified: false }])).toEqual({ verifiedDetected: null, verifiedCovered: 1 });
+        expect(summarizeSavedMeaning([{ ...full, meaningVerified: undefined }])).toEqual({ verifiedDetected: null, verifiedCovered: null });
+        expect(summarizeSavedMeaning([{ ...full, status: 'unavailable' }])).toEqual({ verifiedDetected: null, verifiedCovered: null });
     });
 });

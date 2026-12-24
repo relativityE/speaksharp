@@ -7,7 +7,7 @@ const focus = ['sign-in', 'Focus presentation contract', 'Practice again keeps t
 // J3.a speaks every point, so its repeat has no target: it proves no comparison exists. J3.b has a target and must compare.
 const suites = [
     ['focus-points-session', [...focus, 'no repeat comparison is shown or stored without a target']],
-    ['focus-points-partial', [...focus, 'repeat result names the measured metric']],
+    ['focus-points-partial', [...focus, 'no repeat comparison is shown or stored without a target']],
     ['feedback-association-boundaries-no-session', ['zero residue']],
 ] as const;
 

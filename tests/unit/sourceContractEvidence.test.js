@@ -763,7 +763,7 @@ test('#1811 browser drivers select source-only contracts, detect verdict and bin
     ['tests/live/rwt-feedback-association-boundaries.live.spec.ts','if (!fence.writable) {','if (false) {'],
     ['tests/live/rwt-pending-start-navigation.live.spec.ts','recovered.status',"'PASS'"],
     ['tests/live/rwt-save-retry-recovery.live.spec.ts','attemptsVerdict.status',"'PASS'"],
-    ['tests/live/helpers/rwtFocusPointsJourney.ts','expectedAttemptId: boundAttemptId','expectedAttemptId: null'],
+    ['tests/live/helpers/rwtFocusPointsJourney.ts','NO_COMPARISON_ROW, verdict.verdict',"NO_COMPARISON_ROW, 'PASS'"],
     ['tests/live/helpers/rwtAdverseJourney.ts','rows: read.rows','rows: []'],
   ];
   for(const [file,from,to] of cases) {

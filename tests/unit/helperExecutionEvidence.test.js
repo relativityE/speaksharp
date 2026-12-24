@@ -45,7 +45,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtFocusNextMarker.ts','tests/unit/rwtFocusNextMarker.test.ts',["expectedNextMarker","nextPointMarkedVerdict","sampleFocusRail"]],
   ['tests/live/helpers/rwtFocusOpenMicIsolation.ts','tests/unit/rwtFocusOpenMicIsolation.test.ts',["openMicIsolationVerdict"]],
   ['tests/live/helpers/rwtFocusPresentation.ts','tests/unit/rwtFocusPresentation.test.ts',["focusPresentationRow","focusSignInRow"]],
-  ['tests/live/helpers/rwtFocusSameTarget.ts','tests/unit/rwtFocusSameTarget.test.ts',["instructionHash","focusSetHash","pointHash","decidingRead","displayedTargetMatches","focusSameTargetVerdict","readTargetInPage"]],
+  ['tests/live/helpers/rwtFocusSameTarget.ts','tests/unit/rwtFocusSameTarget.test.ts',["pointHash","focusSameTargetVerdict","readTargetInPage","readReviewStepInPage","readDeviceCheckInPage","readCueInPage"]],
   ['tests/live/helpers/rwtFocusSaveIsolation.ts','tests/unit/rwtFocusSaveIsolation.test.ts',["focusDesignedSaves","focusCapturedTakes"]],
   ['tests/live/helpers/rwtFocusTakesDiffer.ts','tests/unit/rwtFocusTakesDiffer.test.ts',["focusTakesDifferRow"]],
   ['tests/live/helpers/rwtLeaveDestinationReady.ts','tests/unit/rwtLeaveDestinationReady.test.ts',["onFocusDestination","leaveDestinationReady","waitForLeaveDestinationReady"]],

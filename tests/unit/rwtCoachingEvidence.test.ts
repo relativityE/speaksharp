@@ -1,3 +1,4 @@
+import { POINTS_NOT_CREDITED } from '../../frontend/src/services/review/focusMeaningReview';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -25,7 +26,7 @@ const phrase = {
   what_to_try_next: 'Pause after your headline so listeners can absorb the main idea.',
 };
 /** This fixture's take saved no pace cue, so its one next step is the "no measured next step" sentence. */
-const shownPhrase = () => ({ version: phrase.version, what_worked: phrase.what_worked, next_step: { kind: 'no_measured_step' as const } });
+const shownPhrase = () => ({ version: phrase.version, what_worked: phrase.what_worked, next_step: { kind: 'no_measured_step' as const }, view: 'live' as const });
 const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
 const fastStep = (sessionId: string) => ({ kind: 'saved_action' as const, sessionId, actionKind: 'pace', source: 'app' as const, title: 'Slow toward 150 words per minute.', measure: 'This take: 172 words per minute.' });
 const attachPromptGenerationReceipt = (value: RwtCoachingTakeEvidence): RwtCoachingTakeEvidence => {
@@ -131,11 +132,46 @@ const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_t
   value.authorityReceipt.receipt_suggestion_sha256 = digest;
   value.authorityReceipt.current_suggestion_sha256 = digest;
   value.renderedSuggestions.version = 'gemini_coaching_focus_v1';
-  // Its saved points: the first detected, the second not.
+  // Shown right after the take: its meaning check found the first point and missed the second. The coach's sentence speaks of
+  // "a clear point", so "What went well" comes from the results.
+  value.renderedSuggestions.what_worked = 'You made “Customer impact”.';
   value.renderedSuggestions.next_step = { kind: 'saved_action', sessionId: value.sessionId, actionKind: 'focus_coverage', source: 'app',
-    title: 'Cover point 2 next run.', measure: 'This take: 1 of 2 points detected.' };
+    title: 'Make this point next run: “Support capacity”.', measure: 'This take: 1 of 2 points detected.' };
   return attachPromptGenerationReceipt(value);
 };
+
+describe('Focus Points: what the review must show right after the take, and when the same take is reopened (item 7)', () => {
+  const verdict = (edit: (value: RwtCoachingTakeEvidence) => void) => {
+    const value = focusTake('41');
+    edit(value);
+    return coachingTakeContractVerdict(value, 'a'.repeat(40)).verdict;
+  };
+  const setWell = (value: RwtCoachingTakeEvidence, saved: string, shown = saved) => {
+    value.authorityReceipt.ai_suggestions.what_worked = saved;
+    value.authorityReceipt.receipt_suggestion_sha256 = value.authorityReceipt.current_suggestion_sha256 = canonicalSuggestionSha256(value.authorityReceipt.ai_suggestions);
+    value.renderedSuggestions.what_worked = shown;
+  };
+  it('right after the take: the missed point by name; reopened: no step', () => {
+    expect(verdict(() => {})).toBe('PASS');
+    expect(verdict((v) => { v.renderedSuggestions = { ...v.renderedSuggestions, view: 'saved', next_step: { kind: 'no_measured_step' }, what_worked: POINTS_NOT_CREDITED }; })).toBe('PASS');
+    const plain = 'You kept a steady pace.';
+    expect(verdict((v) => setWell(v, plain)), 'with a point missed, no coach sentence is shown: any of them could paraphrase it').toBe('FAIL');
+    expect(verdict((v) => setWell(v, plain, 'You made “Customer impact”.'))).toBe('PASS');
+  });
+  it('a coach sentence that credits the missed point is replaced by the results', () => {
+    const praise = 'You explained support capacity clearly.';
+    expect(verdict((v) => setWell(v, praise, 'You made “Customer impact”.'))).toBe('PASS');
+    expect(verdict((v) => setWell(v, praise)), 'the contradiction itself').toBe('FAIL');
+  });
+  it.each<[string, (v: RwtCoachingTakeEvidence) => void]>([
+    ['no step right after the take', (v) => { v.renderedSuggestions.next_step = { kind: 'no_measured_step' }; }],
+    ['only keywords were checked', (v) => { v.renderedSuggestions.next_step = { kind: 'keywords_only' }; }],
+    ['every point claimed found', (v) => { v.renderedSuggestions.next_step = { kind: 'all_points_found' }; }],
+    ['a named step on the reopened take', (v) => { v.renderedSuggestions.view = 'saved'; v.renderedSuggestions.what_worked = POINTS_NOT_CREDITED; }],
+    ['the coach\'s sentence on the reopened take', (v) => { v.renderedSuggestions = { ...v.renderedSuggestions, view: 'saved', next_step: { kind: 'no_measured_step' }, what_worked: v.authorityReceipt.ai_suggestions.what_worked }; }],
+    ['no view recorded', (v) => { delete (v.renderedSuggestions as Partial<RwtCoachingTakeEvidence['renderedSuggestions']>).view; }],
+  ])('NC: %s', (_label, edit) => expect(verdict(edit)).toBe('FAIL'));
+});
 
 describe('RWT restricted synthetic coaching evidence', () => {
   it('requires the exact measured inputs when the aligned contract is requested', () => {

@@ -251,7 +251,7 @@ export async function interruptedVisibleClaim(o: {
         return foreign ? out('HOLD', 'reopen-window-not-isolated') : out('FAIL', 'reopen-requested-coaching');
     }
     const shownNext = classifyShownNext(view.next);
-    const shownPair = renderedCoachingOf('gemini_coaching_v1', view.well, shownNext, id);
+    const shownPair = renderedCoachingOf('gemini_coaching_v1', view.well, shownNext, id, 'saved');
     if (c.kind === 'expired') {
         if (view.transcript !== 'expired') return view.transcript === 'available'
             ? out('HOLD', 'window-changed') : out('FAIL', 'expiry-not-presented');

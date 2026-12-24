@@ -7,8 +7,8 @@
  *   - otherwise (or on a cache miss) the pinned files are downloaded once, with truthful byte-level progress;
  *   - a failure says the points will be checked by keywords and offers a retry.
  *
- * The model runs only after Stop, on this device. The live checklist during recording stays keyword-based, and Stop keeps
- * the keyword verdict whenever the model is not ready yet.
+ * The model runs on this device, during the take and for the final check at Stop. While it is not ready the page says the
+ * points are keyword-based, and Stop keeps the keyword verdict, which credits no point.
  */
 import React, { useEffect } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
@@ -18,7 +18,7 @@ import { MEANING_MODEL_APPROX_MB } from '@/services/objective/meaning/meaningAss
 
 export const MEANING_PREPARING_COPY = 'Preparing meaning-based detection…';
 export const MEANING_READY_COPY = 'Meaning-based detection is ready';
-export const MEANING_ABOUT_COPY = `Checks your points by meaning after you stop, on this device (about ${MEANING_MODEL_APPROX_MB} MB, downloaded once).`;
+export const MEANING_ABOUT_COPY = `Checks your points by meaning as you speak, on this device (about ${MEANING_MODEL_APPROX_MB} MB, downloaded once).`;
 
 const FocusMeaningOptInControl: React.FC = () => {
     const status = useMeaningMatcherStatus();

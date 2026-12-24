@@ -22,7 +22,7 @@ const RELEASE = 'c'.repeat(40);
 const USER = '20000000-0000-4000-8000-000000000001';
 const pair = { version: 'gemini_coaching_v1' as const, what_worked: 'You opened with a clear point.', what_to_try_next: 'Pause before your example.' };
 /** The take saved no pace cue, so its one next step is the "no measured next step" sentence. */
-const shownPair = { version: pair.version, what_worked: pair.what_worked, next_step: { kind: 'no_measured_step' as const } };
+const shownPair = { version: pair.version, what_worked: pair.what_worked, next_step: { kind: 'no_measured_step' as const }, view: 'saved' as const };
 const saved: SavedPromptInputs = {
     transcript: 'Um, I opened with a clear point and supported it with an example.',
     metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },

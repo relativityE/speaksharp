@@ -28,10 +28,10 @@ const PAIR = { version: 'gemini_coaching_v1', what_worked: 'Synthetic worked.', 
 const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
 const BASELINE = { reasonCode: 'ESTABLISH_BASELINE', actionCode: 'RECORD_BASELINE', metric: 'none', value: 0, comparator: 'no_baseline', templateVersion: 'rec_v1' };
 const ON_TRACK = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
-const coverage = (statuses: Array<'detected' | 'not_detected' | 'unavailable'>): SavedFocusPointsCoverage => ({
+const coverage = (statuses: Array<'detected' | 'not_detected' | 'unavailable'>, meaningVerified = true): SavedFocusPointsCoverage => ({
     kind: 'coverage', detected: statuses.filter((x) => x === 'detected').length, total: statuses.length, evidenceRows: statuses.length,
     brief: { briefId: 'b', projectId: 'p', topic: 'Synthetic' },
-    points: statuses.map((status, i) => ({ label: `Point ${i + 1}`, status, detectedAtSeconds: status === 'detected' ? 3 : null })),
+    points: statuses.map((status, i) => ({ label: `Point ${i + 1}`, status, detectedAtSeconds: status === 'detected' ? 3 : null, meaningVerified })),
 });
 const saved = (over: Record<string, unknown> = {}) => ({
     data: { id: 's1', ai_suggestions: PAIR, transcript_state: 'available', next_action_signal: FAST, duration: 60, product: 'open_mic', ...over }, error: null,
@@ -56,10 +56,20 @@ describe('R3 #2176: the reopened take carries its one saved, measurable next act
 
     it('Focus Points: the missed points against the whole set, never the pace cue saved on the same row', async () => {
         row = saved({ product: 'focus_points' });
-        focus = coverage(['detected', 'not_detected', 'unavailable', 'not_detected']);
+        focus = coverage(['detected', 'not_detected', 'detected', 'not_detected']);
         const r = await loadSavedSessionReview('s1');
         expect(r.product).toBe('focus_points');
-        expect(r.nextAction).toEqual({ kind: 'focus_coverage', missedPoints: [2, 4], detected: 1, total: 4 });
+        expect(r.nextAction).toEqual({ kind: 'focus_coverage', detected: 2, total: 4, missed: [
+            { number: 2, label: 'Point 2', tip: 'Say it right after “Point 1”.' }, { number: 4, label: 'Point 4', tip: 'Say it before you close.' },
+        ] });
+    });
+
+    it('NC (PO 2026-12-23, item 7): saved results that do not say what decided them give no action, and neither does an unchecked point', async () => {
+        row = saved({ product: 'focus_points' });
+        focus = coverage(['detected', 'not_detected'], false);
+        expect((await loadSavedSessionReview('s1')).nextAction).toBeUndefined();
+        focus = coverage(['not_detected', 'unavailable']);
+        expect((await loadSavedSessionReview('s1')).nextAction).toBeUndefined();
     });
 
     it('Focus Points with every point detected, or results not saved: no action', async () => {

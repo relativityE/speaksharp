@@ -73,12 +73,14 @@ test.describe('RWT item 4 — Focus-aware coaching through the rendered review',
     // SETTLED: the persisted pair renders.
     const pair = page.getByTestId('ai-suggestions-pair');
     await expect(pair).toBeVisible({ timeout: 30_000 });
-    await expect(pair).toContainText(PAIR.what_worked);
-    // #2187 (Sam: "omit the independent AI action when a saved action exists"): this take left point 3 undetected, so its ONE
-    // next step is the saved Focus action naming that point, bound to this take, and the AI's own step is not shown.
-    const shown = await expectShownNextStep(page, pair, PAIR.what_to_try_next, await persistedSessionId(page), 'Focus take, point 3 missed');
-    expect(shown, 'a take with an undetected point shows its saved action, not the AI step').toBe('saved_action');
-    await expect(page.getByTestId('review-next-action-title')).toHaveText(/point 3/);
+    // PO 2026-12-23 (item 7d, #16): praise comes from the same point results as the next step. None was confirmed by meaning here, so
+    // the AI's own praise for a point is not shown and no point is credited.
+    await expect(pair).toContainText('Its points weren’t confirmed by meaning, so none are credited here.');
+    await expect(pair).not.toContainText(PAIR.what_worked);
+    // PO 2026-12-23 (items 7a and #40): only the on-device meaning model may call a point missed, and this build has none. So the
+    // take has no next step from its points, and the AI's own step is not shown in its place.
+    const shown = await expectShownNextStep(page, pair, PAIR.what_to_try_next, await persistedSessionId(page), 'Focus take, meaning unverified');
+    expect(shown, 'a take whose points were not checked by meaning names no point to work on').toBe('no_measured_step');
     await expect(page.getByTestId('ai-suggestions-retry'), 'no failure left behind').toHaveCount(0);
 
     // PO6175213749: disclose the authoritative saved Focus inputs and relevant measurements.

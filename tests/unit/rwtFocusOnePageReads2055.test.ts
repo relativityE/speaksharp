@@ -90,9 +90,8 @@ describe('#2055: the journey never opens a second page or a new document (struct
         expect(journey).toContain('readBoundReviewPairOnPage(page, repeatSessionId, journeyDoc, { loadMs: 15_000, pairMs: 15_000 })');
         expect(journey).toContain('const routed = await routeInJourneyDocument(tab, `/progress/${repeatSessionId}`, journeyDoc);');
         expect(journey).toContain('repeatCardId = routed ? await loadedReviewSessionId(tab) : null;');
-        expect(journey).toContain('if (!(await routeInJourneyDocument(tab, route, journeyDoc))) {');
-        expect(journey.match(/const tab = page; \/\/ #2055: the journey's one page/g)?.length).toBe(2);
-        expect(journey).toContain('const panelPage = page;');
+        expect(journey).toContain('if (!noComparisonPrerequisite(input) && await routeInJourneyDocument(page, route, journeyDoc)) {');
+        expect(journey.match(/const tab = page; \/\/ #2055: the journey's one page/g)?.length).toBe(1);
         expect(journey).not.toMatch(/(tab|page|panelPage)\.close\(/);
     });
     it('A → Repeat: the Practice-again detail opens in the same document (no goto before the Repeat press)', () => {
@@ -114,13 +113,13 @@ describe('#2055: the journey never opens a second page or a new document (struct
     it('B/Progress → next product step: a changed document stops the journey (HOLD) before the next product step', () => {
         const guard = journey.indexOf('if (journeyDoc && !page.isClosed() && !(await unchangedDocument(page, journeyDoc))) {');
         const next = journey.indexOf('// ── #1258 Focus-only: the product-switch take');
-        const numeric = journey.indexOf("await test.step('saved and displayed comparison numbers match'");
-        expect(guard).toBeGreaterThan(numeric);
+        const panel = journey.indexOf("await test.step('no repeat comparison is shown or stored without a target'");
+        expect(panel).toBeGreaterThan(-1);
+        expect(guard).toBeGreaterThan(panel);
         expect(next).toBeGreaterThan(guard);
         expect(journey.slice(guard, next)).toMatch(/receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]*throw new RwtJourneyStopped\(/);
-        // The numeric read is NOT RUN on a new document, never a read of a fresh load.
-        expect(journey).toContain("if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();");
-        expect(journey).toContain("const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });");
+        // A panel read from another document is never settled, so the row holds.
+        expect(journey).toContain('panelRead = panelFromReadings(first, second, await stillInJourneyDocumentOn(page, journeyDoc, route));');
     });
 });
 
@@ -328,13 +327,13 @@ describe('#2106 (Sam 0e933a05): every direct reader re-proves document AND route
         const readEnd = journey.indexOf("} finally { /* the journey's one page stays open */ }");
         expect(journey.indexOf('repeatReadHeld = await stillInJourneyDocumentOn(')).toBeGreaterThan(readEnd);
     });
-    it.each([['J3', journey, 'tab'], ['J1', spec, 'page']])('%s Progress metric: checked after the last read, HOLD before repeatMetricWordingVerdict', (_n, src, pg) => {
+    it.each([['J1', spec, 'page']])('%s Progress metric: checked after the last read, HOLD before repeatMetricWordingVerdict', (_n, src, pg) => {
         const gap = before(src, `if (!(await stillInJourneyDocumentOn(${pg}, journeyDoc, route))) {`, 'const verdict = repeatMetricWordingVerdict(');
         expect(gap).toMatch(/receipt\.row\(REPEAT_METRIC_ROW, 'HOLD'[\s\S]*?return;/);
         expect(gap).not.toMatch(/innerText|isVisible|count\(\)/);
         expect(src.indexOf(`if (!(await stillInJourneyDocumentOn(${pg}, journeyDoc, route))) {`)).toBeGreaterThan(src.indexOf('const readsStable = state'));
     });
-    it.each([['J3', journey, 'panelPage'], ['J1', spec, 'page']])('%s numeric: checked before AND after observeActive, NOT RUN otherwise, before the row', (_n, src, pg) => {
+    it.each([['J1', spec, 'page']])('%s numeric: checked before AND after observeActive, NOT RUN otherwise, before the row', (_n, src, pg) => {
         const step = src.slice(src.indexOf("await test.step('saved and displayed comparison numbers match'"));
         const observe = step.indexOf('result = await observeActive({');
         const check = `if (!(await stillInJourneyDocumentOn(${pg}, journeyDoc, panelRoute))) throw notRun();`;

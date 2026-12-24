@@ -417,6 +417,8 @@ const App: React.FC = () => {
 
         void stopBeforeDestroy.finally(() => {
           if (routeExitVersion !== routeExitVersionRef.current) return;
+          // #9: a ready engine no take has used is kept, so the next product does not load the speech model again.
+          if (speechRuntimeController.keepIdleEngineAcrossPages(sessionManager.getActiveService())) return;
           void sessionManager.destroySession();
         });
       });

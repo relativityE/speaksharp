@@ -16,6 +16,8 @@ export interface DisplayedRepeatTarget {
     isCurrent: () => boolean;
 }
 const unavailable = () => new Error('repeat-target-unavailable');
+/** The read worked and the take has no action to repeat (item 7: a saved Focus take's points are unverified). Retrying cannot change it. */
+class NoSavedAction extends Error {}
 export function isCurrentTargetOwner(ownerId: string, epoch: number): boolean {
     return currentOwnerId() === ownerId && authEpoch() === epoch;
 }
@@ -66,7 +68,7 @@ async function source(ownerId: string, sessionId: string, current: () => boolean
         if (coverage.kind !== 'coverage' || coverage.briefReadFailed || !coverage.brief) throw unavailable();
         action = focusNextAction(coverage.points);
     }
-    if (!action) throw unavailable();
+    if (!action) throw marker === 'open_mic' ? unavailable() : new NoSavedAction('repeat-target-unavailable');
     const product = marker ?? 'focus_points';
     const { instruction, instructionHash } = await savedActionInstruction(action);
     check();
@@ -112,7 +114,7 @@ export function useRepeatPracticeTarget(ownerId: string | null, selection: Focus
     // The reference coaches the one accepted repeat, never a later take while its metric advance retries.
     const resolutionBound = attempt?.resolutionSessionId !== undefined;
     const key = JSON.stringify([raw, ownerId, epoch, selection, signedOut]);
-    const [read, setRead] = useState<{ key: string; instruction: string | null; failed: boolean } | null>(null);
+    const [read, setRead] = useState<{ key: string; instruction: string | null; failed: boolean; none?: boolean } | null>(null);
     const [retryCount, setRetryCount] = useState(0);
     const retry = () => { setRead(null); setRetryCount(n => n + 1); };
     const identityMatches = Boolean(ownerId && !signedOut && isCurrentTargetOwner(ownerId, epoch));
@@ -124,13 +126,14 @@ export function useRepeatPracticeTarget(ownerId: string | null, selection: Focus
             if (!current()) return;
             const matches = reference.product === 'open_mic' ? selection === null : sameFocus(value.focus, selection);
             setRead({ key, instruction: matches ? value.instruction : null, failed: !matches });
-        }).catch(() => { if (current()) setRead({ key, instruction: null, failed: true }); });
+        }).catch((err: unknown) => { if (current()) setRead({ key, instruction: null, failed: true, none: err instanceof NoSavedAction }); });
         return () => { active = false; };
     }, [key, retryCount, ownerId, attempt, resolutionBound, reference, identityMatches, epoch, raw, selection]);
     if (!identityMatches || !attempt || resolutionBound || !reference) return { kind: 'none' };
     if (reference.version !== 1 || (reference.product === 'focus_points' && !validFocus(selection))
         || (reference.product === 'open_mic' && selection !== null)) return { kind: 'unavailable', retry, sourceSessionId: attempt.sourceSessionId };
     if (!read || read.key !== key) return { kind: 'pending', retry, sourceSessionId: attempt.sourceSessionId };
+    if (read.none) return { kind: 'none' };
     return read.failed || !read.instruction ? { kind: 'unavailable', retry, sourceSessionId: attempt.sourceSessionId }
         : { kind: 'ready', instruction: read.instruction };
 }

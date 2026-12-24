@@ -19,6 +19,7 @@
  * Constructing this class creates no worker and fetches nothing.
  */
 import logger from '@/lib/logger';
+import { emitMeaningSetup } from '@/services/telemetry/focusMeaningTelemetry';
 import type { TalkingPointCoverage, TranscriptSegment } from '@/services/rehearsal/outcomeScorecard';
 import { computeMeaningCoverage, type NliScores } from './meaningCoverage';
 import { MEANING_MODEL_ID, meaningModelResponsePins, meaningModelScope } from './meaningAssetPins';
@@ -123,6 +124,7 @@ export class MeaningMatcher {
             else recordMeaningConsent(terms, this.deps.now().toISOString(), this.deps.store);
         } catch (err) {
             this.setStatus({ kind: 'failed', code: 'MEANING_CONSENT_NOT_PERSISTED' });
+            emitMeaningSetup({ stage: 'failed', source: 'download', failureCode: 'MEANING_CONSENT_NOT_PERSISTED' });
             throw err;
         }
         return this.load('download');
@@ -142,6 +144,9 @@ export class MeaningMatcher {
     private load(mode: MeaningLoadMode): Promise<void> {
         const fromCache = mode === 'cache-only';
         this.setStatus({ kind: 'downloading', pct: 0, fromCache });
+        const source = fromCache ? 'cache' : 'download';
+        const startedAt = performance.now();
+        emitMeaningSetup({ stage: 'started', source });
         // Review of #2010: if creating the worker throws synchronously, this whole body (finally included) runs before
         // `run` exists. The token lets that finally clear the slot, so a later Retry starts a fresh load instead of
         // reusing the rejected promise forever.
@@ -175,11 +180,16 @@ export class MeaningMatcher {
                     });
                 });
                 this.setStatus({ kind: 'ready' });
+                emitMeaningSetup({ stage: 'ready', source, elapsedMs: performance.now() - startedAt });
             } catch (err) {
                 const code = err instanceof Error ? err.message : 'MEANING_WORKER_ERROR';
                 this.disposeWorker();
-                if (mode === 'cache-only' && code === MEANING_NOT_CACHED) this.setStatus({ kind: 'consented' });
-                else this.setStatus({ kind: 'failed', code });
+                const notCached = mode === 'cache-only' && code === MEANING_NOT_CACHED;
+                this.setStatus(notCached ? { kind: 'consented' } : { kind: 'failed', code });
+                emitMeaningSetup({
+                    stage: notCached ? 'not_cached' : 'failed', source, elapsedMs: performance.now() - startedAt,
+                    ...(notCached ? {} : { failureCode: code }),
+                });
                 logger.warn({ code, mode }, '[MeaningMatcher] model load did not complete');
                 throw err;
             } finally {
@@ -279,6 +289,32 @@ export class MeaningMatcher {
         } finally {
             cancelled = true;
             if (timer !== undefined) clearTimeout(timer);
+        }
+    }
+
+    /**
+     * #12: the same check during a recording. It asks one question at a time and stops asking once `cancelled()` is true, so at
+     * most one live question can be ahead of the saved check. It has no deadline and never retires the worker: a slow live pass
+     * must not cost the take its saved result. `known` keeps answers for the caller's take. Null when it could not finish.
+     */
+    async matchLive(
+        points: string[],
+        segments: TranscriptSegment[],
+        { known, cancelled }: { known: Map<string, NliScores>; cancelled: () => boolean },
+    ): Promise<TalkingPointCoverage[] | null> {
+        if (!this.isReady() || cancelled()) return null;
+        try {
+            return await computeMeaningCoverage(points, segments, async (premise, hypothesis) => {
+                if (cancelled()) throw new Error('MEANING_MATCH_CANCELLED');
+                const key = `${premise}\u0000${hypothesis}`;
+                const answered = known.get(key);
+                if (answered) return answered;
+                const scores = await this.ask(premise, hypothesis);
+                known.set(key, scores);
+                return scores;
+            });
+        } catch {
+            return null;
         }
     }
 }

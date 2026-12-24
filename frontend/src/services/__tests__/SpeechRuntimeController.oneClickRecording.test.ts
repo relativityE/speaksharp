@@ -27,6 +27,11 @@ const lastRetiredIntent = () => intentApi.lastRetiredIntent();
  * DOWNLOAD_REQUIRED, and `executeStrategy` throws TRANSCRIPTION_START_BLOCKED_STATE.
  */
 
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
@@ -243,6 +248,15 @@ describe('#1415 — one click, one recording', () => {
             // #1415 P1 — the ORIGINAL promise resolves, and only now. Before this it resolved as soon
             // as preparation began, so the caller pushed `session_started` with nothing recording.
             await expect(started).resolves.toBeUndefined();
+        });
+
+        it('a Practice again press keeps its identity through a cold download, and a plain click has none (item 7)', async () => {
+            const start = vi.spyOn(controller, 'startRecording');
+            const resumedWith = () => start.mock.calls.filter((call) => call[2] === true).map((call) => call[4]);
+            await Promise.all([controller.startRecording(POLICY as never, [], false, undefined, 'practice-again-9'), settle(60)]);
+            expect(trail).toContain('DOWNLOAD_REQUIRED');
+            expect(engine.startCalls).toBe(1);
+            expect(resumedWith()).toEqual(['practice-again-9']);
         });
 
         it('a DUPLICATE readiness signal does not produce a second recording', async () => {

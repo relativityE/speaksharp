@@ -378,7 +378,7 @@ export const useSessionLifecycle = ({
         userWords: userFillerWords, // accepted for compat; live filler count is canonical (no recount source-routing)
     });
 
-    const handleStartStop = useCallback(async (options?: { skipRedirect?: boolean; stopReason?: string; startOnly?: boolean }) => {
+    const handleStartStop = useCallback(async (options?: { skipRedirect?: boolean; stopReason?: string; startOnly?: boolean; practiceCue?: string }) => {
         const startGeneration = startGenerationRef.current;
         // The person LEFT when the URL is no longer the page the Start was pressed on — checked directly, because the leaving
         // page stays mounted through its exit transition, and a late server answer in that window must not start the mic.
@@ -1105,7 +1105,9 @@ export const useSessionLifecycle = ({
                     void releaseTakeLeaseOnProof(neverRecorded ? { startFailed: true } : {});
                 };
                 try {
-                    await speechRuntimeController.startRecording(selectedPolicy, userFillerWords);
+                    await (options?.practiceCue
+                        ? speechRuntimeController.startRecording(selectedPolicy, userFillerWords, false, undefined, options.practiceCue)
+                        : speechRuntimeController.startRecording(selectedPolicy, userFillerWords));
                     if (speechRuntimeController.getState() !== 'RECORDING') {
                         startLatency.settle('refused');
                         // #1476 Codex P1 on 56cc5ad3: engine work may have begun before the refusal — release on proof.

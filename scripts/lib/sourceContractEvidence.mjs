@@ -296,7 +296,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/rwt-feedback-association-boundaries.live.spec.ts':{module:'./helpers/feedbackFence',names:['JourneyFeedbackFence']},
   'tests/live/rwt-pending-start-navigation.live.spec.ts':{module:'./helpers/rwtPendingStartRecovery',names:['recoveryTakePlan','recoveryTakeVerdict','driveRecoveryPress','recoveryPressVerdict','armRecoveryClickGuard','disarmRecoveryClickGuard']},
   'tests/live/rwt-save-retry-recovery.live.spec.ts':{module:'./helpers/rwtSaveRetryAttempts',names:['completionAttemptsVerdict']},
-  'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['probeSaveIsolationRow','numericComparisonRow','readRepeatEligibility']},
+  'tests/live/helpers/rwtFocusPointsJourney.ts':{module:'./rwtHarnessParity',names:['HarnessParityTap','probeSaveIsolationRow']},
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
   'tests/live/nightly-j1e-recovery.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['runInventoryTokenVerdict']},
@@ -689,10 +689,7 @@ const wiring={
   ],
   'tests/live/helpers/rwtFocusPointsJourney.ts':[
     'await probeSaveIsolationRow(aliveReceipt(receipt, alive), admin as never, owner.uid, captured, parity.takeBindings(), parity.leaseIds, designed.length, designed)',
-    'result = await observeActive({',
-    "expectedAttemptId: boundAttemptId, product: 'focus_points',",
-    'caseConfig: { sourceSha: expectedReleaseSha(), servedSha: served, account: { id: owner.uid } }',
-    'numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);',
+    'receipt.row(NO_COMPARISON_ROW, verdict.verdict, verdict.detail, verdict.evidence);',
     'receipt.row(FOCUS_SAME_TARGET_ROW, sameTarget.verdict, sameTarget.detail, sameTarget.evidence);',
   ],
   'tests/live/helpers/rwtAdverseJourney.ts':[

@@ -5,10 +5,12 @@
  *
  *  - Open Mic: the take's saved pace cue (`next_action_signal`), only when it asks for a pace change. A baseline or on-track
  *    cue names no measurable change, so there is no action.
- *  - Focus Points: the take's saved point results. The points the matcher did not detect are the action, measured against
- *    the whole set ("1 of 2 points detected"). Never a pace cue (Sam: Focus advice is not replaced by pace).
+ *  - Focus Points: the points a finished MEANING check did not find, named by their own text and measured against the
+ *    whole set ("1 of 2 points detected"), with one short tip each. PO 2026-12-23 (item 7): keyword results, a fallback or
+ *    an unknown engine give no action at all. A saved row does not record its engine, so a saved read gives none; the
+ *    take's own on-device check does (`focusMeaningReview.ts`). Never a pace cue (Focus advice is not replaced by pace).
  *  - Anything else (no valid saved value, no saved results, every point detected): no action, never an invented one.
- * Pure and content-free: codes, counts and point numbers only.
+ * Pure. The Focus action carries the person's own point text for display on their screen only; it is never sent or saved.
  */
 import { validateNextActionSignal } from '../../contracts/nextActionSignal';
 import { PACE_PRACTICE } from '../../contracts/pacePractice';
@@ -16,7 +18,10 @@ import type { SavedFocusPoint } from '@/services/objective/savedFocusPointsCover
 
 export type SavedNextAction =
     | { kind: 'pace'; reasonCode: 'PACE_TOO_FAST' | 'PACE_TOO_SLOW'; measuredWpm: number; targetWpm: number; copy: string }
-    | { kind: 'focus_coverage'; missedPoints: number[]; detected: number; total: number };
+    | { kind: 'focus_coverage'; missed: MissedPoint[]; detected: number; total: number };
+
+/** One point a meaning check did not find: its place in the set, the person's own words for it, and one concrete tip. */
+export interface MissedPoint { number: number; label: string; tip: string }
 
 export function openMicNextAction(signal: unknown): SavedNextAction | null {
     const checked = validateNextActionSignal(signal);
@@ -29,19 +34,30 @@ export function openMicNextAction(signal: unknown): SavedNextAction | null {
     return { kind: 'pace', reasonCode: pace.reasonCode, measuredWpm: Math.round(value), targetWpm: pace.target.targetValue, copy: pace.copy };
 }
 
-export function focusNextAction(points: readonly SavedFocusPoint[]): SavedNextAction | null {
-    if (points.length === 0) return null;
-    const missedPoints = points.flatMap((p, i) => (p.status === 'not_detected' ? [i + 1] : []));
-    if (missedPoints.length === 0) return null;
-    return { kind: 'focus_coverage', missedPoints, detected: points.filter((p) => p.status === 'detected').length, total: points.length };
+/** Where to say it: the one thing the point set itself can tell the speaker. It claims nothing about how they spoke. */
+function placementTip(points: readonly { label: string }[], index: number): string {
+    if (index === 0) return 'Open with it, before anything else.';
+    if (index === points.length - 1) return 'Say it before you close.';
+    return `Say it right after “${points[index - 1].label}”.`;
+}
+
+export function focusNextAction(points: readonly Pick<SavedFocusPoint, 'label' | 'status' | 'meaningVerified'>[]): SavedNextAction | null {
+    const checked = points.every((p) => p.meaningVerified === true && (p.status === 'detected' || p.status === 'not_detected'));
+    if (points.length === 0 || !checked) return null;
+    const missed = points.flatMap((p, i) => (p.status === 'not_detected' ? [{ number: i + 1, label: p.label, tip: placementTip(points, i) }] : []));
+    return missed.length === 0 ? null : { kind: 'focus_coverage', missed, detected: points.length - missed.length, total: points.length };
 }
 
 /** Render-time copy for the one action. Copy lives in code, never in the database. */
-export function savedNextActionCopy(action: SavedNextAction): { title: string; measure: string } {
+export function savedNextActionCopy(action: SavedNextAction): { title: string; measure: string; tips?: { label: string; tip: string }[] } {
     if (action.kind === 'pace') {
         return { title: `${action.copy}.`, measure: `This take: ${action.measuredWpm} words per minute.` };
     }
-    const list = action.missedPoints.map((n) => `point ${n}`);
-    const named = list.length === 1 ? list[0] : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
-    return { title: `Cover ${named} next run.`, measure: `This take: ${action.detected} of ${action.total} points detected.` };
+    const quoted = action.missed.map((p) => `“${p.label}”`);
+    const named = quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
+    return {
+        title: `Make ${quoted.length === 1 ? 'this point' : 'these points'} next run: ${named}.`,
+        measure: `This take: ${action.detected} of ${action.total} points detected.`,
+        tips: action.missed.map(({ label, tip }) => ({ label, tip })),
+    };
 }

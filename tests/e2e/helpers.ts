@@ -557,6 +557,25 @@ export async function verifyCredentialsAndInjectSession(
   return body;
 }
 
+/**
+ * The point results the take on screen STORED, in point order. PO 2026-12-23 (item 7): the browser-test build has no meaning
+ * model, so the page says "Meaning unverified" for every point; the stored keyword verdicts still prove which set was scored.
+ */
+export async function storedPointVerdicts(page: Page, sessionId?: string): Promise<Array<{ label: string; verdict: string }>> {
+  return page.evaluate(async (given) => {
+    const id = given ?? document.documentElement.getAttribute('data-session-persisted-id');
+    type Rows = { data: Array<Record<string, unknown>> | null };
+    const sb = (window as unknown as { supabase: { from: (t: string) => { select: (c: string) => { eq: (k: string, v: unknown) => PromiseLike<Rows> } } } }).supabase;
+    const rows = async (table: string, columns: string, key: string, value: unknown) => (await sb.from(table).select(columns).eq(key, value)).data ?? [];
+    const session = (await rows('objective_session', 'id, brief_id', 'source_session_id', id))[0];
+    if (!session) return [];
+    const points = (await rows('objective_brief_point', 'id, label, sort_order', 'brief_id', session.brief_id))
+      .sort((a, b) => Number(a.sort_order) - Number(b.sort_order));
+    const evidence = await rows('objective_evidence', 'brief_point_id, verdict', 'session_id', session.id);
+    return points.map((point) => ({ label: String(point.label), verdict: String(evidence.find((row) => row.brief_point_id === point.id)?.verdict ?? 'none') }));
+  }, sessionId ?? null);
+}
+
 // 5. Simulation Helpers
 export async function simulateTranscription(page: Page, text: string, isFinal: boolean = true) {
   await page.evaluate(({ transcription, final }) => {

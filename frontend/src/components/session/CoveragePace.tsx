@@ -35,6 +35,8 @@ import { computePaceStats, coveragePlanSentence, fmtDuration } from '@/utils/foc
  */
 export interface CoveragePaceProps {
     covered: number;
+    /** Points the meaning model found fully covered. Unknown, or decided by keywords, is null: no count or pace is claimed. */
+    verifiedCovered?: number | null;
     total: number;
     /** Elapsed while recording (during) or the final duration (after). Ignored in `before` (guide-only). */
     /** Null = a saved take whose duration can't be read: no pace is computed and the actual time reads "—". */
@@ -46,17 +48,20 @@ export interface CoveragePaceProps {
     onEditPace?: () => void;
 }
 
-export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, total, elapsedSec: elapsedOrUnknown, guideSecPerPoint, sessionState, onEditPace }) => {
+export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, verifiedCovered, total, elapsedSec: elapsedOrUnknown, guideSecPerPoint, sessionState, onEditPace }) => {
     const isBefore = sessionState === 'before';
     const elapsedSec = elapsedOrUnknown ?? 0;
+    const verified = typeof verifiedCovered === 'number' && Number.isInteger(verifiedCovered)
+        && verifiedCovered >= 0 && verifiedCovered <= total && verifiedCovered <= covered;
+    const paceCount = verified ? verifiedCovered : 0;
     // #1474 N2 (adopted Rev2): during a run the pace reading is taken at COVERAGE EVENTS. The elapsed time is captured
     // when the covered count changes, so a time-only rerender leaves the dial, bar and "at this pace" projection where
     // the last detected point put them (they are one average, so they move together). `after` reads the real total.
-    const [coverageEvent, setCoverageEvent] = useState({ covered, elapsedSec });
+    const [coverageEvent, setCoverageEvent] = useState({ covered: paceCount, elapsedSec });
     // A point detected before the first heartbeat (0 s) has no usable reading yet; take it at the first positive elapsed
     // time rather than freezing a zero that reads as "no pace" for the rest of the take.
-    if (coverageEvent.covered !== covered || (coverageEvent.elapsedSec <= 0 && elapsedSec > 0)) setCoverageEvent({ covered, elapsedSec });
-    const paceElapsedSec = sessionState === 'during' && coverageEvent.covered === covered ? coverageEvent.elapsedSec : elapsedSec;
+    if (coverageEvent.covered !== paceCount || (coverageEvent.elapsedSec <= 0 && elapsedSec > 0)) setCoverageEvent({ covered: paceCount, elapsedSec });
+    const paceElapsedSec = sessionState === 'during' && coverageEvent.covered === paceCount ? coverageEvent.elapsedSec : elapsedSec;
 
     if (isBefore) {
         return (
@@ -85,9 +90,9 @@ export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, total, elap
     }
 
     const { pacePerPointSec, guideTotalSec, projectionSec, overGuide, barFraction } =
-        computePaceStats({ elapsedSec: paceElapsedSec, coveredCount: covered, totalPoints: total, guideSecPerPoint });
+        computePaceStats({ elapsedSec: paceElapsedSec, coveredCount: paceCount, totalPoints: total, guideSecPerPoint });
     const hasGuide = guideTotalSec != null;
-    const countColor = covered > 0 ? 'var(--brand-status)' : 'var(--brand-neutral-muted)';
+    const countColor = paceCount > 0 ? 'var(--brand-status)' : 'var(--brand-neutral-muted)';
     const overColor = overGuide ? 'var(--brand-signature-text)' : 'var(--brand-neutral-muted)';
 
     return (
@@ -98,23 +103,29 @@ export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, total, elap
         >
             <p className="text-[12px] font-extrabold uppercase tracking-wide text-neutral-secondary">Coverage &amp; pace</p>
 
-            <div className="mt-3 flex items-end justify-between gap-3.5">
+            {/* Wraps: "meaning unverified" beside "Unavailable" is wider than a narrow card, and must not widen the page. */}
+            <div className="mt-3 flex flex-wrap items-end justify-between gap-3.5">
                 {/* Left — the glanceable count. The numerator is the dominant element; the total is smaller. */}
                 <div className="flex items-baseline gap-2.5" data-testid="coverage-pace-count">
                     <span className="font-extrabold leading-none tracking-[-0.035em]" style={{ color: countColor }}>
-                        <span data-testid="coverage-pace-covered" className="text-[40px]">{covered}</span><span data-testid="coverage-pace-total" className="text-[26px] text-neutral-muted">/{total}</span>
+                        <span data-testid="coverage-pace-covered" className="text-[40px]">{verified ? covered : '—'}</span><span data-testid="coverage-pace-total" className="text-[26px] text-neutral-muted">/{total}</span>
                     </span>
-                    <span className="text-[14px] font-bold leading-tight text-neutral-secondary">points<br />detected</span>
+                    <span className="text-[14px] font-bold leading-tight text-neutral-secondary">{verified ? <>points<br />detected</> : <>meaning<br />unverified</>}</span>
                 </div>
 
                 {/* Right — the measured per-point dial. Absent entirely when no guide is set. */}
                 {hasGuide && (
-                    <div className="text-right" data-testid="coverage-pace-perpoint">
+                    <div className="ml-auto text-right" data-testid="coverage-pace-perpoint">
                         <div className="text-[24px] font-extrabold leading-none tracking-[-0.028em] tabular-nums" style={{ color: overGuide ? 'var(--brand-signature-text)' : 'var(--brand-neutral-body)' }}>
-                            {pacePerPointSec != null ? fmtDuration(pacePerPointSec) : '—'}
-                            <span className="text-[15px] font-bold" style={{ color: 'var(--brand-neutral-muted)' }}> /point</span>
+                            {pacePerPointSec != null ? fmtDuration(pacePerPointSec) : 'Unavailable'}
+                            {pacePerPointSec != null && <span className="text-[15px] font-bold" style={{ color: 'var(--brand-neutral-muted)' }}> /point</span>}
                         </div>
-                        <div className="mt-[5px] text-[12px] font-bold text-neutral-muted">current pace</div>
+                        <div className="mt-[5px] text-[12px] font-bold text-neutral-muted">pace per point</div>
+                        {pacePerPointSec == null && (
+                            <p className="mt-1 text-[12px] text-neutral-muted" data-testid="coverage-pace-unavailable-reason">
+                                {!verified ? 'Meaning unverified' : paceCount === 0 ? 'No verified covered points' : 'No elapsed time measured'}
+                            </p>
+                        )}
                     </div>
                 )}
             </div>

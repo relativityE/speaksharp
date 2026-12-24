@@ -1,0 +1,72 @@
+/**
+ * PO 2026-12-23 (item 7) — everything the review says about a Focus take's points, from ONE result: the meaning check that
+ * finished on this device for this exact take (`localMeaningEvaluation.ts`). The action, its measure, the evidence line and
+ * "What went well" all read the same statuses, so they cannot contradict each other. Pure.
+ */
+import type { LocalMeaningEvaluation } from '@/services/objective/localMeaningEvaluation';
+import { focusNextAction, type SavedNextAction } from './savedNextAction';
+
+export const LOCAL_MEANING_LABEL = 'Meaning checked on this device for this take';
+/** Shown when the check found every point. */
+export const ALL_POINTS_FOUND_NOTE = 'All of your points were found, so there’s no point to work on next.';
+
+/** Shown when only keywords were checked: no "cover this next run", and why (item 7a). */
+export const KEYWORDS_ONLY_NOTE = 'Your points were checked by keywords only, so there’s no next step to suggest from them.';
+/** Added while the model is on its way: this take is checked again once it is ready. */
+export const RECHECK_PENDING_NOTE = 'We’ll check this take again when meaning-based detection is ready.';
+
+export interface FocusMeaningReview {
+    /** The one action, or null when every point was found. */
+    action: SavedNextAction | null;
+    evidence: string[];
+    /** "What went well", from the same statuses. */
+    strength: string;
+    /** Every point was fully made. */
+    allMade: boolean;
+}
+
+const quote = (labels: readonly string[]): string => {
+    const quoted = labels.map((label) => `“${label}”`);
+    return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
+};
+
+export function focusMeaningReview(evaluation: Pick<LocalMeaningEvaluation, 'points'>): FocusMeaningReview {
+    const { points } = evaluation;
+    const made = points.filter((p) => p.status === 'covered').map((p) => p.label);
+    const partly = points.filter((p) => p.status === 'partial').map((p) => p.label);
+    const strength = made.length === points.length
+        ? (points.length === 1 ? `You made your point: ${quote(made)}.` : `You made all ${points.length} of your points.`)
+        : made.length > 0 ? `You made ${quote(made)}.`
+            : partly.length > 0 ? `You partly made ${quote(partly)}.`
+                : 'You finished the take. None of your points were found in what you said this time.';
+    return {
+        action: focusNextAction(points.map((p) => ({
+            label: p.label, status: p.status === 'missing' ? 'not_detected' as const : 'detected' as const, meaningVerified: true,
+        }))),
+        evidence: [`${LOCAL_MEANING_LABEL}.`],
+        strength,
+        allMade: made.length === points.length,
+    };
+}
+
+/** "What went well" when no finished meaning check stands behind this take's points (keywords only, or a reopened take). */
+export const POINTS_NOT_CREDITED = 'You finished the take. Its points weren’t confirmed by meaning, so none are credited here.';
+
+/**
+ * "What went well" on a Focus take. The coach's sentence can credit a point in any words, and no word rule can tell which, so
+ * it is shown only when the meaning check found every point fully made. Otherwise the sentence comes from the results, or, with
+ * no results, credits nothing. Neither carries the AI label. The coach's own answer stays as saved; only the display changes.
+ */
+export function strengthFor(review: FocusMeaningReview | null, coachSentence: string): { text: string; source: 'ai' | undefined } {
+    if (review?.allMade) return { text: coachSentence, source: 'ai' };
+    return { text: review?.strength ?? POINTS_NOT_CREDITED, source: undefined };
+}
+
+/** Why a Focus take shows no next step; null when the reason isn't known, and the ordinary line stands. */
+export function noFocusActionReason(
+    review: FocusMeaningReview | null, take: { keywordsOnly: boolean; recheckPending: boolean } | undefined,
+): string | null {
+    if (review) return ALL_POINTS_FOUND_NOTE;
+    if (!take?.keywordsOnly) return null;
+    return take.recheckPending ? `${KEYWORDS_ONLY_NOTE} ${RECHECK_PENDING_NOTE}` : KEYWORDS_ONLY_NOTE;
+}

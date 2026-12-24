@@ -9,6 +9,7 @@
  * were dropped) and returns the newest saved take; the check must FAIL on it, on the pair and on the identity.
  * All rows and pairs are SYNTHETIC CONTROLS, not model output.
  */
+import { POINTS_NOT_CREDITED } from '@/services/review/focusMeaningReview';
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, cleanup } from '@testing-library/react';
@@ -92,12 +93,13 @@ function ownPairOnPage(id: TakeId): { verdict: Verdict; why: string[] } {
     if (card.getAttribute('data-review-state') !== 'review') why.push(`no saved pair shown (${card.getAttribute('data-review-state')})`);
     const worked = screen.queryByTestId('review-what-went-well')?.textContent ?? null;
     const next = screen.queryByTestId('review-try-next')?.textContent ?? null;
-    // #2187 (Sam): a take with a saved next action (F misses point 2) shows that action, not the AI's own next step.
-    const ownAction = id === F ? 'Cover point 2 next run.' : null;
+    // Item 7 (PO 2026-12-23): F's saved results don't say what decided them, so they give no action; none of these takes has one.
+    const ownAction = null;
     const shownAction = screen.queryByTestId('review-next-action');
     // #40: with no saved action the AI's own step is hidden (never shown as advice), so `next` is null either way.
     const expectedNext = null;
-    if (worked !== PAIR[id].what_worked || next !== expectedNext) why.push('another take\'s coaching was shown');
+    // A reopened Focus take credits no point, so its own coach sentence stays saved but is not shown (#16).
+    if (worked !== (id === F ? POINTS_NOT_CREDITED : PAIR[id].what_worked) || next !== expectedNext) why.push('another take\'s coaching was shown');
     if ((shownAction?.getAttribute('data-next-action-session') ?? null) !== (ownAction ? id : null)
         || (screen.queryByTestId('review-next-action-title')?.textContent ?? null) !== ownAction) why.push('another take\'s next action was shown');
     if (card.getAttribute('data-session-id') !== id) why.push('the card does not name the reopened take');

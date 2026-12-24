@@ -4,8 +4,8 @@
  * PO, Dec 12: "approve one saved, measurable next action per take — pace when relevant in Open Mic, a point/coverage action in
  * Focus; AI may explain it but not add a second action; no valid signal means no action."
  * Reopening a saved take renders `SavedPracticeLoopReview` through the REAL `loadSavedSessionReview`. An Open Mic take whose
- * saved cue asks for a pace change shows exactly ONE next action toward the pace target; a Focus Points take with a missed
- * point shows exactly ONE next action naming the missed point against the whole set, never a pace cue. The saved AI sentence
+ * saved cue asks for a pace change shows exactly ONE next action toward the pace target; a reopened Focus Points take
+ * names no missed point (its saved row does not record what judged it) and never shows a pace cue. The saved AI sentence
  * is never presented as a second action. The action is bound to the take it was read from (reopen, a second reopen on the same
  * page, a cross-wired store), and a take with no measurable action shows none. All rows are SYNTHETIC CONTROLS.
  */
@@ -122,12 +122,13 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
         expect(oneMeasurableActionFor(Y, /130 words per minute/)).toEqual([]);
     });
 
-    it('Focus Points: exactly one next action naming the missed point against the whole set, never the pace cue', async () => {
+    // A saved row does not record what judged the point, so a reopened take never names one as missed (PO 2026-12-23, item 7).
+    it('Focus Points reopened: names no missed point, and never falls back to the pace cue', async () => {
         render(<SavedPracticeLoopReview sessionId={F} />);
         await settle(F);
         expect(screen.getByTestId('saved-review')).toHaveAttribute('data-product', 'focus_points');
-        expect(oneMeasurableActionFor(F, /point 2[\s\S]*1 of 2 points/)).toEqual([]);
-        expect(actions()[0]?.textContent ?? '').not.toMatch(/words per minute/);
+        expect(actions()).toHaveLength(0);
+        expect(screen.getByTestId('saved-review').textContent ?? '').not.toMatch(/words per minute|Make (this|these) points?/);
     });
 
     it('reopen and reopen again on the same page: X, Y, X each show their own single action, never the last one shown', async () => {
@@ -187,13 +188,11 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
             expect(invoke).not.toHaveBeenCalled();
         });
 
-        it(`coaching off, ${screenName}: Focus Points missed point shows one action naming it, never pace, zero coaching calls`, async () => {
+        it(`coaching off, ${screenName}: a Focus Points take names no missed point, never pace, zero coaching calls`, async () => {
             render(view(FO));
             await settledNone();
-            await waitFor(() => expect(actions()).toHaveLength(1));
-            expect(actions()[0]).toHaveAttribute('data-next-action-session', FO);
-            expect(actions()[0]?.textContent ?? '').toMatch(/point 2[\s\S]*1 of 2 points/);
-            expect(actions()[0]?.textContent ?? '').not.toMatch(/words per minute/);
+            expect(actions()).toHaveLength(0);
+            expect(document.body.textContent ?? '').not.toMatch(/words per minute|Make (this|these) points?/);
             expect(invoke).not.toHaveBeenCalled();
         });
 

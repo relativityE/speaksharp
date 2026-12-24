@@ -27,13 +27,20 @@ vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ functions: 
 
 const { default: AISuggestions } = await import('../AISuggestions');
 
+/** Item 7: a meaning check that finished on this device for take F; point 2 was not found. */
+const checked = (sessionId = F) => ({ keywordsOnly: false, recheckPending: false, evaluation: {
+    sessionId, ownerId: 'o', epoch: 1, transcriptKey: 'k',
+    points: [{ id: 'p1', label: 'Costs fell', status: 'covered' as const }, { id: 'p2', label: 'Hiring plan', status: 'missing' as const }],
+} });
+
 beforeEach(() => {
     cleanup();
     grantPracticePrivacy();
     for (const k of Object.keys(reads)) delete reads[k];
     reads[A] = { loadedSessionId: A, nextAction: { kind: 'pace', reasonCode: 'PACE_TOO_SLOW', measuredWpm: 112, targetWpm: 130, copy: 'Lift pace toward 130 words per minute' } };
     reads[B] = { loadedSessionId: B };
-    reads[F] = { loadedSessionId: F, nextAction: { kind: 'focus_coverage', missedPoints: [2], detected: 1, total: 2 } };
+    reads[F] = { loadedSessionId: F, nextAction: { kind: 'focus_coverage', missed: [{ number: 2, label: 'Two', tip: 'x' }], detected: 1, total: 2 },
+        evidence: ['Meaning unverified for this take’s points.', 'Recorded for 1:00.'] };
     invoke.mockClear();
 });
 
@@ -88,6 +95,39 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
     });
 });
 
+describe('PO 2026-12-23 (item 7): the Focus action, its evidence and "What went well" read one result', () => {
+    const CREDITS_MISSED = { ...PAIR, version: 'gemini_coaching_focus_v1' as const, what_worked: 'You laid out the hiring plan well.' };
+
+    it('names the missed point, labels the check, and never credits that same point under "What went well"', async () => {
+        render(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={CREDITS_MISSED} takeMeaning={checked()} />);
+        await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveTextContent('Make this point next run: “Hiring plan”.'));
+        expect(screen.getByTestId('review-next-action-tips')).toHaveTextContent('Say it before you close.');
+        expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('You made “Costs fell”.');
+        expect(screen.queryByTestId('review-what-went-well-source')).toBeNull();
+        await waitFor(() => expect(screen.getByTestId('review-evidence')).toHaveTextContent(/Meaning checked on this device for this take\.\s*Recorded for 1:00\./));
+        expect(screen.getByTestId('review-evidence')).not.toHaveTextContent('unverified');
+    });
+
+    it('keywords only: no action, and a plain note says why and that it will be checked again', async () => {
+        render(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={CREDITS_MISSED}
+            takeMeaning={{ evaluation: null, keywordsOnly: true, recheckPending: true }} />);
+        await waitFor(() => expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent(/checked by keywords only[\s\S]*check this take again/));
+        expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
+        expect(screen.getByTestId('review-evidence')).toHaveTextContent('Meaning unverified for this take’s points.');
+        // Sam's review of 3eb1fd52 (#16): with no finished check, the coach's sentence may credit a point nobody confirmed.
+        expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('none are credited here');
+        expect(screen.queryByText(CREDITS_MISSED.what_worked)).toBeNull();
+        expect(screen.queryByTestId('review-what-went-well-source')).toBeNull();
+    });
+
+    it('NC (#16): praise that paraphrases the missed point, sharing no word with it, is never shown', async () => {
+        const paraphrase = 'You showed who joins the team and when.';
+        render(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={{ ...CREDITS_MISSED, what_worked: paraphrase }} takeMeaning={checked()} />);
+        await waitFor(() => expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('You made “Costs fell”.'));
+        expect(screen.queryByText(paraphrase)).toBeNull();
+    });
+});
+
 /**
  * #2187 review (Sam): the saved action must not depend on an AI answer. With AI coaching OFF the Session page after Stop
  * still shows the take's one saved action, makes zero coaching calls, and shows none for a take with no signal or a read
@@ -107,11 +147,21 @@ describe('R3 #2176: with AI coaching off, the Session page still shows the take\
     });
 
     it('Focus Points missed point: one action naming it against the set, never pace, zero coaching calls', async () => {
-        render(<AISuggestions sessionId={F} canReview product="focus_points" />);
+        render(<AISuggestions sessionId={F} canReview product="focus_points" takeMeaning={checked()} />);
         await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', F));
-        expect(screen.getByTestId('review-next-action')).toHaveTextContent(/point 2[\s\S]*1 of 2 points/);
+        expect(screen.getByTestId('review-next-action')).toHaveTextContent(/Hiring plan[\s\S]*1 of 2 points/);
         expect(screen.getByTestId('review-next-action')).not.toHaveTextContent(/words per minute/);
         expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['no meaning result for this take (keywords, a fallback, a reload)', undefined],
+        ['a meaning result for another take', checked('another-take')],
+    ])('NC (item 7): %s gives no Focus action, even when a saved row offers one', async (_label, takeMeaning) => {
+        render(<AISuggestions sessionId={F} canReview product="focus_points" takeMeaning={takeMeaning} />);
+        await waitFor(() => expect(loadSavedSessionReview).toHaveBeenCalledWith(F));
+        await waitFor(() => expect(screen.getByTestId('ai-suggestions-coaching-off')).toBeInTheDocument());
+        expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
     });
 
     it('CONTROL: a take with no saved signal shows no action', async () => {

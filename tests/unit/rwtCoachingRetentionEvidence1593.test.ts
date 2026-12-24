@@ -1,5 +1,6 @@
 // @vitest-environment node
 /** #1593: retention cannot erase a positive witness or invent one for an interrupted take. */
+import { POINTS_NOT_CREDITED } from '../../frontend/src/services/review/focusMeaningReview';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,7 @@ const RELEASE = 'c'.repeat(40);
 const USER = '20000000-0000-4000-8000-000000000001';
 const pair = (n = 1): CoachingSuggestionPair => ({ version: 'gemini_coaching_v1', what_worked: `Synthetic opening ${n} was clear.`, what_to_try_next: `Pause before synthetic example ${n}.` });
 /** What the review shows for that saved pair: this fixture's take saved no pace cue, so no measured next step. */
-const shownPair = (p: CoachingSuggestionPair): RenderedCoaching => ({ version: p.version, what_worked: p.what_worked, next_step: { kind: 'no_measured_step' } });
+const shownPair = (p: CoachingSuggestionPair): RenderedCoaching => ({ version: p.version, what_worked: p.what_worked, next_step: { kind: 'no_measured_step' }, view: 'saved' });
 // Take 2 is J1's Practice-again take, which plays its own pinned repeat recording (#2262).
 const fixtureKeyFor = (n: number) => (n === 2 ? 'open_mic_repeat_slow_tts' : 'open_mic_tts');
 const identity = (n: number): TakeIdentity => ({ runId: 'retention-run', suiteId: 'open-mic-first-session', product: 'open_mic',
@@ -210,7 +211,7 @@ describe('Focus Points uses the same retention-safe capture and binding validato
             f.id.product = 'focus_points'; f.id.suiteId = 'focus-points-session'; f.id.fixtureName = 'focus_points_tts';
             f.id.fixtureSha256 = manifest.fixtures.focus_points_tts.sha256;
             f.inputs.promptContext.focusContext = { kind: 'focus', topic: 'Synthetic topic', points: [{ label: 'State the price', verdict: 'detected', detectedAtSeconds: 2 }] };
-            f.row.product = 'focus_points'; f.rendered.version = 'gemini_coaching_focus_v1'; (f.authority.ai_suggestions as CoachingSuggestionPair).version = 'gemini_coaching_focus_v1'; f.exchange.sent.product = 'focus_points';
+            f.row.product = 'focus_points'; f.rendered.version = 'gemini_coaching_focus_v1'; f.rendered.what_worked = POINTS_NOT_CREDITED; (f.authority.ai_suggestions as CoachingSuggestionPair).version = 'gemini_coaching_focus_v1'; f.exchange.sent.product = 'focus_points';
             f.exchange.diagnostics!.product = 'focus_points';
             f.exchange.diagnostics!.prompt_sha256 = recomputeCoachingPromptSha256({ sessionId: f.id.sessionId, userId: USER, product: 'focus_points', ...f.inputs } as never);
             f.authority.receipt_suggestion_sha256 = canonicalSuggestionSha256(f.authority.ai_suggestions as CoachingSuggestionPair);

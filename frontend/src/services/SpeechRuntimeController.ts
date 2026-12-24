@@ -1,5 +1,7 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
+import { clearLocalMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
+import { acceptPracticeCue } from './progress/practiceCue';
 import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease } from './recordingLease';
 import { analyticsBuffer } from './AnalyticsBuffer';
@@ -22,6 +24,7 @@ import { emitFillerMeasurement } from '@/services/telemetry/fillerMeasurement';
 import { noteEngineReady, noteEngineTeardown } from '@/services/telemetry/reinitObservation';
 import { resetTranscriptStability } from '@/services/telemetry/transcriptStability';
 import { markCompletionStage, resetCompletionChain } from '@/services/telemetry/completionStages';
+import { emitFocusPointsDecided } from '@/services/telemetry/focusMeaningTelemetry';
 import { emitFinalizeBreakdown, readFinalizeTakeSeq, readPrivateTimingSummary } from '@/services/telemetry/finalizeBreakdown';
 import { resolvedEngine } from '@/services/telemetry/runtimeAttribution';
 import { countWords } from '@/lib/contentDigest';
@@ -987,6 +990,8 @@ export class SpeechRuntimeController {
      * kept alive by being remembered.
      */
     private readonly servicesThatRecorded = new WeakSet<TranscriptionService>();
+    /** #9: the unused, ready engine that outlived a page change, until it is used, reclaimed or the identity changes. */
+    private keptAcrossPages: TranscriptionService | null = null;
     /** #1258 PR A — the in-flight preparation of the next take's fresh service; a Start joins it, never races it. */
     private nextTakePreparation: Promise<void> | null = null;
     /** #1258 C10 — the engine reported real microphone frames for the current start (reset at INITIATING). */
@@ -1003,6 +1008,7 @@ export class SpeechRuntimeController {
         this.lock = new DistributedLock();
         // A held Retry Save belongs to one identity; retire it when the identity changes.
         subscribeToIdentityChange(() => this.retireFullSaveRetryFromAnotherIdentity());
+        subscribeToIdentityChange(() => this.dropEngineKeptForAnotherIdentity());
 
         // Authoritative Signal Reset
         syncSTTReady(false);
@@ -1269,6 +1275,34 @@ export class SpeechRuntimeController {
         service.setBackgroundPreparation(false);
         const state = service.getState?.();
         return state === 'FAILED' || state === 'INIT_FAILED';
+    }
+
+    /**
+     * #9 (PO 2026-12-23, item 4: "the model cache is reused across products in one session"). Leaving the session page used to
+     * destroy even an engine that was ready and had never recorded, so every product switch loaded the speech model into memory
+     * again. That one engine is kept, and only it: Private, READY, never used by a take, nothing pending, unresolved or
+     * recording, every earlier engine proven off, and the exact service the caller is about to destroy. Anything else keeps
+     * the existing teardown. A kept engine holds no words or audio; idle reclamation still frees it in the background, and an
+     * identity change drops it.
+     */
+    public keepIdleEngineAcrossPages(service: TranscriptionService | null): boolean {
+        this.keptAcrossPages = service !== null && this.isUnusedReadyEngine(service) ? service : null;
+        if (this.keptAcrossPages) pushNativeRuntimeTrace('controller_idle_engine_kept_across_pages');
+        return this.keptAcrossPages !== null;
+    }
+
+    private isUnusedReadyEngine(service: TranscriptionService): boolean {
+        // The service's own state, not the page's readiness: an engine prepared behind the review publishes nothing yet.
+        return service === this.service && this.state === 'READY' && !service.isServiceDestroyed()
+            && service.getMode() === 'private' && service.getState() === 'READY' && service.getStrategy() !== null
+            && !this.servicesThatRecorded.has(service) && this.nextTakePreparation === null
+            && !this.isEngineSelectionLocked() && !hasEngineNotConfirmedStopped();
+    }
+
+    private dropEngineKeptForAnotherIdentity(): void {
+        const kept = this.keptAcrossPages;
+        this.keptAcrossPages = null;
+        if (kept && this.isUnusedReadyEngine(kept)) this.reset('identity_change');
     }
 
     /** #1258 — a previous take's service would not terminate: refuse rather than run this take on it. */
@@ -2620,6 +2654,14 @@ export class SpeechRuntimeController {
                 return;
             }
             this.policy = nextPolicy;
+            // #9: the engine kept from the last page is already loaded. The page that warms it owns it: publish it, load nothing.
+            const kept = this.service === this.keptAcrossPages ? this.service : null;
+            this.keptAcrossPages = null;
+            if (kept && kept.isBackgroundPreparation() && this.isUnusedReadyEngine(kept)) {
+                await this.syncServiceSubscription();
+                if (this.service === kept) this.claimPreparedService();
+                return;
+            }
             await this.service.warmUp(mode);
         }
 
@@ -3494,7 +3536,7 @@ export class SpeechRuntimeController {
                         this.releaseRefusedStartLock();
                         return;
                     }
-                    void this.startRecording(resumed.policy ?? undefined, [...resumed.userWords], true, resumed.settlement);
+                    void this.startRecording(resumed.policy ?? undefined, [...resumed.userWords], true, resumed.settlement, resumed.practiceCue);
                 })();
             }
         }
@@ -4521,6 +4563,8 @@ export class SpeechRuntimeController {
          * hangs forever while a recording runs perfectly well in front of them.
          */
         carriedSettlement?: IntentSettlement,
+        /** Item 7: set only when Practice again asked for this recording; no other start can take its cue. */
+        practiceCue?: string,
     ): Promise<void> {
         /**
          * #1431 P1 — THE CONTROLLER ENTRY FENCE. NO START OVER A LIVE FINALIZATION OWNER.
@@ -4745,7 +4789,7 @@ export class SpeechRuntimeController {
         };
         const intent = mintRecordingIntent({
             recordingId, policy: policy ?? null, userWords,
-            resumed: resumedFromPreparation, settlement,
+            resumed: resumedFromPreparation, settlement, practiceCue,
         });
         pushNativeRuntimeTrace('controller_start_requested', {
             recordingId,
@@ -5255,6 +5299,8 @@ export class SpeechRuntimeController {
                     this.recoverableSaveFailureStatus = null;
                     store.setFinalizedAnalysis(null);
                     store.setObjectiveCoverageResult(null);
+                    clearLocalMeaning(); // #16: a new take; nothing still checking the last one may publish.
+                    acceptPracticeCue(recordingId, store.activeObjectiveBrief, intent.practiceCue); // Only the take Practice again asked for keeps its cue.
                 } else {
                     pushNativeRuntimeTrace('controller_prior_after_state_retirement_refused', {
                         hasAccepted: Boolean(acceptedHere),
@@ -7564,6 +7610,7 @@ export class SpeechRuntimeController {
         /** #1431 P1 — REQUIRED. See `completeProgressForRecording`; the coverage rail is shared state. */
         canPublishShared: () => boolean,
     ): Promise<ProgressEvaluationOutcome> {
+        const meaning = { startedAtGeneration: localMeaningGeneration(), ownerId: currentOwnerId(), epoch: authEpoch() };
         try {
             const { finalizeObjectiveSessionOnSave } = await import('@/services/objective/finalizeObjectiveSessionOnSave');
             const objResult = await finalizeObjectiveSessionOnSave({
@@ -7582,7 +7629,13 @@ export class SpeechRuntimeController {
                 // straight back, and the user pressing Retry would see the previous take's coverage
                 // instead of a fresh 0/N.
                 if (canPublishShared()) {
-                    const rows = objResult.coverage.map((c) => ({ id: c.briefPointId, label: c.point, status: c.status }));
+                    // #18: only a completed meaning evaluation verifies a point. A keyword verdict, or a fallback to one, never does.
+                    // Nor does a take with no words to judge: the rules call every point missing without asking the model.
+                    const nothingToJudge = transcriptIdentity(segments) === null;
+                    const byMeaning = objResult.engine === 'nli' && objResult.engineFallback === undefined && !nothingToJudge;
+                    const rows = objResult.coverage.map((c) => ({
+                        id: c.briefPointId, label: c.point, status: c.status, ...(byMeaning ? { meaningVerified: true } : {}),
+                    }));
                     // Default-off meaning matcher: `engine` is present only when the flag is on, so the flag-off
                     // publication is exactly the call it was.
                     if (objResult.engine) {
@@ -7592,6 +7645,17 @@ export class SpeechRuntimeController {
                     } else {
                         useSessionStore.getState().setObjectiveCoverageResult(rows);
                     }
+                    // Item 7: the same result, in memory for this take's review only. The saved rows can't say what decided them.
+                    witnessFinishedTake({ ...meaning, sessionId, points: rows });
+                    publishLocalMeaning({
+                        ...meaning, sessionId, judged: segments,
+                        engine: objResult.engine, fallbackReason: objResult.engineFallback, points: rows,
+                    });
+                    // #14: what decided this take's saved points, and every point's result, in one event.
+                    emitFocusPointsDecided({
+                        engine: objResult.engine, fallbackReason: objResult.engineFallback, verdicts: objResult.coverage.map((c) => c.status),
+                        nothingToJudge: objResult.engine === 'nli' && nothingToJudge,
+                    });
                     // R5 diagnostic: content-free proof that this owned take published this exact
                     // terminal status chain. Disabled in normal sessions and never delays save/finalization.
                     recordObjectivePublicationWitness(sessionId, objResult.coverage);

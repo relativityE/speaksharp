@@ -7,11 +7,17 @@
  * replacement is created; one preparation for a concurrent Start (it joins); reset/owner change invalidates; a rejected
  * destroy or an unconfirmed engine-off stays fail-closed (nothing is created); a Start without preparation is unchanged.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { TranscriptionServiceOptions } from '@/services/transcription/TranscriptionService';
 import { completeSession, saveSession } from '../../lib/storage';
+import { setCurrentLogin } from '../loginSessionLog';
 import { __resetRecordingIntentForTests } from '../recordingIntent';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 
@@ -128,6 +134,7 @@ const newController = () => {
 };
 
 type Prewarm = PrivateController & {
+    keepIdleEngineAcrossPages: (service: unknown) => boolean;
     prepareNextTake: (mode: string) => Promise<void>;
     confirmEngineShutdown: (boundMs?: number) => Promise<'terminal' | 'unconfirmed'>;
     warmUp: (mode?: string) => Promise<void>;
@@ -345,5 +352,95 @@ describe('#1258 PR A — a Start during the real warm-up joins outside the queue
         await c.prepareNextTake('private');
         expect(confirm, 'preparation did not start alongside the pending Start').not.toHaveBeenCalled();
         await starting;
+    });
+});
+
+describe('#9 (PO 2026-12-23, item 4) — a product switch reuses the ready engine instead of loading the model again', () => {
+    beforeEach(() => {
+        __resetRecordingIntentForTests();
+        useSessionStore.getState().resetSession();
+        useSessionStore.getState().setRuntimeState('READY');
+        factory.queue.length = 0;
+        factory.active = null;
+        vi.mocked(saveSession).mockReset().mockResolvedValue({ status: 'saved', session: { id: 'session-x' } } as never);
+        vi.mocked(completeSession).mockReset().mockResolvedValue({ success: true } as never);
+    });
+    afterEach(() => { setCurrentLogin(null, null); });
+
+    /** The review of a finished take, with the next take's engine loaded behind it. */
+    const reviewWithPreparedEngine = async () => {
+        const h = await afterNormalTake();
+        vi.spyOn(h.c, 'confirmEngineShutdown').mockResolvedValue('terminal');
+        vi.spyOn(h.c, 'warmUp').mockResolvedValue(undefined);
+        await h.c.prepareNextTake('private');
+        h.serviceB.getState.mockReturnValue('READY');
+        h.serviceB.getStrategy.mockReturnValue({ id: 'loaded' });
+        // As the real engine does: it reports RECORDING once a take starts on it.
+        h.serviceB.startTranscription.mockImplementation(async () => { h.serviceB.getState.mockReturnValue('RECORDING'); });
+        return h;
+    };
+
+    it('keeps the prepared engine, and the next product\'s take records on that same engine', async () => {
+        const { c, serviceB, serviceC } = await reviewWithPreparedEngine();
+        expect(c.keepIdleEngineAcrossPages(serviceB)).toBe(true);
+        expect(serviceB.destroy).not.toHaveBeenCalled();
+        await c.startRecording(POLICY, []);
+        expect(c.acceptedAttempt?.service).toBe(serviceB);
+        expect(serviceC.updateCallbacks, 'no other engine was built').not.toHaveBeenCalled();
+    });
+
+    it('the next page\'s warm-up publishes the kept engine as ready without setting it up again', async () => {
+        const { c, serviceB } = await reviewWithPreparedEngine();
+        vi.mocked(c.warmUp).mockRestore();
+        useSessionStore.getState().setSTTMode('private');
+        c.keepIdleEngineAcrossPages(serviceB);
+        expect(serviceB.background, 'nothing is published while no session page is open').toBe(true);
+        await c.warmUp('private');
+        expect(serviceB.background, 'the page that warms it owns it').toBe(false);
+        expect(serviceB.warmUp).not.toHaveBeenCalled();
+        await c.warmUp('private');
+        expect(serviceB.warmUp, 'later warm-ups are unchanged').toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['another service', (_h) => ({ name: 'stranger' })],
+        ['no service', (_h) => null],
+        ['an engine still loading', (h) => { h.serviceB.getState.mockReturnValue('ENGINE_INITIALIZING'); return h.serviceB; }],
+        ['a model that is not on this device', (h) => { h.serviceB.getState.mockReturnValue('DOWNLOAD_REQUIRED'); return h.serviceB; }],
+        ['nothing loaded', (h) => { h.serviceB.getStrategy.mockReturnValue(null); return h.serviceB; }],
+        ['a mode that is not Private', (h) => { h.serviceB.getMode.mockReturnValue('cloud'); return h.serviceB; }],
+        ['an engine already destroyed', (h) => { h.serviceB.destroyed = true; return h.serviceB; }],
+        ['a recording in progress', (h) => { h.c.state = 'RECORDING'; return h.serviceB; }],
+        ['an unresolved recording', (h) => { (h.c as unknown as { recordingStartedUnresolved: boolean }).recordingStartedUnresolved = true; return h.serviceB; }],
+    ] as Array<[string, (h: Awaited<ReturnType<typeof reviewWithPreparedEngine>>) => unknown]>)('never keeps %s', async (_name, change) => {
+        const h = await reviewWithPreparedEngine();
+        expect(h.c.keepIdleEngineAcrossPages(change(h))).toBe(false);
+    });
+
+    it('never keeps an engine that has recorded a take', async () => {
+        const { c, serviceB } = await reviewWithPreparedEngine();
+        await c.startRecording(POLICY, []);
+        await c.stopRecording();
+        await settle();
+        c.state = 'READY';
+        c.service = serviceB;
+        serviceB.destroyed = false;
+        serviceB.getState.mockReturnValue('READY');
+        expect(c.keepIdleEngineAcrossPages(serviceB)).toBe(false);
+    });
+
+    it('an identity change drops the kept engine; one that was not kept is left to its page', async () => {
+        const kept = await reviewWithPreparedEngine();
+        setCurrentLogin('user-1', 1);
+        kept.c.keepIdleEngineAcrossPages(kept.serviceB);
+        setCurrentLogin(null, null);
+        await settle();
+        expect(kept.serviceB.destroy).toHaveBeenCalledTimes(1);
+
+        factory.active = null;
+        const other = await reviewWithPreparedEngine();
+        setCurrentLogin('user-1', 1);
+        await settle();
+        expect(other.serviceB.destroy).not.toHaveBeenCalled();
     });
 });

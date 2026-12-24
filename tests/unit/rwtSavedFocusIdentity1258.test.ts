@@ -1,8 +1,9 @@
 // @vitest-environment node
-/** #1258: saved Focus point identity is proved by point id/order/label/verdict and visible Analytics ordinal. */
+/** #1258: saved Focus point identity is proved by point id/order/label/verdict; the reopened page itself stays neutral. */
 import { describe, expect, it } from 'vitest';
+import { FOCUS_MEANING_UNVERIFIED } from '../../frontend/src/services/review/sessionEvidence';
 import {
-    parseVisibleFocusEvidence,
+    REOPENED_UNVERIFIED_LINE, reopenedEvidenceErrors,
     savedFocusIdentityVerdict,
     type SavedFocusIdentityObservation,
 } from '../live/helpers/rwtSavedFocusIdentity';
@@ -25,7 +26,7 @@ const full: SavedFocusIdentityObservation = {
         { brief_point_id: 'p2', verdict: 'detected' },
         { brief_point_id: 'p3', verdict: 'detected' },
     ],
-    visibleEvidence: ['From this session', 'Detected: point 1 at 0:21, point 2 at 1:04, point 3 at 2:16.', 'Recorded for 3:24.'],
+    visibleEvidence: ['From this session', REOPENED_UNVERIFIED_LINE, 'Recorded for 3:24.'],
 };
 const evaluate = (change: Partial<SavedFocusIdentityObservation> = {}) => savedFocusIdentityVerdict({ ...full, ...change });
 
@@ -44,18 +45,18 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
                 { brief_point_id: 'p2', verdict: 'detected' },
                 { brief_point_id: 'p3', verdict: 'not_detected' },
             ],
-            visibleEvidence: ['Detected: point 1 at 0:21, point 2 at 1:04.', 'Not detected: point 3.', 'Recorded for 3:24.'],
         };
         expect(savedFocusIdentityVerdict(partial).verdict).toBe('PASS');
     });
 
-    it('accepts an explicit saved partial only for a point expected to be partial', () => {
-        const visiblePanel = full.expected.map(({ label }, index) => ({
-            ordinal: index + 1, label, status: index === 0 ? 'partial' : 'covered',
-        }));
-        const expected = [{ ...full.expected[0], railStatus: 'partial' as const }, ...full.expected.slice(1)];
-        expect(evaluate({ visiblePanel, expected }).verdict).toBe('PASS');
-        expect(evaluate({ visiblePanel }).mismatchedOrdinals).toEqual([1]);
+    it('the reopened panel lists the same points in order, every one unverified', () => {
+        const visiblePanel = full.expected.map(({ label }, index) => ({ ordinal: index + 1, label, status: 'unverified' }));
+        expect(evaluate({ visiblePanel }).verdict).toBe('PASS');
+        for (const status of ['covered', 'partial', 'missing', null]) {
+            expect(evaluate({ visiblePanel: [{ ...visiblePanel[0], status }, ...visiblePanel.slice(1)] }).mismatchedOrdinals).toEqual([1]);
+        }
+        expect(evaluate({ visiblePanel: visiblePanel.slice(1) }).verdict).toBe('FAIL');
+        expect(evaluate({ visiblePanel: [...visiblePanel].reverse() }).verdict).toBe('FAIL');
     });
 
     it('CASUALTY: equal-count swapped saved verdicts fail by point identity', () => {
@@ -70,7 +71,6 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
                 { brief_point_id: 'p2', verdict: 'detected' },
                 { brief_point_id: 'p3', verdict: 'not_detected' },
             ],
-            visibleEvidence: ['Detected: point 1 at 0:21, point 2 at 1:04.', 'Not detected: point 3.'],
         });
         expect(swapped.verdict).toBe('FAIL');
         expect(swapped.mismatchedOrdinals).toEqual([2, 3]);
@@ -104,21 +104,20 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
         ] }).verdict).toBe('FAIL');
     });
 
-    it('CASUALTY: missing, extra, duplicate, and malformed visible ordinals fail', () => {
+    it('CASUALTY: a reopened review that claims, times, omits or repeats a point result fails', () => {
+        expect(REOPENED_UNVERIFIED_LINE).toBe(FOCUS_MEANING_UNVERIFIED);
         for (const visibleEvidence of [
-            ['Detected: point 1 at 0:21, point 3 at 2:16.'],
-            ['Detected: point 1 at 0:21, point 2 at 1:04, point 3 at 2:16, point 4.'],
-            ['Detected: point 1 at 0:21, point 1 at 1:04, point 3 at 2:16.'],
-            ['Detected: point one, point 2, point 3.'],
-            ['Detected: point 1 at 0:99, point 2, point 3.'],
-            ['Detected: point 1, point 2, point 3.', 'Not detected: point 2.'],
-            [''],
-        ]) expect(evaluate({ visibleEvidence }).verdict).toBe('FAIL');
-    });
-
-    it('parser rejects unknown text and keeps ordinal statuses instead of collapsing counts', () => {
-        const parsed = parseVisibleFocusEvidence(['Detected: point 1 at 0:21.', 'Not detected: point 2.', 'Not checked: point 3.']);
-        expect([...parsed.points.entries()]).toEqual([[1, 'detected'], [2, 'not_detected'], [3, 'unavailable']]);
-        expect(parseVisibleFocusEvidence(['Coverage: 2/3']).errors).not.toHaveLength(0);
+            ['Detected: point 1 at 0:21, point 2 at 1:04, point 3 at 2:16.'],
+            [REOPENED_UNVERIFIED_LINE, 'Not detected: point 2.'],
+            [REOPENED_UNVERIFIED_LINE, 'Not checked: point 2.'],
+            [REOPENED_UNVERIFIED_LINE, REOPENED_UNVERIFIED_LINE],
+            [REOPENED_UNVERIFIED_LINE, 'Recorded for 3:24.', 'Recorded for 3:24.'],
+            [REOPENED_UNVERIFIED_LINE, 'Recorded for 3:99.'],
+            [REOPENED_UNVERIFIED_LINE, 'Coverage: 2/3'],
+            ['Recorded for 3:24.'], [''], [],
+        ]) {
+            expect(reopenedEvidenceErrors(visibleEvidence)).not.toHaveLength(0);
+            expect(evaluate({ visibleEvidence }).verdict).toBe('FAIL');
+        }
     });
 });

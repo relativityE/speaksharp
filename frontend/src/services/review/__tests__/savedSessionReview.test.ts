@@ -82,7 +82,7 @@ describe('loadSavedSessionReview', () => {
         };
         const r = await loadSavedSessionReview('s1');
         expect(r.product).toBe('focus_points');
-        expect(r.evidence).toEqual(['Detected: point 1 at 0:21.', 'Not detected: point 2.', 'Recorded for 3:24.']);
+        expect(r.evidence).toEqual(['Meaning unverified for this take’s points.', 'Recorded for 3:24.']);
         expect(r.evidence.join(' ')).not.toMatch(/filler/);
         expect(r.focusBrief).toEqual({ briefId: 'b1', projectId: 'p1', topic: 'T' });
         expect(r.focusPoints).toEqual(['One', 'Two']);
@@ -169,7 +169,7 @@ describe('loadSavedSessionReview', () => {
         };
         const r = await loadSavedSessionReview('s1');
         expect(r).toMatchObject({ product: 'focus_points', focusBrief: null, focusReadFailed: true });
-        expect(r.evidence).toEqual(['Detected: point 1 at 0:21.', 'Not detected: point 2.', 'Recorded for 3:24.']);
+        expect(r.evidence).toEqual(['Meaning unverified for this take’s points.', 'Recorded for 3:24.']);
     });
 
     it('CONTROL: a genuinely absent brief (no read failure) is NOT a read failure — practice opens Focus setup as before', async () => {

@@ -23,9 +23,9 @@ export async function readRailRowCount(page: Page): Promise<number | null> {
 
 /**
  * The rail has settled only when it shows exactly `expected` actual rows, each with a readable status that is no longer
- * pending. An absent row reads as null, and null is not 'pending', so the old `every((s) => s !== 'pending')` test settled
+ * pending and no longer unverified (the on-device meaning check finishes after the save). An absent row reads as null, and null is not 'pending', so the old `every((s) => s !== 'pending')` test settled
  * at once on an EMPTY rail. That is the shape run 43715342978 saw: a review with no rail rows.
  */
 export function railSettled(rowCount: number | null, statuses: readonly (string | null)[], expected: number): boolean {
-    return rowCount === expected && statuses.length === expected && statuses.every((s) => s !== null && s !== 'pending');
+    return rowCount === expected && statuses.length === expected && statuses.every((s) => s !== null && s !== 'pending' && s !== 'unverified');
 }

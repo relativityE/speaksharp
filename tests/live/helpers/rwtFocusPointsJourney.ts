@@ -5,9 +5,7 @@ import { finishFirstFixtureCue, injectAlignedFixtureAudio, playFixtureAudioOnce,
  * Each spec owns its browser (the fake microphone file is a launch option), account, receipt and cleanup.
  */
 import { readdirSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { resolve as resolvePath } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
 import { test } from './rwtProductionTest';
 import { expect, type Page, type TestInfo } from '@playwright/test';
@@ -32,7 +30,7 @@ import { armTakeMonitor, awaitTakeOutcome, disposeTakeMonitor, holdMeasuredLiveT
 import { captureConsentGate, consentModeFrom, consentReadbackVerdict, settlePracticeConsent, type CaptureConsentGate, type ChoiceClient, type SavedSessionRead, type SettledConsent } from './rwtPracticeConsent';
 import { FOCUS_COACHING_OFF_ROW, FOCUS_OFF_NO_COACHING_ROW, FOCUS_OFF_REPEAT_ROW, offNoCoachingVerdict, offRepeatVerdict, analyticsOffThroughActions, coachingOffVerdict, offAnalyticsRows, offBackReloadVerdict, readCoachingOffAfterStop, readOffRestoredView, reviewModeOf } from './rwtCoachingOff';
 import { recordRunOwnedCleanup } from './rwtAcceptance';
-import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepeatEligibility, type NumericResult, type RepeatEligibility, type StartPressBudget } from './rwtHarnessParity';
+import { HarnessParityTap, probeSaveIsolationRow, type StartPressBudget } from './rwtHarnessParity';
 import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation';
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
@@ -106,14 +104,13 @@ import { currentRunBinding } from './runBinding';
 import { FOCUS_TAKES_DIFFER_ROW, focusTakesDifferRow } from './rwtFocusTakesDiffer';
 import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type EditCancelObservation } from './rwtFocusEditCancel';
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
-import { observeActive } from './rwtNumericActive';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
 import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
-import { FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, readTargetInPage, type FocusSet, type SessionRow, type TargetRead } from './rwtFocusSameTarget';
 import {
-    LEGACY_PHRASE, NO_COMPARISON_ROW, PROGRESS_FORMULA, REPEAT_METRIC_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
-    type PanelObservation, type PanelReading, type ServerEvidence,
-} from './repeatMetricWording';
+    FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, LOCAL_MEANING_LABEL, readCueInPage, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage,
+    type CueRead, type FocusSet, type SessionRow, type TargetRead,
+} from './rwtFocusSameTarget';
+import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, type PanelReading } from './repeatMetricWording';
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
 
 /** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
@@ -137,7 +134,7 @@ export const admin = SUPABASE_URL && SERVICE_ROLE
     ? createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { autoRefreshToken: false, persistSession: false } })
     : null;
 
-type RailStatus = 'pending' | 'partial' | 'covered' | 'missing';
+type RailStatus = 'pending' | 'partial' | 'covered' | 'missing' | 'unverified';
 
 const readRail = async (page: Page, count: number): Promise<{ statuses: (RailStatus | null)[]; next: number | null }> => {
     const statuses: (RailStatus | null)[] = [];
@@ -347,10 +344,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let switchOpenMicId: string | null = null;
     let switchFocusTakeId: string | null = null;
     let editedTakeId: string | null = null;
-    // same-target-numeric: the /progress panel the repeat-metric step opened (read, then closed, by the numeric step) and the
-    // one attempt that step bound to this repeat.
+    // The reason the same-target row passed with; the no-comparison step needs it.
     let sameTargetReason: string | null = null;
-    let boundAttemptId: string | null = null;
     // #2055: the admitted page's ONE document, minted once at the Practice-again step. Every later read, route and press stays in
     // it (router moves, never goto/reload/a second tab); a change discards that read or refuses that press and stops the journey.
     let journeyDoc: string | null = null;
@@ -754,7 +749,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const atMs = Date.now();
                 markerWindow.record(atMs - markerStartedAt, now);
                 (now?.statuses ?? []).forEach((status, i) => {
-                    if (!firstChange[i] && status !== 'pending' && status !== 'none' && status !== ABSENT_ROW) {
+                    if (!firstChange[i] && status !== 'pending' && status !== 'unverified' && status !== 'none' && status !== ABSENT_ROW) {
                         firstChange[i] = { status: status as RailStatus, atSec: Math.round((atMs - markerStartedAt) / 1000), atMs };
                     }
                 });
@@ -1063,13 +1058,13 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const focusExternalCoaching = receipt.rows.some((r) => r.step === 'Focus coaching rendered' && r.verdict === 'EXTERNAL');
             if (!savedCoaching && !focusExternalCoaching) receipt.row('analytics detail shows both AI suggestions', 'HOLD', 'no saved coaching response to look for');
             // Focus Points evidence is the saved point results ("Detected: point 1 at 0:21." / "Not detected: point 3.").
-            analyticsRows(receipt, await analyticsThroughActions(page, persistedId, digest, savedCoaching ?? undefined, /(Detected|Not detected): point \d/),
+            analyticsRows(receipt, await analyticsThroughActions(page, persistedId, digest, savedCoaching ?? undefined, /Meaning unverified for this take’s points\./),
                 focusExternalCoaching);
             receipt.row('Analytics generates no coaching', coaching.requests === requestsBefore ? 'PASS' : 'FAIL',
                 coaching.requests === requestsBefore ? 'opening and reloading Analytics requested no new review' : 'Analytics requested coaching again (regeneration / quota)',
                 { coachingRequestsBefore: requestsBefore, coachingRequestsAfter: coaching.requests });
             // #1258 (Browser PM 6093772463 item 3): point-level proof from the CURRENT saved-review evidence the person sees on
-            // the Analytics detail ("Detected: point 1 at 0:21." …), bound to the saved point identity: the setup brief, each
+            // the Analytics detail (neutral: "Meaning unverified …"), bound to the saved point identity: the setup brief, each
             // saved point's id / order / label, exactly one evidence verdict per point, and the first take's rail. Replaces the
             // stale recording-rail / count-only check. Labels and ids stay local; the receipt gets ordinals and reasons only.
             if (!savedCoaching) {
@@ -1094,7 +1089,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 }));
                 receipt.row('analytics point detail', identity.verdict,
                     identity.verdict === 'PASS'
-                        ? 'the saved review shows each point\'s verdict, bound to the setup brief, the saved point order and labels, one saved verdict per point, and the take\'s rail'
+                        ? 'one saved result per point, bound to the setup brief, the saved order and labels and the take\'s rail; the reopened review says meaning is unverified and claims no point'
                         : 'the visible saved-review evidence, the saved points / verdicts and the take\'s rail do not agree',
                     { mismatchedOrdinals: identity.mismatchedOrdinals.join(','), errors: identity.errors.join('; '), expectedBriefKnown: expectedBriefId !== null });
             }
@@ -1188,6 +1183,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     await new Promise((resolve) => setTimeout(resolve, 250));
                 }
             })();
+            // Repeat B (PO 2026-12-23, item 7): the live review's own step, then what the recording it starts shows.
+            let cueRead: CueRead | null = null;
             let again: Awaited<ReturnType<typeof practiceAgainEvidence>>;
             try {
                 again = await practiceAgainEvidence(page, `${suite}-again`, persistedId, 'focus_points', points, () => { saveTakeEnd = tap.events.length; targetWatch = false; },
@@ -1198,6 +1195,22 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         // Last, immediately before the click: the save take's Start and the review's Retry each press only in
                         // the journey's own document.
                         await pressFence('a Practice-again press');
+                    }, beforeRepeatPress: async () => {
+                        // The step appears with the on-device check, never waiting for coaching. Bounded: unsettled holds the row.
+                        const until = Date.now() + 15_000;
+                        let reviewStep: CueRead['reviewStep'] = 'unsettled';
+                        // Before that check finishes the review also shows "no measured step", so wait for its own label too.
+                        let checkedOnDevice: boolean | null = null;
+                        while ((reviewStep === 'unsettled' || checkedOnDevice !== true) && Date.now() < until) {
+                            checkedOnDevice = await page.evaluate(readDeviceCheckInPage, LOCAL_MEANING_LABEL).catch(() => null);
+                            reviewStep = await page.evaluate(readReviewStepInPage).catch(() => 'unsettled' as const);
+                            if (reviewStep === 'unsettled' || checkedOnDevice !== true) await new Promise((resolve) => setTimeout(resolve, 100));
+                        }
+                        cueRead = { reviewStep, checkedOnDevice, recording: null };
+                    }, onRepeatRecording: async () => {
+                        const target = await page.evaluate(readTargetInPage).catch(() => null);
+                        const shown = await page.evaluate(readCueInPage).catch(() => null);
+                        if (cueRead && target && shown) cueRead = { ...cueRead, recording: { ...shown, target } };
                     }, ...(cueAligned ? { onSaveTakeRecording: async () => {
                         // Install before the fixture plays; the observer records a terminal card without delaying the rapid Retry.
                         await page.evaluate(armJ3bFailureObserver, [...UNAVAILABLE_HEADLINES]).catch(() => undefined);
@@ -1226,7 +1239,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 return;
             }
             const sameTarget = focusSameTargetVerdict({
-                ownerId: owner.uid, source: sameTargetSource, sourceFocus: sameTargetSet, reads: targetReads,
+                ownerId: owner.uid, source: sameTargetSource, sourceFocus: sameTargetSet, reads: targetReads, cue: cueRead,
                 sourceFocusAfter: await readFocusSet(persistedId), repeatSessionId, everyPointSpoken: fixtureKey === 'focus_points_tts',
                 repeatFocus: repeatSessionId ? await readFocusSet(repeatSessionId).then((f) => f === 'error' || f === null ? f : { briefId: f.briefId, labels: f.labels }) : null,
             });
@@ -1417,14 +1430,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             });
         }
 
-        // ── AHT-02/03 same-target-repeat, its Progress part (G03 #1548 A2, as AHT-01): the repeat result names the measured metric.
-        // Shared pure parts (repeatMetricWording.ts), unchanged. The panel is read in THIS page (#2055: a second tab is refused),
-        // after every take saved and every coaching request settled. The numeric step reads the same page; the Focus-only steps
-        // below start from the Products menu and the persisted-id marker a real save sets, never from this route.
-        // J3.a speaks every point, so its repeat has no target and no comparison exists to name or match: it records the one
-        // no-comparison row instead. J3.b misses a point, has a target, and keeps both comparison rows.
-        const comparesRepeat = fixtureKey !== 'focus_points_tts';
-        if (!comparesRepeat) await test.step('no repeat comparison is shown or stored without a target', async () => {
+        // ── AHT-02/03 same-target-repeat, its Progress part ──
+        // A saved Focus take names no point (PO 2026-12-23, item 7), so neither Focus leg has a target to compare: both record that no
+        // comparison is stored or shown. The panel is read in THIS page (#2055: a second tab is refused), after every take saved.
+        await test.step('no repeat comparison is shown or stored without a target', async () => {
             try {
                 const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
                 let stored: { boundToRepeat: number; onSource: number } | null = null;
@@ -1469,140 +1478,13 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 receipt.row(NO_COMPARISON_ROW, 'HOLD', `the no-comparison observation failed (${name})`);
             }
         });
-        if (comparesRepeat) await test.step('the repeat result names the measured metric', async () => {
-            try {
-                const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
-                let server: ServerEvidence = { kind: 'read_failed' };
-                if (persistedId && repeatSessionId && owner.uid && admin) {
-                    const { data: rec, error: recErr } = await admin.from('progress_recommendations')
-                        .select('id,target_metric,target_direction,target_value,target_units')
-                        .eq('source_session_id', persistedId).eq('formula_version', PROGRESS_FORMULA).eq('user_id', owner.uid).maybeSingle();
-                    const { data: bound, error: boundErr } = rec && !recErr
-                        ? await admin.from('progress_recommendation_attempts').select('id')
-                            .eq('recommendation_id', rec.id).eq('user_id', owner.uid).eq('practice_session_id', repeatSessionId).limit(2)
-                        : { data: [], error: null };
-                    const { data: newest, error: newestErr } = rec && !recErr
-                        ? await admin.from('progress_recommendation_attempts').select('id,lifecycle,outcome,accepted_at,practice_session_id')
-                            .eq('recommendation_id', rec.id).eq('user_id', owner.uid).order('accepted_at', { ascending: false }).limit(2)
-                        : { data: [], error: null };
-                    if (!recErr && !boundErr && !newestErr) {
-                        server = {
-                            kind: 'read',
-                            recommendation: rec ? { targetMetric: rec.target_metric, targetDirection: rec.target_direction, targetValue: rec.target_value, targetUnits: rec.target_units } : null,
-                            newest: (newest ?? []).map((a) => ({
-                                id: a.id, lifecycle: a.lifecycle, outcome: a.outcome, acceptedAt: a.accepted_at, isThisRepeat: a.practice_session_id === repeatSessionId,
-                            })),
-                            boundCount: (bound ?? []).length,
-                            boundId: bound?.length === 1 ? bound[0].id : null,
-                        };
-                        boundAttemptId = bound?.length === 1 ? bound[0].id as string : null;
-                    }
-                }
-                const prerequisite = repeatMetricPrerequisites(server, linkage);
-                if (!prerequisite.observe) {
-                    receipt.row(REPEAT_METRIC_ROW, 'HOLD', prerequisite.detail, { reason: prerequisite.reason, linkage: linkage.kind });
-                    return;
-                }
-                const tab = page; // #2055: the journey's one page
-                const route = `/progress/${persistedId}`;
-                // #2055: a router move in the journey's own document, never a goto (new document, new instance).
-                if (!(await routeInJourneyDocument(tab, route, journeyDoc))) {
-                    receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the Progress panel was not opened in the journey\'s own document', { reason: 'journey_document_changed' });
-                    return;
-                }
-                const panel = tab.getByTestId('progress-panel');
-                const terminal = {
-                    eligible: panel.getByTestId('progress-direction'),
-                    error: panel.getByRole('alert'),
-                    insufficient: panel.getByText('More evidence is needed before a reliable comparison is available.'),
-                    ineligible: panel.getByText('Comparison is unavailable for this session.'),
-                } as const;
-                const reached = await terminal.eligible.or(terminal.error).or(terminal.insufficient).or(terminal.ineligible).first()
-                    .waitFor({ state: 'visible', timeout: 45_000 }).then(() => true, () => false);
-                let settled: PanelObservation['state'] = 'not_settled';
-                if (reached) {
-                    for (const state of ['eligible', 'error', 'insufficient', 'ineligible'] as const) {
-                        if (await terminal[state].first().isVisible().catch(() => false)) { settled = state; break; }
-                    }
-                }
-                let readFailed = false;
-                const line = async (id: string): Promise<string | null> => {
-                    const el = panel.getByTestId(id);
-                    const present = await el.count().then((n) => n > 0, () => { readFailed = true; return false; });
-                    if (!present) return null;
-                    return el.first().innerText({ timeout: 5_000 }).then((t) => t, () => { readFailed = true; return null; });
-                };
-                const stillEligible = async () => !tab.isClosed() && new URL(tab.url()).pathname === route
-                    && await terminal.eligible.first().isVisible().catch(() => false)
-                    && await panel.getByTestId('progress-loading').count().then((n) => n === 0, () => false);
-                const onRoute = !tab.isClosed() && new URL(tab.url()).pathname === route;
-                const state: PanelObservation['state'] = tab.isClosed() ? 'closed' : !onRoute ? 'wrong_route'
-                    : settled === 'eligible' && !await stillEligible() ? 'not_settled' : settled;
-                const target = state === 'eligible' ? await line('progress-attempt-target') : null;
-                const outcome = state === 'eligible' ? await line('progress-attempt-outcome') : null;
-                const scope = state === 'eligible' ? await line('progress-attempt-scope') : null;
-                const panelText = state === 'eligible' ? await panel.innerText({ timeout: 5_000 }).then((t) => t, () => { readFailed = true; return ''; }) : '';
-                const readsStable = state === 'eligible' && !readFailed && await stillEligible();
-                // #2106 (Sam 0e933a05): after every read, before the verdict — the journey's document, still on the panel's route.
-                if (!(await stillInJourneyDocumentOn(tab, journeyDoc, route))) {
-                    receipt.row(REPEAT_METRIC_ROW, 'HOLD', 'the journey\'s page became a new document or left the Progress panel while it was read', { reason: 'journey_document_changed' });
-                    return;
-                }
-                const observation: PanelObservation = { state, target, outcome, scope, legacyPhrase: panelText.includes(LEGACY_PHRASE), readsStable };
-                const verdict = repeatMetricWordingVerdict(prerequisite.expected, observation);
-                receipt.row(REPEAT_METRIC_ROW, verdict.verdict, verdict.detail, { ...verdict.evidence, linkage: linkage.kind });
-            } catch (error) {
-                // A Playwright message can carry the route's session id: only the error class is recorded.
-                const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
-                receipt.row(REPEAT_METRIC_ROW, 'HOLD', `the repeat-metric observation failed (${name})`);
-            }
-        });
-
-        // ── same-target-numeric (catalog AHT-02 / AHT-03): the harness's own numeric check on this journey's two saved takes ──
-        // Reuses tools/cloud-test/harness/draft-adapters/progress-numeric.cjs (no copy), as #1812's AHT-01 does. It reads the
-        // persisted recommendation, the attempt bound to THIS repeat (the id the step above captured) and both evaluations, then the
-        // panel the step above opened in this page. It never navigates; off the panel's route it returns NOT RUN (HOLD).
-        // G03 ACTIVE check (PO Option A, 2026-11-22): tests/live/helpers/rwtNumericActive.ts, parity-pinned to the sealed harness
-        // check. The served release's four consumer files must equal one complete sealed set (git bytes, no trusted SHA), both saved
-        // sessions must be this owner's focus_points sessions, and the attempt must be the one bound above; otherwise NOT RUN (HOLD).
-        if (comparesRepeat) await test.step('saved and displayed comparison numbers match', async () => {
-            let result: NumericResult | null = null;
-            let repeatEligibility: RepeatEligibility = { state: 'unread' };
-            try {
-                if (persistedId && repeatSessionId && persistedId !== repeatSessionId && owner.uid && admin) {
-                    const load = createRequire(import.meta.url);
-                    const pure = load(fileURLToPath(new URL('../../../tools/cloud-test/harness/draft-adapters/oracles/pure/progressNumericSelected.cjs', import.meta.url))) as {
-                        PROGRESS_FORMULA_VERSION: string;
-                    };
-                    repeatEligibility = await readRepeatEligibility(admin as never, { sessionId: repeatSessionId, userId: owner.uid, formulaVersion: pure.PROGRESS_FORMULA_VERSION });
-                    const panelPage = page; // #2055: the journey's one page; observeActive requires the panel's own route
-                    // A new document is not the panel the step above proved: NOT RUN (HOLD), never a read of a fresh load.
-                    const panelRoute = `/progress/${persistedId}`;
-                    const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });
-                    if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();
-                    const served = await panelPage.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null).catch(() => null);
-                    result = await observeActive({
-                        page: panelPage, db: admin, sourceSessionId: persistedId, repeatSessionId,
-                        expectedAttemptId: boundAttemptId, product: 'focus_points',
-                        caseConfig: { sourceSha: expectedReleaseSha(), servedSha: served, account: { id: owner.uid } },
-                    });
-                    // #2106 (Sam 0e933a05): after the read, before the row — the same document, still on the panel's route.
-                    // A NOT RUN thrown here replaces the result in the catch below: a read from a changed document is never judged.
-                    if (!(await stillInJourneyDocumentOn(panelPage, journeyDoc, panelRoute))) throw notRun();
-                }
-            } catch (e) {
-                result = (e as { code?: string })?.code === 'NOT_RUN' ? { result: 'NOT RUN', facts: { reason: 'numeric-source-not-run' } } : null;
-            }
-            numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);
-        });
-
         // #2055 negative control: the witness reads (A, B, the repeat card, the Progress panel) stayed in the admitted document,
         // so the next product step starts from it with its document-owned evidence (the persisted-id marker) intact.
         if (journeyDoc && !page.isClosed() && !(await unchangedDocument(page, journeyDoc))) {
             receipt.row(JOURNEY_STOPPED_ROW, 'HOLD',
                 'the journey\'s page became a new document during the saved-review reads, so the next product step and the steps after it did not run',
-                { afterStep: 'saved and displayed comparison numbers match', reason: 'journey_document_changed' });
-            throw new RwtJourneyStopped('saved and displayed comparison numbers match');
+                { afterStep: 'no repeat comparison is shown or stored without a target', reason: 'journey_document_changed' });
+            throw new RwtJourneyStopped('no repeat comparison is shown or stored without a target');
         }
 
         // ── #1258 Focus-only: the product-switch take, then New Set / Edit from that take's completed review ──

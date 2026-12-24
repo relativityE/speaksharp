@@ -15,6 +15,9 @@ import {
 import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview } from '@/services/review/savedSessionReview';
 import type { SavedNextAction } from '@/services/review/savedNextAction';
+import { focusMeaningReview, noFocusActionReason, strengthFor } from '@/services/review/focusMeaningReview';
+import { FOCUS_MEANING_UNVERIFIED } from '@/services/review/sessionEvidence';
+import type { TakeMeaning } from '@/hooks/useTakeMeaning';
 import { deriveReviewState } from './reviewState';
 import { COACHING_ERROR_SESSION_ASSURANCE, UNAVAILABLE_MESSAGE } from './reviewCopy';
 import { CoachingDisclosure } from './CoachingDisclosure';
@@ -75,6 +78,8 @@ interface AISuggestionsProps {
    * Shown in place of the generic not-ready line; nothing is requested or retried while it is set.
    */
   blockedReason?: string | null;
+  /** Item 7: this Focus take's meaning result on this device. The action, evidence and "What went well" read only this. */
+  takeMeaning?: TakeMeaning;
 }
 
 interface SafeSuggestionError {
@@ -395,7 +400,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
   transcript = '', canReview, savedSessionReady, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
-  sessionLabel, product, blockedReason,
+  sessionLabel, product, blockedReason, takeMeaning,
 }) => {
   const activeSessionRef = useRef(sessionId);
   const requestGenerationRef = useRef(0);
@@ -463,9 +468,15 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     });
     return () => { active = false; };
   }, [sessionId, savedReadable]);
-  const evidence = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
-  const savedNextAction = evidenceFor && evidenceFor.sessionId === sessionId && evidenceFor.nextAction
-    ? { sessionId, action: evidenceFor.nextAction } : null;
+  const savedLines = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
+  // Item 7: a Focus take's points are judged by one result, the meaning check that finished here for exactly this take. The
+  // saved rows don't say what decided them, so they never supply an action, and without that check there is none.
+  const focusReview = product === 'focus_points' && takeMeaning?.evaluation && takeMeaning.evaluation.sessionId === sessionId
+    ? focusMeaningReview(takeMeaning.evaluation) : null;
+  const evidence = focusReview ? [...focusReview.evidence, ...savedLines.filter((line) => line !== FOCUS_MEANING_UNVERIFIED)] : savedLines;
+  const nextAction = product === 'focus_points' ? focusReview?.action ?? null
+    : evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.nextAction : null;
+  const savedNextAction = sessionId && nextAction ? { sessionId, action: nextAction } : null;
   // #2187: until THIS take's saved read settles, whether it has a saved action is unknown, so the AI's own step waits too.
   const nextActionPending = Boolean(sessionId) && !(evidenceFor && evidenceFor.sessionId === sessionId);
 
@@ -1084,6 +1095,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   // navigated away, superseding a request that had in fact been made. Every settled lifecycle outcome ends in
   // `ready` or `error`, so anything else is `pending` (still coming) — or `blocked` when a stated reason means no review
   // can be requested for this take. `empty` is no longer published: no settled eligible outcome leaves the card empty.
+  const shownStrength = !suggestions ? { text: '', source: undefined }
+    : product === 'focus_points' ? strengthFor(focusReview, suggestions.what_worked) : { text: suggestions.what_worked, source: 'ai' as const };
   const reviewState = deriveReviewState({ isLoading, retrying, error: Boolean(error), hasSuggestions: Boolean(suggestions), reviewReady, blocked: Boolean(blockedReason) });
 
   /**
@@ -1253,9 +1266,10 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         /* #1258 G20 — the same shared pair the Analytics detail renders, with this session's saved evidence. */
         <PracticeLoopReviewPair
           testId="ai-suggestions-pair"
-          whatWorked={suggestions.what_worked}
-          // Only a parseAISuggestions-validated model response reaches here (see the contract above).
-          whatWorkedSource="ai"
+          whatWorked={shownStrength.text}
+          // Only a parseAISuggestions-validated model response is labelled AI (see the contract above).
+          whatWorkedSource={shownStrength.source}
+          noActionReason={product === 'focus_points' ? noFocusActionReason(focusReview, takeMeaning) : null}
           whatToTryNext={suggestions.what_to_try_next}
           evidence={evidence}
           nextAction={savedNextAction}

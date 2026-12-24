@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { loadSavedFocusPointsCoverage, readSavedSessionProduct, type SavedFocusPointsCoverage as Coverage } from '@/services/objective/savedFocusPointsCoverage';
+import { loadSavedFocusPointsCoverage, readSavedSessionProduct, summarizeSavedMeaning, type SavedFocusPointsCoverage as Coverage } from '@/services/objective/savedFocusPointsCoverage';
 import { fmtDuration } from '@/utils/focusPace';
 import { PRODUCT_NAMES } from '@/constants/productNames';
 
@@ -41,24 +41,26 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
         );
     }
 
+    const { verifiedDetected } = summarizeSavedMeaning(coverage.points);
     return (
         <section className="mt-4 rounded-lg border border-[hsl(var(--border))] p-4" data-testid="saved-focus-points" aria-label={`${PRODUCT_NAMES.objective} results`}>
             <div className="flex items-baseline justify-between gap-3">
                 <h4 className="text-sm font-extrabold text-neutral-body">{PRODUCT_NAMES.objective}</h4>
                 <p className="text-sm font-bold text-neutral-secondary" data-testid="saved-coverage-total">
-                    {coverage.detected}/{coverage.total} points detected
+                    {verifiedDetected === null ? 'Meaning unverified' : `${verifiedDetected}/${coverage.total} points detected`}
                 </p>
             </div>
             <ol className="mt-3 space-y-2.5">
                 {coverage.points.map((point, i) => {
-                    const partial = point.status === 'detected' && point.partial === true;
-                    const covered = point.status === 'detected' && !partial;
-                    const missing = point.status === 'not_detected';
+                    const verified = point.meaningVerified === true && point.status !== 'unavailable';
+                    const partial = verified && point.status === 'detected' && point.partial === true;
+                    const covered = verified && point.status === 'detected' && !partial;
+                    const missing = verified && point.status === 'not_detected';
                     return (
                         <li
                             key={i}
                             data-testid={`focus-point-${i}`}
-                            data-status={covered ? 'covered' : partial ? 'partial' : missing ? 'missing' : 'pending'}
+                            data-status={covered ? 'covered' : partial ? 'partial' : missing ? 'missing' : 'unverified'}
                             className="text-sm leading-snug"
                         >
                             <p className="text-neutral-body">{point.label}</p>
@@ -68,7 +70,7 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
                                     : partial
                                         // No time for partial: saved rows cannot tell a reliable anchor from a weak match.
                                         ? 'Partly detected'
-                                        : missing ? 'Not detected' : 'Not evaluated'}
+                                        : missing ? 'Not detected' : 'Meaning unverified'}
                             </p>
                             {missing && (
                                 <p className="mt-1 text-[13px] leading-snug text-state-error" data-testid={`focus-point-${i}-not-detected`}>
@@ -81,7 +83,7 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
             </ol>
             {/* G20 (as on the live rail, #1534): the detector's limitation is stated ONCE, below the list — never in a row. */}
             <p className="mt-3 text-[13px] leading-snug text-neutral-secondary" data-testid="saved-focus-points-note">
-                We look for your point&rsquo;s words in what you said. If you covered it differently, we may not spot it.
+                {verifiedDetected === null ? 'Meaning-based detection could not be verified for every point in this take.' : 'We checked the meaning of what you said against each point, on this device. It can still miss a point made in very different words.'}
             </p>
         </section>
     );

@@ -73,7 +73,7 @@ export { humanWorksheet, receiptAcceptance, type ReceiptRow, type Verdict };
 export { COACHING_FAILURE_REASONS, coachingFailureReason } from './coachingExternal';
 import { characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
 import { coachingFallbackRow } from './rwtCoachingFallback';
-import { expectedFocusNext, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
+import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedReopenedFocusWell, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * #1258 (Codex r4188372882 / r4188372897) — read a failed coaching response's closed reason as a PROMISE the spec
@@ -2022,6 +2022,8 @@ export async function practiceAgainEvidence(
         /** J1.b D2 (PO 2026-12-20): awaited once the repeat action is enabled (after the save take's Stop), before the press's
          *  timers and its consent readback, so it never moves press → recording or the readback away from the click. */
         beforeRepeatPress?: () => Promise<void>;
+        /** Focus (PO 2026-12-23, item 7): awaited once the review's repeat is recording, after its press timings are taken. */
+        onRepeatRecording?: () => Promise<void>;
         /** J1.b (Sam, 22 Nov): a side check of the SAVE take, started once the repeat records and run inside its hold. PO
          *  12-20: the repeat keeps recording until the check settles, never past `closesAt` (45 s). Awaited after the Stop, on every path. */
         duringRepeatHold?: (w: { savedSessionId: string | null; closesAt: number; saveTakeStoppedAt: number | null }) => Promise<void>;
@@ -2158,6 +2160,7 @@ export async function practiceAgainEvidence(
             const done = trace.find((e) => e.event === 'controller_warmup_done' && e.t >= from);
             return done ? Math.round(done.t - from) : null;
         }, pressPerf)).then((ms) => (ms === null ? null : Math.max(0, ms - consent.spentMs()))).catch(() => null);
+        await opts.onRepeatRecording?.();
     } catch (error) {
         clearInterval(watch);
         rethrowConsentStop(error);
@@ -2320,6 +2323,7 @@ export function nextStartRows(receipt: RwtReceipt, next: Awaited<ReturnType<type
 
 /** The saved coaching response (`sessions.ai_suggestions`), held in memory only. */
 export interface SavedCoaching {
+    /** What a reopened review shows as "What went well": the coach's sentence, or for Focus Points the line that credits no point. */
     well: string;
     /** The AI's saved tip, kept as evidence; shown only when it verifiably names the take's own saved target. */
     next: string;
@@ -2975,11 +2979,11 @@ export async function focusCoachingRows(
     // #1258 R3b (run 38308997906 hung 24 min here): read each phrase from the review pair's own test id, bounded. The old
     // heading → div → <p> walk waited without limit when its structure did not resolve. A phrase that is absent reads as
     // '' and the row below FAILs; the rendered-vs-saved check is unchanged.
-    const well = await readCoachingPhrase(card, 'review-what-went-well');
+    const shownWell = await readCoachingPhrase(card, 'review-what-went-well');
     // PO 2026-12-23 (#40): the coaching has rendered when "What went well" and ONE next step are shown: this take's own saved
     // action, or the "no measured next step" sentence. Whether it is the right one is judged against the saved rows below.
     const shownNext = await readShownNext(card);
-    const two = terminal && state === 'ready' && well !== '' && nextStepShownFor(shownNext, sessionId);
+    const two = terminal && state === 'ready' && shownWell !== '' && nextStepShownFor(shownNext, sessionId);
     // #1258 (PO 2026-10-14, PM 6171519534): a PROVED provider outage that the app handled gracefully is EXTERNAL, never PASS.
     // Codex P1 r4277023741: exactly one completed save on the fresh run-owned account, and it is this take's row.
     const firstSave = two ? null : await firstTakeSavedExactlyOnce(admin, uid, sessionId);
@@ -3050,10 +3054,17 @@ export async function focusCoachingRows(
     const saved = (row?.ai_suggestions ?? null) as { version?: unknown; what_worked?: unknown; what_to_try_next?: unknown } | null;
     const savedWell = typeof saved?.what_worked === 'string' ? saved.what_worked.trim() : '';
     const savedNext = typeof saved?.what_to_try_next === 'string' ? saved.what_to_try_next.trim() : '';
-    // The model's own next step, from the saved pair: it is judged below at full strength whether or not it is on screen.
+    // The model's own two sentences, from the saved pair: judged below at full strength whether or not they are on screen.
+    const well = savedWell;
     const next = savedNext;
-    // The one next step this take's own saved per-point results give, read here (unread never agrees).
-    const nextStep = expectedFocusNext(await request.savedVerdicts?.().catch(() => null));
+    // What this take's own saved per-point results require (unread never agrees): right after the take, the points its meaning
+    // check missed, by name; the same take reopened later (returned as `nextStep`) shows no step.
+    const verdicts = await request.savedVerdicts?.().catch(() => null);
+    const labels = request.openPoints?.labels;
+    const livePoints = verdicts && labels && verdicts.length === labels.length ? labels.map((label, i) => ({ label, verdict: verdicts[i] })) : null;
+    const liveNext = expectedLiveFocusNext(livePoints);
+    const liveWell = expectedLiveFocusWell(livePoints, savedWell);
+    const nextStep = expectedFocusNext(verdicts);
     const inTarget = (n: number) => n >= COACHING_PHRASE_TARGET_MIN_WORDS && n <= COACHING_PHRASE_TARGET_WORDS;
     const withinTarget = inTarget(countWords(well)) && inTarget(countWords(next));
     receipt.row('Focus coaching length', 'PASS',
@@ -3107,17 +3118,19 @@ export async function focusCoachingRows(
     });
     receipt.row('Focus coaching provenance', provenance.verdict, provenance.detail,
         { savedVersion: typeof saved?.version === 'string' ? saved.version : null });
-    const matches = savedWell !== '' && savedNext !== '' && normalisePhraseText(well) === normalisePhraseText(savedWell)
-        && shownNextAgrees(shownNext, sessionId, savedNext, nextStep);
+    const matches = savedWell !== '' && savedNext !== '' && liveWell !== null && normalisePhraseText(shownWell) === normalisePhraseText(liveWell)
+        && shownNextAgrees(shownNext, sessionId, savedNext, liveNext);
     receipt.row('Focus coaching visible = saved', matches ? 'PASS' : 'FAIL',
-        !matches ? 'What went well differs from the saved response, or the next step shown is not the one this take\'s saved results give'
-            : `What went well equals the saved coaching response, and the one next step is ${nextStep === null ? 'the "no measured next step" sentence, as this take saved no measured action' : 'this take\'s own saved action'}`);
+        !matches ? 'What went well or the next step shown is not the one this take\'s own results require'
+            : `What went well is ${liveWell === savedWell ? 'the saved coaching response' : 'taken from this take\'s results, as the coach\'s sentence could credit a missed point'}, and the one next step is ${liveNext === 'all_points_found' ? 'the "all of your points were found" sentence' : 'to make the points this take missed'}`,
+        { shownNext: shownNext.kind, wellFrom: liveWell === savedWell ? 'coach' : 'results' });
     const { data: authority, error: aErr } = await admin.from('ai_suggestion_authority_receipts')
         .select('session_id,provider_request_made').eq('session_id', sessionId).eq('user_id', uid).maybeSingle();
     if (aErr) throw new Error(`coaching receipt query failed (fail closed): ${aErr.code ?? 'unknown'}`);
     receipt.row('Focus coaching server receipt', authority?.provider_request_made ? 'PASS' : 'FAIL',
         authority ? 'the server recorded the provider request for this session' : 'no server receipt for this session');
-    return savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext, nextStep } : null;
+    const reopenedWell = expectedReopenedFocusWell(savedWell);
+    return reopenedWell !== null && savedNext !== '' ? { well: reopenedWell, next: savedNext, nextStep } : null;
 }
 
 /**

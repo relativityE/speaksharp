@@ -25,9 +25,9 @@ describe('openMicEvidence — the stored measured signal, and nothing invented (
 
 describe('focusPointsEvidence — saved point results and recorded length (#1258 G20)', () => {
     const points = [
-        { label: 'a', status: 'detected' as const, detectedAtSeconds: 21 },
-        { label: 'b', status: 'detected' as const, detectedAtSeconds: 64 },
-        { label: 'c', status: 'not_detected' as const, detectedAtSeconds: null },
+        { label: 'a', status: 'detected' as const, detectedAtSeconds: 21, meaningVerified: true },
+        { label: 'b', status: 'detected' as const, detectedAtSeconds: 64, meaningVerified: true },
+        { label: 'c', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true },
         { label: 'd', status: 'unavailable' as const, detectedAtSeconds: null },
     ];
     it('names detected points with times, not-detected points, unchecked points, and the recorded length', () => {
@@ -37,6 +37,11 @@ describe('focusPointsEvidence — saved point results and recorded length (#1258
             'Not checked: point 4.',
             'Recorded for 3:24.',
         ]);
+    });
+    it('NC (item 7): results whose engine is unknown are never shown as findings, even when only one point is unproven', () => {
+        for (const unproven of [points.map((p) => ({ ...p, meaningVerified: false })), points.map((p, i) => ({ ...p, meaningVerified: i !== 2 }))]) {
+            expect(focusPointsEvidence(unproven, 204)).toEqual(['Meaning unverified for this take’s points.', 'Recorded for 3:24.']);
+        }
     });
     it('never compares against a pace guide (the guide is not saved)', () => {
         expect(focusPointsEvidence(points, 204).join(' ')).not.toMatch(/guide/i);
