@@ -82,7 +82,8 @@ test.describe('Analytics Suite & Data Matrix', () => {
     const row = page.getByTestId(/session-history-item-/).first();
     await expect(row).toBeVisible();
     await expect(row.getByText('Pace (wpm)')).toBeVisible();
-    await expect(row.getByText('Clear delivery (%)')).toBeVisible();
+    await expect(row.getByText('Pauses (/min)')).toBeVisible();
+    await expect(row.getByText('Fillers (/min)')).toBeVisible();
     await expect(row.getByTestId(/open-session-detail-/)).toHaveClass(/\bbg-ink\b/);
     await expect(row.getByTestId(/download-pdf-btn-/)).toHaveClass(/\bbg-signature\b/);
     const text = (await row.innerText()).replace(/\s+/g, ' ');

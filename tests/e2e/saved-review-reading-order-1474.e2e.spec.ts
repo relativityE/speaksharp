@@ -114,7 +114,7 @@ async function recordSavedTake(page: Page): Promise<void> {
     await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 20_000 });
     await expect(page.locator('[data-testid="session-shell"][data-session-state="after"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'complete', { timeout: 20_000 });
-    // #2187: the one next step — the take's saved action when it has one, else the AI's own step (never both).
+    // The one next step: the take's saved action, or the "no measured next step" sentence (never the AI's own step).
     await expectShownNextStep(page, page, MAX_PAIR.what_to_try_next, await persistedSessionId(page), 'saved take');
 }
 
@@ -215,7 +215,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 
                 await expect(page.getByTestId('verdict-practice-again')).toBeFocused();
                 await page.keyboard.press('Enter');
                 await expect(page.locator('html')).toHaveAttribute('data-runtime-state', 'RECORDING', { timeout: 15_000 });
-                await expect(page.getByTestId('review-try-next')).toHaveCount(0);
+                await expect(nextStepLocator(page)).toHaveCount(0);
                 await expect(page.getByTestId('recorder-stop')).toBeVisible();
                 await stopRecording(page);
             }

@@ -13,6 +13,13 @@ export const APPROVED_FILLER_KEYS = [
 export type ApprovedFillerKey = (typeof APPROVED_FILLER_KEYS)[number];
 const APPROVED = new Set<string>(APPROVED_FILLER_KEYS);
 
+/**
+ * #38 (PO 2026-12-23) — the saved keys that count as fillers on EVERY surface: the review, Progress, Session improvement
+ * and the coaching service. The other approved keys are discourse markers: kept in history, never in a filler rate.
+ * `config.TRUE_FILLER_WORDS` is the same set in display form; a test pins the two together.
+ */
+export const COUNTED_FILLER_KEYS = ['um', 'uh', 'ah', 'you_know'] as const satisfies readonly ApprovedFillerKey[];
+
 /** The ONLY shape persisted filler counts may take. `{}` (a measured zero) is a valid value. */
 export type PersistedFillerCounts = Partial<Record<ApprovedFillerKey, number>>;
 

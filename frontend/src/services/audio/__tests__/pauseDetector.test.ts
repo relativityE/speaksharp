@@ -152,4 +152,18 @@ describe('PauseDetector', () => {
         vi.advanceTimersByTime(400);
         expect(pd.isMeaningfullySilent()).toBe(true);
     });
+
+    it('A6: the same zeros are a measurement only once usable audio was heard, and a reset forgets it', () => {
+        const detector = new PauseDetector(0.01, 500, 0);
+        expect(detector.hasMeasuredAudio()).toBe(false);
+        detector.processAudioFrame(new Float32Array(0), 10);
+        detector.processAudioFrame(new Float32Array([Number.NaN]), 20);
+        expect(detector.hasMeasuredAudio(), 'empty or corrupt frames measure nothing').toBe(false);
+        const untouched = detector.getMetrics(1000);
+        detector.processAudioFrame(new Float32Array([0.5, -0.5]), 30);
+        expect(detector.hasMeasuredAudio()).toBe(true);
+        expect(detector.getMetrics(1000), 'the numbers alone cannot tell the two apart').toEqual(untouched);
+        detector.reset(0);
+        expect(detector.hasMeasuredAudio()).toBe(false);
+    });
 });

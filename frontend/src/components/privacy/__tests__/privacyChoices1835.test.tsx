@@ -56,6 +56,22 @@ describe('PracticePrivacyPrompt', () => {
         expect(client.rpc).not.toHaveBeenCalled();
     });
 
+    it('#33 (PO 2026-12-23): the instruction is stated beside Continue and tied to it, and pressing early records nothing', () => {
+        unknownOwner();
+        render(<PracticePrivacyPrompt returning={false} />);
+        const button = screen.getByTestId('privacy-continue');
+        expect(button).toHaveAccessibleDescription(PRIVACY_PROMPT_COPY.continueReason);
+        expect(screen.getByTestId('privacy-continue-reason')).toHaveClass('border-signature-text', 'font-extrabold');
+        fireEvent.click(button);
+        fireEvent.click(screen.getByTestId('privacy-save-yes'));
+        fireEvent.click(button);
+        expect(client.rpc).not.toHaveBeenCalled();
+        expect(screen.getByTestId('privacy-continue-reason')).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('privacy-ai-yes'));
+        expect(screen.queryByTestId('privacy-continue-reason')).toBeNull();
+        expect(button).not.toHaveAttribute('aria-describedby');
+    });
+
     it('returning user (S2): says coaching is paused and that past data stays as it is', () => {
         unknownOwner();
         render(<PracticePrivacyPrompt returning />);

@@ -175,8 +175,8 @@ describe('useAnalytics', () => {
             chartData: [],
         });
 
-        const renderWithRpc = async (summary: unknown) => {
-            (usePracticeHistory as Mock).mockReturnValue({ sessions: [], loading: false, error: null });
+        const renderWithRpc = async (summary: unknown, newest: unknown[] = []) => {
+            (usePracticeHistory as Mock).mockReturnValue({ data: newest, isLoading: false, error: null });
             (getSessionCount as Mock).mockResolvedValue(40); // > 20 -> RPC path
             (getAnalyticsSummary as Mock).mockResolvedValue(summary);
             const { result } = renderHook(() => useAnalytics(), { wrapper });
@@ -221,7 +221,19 @@ describe('useAnalytics', () => {
                 const result = await renderWithRpc(rpcSummary());
                 expect(Number(statsOf(result).avgClarity)).toBeCloseTo(81.5, 5);
                 expect(statsOf(result).averageWPM).toBe(145);
-                expect(Number(statsOf(result).avgFillerWordsPerMin)).toBeCloseTo(2.4, 5);
+            });
+
+            it('#38: a long history takes its filler rate from the newest loaded sessions, never the RPC\'s all-word average', async () => {
+                const newest = [{ um: 2, so: 5, like: 3 }, { you_know: 4 }, { so: 9 }].map((filler_counts, i) => ({
+                    id: `n${i}`, user_id: 'u', created_at: new Date(Date.now() - i * 1000).toISOString(), duration: 60, total_words: 120, filler_counts,
+                }));
+                const legacyPoint = { date: '1/1', 'FW/min': '5.00', clarity: null };
+                const result = await renderWithRpc(rpcSummary({ avgFillerWordsPerMin: '5.0', fillerRateContributorCount: 40, chartData: [legacyPoint] }), newest);
+                // (2 + 4) counted over the two measured minutes; the "so"-only take adds neither fillers nor time.
+                expect(Number(statsOf(result).avgFillerWordsPerMin)).toBe(3);
+                // The chart points come from the same loaded takes (oldest first), never the RPC's all-word points.
+                expect(statsOf(result).chartData.map((point) => point['FW/min'])).toEqual([null, '4.00', '2.00']);
+                expect(statsOf(result).totalSessions).toBe(40);
             });
 
             it('prefers the explicit avgClarity key over the legacy avgAccuracy alias', async () => {
@@ -299,12 +311,11 @@ describe('useAnalytics', () => {
                 expect(Number(statsOf(result).avgClarity)).toBeCloseTo(81.5, 5);
             });
 
-            it('preserves a genuine zero filler rate — real evidence of clean delivery', async () => {
-                const result = await renderWithRpc(
-                    rpcSummary({ avgFillerWordsPerMin: '0.0', fillerRateContributorCount: 38 }),
-                );
-                expect(Number(statsOf(result).avgFillerWordsPerMin)).toBe(0);
-                expect(statsOf(result).avgFillerWordsPerMin).not.toBeNull();
+            it('#38: with no counted filler in the newest sessions the rate is unknown, whatever the RPC averaged', async () => {
+                const result = await renderWithRpc(rpcSummary({ avgFillerWordsPerMin: '5.0', fillerRateContributorCount: 38,
+                    chartData: [{ date: '1/1', 'FW/min': '5.00', clarity: null }] }));
+                expect(statsOf(result).avgFillerWordsPerMin).toBeNull();
+                expect(statsOf(result).chartData).toEqual([]);
             });
         });
     });

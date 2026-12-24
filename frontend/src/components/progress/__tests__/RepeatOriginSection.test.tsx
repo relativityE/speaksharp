@@ -83,6 +83,14 @@ describe('outcome 4 RepeatOriginSection', () => {
         expect(screen.getByTestId('repeat-origin')).not.toHaveTextContent(FORBIDDEN);
     });
 
+    it('CASUALTY #38: counted fillers are labelled, and a conflicting old outcome is replaced by the reason', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({ repeatResult: { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: 2, after: 2, measurement: 'counted_fillers', legacyConflict: true } }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-origin-values')).toHaveTextContent('Fillers counted now (um, uh, ah, you know): 2.0 → 2.0 percent of words');
+        expect(screen.getByTestId('repeat-origin-outcome')).toHaveTextContent('The saved filler target counted other words too, so it isn’t compared here.');
+        expect(screen.getByTestId('repeat-origin')).not.toHaveTextContent('Filler rate was lower');
+    });
+
     it('values that print alike say they differ below the displayed precision', async () => {
         loadRepeatOrigin.mockResolvedValue(repeat({ repeatResult: { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: 0.3, after: 0.3 - 1e-9 } }));
         renderSection();

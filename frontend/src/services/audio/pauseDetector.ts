@@ -23,6 +23,8 @@ export class PauseDetector {
     private sessionStartTime: number;
     private noiseFloor: number = 0.001; // Initial floor
     private rollingRMS: number[] = [];
+    /** A6: usable frames measured since the last reset, so "no pauses" can be told from "nothing was heard". */
+    private measuredFrames = 0;
     private readonly MAX_ROLLING_SAMPLES = 50; // ~5 seconds at 100ms updates
 
     constructor(
@@ -44,6 +46,7 @@ export class PauseDetector {
     public processAudioFrame(audioData: Float32Array, nowMs?: number): void {
         const rms = this.calculateRMS(audioData);
         const now = nowMs ?? Date.now();
+        if (Number.isFinite(rms)) this.measuredFrames += 1; // an empty or corrupt frame measures nothing
 
         // Always track noise floor candidates
         this.updateNoiseFloor(rms);
@@ -100,6 +103,11 @@ export class PauseDetector {
     private calculateRMS(audioData: Float32Array): number {
         const sum = audioData.reduce((acc, val) => acc + val * val, 0);
         return Math.sqrt(sum / audioData.length);
+    }
+
+    /** A6: whether any usable audio was measured. Without it, seven zeros are a default, not a finding. */
+    public hasMeasuredAudio(): boolean {
+        return this.measuredFrames > 0;
     }
 
     /**
@@ -175,6 +183,7 @@ export class PauseDetector {
      * Reset detector state. `startTime` defaults to `Date.now()` for existing callers.
      */
     public reset(startTime?: number): void {
+        this.measuredFrames = 0;
         this.pauses = [];
         this.currentPauseStart = null;
         this.isSilent = false;

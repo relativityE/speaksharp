@@ -95,7 +95,7 @@ describe('MobileActionBar (#1474 focus clearance)', () => {
     });
 
     it('negative control: a download still in flight (40) keeps the disabled "Downloading 40%" control', () => {
-        render(<MobileActionBar isListening={false} isButtonDisabled={false} modelLoadingProgress={40} onStartStop={vi.fn()} mode="private" />);
+        render(<MobileActionBar isListening={false} isButtonDisabled={false} modelLoadingProgress={40} modelLoadSource="download" onStartStop={vi.fn()} mode="private" />);
         expect(screen.getByTestId(MOBILE_BTN)).toHaveTextContent('Downloading 40%');
         expect(screen.getByTestId(MOBILE_BTN)).toBeDisabled();
     });

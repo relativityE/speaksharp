@@ -99,6 +99,14 @@ describe('SessionAfterState — the shared slot map', () => {
         expect(screen.queryByTestId('read-full-transcript')).toBeNull();
     });
 
+    it('keeps a short saved transcript compact and removes the live caret', () => {
+        render(<SessionAfterState {...afterProps} />);
+        const body = screen.getByTestId('review-transcript');
+        expect(body).toHaveStyle({ minHeight: '0px' });
+        expect(screen.queryByTestId('live-caret')).toBeNull();
+        expect(body).toHaveTextContent('today');
+    });
+
     it('CASUALTY S-13: the cap never removes words from the DOM', () => {
         render(<SessionAfterState {...afterProps} />);
         // Every token is present while capped — the harness reads textContent, not the visible box.

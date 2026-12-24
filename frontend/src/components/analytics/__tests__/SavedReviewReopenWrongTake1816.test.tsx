@@ -95,7 +95,8 @@ function ownPairOnPage(id: TakeId): { verdict: Verdict; why: string[] } {
     // #2187 (Sam): a take with a saved next action (F misses point 2) shows that action, not the AI's own next step.
     const ownAction = id === F ? 'Cover point 2 next run.' : null;
     const shownAction = screen.queryByTestId('review-next-action');
-    const expectedNext = ownAction ? null : PAIR[id].what_to_try_next;
+    // #40: with no saved action the AI's own step is hidden (never shown as advice), so `next` is null either way.
+    const expectedNext = null;
     if (worked !== PAIR[id].what_worked || next !== expectedNext) why.push('another take\'s coaching was shown');
     if ((shownAction?.getAttribute('data-next-action-session') ?? null) !== (ownAction ? id : null)
         || (screen.queryByTestId('review-next-action-title')?.textContent ?? null) !== ownAction) why.push('another take\'s next action was shown');

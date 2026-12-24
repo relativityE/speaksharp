@@ -1,3 +1,5 @@
+import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
+import { countedFillerRepeat } from './countedFillers';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION, type ExclusionReason, type ProgressEvaluation } from './buildProgressEvaluation';
 import { describeDirection, buildTakeaways, type DirectionResult, type Takeaways } from './progressPresentation';
@@ -27,8 +29,12 @@ export type RepeatResultView =
         units: string;
         before: number;
         after: number;
+        /** #38: both sides were re-measured from the saved um, uh, ah and "you know" counts (`countedFillerRepeat`). */
+        measurement?: 'counted_fillers';
+        /** #38: the stored target and outcome counted other words too, so they are not shown beside these values. */
+        legacyConflict?: true;
     }
-    | { status: 'unavailable' };
+    | { status: 'unavailable'; legacyConflict?: true };
 
 /**
  * Inspectable evidence behind a displayed movement: exactly which validated session it was measured
@@ -141,7 +147,8 @@ function isEarlierSession(
 }
 
 /** Read only persisted server-selected references. Client history/order is never comparison authority. */
-export async function loadSessionProgress(sessionId: string): Promise<SessionProgressResult> {
+/** `ownerId` is the signed-in account. The saved filler maps are read only for it; without one they stay unavailable. */
+export async function loadSessionProgress(sessionId: string, ownerId: string | null): Promise<SessionProgressResult> {
     const supabase = getSupabaseClient();
     const { data: currentData, error: currentError } = await supabase
         .from('session_progress_evaluations')
@@ -304,7 +311,7 @@ export async function loadSessionProgress(sessionId: string): Promise<SessionPro
         const attemptRow = (attempt as AttemptRow | null) ?? null;
         latestAttempt = attemptRow ? { id: attemptRow.id, lifecycle: attemptRow.lifecycle, outcome: attemptRow.outcome } : null;
         if (attemptRow?.lifecycle === 'completed') {
-            repeatResult = await loadRepeatResult(supabase, sessionId, currentRow, recommendationRow, attemptRow);
+            repeatResult = await loadRepeatResult(supabase, sessionId, ownerId, currentRow, recommendationRow, attemptRow);
         }
     }
 
@@ -320,7 +327,14 @@ export async function loadSessionProgress(sessionId: string): Promise<SessionPro
                 : baseline
                     ? describeDirection(current, baseline, { referenceLabel: 'first comparable session' }).text
                     : 'Baseline context is unavailable.';
-    const computedTakeaways = buildTakeaways(current, comparison === 'restarted' ? null : previous);
+    // #38 (PO 2026-12-23): an observation that names a filler count names the review's count, never the all-word total.
+    // The owner is named in the query as well as enforced by the row policy (2026-12-23, defence in depth).
+    const { data: ownFillers } = ownerId === null ? { data: null }
+        : await supabase.from('sessions').select('id, filler_counts').eq('user_id', ownerId).eq('id', sessionId).maybeSingle();
+    const countedFillers = measuredFillerTotal(countedFillerEvidence({
+        filler_counts: (ownFillers as { filler_counts?: unknown } | null)?.filler_counts, total_words: currentRow.word_count,
+    }));
+    const computedTakeaways = buildTakeaways({ ...current, fillerCount: countedFillers }, comparison === 'restarted' ? null : previous);
     const takeaways: Takeaways = {
         ...computedTakeaways,
         practiceThisNext: recommendationRow.shown_text,
@@ -369,6 +383,7 @@ export async function loadSessionProgress(sessionId: string): Promise<SessionPro
 async function loadRepeatResult(
     supabase: ReturnType<typeof getSupabaseClient>,
     sessionId: string,
+    ownerId: string | null,
     sourceRow: EvalRow,
     recommendation: RecommendationRow,
     attempt: AttemptRow,
@@ -391,6 +406,14 @@ async function loadRepeatResult(
     if (!hasCompleteEligibleProgressEvidence(toEvaluation(next))) return unavailable;
     const after = metricValue(next, recommendation.target_metric);
     if (after === null) return unavailable;
+    if (recommendation.target_metric === 'filler_rate') {
+        const { data: takes, error: takesError } = ownerId === null ? { data: null, error: null }
+            : await supabase.from('sessions').select('id, filler_counts').eq('user_id', ownerId).in('id', [sessionId, nextId]);
+        const rows = takesError || !Array.isArray(takes) ? [] : takes as { id: string; filler_counts: unknown }[];
+        const only = (id: string) => { const m = rows.filter((row) => row.id === id); return m.length === 1 ? m[0].filler_counts : null; };
+        return countedFillerRepeat(recommendation, { before, after },
+            { fillerCounts: only(sessionId), words: sourceRow.word_count }, { fillerCounts: only(nextId), words: next.word_count });
+    }
     return {
         status: 'available',
         metric: recommendation.target_metric,

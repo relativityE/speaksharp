@@ -267,7 +267,7 @@ const digestOf = (value: unknown): string => createHash('sha256').update(String(
 const visible = (page: Page, testId: string, timeout: number) => page.getByTestId(testId).first().waitFor({ state: 'visible', timeout }).then(() => true).catch(() => false);
 
 async function phrasesShown(page: Page): Promise<boolean> {
-    for (const id of ['review-what-went-well', 'review-try-next']) {
+    for (const id of ['review-what-went-well', 'review-try-next', 'review-next-action-source']) {
         const loc = page.getByTestId(id);
         const n = await loc.count().catch(() => 0);
         for (let i = 0; i < n; i += 1) {

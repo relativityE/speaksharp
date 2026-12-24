@@ -212,6 +212,7 @@ export const useAnalytics = () => {
         if (shouldUseRPC && isValidSummary(summaryData)) {
             logger.debug('[useAnalytics] Using summary data from RPC');
             const rpcOverallStats = summaryData.overallStats as unknown as Record<string, unknown>;
+            const recentStats = calculateOverallStats(sessionHistory);
             return {
                 ...summaryData,
                 overallStats: {
@@ -238,10 +239,11 @@ export const useAnalytics = () => {
                         rpcOverallStats.avgClarity,
                         rpcOverallStats.avgAccuracy,
                     ),
-                    avgFillerWordsPerMin: rpcAggregateWithEvidence(
-                        rpcOverallStats.fillerRateContributorCount,
-                        rpcOverallStats.avgFillerWordsPerMin,
-                    ),
+                    // #38 (PO 2026-12-23): the RPC's average and chart points sum every tracked word ("so", "like"), so a long
+                    // history uses the newest loaded sessions' counted words instead. The card names its own window
+                    // ("last N sessions"). The RPC's per-word breakdown and trends stay unread: they are not counted evidence.
+                    avgFillerWordsPerMin: recentStats.avgFillerWordsPerMin,
+                    chartData: recentStats.chartData,
                     // The RPC does not compute pause rhythm at all — genuinely unknown on this path.
                     avgPausesPerMin: firstFiniteOrNull(rpcOverallStats.avgPausesPerMin),
                 }

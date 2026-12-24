@@ -1,6 +1,7 @@
 import React from 'react';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { FillerEvidenceKind } from '@/contracts/fillerEvidence';
+import { unconfirmedFillerReason } from './fillerReasonCopy';
 
 /**
  * #1231 R2 — the after-state filler breakdown: a lean, ranked per-word list ("um ×4 · like ×2 · you know
@@ -26,13 +27,19 @@ export interface FillerBreakdownProps {
      * treated as unverified, so a caller that never learned completeness can never render a clean result.
      */
     evidence?: FillerEvidenceKind;
+    /**
+     * PO 2026-12-23 (option A): the take's own STT mode, so an unconfirmed zero says WHY. Private (whisper) drops "um"/"uh"
+     * before the app sees them, so a zero there is the recognizer's silence, not the speaker's. Absent/unknown → generic.
+     */
+    engine?: string | null;
 }
 
 /** #1472: the empty-state sentence for each evidence kind. Anything short of a verified zero makes no clean claim. */
-function emptyStateCopy(evidence: FillerEvidenceKind | undefined): string {
+function emptyStateCopy(evidence: FillerEvidenceKind | undefined, engine: string | null | undefined): string {
     if (evidence === 'verified_zero') return 'No filler words detected this session.';
     if (evidence === 'no_speech') return 'No speech was transcribed, so filler words could not be measured.';
-    return 'Filler words could not be verified for this session.';
+    if (evidence === 'unavailable') return 'Filler words could not be measured for this take.';
+    return unconfirmedFillerReason(engine);
 }
 
 /** Ranked per-word counts (desc), excluding the synthetic `total` key and zero/invalid counts. */
@@ -47,7 +54,7 @@ function rankedFillers(fillerData?: FillerCounts | null): { word: string; count:
     return rows.sort((a, b) => b.count - a.count);
 }
 
-export const FillerBreakdown: React.FC<FillerBreakdownProps> = ({ fillerData, stats, maxWords = 6, evidence }) => {
+export const FillerBreakdown: React.FC<FillerBreakdownProps> = ({ fillerData, stats, maxWords = 6, evidence, engine }) => {
     const ranked = rankedFillers(fillerData);
     const shown = ranked.slice(0, maxWords);
     const extra = ranked.length - shown.length;
@@ -73,7 +80,7 @@ export const FillerBreakdown: React.FC<FillerBreakdownProps> = ({ fillerData, st
                 </ul>
             ) : (
                 <p className="text-[12px] text-neutral-secondary" data-testid="filler-breakdown-empty" data-evidence={evidence ?? 'unobservable'}>
-                    {emptyStateCopy(evidence)}
+                    {emptyStateCopy(evidence, engine)}
                 </p>
             )}
         </div>

@@ -19,6 +19,33 @@ const answerOf = (id: string) =>
     FAQ_SECTIONS.flatMap((s) => s.items).find((i) => i.id === id)?.answer.join(' ') ?? '';
 
 describe('FAQ claims match the shipped contracts', () => {
+    it('PO 2026-12-23: Clear delivery, focus and goals answers match the shipped Progress page', async () => {
+        const { ANALYTICS_THRESHOLDS } = await import('@/utils/sessionAnalysis');
+        const clarity = answerOf('clear-delivery');
+        expect(clarity).toMatch(/not a fluency assessment/);
+        // The pace band in the answer is the scorer's real band.
+        expect(clarity).toContain(`below ${ANALYTICS_THRESHOLDS.VERY_SLOW_WPM} or above ${ANALYTICS_THRESHOLDS.FAST_WPM} words per minute`);
+        expect(clarity).toMatch(/only for takes whose fillers were measured/);
+        // the full derivation — the transcript error-marker penalty — and what it does NOT use.
+        expect(ANALYTICS_THRESHOLDS.ERROR_MARKER_CLARITY_PENALTY).toBeGreaterThan(0);
+        expect(clarity).toMatch(/transcript error markers/);
+        expect(clarity).toMatch(/does not use your measured pauses or what you meant/);
+        expect(clarity).toMatch(/only knows the fillers that were detected/);
+        // the rolling up-to-four windows, not newest-vs-previous take.
+        for (const id of ['progress-goals', 'how-progress-measured']) {
+            expect(answerOf(id)).toMatch(/latest comparable sessions \(up to four\)/);
+            expect(answerOf(id)).toMatch(/window ending one session earlier/);
+        }
+        const focus = answerOf('progress-focus');
+        expect(focus).toContain('Focus changes which cards and trends you see. It doesn’t change your goals.');
+        expect(focus).toMatch(/Speak Clearly, the default/);
+        expect(focus).toMatch(/Reset to default/);
+        // NEGATIVE CONTROLS: the removed focus and the removed goal never reappear in the FAQ.
+        expect(text).not.toMatch(/Sound Confident/);
+        expect(answerOf('progress-goals')).toMatch(/sessions per week/);
+        expect(answerOf('progress-goals')).not.toMatch(/clarity|Clear delivery/i);
+    });
+
     it('CASUALTY (#1254): Focus Points vocabulary is the UI\'s "Detected", never "Covered"', () => {
         expect(answerOf('focus-points-detect')).toMatch(/“Detected” means matching words were found/);
         expect(answerOf('open-floor-vs-focus-points')).toMatch(/whether it was detected in your transcript/);

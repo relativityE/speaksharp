@@ -47,9 +47,12 @@ const initialState: SessionState = {
         transitionPauses: 0,
         extendedPauses: 0,
     },
+    pauseTake: 0,
+    pauseMeasuredTake: null,
     sessionSaved: false,
     nativeFormatting: { status: 'idle', startedAt: null },
     finalizedAnalysis: null,
+    savedTakeSnapshot: null,
     finalizedWordCount: null,
     finalizedFillerData: null,
     finalizedFillerCount: null,
@@ -180,6 +183,11 @@ export function createTestSessionStore(
                 nativeFormatting,
             })),
 
+        setSavedTakeSnapshot: vi.fn((savedTakeSnapshot) =>
+            set({
+                savedTakeSnapshot,
+            })),
+
         setFinalizedAnalysis: vi.fn((finalizedAnalysis) =>
             set({
                 finalizedAnalysis,
@@ -247,10 +255,11 @@ export function createTestSessionStore(
                 isTranscriptFinalizing,
             })),
 
-        setPauseMetrics: vi.fn((pauseMetrics) =>
-            set({
-                pauseMetrics,
-            })),
+        setPauseMetrics: vi.fn((pauseMetrics, measuredTake = null) =>
+            set((state) => measuredTake !== null && measuredTake !== state.pauseTake ? {} : { pauseMetrics, pauseMeasuredTake: measuredTake })),
+
+        beginPauseTake: vi.fn(() =>
+            set((state) => ({ pauseMeasuredTake: null, pauseTake: state.pauseTake + 1 }))),
             
         setIsBooting: vi.fn((isBooting) =>
             set({

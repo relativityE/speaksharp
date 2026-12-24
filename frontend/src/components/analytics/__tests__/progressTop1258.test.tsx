@@ -85,7 +85,10 @@ describe('#1258 D5 Your latest review (onlyWhenSaved)', () => {
         render(latest());
         await waitFor(() => expect(screen.getByTestId('saved-review')).toHaveAttribute('data-review-state', 'review'));
         expect(screen.getByRole('heading', { name: 'Your latest review' })).toBeInTheDocument();
-        expect(screen.getByTestId('review-try-next')).toHaveTextContent('Pick up the pace slightly.');
+        // PO 2026-12-23 (#40): no saved measurable action → the AI's unverified tip is hidden; one honest state.
+        expect(screen.queryByTestId('review-try-next')).toBeNull();
+        expect(screen.queryByText('Pick up the pace slightly.')).toBeNull();
+        expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.');
         expect(screen.getByTestId('saved-review-footer-link')).toHaveAttribute('href', '/analytics/s-new');
         expect(screen.getByTestId('saved-review-footer-link')).toHaveTextContent('Open this session');
         await waitFor(() => expect(revisited).toHaveBeenCalledTimes(1));

@@ -536,6 +536,8 @@ const quoteLabel = (text: string): string => `"${text.replace(/[\r\n"]+/g, ' ').
 export const FILLER_LOWER_BOUND_RULE = 'Detected filler words are a lower bound, not an exact count. You may mention filler words neutrally, but never state an exact filler count, never praise a low filler count, and never make filler words the next step or a target, numeric or otherwise (for example, do not recommend "pause instead of um").';
 const FILLER_UNAVAILABLE_SIGNAL = '- Filler measurements are unavailable for this take. Do not make filler claims or suggest a filler-based next step.';
 const FILLER_KEYS = new Set(['um', 'uh', 'ah', 'like', 'you_know', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
+// #38: the primary rate uses the four persisted counted keys, not discourse or local-only custom words.
+const COUNTED_FILLER_KEYS = new Set(['um', 'uh', 'ah', 'you_know']);
 const metricIn = (value: unknown, low: number, high: number): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high;
 const integerMetricIn = (value: unknown, low: number, high: number): value is number =>
@@ -548,33 +550,30 @@ function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: un
   const entries = asMetricRecord(counts === null ? legacy : counts);
   if (!entries) return null;
   const intMax = 2_147_483_647;
-  let total = 0;
-  if (counts !== null) {
-    // Even an empty or malformed current map takes precedence over legacy evidence.
-    for (const [key, count] of Object.entries(entries)) {
-      if (!FILLER_KEYS.has(key) || !integerMetricIn(count, 0, 1_000_000)) return null;
-      total += count;
-    }
-  } else {
-    // Match record_progress_evaluation: a numeric legacy total is authoritative.
-    // Otherwise every non-total sibling must be a well-formed count; no partial sum.
-    const aggregate = asMetricRecord(entries.total);
-    if (aggregate && Object.prototype.hasOwnProperty.call(aggregate, 'count') && typeof aggregate.count === 'number') {
-      total = aggregate.count;
-    } else {
-      for (const [key, value] of Object.entries(entries)) {
-        if (key === 'total') continue;
-        const entry = asMetricRecord(value);
-        if (!entry || !Object.prototype.hasOwnProperty.call(entry, 'count') ||
-          !integerMetricIn(entry.count, 0, intMax)) return null;
-        total += entry.count;
-        if (total > intMax) return null;
-      }
-    }
+  let comprehensiveTotal = 0;
+  let countedTotal = 0;
+  const seen = new Set<string>();
+  for (const [rawKey, rawValue] of Object.entries(entries)) {
+    // A current flat map is authoritative, even if empty or malformed. Legacy only carries per-key evidence
+    // in nested counts; normalize its names to the same canonical saved key set, never infer a counted tier
+    // from the old aggregate alone.
+    if (counts === null && rawKey === 'total') continue;
+    const key = counts === null ? rawKey.trim().toLowerCase().replace(/\s+/g, '_') : rawKey;
+    const value = counts === null ? asMetricRecord(rawValue)?.count : rawValue;
+    if (!FILLER_KEYS.has(key) || seen.has(key) || !integerMetricIn(value, 0, counts === null ? intMax : 1_000_000)) return null;
+    seen.add(key);
+    comprehensiveTotal += value;
+    if (comprehensiveTotal > intMax) return null;
+    if (COUNTED_FILLER_KEYS.has(key)) countedTotal += value;
   }
-  // No claim of a measured zero without completeness, on either path.
-  if (!integerMetricIn(total, 1, intMax)) return null;
-  const rate = 60 * total / duration;
+  // A legacy total must corroborate the per-key breakdown when present. It is never evidence of tier membership.
+  if (counts === null && Object.prototype.hasOwnProperty.call(entries, 'total')) {
+    const aggregate = asMetricRecord(entries.total);
+    if (!aggregate || !integerMetricIn(aggregate.count, 0, intMax) || aggregate.count !== comprehensiveTotal) return null;
+  }
+  // No claim of measured zero without completeness, on either path; excluded discourse alone establishes none.
+  if (!integerMetricIn(countedTotal, 1, intMax)) return null;
+  const rate = 60 * countedTotal / duration;
   return Number.isFinite(rate) ? rate : null;
 }
 

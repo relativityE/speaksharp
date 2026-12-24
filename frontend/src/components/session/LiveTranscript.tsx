@@ -30,6 +30,8 @@ export interface LiveTranscriptProps {
     tokens: TranscriptToken[];
     /** Show the live insertion caret (during recording). */
     showCaret?: boolean;
+    /** Saved review should fit its words, not inherit the empty live mic canvas. */
+    reviewLayout?: boolean;
     /**
      * #1046 Focus Points: when set, `covered` tokens highlight as coverage (purple `during` / green
      * `after`) instead of fillers being highlighted at all.
@@ -62,11 +64,11 @@ const coverageStyle = (mode: 'during' | 'after'): React.CSSProperties => ({
     padding: '0 2px',
 });
 
-export const LiveTranscript: React.FC<LiveTranscriptProps> = ({ tokens, showCaret = true, coverageMode, testId = 'live-transcript' }) => {
+export const LiveTranscript: React.FC<LiveTranscriptProps> = ({ tokens, showCaret = true, reviewLayout = false, coverageMode, testId = 'live-transcript' }) => {
     return (
         <div
             data-testid={testId}
-            style={{ minHeight: 420, fontSize: 19, lineHeight: 1.75, color: 'var(--brand-neutral-body)' }}
+            style={{ minHeight: reviewLayout ? 0 : 420, fontSize: 19, lineHeight: 1.75, color: 'var(--brand-neutral-body)' }}
         >
             {tokens.map((t, i) => (
                 <React.Fragment key={i}>

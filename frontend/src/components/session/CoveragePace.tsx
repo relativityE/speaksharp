@@ -37,7 +37,8 @@ export interface CoveragePaceProps {
     covered: number;
     total: number;
     /** Elapsed while recording (during) or the final duration (after). Ignored in `before` (guide-only). */
-    elapsedSec: number;
+    /** Null = a saved take whose duration can't be read: no pace is computed and the actual time reads "—". */
+    elapsedSec: number | null;
     /** Guide seconds/point; null = skipped → the whole pace half is absent. */
     guideSecPerPoint: number | null;
     sessionState: 'before' | 'during' | 'after';
@@ -45,8 +46,9 @@ export interface CoveragePaceProps {
     onEditPace?: () => void;
 }
 
-export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, total, elapsedSec, guideSecPerPoint, sessionState, onEditPace }) => {
+export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, total, elapsedSec: elapsedOrUnknown, guideSecPerPoint, sessionState, onEditPace }) => {
     const isBefore = sessionState === 'before';
+    const elapsedSec = elapsedOrUnknown ?? 0;
     // #1474 N2 (adopted Rev2): during a run the pace reading is taken at COVERAGE EVENTS. The elapsed time is captured
     // when the covered count changes, so a time-only rerender leaves the dial, bar and "at this pace" projection where
     // the last detected point put them (they are one average, so they move together). `after` reads the real total.
@@ -132,7 +134,7 @@ export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, total, elap
                             <span className="text-neutral-muted">{fmtDuration(guideTotalSec!)} guide</span>
                             <span style={{ color: overColor }}>
                                 {sessionState === 'after'
-                                    ? `${fmtDuration(elapsedSec)} actual`
+                                    ? `${elapsedOrUnknown === null ? '—' : fmtDuration(elapsedSec)} actual`
                                     : `${fmtDuration(projectionSec!)} at this pace`}
                             </span>
                         </div>

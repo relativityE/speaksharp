@@ -1254,6 +1254,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         <PracticeLoopReviewPair
           testId="ai-suggestions-pair"
           whatWorked={suggestions.what_worked}
+          // Only a parseAISuggestions-validated model response reaches here (see the contract above).
+          whatWorkedSource="ai"
           whatToTryNext={suggestions.what_to_try_next}
           evidence={evidence}
           nextAction={savedNextAction}

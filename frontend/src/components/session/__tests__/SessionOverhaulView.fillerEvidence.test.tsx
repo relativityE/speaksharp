@@ -59,7 +59,8 @@ const focusAfter = (overrides: Partial<SessionOverhaulViewProps>) => render(
     />,
 );
 
-const NOT_VERIFIED = /(could ?n[o']?t|can ?n[o']?t|unable to|not able to) (be )?verif/i;
+// A4 (PO 2026-12-23): the unmeasured-filler reason reads "couldn't be confirmed"; either wording states non-verification.
+const NOT_VERIFIED = /(could ?n[o'\u2019]?t|can ?n[o'\u2019]?t|unable to|not able to) (be )?(verif|confirm)/i;
 
 describe('#1472 — unverifiable filler evidence is never shown as a clean result', () => {
     it('U1 CASUALTY: Open Mic — a substantive fluent transcript with a zero snapshot does not claim "no filler words detected"', () => {

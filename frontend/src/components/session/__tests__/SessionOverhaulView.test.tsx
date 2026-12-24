@@ -237,7 +237,7 @@ describe('SessionOverhaulView filler consistency (#1314 C3)', () => {
     // #1472 (PM 5682359616 / 6101465442 / 6102096434): an empty map alone never proves a clean zero. A zero over
     // transcribed words is unverifiable, so it makes no numeric claim and says so. No evidence source can prove a
     // complete zero, so no surface — live or persisted — renders one.
-    it('a zero snapshot over transcribed words makes no numeric claim and says the zero is unverified', () => {
+    it('a zero snapshot over transcribed words makes no numeric claim and says the zero is unconfirmed', () => {
         render(
             <SessionOverhaulView
                 {...base}
@@ -245,7 +245,7 @@ describe('SessionOverhaulView filler consistency (#1314 C3)', () => {
                 finalizedFillerData={{} as unknown as FillerCounts}
             />,
         );
-        expect(screen.getByTestId('filler-breakdown-empty')).toHaveTextContent(/could not be verified/i);
+        expect(screen.getByTestId('filler-breakdown-empty')).toHaveTextContent(/couldn’t be confirmed for this take/i);
         expect(screen.getByTestId('after-stats').textContent || '').not.toMatch(/\d+\s+fillers/);
     });
 
@@ -800,6 +800,25 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(screen.getByTestId('coverage-pace-projection')).toHaveTextContent('0:00 actual');
     });
 
+    it('NC (2026-12-23): a confirmed Focus Points save with no saved duration states no actual time or pace', () => {
+        render(
+            <SessionOverhaulView
+                {...base}
+                objectivePoints={null}
+                completedObjectivePoints={POINTS}
+                completedObjectivePaceGuideSecPerPoint={60}
+                showAnalyticsPrompt
+                transcriptContent=""
+                reviewTranscript={{ kind: 'available', text: 'I will name the price now.' }}
+                elapsedTime={0}
+                scoringElapsedSeconds={90}
+                reviewTotals={{ kind: 'unavailable' }}
+            />,
+        );
+        expect(screen.getByTestId('coverage-pace-projection')).toHaveTextContent('— actual');
+        expect(screen.getByTestId('coverage-pace')).not.toHaveTextContent('1:30');
+    });
+
     // S-11/S-13 P1 — the Open Mic after-state reads the FINISHED take's duration too. The live `elapsedTime`
     // is 0 by now, so deriving from it showed `00:00` and silently omitted pace and fillers/min.
     it('CASUALTY: Open Mic after-state duration, pace and fillers/min come from the finished take', () => {
@@ -854,6 +873,105 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         );
         expect(screen.getByTestId('this-run-card-words')).toHaveTextContent('180');
         expect(screen.getByTestId('this-run-card-pace')).toHaveTextContent('120');
+    });
+
+    // PO real-voice take 2026-12-23 (#8, A6): one take showed 66 wpm in the evidence block and 67 in This run, because
+    // This run recomputed pace from the page timer. 40 words over 35.8 s recomputes to 67; the saved value is 66.4.
+    it('CASUALTY (#8): after a confirmed save, This run shows the SAVED pace, not a timer recomputation', () => {
+        const words = Array.from({ length: 40 }, () => 'word').join(' ');
+        render(
+            <SessionOverhaulView
+                {...base}
+                showAnalyticsPrompt
+                transcriptContent={words}
+                reviewTranscript={{ kind: 'available', text: words }}
+                finalizedWordCount={40}
+                elapsedTime={0}
+                scoringElapsedSeconds={35.8}
+                reviewPace={{ kind: 'saved', wpm: 66 }}
+            />,
+        );
+        expect(screen.getByTestId('this-run-card-pace')).toHaveTextContent('66');
+        expect(screen.getByTestId('this-run-card-pace')).not.toHaveTextContent('67');
+    });
+
+    // PO real-voice take 2026-12-23 (#2, #17): the review said 135 words while the saved take said 121.
+    it('CASUALTY (#2/#17): a confirmed take shows its SAVED words and SAVED duration', () => {
+        const words = Array.from({ length: 135 }, () => 'word').join(' ');
+        const shared = {
+            ...base, showAnalyticsPrompt: true, transcriptContent: words, reviewTranscript: { kind: 'available' as const, text: words },
+            finalizedWordCount: 135, finalizedFillerData: { um: { count: 3, color: '' }, total: { count: 3, color: '' } },
+            elapsedTime: 0, scoringElapsedSeconds: 90,
+        };
+        const { unmount } = render(<SessionOverhaulView {...shared} reviewTotals={{ kind: 'saved', words: 121, durationSeconds: 60, fillerCounts: { um: { count: 2, color: '' }, total: { count: 2, color: '' } } }} />);
+        expect(screen.getByTestId('this-run-card-words')).toHaveTextContent('121');
+        expect(screen.queryByText(/135 words/)).toBeNull();
+        expect(screen.getByTestId('this-run-card-fillers').textContent).toBe('2');
+        expect(screen.getAllByText(/01:00/).length).toBeGreaterThan(0);
+        unmount();
+        // CONTROL: a live/unsaved take keeps its own finalized count and duration.
+        render(<SessionOverhaulView {...shared} reviewTotals={{ kind: 'live' }} />);
+        expect(screen.getByTestId('this-run-card-words')).toHaveTextContent('135');
+        expect(screen.getAllByText(/01:30/).length).toBeGreaterThan(0);
+    });
+
+    it('NC (2026-12-23): a confirmed save with no saved numbers says so, and shows none of the page values', () => {
+        const words = Array.from({ length: 135 }, () => 'word').join(' ');
+        const { container } = render(
+            <SessionOverhaulView
+                {...base} showAnalyticsPrompt transcriptContent={words} reviewTranscript={{ kind: 'available', text: words }}
+                finalizedWordCount={135} finalizedFillerData={{ um: { count: 3, color: '' }, total: { count: 3, color: '' } }}
+                elapsedTime={0} scoringElapsedSeconds={90} reviewPace={{ kind: 'unavailable' }} reviewTotals={{ kind: 'unavailable' }}
+            />,
+        );
+        for (const id of ['fillers', 'pace', 'words']) {
+            expect(screen.queryByTestId(`this-run-card-${id}`)).toBeNull();
+            expect(screen.getByTestId(`this-run-card-${id}-unavailable`).textContent).toBe('—');
+        }
+        expect(screen.getByTestId('this-run-card-numbers-reason')).toHaveTextContent("This take's saved numbers aren't available, so they aren't shown.");
+        expect(screen.queryByTestId('this-run-card-pace-reason')).toBeNull(); // one reason, not two
+        expect(screen.getByTestId('run-shape-duration').textContent).toBe('—');
+        expect(container.textContent).not.toMatch(/135 words|3 fillers|01:30/);
+    });
+
+    it('CONTROL (#8): a genuinely live/unsaved take still computes pace from the finished duration', () => {
+        const words = Array.from({ length: 40 }, () => 'word').join(' ');
+        render(
+            <SessionOverhaulView
+                {...base}
+                showAnalyticsPrompt
+                transcriptContent={words}
+                reviewTranscript={{ kind: 'available', text: words }}
+                finalizedWordCount={40}
+                elapsedTime={0}
+                scoringElapsedSeconds={35.8}
+                reviewPace={{ kind: 'live' }}
+            />,
+        );
+        expect(screen.getByTestId('this-run-card-pace')).toHaveTextContent('67');
+        expect(screen.queryByTestId('this-run-card-pace-reason')).toBeNull();
+    });
+
+    it('NC (#8): a confirmed save with no owned snapshot or same-take row shows no pace, never the timer value', () => {
+        const words = Array.from({ length: 40 }, () => 'word').join(' ');
+        render(
+            <SessionOverhaulView
+                {...base}
+                showAnalyticsPrompt
+                transcriptContent={words}
+                reviewTranscript={{ kind: 'available', text: words }}
+                finalizedWordCount={40}
+                elapsedTime={0}
+                scoringElapsedSeconds={35.8}
+                reviewPace={{ kind: 'unavailable' }}
+            />,
+        );
+        expect(screen.queryByTestId('this-run-card-pace')).toBeNull();
+        // A5: not silently omitted — a visible "—" with its reason, and never the timer's 67.
+        expect(screen.getByTestId('this-run-card-pace-unavailable')).toHaveTextContent('—');
+        expect(screen.getByTestId('this-run-card-pace-reason')).toHaveTextContent("Pace wasn't saved with this take");
+        expect(screen.getByTestId('this-run-card').textContent).not.toMatch(/\b67\b/);
+        expect(screen.getByTestId('this-run-card-words')).toHaveTextContent('40');
     });
 
     it('CONTROL: with no finished duration the rates are omitted, never shown as a fabricated zero', () => {

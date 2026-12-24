@@ -72,7 +72,9 @@ describe('Session improvement on the normal saved review', () => {
         renderPanel(true);
         expect(await screen.findByText('+5.0%')).toBeInTheDocument();
         expect(loadSessionImprovement).toHaveBeenCalledWith('s1', 'user-1');
-        expect(screen.getByTestId('session-improvement')).toHaveTextContent('previous comparable take');
+        // 2026-12-23: rolling windows, not newest-vs-previous take.
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('Recent comparable sessions vs the preceding rolling window');
+        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('previous comparable take');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('Detected fillers');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('Pace');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('Pauses');
@@ -100,7 +102,7 @@ describe('Session improvement on the normal saved review', () => {
         renderPanel(true, client);
         expect(screen.getByTestId('progress-loading')).toBeInTheDocument();
         expect(screen.queryByTestId('progress-direction')).not.toBeInTheDocument();
-        expect(loadSessionProgress).toHaveBeenCalledWith('s1');
+        expect(loadSessionProgress).toHaveBeenCalledWith('s1', authUserId);
         settle({
             ...VIEW,
             takeaways: { ...VIEW.takeaways, target: { metric: 'clear_delivery', direction: 'maintain', targetValue: 94, units: 'points' } },
@@ -292,7 +294,7 @@ describe('#1047 U2 ProgressPanel', () => {
         expect(screen.getByTestId('progress-practice-next')).toHaveTextContent('Cut filler words toward 3%');
         expect(screen.getByTestId('progress-accept')).toHaveTextContent('Practice this next');
         expect(screen.getAllByRole('button')).toHaveLength(1);
-        expect(loadSessionProgress).toHaveBeenCalledWith('s1');
+        expect(loadSessionProgress).toHaveBeenCalledWith('s1', authUserId);
     });
 
     it('renders an inspectable evidence disclosure: reference session, cohort, inputs, and units', async () => {
@@ -484,6 +486,28 @@ describe('#1548 the linked repeat shows the same target before → after', () =>
         const values = await screen.findByTestId('progress-attempt-values');
         expect(values).toHaveTextContent(text);
         expect(values).not.toHaveTextContent('displayed precision');
+    });
+
+    it.each([true, false])('#38: a filler repeat re-measured on the counted words says so and keeps an agreeing outcome (review-owned: %s)', async (reviewOwned) => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, latestAttempt: completed, repeatResult: available({ measurement: 'counted_fillers' }) });
+        renderPanel(reviewOwned);
+        expect(await screen.findByTestId('progress-attempt-values')).toHaveTextContent('Fillers counted now (um, uh, ah, you know): 4.5 → 3.2 percent of words');
+        expect(screen.getByTestId('progress-attempt-outcome')).toBeInTheDocument();
+        expect(screen.queryByTestId('progress-attempt-legacy-target')).toBeNull();
+    });
+
+    it.each([
+        [true, 'both sides counted', { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: 2, after: 2, measurement: 'counted_fillers', legacyConflict: true }],
+        [false, 'both sides counted', { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: 2, after: 2, measurement: 'counted_fillers', legacyConflict: true }],
+        [true, 'a side without a saved map', { status: 'unavailable', legacyConflict: true }],
+        [false, 'a side without a saved map', { status: 'unavailable', legacyConflict: true }],
+    ])('CASUALTY #38: an old all-word target and its "lower" outcome are not shown beside counted fillers (review-owned: %s, %s)', async (reviewOwned, _name, repeatResult) => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, latestAttempt: completed, repeatResult });
+        renderPanel(reviewOwned);
+        expect(await screen.findByTestId('progress-attempt-legacy-target')).toHaveTextContent('The saved filler target counted other words too, so it isn’t compared here.');
+        expect(screen.queryByTestId('progress-attempt-target')).toBeNull();
+        expect(screen.queryByTestId('progress-attempt-outcome')).toBeNull();
+        expect(document.body).not.toHaveTextContent('Filler rate was lower on the repeat');
     });
 
     it('says a stored change below the displayed precision is below it, never printing two identical values as a change', async () => {

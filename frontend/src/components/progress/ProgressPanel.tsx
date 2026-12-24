@@ -7,6 +7,7 @@ import { abandonRecommendationAttempt } from '@/services/progress/recordProgress
 import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
 import { clearOpenAttemptIfMatches } from '@/services/progress/openAttempt';
 import type { ExclusionReason } from '@/services/progress/buildProgressEvaluation';
+import { COUNTED_FILLERS_LABEL, LEGACY_FILLER_TARGET_COPY } from './repeatOutcomeCopy';
 import type { RepeatResultView } from '@/services/progress/loadSessionProgress';
 import { SessionImprovement } from './SessionImprovement';
 
@@ -70,7 +71,7 @@ function RepeatValues({ result }: { result: RepeatResultView | null | undefined 
     const { before, after, belowPrecision } = formatRepeatValues(result.metric, result.before, result.after);
     return (
         <p data-testid="progress-attempt-values" className="text-sm text-foreground/80">
-            {TARGET_METRIC_LABELS[result.metric]}: {before} → {after} {result.units} (original session → linked repeat).
+            {result.measurement === 'counted_fillers' ? COUNTED_FILLERS_LABEL : TARGET_METRIC_LABELS[result.metric]}: {before} → {after} {result.units} (original session → linked repeat).
             {belowPrecision && ' The stored values differ by less than the displayed precision.'}
         </p>
     );
@@ -157,6 +158,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
     );
 
     const outcome = view.latestAttempt?.outcome;
+    const legacyConflict = view.repeatResult?.legacyConflict === true;
     const pendingAttemptId = view.latestAttempt?.lifecycle === 'pending' ? view.latestAttempt.id : null;
     return shell(<>
         {!nextActionOwnedByReview && <div className="rounded-lg border border-primary/25 bg-background p-4" data-testid="progress-practice-next">
@@ -189,20 +191,22 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
             <div data-testid="progress-what-worked"><dt className="text-xs font-semibold uppercase tracking-wide text-foreground">Evidence-backed observation</dt><dd className="mt-0.5 text-sm text-foreground/80">{view.takeaways.whatWorked}</dd></div>
         </dl>
         {view.latestAttempt && nextActionOwnedByReview && <div className="space-y-1">
-            <p data-testid="progress-attempt-target" className="text-sm text-foreground/80">
+            {legacyConflict && <p data-testid="progress-attempt-legacy-target" className="text-sm text-foreground/80">{LEGACY_FILLER_TARGET_COPY}</p>}
+            {!legacyConflict && <><p data-testid="progress-attempt-target" className="text-sm text-foreground/80">
                 Separate delivery comparison: {TARGET_METRIC_LABELS[view.takeaways.target.metric]} (saved target:{' '}
                 {TARGET_DIRECTION_LABELS[view.takeaways.target.direction]} {formatTargetValue(view.takeaways.target)} {view.takeaways.target.units}).
             </p>
             <p data-testid="progress-attempt-outcome" className="text-sm text-foreground/80">
                 {reviewOwnedOutcome(view.takeaways.target, view.latestAttempt.lifecycle, outcome)}
-            </p>
+            </p></>}
             <RepeatValues result={view.repeatResult} />
             <p data-testid="progress-attempt-scope" className="text-xs text-foreground/70">
                 This comparison measures delivery, not whether the coaching tip was followed.
             </p>
         </div>}
         {view.latestAttempt && !nextActionOwnedByReview && <div className="space-y-1">
-            <p data-testid="progress-attempt-target" className="text-sm text-foreground/80">
+            {legacyConflict && <p data-testid="progress-attempt-legacy-target" className="text-sm text-foreground/80">{LEGACY_FILLER_TARGET_COPY}</p>}
+            {!legacyConflict && <><p data-testid="progress-attempt-target" className="text-sm text-foreground/80">
                 Measured repeat target: {TARGET_METRIC_LABELS[view.takeaways.target.metric]};{' '}
                 {TARGET_DIRECTION_LABELS[view.takeaways.target.direction]} {formatTargetValue(view.takeaways.target)} {view.takeaways.target.units}.
             </p>
@@ -212,7 +216,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
                     : outcome === 'did_not_move' ? 'The stored repeat did not show movement in the practiced direction.'
                         : outcome === 'not_comparable' ? 'The stored repeat was not comparable.'
                             : 'The stored repeat was not completed.'
-            }</p>
+            }</p></>}
             <RepeatValues result={view.repeatResult} />
         </div>}
         {actionError && <div role="alert" className="space-y-2"><p>{actionError}</p>{!retryBlocked && <Button ref={retryRef} type="button" onClick={() => { void onAccept(); }}>Retry {PRACTICE_THIS_NEXT_LABEL}</Button>}</div>}

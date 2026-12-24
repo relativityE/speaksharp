@@ -1,5 +1,6 @@
 import React from 'react';
 import { FillerBreakdown } from './FillerBreakdown';
+import { unconfirmedFillerReason } from './fillerReasonCopy';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { FillerEvidenceKind } from '@/contracts/fillerEvidence';
 
@@ -25,9 +26,13 @@ export interface FocusDeliveryStripProps {
      * treated as unverified, so a zero the product cannot verify is never praised.
      */
     evidence?: FillerEvidenceKind;
+    /** PO 2026-12-23 option A: the take's STT mode, so an unconfirmed zero states why (see FillerBreakdown). */
+    engine?: string | null;
+    /** PO 2026-12-23: the saved take's three signals. A string is shown as is; null shows "—", with `reason` saying why. */
+    signals?: { pace: string | null; pauses: string | null; fillers: string | null; reason: string | null } | null;
 }
 
-export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCount, fillerData, hasMissedPoint, evidence }) => {
+export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCount, fillerData, hasMissedPoint, evidence, engine, signals = null }) => {
     const [showDetail, setShowDetail] = React.useState(false);
     const plural = fillerCount === 1 ? 'filler' : 'fillers';
     const countClaimable = fillerCount > 0 || evidence === 'verified_zero';
@@ -39,7 +44,7 @@ export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCo
             ? 'Also worth noting: no fillers this run — clean delivery.'
             : evidence === 'no_speech'
                 ? 'Also worth noting: no speech was transcribed, so fillers were not measured.'
-                : 'Also worth noting: fillers could not be verified for this run.';
+                : `Also worth noting: ${unconfirmedFillerReason(engine)}`;
 
     return (
         <section
@@ -58,12 +63,25 @@ export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCo
                     {showDetail ? 'Hide detail' : 'Delivery detail →'}
                 </button>
             </div>
+            {signals && (
+                <div className="mt-2 text-[13px] font-semibold text-neutral-secondary" data-testid="focus-delivery-signals">
+                    <span className="inline-flex flex-wrap gap-x-4 gap-y-1 [font-variant-numeric:tabular-nums]">
+                        {([['Pace (wpm)', 'pace'], ['Pauses (/min)', 'pauses'], ['Fillers (/min)', 'fillers']] as const).map(([label, key]) => (
+                            <span key={key} data-testid={`focus-delivery-${key}`} data-state={signals[key] === null ? 'unavailable' : 'measured'} data-value={signals[key] ?? undefined}>
+                                {label}: <strong className="text-neutral-heading">{signals[key] ?? '—'}</strong>
+                            </span>
+                        ))}
+                    </span>
+                    {signals.reason && <p className="mt-1 font-normal" data-testid="focus-delivery-signals-reason">{signals.reason}</p>}
+                </div>
+            )}
             {showDetail && (
                 <div className="mt-3 border-t border-neutral-border-soft pt-3">
                     <FillerBreakdown
                         fillerData={fillerData}
                         stats={countClaimable ? `${fillerCount} ${plural}` : undefined}
                         evidence={evidence}
+                        engine={engine}
                     />
                 </div>
             )}

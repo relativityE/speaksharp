@@ -31,29 +31,18 @@ describe('GoalsSection (#1472 availability)', () => {
         expect(screen.queryByText(/private diagnostic text/)).toBeNull();
     });
 
-    it('unavailable week and all-time: em dashes, no bars, no 0% or 0 sessions, and an honest message', () => {
+    it('unavailable week: em dash, no bar, no 0 sessions, and an honest message', () => {
         (useAnalytics as Mock).mockReturnValue({
             weekly: { status: 'unavailable' }, allTime: { status: 'unavailable', reason: 'summary_failed' }, loading: false, error: null,
         });
         render(<GoalsSection />);
         expect(screen.getByTestId('weekly-sessions-value').textContent).toMatch(/^—/);
-        expect(screen.getByTestId('clarity-avg-value').textContent).toMatch(/^—/);
-        expect(screen.getByTestId('goals-section').textContent).not.toMatch(/\b0%|^0 /);
-        expect(screen.getByText("Your goal progress can't load right now.")).toBeInTheDocument();
+        expect(screen.getByTestId('goals-section').textContent).not.toMatch(/^0 /);
+        expect(screen.getByText("Your weekly progress can't load right now.")).toBeInTheDocument();
         expect(screen.queryAllByTestId('goal-actual-fill-track')).toHaveLength(0);
     });
 
-    it('a complete aggregate with no clarity evidence keeps clarity unknown: no 0%, no clarity bar', () => {
-        (useAnalytics as Mock).mockReturnValue({
-            weekly: { status: 'complete', count: 2, activity: [] }, allTime: { status: 'complete', stats: { ...stats, avgClarity: null } }, loading: false, error: null,
-        });
-        render(<GoalsSection />);
-        expect(screen.getByTestId('clarity-avg-value').textContent).toMatch(/^—/);
-        expect(screen.getByTestId('goals-section').textContent).not.toMatch(/\b0%/);
-        expect(screen.queryAllByTestId('goal-actual-fill-track')).toHaveLength(1); // the weekly bar only
-    });
-
-    it('a failed recent history does not hide goals the complete aggregates can answer', () => {
+    it('a failed recent history does not hide the weekly goal the complete weekly aggregate can answer', () => {
         (useAnalytics as Mock).mockReturnValue({
             weekly: { status: 'complete', count: 6, activity: [] }, allTime: { status: 'complete', stats }, loading: false, error: new Error('history failed'),
         });
@@ -62,13 +51,45 @@ describe('GoalsSection (#1472 availability)', () => {
         expect(screen.getByTestId('weekly-sessions-value').textContent).toMatch(/^6/);
     });
 
-    it('CONTROL complete week and all-time: the real count, the real clarity and the goal message', () => {
-        (useAnalytics as Mock).mockReturnValue({
-            weekly: { status: 'complete', count: 6, activity: [] }, allTime: { status: 'complete', stats }, loading: false, error: null,
+    describe('PO 2026-12-23: weekly goal + Session improvement, no Clear delivery goal', () => {
+        const complete = (count: number) => (useAnalytics as Mock).mockReturnValue({
+            weekly: { status: 'complete', count, activity: [] }, allTime: { status: 'complete', stats }, loading: false, error: null,
         });
-        render(<GoalsSection />);
-        expect(screen.getByTestId('weekly-sessions-value').textContent).toMatch(/^6/);
-        expect(screen.getByTestId('clarity-avg-value').textContent).toMatch(/^88%/);
-        expect(screen.getByText("Excellent work — you've cleared both goals this week.")).toBeInTheDocument();
+
+        it('shows the real weekly count and the comparison percent', () => {
+            complete(6);
+            render(<GoalsSection improvement={{ status: 'comparison', before: 100, after: 104.2, percent: 4.2, latestTakes: 4, priorTakes: 3 } as never} />);
+            expect(screen.getByTestId('weekly-sessions-value').textContent).toMatch(/^6/);
+            expect(screen.getByText("You've reached your weekly goal. Nice work.")).toBeInTheDocument();
+            expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('+4.2%');
+            // the read-out names the real computation (rolling up-to-4 windows) and the window sizes actually averaged.
+            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent(
+                'Recent comparable sessions vs the preceding rolling window. Average of your latest 4 comparable sessions vs the 3 comparable sessions ending one session earlier (up to 4 each).');
+            // NEGATIVE CONTROL: never the inaccurate newest-take-vs-previous-take wording.
+            expect(screen.getByTestId('goals-section').textContent).not.toMatch(/newest take vs|previous comparable take/);
+        });
+
+        it('NEGATIVE CONTROL: no Clear delivery goal, bar or praise, even with a stored clarity goal and an 88% average', () => {
+            complete(2);
+            render(<GoalsSection improvement={{ status: 'baseline' }} />);
+            const text = screen.getByTestId('goals-section').textContent ?? '';
+            expect(screen.queryByTestId('clarity-avg-value')).toBeNull();
+            expect(text).not.toMatch(/Clear Delivery|clarity|88%|outstanding/i);
+            expect(screen.queryAllByTestId('goal-actual-fill-track')).toHaveLength(1); // the weekly bar only
+            expect(screen.getByText('3 more sessions to reach your weekly goal.')).toBeInTheDocument();
+        });
+
+        it('no comparison: "—" with the reason (baseline, partial, unavailable, loading), never 0%', () => {
+            complete(0);
+            const { rerender } = render(<GoalsSection improvement={{ status: 'baseline' }} />);
+            expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('—');
+            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Baseline set. Record another comparable take to see a change.');
+            rerender(<GoalsSection improvement={{ status: 'unavailable' }} />);
+            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Needs two comparable saved takes with pace, pauses and fillers measured.');
+            rerender(<GoalsSection />);
+            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Checking your newest session…');
+            expect(screen.getByTestId('goals-section').textContent).not.toMatch(/\b0(\.0)?%/);
+            expect(screen.getByText('Start a session this week to work toward your goal.')).toBeInTheDocument();
+        });
     });
 });

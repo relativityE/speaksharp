@@ -15,7 +15,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 function renderFromStore(input: number | null) {
     useSessionStore.getState().setModelLoadingProgress(input);
     const stored = useSessionStore.getState().modelLoadingProgress;
-    render(<MicCard onStart={vi.fn()} privateModelStatus="loading" modelLoadingProgress={stored} />);
+    render(<MicCard onStart={vi.fn()} privateModelStatus="loading" modelLoadSource="download" modelLoadingProgress={stored} />);
     return stored;
 }
 

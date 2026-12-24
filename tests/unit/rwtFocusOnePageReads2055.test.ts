@@ -19,7 +19,8 @@ const DOC_KEY = '__rwtJourneyDocument';
 const card = (id: string, phrase: string) =>
     `<section data-testid="saved-review" data-session-id="${id}" data-review-state="review" data-product="focus_points">
         <div data-testid="saved-review-pair"><p data-testid="review-what-went-well">${phrase}</p>
-        <p data-testid="review-try-next">Next: ${phrase}</p></div></section>`;
+        <div data-testid="review-next-action" data-next-action-session="${id}" data-next-action-kind="focus_coverage" data-next-action-source="app">
+        <p data-testid="review-next-action-title">Cover point 2 next run.</p><p data-testid="review-next-action-measure">This take: 1 of 2 points detected.</p></div></div></section>`;
 
 function render(html: string): void {
     document.body.innerHTML = html;
@@ -166,7 +167,7 @@ describe('#2055: a saved review is read only from its own card, in this document
 
     it('routes to A from elsewhere in this document, proves the loaded card is A, then reads it', async () => {
         const h = harness((p) => (p === `/progress/${A}` ? card(A, 'A') : ''), { path: '/session', html: '' });
-        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toMatchObject({ what_worked: 'A', what_to_try_next: 'Next: A' });
+        await expect(readBoundReviewPairOnPage(h.page, A, await journeyDocument(h.page), fast(h))).resolves.toMatchObject({ what_worked: 'A', next_step: { kind: 'saved_action', sessionId: A, title: 'Cover point 2 next run.' } });
         expect(window.location.pathname).toBe(`/progress/${A}`);
         expect(h.refused).toEqual([]);
     });

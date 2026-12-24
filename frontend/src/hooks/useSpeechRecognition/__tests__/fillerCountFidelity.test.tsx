@@ -292,7 +292,7 @@ describe('#1324 finding 3 — `total` sums discourse markers against the true-fi
     });
 
     it('a discourse-marker-only utterance has a zero coachable total', () => {
-        const counts = countFillerWords('So like you know', NO_USER_WORDS);
+        const counts = countFillerWords('So like I mean', NO_USER_WORDS);
         const trueTierSum = TRUE_FILLER_WORDS.reduce(
             (sum: number, key: string) => sum + (counts[key]?.count ?? 0), 0,
         );

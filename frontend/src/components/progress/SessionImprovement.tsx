@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { loadSessionImprovement, SESSION_IMPROVEMENT_WINDOW } from '@/services/progress/sessionImprovement';
+import { SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
 const labels = { filler: 'Detected fillers', pace: 'Pace', pause: 'Pauses' } as const;
 const format = (n: number) => n.toFixed(1);
@@ -21,11 +22,11 @@ export function SessionImprovement({ sessionId, ownerId, history, historyPending
             <h3 className="text-sm font-semibold text-foreground">Session improvement</h3>
             {result?.status === 'comparison' ? <>
                 <p className="text-lg font-semibold text-foreground">
-                    {result.percent > 0 ? '+' : ''}{format(result.percent)}% <span className="text-sm font-normal">vs your previous comparable take</span>
+                    {result.percent > 0 ? '+' : ''}{format(result.percent)}% <span className="text-sm font-normal">{SESSION_IMPROVEMENT_COMPARISON_LABEL}</span>
                 </p>
                 <details className="text-xs text-foreground/80">
                     <summary>How this was measured</summary>
-                    <p>Delivery assessment: {format(result.before)} → {format(result.after)} out of 100, averaged over up to {SESSION_IMPROVEMENT_WINDOW} comparable takes.</p>
+                    <p>Delivery assessment: {format(result.before)} → {format(result.after)} out of 100, averaged over up to {SESSION_IMPROVEMENT_WINDOW} comparable takes. {sessionImprovementWindowDetail(result)}</p>
                     <dl>{(Object.keys(labels) as (keyof typeof labels)[]).map(key => (
                         <div key={key}><dt className="inline">{labels[key]}: </dt><dd className="inline">{format(result.reference[key])} → {format(result.current[key])}</dd></div>
                     ))}</dl>

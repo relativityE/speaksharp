@@ -153,12 +153,12 @@ export const useSpeechRecognition_prod = (props: UseSpeechRecognitionProps = {})
     }, [filler.counts]);
 
     useEffect(() => {
-        const nextSnapshot = JSON.stringify(vocal.pauseMetrics);
+        const nextSnapshot = JSON.stringify([vocal.pauseMetrics, vocal.pauseMeasuredTake]);
         if (pauseMetricsSnapshotRef.current === nextSnapshot) return;
 
         pauseMetricsSnapshotRef.current = nextSnapshot;
-        useSessionStore.getState().setPauseMetrics(vocal.pauseMetrics);
-    }, [vocal.pauseMetrics]);
+        useSessionStore.getState().setPauseMetrics(vocal.pauseMetrics, vocal.pauseMeasuredTake);
+    }, [vocal.pauseMetrics, vocal.pauseMeasuredTake]);
 
     // Cleanup on unmount
     useEffect(() => {

@@ -22,8 +22,16 @@ export interface ThisRunCardProps {
     fillersPerMinute: number | null;
     /** Words per minute, or null when the run is too short to state a rate. */
     wordsPerMinute: number | null;
+    /** PO 2026-12-23: the saved take's pauses per minute. A measured zero is 0; null with a reason shows "—". */
+    pausesPerMinute?: string | null;
+    pausesUnavailableReason?: string | null;
     /** Words in the finalized transcript. */
     words: number | null;
+    /** 2026-12-23 (#8, A5): when the saved take has no pace authority, the visible reason. The row stays, with
+     *  "—" and this text, instead of silently disappearing. Null = no reason (the row is simply not stated). */
+    paceUnavailableReason?: string | null;
+    /** 2026-12-23: a confirmed save with no saved numbers to read. Fillers, pace and words each show "—" with one reason. */
+    numbersUnavailableReason?: string | null;
     /**
      * Opens the correction path for the product's weakest claim (missed fillers). The spec treats this as
      * non-optional; it is optional in this component only because a link that opens nothing is worse than
@@ -37,17 +45,18 @@ export interface ThisRunCardProps {
  * #1258 punch list R2-2/R2-3: the unit lives in the label ("Pace (wpm)") and every value is a bare number in one
  * right-aligned column, at the same size and weight. Rows are grid children so labels and values line up.
  */
-const Row: React.FC<{ label: string; children: React.ReactNode; testid: string; valueClassName: string }> = ({ label, children, testid, valueClassName }) => (
+const Row: React.FC<{ label: string; children: React.ReactNode; testid: string; valueClassName: string; reason?: string | null }> = ({ label, children, testid, valueClassName, reason }) => (
     <>
         <span className="text-[14px] font-bold text-neutral-secondary">{label}</span>
-        <span className={`text-right text-[24px] font-extrabold tracking-[-0.02em] ${valueClassName}`} data-testid={testid}>
+        <span className={`text-right text-[24px] font-extrabold tracking-[-0.02em] ${valueClassName}`} data-testid={testid}
+            data-state={reason ? 'unavailable' : 'measured'} data-reason={reason ?? undefined}>
             {children}
         </span>
     </>
 );
 
 export const ThisRunCard: React.FC<ThisRunCardProps> = ({
-    fillers, wordsPerMinute, words, onCountLookWrong,
+    fillers, fillersPerMinute, wordsPerMinute, words, pausesPerMinute = null, pausesUnavailableReason = null, onCountLookWrong, paceUnavailableReason = null, numbersUnavailableReason = null,
 }) => (
     <section
         className="rounded-[14px] border border-neutral-border-strong bg-white px-5 pb-5 pt-[18px]"
@@ -60,8 +69,42 @@ export const ThisRunCard: React.FC<ThisRunCardProps> = ({
             {fillers !== null && (
                 <Row label="Fillers (at least)" testid="this-run-card-fillers" valueClassName="text-signature-text">{fillers}</Row>
             )}
+            {fillers !== null && fillersPerMinute !== null && (
+                <Row label="Fillers (/min)" testid="this-run-card-filler-rate" valueClassName="text-signature-text">{fillersPerMinute.toFixed(1)}</Row>
+            )}
             {wordsPerMinute !== null && (
                 <Row label="Pace (wpm)" testid="this-run-card-pace" valueClassName="text-neutral-heading">{Math.round(wordsPerMinute)}</Row>
+            )}
+            {numbersUnavailableReason && (
+                <>
+                    {([['Fillers', fillers, 'fillers'], ['Pace (wpm)', wordsPerMinute, 'pace'], ['Words', words, 'words']] as const)
+                        .filter(([, value]) => value === null)
+                        .map(([label, , id]) => (
+                            <Row key={id} label={label} testid={`this-run-card-${id}-unavailable`} reason={numbersUnavailableReason} valueClassName="text-neutral-secondary">—</Row>
+                        ))}
+                    <p className="col-span-2 -mt-2 text-[13px] text-neutral-secondary" data-testid="this-run-card-numbers-reason">
+                        {numbersUnavailableReason}
+                    </p>
+                </>
+            )}
+            {!numbersUnavailableReason && wordsPerMinute === null && paceUnavailableReason && (
+                <>
+                    <Row label="Pace (wpm)" testid="this-run-card-pace-unavailable" reason={paceUnavailableReason} valueClassName="text-neutral-secondary">—</Row>
+                    <p className="col-span-2 -mt-2 text-[13px] text-neutral-secondary" data-testid="this-run-card-pace-reason">
+                        {paceUnavailableReason}
+                    </p>
+                </>
+            )}
+            {pausesPerMinute !== null && (
+                <Row label="Pauses (/min)" testid="this-run-card-pauses" valueClassName="text-neutral-heading">{pausesPerMinute}</Row>
+            )}
+            {!numbersUnavailableReason && pausesPerMinute === null && pausesUnavailableReason && (
+                <>
+                    <Row label="Pauses (/min)" testid="this-run-card-pauses-unavailable" reason={pausesUnavailableReason} valueClassName="text-neutral-secondary">—</Row>
+                    <p className="col-span-2 -mt-2 text-[13px] text-neutral-secondary" data-testid="this-run-card-pauses-reason">
+                        {pausesUnavailableReason}
+                    </p>
+                </>
             )}
             {words !== null && (
                 <Row label="Words" testid="this-run-card-words" valueClassName="text-neutral-heading">{words}</Row>

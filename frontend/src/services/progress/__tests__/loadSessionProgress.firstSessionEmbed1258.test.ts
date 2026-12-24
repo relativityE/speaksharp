@@ -57,18 +57,18 @@ beforeEach(() => { priorRows = []; priorReadError = null; selects = []; from.moc
 
 describe('#1258 F1 — first eligible session reads its progress through an unambiguous embed', () => {
     it('a first eligible session is ELIGIBLE with a baseline comparison and its recommendation (Practice again can link)', async () => {
-        const view = await loadSessionProgress('s1');
+        const view = await loadSessionProgress('s1', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'baseline', recommendationId: 'rec-1' });
     });
 
     it('a prior eligible session in another cohort still restarts the comparison', async () => {
         priorRows = [{ id: 's0', session_progress_evaluations: [{ cohort_key: 'cloud|x|y|clarity_v1' }] }];
-        expect(await loadSessionProgress('s1')).toMatchObject({ status: 'eligible', comparison: 'restarted' });
+        expect(await loadSessionProgress('s1', 'owner-1')).toMatchObject({ status: 'eligible', comparison: 'restarted' });
     });
 
     it('a REAL history read failure stays fail-closed (error, never an unlinked repeat)', async () => {
         priorReadError = { code: '57014', message: 'canceling statement due to statement timeout' };
-        expect(await loadSessionProgress('s1')).toMatchObject({ status: 'error', message: 'Comparison history could not be verified.' });
+        expect(await loadSessionProgress('s1', 'owner-1')).toMatchObject({ status: 'error', message: 'Comparison history could not be verified.' });
     });
 
     it('the schema really has more than one sessions FK on session_progress_evaluations, and the client hints session_id', () => {

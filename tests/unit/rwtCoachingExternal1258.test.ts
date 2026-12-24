@@ -16,7 +16,7 @@ import {
     type CoachingFailureEvidence, type GracefulDegradation,
 } from '../live/helpers/coachingExternal';
 import { CoachingGenerationTap } from '../live/helpers/coachingGenerationTap';
-import { analyticsRows, exactCountVerdict, firstTakeSavedExactlyOnce, focusCoachingRows, observeCoachingPhrase, openMicCoachingRenderedRow, readCoachingFailureEvidence, readCoachingFailureReason, readCoachingFailureUi, RwtReceipt, visibleCoachingAbsence } from '../live/helpers/rwtJourney';
+import { analyticsRows, exactCountVerdict, firstTakeSavedExactlyOnce, focusCoachingRows, observeCoachingPhrase, openMicCoachingRenderedRow, readCoachingFailureEvidence, readCoachingFailureReason, readCoachingFailureUi, RwtReceipt, coachingWordsAbsent, visibleCoachingAbsence } from '../live/helpers/rwtJourney';
 import {
     finalizeReceipt, humanWorksheet, parseHumanWorksheet, receiptAcceptance, requiredAutomatedRows, validateReceipt, type ReceiptRow,
 } from '../live/helpers/rwtAcceptance';
@@ -883,6 +883,11 @@ describe('Codex P1 r4277621600 (PM 6182054477) — EXTERNAL needs a confirmed VI
         expect([w, n]).toEqual([well, next]);
         expect(visibleCoachingAbsence(w, n)).toBe(absent);
     });
+    it.each([['an AI-worded action', 'review-next-action-source'], ['a free-standing AI step', N], ['the strength', W]])('stale coaching shown only as %s is seen', async (_label, id) => {
+        expect(await coachingWordsAbsent(card({ [id]: { count: 1, text: 'ok' } }))).toBe(false);
+        expect(await coachingWordsAbsent(card({ [id]: { count: 'error' } }))).toBeNull();
+        expect(await coachingWordsAbsent(card({}))).toBe(true);
+    });
     it('a phrase-count read that never settles is bounded and unreadable (never absent)', async () => {
         vi.useFakeTimers();
         try {
@@ -900,7 +905,7 @@ describe('Codex P1 r4277621600 (PM 6182054477) — EXTERNAL needs a confirmed VI
     });
     it('Open Mic wiring contract: the visible tri-state is read under EXTERNAL and gates "visible = saved" before successDependentRow', () => {
         const om = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        const read = om.indexOf("visibleCoachingAbsence(await observeCoachingPhrase(card, 'review-what-went-well'), await observeCoachingPhrase(card, 'review-try-next'))");
+        const read = om.indexOf('await coachingWordsAbsent(card)');
         expect(read).toBeGreaterThan(-1);
         expect(read).toBeLessThan(om.indexOf("receipt.row('coaching visible = saved'"));
         expect(om).toContain("coachingParent.verdict === 'EXTERNAL' && visibleCoachingAbsent === false");

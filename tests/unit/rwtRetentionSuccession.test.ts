@@ -130,8 +130,8 @@ describe('scriptedChangeVerdict (condition 2): different pairs over unchanged be
         expect(scriptedChangeVerdict({ ...ok, firstNamesFillers: false }).reason).toBe('first-coaching-not-on-fillers');
         expect(scriptedChangeVerdict({ ...ok, firstCoachable: null }).reason).toBe('filler-totals-unread');
     });
-    it('coachable total is um + uh + ah only ("you know" tracked, never coachable); malformed counts are unread', () => {
-        expect(coachableFillerTotal({ um: 4, uh: 0, ah: 3, you_know: 1 })).toBe(7);
+    it('coachable total is um + uh + ah + "you know" (PO 2026-12-23), never a discourse marker; malformed counts are unread', () => {
+        expect(coachableFillerTotal({ um: 4, uh: 0, ah: 3, you_know: 1, so: 5, like: 2 })).toBe(8);
         expect(coachableFillerTotal({})).toBe(0);
         expect(coachableFillerTotal({ um: -1 })).toBeNull();
         expect(coachableFillerTotal(null)).toBeNull();

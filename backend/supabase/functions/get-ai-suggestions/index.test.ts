@@ -2265,10 +2265,35 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       const legacyPrompt = (filler_words: unknown, filler_counts: unknown = null) =>
         buildDeliverySignals({ ...base, duration: 60, filler_words, filler_counts }, context);
       const rateLabel = 'Detected filler rate (lower bound, fillers/min): ';
-      assertStringIncludes(legacyPrompt(legacy), rateLabel + '3.00');
+      // #38: only retained per-key evidence proves the approved counted tier. A legacy aggregate alone,
+      // or a total that contradicts its per-key rows, cannot establish that tier.
+      assertStringIncludes(legacyPrompt(legacy), 'Filler measurements are unavailable for this take');
       assertStringIncludes(legacyPrompt({ um: { count: 2 }, uh: { count: 1 } }), rateLabel + '3.00');
-      assertStringIncludes(legacyPrompt({ total: { count: 'bad' }, um: { count: 2 } }), rateLabel + '2.00');
+      assertStringIncludes(legacyPrompt({ total: { count: 'bad' }, um: { count: 2 } }), 'Filler measurements are unavailable for this take');
       assertStringIncludes(legacyPrompt(legacy, { um: 1 }), rateLabel + '1.00');
+      for (const [counts, expected] of [
+        [{ um: 2, so: 5, like: 3 }, '2.00'],
+        [{ um: 2, uh: 1, ah: 1, you_know: 2, so: 5, like: 3 }, '6.00'],
+        [{ um: 1, uh: 1, ah: 1, you_know: 1, like: 1, so: 1, actually: 1,
+          oh: 1, i_mean: 1, basically: 1, literally: 1, kind_of: 1, sort_of: 1 }, '4.00'],
+      ] as const) {
+        assertStringIncludes(legacyPrompt(null, counts), rateLabel + expected);
+      }
+      for (const counts of [{ so: 5, like: 3 }, { um: 2, so: '5' }, { um: 2, like: -1 },
+        { um: 2, so: 1_000_001 }, { um: 1_000_000, uh: 1_000_000 }]) {
+        // The final case is a valid positive control at the per-key inclusive ceiling.
+        if ('uh' in counts) assertStringIncludes(legacyPrompt(null, counts), rateLabel + '2000000.00');
+        else assertStringIncludes(legacyPrompt(null, counts), 'Filler measurements are unavailable for this take');
+      }
+      assertStringIncludes(legacyPrompt({ total: { count: 10 }, um: { count: 2 }, so: { count: 5 }, like: { count: 3 } }), rateLabel + '2.00');
+      assertStringIncludes(legacyPrompt({ 'You Know': { count: 2 }, uh: { count: 1 } }), rateLabel + '3.00');
+      for (const legacyMissing of [{ total: { count: 3 } }, { so: { count: 5 }, like: { count: 3 } },
+        { um: { count: 2 }, so: { count: 'bad' } },
+        { 'you know': { count: 1 }, you_know: { count: 1 } },
+        { um: { count: 1 }, unknown: { count: 2 } }]) {
+        assertStringIncludes(legacyPrompt(legacyMissing), 'Filler measurements are unavailable for this take');
+      }
+
       for (const filler_words of [null, [], {}, { um: 2 }, { um: { count: 2 }, uh: { count: '1' } },
         { um: { count: 5 }, uh: { count: -2 } }, { um: { count: 2.5 }, uh: { count: 0.5 } },
         { um: { count: 2_147_483_648 } }, { um: { count: 2_147_483_647 }, uh: { count: 1 } },

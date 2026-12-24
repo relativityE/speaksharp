@@ -19,12 +19,14 @@ import { formatTimer } from '@/utils/sessionFormat';
  * that disappears.
  */
 export interface RunShapeProps {
-    /** The run's final duration. Shown alone — never as `elapsed / total`. */
-    durationSeconds: number;
+    /** The run's final duration. Shown alone — never as `elapsed / total`. Null = a saved take whose duration can't be read. */
+    durationSeconds: number | null;
     /** Amplitude levels 0..1, peak-per-bucket, for the whole run. */
     amplitudes: number[];
     /** Line indices sitting on a filler: full height and signature colour in the flat resting shape. */
     fillerBars?: number[];
+    /** Null means filler detection could not be verified; never show a stale marker. */
+    fillerCount?: number | null;
     /** Start the next run. This is the same control the `before` state carries, at 42px instead of 76px. */
     onStart: () => void;
     /** Hide the filler legend where fillers are not marked (Focus Points keeps the shape amplitude-only). */
@@ -44,9 +46,11 @@ export interface RunShapeProps {
 }
 
 export const RunShape: React.FC<RunShapeProps> = ({
-    durationSeconds, amplitudes, fillerBars, onStart, showFillerLegend = true, disabled = false, blockedReason = null,
+    durationSeconds, amplitudes, fillerBars, fillerCount = fillerBars?.length ?? null, onStart, showFillerLegend = true, disabled = false, blockedReason = null,
 }) => {
     const showBlockedReason = disabled && !!blockedReason;
+    const visibleFillerBars = showFillerLegend && fillerCount !== null && fillerCount > 0
+        ? (fillerBars ?? []).filter(index => Number.isInteger(index) && index >= 0 && index < amplitudes.length) : [];
     return (
     <div
         className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-[14px] border border-neutral-border bg-white px-[22px] py-3.5"
@@ -78,7 +82,7 @@ export const RunShape: React.FC<RunShapeProps> = ({
             className="whitespace-nowrap text-[15px] font-extrabold [font-variant-numeric:tabular-nums] text-neutral-body"
             data-testid="run-shape-duration"
         >
-            {formatTimer(durationSeconds)}
+            {durationSeconds === null ? '—' : formatTimer(durationSeconds)}
         </span>
 
         {/* The track keeps a floor width, so on a phone the row wraps and the legend drops to its own
@@ -86,20 +90,29 @@ export const RunShape: React.FC<RunShapeProps> = ({
         <div className="min-w-[96px] flex-1" data-testid="run-shape-track">
             <Waveform
                 amplitudes={amplitudes}
-                fillerBars={fillerBars}
+                fillerBars={visibleFillerBars}
                 height={34}
                 data-testid="run-shape-waveform"
             />
         </div>
 
-        {showFillerLegend && (
-            <span
-                className="shrink-0 whitespace-nowrap text-[12px] font-bold text-neutral-muted"
-                data-testid="run-shape-legend"
-            >
-                ▮ marks a filler
-            </span>
-        )}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] font-semibold text-neutral-muted">
+            <span data-testid="run-shape-audio-legend">Grey: audio level</span>
+            {showFillerLegend && (
+                <span
+                    data-testid="run-shape-legend"
+                    data-filler-count={fillerCount ?? undefined}
+                    data-mark-count={visibleFillerBars.length}
+                    className="inline-flex items-center gap-1"
+                >
+                    {fillerCount === null ? 'Filler detection unavailable'
+                        : fillerCount === 0 ? 'No detected fillers'
+                            : visibleFillerBars.length === 0 ? 'Filler positions unavailable'
+                                : <><span aria-hidden="true" className="h-3 w-1 rounded-sm bg-signature" />
+                                    Amber: detected filler (approx. position)</>}
+                </span>
+            )}
+        </div>
 
         {showBlockedReason && (
             // `role="status"`: a held start is a condition to read, not an interruption. Its own line under the row.

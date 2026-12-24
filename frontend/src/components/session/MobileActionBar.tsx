@@ -2,6 +2,7 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Play, Download } from 'lucide-react';
 import { TEST_IDS } from '@/constants/testIds';
+import { pageModelLoadSource, type PageModelLoadSource } from '@/services/transcription/pageModelStatus';
 
 interface MobileActionBarProps {
     isListening: boolean;
@@ -12,6 +13,8 @@ interface MobileActionBarProps {
     starting?: boolean;
     isButtonDisabled: boolean;
     modelLoadingProgress: number | null;
+    /** #11 — only a real download (`download`) is labelled "Downloading"; anything else reads "Preparing". */
+    modelLoadSource?: PageModelLoadSource | null;
     onStartStop: () => void;
     /** Current mode + DURABLE Private model status, so mobile mirrors the desktop first-run flow. */
     mode?: string | null;
@@ -36,6 +39,7 @@ export const MobileActionBar: React.FC<MobileActionBarProps> = ({
     starting = false,
     isButtonDisabled,
     modelLoadingProgress,
+    modelLoadSource = pageModelLoadSource(),
     onStartStop,
     mode,
     privateModelStatus = 'idle',
@@ -47,6 +51,12 @@ export const MobileActionBar: React.FC<MobileActionBarProps> = ({
     // J5.b: `availability-unknown` is the conditional cold control; `checking` claims nothing until availability is known.
     const isPrivateDownloadRequired = mode === 'private' && (privateModelStatus === 'download-required' || privateModelStatus === 'availability-unknown') && !isListening;
     const isPrivateChecking = mode === 'private' && privateModelStatus === 'checking' && !isListening;
+    // #11 v2 (Dec 23): a loading model holds the control by its STATE, not by the progress number. A cache warm-up can
+    // publish no progress (null) or a stale 100, and the old progress-only guard then rendered an enabled "Start Recording".
+    const isPrivateLoading = mode === 'private' && privateModelStatus === 'loading' && !isListening;
+    const loadPct = typeof modelLoadingProgress === 'number' && Number.isFinite(modelLoadingProgress) && modelLoadingProgress < 100
+        ? Math.round(Math.max(0, modelLoadingProgress)) : null;
+    const loadVerb = modelLoadSource === 'download' ? 'Downloading' : 'Preparing';
     // #1258: after a Private setup FAILURE the control becomes an actionable "Retry Private setup" — always
     // enabled and routed to the same setup entry point, so a failed model setup is never a dead end.
     const isPrivateRetry = mode === 'private' && (privateModelStatus === 'init-failed' || privateModelStatus === 'error') && !isListening;
@@ -96,7 +106,7 @@ export const MobileActionBar: React.FC<MobileActionBarProps> = ({
                 size="lg"
                 variant={isListening && !starting ? 'destructive' : 'default'}
                 className="h-12 w-full max-w-sm text-base font-semibold shadow-sm"
-                disabled={starting || (isPrivateRetry ? false : (isButtonDisabled || (modelLoadingProgress !== null && modelLoadingProgress < 100)))}
+                disabled={starting || (isPrivateRetry ? false : (isButtonDisabled || isPrivateLoading || (modelLoadingProgress !== null && modelLoadingProgress < 100)))}
                 aria-disabled={starting || undefined}
                 data-testid={`${TEST_IDS.SESSION_START_STOP_BUTTON}-mobile`}
                 aria-describedby={isBlockedFromStart ? 'mobile-start-blocked-reason' : undefined}
@@ -118,10 +128,10 @@ export const MobileActionBar: React.FC<MobileActionBarProps> = ({
                             control, so the two surfaces cannot promise different outcomes. */}
                         <Download className="w-5 h-5 mr-2" /> Download &amp; start recording
                     </>
-                ) : modelLoadingProgress !== null && modelLoadingProgress < 100 ? (
+                ) : isPrivateLoading || loadPct !== null ? (
                     <>
                         <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-2" />
-                        Downloading {Math.round(modelLoadingProgress)}%
+                        {loadPct !== null ? `${loadVerb} ${loadPct}%` : `${loadVerb}…`}
                     </>
                 ) : isListening ? (
                     <>

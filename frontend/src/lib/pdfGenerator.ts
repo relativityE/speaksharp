@@ -144,7 +144,7 @@ export const generateSessionPdf = async (
     // Reuse the exact persisted Progress read model used by the saved review (loaded ONCE). A PDF must
     // never recompute its own comparison, and it must not label evidence "comparable" unless this
     // authoritative read model actually classifies the session eligible.
-    const progress = await loadSessionProgress(session.id).catch(() => null);
+    const progress = await loadSessionProgress(session.id, session.user_id).catch(() => null);
     const clarityComparable = progress?.status === 'eligible';
     // #1306 metrics-only: a metric shows iff its own value is persisted (metric-presence provenance).
     const derivedCell = (persistedIsRealNumber: boolean, render: () => string): string =>

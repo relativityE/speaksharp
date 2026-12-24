@@ -70,7 +70,7 @@ describe('both coaching providers fail after a take saves', () => {
     it('take A was coached, Practice again, take B saves and both providers fail: B says saved, shows none of A, one request for B', async () => {
         invoke.mockResolvedValueOnce(answered(ADVICE_A));
         const view = render(card('take-a'));
-        expect(await screen.findByText(ADVICE_A.what_to_try_next)).toBeInTheDocument();
+        expect(await screen.findByText(ADVICE_A.what_worked)).toBeInTheDocument();
 
         invoke.mockResolvedValue(bothProvidersFailed());
         view.rerender(card('take-b'));

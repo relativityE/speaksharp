@@ -88,7 +88,10 @@ describe('SavedPracticeLoopReview (Analytics detail, #1258 G20)', () => {
         expect(load).toHaveBeenCalledWith('s1');
         expect(screen.getByTestId('saved-review-label')).toHaveTextContent('Session 6 · 24 Sep · Open Mic');
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Opening definition landed clearly.');
-        expect(screen.getByTestId('review-try-next')).toHaveTextContent('Name point three before point two.');
+        // PO 2026-12-23 (#40): no saved measurable action → the AI's unverified tip is hidden; one honest state.
+        expect(screen.queryByTestId('review-try-next')).toBeNull();
+        expect(screen.queryByText('Name point three before point two.')).toBeNull();
+        expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.');
         expect(screen.getByTestId('review-evidence')).toHaveTextContent('6.2 filler words a minute');
         expect(screen.getAllByRole('button')).toHaveLength(1);
     });
@@ -155,7 +158,7 @@ describe('SavedPracticeLoopReview (Analytics detail, #1258 G20)', () => {
     it.each(['none', 'expired', 'error', 'review'] as const)('noneFallback renders only for a %s state of none', async (kind) => {
         load.mockResolvedValue({ ...base, coaching: kind === 'review' ? PAIR : { kind } });
         render(<SavedPracticeLoopReview sessionId="s1" noneFallback={() => <p data-testid="none-fallback">retry</p>} />);
-        const settled = { none: 'none-fallback', review: 'review-try-next', expired: 'saved-review-expired', error: 'saved-review-error' }[kind];
+        const settled = { none: 'none-fallback', review: 'review-what-went-well', expired: 'saved-review-expired', error: 'saved-review-error' }[kind];
         await waitFor(() => expect(screen.getByTestId(settled)).toBeInTheDocument());
         expect(screen.queryAllByTestId('none-fallback')).toHaveLength(kind === 'none' ? 1 : 0);
     });

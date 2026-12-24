@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * #2187: the e2e reader of a saved review's ONE next step (`tests/e2e/helpers/shownNextStep.ts`), driven on a small stand-in
- * page. Playwright's web-first matchers are replaced by strict equivalents over that page, so each case proves what the
- * helper accepts and what it refuses: the take's saved action alone and bound to this take, or else exactly the AI's step.
+ * The e2e reader of a saved review's ONE next step (`tests/e2e/helpers/shownNextStep.ts`), driven on a small stand-in page.
+ * Playwright's web-first matchers are replaced by strict equivalents over that page, so each case proves what the helper accepts
+ * and what it refuses: this take's saved action alone, or else exactly the "no measured next step" sentence (PO 2026-12-23, #40).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,14 +37,17 @@ vi.mock('@playwright/test', () => {
     return { expect };
 });
 
-const { expectShownNextStep, nextStepLocator, persistedSessionId } = await import('../e2e/helpers/shownNextStep');
+const { NO_MEASURED_STEP, expectShownNextStep, nextStepLocator, persistedSessionId } = await import('../e2e/helpers/shownNextStep');
 
 const ID = '00000000-0000-4000-8000-0000000000a2';
 const OTHER = '00000000-0000-4000-8000-0000000000b3';
 const AI = 'Pause before your closing line.';
 const ai = (text = AI): Node => ({ testId: 'review-try-next', text });
-const action = (session = ID, title = 'Slow toward 150 words per minute.'): Node =>
-    ({ testId: 'review-next-action', attrs: { 'data-next-action-session': session }, children: [{ testId: 'review-next-action-title', text: title }] });
+const none = (text = NO_MEASURED_STEP): Node => ({ testId: 'review-no-measured-step', text });
+const action = (session = ID, title = 'Slow toward 150 words per minute.', o: { source?: string; labelled?: boolean; measure?: string } = {}): Node =>
+    ({ testId: 'review-next-action', attrs: { 'data-next-action-session': session, 'data-next-action-source': o.source ?? 'app' }, children: [
+        { testId: 'review-next-action-title', text: title }, { testId: 'review-next-action-measure', text: o.measure ?? 'This take: 172 words per minute.' },
+        ...(o.labelled ? [{ testId: 'review-next-action-source', text: 'AI coaching' }] : [])] });
 const stage = (...cards: Node[]) => {
     const root: Node = { children: cards };
     const page = {
@@ -58,15 +61,25 @@ const run = (s: ReturnType<typeof stage>, sessionId: string | null = ID, aiStep 
     expectShownNextStep(s.page as never, s.scope as never, aiStep, sessionId, 'review');
 
 describe('expectShownNextStep: one next step, and the right one', () => {
-    it('the AI step alone is accepted only when it is exactly the saved AI step', async () => {
-        await expect(run(stage(ai()))).resolves.toBe('ai');
-        await expect(run(stage(ai('Something else.')))).rejects.toThrow(/exact saved AI step/);
+    it('without a saved action, only the exact sentence is accepted; the AI step by itself never is', async () => {
+        await expect(run(stage(none()))).resolves.toBe('no_measured_step');
+        await expect(run(stage(none('Something else.')))).rejects.toThrow(/exact "no measured next step" sentence/);
+        await expect(run(stage(none(), ai()))).rejects.toThrow(/never shown by itself/);
+        await expect(run(stage(none(), { testId: 'coach-note', text: AI }))).rejects.toThrow(/nowhere on the page/);
+        await expect(run(stage(ai()))).rejects.toThrow(/a next step is shown/);
+    });
+    it('an AI-worded action is accepted when it is labelled', async () => {
+        await expect(run(stage(action(ID, AI, { source: 'ai', labelled: true })))).resolves.toBe('saved_action');
     });
     it('the take\'s saved action alone, bound to this take, is accepted', async () => {
         await expect(run(stage(action()))).resolves.toBe('saved_action');
     });
     it.each([
-        ['the AI step is shown beside it', () => stage(action(), ai()), ID, /not shown beside/],
+        ['the AI step is shown beside it', () => stage(action(), ai()), ID, /never shown by itself/],
+        ['the "none" sentence is shown beside it', () => stage(action(), none()), ID, /beside an action/],
+        ['it states no measurement', () => stage(action(ID, 'Slow.', { measure: '' })), ID, /states its measurement/],
+        ['an AI-worded title is not labelled', () => stage(action(ID, AI, { source: 'ai' })), ID, /is labelled/],
+        ['a rule title is labelled as AI', () => stage(action(ID, 'Slow.', { labelled: true })), ID, /is labelled/],
         ['it is bound to another take', () => stage(action(OTHER)), ID, /saved action is this take's/],
         ['the take is unknown', () => stage(action()), null, /bound to is known/],
         ['two saved actions are shown', () => stage(action(), action()), ID, /exactly one saved next action/],
@@ -82,10 +95,11 @@ describe('expectShownNextStep: one next step, and the right one', () => {
 
 describe('nextStepLocator and persistedSessionId', () => {
     afterEach(() => document.documentElement.removeAttribute('data-session-persisted-id'));
-    it('the visible next step is the saved action\'s title, or else the AI step', () => {
+    it('the visible next step is the saved action\'s title, or else the sentence', () => {
         const text = (s: ReturnType<typeof stage>) => (nextStepLocator(s.scope as never) as unknown as FakeLocator).nodes().map((n) => n.text);
         expect(text(stage(action()))).toEqual(['Slow toward 150 words per minute.']);
-        expect(text(stage(ai()))).toEqual([AI]);
+        expect(text(stage(none()))).toEqual([NO_MEASURED_STEP]);
+        expect(text(stage(ai()))).toEqual([]);
         expect(text(stage())).toEqual([]);
     });
     it('reads the persisted id the Session page sets, and null before it is set', async () => {

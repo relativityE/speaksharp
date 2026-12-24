@@ -72,6 +72,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 answer: [
                     'Session improvement compares your delivery assessment with your previous qualifying session in the same practice mode and transcription setup.',
                     'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. Each measure is averaged over up to four comparable takes, then the three measures are combined equally. Transcript error markers are diagnostics, not an improvement measure. It is not an AI grade or a comparison with other people.',
+                    'The two windows are rolling: your latest comparable sessions (up to four) against the window ending one session earlier. With less history, each window uses the comparable sessions you have.',
                     'If your delivery assessment goes from 80 to 84, that is a 4-point gain or a 5% improvement, because 4 ÷ 80 = 5%. The percentage describes the recent trend, not the latest take by itself. The clear-delivery and linked-repeat details are separate comparisons.',
                 ],
             },
@@ -88,6 +89,30 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 answer: [
                     'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, observed filler evidence, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
                     'Session improvement also needs measured pauses and comparable saved evidence. If the evidence is missing, or your practice mode or transcription setup changed, we leave the percentage out rather than guess. Where the same comparable takes support pace or pause trends separately, we show those without an overall percentage.',
+                ],
+            },
+            {
+                id: 'clear-delivery',
+                question: 'What is Clear delivery?',
+                answer: [
+                    'A limited legacy score, not a fluency assessment. It starts at 100 and drops for detected fillers, for transcript error markers, and for a pace below 90 or above 170 words per minute. It does not use your measured pauses or what you meant, and it only knows the fillers that were detected.',
+                    'It is shown only for takes whose fillers were measured. If fillers weren’t measured, it shows “—” with the reason instead of a score, and those takes are left out of its trend. You can add it to your Progress page by choosing the Custom focus.',
+                ],
+            },
+            {
+                id: 'progress-focus',
+                question: 'What does the Progress focus change?',
+                answer: [
+                    'Focus changes which cards and trends you see. It doesn’t change your goals. Speak Clearly, the default, shows your pace, pauses per minute, fillers per minute and Session improvement. Track Progress shows how much you practise. Custom lets you pick the cards and trends yourself.',
+                    'Your choice is saved for your account on this browser, and “Reset to default” in the focus menu returns to Speak Clearly.',
+                ],
+            },
+            {
+                id: 'progress-goals',
+                question: 'How do goals work?',
+                answer: [
+                    'Your goal is a number of sessions per week. Set it with “Set goals” on your Progress page. The goals card shows this week’s sessions against it, with your Session improvement beside it.',
+                    'Session improvement compares the average of your latest comparable sessions (up to four) with the same-sized window ending one session earlier, so it describes your recent trend rather than one take against another.',
                 ],
             },
             {

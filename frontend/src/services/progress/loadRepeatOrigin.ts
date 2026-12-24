@@ -1,3 +1,4 @@
+import { countedFillerRepeat } from './countedFillers';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 import { paceGoalForCue, type StructuredTarget } from './progressPresentation';
@@ -176,7 +177,7 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
     // Read the two exact, owner-scoped session rows together. No extra pause request on a repeat.
     const { data: sessionData, error: originalError } = await supabase
         .from('sessions')
-        .select('id, created_at, user_id, status, product, pause_metrics, next_action_signal')
+        .select('id, created_at, user_id, status, product, pause_metrics, filler_counts, next_action_signal')
         .eq('user_id', userId).in('id', [originalSessionId, sessionId]);
     if (originalError || !Array.isArray(sessionData)) return failed;
     const sessionRows = sessionData as unknown as RepeatSessionRow[];
@@ -305,7 +306,7 @@ const completeEvidence = (row: OriginEvalRow): boolean => hasCompleteEligiblePro
  */
 type RepeatSessionRow = {
     id: string; user_id: string; created_at: string | null;
-    status?: string | null; product?: string | null; pause_metrics?: unknown; next_action_signal?: unknown;
+    status?: string | null; product?: string | null; pause_metrics?: unknown; filler_counts?: unknown; next_action_signal?: unknown;
 };
 
 /** The pace goal a saved cue gave, read through the strict cue contract; anything else gave none. */
@@ -395,9 +396,13 @@ async function completedRepeatResult(
             extendedPausesPerMinute: compareExtendedPauseRates(sessionRows, userId, source, next),
         }
         : null;
+    const fillersOf = (id: string) => exactSession(sessionRows, userId, id)?.filler_counts;
     return {
-        repeatResult: { status: 'available', metric: recommendation.target_metric,
-            direction: recommendation.target_direction, units: recommendation.target_units, before, after },
+        repeatResult: recommendation.target_metric === 'filler_rate'
+            ? countedFillerRepeat(recommendation, { before, after },
+                { fillerCounts: fillersOf(originalSessionId), words: source.word_count }, { fillerCounts: fillersOf(sessionId), words: next.word_count })
+            : { status: 'available', metric: recommendation.target_metric,
+                direction: recommendation.target_direction, units: recommendation.target_units, before, after },
         ...(comparisons ? { comparisons } : {}),
     };
 }

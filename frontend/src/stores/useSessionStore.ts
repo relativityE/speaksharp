@@ -68,6 +68,35 @@ export interface FinalizedAnalysisState {
     persistedTotal: number;
 }
 
+/**
+ * PO 2026-12-23 (A5/A6): the saved take's FINAL numbers — the same snapshot the save sent — so the review, the
+ * saved row and `session_saved` agree. Published by the stop that owns the take AT THE SAVE ACKNOWLEDGMENT (with the
+ * completed session id), never at the optional reconciliation, which can fail or be late after a successful save.
+ * Null = unavailable: readers fail closed (no live fallback) and must match `sessionId` and `ownerId` to their take.
+ */
+export interface SavedTakeSnapshot {
+    sessionId: string;
+    ownerId: string;
+    metrics: FinalTakeMetrics;
+}
+
+export interface FinalTakeMetrics {
+    /** Rounded saved duration (the denominator of every per-minute rate). */
+    durationSeconds: number;
+    wordCount: number;
+    wpm: number | null;
+    /** Observed true-filler total, or null when fillers were not measured. */
+    fillerCount: number | null;
+    /** The per-word map exactly as sent with this save, or null when it could not be read. The total alone never names the words. */
+    fillerCounts: Readonly<Record<string, number>> | null;
+    fillerEvidenceKind: 'observed' | 'verified_zero' | 'unobservable' | 'no_speech' | 'unavailable';
+    clarityScore: number | null;
+    /** The pause numbers exactly as sent; read them only when `pauseEvidence` is `measured`. */
+    pauseMetrics: Record<string, number>;
+    /** `measured` includes a true zero: this take's detector heard usable audio. An unwitnessed all-zero is `unavailable`. */
+    pauseEvidence: 'measured' | 'unavailable';
+}
+
 export interface SessionState {
     runtimeState: RuntimeState;
     /** #1033 Part-2b: TRUE while the STT engine selection is locked (Start intent, recording lifecycle,
@@ -229,10 +258,16 @@ export interface SessionState {
     /** Which engine produced `objectiveCoverageResult`; null unless the default-off meaning matcher reported one. */
     objectiveCoverageDetection: ObjectiveCoverageDetection | null;
     pauseMetrics: PauseMetrics;
+    /** A6: a counter naming the current take's pause measurement; each new recording begins the next one. */
+    pauseTake: number;
+    /** A6: the take whose detector heard usable audio for `pauseMetrics`; null = these numbers are the default. */
+    pauseMeasuredTake: number | null;
     sessionSaved: boolean;
     nativeFormatting: NativeFormattingUiState;
     /** Post-persistence finalized reconciliation for the settled Session page; null until a save. */
     finalizedAnalysis: FinalizedAnalysisState | null;
+    /** The saved take's final numbers, from the save acknowledgment (see SavedTakeSnapshot). */
+    savedTakeSnapshot: SavedTakeSnapshot | null;
     /** #1306 Option A: the FINAL metric snapshot captured at the terminal transition, BEFORE the transcript is
      *  purged, so the metrics-only review shows the true word count + filler breakdown WITHOUT recounting or
      *  retaining the transcript. `finalizedFillerData` is deliberately SEPARATE from the live `fillerData` (which
@@ -291,11 +326,14 @@ interface SessionActions {
     setProgressGateResolvedFor: (ownerId: string | null) => void;
     setObjectiveCoverageResult: (rows: ObjectiveCoverageRow[] | null, detection?: ObjectiveCoverageDetection | null) => void;
     setObjectiveCoverageFailed: () => void;
-    setPauseMetrics: (metrics: PauseMetrics) => void;
+    setPauseMetrics: (metrics: PauseMetrics, measuredTake?: number | null) => void;
+    /** A new recording starts with no pause measurement, and a late value from an earlier take is refused. */
+    beginPauseTake: () => void;
     setLockHeldByOther: (held: boolean) => void;
     setSessionSaved: (saved: boolean) => void;
     setNativeFormatting: (formatting: NativeFormattingUiState) => void;
     setFinalizedAnalysis: (analysis: FinalizedAnalysisState | null) => void;
+    setSavedTakeSnapshot: (snapshot: SavedTakeSnapshot | null) => void;
     setCompletedSessionId: (sessionId: string | null) => void;
     setRecoveredSaveSessionId: (sessionId: string | null) => void;
     setFinalizedWordCount: (wordCount: number | null) => void;
@@ -376,9 +414,12 @@ const initialState: SessionState = {
         transitionPauses: 0,
         extendedPauses: 0,
     },
+    pauseTake: 0,
+    pauseMeasuredTake: null,
     sessionSaved: false,
     nativeFormatting: { status: 'idle', startedAt: null },
     finalizedAnalysis: null,
+    savedTakeSnapshot: null,
     finalizedWordCount: null,
     finalizedFillerData: null,
     finalizedFillerCount: null,
@@ -569,6 +610,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                     activeEngineVersion: null,
                     sessionSaved: false,
                     pauseMetrics: initialState.pauseMetrics,
+                    pauseMeasuredTake: null,
                     sttStatus: { type: 'ready', message: 'Ready to record' } as SttStatus,
                 } : {}),
             };
@@ -644,7 +686,9 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             recoveredSaveSessionId: null,
             sessionSaved: false,
             pauseMetrics: initialState.pauseMetrics,
+            pauseMeasuredTake: null,
             finalizedAnalysis: null,
+            savedTakeSnapshot: null,
             finalizedWordCount: null,
             finalizedFillerData: null,
             finalizedFillerCount: null,
@@ -666,6 +710,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
     setNativeFormatting: (nativeFormatting) =>
         set({ nativeFormatting }),
 
+    setSavedTakeSnapshot: (savedTakeSnapshot) =>
+        set({ savedTakeSnapshot }),
     setFinalizedAnalysis: (finalizedAnalysis) =>
         set({ finalizedAnalysis }),
     setFinalizedWordCount: (finalizedWordCount) =>
@@ -739,10 +785,13 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         }
     },
 
-    setPauseMetrics: (pauseMetrics) =>
-        set({
-            pauseMetrics,
-        }),
+    setPauseMetrics: (pauseMetrics, measuredTake = null) =>
+        set((state) => measuredTake !== null && measuredTake !== state.pauseTake
+            ? {}
+            : { pauseMetrics, pauseMeasuredTake: measuredTake }),
+
+    beginPauseTake: () =>
+        set((state) => ({ pauseMetrics: initialState.pauseMetrics, pauseMeasuredTake: null, pauseTake: state.pauseTake + 1 })),
 
     setLockHeldByOther: (held: boolean) =>
         set({

@@ -75,8 +75,8 @@ beforeEach(() => {
             shown_text: 'Cut filler words toward 2%', source_metric_value: (4 / 245) * 100,
         }],
         sessions: [
-            { id: 'A', user_id: USER, created_at: '2025-01-17T14:00:00.000Z' },
-            { id: 'B', user_id: USER, created_at: '2025-01-17T15:00:00.000Z' },
+            { id: 'A', user_id: USER, created_at: '2025-01-17T14:00:00.000Z', filler_counts: { um: 4 } },
+            { id: 'B', user_id: USER, created_at: '2025-01-17T15:00:00.000Z', filler_counts: { um: 2 } },
             { id: 'C', user_id: USER, created_at: '2025-01-17T16:00:00.000Z' },
         ],
         session_progress_evaluations: [
@@ -93,7 +93,7 @@ describe('outcome 4 loadRepeatOrigin', () => {
             status: 'repeat', sessionId: 'B', originalSessionId: 'A', originalCreatedAt: '2025-01-17T14:00:00.000Z',
             target: { metric: 'filler_rate', direction: 'decrease', targetValue: 2, units: 'percent of words' },
             lifecycle: 'completed', outcome: 'moved',
-            repeatResult: { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: (4 / 245) * 100, after: 0.8 },
+            repeatResult: { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: (4 / 245) * 100, after: 0.8, measurement: 'counted_fillers' },
             tip: { status: 'not_saved' },
             comparisons: { clarity: { before: 88, after: 88 }, extendedPausesPerMinute: null },
         });
@@ -201,6 +201,20 @@ describe('outcome 4 same-target comparison: a repeat is measured against its own
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({ repeatResult: { status: 'available', before: (4 / 245) * 100, after: 0.8 } });
     });
 
+    it('#38: both sides are re-measured on the counted words, and the old outcome is marked as conflicting', async () => {
+        tables.sessions[0].filler_counts = { um: 2, so: 2 }; // the server counted 4 of 245 words
+        const view = await loadRepeatOrigin('B', USER);
+        expect(view).toMatchObject({ repeatResult: { status: 'available', before: (2 / 245) * 100, after: 0.8, legacyConflict: true } });
+        tables.sessions[0].filler_counts = null;
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ repeatResult: { status: 'unavailable', legacyConflict: true } });
+    });
+
+    it('#38: another owner\'s row never supplies the counts', async () => {
+        ignoreFilters.sessions = true;
+        tables.sessions.push({ id: 'B', user_id: 'someone-else', created_at: '2025-01-17T15:00:00.000Z', filler_counts: { um: 1 } });
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ repeatResult: { status: 'unavailable' } });
+    });
+
     it('compares against the session whose target was practised, not the previous comparable session in between', async () => {
         // A2 was recorded after A and before B, and is B's previous comparable session; the practised target is still A's.
         tables.sessions.splice(1, 0, { id: 'A2', created_at: '2025-01-17T14:30:00.000Z' });
@@ -219,7 +233,7 @@ describe('outcome 4 same-target comparison: a repeat is measured against its own
     });
 
     it("the original's own Progress and the repeat's page read the same target and the same stored result", async () => {
-        const original = await loadSessionProgress('A');
+        const original = await loadSessionProgress('A', USER);
         const repeat = await loadRepeatOrigin('B', USER);
         if (original.status !== 'eligible' || repeat.status !== 'repeat') throw new Error(`unexpected ${original.status} / ${repeat.status}`);
         expect(repeat.target).toEqual(original.takeaways.target);
@@ -233,7 +247,9 @@ describe('outcome 4 parity: the repeat shows exactly what the original session\'
     // AHT-01. Both readers run over the same rows here; any drift in the guards or the derivation fails.
     const scenarios: Array<[string, () => void]> = [
         ['filler rate, moved', () => {}],
-        ['filler rate, did not move', () => { tables.progress_recommendation_attempts[0].outcome = 'did_not_move'; tables.session_progress_evaluations[1] = ev('B', { filler_count: 9, word_count: 250 }); }],
+        ['filler rate, did not move', () => { tables.progress_recommendation_attempts[0].outcome = 'did_not_move'; tables.session_progress_evaluations[1] = ev('B', { filler_count: 9, word_count: 250 }); tables.sessions[1].filler_counts = { um: 9 }; }],
+        ['filler rate, the server counted other words too', () => { tables.sessions[0].filler_counts = { um: 2, so: 2 }; }],
+        ['filler rate, a take without a saved map', () => { tables.sessions[1].filler_counts = null; }],
         ['pace, increase', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'pace', target_direction: 'increase', target_units: 'wpm', source_metric_value: 142 }); tables.session_progress_evaluations[1] = ev('B', { wpm: 150 }); }],
         ['clear delivery, maintain', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'clear_delivery', target_direction: 'maintain', target_units: 'clear-delivery points', source_metric_value: 88 }); }],
         ['repeat evaluation missing', () => { tables.session_progress_evaluations.splice(1, 1); }],
@@ -247,7 +263,7 @@ describe('outcome 4 parity: the repeat shows exactly what the original session\'
     ];
     it.each(scenarios)('%s', async (_name, arrange) => {
             arrange();
-            const original = await loadSessionProgress('A');
+            const original = await loadSessionProgress('A', USER);
             const repeat = await loadRepeatOrigin('B', USER);
             expect(original.status).toBe('eligible');
             expect(repeat.status).toBe('repeat');
@@ -322,8 +338,8 @@ describe('Open Mic repeat pace comparison in loadRepeatOrigin (flag VITE_REPEAT_
     const tablesRead = () => from.mock.calls.map(([table]) => table);
     const openMicTakes = (b: Row = {}) => {
         tables.sessions = [
-            { id: 'A', user_id: USER, product: 'open_mic', created_at: '2025-01-17T14:00:00.000Z' },
-            { id: 'B', user_id: USER, product: 'open_mic', created_at: '2025-01-17T15:00:00.000Z' },
+            { id: 'A', user_id: USER, product: 'open_mic', created_at: '2025-01-17T14:00:00.000Z', filler_counts: { um: 4 } },
+            { id: 'B', user_id: USER, product: 'open_mic', created_at: '2025-01-17T15:00:00.000Z', filler_counts: { um: 2 } },
         ];
         tables.session_progress_evaluations = [
             ev('A', { user_id: USER, duration_seconds: 100, wpm: 150 }),

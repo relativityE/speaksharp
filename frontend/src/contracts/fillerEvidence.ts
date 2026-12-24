@@ -6,7 +6,7 @@
 // or is needed (Browser PM 6101983829 / 6102096434): telemetry's `resolveCompleteness` is `complete` only when at
 // least one filler was counted, so the same rule reconstructs it exactly from these two inputs. This module is the
 // only place that turns them into what a surface may say. It never recounts a transcript.
-import { readPersistedFillerCounts, type PersistedFillerCounts } from './fillerCounts';
+import { COUNTED_FILLER_KEYS, readPersistedFillerCounts, type PersistedFillerCounts } from './fillerCounts';
 
 /**
  * What a surface may claim about fillers.
@@ -47,18 +47,14 @@ export function fillerEvidenceKind(input: { available: boolean; total: number; w
 }
 
 /**
- * A saved session's ALL-KEY evidence from its persisted `filler_counts` and `total_words` — used by the client Progress
- * filler rate. A surface that claims a TIER count (the true-filler headline, review, analysis copy, PDF, Progress
- * breakdown) must gate on THAT tier's total with `fillerEvidenceKind` (as `getSessionAnalysisMetrics` does), so a
- * discourse marker excluded from the tier never authorizes a zero claim.
- *
- * #1472 increment 3: the all-key Analytics average and chart (`lib/analyticsUtils.ts`) and the server RPC
- * `get_analytics_summary` count a session toward the filler RATE only with OBSERVED evidence (`measuredFillerTotal`
- * of this), changed together so client↔RPC parity holds. Trend windows and top filler words keep their existing gate.
+ * #38 (PO 2026-12-23) — a saved session's filler evidence for every RATE: only the counted words (um, uh, ah, you know),
+ * so Progress, Session improvement and a repeat comparison agree with the review. The whole map is validated first (one
+ * unknown key or malformed count refuses it), then only `COUNTED_FILLER_KEYS` are summed. A take with only discourse
+ * markers ("so", "like") has no counted filler, which over transcribed words is unobservable, never a measured zero.
  */
-export function persistedFillerEvidence(session: { filler_counts?: unknown; total_words?: unknown }): FillerEvidence {
+export function countedFillerEvidence(session: { filler_counts?: unknown; total_words?: unknown }): FillerEvidence {
     const counts = readPersistedFillerCounts(session.filler_counts);
-    const total = counts === null ? 0 : Object.values(counts).reduce<number>((sum, n) => sum + (typeof n === 'number' ? n : 0), 0);
+    const total = counts === null ? 0 : COUNTED_FILLER_KEYS.reduce<number>((sum, key) => sum + (counts[key] ?? 0), 0);
     const kind = fillerEvidenceKind({ available: counts !== null, total, words: validWordCount(session.total_words) });
     return kind === 'observed' ? { kind, total, counts: counts as PersistedFillerCounts } : { kind };
 }

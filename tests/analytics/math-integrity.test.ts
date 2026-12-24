@@ -90,7 +90,14 @@ describe('Analytics Math Integrity', () => {
             ] as Partial<PracticeSession>[];
 
             const stats = calculateOverallStats(sessions as PracticeSession[]);
-            // (5 + 2) / (1 + 1) = 3.5 FWPM
+            // #38 (PO 2026-12-23): only um, uh, ah and "you know" count. "like" adds neither fillers nor time: 5 / 1 min.
+            expect(stats.avgFillerWordsPerMin).toBe("5.0");
+        });
+
+        it('pools counted fillers over the time of every session that had one', () => {
+            const session = (filler_counts: Record<string, number>) => ({ created_at: new Date().toISOString(), filler_counts, duration: 60, total_words: 100 });
+            const stats = calculateOverallStats([session({ um: 5 }), session({ you_know: 2, like: 9 })] as Partial<PracticeSession>[] as PracticeSession[]);
+            // (5 + 2) / (1 + 1) = 3.5 FWPM; the nine "like"s stay out.
             expect(stats.avgFillerWordsPerMin).toBe("3.5");
         });
     });

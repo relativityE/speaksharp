@@ -21,6 +21,8 @@ import { MIC_BLOCKED_MESSAGE, MIC_IN_USE_MESSAGE, MIC_NOT_FOUND_MESSAGE, markMic
 import { toSanitizedCause } from '@/lib/sanitizeStartError';
 import { projectEventProps } from '@/services/telemetryAllowlist';
 import * as supabaseClientModule from '@/lib/supabaseClient';
+import { setCurrentLogin } from '@/services/loginSessionLog';
+import type { SavedTakeSnapshot } from '@/stores/useSessionStore';
 
 // Mock ALL hooks used inside useSessionLifecycle
 // #1476: the account-wide recording lease. Granted by default so these suites exercise the Start flow beyond it;
@@ -462,6 +464,18 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
             micLevel: 0, hasSpeechActivity: false,
         });
 
+        // The stop that saved the take hands over that take's id; the binding is never read from the controller's active one.
+        setCurrentLogin('test-user', 1);
+        vi.mocked(speechRuntimeController.stopRecording).mockImplementationOnce(async (options) => {
+            options?.onTakeSaved?.({
+                sessionId: '22222222-2222-4222-8222-222222222222', ownerId: 'test-user',
+                metrics: {
+                    durationSeconds: 10, wordCount: 1, wpm: null, fillerCount: null, fillerCounts: null, fillerEvidenceKind: 'unavailable',
+                    clarityScore: null, pauseMetrics: {}, pauseEvidence: 'unavailable',
+                },
+            });
+            return baseTranscript;
+        });
         const { result } = renderHook(() => useSessionLifecycle(), {
             wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider>,
         });
@@ -478,7 +492,123 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
             expect(saved?.[1]).not.toHaveProperty(envelopeKey);
         }
         pushSpy.mockRestore();
+        setCurrentLogin(null, null);
         resetAuthorization();
+    });
+
+    describe('#8 (PO 2026-12-23): the session_saved receipt carries the acknowledged take, never the page\'s live numbers', () => {
+        const TAKE = '22222222-2222-4222-8222-222222222222';
+        const NUMBERS = ['duration_seconds', 'word_count', 'wpm', 'filler_count', 'clarity_score'];
+        const saved = {
+            durationSeconds: 60, wordCount: 121, wpm: 66.1, fillerCount: 2, fillerCounts: { um: 2 }, fillerEvidenceKind: 'observed' as const,
+            clarityScore: 83.6, pauseMetrics: {}, pauseEvidence: 'unavailable' as const,
+        };
+        const LATER = '33333333-3333-4333-8333-333333333333';
+        const take = (sessionId: string, metrics: SavedTakeSnapshot['metrics'] = saved, ownerId = 'test-user'): SavedTakeSnapshot => ({ sessionId, ownerId, metrics });
+        beforeEach(() => { setCurrentLogin('test-user', 1); });
+        afterEach(() => { setCurrentLogin(null, null); resetAuthorization(); });
+        /** `handed` is what the stop that saved the take passes back; `ambient` is what the shared page state holds by then. */
+        const fullReceiptFor = async (handed: SavedTakeSnapshot | null, ambient: SavedTakeSnapshot | null = handed) => {
+            vi.mocked(speechRuntimeController.stopRecording).mockImplementationOnce(async (options) => {
+                if (handed) options?.onTakeSaved?.(handed);
+                return baseTranscript;
+            });
+            const pushSpy = vi.spyOn(analyticsBuffer, 'push');
+            // The page's own counters say 135 words at Stop; the save said 121.
+            const live = Array.from({ length: 135 }, () => 'word').join(' ');
+            const mockStore = createTestSessionStore({
+                sttMode: 'private', isListening: true, runtimeState: 'RECORDING', elapsedTime: 61, savedTakeSnapshot: ambient,
+            } as never);
+            (useSessionStore as unknown as Mock).mockImplementation(mockStore);
+            (useSessionStore as unknown as { getState: typeof mockStore.getState }).getState = mockStore.getState;
+            (useSessionStore as unknown as { setState: typeof mockStore.setState }).setState = mockStore.setState;
+            vi.mocked(useSpeechRecognition).mockReturnValue({
+                transcript: { ...baseTranscript, transcript: live }, chunks: [], interimTranscript: '',
+                fillerData: { um: { count: 7, color: '' }, total: { count: 7, color: '' } }, startListening: mockStartListening,
+                stopListening: mockStopListening, isListening: true, isReady: true, isSupported: true,
+                error: null, reset: mockReset, pauseMetrics: basePauseMetrics, modelLoadingProgress: null,
+                sttStatus: { type: 'recording', message: 'Speak now' }, mode: 'private', micWarning: null,
+                micLevel: 0, hasSpeechActivity: false,
+            });
+            const { result } = renderHook(() => useSessionLifecycle(), {
+                wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider>,
+            });
+            await act(async () => { await result.current.handleStartStop(); });
+            const receipt = pushSpy.mock.calls.find(([event]) => event === 'session_saved')?.[1] as Record<string, unknown> | undefined;
+            pushSpy.mockRestore();
+            expect(receipt, 'the save is still reported').toBeDefined();
+            return receipt as Record<string, unknown>;
+        };
+        const numbersOf = (receipt: Record<string, unknown>) => Object.fromEntries(NUMBERS.filter((k) => k in receipt).map((k) => [k, receipt[k]]));
+        const receiptFor = async (...args: Parameters<typeof fullReceiptFor>) => numbersOf(await fullReceiptFor(...args));
+
+        it('RED: 135 live words, 121 saved: the receipt says 121, with the saved pace, fillers and time', async () => {
+            expect(await receiptFor(take(TAKE)))
+                .toEqual({ duration_seconds: 60, word_count: 121, wpm: 66.1, filler_count: 2, clarity_score: 84 });
+        });
+        it('a measure the take did not save is absent, never the live one', async () => {
+            expect(await receiptFor(take(TAKE, { ...saved, fillerCount: null, fillerEvidenceKind: 'unobservable', wpm: null })))
+                .toEqual({ duration_seconds: 60, word_count: 121, clarity_score: 84 });
+        });
+        it('NC: a stop that hands over no saved take reports no numbers, even while the page holds some for this very session', async () => {
+            expect(await receiptFor(null, take(TAKE))).toEqual({});
+        });
+        it('NC: a take saved for another owner reports no numbers', async () => {
+            expect(await receiptFor(take(TAKE, saved, 'someone-else'))).toEqual({});
+        });
+        it('NC: a take whose owner is signed in, but is not the person this page was opened by, reports neither binding nor numbers', async () => {
+            setCurrentLogin('someone-else', 2);
+            const receipt = await withDelayedBinding(() => {}, () => fullReceiptFor(take(TAKE, saved, 'someone-else')));
+            expect(receipt.comparison_session_binding_sha256).toBeNull();
+            expect(numbersOf(receipt)).toEqual({});
+        });
+        it('RED: the page already holds a later take of the same person: the receipt still reports the take that was stopped', async () => {
+            expect(await receiptFor(take(TAKE), take(LATER, { ...saved, wordCount: 999, durationSeconds: 300 })))
+                .toEqual({ duration_seconds: 60, word_count: 121, wpm: 66.1, filler_count: 2, clarity_score: 84 });
+        });
+
+        /** Holds the comparison binding's hash open, runs `during`, then lets it finish. */
+        const withDelayedBinding = async (during: () => void, run: () => Promise<Record<string, unknown>>) => {
+            await authorizeProduction({ nonce: 'binding-vector-123456', evidenceDocumentId: '11111111-1111-4111-8111-111111111111' });
+            expect(consumeModelComparisonTakeAuthorization('v4:distil:q4', 'open_mic')).toBe(true);
+            const real = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+            const digest = vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(async (...args) => {
+                during();
+                await Promise.resolve();
+                return real(...args);
+            });
+            try {
+                const receipt = await run();
+                expect(digest, 'the hash really was awaited').toHaveBeenCalled();
+                return receipt;
+            } finally {
+                digest.mockRestore();
+                vi.mocked(speechRuntimeController.getSessionId).mockReturnValue(TAKE);
+            }
+        };
+        const BINDING_OF_TAKE = '79fb824b7746e990fce8913b12e004b18ea1f706ff69722a3da91fb25289e478';
+
+        it('RED: a new take of the same person starts and saves while the binding is hashed: binding and numbers both stay with the stopped take', async () => {
+            const receipt = await withDelayedBinding(
+                () => {
+                    vi.mocked(speechRuntimeController.getSessionId).mockReturnValue(LATER);
+                    useSessionStore.setState({ savedTakeSnapshot: take(LATER, { ...saved, wordCount: 999, durationSeconds: 300 }) });
+                },
+                () => fullReceiptFor(take(TAKE)),
+            );
+            expect(receipt.comparison_session_binding_sha256).toBe(BINDING_OF_TAKE);
+            expect(numbersOf(receipt)).toEqual({ duration_seconds: 60, word_count: 121, wpm: 66.1, filler_count: 2, clarity_score: 84 });
+        });
+        it.each([
+            ['someone else signs in', () => setCurrentLogin('someone-else', 2)],
+            ['the person signs out', () => setCurrentLogin(null, null)],
+            ['someone else signs in and the same person comes back', () => { setCurrentLogin('someone-else', 2); setCurrentLogin('test-user', 3); }],
+            ['the same person signs out and in again', () => { setCurrentLogin(null, null); setCurrentLogin('test-user', 2); }],
+        ])('RED: %s while the binding is hashed: neither binding nor numbers are reported', async (_label, during) => {
+            const receipt = await withDelayedBinding(during, () => fullReceiptFor(take(TAKE)));
+            expect(receipt.comparison_session_binding_sha256).toBeNull();
+            expect(numbersOf(receipt)).toEqual({});
+        });
     });
 
     it('does not stop an entitled recording when accumulated usage exceeds former limits', async () => {

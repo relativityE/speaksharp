@@ -132,8 +132,8 @@ export function observeCompletions(page: Pick<Page, 'on' | 'off'>, now: () => nu
     };
 }
 
-// The product's coachable tier (fillerWordUtils.isCoachableFillerKey; the J1 spec's COACHABLE_KEYS): um + uh + ah only.
-const COACHABLE = ['um', 'uh', 'ah'] as const;
+// The product's coachable tier (fillerWordUtils.isCoachableFillerKey; the J1 spec's COACHABLE_KEYS): um + uh + ah + "you know" (PO 2026-12-23).
+const COACHABLE = ['um', 'uh', 'ah', 'you_know'] as const;
 /** The saved coachable filler total from a session's saved `filler_counts` ({ key: count }); null when unreadable. */
 export function coachableFillerTotal(fillerCounts: unknown): number | null {
     if (!fillerCounts || typeof fillerCounts !== 'object' || Array.isArray(fillerCounts)) return null;

@@ -29,8 +29,9 @@ test.describe('Goal Setting', () => {
 
         await expect(weeklyValue).toHaveText(/5 \/ 5/);
 
-        const clarityValue = userPage.getByTestId('clarity-avg-value');
-        await expect(clarityValue).toBeVisible();
+        // PO 2026-12-23: no Clear delivery goal; the card shows Session improvement instead.
+        await expect(userPage.getByTestId('clarity-avg-value')).toHaveCount(0);
+        await expect(userPage.getByTestId('goals-improvement')).toBeVisible();
     });
 
     test('should allow users to set custom goals', async ({ userPage }) => {
@@ -40,15 +41,16 @@ test.describe('Goal Setting', () => {
 
         await expect(userPage.getByTestId('goals-section')).toBeVisible({ timeout: 15000 });
 
-        await userPage.getByTestId('edit-goals-button').click();
+        // PO 2026-12-23: a visible, labelled "Set goals" button (not an icon-only control).
+        await expect(userPage.getByRole('button', { name: 'Set goals' })).toBeVisible();
+        await userPage.getByRole('button', { name: 'Set goals' }).click();
 
         await expect(userPage.getByTestId('edit-goals-dialog')).toBeVisible();
+        // NC: the legacy clarity goal is no longer editable.
+        await expect(userPage.getByTestId('clarity-goal-input')).toHaveCount(0);
 
         await userPage.getByTestId('weekly-goal-input').clear();
         await userPage.getByTestId('weekly-goal-input').fill('10');
-
-        await userPage.getByTestId('clarity-goal-input').clear();
-        await userPage.getByTestId('clarity-goal-input').fill('95');
 
         await userPage.getByTestId('save-goals-button').click();
 
@@ -60,10 +62,7 @@ test.describe('Goal Setting', () => {
 
         await expect(async () => {
             const weeklyText = await userPage.getByTestId('weekly-sessions-value').innerText();
-            const clarityText = await userPage.getByTestId('clarity-avg-value').innerText();
-
             expect(weeklyText).toContain('10');
-            expect(clarityText).toContain('95%');
         }).toPass({ timeout: 10000 });
     });
 });

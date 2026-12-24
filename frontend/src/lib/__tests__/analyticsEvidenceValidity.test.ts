@@ -31,7 +31,8 @@ describe('#1045 aggregate evidence validity', () => {
         // One real 600-word take with a genuine score, plus three accidental near-empty takes.
         // The old average divided the single real score by 4 and reported a near-zero clarity.
         const history = [
-            session({ id: 'real', clarity_score: 88 }),
+            // PO 2026-12-23: a scored take counts toward Clear delivery only with measured fillers.
+            session({ id: 'real', clarity_score: 88, filler_counts: { um: 1 } }),
             session({ id: 'blip-1', duration: 4, total_words: 0, }),
             session({ id: 'blip-2', duration: 3, total_words: 0, }),
             session({ id: 'blip-3', duration: 2, total_words: 0, }),
@@ -196,10 +197,12 @@ describe('#1045 pause evidence is structural, not truthiness', () => {
         expect(hasValidPauseEvidence('pauses')).toBe(false);
     });
 
-    it('ACCEPTS a structurally valid measured zero — that is a real finding, not missing data', () => {
-        expect(hasValidPauseEvidence({
-            silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0,
-        })).toBe(true);
+    it('A6: a saved all-zero snapshot claims nothing; the same zeros count when this take\'s detector measured them', () => {
+        const zeros = { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 };
+        expect(hasValidPauseEvidence(zeros)).toBe(false);
+        expect(hasValidPauseEvidence(zeros, true)).toBe(true);
+        expect(hasValidPauseEvidence({}, true), 'a witness never fills in missing fields').toBe(false);
+        expect(hasValidPauseEvidence({ ...zeros, longestPause: 0.6 }), 'a zero among measured values stays a finding').toBe(true);
     });
 
     it('accepts a structurally valid non-zero snapshot', () => {
@@ -214,10 +217,10 @@ describe('#1045 pause evidence is structural, not truthiness', () => {
         expect(stats.avgPausesPerMin).toBeNull();
     });
 
-    it('does count a structurally valid measured zero as evidence', () => {
-        const stats = calculateOverallStats([
-            session({ pause_metrics: { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 } }),
-        ]);
+    it('A6: an all-zero saved take is left out of the average; a zero among measured values is counted', () => {
+        const zeros = { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 };
+        expect(calculateOverallStats([session({ pause_metrics: zeros })]).avgPausesPerMin).toBeNull();
+        const stats = calculateOverallStats([session({ pause_metrics: { ...zeros, silencePercentage: 1, longestPause: 0.5 } })]);
         expect(stats.avgPausesPerMin).not.toBeNull();
         expect(Number(stats.avgPausesPerMin)).toBe(0);
     });

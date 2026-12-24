@@ -5,7 +5,8 @@ import logger from '../lib/logger';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuthProvider } from '../contexts/AuthProvider';
 import { useProfile } from './useProfile';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { useSessionStore, type SavedTakeSnapshot } from '@/stores/useSessionStore';
+import { savedReceiptNumbers } from '@/services/review/savedTakeMetrics';
 import { publishTelemetry } from '@/services/telemetry/sessionTelemetryBus';
 import { toTelemetryMode, isShadowMetricsEngineEnabled } from '@/services/telemetry/shadowMetricsEngine';
 import { useSpeechRecognition } from './useSpeechRecognition';
@@ -42,7 +43,7 @@ import { emitRecordingIntent } from '@/services/telemetry/journeyEvents';
 import { beginRecordingAttempt, endRecordingAttempt } from '@/services/telemetry/journeyIdentity';
 import { applyRecordingFailureContext, captureRecordingFailureContext, type RecordingFailureContext } from '@/services/telemetry/recordingFailureContext';
 import { clearFeedbackStartFailure, rememberFeedbackStartFailure } from '@/services/telemetry/feedbackTrace';
-import { authEpoch } from '@/services/loginSessionLog';
+import { authEpoch, currentOwnerId } from '@/services/loginSessionLog';
 import { markCompletionStage } from '@/services/telemetry/completionStages';
 import { emitTranscriptAuthority } from '@/services/telemetry/transcriptAuthority';
 import { emitRetentionObservation } from '@/services/telemetry/retentionObservation';
@@ -519,9 +520,14 @@ export const useSessionLifecycle = ({
                 // SpeechRuntimeController.stopRecording() handles enriched finalization,
                 // metrics, streak updates, and optimistic usage sync atomically.
                 const onLocalTranscriptReview = beginLocalTranscriptReview?.();
-                const stopResult = onLocalTranscriptReview
-                    ? await speechRuntimeController.stopRecording({ onLocalTranscriptReview })
-                    : await speechRuntimeController.stopRecording();
+                // #8: the take THIS stop saved, handed over at its save acknowledgment. The receipt below reads only this:
+                // the controller's active session id and the store's snapshot may already belong to a newer take.
+                const stopped: { saved: SavedTakeSnapshot | null } = { saved: null };
+                const stopEpoch = authEpoch();
+                const stopResult = await speechRuntimeController.stopRecording({
+                    ...(onLocalTranscriptReview ? { onLocalTranscriptReview } : {}),
+                    onTakeSaved: (saved) => { stopped.saved = saved; },
+                });
 
                 if (!stopResult) {
                     // G5: a no-speech discard whose `failed` mark was not confirmed is not a discard yet.
@@ -538,17 +544,18 @@ export const useSessionLifecycle = ({
                 // without it (main's #1259 F01 harness) threw here, inside the stop path's catch, which silently
                 // dropped the retention observation that follows.
                 const comparisonSessionBinding = modelComparisonTakeNonce()
-                    ? await modelComparisonSessionBindingSha256(speechRuntimeController.getSessionId())
+                    ? await modelComparisonSessionBindingSha256(stopped.saved?.sessionId ?? null)
                     : null;
+                // Asked after the last wait: the take's owner is this page's person and is still signed in, with no sign-in change
+                // since Stop (the epoch also moves on A→B→A). Otherwise neither the binding nor the numbers are reported.
+                const reportable = stopped.saved && authEpoch() === stopEpoch
+                    && stopped.saved.ownerId === user?.id && stopped.saved.ownerId === currentOwnerId() ? stopped.saved : null;
                 analyticsBuffer.push('session_saved', {
                     mode: effectiveMode,
                     ...modelComparisonTakeTelemetry(),
-                    comparison_session_binding_sha256: comparisonSessionBinding,
-                    duration_seconds: elapsedTime,
-                    word_count: metrics.wordCount,
-                    wpm: metrics.wpm,
-                    filler_count: metrics.fillerCount,
-                    clarity_score: Math.round(metrics.clarityScore),
+                    comparison_session_binding_sha256: reportable ? comparisonSessionBinding : null,
+                    // #8: the numbers this take's save was acknowledged with, never this page's live counters.
+                    ...savedReceiptNumbers(reportable?.metrics ?? null),
                     is_new_streak_day: streakResult.isNewDay,
                     streak_count: streakResult.currentStreak,
                     ...getSessionCoachingExperimentProperties(),
@@ -1265,10 +1272,6 @@ export const useSessionLifecycle = ({
         runtimeState,
         effectiveSubscriptionStatus,
         privateModelStatus,
-        metrics.clarityScore,
-        metrics.fillerCount,
-        metrics.wordCount,
-        metrics.wpm,
     ]);
 
     // ✅ Keep the stable ref up to date with the latest callback

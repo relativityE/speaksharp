@@ -39,7 +39,7 @@ import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transc
 import type { LifecycleToken } from '../SpeechRuntimeController';
 export { sanitizeTranscriptText } from './transcriptSanitizer';
 import { sanitizeTranscriptText } from './transcriptSanitizer';
-import { pageModelStatus, pageModelStatusGeneration, publishPageModelStatus } from './pageModelStatus';
+import { pageModelStatus, pageModelStatusGeneration, publishPageModelStatus, type PageModelLoadSource } from './pageModelStatus';
 
 import {
   saveSession,
@@ -294,6 +294,8 @@ export default class TranscriptionService {
    */
   private micAcquisitionRefused = false;
   private modelStatusBeforeMic: string | null = null;
+  /** #11 — where the engine load being prepared comes from; published with `loading` (see `pageModelStatus`). */
+  private modelLoadSource: PageModelLoadSource | null = null;
   /**
    * J7.a (Sam ownership) — the page-status publication generation this attempt last saw: at the press, then after each of
    * its own publications. A refusal that arrives after anything else published (a newer service, or another writer such
@@ -943,6 +945,9 @@ export default class TranscriptionService {
     }
 
     // 4. Prepare Strategy (PREPARING state)
+    // #11 — this load is a download only when the probe just found the model missing; a load from the cache, or one the
+    // probe could not see into, is "Preparing", never "Downloading" (`pageModelStatus` holds the rule).
+    this.modelLoadSource = !availability.isAvailable && availability.reason === 'CACHE_MISS' ? 'download' : null;
     this.fsm.transition({ type: 'ENGINE_INIT_REQUESTED' });
     try {
       const version = this.strategyVersion;
@@ -2136,6 +2141,7 @@ export default class TranscriptionService {
       this.unresolvedSetupFailure = false; // an owned recovery: setup, download or ready again
       this.micRefusalShown = false;
     }
+    if (state !== 'ENGINE_INITIALIZING') this.modelLoadSource = null; // a source describes one load, never the next
     if (!teardown && !lateRefusal) modelStatusOwner = this.serviceId;
     const keepsPage = this.unresolvedSetupFailure || this.micRefusalShown;
     const publish = (!teardown && !lateRefusal) || (teardown && (modelStatusOwner === null || modelStatusOwner === this.serviceId) && !keepsPage);
@@ -2159,7 +2165,8 @@ export default class TranscriptionService {
         TERMINATED: 'idle',
       };
       const restored = this.modelStatusBeforeMic && this.modelStatusBeforeMic !== 'loading' ? this.modelStatusBeforeMic : 'idle';
-      publishPageModelStatus(micRefused ? restored : modelStatus[state]); // state first; the signal is its projection
+      const loadSource = state === 'DOWNLOADING' ? 'download' : state === 'ENGINE_INITIALIZING' ? this.modelLoadSource : null;
+      publishPageModelStatus(micRefused ? restored : modelStatus[state], loadSource); // state first; the signal is its projection
       this.expectedModelStatusGeneration = pageModelStatusGeneration();
     }
 

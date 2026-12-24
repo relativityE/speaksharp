@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 import { loadRepeatOrigin } from '@/services/progress/loadRepeatOrigin';
 import { openAttemptSnapshot, subscribeOpenAttempt } from '@/services/progress/openAttempt';
-import { formatOriginalSessionLabel, formatRepeatValues, reviewOwnedOutcome, TARGET_METRIC_LABELS } from './repeatOutcomeCopy';
+import { COUNTED_FILLERS_LABEL, formatOriginalSessionLabel, formatRepeatValues, LEGACY_FILLER_TARGET_COPY, reviewOwnedOutcome, TARGET_METRIC_LABELS } from './repeatOutcomeCopy';
 import { repeatPaceSentence } from './repeatPaceCopy';
 import { repeatGoalCopy, repeatGoalVerdict } from '@/services/progress/repeatGoalVerdict';
 
@@ -111,11 +111,11 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
                 const { before, after, belowPrecision } = formatRepeatValues(result.metric, result.before, result.after);
                 return <>
                     <p data-testid="repeat-origin-values" className="text-sm text-foreground/80">
-                        {metric}: {before} → {after} {result.units} (original session → this repeat).
+                        {result.measurement === 'counted_fillers' ? COUNTED_FILLERS_LABEL : metric}: {before} → {after} {result.units} (original session → this repeat).
                         {belowPrecision && ' The stored values differ by less than the displayed precision.'}
                     </p>
                     <p data-testid="repeat-origin-outcome" className="text-sm text-foreground/80">
-                        {reviewOwnedOutcome(view.target, view.lifecycle, view.outcome)}
+                        {result.legacyConflict ? LEGACY_FILLER_TARGET_COPY : reviewOwnedOutcome(view.target, view.lifecycle, view.outcome)}
                     </p>
                     <p data-testid="repeat-origin-scope" className="text-xs text-foreground/70">
                         This comparison measures delivery, not whether the coaching tip was followed.

@@ -280,6 +280,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         product: string | null; status: number | null; requests: number; acceptedVersions: unknown; reason: string | null; reasonRead: Promise<void> | null;
         generations: CoachingGenerationTap;
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
+        savedVerdicts?: () => Promise<readonly (string | null)[] | null>;
         coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
         coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     } = { product: null, status: null, requests: 0, acceptedVersions: null, reason: null, reasonRead: null, generations };
@@ -958,6 +959,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // focusCoachingRows settles the reason after its own terminal wait (Codex r4189408865).
             // #1258 R4: the rail's final statuses, so the advice can be checked against a point that is still open.
             coaching.openPoints = { labels: points, statuses: firstTakeRail };
+            const coachedTake = persistedId;
+            coaching.savedVerdicts = async () => {
+                const saved = await readFocusSet(coachedTake);
+                return saved && saved !== 'error' ? saved.verdicts : null;
+            };
             savedCoaching = await focusCoachingRows(page, receipt, admin as never, persistedId, owner.uid, coaching);
         });
 

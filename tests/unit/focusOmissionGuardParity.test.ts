@@ -184,7 +184,9 @@ describe('R7: the filler lower-bound label and rule the Edge sends are the ones 
         for (const source of [edge, helper]) {
             expect(source).toContain(unavailable);
             expect(source).toMatch(/rate === null \? FILLER_UNAVAILABLE_SIGNAL/);
-            expect(source).toContain('!integerMetricIn(count, 0, 1_000_000)');
+            expect(source).toContain('!integerMetricIn(value, 0, counts === null ? intMax : 1_000_000)');
+            // #38: only um, uh, ah and "you know" make the rate; the other saved words are validated, never counted.
+            expect(source).toContain("const COUNTED_FILLER_KEYS = new Set(['um', 'uh', 'ah', 'you_know']);");
         }
     });
     it('the filler-rate label is identical in both', () => {

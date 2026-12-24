@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { PracticeLoopReviewPair } from '../PracticeLoopReviewPair';
 import type { SavedNextAction } from '@/services/review/savedNextAction';
 
@@ -32,11 +32,14 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         expect(screen.getByTestId('review-next-action-measure')).toHaveTextContent('This take: 1 of 4 points detected.');
         expect(screen.getByTestId('review-next-action')).not.toHaveTextContent(/words per minute/);
     });
-    it('R3 #2176: no saved action, no next-run heading; the coach\'s note, evidence, the action and "What went well" stay', () => {
+    it('#40: no saved action → no next-run heading and no AI tip; one honest no-step state, evidence, the action and "What went well" stay', () => {
         render(<PracticeLoopReviewPair whatWorked="Clear opening." whatToTryNext="Pause instead of um." evidence={['6.2 filler words a minute.']} action={<button type="button">Go</button>} nextAction={null} />);
         expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
         expect(screen.queryAllByRole('heading', { name: /next run/i })).toHaveLength(0);
-        expect(screen.getByTestId('review-try-next')).toHaveTextContent('Pause instead of um.');
+        // PO 2026-12-23 (#40): no saved measurable action → the AI's unverified tip is hidden; one honest state.
+        expect(screen.queryByTestId('review-try-next')).toBeNull();
+        expect(screen.queryByText('Pause instead of um.')).toBeNull();
+        expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.');
         expect(screen.getByTestId('review-evidence')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Go' })).toBeInTheDocument();
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Clear opening.');
@@ -55,5 +58,54 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" />);
         expect(screen.queryByTestId('review-evidence')).not.toBeInTheDocument();
         expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    });
+});
+
+describe('PO 2026-12-23 (A9): "What went well" is a blue AI-coaching card', () => {
+    it('renders the blue card, the lighter-blue heading and the "AI coaching" label, with its text unchanged', () => {
+        render(<PracticeLoopReviewPair whatWorked="You named the price early." whatToTryNext="Pause before the number." nextAction={null} whatWorkedSource="ai" />);
+        const card = screen.getByTestId('review-what-went-well-card');
+        expect(card.className).toContain('bg-[var(--brand-coach-ground)]');
+        expect(within(card).getByRole('heading', { name: 'What went well' }).className).toContain('text-[var(--brand-coach-heading)]');
+        expect(screen.getByTestId('review-what-went-well-source')).toHaveTextContent('AI coaching');
+        expect(screen.getByTestId('review-what-went-well')).toHaveTextContent(/^You named the price early\.$/);
+        // NEGATIVE CONTROL: never green (green means a detected point) and not the old grey card.
+        expect(card.className).not.toMatch(/success|green|bg-ink-raised/);
+    });
+
+    it('NEGATIVE CONTROL: without an AI source, no "AI coaching" label is shown', () => {
+        render(<PracticeLoopReviewPair whatWorked="You named the price early." whatToTryNext="Pause before the number." nextAction={null} />);
+        expect(screen.getByTestId('review-what-went-well')).toBeInTheDocument();
+        expect(screen.queryByTestId('review-what-went-well-source')).toBeNull();
+        expect(screen.queryByText('AI coaching')).toBeNull();
+    });
+});
+
+describe('PO 2026-12-23 (#40): exactly one action per take', () => {
+    const actionCount = () => screen.queryAllByTestId('review-next-action').length + screen.queryAllByTestId('review-try-next').length;
+
+    it('a verified same-target AI tip IS the one action, attributed, with the saved measure kept', () => {
+        render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="Slow down a little next run." nextAction={{ sessionId: 'take-1', action: PACE }} />);
+        expect(screen.getByTestId('review-next-action-title')).toHaveTextContent('Slow down a little next run.');
+        expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-source', 'ai');
+        expect(screen.getByTestId('review-next-action-source')).toHaveTextContent('AI coaching');
+        expect(screen.getByTestId('review-next-action-measure')).toHaveTextContent('This take: 172 words per minute.');
+        expect(actionCount()).toBe(1);
+    });
+
+    it.each(['Speed up a little next run.', "Don't slow down.", 'Slow down and add more pauses.'])(
+        'a contradictory, negated or multi-target tip (%s) falls back to the saved action and is not shown', (tip) => {
+            render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext={tip} nextAction={{ sessionId: 'take-1', action: PACE }} />);
+            expect(screen.getByTestId('review-next-action-title')).toHaveTextContent('Slow toward 150 words per minute.');
+            expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-source', 'app');
+            expect(screen.queryByTestId('review-next-action-source')).toBeNull();
+            expect(screen.queryByText(tip)).toBeNull();
+            expect(actionCount()).toBe(1);
+        });
+
+    it('a Focus tip is never the action, even when it names a missed point', () => {
+        render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="Cover point 2 next run." nextAction={{ sessionId: 'take-2', action: FOCUS }} />);
+        expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-source', 'app');
+        expect(actionCount()).toBe(1);
     });
 });

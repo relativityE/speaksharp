@@ -1,6 +1,6 @@
 import type { PracticeSession } from '@/types/session';
 import { getSessionAnalysisMetrics, ANALYTICS_THRESHOLDS } from './sessionAnalysis';
-import { measuredFillerTotal, persistedFillerEvidence } from '@/contracts/fillerEvidence';
+import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
 import { hasValidPauseEvidence } from './metricValidity';
 
 /**
@@ -160,7 +160,7 @@ export function signalsFromSession(s: PracticeSession): SessionSignals {
     const duration = s.duration || 0;
     // #1472: a filler rate exists only for observed evidence. An unobservable, no-speech or unavailable session contributes
     // no rate, so it can never read as a perfect filler score in the progress composite.
-    const fillerTotal = measuredFillerTotal(persistedFillerEvidence(s));
+    const fillerTotal = measuredFillerTotal(countedFillerEvidence(s));
     const m = getSessionAnalysisMetrics(s);
     const pauseOk = hasValidPauseEvidence(s.pause_metrics);
     return {

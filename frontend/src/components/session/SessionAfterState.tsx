@@ -83,7 +83,7 @@ export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, 
                 >
                     {slotBNotice}
                     {!slotBNotice && (
-                        <LiveTranscript testId="review-transcript" tokens={transcript.tokens} coverageMode={transcript.coverageMode} />
+                        <LiveTranscript testId="review-transcript" reviewLayout showCaret={false} tokens={transcript.tokens} coverageMode={transcript.coverageMode} />
                     )}
                 </TranscriptCard>
             }

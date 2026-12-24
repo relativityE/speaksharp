@@ -21,7 +21,7 @@ describe('ThisRunCard (S-13 rail)', () => {
         expect(screen.getByTestId('this-run-card-pace').textContent).toBe('122');
         expect(screen.getByTestId('this-run-card-pace')).toHaveClass('text-neutral-heading', 'text-right');
         expect(screen.getByTestId('this-run-card-words').textContent).toBe('147');
-        expect(screen.getByTestId('this-run-card').textContent ?? '').not.toMatch(/\d\s*wpm|\/min/);
+        expect(screen.getByTestId('this-run-card').textContent ?? '').not.toMatch(/\d\s*(?:wpm|\/min)/);
         expect(screen.getByTestId('this-run-card').textContent).toContain('Counted on device from the transcript.');
     });
 
@@ -73,5 +73,20 @@ describe('ThisRunCard (S-13 rail)', () => {
         const card = screen.getByTestId('this-run-card');
         expect(card.className).toContain('bg-white');
         expect(card.className).not.toMatch(/\bbg-ink\b/);
+    });
+
+    it('PO 2026-12-23: shows filler rate and pauses per minute; a measured zero pause rate is 0.0', () => {
+        render(<ThisRunCard fillers={6} fillersPerMinute={2.94} wordsPerMinute={122} words={250} pausesPerMinute="0.0" />);
+        expect(screen.getByTestId('this-run-card-filler-rate')).toHaveTextContent('2.9');
+        expect(screen.getByTestId('this-run-card-pauses')).toHaveTextContent('0.0');
+        expect(screen.getByTestId('this-run-card-pauses')).toHaveAttribute('data-state', 'measured');
+    });
+
+    it('CASUALTY: unmeasured pauses show "—" and why, never 0', () => {
+        render(<ThisRunCard fillers={null} fillersPerMinute={null} wordsPerMinute={122} words={250} pausesUnavailableReason="Pauses weren’t measured for this take." />);
+        expect(screen.getByTestId('this-run-card-pauses-unavailable')).toHaveTextContent('—');
+        expect(screen.getByTestId('this-run-card-pauses-reason')).toHaveTextContent('Pauses weren’t measured for this take.');
+        expect(screen.queryByTestId('this-run-card-pauses')).toBeNull();
+        expect(screen.queryByTestId('this-run-card-filler-rate')).toBeNull();
     });
 });

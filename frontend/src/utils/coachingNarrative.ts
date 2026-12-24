@@ -101,7 +101,7 @@ export interface TryThisNext {
 
 /**
  * One "Try this next" recommendation from the strongest weakness. Priority follows the score's
- * delivery weighting (pace > fillers > pauses) then clarity; an `off` metric is always preferred
+ * delivery weighting (pace > fillers > pauses); an `off` metric is always preferred
  * over a merely `watch` one. Action copy mirrors calculateSpeakingScore's actions for consistency.
  */
 export const getTryThisNext = (stats: DeliveryAggregates): TryThisNext => {
@@ -112,7 +112,6 @@ export const getTryThisNext = (stats: DeliveryAggregates): TryThisNext => {
     // filler upstream, so avgFillerWordsPerMin is a lower bound, not an exact rate. Future personal-progress
     // (#1045) calculations must treat filler-based trends as directional, never as a precise measurement.
     const fillers = decodeFillers(stats.avgFillerWordsPerMin);
-    const clarity = decodeClarity(stats.avgClarity);
 
     const paceAction = wpm !== null && wpm > ANALYTICS_THRESHOLDS.FAST_WPM
         ? 'Give the next key idea a beat of silence.'
@@ -131,7 +130,9 @@ export const getTryThisNext = (stats: DeliveryAggregates): TryThisNext => {
                 ? 'Finish a full phrase before taking the next pause.'
                 : 'Pause once before the takeaway.',
         },
-        { metric: clarity, driver: 'clear delivery', action: 'Say the main point before the context.' },
+        // PO 2026-12-23 (scope approved): Clear delivery is a Custom-only legacy diagnostic, so it is NOT a
+        // candidate. A recommendation comes only from measured pace, detected fillers or measured pauses; otherwise none.
+        // Priority and thresholds of the remaining three are unchanged.
     ];
 
     // #1045 finding 2 (RELEASE BLOCKER for the product orientation): a metric with NO evidence must

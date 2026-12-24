@@ -1,4 +1,5 @@
 import { FILLER_WORD_KEYS, TRUE_FILLER_WORDS, DISCOURSE_MARKER_WORDS } from '../config';
+import { STATIC_FILLER_VARIANTS } from './fillerVariants';
 
 // Interfaces for our data structures
 export interface FillerData {
@@ -30,22 +31,12 @@ export interface TranscriptStats {
     duration: number;
 }
 
-const STATIC_FILLER_PATTERNS: FillerPatterns = {
-    [FILLER_WORD_KEYS.UM]: /\b(um|umm|ummm|uhm)\b/gi,
-    [FILLER_WORD_KEYS.UH]: /\b(uh|uhh|uhhh|er|err|erh)\b/gi,
-    [FILLER_WORD_KEYS.AH]: /\b(ah|ahm|ahhh)\b/gi,
-    [FILLER_WORD_KEYS.LIKE]: /\b(like)\b/gi,
-    [FILLER_WORD_KEYS.YOU_KNOW]: /\b(you know|y'know|ya know)\b/gi,
-    [FILLER_WORD_KEYS.SO]: /\b(so)\b/gi,
-    [FILLER_WORD_KEYS.OH]: /\b(oh|ooh|ohh)\b/gi,
-    [FILLER_WORD_KEYS.I_MEAN]: /\b(i mean)\b/gi,
-    [FILLER_WORD_KEYS.KIND_OF]: /\b(kind of|kinda)\b/gi,
-    [FILLER_WORD_KEYS.SORT_OF]: /\b(sort of|sorta)\b/gi,
-    // Crutch words integrated into static patterns for efficiency
-    [FILLER_WORD_KEYS.ACTUALLY]: /\b(actually)\b/gi,
-    [FILLER_WORD_KEYS.BASICALLY]: /\b(basically)\b/gi,
-    [FILLER_WORD_KEYS.LITERALLY]: /\b(literally)\b/gi,
-};
+const escapeVariant = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// #37: built from the one variant table the highlighter also reads (same `\b(...)\b` shape as before).
+const STATIC_FILLER_PATTERNS: FillerPatterns = Object.fromEntries(
+    Object.entries(STATIC_FILLER_VARIANTS).map(([key, variants]) => [key, new RegExp(`\\b(${variants.map(escapeVariant).join('|')})\\b`, 'gi')]),
+);
 
 // Cache for compiled user word regex patterns
 const userWordRegexCache = new Map<string, RegExp>();

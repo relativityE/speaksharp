@@ -21,6 +21,8 @@ import {
 const RELEASE = 'c'.repeat(40);
 const USER = '20000000-0000-4000-8000-000000000001';
 const pair = { version: 'gemini_coaching_v1' as const, what_worked: 'You opened with a clear point.', what_to_try_next: 'Pause before your example.' };
+/** The take saved no pace cue, so its one next step is the "no measured next step" sentence. */
+const shownPair = { version: pair.version, what_worked: pair.what_worked, next_step: { kind: 'no_measured_step' as const } };
 const saved: SavedPromptInputs = {
     transcript: 'Um, I opened with a clear point and supported it with an example.',
     metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
@@ -58,7 +60,7 @@ const authorityFor = (id: TakeIdentity): AuthorityReadback => ({
 });
 const take = (n: string, exOver: Record<string, unknown> = {}) => {
     const id = identity(n);
-    return assembleTake({ identity: id, exchanges: [exchangeFor(id, exOver)], saved, authority: authorityFor(id), rendered: { ...pair } });
+    return assembleTake({ identity: id, exchanges: [exchangeFor(id, exOver)], saved, authority: authorityFor(id), rendered: { ...shownPair } });
 };
 
 const dirs: string[] = [];
@@ -108,7 +110,7 @@ describe('#1258 RWT coaching-evidence collector', () => {
         const cached = exchangeFor(id, { source: 'cache', observed_model: selected,
             provider_attempts: 0, retry_count: 0, provider_duration_ms: 0, prompt_sha256: null });
         const repeatTake = assembleTake({ identity: id, exchanges: [fresh, cached], saved,
-            authority: { ...authorityFor(id), model: selected, cache_read_count: 1 }, rendered: { ...pair } });
+            authority: { ...authorityFor(id), model: selected, cache_read_count: 1 }, rendered: { ...shownPair } });
         const out = coachingEvidenceOutcome({ releaseSha: RELEASE, destination: resolvePrivateEvidenceDir(privateDir(), []), firstTake: take('1'), repeatTake });
         expect(out).toMatchObject({ verdict: 'PASS', evidence: {
             firstConfiguredModel: coachingContract.model, repeatConfiguredModel: selected,
@@ -124,7 +126,7 @@ describe('#1258 RWT coaching-evidence collector', () => {
 
     it('a rendered pair that differs from the server-authorized saved pair is refused (FAIL), never written as PASS', () => {
         const id = identity('1');
-        const first = assembleTake({ identity: id, exchanges: [exchangeFor(id)], saved, authority: authorityFor(id), rendered: { ...pair, what_worked: 'Something else.' } });
+        const first = assembleTake({ identity: id, exchanges: [exchangeFor(id)], saved, authority: authorityFor(id), rendered: { ...shownPair, what_worked: 'Something else.' } });
         const out = coachingEvidenceOutcome({ releaseSha: RELEASE, destination: resolvePrivateEvidenceDir(privateDir(), []), firstTake: first, repeatTake: take('2') });
         expect(out.verdict).toBe('FAIL');
         expect(String(out.evidence.refusal)).toMatch(/^firstTake: rendered suggestions differ/);
@@ -138,7 +140,7 @@ describe('#1258 RWT coaching-evidence collector', () => {
         ['no rendered pair', { rendered: null }, 'rendered_pair_unavailable'],
     ])('missing evidence is HOLD, never PASS: %s', (_label, over, reason) => {
         const id = identity('1');
-        const first = assembleTake({ identity: id, exchanges: [exchangeFor(id)], saved, authority: authorityFor(id), rendered: { ...pair }, ...over });
+        const first = assembleTake({ identity: id, exchanges: [exchangeFor(id)], saved, authority: authorityFor(id), rendered: { ...shownPair }, ...over });
         expect(first).toEqual({ hold: reason });
         const out = coachingEvidenceOutcome({ releaseSha: RELEASE, destination: resolvePrivateEvidenceDir(privateDir(), []), firstTake: first, repeatTake: take('2') });
         expect(out).toMatchObject({ verdict: 'HOLD', evidence: { reason, take: 'first' } });

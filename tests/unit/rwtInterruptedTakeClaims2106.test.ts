@@ -20,12 +20,18 @@ const DOC_KEY = '__rwtJourneyDocument';
 const JOURNEY_TOKEN = 'journey-document-1';
 const PAIR = { what_worked: 'Clear opening.', what_to_try_next: 'Pause before the close.' };
 
-const row = (o: { id?: string; uid?: string; state?: 'available' | 'expired'; coaching?: unknown } = {}): SavedRead => ({
+/** The take's saved pace cue: the app turns it into this take's one next step. */
+const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+const STEP = { kind: 'saved_action', sessionId: ID, actionKind: 'pace', source: 'app', title: 'Slow toward 150 words per minute.', measure: 'This take: 172 words per minute.' };
+const SHOWN = { version: 'gemini_coaching_v1', what_worked: PAIR.what_worked, next_step: STEP };
+
+const row = (o: { signal?: unknown; id?: string; uid?: string; state?: 'available' | 'expired'; coaching?: unknown } = {}): SavedRead => ({
     ok: true,
     row: {
         id: o.id ?? ID, user_id: o.uid ?? UID, status: 'completed', created_at: '2026-12-07T15:00:00Z',
         transcript_state: o.state ?? 'available', transcript: (o.state ?? 'available') === 'expired' ? null : TEXT,
         ai_suggestions: (o.state ?? 'available') === 'expired' ? null : (o.coaching === undefined ? PAIR : o.coaching),
+        ...((o.state ?? 'available') === 'expired' ? {} : { next_action_signal: o.signal === undefined ? FAST : o.signal }),
     },
 });
 
@@ -100,14 +106,15 @@ describe('claim 1 — timing: the account\'s own reads inside the repeat window,
 
 // ── claim 2: a stand-in admitted page (jsdom) whose router renders the detail for a route; goto/reload/second page refused ──
 type Detail = { card?: string | null; pair?: typeof PAIR | null; transcript?: 'available' | 'expired' | 'none'; text?: string;
-    /** #2187: the take's saved action, bound to this session (or another); `withAiStep` also shows the AI's step beside it. */
-    action?: { for: string; withAiStep?: boolean };
+    /** The take's one next step: its saved action (this take's by default), the "none" sentence, or the AI's own step beside it. */
+    action?: { for?: string; withAiStep?: boolean; title?: string; none?: boolean };
     /** Sam's D2 review controls: extra markup inside the card (e.g. one leftover coaching phrase without its pair). */
     extra?: string };
 function render(d: Detail): void {
-    const action = d.action ? `<div data-testid="review-next-action" data-next-action-session="${d.action.for}">
-        <p data-testid="review-next-action-title">Lift pace toward 130 words per minute.</p></div>` : '';
-    const step = d.pair && (!d.action || d.action.withAiStep) ? `<p data-testid="review-try-next">${d.pair.what_to_try_next}</p>` : '';
+    const action = d.action?.none ? '<p data-testid="review-no-measured-step">No measured next step for this take.</p>'
+        : `<div data-testid="review-next-action" data-next-action-session="${d.action?.for ?? ID}" data-next-action-kind="pace" data-next-action-source="app">
+        <p data-testid="review-next-action-title">${d.action?.title ?? STEP.title}</p><p data-testid="review-next-action-measure">${STEP.measure}</p></div>`;
+    const step = d.pair && d.action?.withAiStep ? `<p data-testid="review-try-next">${d.pair.what_to_try_next}</p>` : '';
     const pair = d.pair ? `<div data-testid="saved-review-pair">${action}<p data-testid="review-what-went-well">${d.pair.what_worked}</p>
         ${step}</div>` : '';
     const card = d.card === null ? '' : `<section data-testid="saved-review" data-session-id="${d.card ?? ID}" data-review-state="review">${pair}${d.extra ?? ''}</section>`;
@@ -216,14 +223,20 @@ describe('claim 2 — visible: the exact card in the admitted document after the
     it('retained take: transcript digest and the shown pair equal the account\'s read → PASS, the shown pair is the witness', async () => {
         const h = admittedPage({ pair: PAIR });
         await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR })).resolves
-            .toEqual({ claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: PAIR });
+            .toEqual({ claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: SHOWN });
     });
-    it('#2187 (Sam): the take\'s own saved action stands in for the AI\'s step → PASS, the witness names the bound take', async () => {
-        const h = admittedPage({ pair: PAIR, action: { for: ID } });
-        await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR })).resolves.toEqual({
-            claim: { verdict: 'PASS', reason: 'saved-and-shown' },
-            shownPair: { what_worked: PAIR.what_worked, next_action_session_id: ID },
-        });
+    it('a take on target shows the exact "no measured next step" sentence → PASS', async () => {
+        const h = admittedPage({ pair: PAIR, action: { none: true } });
+        await expect(visible(h, row({ signal: null }), { requirePairShown: true, timingPair: PAIR })).resolves.toEqual({
+            claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: { ...SHOWN, next_step: { kind: 'no_measured_step' } } });
+    });
+    it.each([
+        ['another target than the saved one', { title: 'Lift pace toward 130 words per minute.' }, undefined],
+        ['no step though the take saved one', { none: true }, undefined],
+        ['a step though the take saved none', {}, null],
+    ] as const)('control: %s → FAIL shown-differs', async (_label, action, signal) => {
+        const h = admittedPage({ pair: PAIR, action });
+        await expect(visible(h, row({ signal }), { requirePairShown: true, timingPair: PAIR })).resolves.toMatchObject({ claim: { verdict: 'FAIL', reason: 'shown-differs' } });
     });
     it.each([
         ['another take\'s saved action', { for: OTHER }],
@@ -283,7 +296,7 @@ describe('claim 2 — visible: the exact card in the admitted document after the
     it('the window counts from its own start: sends before it never count; a request still in flight → HOLD before any move', async () => {
         const h = admittedPage({ pair: PAIR });
         await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR, sentBefore: [{ sessionId: ID }, { sessionId: null }] }))
-            .resolves.toEqual({ claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: PAIR });
+            .resolves.toEqual({ claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: SHOWN });
         live?.(); live = null; vi.restoreAllMocks();
         const h2 = admittedPage({ pair: PAIR });
         await expect(visible(h2, row(), { requirePairShown: true, timingPair: PAIR, inFlight: 1 }))
@@ -385,7 +398,7 @@ describe('the J1 spec wires the two claims in one admitted document (structural 
         expect(spec.match(/combineInterruptedClaims\(/g)).toHaveLength(1);
         expect(spec).toContain("receipt.row('interrupted take reopened without coaching', both.verdict,");
         expect(spec).toContain('lateCoaching.sink.row(LATE_COACHING_ROW, both.verdict,');
-        expect(spec).toContain("await coachingCapture.sample(interruptedId, { version: 'gemini_coaching_v1', ...visible.shownPair })");
+        expect(spec).toContain("await coachingCapture.sample(interruptedId, visible.shownPair)");
         expect(spec).not.toMatch(/witnessShownTake|interruptedTiming[^;]*\.pair[^;]*coachingCapture\.sample/);
     });
     it('the Progress panel is a router move, and a changed document stops the journey before J1.c', () => {
@@ -399,7 +412,6 @@ describe('the J1 spec wires the two claims in one admitted document (structural 
 
 describe('#2272 option B: on an expired take, only the take\'s OWN saved metrics action may show; AI prose and unbound guidance never pass', () => {
     // The saved signal the app turns into this take's action (copy lives in code): 172 wpm → "Slow toward 150 words per minute."
-    const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
     const BASELINE = { reasonCode: 'ESTABLISH_BASELINE', actionCode: 'RECORD_BASELINE', metric: 'none', value: 0, comparator: 'no_baseline', templateVersion: 'rec_v1' };
     const TITLE = 'Slow toward 150 words per minute.';
     const MEASURE = 'This take: 172 words per minute.';
@@ -409,7 +421,7 @@ describe('#2272 option B: on an expired take, only the take\'s OWN saved metrics
     };
     // Mirrors SavedNextActionBlock as the saved review renders it (no children): the fixed heading, the title, the measure.
     const actionHtml = (o: { session?: string | null; kind?: string; title?: string; measure?: string; heading?: string; before?: string; inside?: string; after?: string } = {}) =>
-        `<div data-testid="review-next-action"${o.session === null ? '' : ` data-next-action-session="${o.session ?? ID}"`} data-next-action-kind="${o.kind ?? 'pace'}">`
+        `<div data-testid="review-next-action"${o.session === null ? '' : ` data-next-action-session="${o.session ?? ID}"`} data-next-action-kind="${o.kind ?? 'pace'}" data-next-action-source="app">`
         + `${o.before ?? ''}<h4>${o.heading ?? 'Try this next run'}</h4>`
         + `<p data-testid="review-next-action-title">${o.title ?? TITLE}${o.inside ?? ''}</p><p data-testid="review-next-action-measure">${o.measure ?? MEASURE}</p>${o.after ?? ''}</div>`;
     const claimFor = async (extra: string, read: SavedRead, requirePairShown = true) =>

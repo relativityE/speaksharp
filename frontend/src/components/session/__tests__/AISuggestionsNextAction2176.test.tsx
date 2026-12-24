@@ -57,9 +57,10 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
         expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
     });
 
-    it('CONTROL: with no saved action, the AI\'s own step shows once the read settles', async () => {
+    it('CONTROL (#40): with no saved action, the honest no-step state shows once the read settles and the AI tip stays hidden', async () => {
         render(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={PAIR} />);
-        await waitFor(() => expect(screen.getByTestId('review-try-next')).toHaveTextContent('Synthetic try-next.'));
+        await waitFor(() => expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.'));
+        expect(screen.queryByText('Synthetic try-next.')).toBeNull();
         expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
     });
 

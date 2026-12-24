@@ -5,6 +5,15 @@ import { SessionDuringState } from './SessionDuringState';
 import { SessionAfterState } from './SessionAfterState';
 import { resolveSessionState } from '@/utils/sessionStateMachine';
 import { liveWordsPerMinute } from '@/utils/sessionFormat';
+import type { ReviewPace, ReviewPauses, ReviewTotals } from '@/services/review/savedTakeMetrics';
+
+const LIVE_PACE: ReviewPace = { kind: 'live' };
+const LIVE_PAUSES: ReviewPauses = { kind: 'live' };
+const LIVE_TOTALS: ReviewTotals = { kind: 'live' };
+/** 2026-12-23 (#8, A5): the stated reason when a saved take has no pace authority. */
+export const SAVED_PACE_UNAVAILABLE_REASON = "Pace wasn't saved with this take, so it isn't shown.";
+/** The same, when none of a saved take's numbers can be read. */
+export const SAVED_NUMBERS_UNAVAILABLE_REASON = "This take's saved numbers aren't available, so they aren't shown.";
 import { useSessionStore } from '@/stores/useSessionStore';
 import { progressGateNotice } from '@/services/progress/progressStartGate';
 import { usePromptOfferDismissed } from '@/hooks/usePromptOfferDismissed';
@@ -36,7 +45,7 @@ import type { PracticeFocus } from '@/constants/practiceFocus';
 import { tokensFromTranscript, waveformFromLevels } from '@/utils/transcriptTokens';
 import { liveTipFromMetrics, type TwoTakeaways } from '@/utils/liveCoaching';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
-import { selectReviewFillerSnapshot } from '@/utils/sessionAnalysis';
+import { calculateRatePerMinute, selectReviewFillerSnapshot } from '@/utils/sessionAnalysis';
 import { FillerBreakdown } from './FillerBreakdown';
 import { isCountedFillerText } from '@/utils/fillerTiers';
 import { plural } from '@/lib/displayFormat';
@@ -81,6 +90,14 @@ const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
 export interface SessionOverhaulViewProps {
     practiceTarget?: RepeatPracticeTargetView;
     authUserId: string | null;
+    /** PO 2026-12-23 (#8, A6): the take's pace authority, resolved by the parent (`resolveReviewPace`). `saved`
+     *  = the owned snapshot or the same-take/owner persisted row; `unavailable` = confirmed save with neither; `live`
+     *  (default) = a genuinely unsaved take, the only case that may compute pace from the timer. */
+    reviewPace?: ReviewPace;
+    /** #2/#17 (A6): where the take's words, duration and fillers may come from; a confirmed save never reads the page's. */
+    reviewTotals?: ReviewTotals;
+    /** PO 2026-12-23: the saved take's pauses (see `resolveReviewPauses`). */
+    reviewPauses?: ReviewPauses;
     isListening: boolean;
     sttStatus: SttStatus;
     elapsedTime: number;
@@ -126,6 +143,8 @@ export interface SessionOverhaulViewProps {
     history: PracticeSession[];
     /** #1222 S12a — Private model lifecycle so a first-time user can download + start on the new page. */
     privateModelStatus?: string;
+    /** PO 2026-12-23 option A: the reviewed take's own STT mode (finalized, take-bound), so an unconfirmed zero states why. */
+    reviewEngine?: string | null;
     modelLoadingProgress?: number | null;
     onDownloadModel?: () => void;
     isButtonDisabled?: boolean;
@@ -218,6 +237,9 @@ const gateBlocksStartFor = (
 export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     practiceTarget,
     authUserId,
+    reviewPace = LIVE_PACE,
+    reviewTotals = LIVE_TOTALS,
+    reviewPauses = LIVE_PAUSES,
     isListening,
     sttStatus,
     elapsedTime,
@@ -235,6 +257,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     onStartStop,
     onPracticeAgain,
     privateModelStatus,
+    reviewEngine,
     modelLoadingProgress,
     onDownloadModel,
     isButtonDisabled,
@@ -608,16 +631,28 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // #1306 Option A: in the terminal review the transcript/chunks have been purged (and the live fillerData
     // zeroed by the useFillerWords sync), so the review's word count + filler breakdown + headline come from the
     // FINAL snapshot captured at the terminal transition; before/during still read the live values.
+    const savedTotals = inAfter && reviewTotals.kind === 'saved' ? reviewTotals : null;
+    const savedTotalsUnavailable = inAfter && reviewTotals.kind === 'unavailable';
+    const pageTotalsAllowed = !savedTotals && !savedTotalsUnavailable;
     const reviewWordCount = inAfter && typeof finalizedWordCount === 'number' ? finalizedWordCount : wordCount(transcriptSource);
     // In the post-Stop finalizing window the view is already `after`, but neither the finalized snapshot nor the
     // retained transcript exists yet, so `reviewWordCount` is a count of the empty string. A count derived from
     // nothing is withheld (null), never shown as `0 words` for a recording that contains words.
     const reviewWordsKnown = !inAfter || typeof finalizedWordCount === 'number' || reviewText !== null;
-    const shownReviewWords = reviewWordsKnown ? reviewWordCount : null;
+    // A per-minute rate divides by the SAVED duration, exactly as the reopened take does.
+    const reviewSeconds: number | null = pageTotalsAllowed ? effElapsed : savedTotals?.durationSeconds ?? null;
+    const shownReviewWords = pageTotalsAllowed ? (reviewWordsKnown ? reviewWordCount : null) : savedTotals?.words ?? null;
+    // PO 2026-12-23 (#8, A6): after a confirmed save the take's pace is the SAVED value, rounded once, never a second
+    // computation from the page timer (that produced 66 in the evidence block and 67 in This run for one take).
+    const reviewWpm = inAfter && reviewPace.kind === 'saved' ? reviewPace.wpm
+        : inAfter && reviewPace.kind === 'unavailable' ? null
+            : (shownReviewWords === null || reviewSeconds === null ? null : liveWordsPerMinute(shownReviewWords, reviewSeconds));
     // #1314 C3: ONE validated snapshot feeds every filler element. The displayed total is derived from the
     // SAME chip map the breakdown renders, so the sentence total and the chips can never disagree. An
     // unavailable snapshot (SQL NULL) makes no numeric claim; `{}` is a zero count whose claim #1472 decides below.
-    const reviewFillerSnapshot = selectReviewFillerSnapshot({ inAfter, finalizedFillerData, liveFillerData: fillerData });
+    const reviewFillerSnapshot = selectReviewFillerSnapshot({
+        inAfter, finalizedFillerData: pageTotalsAllowed ? finalizedFillerData : savedTotals?.fillerCounts ?? null, liveFillerData: fillerData,
+    });
     const reviewFillerData = reviewFillerSnapshot.counts;
     // #1472 (Browser PM 6101465442 / 6102096434) — the completed take's filler claim comes from THE rule every persisted
     // surface uses (`fillerEvidenceKind`, contracts/fillerEvidence): a positive count is observed; otherwise the retained
@@ -629,6 +664,11 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         : (reviewFillerSnapshot.available ? 'observed' : 'unavailable');
     const reviewFillerCountClaimable = fillerCountClaimable(reviewFillerEvidence) || (!inAfter && reviewFillerSnapshot.available);
     const reviewFillerCount = reviewFillerSnapshot.available && reviewFillerCountClaimable ? reviewFillerSnapshot.total : null;
+    // PO 2026-12-23: pace, pauses and fillers per minute after recording, each over the SAVED length, exactly as Progress shows.
+    const perMinute = (count: number | null) => count !== null && reviewSeconds !== null && reviewSeconds > 0
+        ? calculateRatePerMinute(count, reviewSeconds, 1) : null;
+    const reviewPauseRate = inAfter && reviewPauses.kind === 'measured' ? perMinute(reviewPauses.count) : null;
+    const reviewPauseReason = inAfter && reviewPauses.kind === 'unavailable' ? reviewPauses.reason : null;
     // Every word-count surface reads the withheld value: an unknown count is omitted, never printed as 0.
     const wordsPart = shownReviewWords === null ? null : `${shownReviewWords} ${shownReviewWords === 1 ? 'word' : 'words'}`;
     const fillerStatsLine = [reviewFillerCount === null ? null : `${reviewFillerCount} ${reviewFillerCount === 1 ? 'filler' : 'fillers'}`, wordsPart]
@@ -984,7 +1024,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         && objectiveCoverage === null
         && !objectiveCoverageFailed;
     const objectiveAfterSlotC = coverage
-        ? <CoveragePace covered={coverage.coveredCount} total={coverage.total} elapsedSec={effElapsed} guideSecPerPoint={guideSecPerPoint} sessionState="after" />
+        ? <CoveragePace covered={coverage.coveredCount} total={coverage.total} elapsedSec={reviewSeconds} guideSecPerPoint={guideSecPerPoint} sessionState="after" />
         : isObjective && coverageMayBecomeAvailable
             ? <section data-testid="coverage-awaiting-transcript" role="status" className="rounded-2xl border border-[hsl(var(--border-strong))] bg-card p-5 text-[14px] font-semibold text-neutral-secondary">Coverage will appear when your transcript is available.</section>
             : coverageStillChecking
@@ -1175,10 +1215,14 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                 // #1474 — "Count look wrong?" opens the existing Share Feedback dialog for this signed-in user.
                 onCountLookWrong={openShareFeedback ?? undefined}
                 fillers={reviewFillerCount}
-                fillersPerMinute={reviewFillerCount !== null && effElapsed > 0
-                    ? (reviewFillerCount / effElapsed) * 60
+                fillersPerMinute={reviewFillerCount !== null && reviewSeconds !== null && reviewSeconds > 0
+                    ? (reviewFillerCount / reviewSeconds) * 60
                     : null}
-                wordsPerMinute={shownReviewWords === null ? null : liveWordsPerMinute(shownReviewWords, effElapsed)}
+                wordsPerMinute={reviewWpm}
+                numbersUnavailableReason={savedTotalsUnavailable ? SAVED_NUMBERS_UNAVAILABLE_REASON : null}
+                paceUnavailableReason={inAfter && reviewPace.kind === 'unavailable' ? SAVED_PACE_UNAVAILABLE_REASON : null}
+                pausesPerMinute={reviewPauseRate}
+                pausesUnavailableReason={reviewPauseReason}
                 words={shownReviewWords}
             />
         );
@@ -1187,7 +1231,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // shows exactly what the rail shows — never a second computation of the same run.
     const onDeviceCounts = {
         fillers: reviewFillerCount,
-        wordsPerMinute: shownReviewWords === null ? null : liveWordsPerMinute(shownReviewWords, effElapsed),
+        wordsPerMinute: reviewWpm,
     };
 
     return (
@@ -1195,11 +1239,12 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
             <SessionAfterState
                 runShape={{
                     // The FINISHED take's duration: live `elapsedTime` has already normalized to 0 by now.
-                    durationSeconds: effElapsed,
+                    durationSeconds: reviewSeconds,
                     amplitudes: takeAmplitudes,
                     // Focus Points keeps an amplitude-only envelope; Open Mic marks its filler positions.
                     // Neither exposes a transport — there is no audio to play (S-11).
                     fillerBars: isObjective || confidencePostPending ? [] : fillerBars,
+                    fillerCount: confidencePostPending ? null : reviewFillerCount,
                     showFillerLegend: !isObjective,
                     // The mic starts the next run of the SAME product through its telemetry-wrapped handler:
                     // Focus Points rebinds the completed brief (raw start would open Open Mic), and Open Mic
@@ -1257,7 +1302,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     ? (coverage && coverage.coveredQuotes.length > 0
                         ? <span data-testid="coverage-footer">Highlights show where each point landed.</span>
                         : null)
-                    : <FillerBreakdown fillerData={reviewFillerData} stats={fillerStatsLine} evidence={reviewFillerEvidence} />}
+                    : <FillerBreakdown fillerData={reviewFillerData} stats={fillerStatsLine} evidence={reviewFillerEvidence} engine={reviewEngine} />}
             />
             {/*
                 The delivery strip is gated on `coverage` (from #1423): with no retained authority there is
@@ -1269,7 +1314,15 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     fillerCount={reviewFillerCount ?? 0}
                     fillerData={reviewFillerData}
                     evidence={reviewFillerEvidence}
+                    engine={reviewEngine}
                     hasMissedPoint={Boolean(coverage && coverage.coveredCount < coverage.total)}
+                    signals={inAfter && reviewPauses.kind !== 'live' ? {
+                        pace: reviewWpm === null ? null : String(Math.round(reviewWpm)),
+                        pauses: reviewPauseRate,
+                        fillers: perMinute(reviewFillerCount),
+                        reason: savedTotalsUnavailable ? SAVED_NUMBERS_UNAVAILABLE_REASON
+                            : [reviewPace.kind === 'unavailable' ? SAVED_PACE_UNAVAILABLE_REASON : null, reviewPauseReason].filter(Boolean).join(' ') || null,
+                    } : null}
                 />
             )}
         </OnDeviceCountsContext.Provider>
