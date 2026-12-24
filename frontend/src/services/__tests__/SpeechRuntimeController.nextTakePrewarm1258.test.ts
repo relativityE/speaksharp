@@ -8,6 +8,11 @@
  * destroy or an unconfirmed engine-off stays fail-closed (nothing is created); a Start without preparation is unchanged.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { TranscriptionServiceOptions } from '@/services/transcription/TranscriptionService';

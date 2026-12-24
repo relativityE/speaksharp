@@ -4,7 +4,12 @@
  * keyword note and labels the verdict keyword-based.
  */
 import { render, screen } from '../../../../tests/support/test-utils';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { FocusPointsRail, KEYWORD_DETECTION_NOTE, MEANING_DETECTION_NOTE, MEANING_FALLBACK_NOTE, MEANING_UNVERIFIED_NOTE } from '../FocusPointsRail';
 import type { FocusCoverageRow } from '@/utils/focusCoverage';
 

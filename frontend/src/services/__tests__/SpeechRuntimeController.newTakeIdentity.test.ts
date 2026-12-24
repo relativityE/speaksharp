@@ -26,6 +26,11 @@
  * of casualty this program keeps having to correct.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { __resetRecordingIntentForTests } from '../recordingIntent';
 import { useSessionStore } from '@/stores/useSessionStore';

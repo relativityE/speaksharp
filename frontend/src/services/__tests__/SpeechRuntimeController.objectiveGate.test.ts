@@ -12,6 +12,11 @@
 // '#1045: the completed-save journey wires the Progress evaluation seam' in SpeechRuntimeController.test.ts
 // (a private session with no objective brief invokes wireProgressEvaluationOnSave directly).
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import React from 'react';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
