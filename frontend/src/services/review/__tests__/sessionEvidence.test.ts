@@ -25,15 +25,15 @@ describe('openMicEvidence — the stored measured signal, and nothing invented (
 
 describe('focusPointsEvidence — saved point results and recorded length (#1258 G20)', () => {
     const points = [
-        { label: 'a', status: 'detected' as const, detectedAtSeconds: 21, meaningVerified: true },
-        { label: 'b', status: 'detected' as const, detectedAtSeconds: 64, meaningVerified: true },
-        { label: 'c', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true },
-        { label: 'd', status: 'unavailable' as const, detectedAtSeconds: null },
+        { label: 'Shared task board', status: 'detected' as const, detectedAtSeconds: 21, meaningVerified: true },
+        { label: ' Two-week pilot. ', status: 'detected' as const, detectedAtSeconds: 64, meaningVerified: true },
+        { label: 'Friday review', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true },
+        { label: '', status: 'unavailable' as const, detectedAtSeconds: null },
     ];
-    it('names detected points with times, not-detected points, unchecked points, and the recorded length', () => {
+    it('#46 (PO 2026-12-24): names points by their own saved words (a number only when a saved label is blank), with times, not-detected points, unchecked points, and the recorded length', () => {
         expect(focusPointsEvidence(points, 204)).toEqual([
-            'Detected: point 1 at 0:21, point 2 at 1:04.',
-            'Not detected: point 3.',
+            'Detected: “Shared task board” at 0:21, “Two-week pilot” at 1:04.',
+            'Not detected: “Friday review”.',
             'Not checked: point 4.',
             'Recorded for 3:24.',
         ]);

@@ -18,6 +18,13 @@
  * re-reports of a completed file stay at its total). A monotonic guard additionally
  * absorbs the transient dip that occurs when a newly-initiated file's `total` first
  * joins the denominator. The return value is the percent to emit, or `null` to skip.
+ *
+ * PO 2026-12-24 ("progress bar shows user download status till 100%"): counted that way, whisper-base.en read 100% with 3% of
+ * its bytes here, because the two model files are requested only after `config.json` has arrived. Given the size of every file
+ * the model needs (`expectedBytes`, from the candidate's own pins, so a model swap brings its own), the percent is the bytes
+ * that have arrived over that total, rounded down. It stops at 99 until the library reports every file `done`, which it does after
+ * its attempt to write that file to the browser's cache, so 100 never appears while a file is still being put away. Files outside
+ * that list do not count.
  */
 
 export interface ProgressEvent {
@@ -31,7 +38,8 @@ export interface ProgressEvent {
 
 export type ProgressAggregator = (data: ProgressEvent) => number | null;
 
-export function createProgressAggregator(): ProgressAggregator {
+export function createProgressAggregator(expectedBytes?: Readonly<Record<string, number>>): ProgressAggregator {
+    if (expectedBytes && Object.keys(expectedBytes).length > 0) return expectedBytesAggregator(expectedBytes);
     const fileBytes = new Map<string, { loaded: number; total: number }>();
     let lastOverall = -1;
 
@@ -69,5 +77,24 @@ export function createProgressAggregator(): ProgressAggregator {
         if (overall <= lastOverall) return null;
         lastOverall = overall;
         return overall;
+    };
+}
+
+function expectedBytesAggregator(expectedBytes: Readonly<Record<string, number>>): ProgressAggregator {
+    const total = Object.values(expectedBytes).reduce((sum, bytes) => sum + bytes, 0);
+    const arrived = new Map<string, number>();
+    const pending = new Set(Object.keys(expectedBytes));
+    let last = -1;
+    return ({ file, status, loaded }) => {
+        if (file === undefined || expectedBytes[file] === undefined) return null;
+        const done = status === 'done';
+        if (done) pending.delete(file);
+        else if (loaded === undefined) return null;
+        arrived.set(file, done ? expectedBytes[file] : Math.min(expectedBytes[file], Math.max(loaded ?? 0, arrived.get(file) ?? 0)));
+        const share = Math.floor(([...arrived.values()].reduce((sum, bytes) => sum + bytes, 0) / total) * 100);
+        const percent = pending.size === 0 ? 100 : Math.min(99, share);
+        if (percent <= last) return null;
+        last = percent;
+        return percent;
     };
 }

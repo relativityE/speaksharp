@@ -351,6 +351,8 @@ export interface UserGoal {
     updated_at: string;
 }
 
+const toUserGoals = (row: UserGoal): UserGoals => ({ weeklyGoal: row.weekly_goal, clarityGoal: row.clarity_goal, version: row.updated_at });
+
 export const goalsService = {
     /**
      * Get user goals
@@ -374,11 +376,29 @@ export const goalsService = {
 
         if (!data) return null;
 
-        const dbGoal = data as UserGoal;
-        return {
-            weeklyGoal: dbGoal.weekly_goal,
-            clarityGoal: dbGoal.clarity_goal,
-        };
+        return toUserGoals(data as UserGoal);
+    },
+
+    /**
+     * Automatic retry of a weekly goal whose own save never reached the account (never used for an explicit Save).
+     * One conditional write, so another device can't be overwritten even if it saves at the same moment: with `version`
+     * the account row must still be exactly the one the user chose from; without it the goal is only created, never
+     * replaced. When the write doesn't land, the account's own goal is returned.
+     */
+    async saveUnsaved(userId: string, weeklyGoal: number, version?: string): Promise<UserGoals> {
+        const table = getClient().from('user_goals');
+        const { data, error } = version === undefined
+            ? await table.upsert({ user_id: userId, weekly_goal: weeklyGoal }, { onConflict: 'user_id', ignoreDuplicates: true }).select()
+            : await table.update({ weekly_goal: weeklyGoal }).eq('user_id', userId).eq('updated_at', version).select();
+        if (error) {
+            logger.info({ error }, '[goalsService.saveUnsaved] Retry not accepted');
+            throw error;
+        }
+        const saved = (data as UserGoal[] | null)?.[0];
+        if (saved) return toUserGoals(saved);
+        const current = await goalsService.get(userId);
+        if (!current) throw new Error('goal_retry_unresolved');
+        return current;
     },
 
     /**
@@ -403,10 +423,6 @@ export const goalsService = {
             throw error;
         }
 
-        const dbGoal = data as UserGoal;
-        return {
-            weeklyGoal: dbGoal.weekly_goal,
-            clarityGoal: dbGoal.clarity_goal,
-        };
+        return toUserGoals(data as UserGoal);
     },
 };

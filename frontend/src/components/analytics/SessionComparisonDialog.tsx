@@ -13,10 +13,11 @@ interface SessionMetrics {
     id: string;
     created_at: string;
     // #1047: transcript-derived metrics are `null` when transcript-state provenance says they are not
-    // measured (not_captured / expired-without-persisted). Rendered as N/A, never as a sentinel 0.
+    // measured (not_captured / expired-without-persisted). Rendered as "Not measured", never as a sentinel 0.
     wpm: number | null;
-    clarity_score: number | null;
-    filler_count: number | null;
+    /** PO 2026-12-24 (#45): the same three measures as a Recent sessions row; Clear delivery is not compared. */
+    pauses_per_min: number | null;
+    fillers_per_min: number | null;
     duration_seconds: number;
 }
 
@@ -47,16 +48,18 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
         return `${mins}m ${secs}s`;
     };
 
-    // #1047: a null (unmeasured) transcript-derived metric renders as N/A, never a fabricated number.
-    const metric = (v: number | null, unit = '') => (v === null ? 'N/A' : `${v}${unit}`);
+    // #1047: a null (unmeasured) transcript-derived metric renders as "Not measured", never a fabricated number.
+    const metric = (v: number | null) => (v === null ? 'Not measured' : v);
+    /** A per-minute rate, with the one decimal the Recent sessions row shows. */
+    const rate = (v: number | null) => (v === null ? 'Not measured' : v.toFixed(1));
 
-    // A delta is only shown when BOTH sessions measured the metric; otherwise an honest N/A row.
-    const renderDelta = (label: string, value: number | null, previousValue: number | null, opts: { unit?: string; inverse?: boolean } = {}) => {
+    // A delta is only shown when BOTH sessions measured the metric; otherwise an honest "Not measured" row.
+    const renderDelta = (label: string, value: number | null, previousValue: number | null, opts: { inverse?: boolean; neutral?: boolean; decimals?: number } = {}) => {
         if (value === null || previousValue === null) {
             return (
                 <div className="flex items-center justify-between" data-testid="improvement-indicator">
                     <span className="text-sm text-muted-foreground">{label}</span>
-                    <span className="font-medium">N/A</span>
+                    <span className="font-medium">Not measured</span>
                 </div>
             );
         }
@@ -65,8 +68,9 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                 label={label}
                 value={value}
                 previousValue={previousValue}
-                unit={opts.unit}
+                decimals={opts.decimals}
                 inverse={opts.inverse}
+                neutral={opts.neutral}
                 data-testid="improvement-indicator"
             />
         );
@@ -95,16 +99,16 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                                 <span className="ml-2 font-medium">{formatDuration(session1.duration_seconds)}</span>
                             </div>
                             <div>
-                                <span className="text-sm text-muted-foreground">WPM:</span>
+                                <span className="text-sm text-muted-foreground">Pace (wpm):</span>
                                 <span className="ml-2 font-medium">{metric(session1.wpm)}</span>
                             </div>
                             <div>
-                                <span className="text-sm text-muted-foreground">Clarity:</span>
-                                <span className="ml-2 font-medium">{metric(session1.clarity_score, '%')}</span>
+                                <span className="text-sm text-muted-foreground">Pauses (/min):</span>
+                                <span className="ml-2 font-medium">{rate(session1.pauses_per_min)}</span>
                             </div>
                             <div>
-                                <span className="text-sm text-muted-foreground">Fillers:</span>
-                                <span className="ml-2 font-medium">{metric(session1.filler_count)}</span>
+                                <span className="text-sm text-muted-foreground">Fillers (/min):</span>
+                                <span className="ml-2 font-medium">{rate(session1.fillers_per_min)}</span>
                             </div>
                         </CardContent>
                     </Card>
@@ -121,16 +125,16 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                                 <span className="ml-2 font-medium">{formatDuration(session2.duration_seconds)}</span>
                             </div>
                             <div>
-                                <span className="text-sm text-muted-foreground">WPM:</span>
+                                <span className="text-sm text-muted-foreground">Pace (wpm):</span>
                                 <span className="ml-2 font-medium">{metric(session2.wpm)}</span>
                             </div>
                             <div>
-                                <span className="text-sm text-muted-foreground">Clarity:</span>
-                                <span className="ml-2 font-medium">{metric(session2.clarity_score, '%')}</span>
+                                <span className="text-sm text-muted-foreground">Pauses (/min):</span>
+                                <span className="ml-2 font-medium">{rate(session2.pauses_per_min)}</span>
                             </div>
                             <div>
-                                <span className="text-sm text-muted-foreground">Fillers:</span>
-                                <span className="ml-2 font-medium">{metric(session2.filler_count)}</span>
+                                <span className="text-sm text-muted-foreground">Fillers (/min):</span>
+                                <span className="ml-2 font-medium">{rate(session2.fillers_per_min)}</span>
                             </div>
                         </CardContent>
                     </Card>
@@ -143,11 +147,12 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                     </CardHeader>
                     <CardContent className="space-y-3">
                         {/* #1047: a delta is only meaningful when BOTH sessions measured the metric. When
-                            either side is unmeasured (null), show an honest N/A row instead of a fabricated
+                            either side is unmeasured (null), show an honest "Not measured" row instead of a fabricated
                             improvement/regression against a sentinel 0. */}
-                        {renderDelta('WPM', session2.wpm, session1.wpm)}
-                        {renderDelta('Clarity', session2.clarity_score, session1.clarity_score, { unit: '%' })}
-                        {renderDelta('Fillers', session2.filler_count, session1.filler_count, { inverse: true })}
+                        {/* Pace and pauses have a target range, so a bigger number is neither better nor worse: no colour. */}
+                        {renderDelta('Pace (wpm)', session2.wpm, session1.wpm, { neutral: true })}
+                        {renderDelta('Pauses (/min)', session2.pauses_per_min, session1.pauses_per_min, { neutral: true, decimals: 1 })}
+                        {renderDelta('Fillers (/min)', session2.fillers_per_min, session1.fillers_per_min, { inverse: true, decimals: 1 })}
                     </CardContent>
                 </Card>
             </DialogContent>

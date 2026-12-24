@@ -9,7 +9,7 @@ import type { CoachingPair, RenderedCoaching, RenderedNextStep, RenderedView } f
 /**
  * PO 2026-12-23 (#40): a review shows ONE next step.
  *
- *  - The take has a saved measurable action: exactly one "Try this next run" block (`review-next-action`) for THIS take. Its
+ *  - The take has a saved measurable action: exactly one "What to improve" block (`review-next-action`) for THIS take. Its
  *    title is the rule's own copy, or the AI's saved tip only when that tip verifiably names the same saved target.
  *  - It has none: exactly the "no measured next step" sentence.
  *  - A Focus take just recorded (item 7): its action names the points its own meaning check missed; with none missed, the "all

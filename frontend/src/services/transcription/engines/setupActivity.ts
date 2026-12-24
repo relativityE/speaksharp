@@ -2,7 +2,7 @@
  * Private model setup activity: has the download really advanced, and has every model file arrived?
  *
  * The setup timer (TransformersJSEngine) gives a download a stall budget and model startup its own budget. Neither
- * question can be answered from the progress PERCENT: the aggregate counts only files that have started, so a small
+ * question can be answered from the progress PERCENT: without every file's size the aggregate counts only files that have started, so a small
  * file that completes before the large model files begin reads 100%, and the monotonic guard then suppresses every
  * later percent (createProgressAggregator). This tracker answers both from per-file events instead:
  * - Activity is REAL progress only: an expected file starting, its loaded byte count increasing, or it finishing.

@@ -7,8 +7,8 @@ import { validateNextActionSignal, renderNextActionCopy } from '@/contracts/next
 import logger from './logger';
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
-import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
-import { loadSessionProgress } from '@/services/progress/loadSessionProgress';
+import { COUNTED_FILLER_KEYS, readPersistedFillerCounts } from '@/contracts/fillerCounts';
+import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
 
 // A more specific type for the internal, undocumented API
 interface jsPDFInternal {
@@ -24,18 +24,14 @@ import { resolveTranscriptView } from './storage';
 
 const PDF_WATERMARK_TEXT = 'SpeakSharp';
 
-const formatOptionalNumber = (value: number | null | undefined, formatter: (value: number) => string, fallback = 'N/A') =>
-  typeof value === 'number' ? formatter(value) : fallback;
+/** PO/Sam 2026-12-24: the one word for a value this take has no evidence for. Never a zero. */
+const NOT_MEASURED = 'Not measured';
 
-// #1306 metrics-only: read the STORED flat filler_counts ({ um: 3 }); never a nested map or a transcript.
-const getFillerTableData = (fillerCounts?: Record<string, number> | null): Array<[string, number]> =>
-  Object.entries(fillerCounts || {})
-    .filter(([word]) => word !== 'total')
-    .filter(([, count]) => typeof count === 'number' && count > 0)
-    .map(([word, count]) => [word, count as number]);
+const formatOptionalNumber = (value: number | null | undefined, formatter: (value: number) => string) =>
+  typeof value === 'number' ? formatter(value) : NOT_MEASURED;
 
 const formatDuration = (seconds: number): string => {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0 seconds';
+  if (!Number.isFinite(seconds) || seconds <= 0) return NOT_MEASURED;
 
   const roundedSeconds = Math.round(seconds);
   const minutes = Math.floor(roundedSeconds / 60);
@@ -48,8 +44,13 @@ const formatDuration = (seconds: number): string => {
 
 export const getPdfFillerTableData = (session: Session): Array<[string, number]> => {
   // #1306 metrics-only: the stored flat filler_counts is authoritative; there is no transcript to recount.
-  if (readPersistedFillerCounts(session.filler_counts) === null) return [];
-  return getFillerTableData(session.filler_counts);
+  // Only the counted words (um, uh, ah, you know) are fillers; the other saved keys are everyday words.
+  const counts = readPersistedFillerCounts(session.filler_counts);
+  if (counts === null) return [];
+  return COUNTED_FILLER_KEYS.flatMap((key): Array<[string, number]> => {
+    const count = counts[key] ?? 0;
+    return count > 0 ? [[key.replace('_', ' '), count]] : [];
+  });
 };
 
 const sanitizeFilenamePart = (value: string): string => {
@@ -105,9 +106,8 @@ const writePaginatedText = (
   lineHeight = 5,
   bottomMargin = 18
 ): number => {
-  // jsPDF's built-in fonts are WinAnsi: a character outside that set does not render as itself. The G18
-  // Progress sentence carries `→` on screen, so the EXPORT transliterates it rather than emitting a glyph the
-  // reader cannot see. This changes the rendering, never the sentence the app shows.
+  // jsPDF's built-in fonts are WinAnsi: a character outside that set does not render as itself, so the EXPORT
+  // transliterates it rather than emitting a glyph the reader cannot see.
   const lines = doc.splitTextToSize(toPdfText(text), maxWidth);
   const pageHeight = (doc.internal as unknown as jsPDFInternal).pageSize.height;
   let y = startY;
@@ -134,31 +134,21 @@ export const generateSessionPdf = async (
   username: string = 'User',
   _isPro: boolean = false,
   sessionsForDay: Session[] = [],
-  /** #1573: checked after every async read, immediately before the file is handed to the browser. False → nothing saved. */
+  /** #1573: checked immediately before the file is handed to the browser. False → nothing saved. */
   stillCurrent?: () => boolean,
 ): Promise<boolean> => {
   try {
     toast.info("Generating PDF...", { id: 'pdf-gen' });
     const doc = new jsPDF();
     const metrics = getSessionAnalysisMetrics(session);
-    // Reuse the exact persisted Progress read model used by the saved review (loaded ONCE). A PDF must
-    // never recompute its own comparison, and it must not label evidence "comparable" unless this
-    // authoritative read model actually classifies the session eligible.
-    const progress = await loadSessionProgress(session.id, session.user_id).catch(() => null);
-    const clarityComparable = progress?.status === 'eligible';
     // #1306 metrics-only: a metric shows iff its own value is persisted (metric-presence provenance).
     const derivedCell = (persistedIsRealNumber: boolean, render: () => string): string =>
-      persistedIsRealNumber ? render() : 'N/A';
+      persistedIsRealNumber ? render() : NOT_MEASURED;
     const wordsCell = derivedCell(typeof session.total_words === 'number', () => `${metrics.wordCount}`);
     const wpmCell = derivedCell(typeof session.wpm === 'number', () => `${metrics.wpm} (${metrics.wpmLabel})`);
-    // `clarity_score` is an internal evidence input, not a user-facing universal score. Only claim it is
-    // "Available for comparable Progress" when the authoritative read model classifies the session
-    // eligible; when it is insufficient/ineligible/unavailable, say so neutrally rather than implying a
-    // comparison the Progress model would not make.
-    const clarityCell = derivedCell(
-      typeof session.clarity_score === 'number',
-      () => clarityComparable ? 'Available for comparable Progress' : 'Recorded — not yet comparable',
-    );
+    // `clarity_score` is a legacy diagnostic shown only under the Custom focus, so the PDF does not mention it.
+    // A saved snapshot that is missing, partial or all zero proves nothing about this take's pauses (pauseEvidence.ts).
+    const pauses = hasValidPauseEvidence(session.pause_metrics) ? session.pause_metrics : undefined;
     const fillerCell = derivedCell(metrics.fillerCount !== null, () => `${metrics.fillerCount}`);
     const engineDetails = [
       session.model_name,
@@ -192,14 +182,13 @@ export const generateSessionPdf = async (
       ['Session ID', session.id],
       ['Total Words', wordsCell],
       ['Speaking Pace (WPM)', wpmCell],
-      ['Clear-delivery evidence', clarityCell],
       ['Total Filler Words', fillerCell],
       ['Transcription Mode', formatSessionRecordingMode(session)],
       ['Engine Details', engineDetails || 'Not recorded'],
-      ['Silence Percentage', formatOptionalNumber(session.pause_metrics?.silencePercentage, value => `${value.toFixed(1)}%`)],
-      ['Short Pauses (0.5-1.5s)', formatOptionalNumber(session.pause_metrics?.transitionPauses, value => value.toString(), '0')],
-      ['Long Pauses (>1.5s)', formatOptionalNumber(session.pause_metrics?.extendedPauses, value => value.toString(), '0')],
-      ['Longest Pause', formatOptionalNumber(session.pause_metrics?.longestPause, value => `${value.toFixed(1)}s`)],
+      ['Silence Percentage', formatOptionalNumber(pauses?.silencePercentage, value => `${value.toFixed(1)}%`)],
+      ['Short Pauses (0.5-1.5s)', formatOptionalNumber(pauses?.transitionPauses, value => value.toString())],
+      ['Long Pauses (>1.5s)', formatOptionalNumber(pauses?.extendedPauses, value => value.toString())],
+      ['Longest Pause', formatOptionalNumber(pauses?.longestPause, value => `${value.toFixed(1)}s`)],
     ];
 
     autoTable(doc, {
@@ -241,7 +230,8 @@ export const generateSessionPdf = async (
     }
 
     // NO free-form AI coaching page. The exported report contains metrics + the ONE structured next action
-    // (rendered from next_action_signal below / the Progress section).
+    // (rendered from next_action_signal below). PO/Sam 2026-12-24: the older "Comparable Progress" page, which repeated an action
+    // and a clear-delivery comparison the app no longer shows, is not exported.
     const naSignal = session.next_action_signal;
     const naValidated = naSignal ? validateNextActionSignal(naSignal) : null;
     if (naValidated?.ok) {
@@ -261,23 +251,6 @@ export const generateSessionPdf = async (
       doc.text('Your Next Action', 14, 22);
       doc.setFontSize(10);
       doc.text('Data integrity error: this completed session is missing its next action.', 14, 34);
-    }
-
-    // The Progress read model was loaded once above (reused here) — the PDF must never recompute its own
-    // comparison or substitute AI coaching for the one durable next action.
-    if (progress?.status === 'eligible') {
-      doc.addPage();
-      doc.setFontSize(16);
-      doc.text('Comparable Progress', 14, 22);
-      doc.setFontSize(11);
-      doc.text('Practice this next', 14, 34);
-      doc.setFontSize(10);
-      let progressY = writePaginatedText(doc, progress.takeaways.practiceThisNext, 18, 41, 180, 5) + 8;
-      doc.setFontSize(11);
-      doc.text('Supporting comparison', 14, progressY);
-      doc.setFontSize(10);
-      progressY = writePaginatedText(doc, progress.direction.text, 18, progressY + 7, 180, 5) + 5;
-      writePaginatedText(doc, progress.baselineContext, 18, progressY, 180, 5);
     }
 
     // --- Footer & Watermark ---
@@ -308,7 +281,7 @@ export const generateSessionPdf = async (
     }
 
     // #1573 Codex P1 (review 5460913397; 4223029906): the login that asked for this PDF must still be the current one —
-    // checked after every async read and BEFORE any filename-bearing UI (the filename names the previous account). After
+    // checked BEFORE any filename-bearing UI (the filename names the previous account). After
     // a sign-out or account switch nothing is shown or saved, and the caller reports nothing.
     if (stillCurrent && !stillCurrent()) {
       toast.dismiss?.('pdf-gen');

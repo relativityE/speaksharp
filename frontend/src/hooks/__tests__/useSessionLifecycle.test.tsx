@@ -96,8 +96,9 @@ vi.mock('@/contexts/AuthProvider', () => ({
 
 // Redundant useUserProfile removed
 
+const invalidateQueriesMock = vi.hoisted(() => vi.fn());
 vi.mock('@tanstack/react-query', () => ({
-    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+    useQueryClient: () => ({ invalidateQueries: invalidateQueriesMock }),
 }));
 
 import { createTestSessionStore } from '../../../tests/unit/factories/storeFactory';
@@ -479,8 +480,11 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         const { result } = renderHook(() => useSessionLifecycle(), {
             wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider>,
         });
+        invalidateQueriesMock.mockClear();
         await act(async () => { await result.current.handleStartStop(); });
 
+        // Without this, reopening the take shows the empty transcript kept from its start.
+        expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: ['session'] });
         const saved = pushSpy.mock.calls.find(([event]) => event === 'session_saved');
         expect(saved?.[1]).toMatchObject({
             comparison_nonce: 'binding-vector-123456',
@@ -1349,6 +1353,7 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
     });
 
     it('should not show saved success when stopRecording discards an empty session', async () => {
+        invalidateQueriesMock.mockClear();
         vi.mocked(speechRuntimeController.stopRecording).mockResolvedValueOnce(null);
 
         const mockStore = createTestSessionStore({
@@ -1408,6 +1413,8 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
             message: "We didn't detect enough speech to save this session.",
             detail: 'Try recording again and speak for at least a few seconds.'
         });
+        // NEGATIVE CONTROL for the save above: nothing was saved, so no saved session is read again.
+        expect(invalidateQueriesMock).not.toHaveBeenCalledWith({ queryKey: ['session'] });
     });
 
     it('P1: an AUTO-STOP (stopReason present) does NOT overwrite the controller metrics-persistence warning', async () => {

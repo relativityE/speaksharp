@@ -1,14 +1,14 @@
 import type { SessionImprovement } from './sessionImprovement';
 
 /**
- * PO 2026-12-23: why Session improvement has no number. Undefined = still loading. Shared by the Progress stat card and
- * the goals card so both say the same thing about the same comparison.
+ * PO 2026-12-23: why Session improvement has no number. Undefined = still loading. Shared by the Progress stat card,
+ * the goals card, the saved session and the after-recording screen so all say the same thing about the same comparison.
  */
 export const sessionImprovementReason = (improvement: SessionImprovement | undefined): string | null => {
     if (improvement === undefined) return 'Checking your newest session\u2026';
     switch (improvement.status) {
         case 'comparison': return null;
-        case 'baseline': return 'Baseline set. Record another comparable take to see a change.';
+        case 'baseline': return 'Baseline established. Record another comparable take to see a change.';
         case 'partial': return 'Not every signal was measured in these takes, so there is no overall comparison.';
         default: return 'Needs two comparable saved takes with pace, pauses and fillers measured.';
     }

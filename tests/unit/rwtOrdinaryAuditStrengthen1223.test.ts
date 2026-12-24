@@ -22,6 +22,7 @@ import {
 import { OTHER_WINDOW_ROW, otherWindowKeepsChoiceVerdict, signOutLanded } from '../live/helpers/rwtOneInstance';
 import { MODEL_SETUP_FAILED_COPY, falseReadyRead, recoverySavedVerdict, shownFailureVerdict, worstVerdict } from '../live/helpers/rwtAdverseRecovery';
 import { downloadFailureVerdict } from '../live/helpers/rwtAdverse';
+import { FULL_TRANSCRIPT_ROW_J4A, type FullTranscriptRead, fullTranscriptInPage, fullTranscriptVerdict } from '../live/helpers/rwtFullTranscript';
 
 const src = (f: string) => readFileSync(f, 'utf8');
 const SAVED_TEXT = 'Um, so today I want to talk about, uh, our plan. You know, it\'s simple.';
@@ -513,9 +514,10 @@ describe('set 2 review (PM): every shown-vs-saved comparison is bound to the exa
         expect(ab).toContain('const successorRow = await readSavedValues(owner.uid, nextId);');
         expect(ab).toContain('const savedRowA = await readSavedValues(owner.uid, savedId);');
         const aj = src('tests/live/helpers/rwtAdverseJourney.ts');
-        expect(aj).toContain(".select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at').eq('user_id', uid)");
-        expect(aj).toContain('immediate: { shown, saved: savedTranscriptForTake(read.saved, owner.uid, savedId) } };');
-        expect(aj).toContain('immediate: { shown: immediateShown, saved: savedTranscriptForTake(fresh.saved, owner.uid, savedId) } }, true);');
+        // Audit Dec 24 (M2): the same read carries the review numbers' saved values (wpm, duration, filler_counts).
+        expect(aj).toContain(".select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at,wpm,duration,filler_counts').eq('user_id', uid)");
+        expect(aj).toContain('immediate: { shown, saved: savedTranscriptForTake(read.saved, owner.uid, savedId), numbers, savedRow: savedRowForTake(read.saved, owner.uid, savedId).row },');
+        expect(aj).toContain('immediate: { shown: immediateShown, saved: savedTranscriptForTake(fresh.saved, owner.uid, savedId),\n                    numbers: immediateNumbers, savedRow: savedRowForTake(fresh.saved, owner.uid, savedId).row } }, true);');
         expect(aj).not.toContain('saved.get(savedId)');
     });
 });
@@ -551,5 +553,64 @@ describe('#38 (#2300): four counted keys; a legacy map, an unknown key or a lone
             expect(savedFillerHeadline(zero, 121)).toEqual({ kind: 'zero' });
             expect(savedStatsShownVerdict({ row: row({ filler_counts: zero }), reads: [read('81', '0')] }).status).toBe('FAIL');
         }
+    });
+});
+
+// Moved from tests/unit/rwtFullTranscript.test.ts (Dec 24, Vitest execution ceiling of 12 batches of 8): rwtFullTranscript.ts's helper contract runs this file, with the other shown-vs-saved comparisons.
+describe('rwtFullTranscript.ts (M3): the whole visible transcript is the saved one', () => {
+    const SAVED_TEXT = 'Good morning everyone. Today I want to walk you through the change we made to the onboarding flow, and why it matters.';
+    const SAVED = { state: 'available', text: SAVED_TEXT };
+
+    /** TranscriptCard's after-state, as a fake document: the card, its review text and (when offered) the expand control. */
+    const page = (o: { capped: 'true' | 'false'; scrollHeight: number; clientHeight: number; button: boolean; text?: string; cards?: number }) => {
+        const review = { innerText: o.text ?? SAVED_TEXT };
+        const card = { getAttribute: (n: string) => (n === 'data-transcript-capped' ? o.capped : null), scrollHeight: o.scrollHeight, clientHeight: o.clientHeight,
+            querySelector: (sel: string) => (sel === '[data-testid="review-transcript"]' ? review : null) };
+        return {
+            querySelectorAll: (sel: string) => (sel === '[data-testid="transcript-content"]' ? Array.from({ length: o.cards ?? 1 }, () => card)
+                : sel === '[data-testid="read-full-transcript"]' && o.button ? [{}] : []),
+        } as unknown as Pick<Document, 'querySelectorAll'>;
+    };
+    const CLIPPED = fullTranscriptInPage(page({ capped: 'true', scrollHeight: 640, clientHeight: 280, button: true }));
+    const LIFTED = fullTranscriptInPage(page({ capped: 'false', scrollHeight: 640, clientHeight: 640, button: false }));
+    const FITS = fullTranscriptInPage(page({ capped: 'true', scrollHeight: 180, clientHeight: 180, button: false }));
+
+    describe('the review\'s full transcript as a person reads it (nightly audit Dec 24, M3)', () => {
+        it('names the J4.a row and reads the card in the page', () => {
+            expect(FULL_TRANSCRIPT_ROW_J4A).toBe('J4.a: the full transcript opens on the review and holds the saved words');
+            // The J4 spec writes this row by its literal name (rwtSaveRetry1258 requires literals), inside the J4.a-only block.
+            expect(readFileSync('tests/live/rwt-save-retry-recovery.live.spec.ts', 'utf8')).toContain(`receipt.row('${FULL_TRANSCRIPT_ROW_J4A}', full.status,`);
+            expect(CLIPPED).toEqual({ content: 1, capped: 'true', overflows: true, button: 1, text: SAVED_TEXT });
+            expect(fullTranscriptInPage(page({ capped: 'true', scrollHeight: 1, clientHeight: 1, button: false, cards: 0 }))).toMatchObject({ content: 0, capped: null, overflows: null, text: null });
+        });
+        it('PASS: a clipped card lifts its cap on "Read full transcript" and shows the saved words; a card that fits needs no control', () => {
+            expect(fullTranscriptVerdict({ before: CLIPPED, pressed: true, after: LIFTED, saved: SAVED })).toMatchObject({ status: 'PASS', reason: 'expanded_words_equal' });
+            expect(fullTranscriptVerdict({ before: FITS, pressed: false, after: FITS, saved: SAVED })).toMatchObject({ status: 'PASS', reason: 'fits_words_equal' });
+        });
+        it('fail-before: a "Read full transcript" press that does nothing FAILs (the old DOM-text digest passed it)', () => {
+            expect(fullTranscriptVerdict({ before: CLIPPED, pressed: true, after: CLIPPED, saved: SAVED })).toMatchObject({ status: 'FAIL', reason: 'expand_did_not_lift_cap' });
+        });
+        it.each<[string, FullTranscriptRead, boolean, FullTranscriptRead, string]>([
+            ['clipped with no control to read the rest', { ...CLIPPED, button: 0 }, false, { ...CLIPPED, button: 0 }, 'clipped_without_expand'],
+            ['the cap lifted but the content still overflows', CLIPPED, true, { ...LIFTED, overflows: true }, 'expand_did_not_lift_cap'],
+            ['the control still shown after the press', CLIPPED, true, { ...LIFTED, button: 1 }, 'expand_did_not_lift_cap'],
+            ['the expanded text is not the saved words', CLIPPED, true, { ...LIFTED, text: `${SAVED_TEXT} extra words` }, 'words_differ'],
+            ['the expanded text dropped the end', CLIPPED, true, { ...LIFTED, text: SAVED_TEXT.slice(0, 40) }, 'words_differ'],
+            ['the expanded card is blank', CLIPPED, true, { ...LIFTED, text: '  ' }, 'blank_transcript_shown'],
+            ['a control offered when nothing is clipped', { ...FITS, button: 1 }, false, FITS, 'expand_offered_without_clip'],
+            ['content that overflows without a cap', { ...FITS, capped: 'false', overflows: true }, false, FITS, 'clipped_uncapped'],
+            ['two transcript cards', { ...FITS, content: 2 }, false, FITS, 'several_cards'],
+            ['no transcript card although one was saved', { ...FITS, content: 0, capped: null, overflows: null, text: null }, false, FITS, 'no_transcript_shown'],
+        ])('FAILs %s', (_n, before, pressed, after, reason) => {
+            expect(fullTranscriptVerdict({ before, pressed, after, saved: SAVED })).toMatchObject({ status: 'FAIL', reason });
+        });
+        it('HOLDs, never PASSes, on missing evidence', () => {
+            expect(fullTranscriptVerdict({ before: CLIPPED, pressed: false, after: CLIPPED, saved: SAVED }).reason).toBe('expand_not_pressed');
+            expect(fullTranscriptVerdict({ before: CLIPPED, pressed: true, after: null, saved: SAVED }).reason).toBe('after_unread');
+            expect(fullTranscriptVerdict({ before: null, pressed: false, after: null, saved: SAVED }).reason).toBe('card_unread');
+            expect(fullTranscriptVerdict({ before: CLIPPED, pressed: true, after: LIFTED, saved: null }).reason).toBe('saved_unread');
+            expect(fullTranscriptVerdict({ before: CLIPPED, pressed: true, after: LIFTED, saved: { state: 'expired', text: null } })).toMatchObject({ status: 'HOLD', reason: 'saved_unavailable' });
+            expect(fullTranscriptVerdict({ before: { ...FITS, overflows: null }, pressed: false, after: FITS, saved: SAVED }).reason).toBe('overflow_unread');
+        });
     });
 });

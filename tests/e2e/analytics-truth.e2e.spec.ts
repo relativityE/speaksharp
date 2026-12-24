@@ -102,7 +102,8 @@ async function expectAnalyticsShows(page: Page, sessionId: string, take: Take) {
   const card = (testId: string) => page.getByTestId(testId).locator('[data-evidence="present"]');
   const expectDetail = async () => {
     await expect(card(TEST_IDS.STAT_CARD_SPEAKING_PACE)).toHaveText(String(take.wpm));
-    await expect(card(TEST_IDS.CLARITY_SCORE_VALUE)).toHaveText(String(take.clarity));
+    // PO/Sam 2026-12-24: the legacy Clear Delivery diagnostic shows only under the Custom focus.
+    await expect(page.getByTestId(TEST_IDS.CLARITY_SCORE_VALUE)).toHaveCount(0);
     await expect(card(TEST_IDS.FILLER_COUNT_VALUE)).toHaveText(String(FILLERS));
   };
   await expectDetail();

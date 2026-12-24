@@ -27,8 +27,11 @@ import { speechRuntimeController,
 import { MIN_SESSION_DURATION_SECONDS } from '@/config/env';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
 import { buildPolicyForUser, type TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
-import { isPrivateModelBlockingStart } from '@/services/transcription/privateModelStartBlock';
-import { lastPageModelAvailabilityAnswer, publishPageModelStatus } from '@/services/transcription/pageModelStatus';
+import { focusStartBlock } from '@/services/objective/meaning/meaningReadiness';
+import { focusChoiceChanged } from '@/services/practiceProductSelection';
+import { prepareFocusTake } from '@/services/objective/meaning/prepareFocusMeaning';
+import { isPrivateModelBlockingStart, isPrivateModelCold } from '@/services/transcription/privateModelStartBlock';
+import { lastPageModelAvailabilityAnswer, pageModelStatus, publishPageModelStatus } from '@/services/transcription/pageModelStatus';
 import { presentPrivateModelStatus } from '@/services/transcription/privateAvailability';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { SttStatus } from '@/types/transcription';
@@ -843,6 +846,38 @@ export const useSessionLifecycle = ({
                 }
                 if (startCancelled()) return;
 
+                // PO 2026-12-24: a Focus Points take starts only when BOTH models are ready. Checked before the lease, so a
+                // download never holds the account's lease. On a device without the speech model this press is its download
+                // consent, so both are prepared together and the take then starts by itself, as in Open Mic. Any other
+                // press made before the meaning model is ready is refused; the page already says why Start waits.
+                const chosen = useSessionStore.getState().activeObjectiveBrief;
+                const focusBlock = focusStartBlock(Boolean(chosen));
+                // A Focus Points press stands only for the points it was made for, from here to the capture (the controller asks on).
+                const focusPressDropped = (state = useSessionStore.getState()): boolean => Boolean(chosen && focusChoiceChanged(chosen, state));
+                if (focusBlock !== null) {
+                    const speechIsCold = isPrivateModelCold(
+                        presentPrivateModelStatus(pageModelStatus(), lastPageModelAvailabilityAnswer(), true));
+                    let prepared: Awaited<ReturnType<typeof prepareFocusTake>> = 'failed';
+                    if (focusBlock === 'preparing' && speechIsCold) {
+                        useSessionStore.getState().setStartupWaitStartedAt(null); // the page shows each model's own progress
+                        prepared = await prepareFocusTake({
+                            prepareSpeech: async () => {
+                                await speechRuntimeController.initiateModelDownload('private');
+                                return pageModelStatus() === 'ready';
+                            },
+                            onChoiceChanged: (changed) => useSessionStore.subscribe((state) => {
+                                if (focusPressDropped(state)) changed();
+                            }),
+                        });
+                        if (startCancelled() || prepared === 'changed') return;
+                    }
+                    if (prepared !== 'ready') {
+                        reportIntent('blocked_focus_models');
+                        return;
+                    }
+                    useSessionStore.getState().setStartupWaitStartedAt(Date.now());
+                }
+
                 // #1476 — ONE ACCOUNT, ONE AUTHORIZED ENGINE. Acquire the account-wide lease BEFORE any engine
                 // preparation (a cold Start downloads first, and the controller resumes the held take afterwards).
                 // A blocked Start never arms takeover. An unanswerable authority fails closed.
@@ -998,6 +1033,7 @@ export const useSessionLifecycle = ({
                     reportIntent('blocked_privacy_unread');
                     return;
                 }
+                if (focusPressDropped()) { abandonStart(); return; } // switched while the checks above ran
                 engineStarting = true;
                 clearLocalTranscriptReview?.();
 

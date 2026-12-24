@@ -3,7 +3,7 @@
  * the two rows `railStateRows` (rwtJourney.ts) writes.
  *
  * #2302's rail (frontend/src/components/session/FocusPointsRail.tsx), as rendered:
- *  - the legend (`focus-points-legend`, :182-191) lists every state only when the take's points were checked by meaning
+ *  - the legend (`focus-points-legend`, :182-191) lists the result states only when the take's points were checked by meaning
  *    (`semantic`); otherwise, and always before a take, it lists only "Not heard yet" (no key for colours that are not shown);
  *  - a row (`focus-point-<i>`, :212) is green "Detected", yellow "Partly detected" or red "Not detected" only when its result is
  *    meaning-verified; any other finished row is `data-status="unverified"`, a neutral marker and the words "Meaning unverified";
@@ -29,7 +29,8 @@ export interface RailRowObservation {
 export const PENDING_WORDS = 'Not heard yet';
 export const UNVERIFIED_WORDS = 'Meaning unverified';
 const VERDICT_WORDS = /etected/;
-const FULL_LEGEND = ['Not heard yet', 'Partly detected', 'Detected', 'Not detected'] as const;
+/** PO 2026-12-24 (#47): after Stop the key names only final states. "Not heard yet" there is a FAIL. */
+const FINAL_LEGEND = ['Partly detected', 'Detected', 'Not detected'] as const;
 
 /** 'rail legend', before the take: it explains the pending state and shows no key for verdict colours that cannot appear yet. */
 export function legendBeforeVerdict(legend: string | null): RailVerdict {
@@ -41,7 +42,7 @@ export function legendBeforeVerdict(legend: string | null): RailVerdict {
 
 /**
  * 'final rail colours and words', after Stop. `engine` is the detection note's data-engine (null when absent). Meaning: every
- * row keeps its verdict colour and words, and the legend explains all four states. Not meaning: every row is neutral and says
+ * row keeps its verdict colour and words, and the legend explains the final states only. Not meaning: every row is neutral and says
  * "Meaning unverified" — never red, green or yellow — and the legend names no verdict.
  *
  * Meaning may finish for some points only (review ruling, 2026-12-24): a truthful mix of verified rows and neutral unverified ones is
@@ -66,7 +67,8 @@ export function finalRailByEngineVerdict(o: { rows: readonly (RailRowObservation
         }
         // The product shows the meaning note and the full key only when at least one point is verified.
         if (rows.every((r) => r.status === 'unverified')) return { status: 'FAIL', reason: 'meaning_note_without_verified_point' };
-        if (o.legend === null || !FULL_LEGEND.every((w) => o.legend!.includes(w))) return { status: 'FAIL', reason: 'legend_incomplete' };
+        if (o.legend === null || !FINAL_LEGEND.every((w) => o.legend!.includes(w))) return { status: 'FAIL', reason: 'legend_incomplete' };
+        if (o.legend.includes(PENDING_WORDS)) return { status: 'FAIL', reason: 'live_state_after_stop' };
         return { status: 'PASS', reason: rows.some((r) => r.status === 'unverified') ? 'meaning_verdicts_part_verified' : 'meaning_verdicts' };
     }
     for (const r of rows) {
@@ -75,6 +77,7 @@ export function finalRailByEngineVerdict(o: { rows: readonly (RailRowObservation
         if (VERDICT_WORDS.test(r.text)) return { status: 'FAIL', reason: 'verdict_words_under_keyword' };
         if (r.status !== 'unverified' || !r.text.includes(UNVERIFIED_WORDS)) return { status: 'FAIL', reason: 'not_neutral' };
     }
+    if (o.legend !== null && o.legend.includes(PENDING_WORDS)) return { status: 'FAIL', reason: 'live_state_after_stop' };
     if (o.legend !== null && VERDICT_WORDS.test(o.legend)) return { status: 'FAIL', reason: 'verdict_key_under_keyword' };
     return { status: 'PASS', reason: 'neutral_unverified' };
 }

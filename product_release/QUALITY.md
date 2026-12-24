@@ -371,7 +371,7 @@ Bind diagnostic_request_id and diagnostic_attempt_id at the outgoing invocation 
 
 ### Human evidence and coaching-copy boundaries
 
-Real microphone permission/copy, visible mobile Stop confirmation, acoustically realized uh, relevance of Open Mic coaching and whether Focus coaching addresses the spoken points require human observations. Synthetic speech, pre-granted permission, viewport emulation and a rendered coaching pair do not replace them. Keep the about 8–10-word coaching target soft; the retired six-word cap must not return and longer valid phrases are not rejected solely for length. Preserve the source distinction between the old What to improve heading and later Try this next run / What to try next wording; current product-copy acceptance, not a label alias in a test, decides equivalence. Receipt rows, requirements, journeys and human observations keep separate denominators.
+Real microphone permission/copy, visible mobile Stop confirmation, acoustically realized uh, relevance of Open Mic coaching and whether Focus coaching addresses the spoken points require human observations. Synthetic speech, pre-granted permission, viewport emulation and a rendered coaching pair do not replace them. Keep the about 8–10-word coaching target soft; the retired six-word cap must not return and longer valid phrases are not rejected solely for length. Preserve the source distinction between the old What to improve heading and later What to improve / What to try next wording; current product-copy acceptance, not a label alias in a test, decides equivalence. Receipt rows, requirements, journeys and human observations keep separate denominators.
 
 ### Boundary debugging and test execution reference
 

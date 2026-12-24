@@ -246,7 +246,7 @@ export const StatusNotificationBar: React.FC<StatusNotificationBarProps> = ({ st
     );
     const emoji = status.message?.match(/^(?:⛔|⚠️|🚫)/u)?.[0];
     // #1474: the post-save bar's only action is the short Progress link, so on mobile it sits on the message's row
-    // instead of a second row (~34px). That height is what kept the full "Try this next run" prescription under
+    // instead of a second row (~34px). That height is what kept the full "What to improve" prescription under
     // the fixed mobile bar at 375px. Detail text, the startup retry or the full-width model progress keep the stacked layout.
     const inlinePostSave = Boolean(analyticsAction) && !startupRetry && !displayDetail && !hasSecondary;
 
@@ -371,7 +371,8 @@ export const StatusNotificationBar: React.FC<StatusNotificationBarProps> = ({ st
                             Private Model
                         </span>
                         <span className="text-[10px] font-medium text-foreground/70">
-                            {modelLoadingProgress === 100 ? 'Complete' : 'Downloading...'}
+                            {/* At 100% the files are here; while the bar is still working, the model has yet to start. */}
+                            {modelLoadingProgress !== 100 ? 'Downloading...' : isAnimated ? 'Starting...' : 'Complete'}
                         </span>
                     </div>
                     <div className="flex min-w-0 flex-1 items-center gap-3 sm:w-32 sm:flex-none">

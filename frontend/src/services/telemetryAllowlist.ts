@@ -121,7 +121,7 @@ const enumOf = (values: readonly string[]): FieldRule => ({ kind: 'enum', values
 /** #14 — the meaning model's own failure codes (meaningWorkerProtocol / MeaningMatcher). Closed: error text never leaves. */
 export const MEANING_SETUP_FAILURES = Object.freeze([
     'MEANING_CONSENT_NOT_PERSISTED', 'MEANING_MODEL_CACHE_UNAVAILABLE', 'MEANING_MODEL_DOWNLOAD_FAILED',
-    'MEANING_MODEL_INTEGRITY_FAILED', 'MEANING_MODEL_LABELS_MISSING', 'MEANING_MODEL_LOAD_FAILED',
+    'MEANING_MODEL_INTEGRITY_FAILED', 'MEANING_MODEL_LABELS_MISSING', 'MEANING_MODEL_LOAD_FAILED', 'MEANING_MODEL_LOAD_STALLED',
     'MEANING_MODEL_UNPINNED_REQUEST', 'MEANING_WORKER_ERROR', 'MEANING_WORKER_PROTOCOL', 'OTHER',
 ] as const);
 
@@ -360,7 +360,7 @@ export const EVENT_SCHEMAS = Object.freeze({
         intent_outcome: enumOf([
             'accepted', 'suppressed_in_flight', 'suppressed_finalizing',
             'blocked_usage_limit', 'blocked_stale_client', 'blocked_lock_held',
-            'blocked_privacy_unread', 'failed',
+            'blocked_privacy_unread', 'blocked_focus_models', 'failed',
         ]),
         runtime_state_at_intent: enumOf(RUNTIME_STATES),
         model_ready: { kind: 'bool' } as FieldRule,

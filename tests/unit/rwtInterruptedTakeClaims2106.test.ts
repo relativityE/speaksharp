@@ -422,7 +422,7 @@ describe('#2272 option B: on an expired take, only the take\'s OWN saved metrics
     // Mirrors SavedNextActionBlock as the saved review renders it (no children): the fixed heading, the title, the measure.
     const actionHtml = (o: { session?: string | null; kind?: string; title?: string; measure?: string; heading?: string; before?: string; inside?: string; after?: string } = {}) =>
         `<div data-testid="review-next-action"${o.session === null ? '' : ` data-next-action-session="${o.session ?? ID}"`} data-next-action-kind="${o.kind ?? 'pace'}" data-next-action-source="app">`
-        + `${o.before ?? ''}<h4>${o.heading ?? 'Try this next run'}</h4>`
+        + `${o.before ?? ''}<h4>${o.heading ?? 'What to improve'}</h4>`
         + `<p data-testid="review-next-action-title">${o.title ?? TITLE}${o.inside ?? ''}</p><p data-testid="review-next-action-measure">${o.measure ?? MEASURE}</p>${o.after ?? ''}</div>`;
     const claimFor = async (extra: string, read: SavedRead, requirePairShown = true) =>
         (await visible(admittedPage({ transcript: 'expired', pair: null, extra }), read, { requirePairShown, timingPair: PAIR })).claim;

@@ -13,6 +13,19 @@ export const TARGET_METRIC_LABELS: Record<StructuredTarget['metric'], string> = 
     filler_rate: 'Filler rate', pace: 'Pace', clear_delivery: 'Clear delivery',
 };
 
+/** PO/Sam 2026-12-24: the only name the old clarity score may carry. It appears only where someone chose Custom, or to say
+ * that an old practice target used it. */
+export const LEGACY_CLEAR_DELIVERY_LABEL = 'Clear Delivery (legacy diagnostic)';
+
+const TARGET_DIRECTION_LABELS: Record<StructuredTarget['direction'], string> = {
+    decrease: 'decrease toward', increase: 'increase toward', maintain: 'maintain at',
+};
+
+/** The practice target saved with the original take. A legacy clarity target is named, never scored. */
+export const practiceTargetSentence = (target: StructuredTarget): string => target.metric === 'clear_delivery'
+    ? `Practice target: ${LEGACY_CLEAR_DELIVERY_LABEL}. It isn’t compared here.`
+    : `Practice target: ${TARGET_METRIC_LABELS[target.metric]}, ${TARGET_DIRECTION_LABELS[target.direction]} ${target.targetValue} ${target.units}.`;
+
 export type StoredOutcome = 'moved' | 'did_not_move' | 'not_comparable' | 'not_completed' | null | undefined;
 
 /**

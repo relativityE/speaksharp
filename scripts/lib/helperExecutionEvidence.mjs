@@ -307,15 +307,69 @@ export const HELPER_CONTRACTS = Object.freeze([{
     "deepLinkExactReturnVerdict","deepLinkRenderedOwnDetailVerdict","j1dVerdicts","j1dCaseAssertions","classifyJourneyWrite",
     "loadedReviewSessionId","pollUntil","digestOf","j1dKnownTakes","isOwnerHistoryRead","historyResponseIds",
     // Nightly audit Dec 23 (#7, #8): the saved values before sign-out and the values shown after the return.
-    "savedTakeFactsOf","readSavedTakeFacts","savedValuesShownVerdict"],
+    "savedTakeFactsOf","readSavedTakeFacts","savedValuesShownVerdict",
+    // Nightly audit Dec 24 (M7): the newest saved take's product for the Progress header.
+    "newestSavedProduct"],
+}, {
+  // Nightly audit Dec 24 (M2): the Open Mic review's Pace, Fillers (at least) and length against the saved row.
+  helperFile:'tests/live/helpers/rwtReviewNumbers.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
+  callables:["readReviewNumbersInPage","formatTimerOf","expectedReviewNumbers","reviewNumbersVerdict"],
+}, {
+  // Nightly audit Dec 24 (M4): J5.c's reopened detail shows no default clarity score (Sam's ruling).
+  helperFile:'tests/live/helpers/rwtLegacyClarityDetail.ts',testFile:'tests/unit/rwtLegacyClarityDetail.test.ts',
+  callables:["clarityDetailInPage","legacyClarityDetailVerdict"],
+}, {
+  // Nightly audit Dec 24 (M3): "Read full transcript" lifts the cap and the whole visible transcript is the saved one.
+  helperFile:'tests/live/helpers/rwtFullTranscript.ts',testFile:'tests/unit/rwtOrdinaryAuditStrengthen1223.test.ts',
+  callables:["fullTranscriptInPage","fullTranscriptVerdict"],
+}, {
+  // Nightly audit Dec 24 (M7, #19, #21/#22/#41): J1.d's Progress overview header, default focus and controls.
+  helperFile:'tests/live/helpers/rwtProgressOverview.ts',testFile:'tests/unit/rwtProgressOverview.test.ts',
+  callables:["readProgressOverviewInPage","progressHeaderVerdict","defaultFocusVerdict","progressControlsVerdict","exerciseProgressControls"],
+}, {
+  // Nightly audit Dec 24 (M5): J4.b's next-take Open Mic start shows no clarity score or unkept comparison (Sam's ruling).
+  helperFile:'tests/live/helpers/rwtOpenMicProgressCard.ts',testFile:'tests/unit/rwtOpenMicProgressCard.test.ts',
+  callables:["progressCardInPage","progressCardVerdict"],
+}, {
+  // Nightly audit Dec 24 (M9): J5.c's Interrupted item shows the recovered numbers and the Progress header leaves it out.
+  helperFile:'tests/live/helpers/rwtInterruptedShown.ts',testFile:'tests/unit/rwtInterruptedShown.test.ts',
+  callables:["interruptedItemInPage","interruptedShownVerdict"],
+}, {
+  // Nightly audit Dec 24 (M11): Home's "From your last session" band against the newest saved take.
+  helperFile:'tests/live/helpers/rwtHomeResume.ts',testFile:'tests/unit/rwtHomeResume.test.ts',
+  callables:["homeResumeInPage","homeResumeVerdict"],
+}, {
+  // Nightly audit Dec 24 (M6): J1.d's reopened repeat states its saved target, the original tip and measured signals, no clarity.
+  helperFile:'tests/live/helpers/rwtRepeatOrigin.ts',testFile:'tests/unit/rwtRepeatOrigin.test.ts',
+  callables:["repeatOriginInPage","readRepeatSavedInPage","repeatOriginVerdict","fillerMapSaved"],
+}, {
+  // Nightly audit Dec 24 (M15): J7.b's coaching-off link opens Privacy & data showing the saved choice.
+  helperFile:'tests/live/helpers/rwtCoachingOffLink.ts',testFile:'tests/unit/rwtAdverse1258.test.ts',
+  callables:["privacyCardInPage","coachingOffLinkVerdict"],
+}, {
+  // Nightly audit Dec 24 (#23): the "AI coaching" label on "What went well" only for saved AI text (J1.a wiring: Elon's hunk).
+  helperFile:'tests/live/helpers/rwtPraiseSource.ts',testFile:'tests/unit/rwtJ1aReviewChecks.test.ts',
+  callables:["praiseInPage","praiseSourceVerdict"],
+}, {
+  // Nightly audit Dec 24 (M8): a session PDF prints only measured values and the counted fillers (Sam's ruling; J9.a wiring: Sam's hunk).
+  helperFile:'tests/live/helpers/rwtPdfTruth.ts',testFile:'tests/unit/rwtPdfTruth.test.ts',
+  callables:["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict"],
 }, {
   // Nightly audit Dec 23 (#36): J1.a's "known script retained" row against the pinned OPEN_MIC script.
   helperFile:'tests/live/helpers/rwtScriptRetention.ts',testFile:'tests/unit/rwtScriptRetention.test.ts',
   callables:["pinnedScriptFor","retentionWords","alignScriptWords","keptScriptWords","anchorStart","scriptRetentionVerdict","reopenedTranscriptOf"],
 }, {
+  // Nightly audit Dec 24 (M12): J3.a/J3.b's review shows no dead "Add your filler words" (Sam's ruling).
+  helperFile:'tests/live/helpers/rwtFocusAddFillers.ts',testFile:'tests/unit/rwtFocusAddFillers.test.ts',
+  callables:["armAddFillersObserverInPage","readAddFillersRecordInPage","armAddFillersWatch","focusAddFillersVerdict"],
+}, {
   // Nightly audit Dec 23 (M1/M2, pending PM): J1's "coaching visible = saved" proves each phrase is shown whole on screen.
   helperFile:'tests/live/helpers/rwtCoachingClip.ts',testFile:'tests/unit/rwtCoachingClip.test.ts',
   callables:["collectCoachingClipInPage","readCoachingClip","coachingClipVerdict","cutShortOf"],
+}, {
+  // Nightly audit Dec 24 (M13): J4.a's Open Mic start states the fillers the app counts (Sam's ruling).
+  helperFile:'tests/live/helpers/rwtTrackedFillerCount.ts',testFile:'tests/unit/rwtPrAReviewChecks.test.ts',
+  callables:["trackedCountInPage","trackedCountVerdict"],
 }, {
   // Nightly audit Dec 23 (#5, #8, #37, #40): J1 review values against the saved row, and the next-step rules.
   helperFile:'tests/live/helpers/rwtJ1aReviewChecks.ts',testFile:'tests/unit/rwtJ1aReviewChecks.test.ts',
@@ -333,6 +387,16 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   helperFile:'tests/live/helpers/rwtJ1dLeg.ts',testFile:'tests/unit/rwtJ1dLeg.test.ts',
   callables:["runJ1dLeg","pageUid","micState"],
+}, {
+  // Elon's UI review Dec 24, finding 51: after-recording Session improvement = the reopened saved session = the app's calculation.
+  helperFile:'tests/live/helpers/rwtSessionImprovementShown.ts',testFile:'tests/unit/rwtSessionImprovementShown.test.ts',
+  callables:["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
+    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc"],
+}, {
+  // Elon's UI review Dec 24, findings 44/45/49/50: J1.d's Progress page as a returning person reads it.
+  helperFile:'tests/live/helpers/rwtProgressPageChecks.ts',testFile:'tests/unit/rwtProgressPageChecks.test.ts',
+  callables:["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalBarInPage","goalBarVerdict",
+    "readPracticeSpellingInPage","practiceSpellingVerdict"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusEditCancel.ts',testFile:'tests/unit/rwtFocusEditCancel.test.ts',
   callables:["editCancelVerdict"],
@@ -470,7 +534,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J1.e / J2: the shared payment wall reader, executed on a stub page.
   helperFile:'tests/live/helpers/paymentWallRead.ts',testFile:'tests/unit/nightlySandboxStrengthen.test.ts',
-  callables:["readWall"],
+  callables:["readWall","readSavedDetailWall","withSavedDetail"],
 }, {
   // J1.e #8: the saved word count and pace are the saved transcript's.
   helperFile:'tests/live/helpers/savedMetricsConsistency.ts',testFile:'tests/unit/nightlySandboxStrengthen.test.ts',
@@ -511,12 +575,20 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // #9: the witness that switching products downloads neither on-device model again.
   helperFile:'tests/live/helpers/modelReuseWitness.ts',
   testFile:'tests/unit/modelReuseWitness.test.ts',
-  callables:['modelFamilyOf','judgeModelReuse','trackModelReuse','shippedModelSite'],
+  callables:['modelFamilyOf','judgeModelReuse','trackModelReuse','shippedModelSite','askedBeforeCacheOff'],
 }, {
   // #10/#12: meaning detection ready before Start, and a reworded point marked by meaning live.
   helperFile:'tests/live/helpers/rwtFocusMeaning.ts',
   testFile:'tests/unit/rwtFocusMeaning.test.ts',
-  callables:['focusDecidedPointReceipt','briefPointsFor','settleMeaningSetup','meaningReadyVerdict','paraphraseVerdict','readTakeEngine'],
+  callables:['focusDecidedPointReceipt','briefPointsFor','settleMeaningSetup','meaningReadyVerdict','paraphraseVerdict','readTakeEngine','armMeaningHoldInPage','readMeaningHoldInPage','armMeaningHold','readMeaningHold'],
+}, {
+  // F9: Open Mic first, then Focus Points for the first time (J1.a): the Cache Storage marker, the verdict and the live step.
+  helperFile:'tests/live/helpers/rwtColdSwitch.ts',testFile:'tests/unit/rwtFinalization1532.test.ts',
+  callables:["pinnedModelCaches","readModelCachesInPage","cacheMarkerOf","readFocusInPage","seenAcross","judgeColdSwitch","runColdSwitch","signedInAs","runtimeRedownloadIsEvidenceOnly","readOwnedBriefRows","briefWriteVerdict"],
+}, {
+  // PO human test 24 Dec: the download bars against the bytes received (J1.a row 3, J3.a/J3.b rows 9–10).
+  helperFile:'tests/live/helpers/rwtDownloadBar.ts',testFile:'tests/unit/rwtPracticeConsent1882.test.ts',
+  callables:["familyBytes","judgeDownloadBar","installBarRecorderInPage","stopBarRecorderInPage","startBarRecorder"],
 }]);
 export const HELPER_CONFIG = 'scripts/efficacy-helper-vitest.config.mjs';
 

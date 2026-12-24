@@ -1,6 +1,5 @@
 import React, { useRef, useEffect } from 'react';
 // ... existing imports ...
-import { useClarityMove } from '@/hooks/useClarityMove';
 import { ENGINE_RETIRE_UNCONFIRMED_MESSAGE, useSessionLifecycle } from '@/hooks/useSessionLifecycle';
 import { cancelStartupAndRetry } from '@/services/startupRetry';
 import { clearRetryCancelled, currentStartAttempt, markRetryCancelled } from '@/services/startAttemptRegistry';
@@ -14,7 +13,10 @@ import { PrivacyUnavailableNotice } from '@/components/privacy/PrivacyUnavailabl
 import { UnresolvedRecoveryBanner } from '@/components/session/UnresolvedRecoveryBanner';
 import { MobileActionBar } from '@/components/session/MobileActionBar';
 import { useTakeMeaning } from '@/hooks/useTakeMeaning';
-import { focusMeaningBarStatus, useFocusMeaningSetup } from '@/hooks/useFocusMeaningSetup';
+import { focusMeaningBarStatus, useFocusMeaningSetup, useMeaningFilesForLater } from '@/hooks/useFocusMeaningSetup';
+import { useFocusStartBlock } from '@/hooks/useFocusStartBlock';
+import { FOCUS_START_COPY } from '@/services/objective/meaning/meaningReadiness';
+import { isPrivateModelBlockingStart, isPrivateModelCold } from '@/services/transcription/privateModelStartBlock';
 import { StatusNotificationBar } from '@/components/session/StatusNotificationBar';
 import { FreeformHelpOverlay } from '@/components/session/FreeformHelpOverlay';
 import { SttStatus } from '@/types/transcription';
@@ -94,10 +96,6 @@ export const SessionPage: React.FC = () => {
     const previousTranscriptScrollHeightRef = useRef(0);
     // #1222: real session history feeds the overhaul's Progress card (slot C, aggregate).
     const { data: practiceHistory } = usePracticeHistory();
-    // G18 D1/D4 — ONE resolved comparison drives both slot D's numeric body and the subtitle's `· vs {date}`
-    // clause, so the header never names a comparison the page does not show. It reads the same authority as the
-    // Progress panel (`loadSessionProgress` on the newest saved session), so the two cannot disagree.
-    const beforeProgress = useClarityMove(practiceHistory);
     // #1033 Part-2b: authoritative engine-selection lock + pending recovery, published by the controller.
     const engineSelectionLocked = useSessionStore(state => state.engineSelectionLocked);
     const pendingResolutionKind = useSessionStore(state => state.pendingResolutionKind);
@@ -213,8 +211,6 @@ export const SessionPage: React.FC = () => {
     // The product the latest take was RECORDED as (see `reviewIsFocusPoints`).
     const reviewedTakeProduct = useSessionStore(state => state.reviewedTakeProduct);
     const isObjectiveSession = Boolean(activeObjectiveBrief);
-    // #10: a page that is on Focus Points loads the meaning model, whichever screen it opened on.
-    const focusMeaningStatus = useFocusMeaningSetup(isObjectiveSession);
     /**
      * #1407 — which points-setup flow is open, if any.
      *
@@ -640,6 +636,21 @@ export const SessionPage: React.FC = () => {
     const reviewIsFocusPoints = reviewedTakeProduct !== null
         ? reviewedTakeProduct === 'focus_points'
         : (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // #10: a page that is on Focus Points loads the meaning model, whichever screen it opened on. That includes the review of
+    // a Focus Points take, whose `Retry` starts the next one.
+    const focusPointsOnScreen = isObjectiveSession || (showAnalyticsPrompt && reviewIsFocusPoints);
+    const focusMeaningStatus = useFocusMeaningSetup(focusPointsOnScreen);
+    // `idle` is presented only on a device whose speech model already answered `ready`.
+    useMeaningFilesForLater(!focusPointsOnScreen && ['ready', 'idle'].includes(privateModelStatus ?? ''));
+    // PO 2026-12-24: no Focus Points take starts until both models are ready. With no speech model on this device the press
+    // stays available while the meaning model loads, because that press is what downloads the speech model; the take then
+    // starts once both are ready (`useSessionLifecycle`). Never while recording: this control is Stop then.
+    const focusBlock = useFocusStartBlock(focusPointsOnScreen);
+    const focusHoldsStart = !isListening && focusBlock !== null
+        && !(focusBlock === 'preparing' && isPrivateModelCold(privateModelStatus));
+    // While the speech model is itself loading or failed, the mic card keeps saying that; the points panel shows this one.
+    const focusStartNotice = focusHoldsStart && focusBlock && !isPrivateModelBlockingStart(mode, privateModelStatus)
+        ? FOCUS_START_COPY[focusBlock] : null;
     // The brief the REVIEW is bound to. An Open Mic take has none, whatever the next take's choice is. A Focus Points
     // take uses its saved snapshot; until the controller publishes it the take still owns the active brief (a queued
     // choice cannot apply while the take holds its lock). Without a recorded product only the saved snapshot counts.
@@ -752,9 +763,7 @@ export const SessionPage: React.FC = () => {
     const objectivePointCount = activeObjectiveBrief?.points?.length ?? 0;
     const sessionSubtitle = isObjectiveSession
         ? `Focus Points · ${objectivePointCount} point${objectivePointCount === 1 ? '' : 's'}`
-        : beforeProgress.kind === 'move'
-            ? `Session ${completedSessions + 1} · vs ${beforeProgress.referenceDateLabel}`
-            : `Session ${completedSessions + 1}`;
+        : `Session ${completedSessions + 1}`;
 
     // Status resolution logic
     const getBaseStatus = (): SttStatus => {
@@ -1048,6 +1057,8 @@ export const SessionPage: React.FC = () => {
                     reviewPace={reviewPace}
                     reviewTotals={reviewTotals}
                     reviewPauses={reviewPauses}
+                    improvementTake={savedTakeInput.saveConfirmed && reviewSessionId && authUserId && !signedOutByUser
+                        ? { sessionId: reviewSessionId, ownerId: authUserId } : null}
                     isListening={isListening}
                     sttStatus={sttStatus}
                     elapsedTime={elapsedTime}
@@ -1068,7 +1079,9 @@ export const SessionPage: React.FC = () => {
                     onDownloadModel={() => {
                         void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private'));
                     }}
-                    isButtonDisabled={isButtonDisabled || leftTakeStillSaving}
+                    isButtonDisabled={isButtonDisabled || leftTakeStillSaving || focusHoldsStart}
+                    focusStartHeld={focusHoldsStart}
+                    focusStartNotice={focusStartNotice}
                     fillerData={metrics.fillerData}
                     wpm={metrics.wpm}
                     practiceLoopReview={(
@@ -1150,7 +1163,6 @@ export const SessionPage: React.FC = () => {
                         void queryClient.resetQueries({ queryKey: ['session', reviewSessionId] });
                     }}
                     onSeeAllSessions={() => navigate('/progress')}
-                    beforeProgress={beforeProgress}
                     interimTranscript={interimTranscript}
                     isFinalizing={isTranscriptFinalizing && !leftTakeStillSaving}
                     startBlockedNotice={leftTakeNotice}
@@ -1236,7 +1248,8 @@ export const SessionPage: React.FC = () => {
             {!restoreId && !trialEnded && <MobileActionBar
                 isListening={isListening}
                 starting={startupWaiting}
-                isButtonDisabled={isButtonDisabled || leftTakeStillSaving}
+                // After a review this bar starts Open Mic, which never waits for the meaning model.
+                isButtonDisabled={isButtonDisabled || leftTakeStillSaving || (isObjectiveSession && focusHoldsStart)}
                 modelLoadingProgress={visibleModelLoadingProgress}
                 onStartStop={() => {
                     // Confidence check pilot (flag default OFF, session-only): the mobile bar starts takes without the
@@ -1251,7 +1264,7 @@ export const SessionPage: React.FC = () => {
                 mode={mode}
                 privateModelStatus={privateModelStatus}
                 onDownloadModel={() => { void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private')); }}
-                blockedReason={leftTakeNotice ?? mobileStartBlockedReason}
+                blockedReason={leftTakeNotice ?? mobileStartBlockedReason ?? (isObjectiveSession ? focusStartNotice?.reason : null)}
             />}
 
         </main>

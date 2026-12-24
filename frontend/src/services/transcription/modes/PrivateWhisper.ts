@@ -36,7 +36,7 @@ import { sanitizeTranscriptText } from '../transcriptSanitizer';
 import { createCaptureReceipt, type CaptureReceipt } from '../captureReceipt';
 import { hasModelComparisonAuthorization } from '../modelComparisonAuthorization';
 import { recordFinalizeRate, toFinalizeEngineKey } from '../finalizeRateStore';
-import { detectRepetitionRisk } from '../../../utils/repetitionRisk';
+import { detectRepetitionRisk, trailingNumericLoop } from '../../../utils/repetitionRisk';
 import { createPrivateSTT, EngineType } from '../engines';
 import { IPrivateSTT } from '../../../contracts/IPrivateSTT';
 import type { PrivateSTTInitOptions } from '../../../contracts/IPrivateSTT';
@@ -335,9 +335,6 @@ const HALLUCINATION_BLOCKLIST: readonly RegExp[] = [
 const NON_SPEECH_MARKER_PATTERN =
   /(?:^|\s)(?:\*[^*]{1,40}\*|\[[^\]]{1,40}\]|\((?:music|laughter|laughing|applause|inaudible|silence|noise|coughing|speaking in foreign language)[^)]*\))/i;
 
-const TRAILING_NUMERIC_JUNK_PATTERN =
-  /(?:^|[\s.?!,])(?:\d+(?:\.\d+)?)(?:\s*,\s*\d+(?:\.\d+)?){1,}\s*[.!?]?\s*$/;
-
 const PRIVATE_DISPLAY_FILLERS = new Set([
   'um',
   'umm',
@@ -396,15 +393,6 @@ function hasUnsafePrivateCandidateMarker(text: string): boolean {
   return NON_SPEECH_MARKER_PATTERN.test(text);
 }
 
-function hasUnsupportedNumericTail(text: string): boolean {
-  return TRAILING_NUMERIC_JUNK_PATTERN.test(text);
-}
-
-/** The words before a numeric loop ("pilot the board with 1,2,3,3,3" -> "pilot the board with"). */
-function stripUnsupportedNumericTail(text: string): string {
-  return text.replace(TRAILING_NUMERIC_JUNK_PATTERN, '').trim();
-}
-
 function sanitizePrivateTranscriptCandidate(text: string): string {
   return sanitizeTranscriptText(text);
 }
@@ -416,7 +404,6 @@ function isPurePrivateHallucinationTranscript(text: string): boolean {
 function isUnsafePrivateTranscriptCandidate(text: string): boolean {
   return (
     hasUnsafePrivateCandidateMarker(text) ||
-    hasUnsupportedNumericTail(text) ||
     isKnownHallucinationTranscript(text)
   );
 }
@@ -536,7 +523,8 @@ function canEmitFirstPartial(
   energy: { rms: number },
   hasVisibleProvisional: boolean,
 ): boolean {
-  if (isUnsafePrivateTranscriptCandidate(text)) return false;
+  // A repeated number may be a decoder loop: hold the preview back, the audio still decides (see processAudio).
+  if (isUnsafePrivateTranscriptCandidate(text) || trailingNumericLoop(text)) return false;
 
   const words = getTranscriptWords(text);
   if (words.length === 0) return false;
@@ -582,7 +570,7 @@ export function shouldPreferVisibleProvisional(provisional: string, finalCandida
   const provisionalText = provisional.trim();
   const finalText = finalCandidate.trim();
   if (!provisionalText || !finalText) return false;
-  if (isUnsafePrivateTranscriptCandidate(provisionalText)) return false;
+  if (isUnsafePrivateTranscriptCandidate(provisionalText) || trailingNumericLoop(provisionalText)) return false;
   if (isUnsafePrivateTranscriptCandidate(finalText)) return true;
 
   const provisionalWords = getTranscriptWords(provisionalText);
@@ -806,10 +794,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    */
   private wordSafeCarrySamples: number = 0;
   /**
-   * #2174: the retry buffer holds a carry-led live piece whose decode ended in a numeric loop ("with 1,2,3,3,3"). It is
-   * decoded once more at the front of the next piece. Cleared with the retry buffer.
+   * #2174: the numbers a live piece's decode ended in when it looked like a decoder loop ("with 1,2,3,3,3,3"), while that
+   * piece waits in the retry buffer to be decoded once more at the front of the next one. Null otherwise.
    */
-  private retryingUnsafeCarryDecode: boolean = false;
+  private numericLoopRetry: readonly string[] | null = null;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -961,7 +949,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     if (!partial || !this.onTranscriptUpdate) return;
     // After Stop, do not paint stale live partials over the finalizing state.
     if (this.isStopping) return;
-    if (isUnsafePrivateTranscriptCandidate(partial)) {
+    if (isUnsafePrivateTranscriptCandidate(partial) || trailingNumericLoop(partial)) {
       pushPrivateTimeline('first_transcript_provisional_partial_rejected', {
         serviceId: this.serviceId,
         runId: this.instanceId,
@@ -1525,7 +1513,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // A live decode led by a carry holds words already spoken. The live silence and tiny-fragment gates judged them as
       // part of a voiced piece on the uncut path, so they don't drop them here; the hallucination guard still applies.
       const liveCarrySamples = !force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
-      const retriesUnsafeCarryDecode = !force && this.retryingUnsafeCarryDecode && this.retryAudioBuffer !== null;
+      const firstDecodeLoop = !force && this.retryAudioBuffer !== null ? this.numericLoopRetry : null;
       const carrySamples = force && !this.retryAudioBuffer && this.currentTranscript.trim() ? this.wordSafeCarrySamples : 0;
       if (carrySamples > 0 && carrySamples <= liveAudio.length) {
         const freshSamples = liveAudio.length - carrySamples;
@@ -2108,43 +2096,48 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && (liveCarrySamples > 0 || retriesUnsafeCarryDecode) && isUnsafePrivateTranscriptCandidate(newText)) {
-        // #2174: a carry-led piece that decodes to a numeric loop ("pilot the board with 1,2,3,3,3") is speech Whisper
-        // misread at the piece's end, not a silence hallucination. Dropping it lost real words (Focus point 3's "one team"
-        // on a slow device), so its audio is decoded once more at the front of the next piece, as a held first transcript
-        // is. If that decode loops too, only the words before the loop are kept. Any other unsafe text is dropped as before.
-        const numericLoopOnly = hasUnsupportedNumericTail(newText)
-          && !hasUnsafePrivateCandidateMarker(newText)
-          && !isKnownHallucinationTranscript(newText);
-        const wordsBeforeLoop = numericLoopOnly && retriesUnsafeCarryDecode ? stripUnsupportedNumericTail(newText) : '';
-        const keepWordsBeforeLoop = wordsBeforeLoop !== '' && !isUnsafePrivateTranscriptCandidate(wordsBeforeLoop);
-        if (numericLoopOnly && !retriesUnsafeCarryDecode) {
-          pushPrivateTimeline('unsafe_word_safe_carry_retry', {
-            serviceId: this.serviceId,
-            runId: this.instanceId,
-            preview: redactTranscript(newText),
-            samples: processedAudio.length,
-          });
-          this.retainSpeechLikeAudioForRetry(processedAudio, energy, 'unsafe_word_safe_carry_numeric_loop');
-          this.retryingUnsafeCarryDecode = this.retryAudioBuffer !== null;
+      if (!force && (liveCarrySamples > 0 || firstDecodeLoop) && isUnsafePrivateTranscriptCandidate(newText)) {
+        pushPrivateTimeline('unsafe_word_safe_carry_drop', {
+          serviceId: this.serviceId,
+          runId: this.instanceId,
+          preview: redactTranscript(newText),
+        });
+        if (firstDecodeLoop) this.clearRetryAudioBuffer();
+        return;
+      }
+
+      // #2174: a live piece that decodes to a repeated number ("pilot the board with 1,2,3,3,3,3") is either speech Whisper
+      // misread at the piece's end or a number the person really repeated ("7, 7, 7, 7"). The text can't tell, so its audio
+      // is decoded once more at the front of the next piece. Two decodes that give the same numbers are speech and are
+      // kept. Two that differ are a decoder loop, and only the words before it are kept. This shapes live text only: the
+      // transcript saved at Stop is decoded from the whole take and keeps its numbers.
+      const loop = !force ? trailingNumericLoop(newText) : null;
+      if (loop && !firstDecodeLoop) {
+        pushPrivateTimeline('unsafe_word_safe_carry_retry', {
+          serviceId: this.serviceId,
+          runId: this.instanceId,
+          preview: redactTranscript(newText),
+          samples: processedAudio.length,
+        });
+        this.retainSpeechLikeAudioForRetry(processedAudio, energy, 'unsafe_word_safe_carry_numeric_loop');
+        if (this.retryAudioBuffer !== null) {
+          this.numericLoopRetry = loop.numbers;
           return;
         }
-        if (!keepWordsBeforeLoop) {
-          pushPrivateTimeline('unsafe_word_safe_carry_drop', {
-            serviceId: this.serviceId,
-            runId: this.instanceId,
-            preview: redactTranscript(newText),
-          });
-          if (retriesUnsafeCarryDecode) this.clearRetryAudioBuffer();
-          return;
-        }
+        // Too quiet to keep for a second decode: nothing contradicts the text, so it stays.
+      }
+      if (loop && firstDecodeLoop && !firstDecodeLoop.every((number, index) => loop.numbers[index] === number)) {
         pushPrivateTimeline('unsafe_word_safe_carry_retry_trimmed', {
           serviceId: this.serviceId,
           runId: this.instanceId,
           preview: redactTranscript(newText),
-          keptPreview: redactTranscript(wordsBeforeLoop),
+          keptPreview: redactTranscript(loop.before),
         });
-        textToEmit = wordsBeforeLoop;
+        if (!loop.before || isUnsafePrivateTranscriptCandidate(loop.before)) {
+          this.clearRetryAudioBuffer();
+          return;
+        }
+        textToEmit = loop.before;
       }
 
       if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
@@ -2468,7 +2461,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
   private clearRetryAudioBuffer(): void {
     this.retryAudioBuffer = null;
-    this.retryingUnsafeCarryDecode = false;
+    this.numericLoopRetry = null;
   }
 
   /** True while this take's cold-start backlog may still reach a live decode (see coldStartBacklog). */

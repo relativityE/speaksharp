@@ -11,6 +11,9 @@ import {
     COUNTED_FILLER_KEYS, PR_A_MARKERS, countedFillerTotal, fillerRateVerdict, markerValueVerdict, runShapeLegendVerdict, savedPauseCount,
     savedRatePerMinute, shownNumber, thisRunPausesVerdict, worstDraft, type MarkerRead,
 } from '../live/helpers/rwtPrAReviewChecks';
+import { COUNT_MAY_BE_ABSENT, COUNTED_FILLERS_COPY, FILLER_NUMBER_COPY, OWN_WORDS_COPY, TRACKED_COUNT_ROW, trackedCountInPage, trackedCountVerdict } from '../live/helpers/rwtTrackedFillerCount';
+import { COUNTED_FILLER_KEYS as APP_COUNTED_FILLER_KEYS } from '../../frontend/src/contracts/fillerCounts';
+import { TRUE_FILLER_WORDS } from '../../frontend/src/config';
 
 // #38 (#2300 COUNTED_FILLER_KEYS): um, uh, ah, you_know.
 const KEYS = ['um', 'uh', 'ah', 'you_know'];
@@ -168,7 +171,7 @@ describe('wiring: J1 writes both rows from one marker read and the saved row, an
     it('one bounded page read after the review marks, then the rows from the saved row', () => {
         const read = spec.indexOf('prAMarkers = await withDeadline(() => page.evaluate((ids) => {');
         expect(read).toBeGreaterThan(spec.indexOf('reviewMarks = await readReviewFillerMarks(page'));
-        expect(spec).toContain("select('filler_counts,transcript,total_words,duration,pause_metrics')");
+        expect(spec).toContain("select('filler_counts,transcript,total_words,duration,pause_metrics,wpm')");
         expect(spec).toContain('const savedCounted = countedFillerTotal(row?.filler_counts ?? null, COACHABLE_KEYS);');
         // #2300's markers through series 54's API: the rate only for a claimable count, pauses = transition + extended per minute.
         expect(spec).toContain('const savedRate = savedCounted !== null && savedCounted > 0 ? savedRatePerMinute(savedCounted, row?.duration) : null;');
@@ -178,5 +181,83 @@ describe('wiring: J1 writes both rows from one marker read and the saved row, an
         expect(spec).toContain("receipt.row('review measures = saved', measures.verdict,");
         expect(spec).toContain("receipt.row('run shape legend = saved fillers', legend.verdict,");
         expect(requiredAutomatedRows('open-mic-first-session')!.product).toEqual(expect.arrayContaining(['review measures = saved', 'run shape legend = saved fillers']));
+    });
+});
+
+// Moved from tests/unit/rwtTrackedFillerCount.test.ts (Dec 24, Vitest execution ceiling of 12 batches of 8): rwtTrackedFillerCount.ts's helper contract runs this file, with the counted-filler review checks.
+describe('rwtTrackedFillerCount.ts (M13): the Open Mic start states the fillers the app counts', () => {
+    /**
+     * A fake start screen: v5's markup (TrackedFillerWordsCard.tsx:26-28 at v5) is one `<p data-testid="tracked-filler-words-count">`;
+     * v6b2's (TrackedFillerWordsCard.tsx:30-37) adds `tracked-own-words` only when the person has own words.
+     */
+    const start = (lines: string[], own: string[] = []) => trackedCountInPage({ querySelectorAll: (sel: string) => (sel === '[data-testid="tracked-filler-words-count"]'
+        ? lines.map((t) => ({ textContent: t })) : sel === '[data-testid="tracked-own-words"]' ? own.map((t) => ({ textContent: t })) : []) } as unknown as Pick<Document, 'querySelectorAll'>);
+    // v5: all thirteen FILLER_WORD_KEYS plus the person's own words (TrackedFillerWordsCard.tsx:15, :19).
+    const v5 = (own: number) => `Tracking ${13 + own} filler words`;
+
+    describe(`M13: ${TRACKED_COUNT_ROW}`, () => {
+        it('names the row; uses the app\'s exported counted set, which is exactly um, uh, ah, you know (Sam\'s ruling)', () => {
+            expect(TRACKED_COUNT_ROW).toBe('J4.a: the Open Mic start states the counted filler words');
+            expect([...APP_COUNTED_FILLER_KEYS]).toEqual(['um', 'uh', 'ah', 'you_know']);
+            expect(COUNT_MAY_BE_ABSENT).toBe(false);
+            expect(FILLER_NUMBER_COPY.exec(v5(0))?.[1]).toBe('13');
+            expect(COUNTED_FILLERS_COPY.exec(v5(0))).toBeNull();
+        });
+        it("FAILs v5's \"Tracking 13 filler words\" on a fresh account (four are counted), and with own words too", () => {
+            expect(trackedCountVerdict(start([v5(0)]), 0)).toMatchObject({ status: 'FAIL', reason: 'overstates_counted_fillers' });
+            expect(trackedCountVerdict(start([v5(2)]), 2).reason).toBe('overstates_counted_fillers');
+        });
+        it('PASSes the ruled fix: the counted number plus own words, or the counted words named', () => {
+            expect(trackedCountVerdict(start(['Counting 4 filler words']), 0)).toMatchObject({ status: 'PASS', reason: 'states_counted_fillers' });
+            expect(trackedCountVerdict(start(['Counting 6 filler words']), 2).status).toBe('PASS');
+            expect(trackedCountVerdict(start(['Counting um, uh, ah and you know']), 0)).toMatchObject({ status: 'PASS', reason: 'names_counted_fillers' });
+        });
+        it.each([
+            ['too few', ['Counting 3 filler words'], 0, 'understates_counted_fillers'],
+            ['a discourse word named as counted', ['Counting 4 filler words: um, uh, like, you know'], 0, 'discourse_named_as_counted'],
+            ['two lines', [v5(0), v5(0)], 0, 'count_twice'],
+        ] as const)('FAILs %s', (_n, lines, own, reason) => {
+            expect(trackedCountVerdict(start([...lines]), own).reason).toBe(reason);
+        });
+        it('HOLDs an unread start or own words, a missing line, and a line with no number and no counted set', () => {
+            expect(trackedCountVerdict(null, 0).reason).toBe('start_unread');
+            expect(trackedCountVerdict(start([v5(0)]), null).reason).toBe('start_unread');
+            expect(trackedCountVerdict(start([]), 0).reason).toBe('count_not_shown');
+            expect(trackedCountVerdict(start(['Edit your filler words']), 0).reason).toBe('count_unread');
+        });
+    });
+
+    /**
+     * v6b2 (Elon, SHA256 5a564bd6…): TrackedFillerWordsCard.tsx read at test time. :18 `COUNTED_WORDS = TRUE_FILLER_WORDS.map((word) =>
+     * word.toLowerCase()).join(', ')`; :30-32 `<p … data-testid="tracked-filler-words-count">Counting {COUNTED_WORDS}</p>`; :33-37 the
+     * own-words line. config.ts TRUE_FILLER_WORDS is the counted set in display form.
+     */
+    describe('M13 on v6b2: the Open Mic start names exactly the counted fillers', () => {
+        const CARD = readFileSync('frontend/src/components/session/TrackedFillerWordsCard.tsx', 'utf8');
+        const V6B2 = `Counting ${TRUE_FILLER_WORDS.map((w) => w.toLowerCase()).join(', ')}`;
+        it('PIN: the card\'s copy and ids; the counted set in display form is the exported counted keys', () => {
+            expect(CARD).toContain("const COUNTED_WORDS = TRUE_FILLER_WORDS.map((word) => word.toLowerCase()).join(', ');");
+            expect(CARD).toMatch(/data-testid="tracked-filler-words-count">\s*Counting \{COUNTED_WORDS\}\s*<\/p>/);
+            expect(CARD).toContain("{ownWords === 1 ? 'Your 1 own word is counted separately' : `Your ${ownWords} own words are counted separately`}");
+            expect(CARD).toContain('data-testid="tracked-own-words"');
+            expect(CARD).not.toMatch(/Tracking \{/);
+            expect(V6B2).toBe('Counting um, uh, ah, you know');
+            expect(TRUE_FILLER_WORDS.map((w) => w.toLowerCase().replace(/ /g, '_'))).toEqual([...APP_COUNTED_FILLER_KEYS]);
+            expect(OWN_WORDS_COPY.exec('Your 1 own word is counted separately')?.[1]).toBe('1');
+            expect(OWN_WORDS_COPY.exec('Your 3 own words are counted separately')?.[1]).toBe('3');
+        });
+        it("PASSes v6b2's start on J4.a's fresh account, and with own words; FAILs v5's on the same account", () => {
+            expect(trackedCountVerdict(start([V6B2]), 0)).toMatchObject({ status: 'PASS', reason: 'names_counted_fillers' });
+            expect(trackedCountVerdict(start([V6B2], ['Your 2 own words are counted separately']), 2).status).toBe('PASS');
+            expect(trackedCountVerdict(start([v5(0)]), 0)).toMatchObject({ status: 'FAIL', reason: 'overstates_counted_fillers' });
+        });
+        it.each([
+            ['a listed set with a word missing', ['Counting um, uh, ah'], [], 0, 'FAIL', 'names_other_fillers'],
+            ['a listed set with an extra word', ['Counting um, uh, ah, you know, er'], [], 0, 'FAIL', 'names_other_fillers'],
+            ['an own-words line that is not the account\'s', [V6B2], ['Your 1 own word is counted separately'], 2, 'FAIL', 'own_words_miscounted'],
+            ['own words the start does not state', [V6B2], [], 2, 'HOLD', 'own_words_unstated'],
+        ] as const)('%s', (_n, lines, own, ownWords, status, reason) => {
+            expect(trackedCountVerdict(start([...lines], [...own]), ownWords)).toMatchObject({ status, reason });
+        });
     });
 });

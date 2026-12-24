@@ -38,14 +38,63 @@ export async function settleMeaningSetup(page: Page, limitMs = MEANING_READY_LIM
     }).then((s) => s as MeaningSetupState, () => 'unread' as const);
 }
 
-export function meaningReadyVerdict(o: { state: MeaningSetupState; readAtMs: number; startedAtMs: number | null }): Judged {
+/**
+ * "Ready, then failed" (Elon, Dec 24: with more than one model thread the meaning worker reports ready, then fails within ~30 ms;
+ * MeaningMatcher.ts worker.onerror turns `ready` into `failed`). A read at the first "ready" cannot see that, so from that read on an
+ * in-page observer latches what the page shows: the set-up card's failure (focus-meaning-failed), and, while recording (the card is
+ * not shown then), the live rail falling back to keywords (focus-points-detection-note[data-engine="keyword"] or
+ * focus-points-detection-fallback), which the page shows only when the meaning check is not ready. Every DOM change is seen, so a
+ * flip between two polls is not missed. Closed booleans only.
+ */
+export type MeaningHold = { readySeen: boolean; failedAfterReady: boolean; keywordAfterReady: boolean; failedNow: boolean };
+/** In-page (self-contained). `reset` starts a new latch (a later Focus visit on the same page). */
+export function armMeaningHoldInPage(reset = false): boolean {
+    const w = globalThis as unknown as Record<string, { st: Omit<MeaningHold, 'failedNow'>; mo: MutationObserver } | undefined>;
+    const held = w['__rwtMeaningHold__'];
+    if (held && !reset) return true;
+    held?.mo.disconnect();
+    const st = { readySeen: false, failedAfterReady: false, keywordAfterReady: false };
+    const has = (sel: string) => document.querySelector(sel) !== null;
+    const look = () => {
+        if (has('[data-testid="focus-meaning-ready"]')) st.readySeen = true;
+        if (!st.readySeen) return;
+        if (has('[data-testid="focus-meaning-failed"]')) st.failedAfterReady = true;
+        if (has('[data-testid="focus-points-detection-note"][data-engine="keyword"]') || has('[data-testid="focus-points-detection-fallback"]')) st.keywordAfterReady = true;
+    };
+    look();
+    const mo = new MutationObserver(look);
+    mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid', 'data-engine'] });
+    w['__rwtMeaningHold__'] = { st, mo };
+    return true;
+}
+/** In-page (self-contained): the latch, read once more now. Null when it was never armed on this document. */
+export function readMeaningHoldInPage(): MeaningHold | null {
+    const held = (globalThis as unknown as Record<string, { st: Omit<MeaningHold, 'failedNow'> } | undefined>)['__rwtMeaningHold__'];
+    if (!held) return null;
+    const failedNow = document.querySelector('[data-testid="focus-meaning-failed"]') !== null;
+    if (failedNow && held.st.readySeen) held.st.failedAfterReady = true;
+    return { ...held.st, failedNow };
+}
+/** Never throws: false / null when the page could not be read. */
+export const armMeaningHold = (page: Pick<Page, 'evaluate'>, reset = false): Promise<boolean> => page.evaluate(armMeaningHoldInPage, reset).catch(() => false);
+export const readMeaningHold = (page: Pick<Page, 'evaluate'>): Promise<MeaningHold | null> => page.evaluate(readMeaningHoldInPage).catch(() => null);
+
+/**
+ * #10, and "ready, then failed": the card said ready before the recording started, AND that held to the decision (the end of the
+ * live window, after the take's own meaning matching ran): no failure and no keyword fallback was shown after the ready. A latch
+ * that could not be read is HOLD, never PASS.
+ */
+export function meaningReadyVerdict(o: { state: MeaningSetupState; readAtMs: number; startedAtMs: number | null; hold: MeaningHold | null }): Judged {
     const say = (verdict: Verdict, reason: string, detail: string): Judged => ({ verdict, reason, detail });
     if (o.state === 'unread') return say('HOLD', 'setup_unread', 'the meaning check\'s state could not be read before the start');
     if (o.startedAtMs === null || o.readAtMs > o.startedAtMs) return say('HOLD', 'order_unproven', 'the state was not read before the recording started');
     if (o.state === 'failed') return say('FAIL', 'setup_failed', 'the meaning check could not be set up, so this take is checked by keywords');
     if (o.state === 'absent') return say('FAIL', 'not_offered', 'Focus Points did not set up the meaning check');
     if (o.state === 'preparing') return say('FAIL', 'not_ready_in_time', 'the meaning check was still loading when the wait for it ended');
-    return say('PASS', 'ready_before_start', 'the page said the meaning check was ready before the recording started');
+    if (o.hold?.failedAfterReady || o.hold?.failedNow) return say('FAIL', 'ready_then_failed', 'the meaning check said ready, then failed before the take was decided');
+    if (o.hold?.keywordAfterReady) return say('FAIL', 'ready_then_fell_back', 'the meaning check said ready, then the take fell back to keywords');
+    if (!o.hold || !o.hold.readySeen) return say('HOLD', 'ready_not_held_unread', 'whether the meaning check stayed ready through the take was not read');
+    return say('PASS', 'ready_before_start', 'the page said the meaning check was ready before the recording started, and it stayed ready through the take');
 }
 
 export interface ParaphraseObservation {

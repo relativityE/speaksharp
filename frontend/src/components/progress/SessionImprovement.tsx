@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { loadSessionImprovement, SESSION_IMPROVEMENT_WINDOW } from '@/services/progress/sessionImprovement';
-import { SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
+import {
+    SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementPercentLabel, sessionImprovementReason, sessionImprovementWindowDetail,
+} from '@/services/progress/sessionImprovementCopy';
 
 const labels = { filler: 'Detected fillers', pace: 'Pace', pause: 'Pauses' } as const;
 const format = (n: number) => n.toFixed(1);
@@ -22,7 +24,7 @@ export function SessionImprovement({ sessionId, ownerId, history, historyPending
             <h3 className="text-sm font-semibold text-foreground">Session improvement</h3>
             {result?.status === 'comparison' ? <>
                 <p className="text-lg font-semibold text-foreground">
-                    {result.percent > 0 ? '+' : ''}{format(result.percent)}% <span className="text-sm font-normal">{SESSION_IMPROVEMENT_COMPARISON_LABEL}</span>
+                    <span data-testid="session-improvement-value">{sessionImprovementPercentLabel(result)}</span> <span className="text-sm font-normal">{SESSION_IMPROVEMENT_COMPARISON_LABEL}</span>
                 </p>
                 <details className="text-xs text-foreground/80">
                     <summary>How this was measured</summary>
@@ -32,15 +34,15 @@ export function SessionImprovement({ sessionId, ownerId, history, historyPending
                     ))}</dl>
                 </details>
             </> : result?.status === 'partial' ? <>
-                <p className="text-sm text-foreground/80">Overall three-signal delivery comparison unavailable.</p>
+                <p className="text-sm text-foreground/80" data-testid="session-improvement-reason">{sessionImprovementReason(result)}</p>
                 <p className="text-xs text-foreground/80">Separate trends, averaged over the same comparable takes. Each measure is out of 100.</p>
                 <dl className="text-sm text-foreground/80">{result.trends.map(trend => (
                     <div key={trend.metric}><dt className="inline">{labels[trend.metric]}: </dt><dd className="inline">{format(trend.before)} → {format(trend.after)}</dd></div>
                 ))}</dl>
-            </> : <p className="text-sm text-foreground/80">{
-                result?.status === 'baseline' && history === 'baseline' ? 'Baseline established'
-                    : history === 'restarted' ? 'Comparison restarted for this recording setup.'
-                    : historyPending || query.isPending ? 'Checking comparable takes…' : 'Not enough comparable delivery evidence yet.'
+            </> : <p className="text-sm text-foreground/80" data-testid="session-improvement-reason">{
+                history === 'restarted' ? 'Comparison restarted for this recording setup.'
+                    : query.isError ? 'Session improvement couldn’t load. Refresh to try again.'
+                    : sessionImprovementReason(result)
             }</p>}
         </div>
     );

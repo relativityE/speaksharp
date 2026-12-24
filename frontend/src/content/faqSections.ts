@@ -103,7 +103,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'progress-focus',
                 question: 'What does the Progress focus change?',
                 answer: [
-                    'Focus changes which cards and trends you see. It doesn’t change your goals. Speak Clearly, the default, shows your pace, pauses per minute, fillers per minute and Session improvement. Track Progress shows how much you practise. Custom lets you pick the cards and trends yourself.',
+                    'Focus changes which cards and trends you see. It doesn’t change your goals. Speak Clearly, the default, shows your pace, pauses per minute, fillers per minute and Session improvement. Track Progress shows how much you practice. Custom lets you pick the cards and trends yourself.',
                     'Your choice is saved for your account on this browser, and “Reset to default” in the focus menu returns to Speak Clearly.',
                 ],
             },

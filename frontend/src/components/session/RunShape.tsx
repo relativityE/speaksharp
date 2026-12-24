@@ -43,10 +43,12 @@ export interface RunShapeProps {
      * `MobileActionBar` already shows this exact notice, and a second copy would be a duplicate.
      */
     blockedReason?: string | null;
+    /** What `blockedReason` is about, when it is not the last session finishing (the default). */
+    blockedLabel?: string;
 }
 
 export const RunShape: React.FC<RunShapeProps> = ({
-    durationSeconds, amplitudes, fillerBars, fillerCount = fillerBars?.length ?? null, onStart, showFillerLegend = true, disabled = false, blockedReason = null,
+    durationSeconds, amplitudes, fillerBars, fillerCount = fillerBars?.length ?? null, onStart, showFillerLegend = true, disabled = false, blockedReason = null, blockedLabel,
 }) => {
     const showBlockedReason = disabled && !!blockedReason;
     const visibleFillerBars = showFillerLegend && fillerCount !== null && fillerCount > 0
@@ -61,7 +63,7 @@ export const RunShape: React.FC<RunShapeProps> = ({
             onClick={onStart}
             disabled={disabled}
             data-testid="run-shape-mic"
-            aria-label={disabled ? 'Start recording — unavailable while your last session finishes' : 'Start recording'}
+            aria-label={!disabled ? 'Start recording' : blockedLabel ? `Start recording — unavailable: ${blockedLabel}` : 'Start recording — unavailable while your last session finishes'}
             aria-describedby={showBlockedReason ? 'run-shape-blocked-reason' : undefined}
             aria-pressed={false}
             className="grid h-[42px] w-[42px] shrink-0 place-items-center rounded-full bg-signature disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signature focus-visible:ring-offset-2"

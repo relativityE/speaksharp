@@ -5,7 +5,7 @@
  *    exactly two PO-named rows are non-gating (their HOLD reports, never blocks; a FAIL still gates).
  *  - Inventory "received" is proven by qualification stages bound to the recording journey, not claimed.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -18,6 +18,12 @@ import {
 import { coachingReviewRecord, REVIEW_ONLY_RUBRIC, writeCoachingReview } from '../live/helpers/rwtCoachingJudge';
 import { exchangeTimeline } from '../live/helpers/rwtCoachingCollector';
 import { QUALIFICATION_STAGES } from '../../frontend/src/services/telemetry/completenessGate';
+import { type Page } from '@playwright/test';
+import { COLD_SWITCH_ROW, COLD_SWITCH_ROW_ID, FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY, J1_END_BRIEF_WRITE_ALLOWED, MEANING_CACHE_NAME, SPEECH_V2_CACHE_NAME, runtimeRedownloadIsEvidenceOnly, BRIEF_WRITE_TABLES, READY_HOLD_READS, briefWriteVerdict, cacheMarkerOf, judgeColdSwitch, pinnedModelCaches, readOwnedBriefRows, readFocusInPage, readModelCachesInPage, runColdSwitch, seenAcross, signedInAs, type CacheMarker, type CacheRead, type FocusRead, type OwnedBriefRows, type PinnedCaches, type StoredFile } from '../live/helpers/rwtColdSwitch';
+import { type HttpCacheMode, type ModelRequestCoverage, type ModelTransfer } from '../live/helpers/modelReuseWitness';
+import { MEANING_MODEL_CACHE, meaningModelResponsePins } from '../../frontend/src/services/objective/meaning/meaningAssetPins';
+import { CANDIDATES } from '../../frontend/src/services/transcription/candidateRegistry';
+import sttConfig from '../../frontend/src/config/private-stt.config.json';
 
 const SUITE = 'open-mic-first-session';
 const SHA = 'b'.repeat(40);
@@ -413,12 +419,16 @@ describe('product-row inventory: a receipt missing any product outcome can never
             'live/helpers/rwtJ3Strengthen.ts',
             // #14 (#2302): the focus_points_decided row is named in its own helper.
             'live/helpers/rwtFocusDecidedEvent.ts',
+            // PO human test 24 Dec: the download-bar row (J3 here, J1.a in the J1 spec) is named in its own helper.
+            'live/helpers/rwtDownloadBar.ts',
             // J1.a (Sam on run 45014809858): the new account's 30-day trial row is named in its own helper.
             'live/helpers/rwtTrialGrant.ts',
             // J1.b D2 (PO 2026-12-20): the retention-succession row is named in its own helper.
             'live/helpers/rwtRetentionSuccession.ts',
             // Nightly audit Dec 23: J1.a's script-retention and review-vs-saved rows are named in their own helpers.
-            'live/helpers/rwtScriptRetention.ts', 'live/helpers/rwtJ1aReviewChecks.ts'].map(src).join('\n');
+            'live/helpers/rwtScriptRetention.ts', 'live/helpers/rwtJ1aReviewChecks.ts',
+            // F9 (PO human test 24 Dec): J1's Open Mic → Focus Points row is named in its own helper.
+            'live/helpers/rwtColdSwitch.ts'].map(src).join('\n');
         for (const s of SUITES) for (const step of requiredAutomatedRows(s.suite)!.product) {
             expect({ step, written: writers.includes(`'${step}'`) }).toEqual({ step, written: true });
         }
@@ -543,4 +553,657 @@ describe('human-review evidence: the kept copies finalize like the originals, an
             try { expect([k.result, existsSync(k.out)]).toEqual([{ kept: false, reason: 'not-the-same-take' }, false]); } finally { rmSync(k.root, { recursive: true, force: true }); }
         });
     }
+});
+
+// Moved from tests/unit/rwtColdSwitch.test.ts (Dec 24, Vitest execution ceiling of 12 batches of 8): rwtColdSwitch.ts's helper contract runs this file, whose product-row inventory names its row.
+// F9 (PO human test 24 Dec): Open Mic first, then Products → Focus Points for the first time, must download no model again.
+// The pins the marker is read against, the in-page Cache Storage read, the verdict on today's build (FAIL) and on the fixed build
+// (PASS), the in-flight and runtime rules, every HOLD, and the live step's order.
+describe('rwtColdSwitch.ts (F9): Open Mic then Focus Points downloads no model again', () => {
+    const ORIGIN = 'https://app.example';
+    const source = (path: string) => readFileSync(new URL(`../../frontend/src/${path}`, import.meta.url), 'utf8');
+
+    describe('the pins the Cache Storage marker is read against', () => {
+        const pins = pinnedModelCaches(`${ORIGIN}/session?x=1`);
+        it('meaning: the product cache and every pinned request URL, exactly as the app fetches and stores them', () => {
+            expect(MEANING_CACHE_NAME).toBe(MEANING_MODEL_CACHE);
+            expect(pins.meaning.cacheName).toBe(MEANING_MODEL_CACHE);
+            expect(pins.meaning.files).toEqual(meaningModelResponsePins(ORIGIN).map((p) => ({ url: p.url, bytes: p.bytes, sha256: p.sha256 })));
+            expect(pins.meaning.files.some((f) => f.url.endsWith('/onnx/model_quantized.onnx'))).toBe(true);
+        });
+        it('speech: the cache and URLs the built-in v2 loader reads (ModelManager.cacheIdentity), each with its shipped pin', () => {
+            const candidate = CANDIDATES[sttConfig.candidate as keyof typeof CANDIDATES];
+            expect(candidate.engine).toBe('transformers-js');
+            expect('modelPackage' in candidate && candidate.modelPackage).toBeFalsy();
+            const manager = source('services/transcription/ModelManager.ts');
+            expect(manager).toContain(`TRANSFORMERS_CACHE = '${SPEECH_V2_CACHE_NAME}'`);
+            expect(manager).toContain("if (engineType === 'transformers-js' && !candidate?.modelPackage) {");
+            expect(manager).toContain('urls: requiredFiles.map(file => new URL(`/models/${modelPath}/${file}`, window.location.origin).href) };');
+            const files = candidate.execution.cacheFiles!;
+            expect(pins.speech).not.toBeNull();
+            expect(pins.speech!.cacheName).toBe('transformers-cache');
+            expect(pins.speech!.files.map((f) => f.url)).toEqual(files.map((f) => `${ORIGIN}/models/${candidate.execution.localModelId}/${f}`));
+            for (const f of pins.speech!.files) { expect(f.bytes).toBeGreaterThan(0); expect(f.sha256).toMatch(/^[0-9a-f]{64}$/); }
+            expect(pins.speech!.files.some((f) => f.url.endsWith('/onnx/encoder_model_quantized.onnx'))).toBe(true);
+        });
+    });
+
+    /** A Cache Storage the in-page read runs against: named caches of url → body, an opaque entry if asked. */
+    function fakeCaches(store: Record<string, Record<string, Uint8Array | 'opaque'>>) {
+        const opened: string[] = [];
+        return {
+            opened,
+            caches: {
+                has: async (name: string) => name in store,
+                open: async (name: string) => {
+                    opened.push(name);
+                    store[name] ??= {};
+                    const entries = store[name];
+                    return {
+                        keys: async () => Object.keys(entries).map((url) => ({ url })),
+                        match: async (url: string) => {
+                            const body = entries[url];
+                            if (!body) return undefined;
+                            if (body === 'opaque') return { type: 'opaque', arrayBuffer: async () => new ArrayBuffer(0) };
+                            return { type: 'default', arrayBuffer: async () => body.slice().buffer };
+                        },
+                    };
+                },
+            },
+        };
+    }
+    const g = globalThis as Record<string, unknown>;
+    afterEach(() => { delete g.caches; delete g.isSecureContext; delete g.document; delete g.MutationObserver; delete g.__rwtMeaningHold__; });
+
+    describe('reading Cache Storage in the page', () => {
+        const a = new TextEncoder().encode('alpha');
+        const spec = [{ family: 'meaning' as const, cacheName: 'm', urls: ['u1', 'u2', 'u3'], hash: true }, { family: 'speech' as const, cacheName: 's', urls: ['s1'], hash: false }];
+        it('measures each pinned entry (size, SHA-256), marks missing and opaque ones, and never creates a cache it was not given', async () => {
+            const fake = fakeCaches({ m: { u1: a, u3: 'opaque', other: a } });
+            g.caches = fake.caches;
+            const read = await readModelCachesInPage(spec);
+            expect(read).toEqual({ available: true, caches: [
+                { family: 'meaning', cacheName: 'm', exists: true, keyCount: 3, files: [
+                    { present: true, opaque: false, bytes: 5, sha256: createHash('sha256').update(a).digest('hex') }, { present: false }, { present: true, opaque: true, bytes: null, sha256: null }] },
+                { family: 'speech', cacheName: 's', exists: false, keyCount: 0, files: [{ present: false }] }] });
+            expect(fake.opened).toEqual(['m']);
+        });
+        it.each([
+            ['no Cache Storage in the page', () => undefined, 'no-cache-storage'],
+            ['an insecure page', () => { g.caches = fakeCaches({}).caches; g.isSecureContext = false; }, 'not-secure'],
+            ['a read that throws', () => { g.caches = { has: async () => { throw new Error('x'); } }; }, 'read-failed'],
+        ])('reports %s as unavailable, never as empty', async (_name, arrange, reason) => {
+            arrange();
+            expect(await readModelCachesInPage(spec)).toEqual({ available: false, reason });
+        });
+    });
+
+    const PINS: PinnedCaches = {
+        speech: { family: 'speech', cacheName: 'transformers-cache', files: [{ url: 's1', bytes: 5, sha256: 'aa' }, { url: 's2', bytes: null, sha256: null }] },
+        meaning: { family: 'meaning', cacheName: MEANING_CACHE_NAME, files: [{ url: 'm1', bytes: 5, sha256: 'bb' }, { url: 'm2', bytes: 3, sha256: 'cc' }] },
+    };
+    const stored = (bytes: number, sha256: string) => ({ present: true as const, opaque: false, bytes, sha256 });
+    const readOf = (speech: StoredFile[], meaning: StoredFile[]): CacheRead => ({ available: true, caches: [
+        { family: 'speech', cacheName: 'transformers-cache', exists: true, keyCount: speech.length, files: speech },
+        { family: 'meaning', cacheName: MEANING_CACHE_NAME, exists: true, keyCount: meaning.length, files: meaning }] });
+    const ALL_STORED = readOf([stored(5, 'aa'), stored(9, 'zz')], [stored(5, 'bb'), stored(3, 'cc')]);
+
+    describe('what the Cache Storage read proves', () => {
+        it('complete only when every pinned file of a family is stored with its pinned size and digest', () => {
+            expect(cacheMarkerOf(PINS, ALL_STORED)).toMatchObject({ complete: { speech: true, meaning: true }, hold: [],
+                evidence: { speech: { pinned: 2, present: 2, verified: 2 }, meaning: { pinned: 2, present: 2, verified: 2 } } });
+        });
+        it.each([
+            ['a pinned meaning file missing (the fetch did not finish)', readOf([stored(5, 'aa'), stored(1, 'x')], [stored(5, 'bb'), { present: false }]), { speech: true, meaning: false }, []],
+            ['a stored file of the wrong size', readOf([stored(4, 'aa'), stored(1, 'x')], [stored(5, 'bb'), stored(3, 'cc')]), { speech: false, meaning: true }, ['speech-cache-entry-not-verified']],
+            ['a stored file whose digest differs', readOf([stored(5, 'aa'), stored(1, 'x')], [stored(5, 'bb'), stored(3, 'dd')]), { speech: true, meaning: false }, ['meaning-cache-entry-not-verified']],
+            ['an opaque entry (its bytes cannot be read)', readOf([stored(5, 'aa'), stored(1, 'x')], [stored(5, 'bb'), { present: true, opaque: true, bytes: null, sha256: null }]), { speech: true, meaning: false }, ['meaning-cache-entry-opaque']],
+            ['no cache at all', { available: true, caches: [] } as CacheRead, { speech: false, meaning: false }, ['speech-cache-unread', 'meaning-cache-unread']],
+            ['Cache Storage unavailable', { available: false, reason: 'no-cache-storage' } as CacheRead, { speech: false, meaning: false }, ['cache-storage-no-cache-storage']],
+        ])('not complete on %s', (_name, read, complete, hold) => {
+            expect(cacheMarkerOf(PINS, read)).toMatchObject({ complete, hold });
+        });
+        it('a speech loader whose cache cannot be named is held, never guessed', () => {
+            expect(cacheMarkerOf({ ...PINS, speech: null }, ALL_STORED)).toMatchObject({ complete: { speech: false, meaning: true }, hold: ['speech-cache-identity-unknown'] });
+        });
+    });
+
+    const MB = 40_000_000;
+    const t = (family: ModelTransfer['family'], extra: Partial<ModelTransfer> = {}): ModelTransfer =>
+        ({ family, phase: 'first', weights: true, status: 200, bytes: MB, finished: true, ...extra });
+    const COMPLETE: CacheMarker = cacheMarkerOf(PINS, ALL_STORED);
+    const MEANING_MISSING: CacheMarker = cacheMarkerOf(PINS, readOf([stored(5, 'aa'), stored(1, 'x')], [{ present: false }, { present: false }]));
+    const READY: FocusRead = { dialog: false, sessionPage: true, meaningReady: true, meaningFailed: false, micStartEnabled: true, micDownloadShown: false, modelStatus: 'ready',
+        meaningCopy: null, meaningPct: null };
+    /** The card while the model starts after 100% (bars patch: meaningProgressCopy), Start held. */
+    const STARTING: FocusRead = { ...READY, meaningReady: false, micStartEnabled: false, meaningCopy: 'starting-loaded', meaningPct: 100 };
+    const RUNTIME = t('runtime', { weights: false, bytes: 9_000_000 });
+    /** Ready that held: READY_HOLD_READS consecutive reads of the wait (about 2 s). */
+    const HELD_READY: FocusRead[] = Array.from({ length: READY_HOLD_READS }, () => READY);
+    /** Today's build (v5 + guard v3, no Open Mic fetch): only speech arrives in Open Mic; the first Focus visit downloads meaning. */
+    const TODAY = [t('speech'), RUNTIME, t('meaning', { phase: 'reuse', bytes: 87_246_587, from: 'worker' }), t('meaning', { phase: 'reuse', weights: false, bytes: 8_700_000, from: 'worker' })];
+    /** The fixed build: the page fetches every meaning file into the cache once speech is ready; Focus reads both from the cache. */
+    const FIXED = [t('speech'), RUNTIME, t('meaning', { bytes: 87_246_587, from: 'page' }), t('meaning', { weights: false, bytes: 8_700_000, from: 'page' })];
+    /** J1's witness turns the HTTP cache off itself (the nightly browser launches with it off): ruling 1's evidence-only case. */
+    const CACHE_OFF: HttpCacheMode = { disabled: true, by: 'witness' };
+    const CACHE_ON: HttpCacheMode = { disabled: false, by: 'none' };
+    /** Ruling 2: the account before "Head to session" (J1's earlier takes, no Focus set) and after it (one project, its brief and point). */
+    const ROWS_BEFORE: OwnedBriefRows = { projects: [], briefs: [], points: [], takes: ['take-a', 'take-b'] };
+    const ROWS_AFTER: OwnedBriefRows = { projects: ['p1'], briefs: [{ id: 'b1', project_id: 'p1' }], points: [{ id: 'pt1', brief_id: 'b1' }], takes: ['take-a', 'take-b'] };
+    const BRIEF_OK = briefWriteVerdict(ROWS_BEFORE, ROWS_AFTER);
+    const judge = (transfers: ModelTransfer[], extra: Partial<Parameters<typeof judgeColdSwitch>[0]> = {}) =>
+        judgeColdSwitch({ transfers, faults: [], marker: COMPLETE, focus: READY, briefWritten: true, httpCache: CACHE_OFF, briefWrite: BRIEF_OK, ...extra });
+
+    describe('judging Open Mic → Focus Points', () => {
+        it('the rules: runtime follows the recorded HTTP cache (Sam ruling 1); the brief write is allowed (ruling 2); the copy rule pending', () => {
+            expect([CACHE_OFF, { disabled: true, by: 'launch' }, CACHE_ON, { disabled: null, by: 'unread' }, null, undefined].map((c) => runtimeRedownloadIsEvidenceOnly(c as never)))
+                .toEqual([true, true, false, false, false, false]);
+            expect(J1_END_BRIEF_WRITE_ALLOWED).toBe(true);
+            expect(FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY).toBe(true);
+            expect([COLD_SWITCH_ROW, COLD_SWITCH_ROW_ID]).toEqual(['Open Mic then Focus Points downloads no model again', 'open-mic-then-focus-no-download']);
+        });
+        it('negative control, today\'s build: the first Focus Points visit downloads the meaning files: FAIL meaning-not-fetched-with-speech', () => {
+            const r = judge(TODAY, { marker: MEANING_MISSING });
+            expect(r.verdict).toBe('FAIL');
+            expect(r.codes[0]).toBe('meaning-not-fetched-with-speech');
+            expect(r.codes).toEqual(expect.arrayContaining(['meaning-first-load-not-witnessed', 'prefetch_unfinished']));
+            expect(r.evidence.meaning).toEqual({ before: { requests: 0, networkBytes: 0 }, inFlightAtSwitch: { requests: 0, bytesAfter: 0 },
+                after: { newRequests: 2, networkBytes: 95_946_587, answeredFromCache: 0 } });
+        });
+        it('the fixed build: both verified in the cache before the switch, no model bytes after it, Focus ready: PASS', () => {
+            const r = judge(FIXED);
+            expect(r).toMatchObject({ verdict: 'PASS', codes: [], evidence: { speechSideObserved: true, runtimeAgainRequests: 0,
+                meaning: { before: { requests: 2, networkBytes: 95_946_587 }, after: { newRequests: 0, networkBytes: 0 } }, cacheComplete: { speech: true, meaning: true } } });
+        });
+        it('a request already in flight at the switch and still running after it is not a new request', () => {
+            const late = t('meaning', { weights: false, bytes: 8_700_000, finished: true, acrossSwitch: { bytes: 6_000_000, again: false } });
+            const r = judge([...FIXED.slice(0, 3), late]);
+            expect(r.verdict).toBe('PASS');
+            expect(r.evidence.meaning.inFlightAtSwitch).toEqual({ requests: 1, bytesAfter: 6_000_000 });
+            expect(r.evidence.meaning.after.newRequests).toBe(0);
+            // Still unfinished in the cache at the switch: the marker holds it, it is never a failure.
+            expect(judge([...FIXED.slice(0, 3), late], { marker: MEANING_MISSING })).toMatchObject({ verdict: 'HOLD', codes: ['prefetch_unfinished'] });
+        });
+        it('ruling 1: a repeated runtime download is evidence only when the HTTP cache was recorded off; with it on it FAILs; not known HOLDs', () => {
+            const again = [...FIXED, t('runtime', { phase: 'reuse', weights: false, again: true, bytes: 9_000_000 })];
+            expect(judge(again)).toMatchObject({ verdict: 'PASS', codes: [], evidence: { runtimeAgainRequests: 1, runtimeAgainBytes: 9_000_000, runtimeRule: 'evidence-only', httpCache: 'witness' } });
+            expect(judge(again, { httpCache: { disabled: true, by: 'launch' } })).toMatchObject({ verdict: 'PASS', evidence: { runtimeRule: 'evidence-only', httpCache: 'launch' } });
+            expect(judge(again, { httpCache: CACHE_ON })).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'], evidence: { runtimeRule: 'gating', httpCache: 'none' } });
+            for (const unknown of [{ disabled: null, by: 'unread' } as const, null, undefined]) {
+                expect(judge(again, { httpCache: unknown })).toMatchObject({ verdict: 'HOLD', codes: ['runtime-again-cache-mode-unread'], evidence: { runtimeRule: 'cache-mode-unread', httpCache: 'unread' } });
+            }
+            // F9 cache (Sam, Dec 24): the page target's ACK alone covers the page's own requests, never a worker's. A worker's repeat
+            // (or one whose requester is unknown) stays gating: HOLD cache-mode-unread, never downgraded to evidence.
+            const PAGE_ONLY: HttpCacheMode = { disabled: null, by: 'page-only' };
+            for (const from of ['worker', undefined] as const) {
+                const workerAgain = [...FIXED, t('runtime', { phase: 'reuse', weights: false, again: true, bytes: 9_000_000, from })];
+                expect(judge(workerAgain, { httpCache: PAGE_ONLY })).toMatchObject({ verdict: 'HOLD', codes: ['runtime-again-cache-mode-unread'], evidence: { runtimeRule: 'cache-mode-unread', httpCache: 'page-only' } });
+                expect(runtimeRedownloadIsEvidenceOnly(PAGE_ONLY, from)).toBe(false);
+            }
+            const pageAgain = [...FIXED, t('runtime', { phase: 'reuse', weights: false, again: true, bytes: 9_000_000, from: 'page' })];
+            expect(judge(pageAgain, { httpCache: PAGE_ONLY })).toMatchObject({ verdict: 'PASS', evidence: { runtimeRule: 'evidence-only', runtimeAgainRequests: 1 } });
+            // One page repeat and one worker repeat: the worker's is not covered.
+            expect(judge([...pageAgain, t('runtime', { phase: 'reuse', weights: false, again: true, bytes: 9_000_000, from: 'worker' })], { httpCache: PAGE_ONLY }).verdict).toBe('HOLD');
+            // A runtime file first needed after the switch, and a cache answer, are not repeats under any rule.
+            for (const later of [{ again: false }, { again: true, bytes: 0 }]) expect(judge([...FIXED, t('runtime', { phase: 'reuse', weights: false, ...later })], { httpCache: CACHE_ON }).verdict).toBe('PASS');
+        });
+        it('ruling 1: a pinned speech or meaning file that arrives over the network twice FAILs even before the switch, whatever the cache', () => {
+            for (const family of ['speech', 'meaning'] as const) {
+                for (const httpCache of [CACHE_OFF, CACHE_ON]) {
+                    const twice = [...FIXED, t(family, { again: true })];
+                    expect(judge(twice, { httpCache })).toMatchObject({ verdict: 'FAIL', codes: [`${family}-model-downloaded-again`] });
+                }
+                // Asked again and answered by the server's "use your copy" (304) or with no bytes is not a second download.
+                expect(judge([...FIXED, t(family, { again: true, status: 304, bytes: 300 })]).verdict).toBe('PASS');
+                expect(judge([...FIXED, t(family, { again: true, bytes: 0 })]).verdict).toBe('PASS');
+            }
+        });
+        it('ruling 1: an unknown model file FAILs whenever it is asked for, before the switch or from the cache after it', () => {
+            expect(judge([...FIXED, t('other')])).toMatchObject({ verdict: 'FAIL', codes: ['unknown-model-requested'] });
+            expect(judge([...FIXED, t('other', { phase: 'reuse', bytes: 0 })])).toMatchObject({ verdict: 'FAIL', codes: ['unknown-model-requested'] });
+            expect(judge([...FIXED, t('off-site')])).toMatchObject({ verdict: 'FAIL', codes: ['off-site-model-requested'] });
+        });
+        it.each([
+            ['speech bytes after the switch', [...FIXED, t('speech', { phase: 'reuse', weights: false, bytes: 300 })], {}, 'speech-model-downloaded-again'],
+            ['a meaning file fetched before and again after the switch', [...FIXED, t('meaning', { phase: 'reuse', bytes: 5 })], {}, 'meaning-model-downloaded-again'],
+            ['a new model request that failed or never finished (it was still asked for)', [...FIXED, t('meaning', { phase: 'reuse', bytes: 0, finished: false })], {}, 'meaning-model-downloaded-again'],
+            ['the Focus page offering the speech download again', FIXED, { focus: { ...READY, micDownloadShown: true, micStartEnabled: false } }, 'speech-download-offered-again'],
+            ['the page asking for the speech model again', FIXED, { focus: { ...READY, modelStatus: 'download-required' } }, 'speech-download-offered-again'],
+            ['an unknown model file after the switch', [...FIXED, t('other', { phase: 'reuse', bytes: 10 })], {}, 'unknown-model-requested'],
+            ['a model file from another site', [...FIXED, t('off-site', { bytes: 0, finished: false })], {}, 'off-site-model-requested'],
+        ])('FAIL on %s', (_name, transfers, extra, code) => {
+            const r = judge(transfers as ModelTransfer[], extra as never);
+            expect(r.verdict).toBe('FAIL');
+            expect(r.codes).toContain(code);
+        });
+        it('a 304 or a cache answer after the switch is reuse, not a new download', () => {
+            const r = judge([...FIXED, t('speech', { phase: 'reuse', status: 304, bytes: 210 }), t('meaning', { phase: 'reuse', bytes: 0 })]);
+            expect(r).toMatchObject({ verdict: 'PASS', evidence: { speech: { after: { newRequests: 0, answeredFromCache: 1 } }, meaning: { after: { answeredFromCache: 1 } } } });
+        });
+        it.each([
+            ['no cold first speech load witnessed (a warm start)', [t('speech', { bytes: 0 }), ...FIXED.slice(1)], {}, ['speech-first-load-not-witnessed']],
+            ['the meaning model never requested (feature off)', [t('speech'), RUNTIME], {}, ['meaning-never-requested']],
+            ['only small meaning files seen, never its weights', [t('speech'), t('meaning', { weights: false, bytes: 2_000 })], {}, ['meaning-first-load-not-witnessed']],
+            ['the cache not complete before the switch', FIXED, { marker: MEANING_MISSING }, ['prefetch_unfinished']],
+            ['Focus not ready within the bound', FIXED, { focus: { ...READY, meaningReady: false } }, ['focus-not-ready-within-bound']],
+            ['Start still off at the bound', FIXED, { focus: { ...READY, micStartEnabled: false } }, ['focus-not-ready-within-bound']],
+            ['the meaning model failing on Focus (Start held)', FIXED, { focus: { ...READY, meaningReady: false, meaningFailed: true, micStartEnabled: false } }, ['focus-meaning-failed']],
+            ['no brief write, so the speech side is never seen', FIXED, { briefWritten: false, focus: { ...READY, dialog: true, sessionPage: false } }, ['speech-side-not-observed']],
+            ['the brief pressed but the session page not reached', FIXED, { focus: { ...READY, dialog: true, sessionPage: false } }, ['focus-session-not-reached']],
+            ['Focus Points never reached', FIXED, { focus: { ...READY, sessionPage: false } }, ['focus-not-reached']],
+            ['the Focus page unread', FIXED, { focus: null }, ['focus-unread']],
+            ['Cache Storage unreadable', FIXED, { marker: cacheMarkerOf(PINS, { available: false, reason: 'read-failed' }) }, ['prefetch_unfinished', 'cache-storage-read-failed']],
+            ['a fault of the watch', FIXED, { faults: ['record-not-live'] }, ['record-not-live']],
+        ])('HOLD, never PASS, on %s', (_name, transfers, extra, codes) => {
+            expect(judge(transfers as ModelTransfer[], extra as never)).toMatchObject({ verdict: 'HOLD', codes });
+        });
+        it('the receipt row carries the same facts flat (counts, codes, booleans), nothing nested and no URL', () => {
+            const { rowEvidence } = judge(TODAY, { marker: MEANING_MISSING });
+            expect(Object.values(rowEvidence).every((v) => v === null || ['string', 'number', 'boolean'].includes(typeof v))).toBe(true);
+            expect(rowEvidence).toMatchObject({ codes: expect.stringContaining('meaning-not-fetched-with-speech'), leg: 'J1.a', id: 'open-mic-then-focus-no-download',
+                'meaning.after.newRequests': 2, 'meaning.before.requests': 0, 'cacheComplete.meaning': false, 'cache.meaning.present': 0, 'focus.meaningReady': true, runtimeRule: 'evidence-only' });
+            expect(JSON.stringify(rowEvidence)).not.toMatch(/https?:|\/models\//);
+            expect(judge(FIXED, { focus: null }).rowEvidence.focus).toBeNull();
+        });
+        it('Start held while the card says Starting, then ready: PASS; Start on while the card still prepares the model: FAIL', () => {
+            expect(judge(FIXED, { focusSeen: seenAcross([STARTING, { ...STARTING, meaningCopy: 'loading', meaningPct: 40 }, ...HELD_READY]) }).verdict).toBe('PASS');
+            const early = { ...STARTING, micStartEnabled: true };
+            expect(judge(FIXED, { focusSeen: seenAcross([early, ...HELD_READY]) })).toMatchObject({ verdict: 'FAIL', codes: ['focus-start-before-meaning-ready'],
+                evidence: { focusSeen: { startBeforeMeaningReady: true } } });
+            // A build with the meaning feature off shows no card: held as before (meaning never requested), never failed here.
+            const off = { ...READY, meaningReady: false };
+            expect(judge([t('speech'), RUNTIME], { focus: off, focusSeen: seenAcross([off]) })).toMatchObject({ verdict: 'HOLD', codes: ['meaning-never-requested', 'focus-not-ready-within-bound'] });
+        });
+        it('"Downloading" on the card with no meaning byte after the switch is evidence only under FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY, and FAILs when that is false', () => {
+            const said = seenAcross([{ ...STARTING, meaningCopy: 'downloading', meaningPct: 14 }, { ...STARTING, meaningCopy: 'starting-downloaded' }, ...HELD_READY]);
+            expect(judge(FIXED, { focusSeen: said })).toMatchObject({ verdict: 'PASS', codes: [],
+                evidence: { copyRule: 'evidence-only', focusSeen: { copies: 'downloading,starting-downloaded', downloadingCopyFromCache: true } } });
+            expect(judge(FIXED, { focusSeen: said, copyEvidenceOnly: false })).toMatchObject({ verdict: 'FAIL', codes: ['focus-says-downloading-from-cache'], evidence: { copyRule: 'gating' } });
+            // "Loading" from the cache is the truthful word; "Downloading" while meaning bytes really arrive is not this case.
+            expect(judge(FIXED, { focusSeen: seenAcross([STARTING, ...HELD_READY]), copyEvidenceOnly: false }).verdict).toBe('PASS');
+            expect(judge(TODAY, { marker: MEANING_MISSING, focusSeen: said, copyEvidenceOnly: false }).codes).not.toContain('focus-says-downloading-from-cache');
+        });
+        it('"ready, then failed": ready must hold READY_HOLD_READS reads with no failure after it, or the switch is not proven ready', () => {
+            expect(judge(FIXED, { focusSeen: seenAcross(HELD_READY), meaningHold: { readySeen: true, failedAfterReady: false, keywordAfterReady: false, failedNow: false } }))
+                .toMatchObject({ verdict: 'PASS', evidence: { meaningHold: 'held', focusSeen: { readyStreak: READY_HOLD_READS } } });
+            // The first read said ready and the wait stopped there: not held.
+            expect(judge(FIXED, { focusSeen: seenAcross([READY]) })).toMatchObject({ verdict: 'HOLD', codes: ['focus-ready-not-held'] });
+            // Ready, a failed read, ready again: the failure counts.
+            const failed: FocusRead = { ...READY, meaningReady: false, meaningFailed: true, micStartEnabled: false };
+            expect(judge(FIXED, { focusSeen: seenAcross([READY, failed, ...HELD_READY]) })).toMatchObject({ verdict: 'HOLD', codes: ['focus-meaning-failed-after-ready'] });
+            // A flip between two polls, caught only by the in-page latch.
+            expect(judge(FIXED, { focusSeen: seenAcross(HELD_READY), meaningHold: { readySeen: true, failedAfterReady: true, keywordAfterReady: false, failedNow: false } }))
+                .toMatchObject({ verdict: 'HOLD', codes: ['focus-meaning-failed-after-ready'], evidence: { meaningHold: 'failed-after-ready' } });
+            expect(judge(FIXED, { focusSeen: seenAcross(HELD_READY), meaningHold: null })).toMatchObject({ verdict: 'HOLD', codes: ['focus-ready-hold-unread'] });
+            // Start on while the card shows the failure: "Focus Points can't start without it" (PO: no use until both are available).
+            expect(judge(FIXED, { focusSeen: seenAcross([READY, { ...failed, micStartEnabled: true }]) })).toMatchObject({ verdict: 'FAIL', codes: ['focus-start-with-meaning-failed', 'focus-meaning-failed-after-ready'] });
+        });
+        it('a failure is never hidden by a hold', () => {
+            expect(judge(TODAY, { marker: MEANING_MISSING, faults: ['another-page-open'], focus: null }).verdict).toBe('FAIL');
+        });
+    });
+
+    /** What a witness on a real switch reports it covered: Playwright's model requests, and the record's from the page and from workers. */
+    const COVERAGE: ModelRequestCoverage = { playwright: { first: 9, reuse: 0 }, recorded: { first: 9, reuse: 0 }, recordedFromPage: { first: 3, reuse: 0 },
+        recordedFromWorkers: { first: 6, reuse: 0 }, playwrightWorkerFiles: { first: 6, reuse: 0 }, workersAttached: 2 };
+    /** A page for the live step: Cache Storage and the DOM are set as each page task runs; every action is recorded in order. */
+    function fakeJourney({ signedIn = true, today = false, briefAllowed = true, preparingReads = 0, httpCache = { disabled: true, by: 'witness' } as HttpCacheMode,
+        extra = [] as ModelTransfer[], written = ROWS_AFTER as OwnedBriefRows | null,
+        /** "Ready, then failed": the session page read on which the card flips from ready to failed for one commit, then back. */
+        failOnRead = -1,
+        /** The witness's request coverage (requestCounts); null: a witness without it. */
+        coverage = COVERAGE as ModelRequestCoverage | null } = {}) {
+        let pressed = false;
+        const ownedBriefRows = async () => (pressed ? written : ROWS_BEFORE);
+        // The page's MutationObserver: each page task's DOM change (dom() below) is delivered to every observer, as the browser does.
+        const observers: Array<() => void> = [];
+        g.MutationObserver = class { constructor(cb: () => void) { observers.push(cb); } observe() {} disconnect() { observers.splice(0); } };
+        const order: string[] = [];
+        const pins = pinnedModelCaches(ORIGIN);
+        const bodies: Record<string, Record<string, Uint8Array>> = {};
+        const fill = (cache: PinnedCaches['meaning'], on: boolean) => {
+            bodies[cache.cacheName] ??= {};
+            // Stand-in bodies: the read is judged against pins made from them, so only presence and agreement are tested here.
+            if (on) for (const f of cache.files) bodies[cache.cacheName][f.url] = new TextEncoder().encode(f.url);
+        };
+        fill(pins.speech!, true);
+        fill(pins.meaning, !today);
+        let route = signedIn ? '/session' : '/';
+        let focusShown = false;
+        const transfers: ModelTransfer[] = today ? [t('speech'), RUNTIME, ...extra] : [...FIXED, ...extra];
+        let reuse = false;
+        let sessionReads = 0;
+        const dom = () => {
+            // The first `preparingReads` reads of the session page: the card still prepares the model while Start is already on.
+            const onSession = route === '/session' && briefAllowed && focusShown;
+            const read = onSession ? sessionReads++ : -1;
+            const preparing = onSession && read < preparingReads;
+            const failing = onSession && read === failOnRead;
+            const shown = new Set(focusShown ? (route === '/session' && briefAllowed ? ['focus-points-rail', 'mic-start', preparing ? 'focus-meaning-progress' : 'focus-meaning-ready'] : ['objective-setup-dialog']) : []);
+            if (failing) {
+                // The worker fails ~30 ms after ready: the failed card shows for one commit, between two polls, then ready again.
+                const flip = new Set([...shown].filter((id) => id !== 'focus-meaning-ready').concat('focus-meaning-failed'));
+                const real = shown;
+                g.document = { querySelector: (sel: string) => (flip.has(/data-testid="([^"]+)"/.exec(sel)?.[1] ?? '') ? {} : null), documentElement: { getAttribute: () => 'ready' } };
+                observers.forEach((cb) => cb());
+                shown.clear(); real.forEach((id) => shown.add(id));
+            }
+            g.document = {
+                querySelector: (sel: string) => { const id = /data-testid="([^"]+)"/.exec(sel)?.[1] ?? ''; return shown.has(id) ? { getClientRects: () => [1], disabled: false, getAttribute: () => null, textContent: 'Loaded 100%. Starting meaning-based detection…' } : null; },
+                documentElement: { getAttribute: () => 'ready' },
+            };
+            observers.forEach((cb) => cb());
+        };
+        const page = {
+            url: () => `${ORIGIN}${route}`,
+            goto: async (path: string) => { order.push(`goto ${path}`); route = path; },
+            waitForURL: async () => { route = '/session'; },
+            waitForTimeout: async () => undefined,
+            evaluate: async (fn: (arg?: unknown) => unknown, arg?: unknown) => {
+                if ((fn as unknown) === readModelCachesInPage) { order.push('read cache'); g.caches = fakeCaches(bodies as never).caches; }
+                dom();
+                return fn(arg);
+            },
+            getByTestId: (id: string) => ({
+                waitFor: async () => { if (!focusShown) throw new Error('not shown'); },
+                selectOption: async () => undefined, fill: async () => undefined,
+                click: async () => { order.push(`press ${id}`); if (id === 'objective-setup-submit') pressed = true; },
+            }),
+        };
+        const witness = {
+            startReuse: () => { order.push('switch'); reuse = true; },
+            switched: (_p: string, ready: boolean) => { order.push(`switched ${ready}`); },
+            snapshot: () => transfers,
+            observed: async () => { order.push('observed'); return { transfers, switches: [], faults: [] }; },
+            httpCache: async () => { order.push('cache mode'); return httpCache; },
+            ...(coverage ? { requestCounts: () => coverage } : {}),
+            stop: async () => { order.push('stop'); },
+        };
+        const openFocus = async () => {
+            order.push('Products → Focus Points');
+            focusShown = true;
+            if (today && reuse) transfers.push(t('meaning', { phase: 'reuse', bytes: 87_246_587 }));
+        };
+        // The marker's pins: the stand-in bodies' own sizes and digests, so presence is what decides.
+        const asPinned = (cache: PinnedCaches['meaning']) => ({ ...cache, files: cache.files.map((f) => { const b = new TextEncoder().encode(f.url); return { url: f.url, bytes: b.byteLength, sha256: createHash('sha256').update(b).digest('hex') }; }) });
+        const markerPins: PinnedCaches = { speech: asPinned(pins.speech!), meaning: asPinned(pins.meaning) };
+        return { page: page as unknown as Page, witness: witness as never, order, openFocus, markerPins, ownedBriefRows };
+    }
+
+    describe('the live step at the end of J1', () => {
+        it('signs back in when J1.d left the page signed out, reads the cache, then switches, presses Head to session, and judges once', async () => {
+            const j = fakeJourney({ signedIn: false });
+            let signedIn = false;
+            const r = await runColdSwitch(j.page, j.witness, { signedIn: async () => signedIn, signInOnShownForm: async () => { j.order.push('sign in'); signedIn = true; },
+                openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows });
+            expect(j.order).toEqual(['goto /auth/signin', 'sign in', 'read cache', 'switch', 'Products → Focus Points', 'press objective-setup-submit', 'switched true', 'observed', 'cache mode', 'stop']);
+            expect(r).toMatchObject({ verdict: 'PASS', codes: [] });
+        });
+        it('negative control on today\'s build: the meaning cache is empty before the switch and Focus downloads it: FAIL, without waiting out the bound', async () => {
+            const j = fakeJourney({ today: true });
+            const started = Date.now();
+            const r = await runColdSwitch(j.page, j.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows });
+            expect(r.verdict).toBe('FAIL');
+            expect(r.codes).toEqual(expect.arrayContaining(['meaning-not-fetched-with-speech', 'prefetch_unfinished']));
+            expect(r.evidence.cache.meaning).toMatchObject({ present: 0 });
+            expect(Date.now() - started).toBeLessThan(5_000);
+        });
+        it('reads Focus on every poll of the wait: Start on while the card says Starting FAILs even when the last read is ready', async () => {
+            // Read 0 is the latch's own page task on arrival (it reads no Focus state); the wait's first read is read 1.
+            const j = fakeJourney({ preparingReads: 2 });
+            const r = await runColdSwitch(j.page, j.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows });
+            expect(r).toMatchObject({ verdict: 'FAIL', codes: ['focus-start-before-meaning-ready'], evidence: { focus: { meaningReady: true }, focusSeen: { copies: 'starting-loaded' } } });
+        });
+        it('ruling 1, live: the runtime rule follows the cache mode the witness recorded (off: evidence; on: FAIL)', async () => {
+            const runtimeAgain = [t('runtime', { phase: 'reuse', weights: false, again: true, bytes: 9_000_000 })];
+            const run = async (httpCache: HttpCacheMode) => {
+                const j = fakeJourney({ httpCache, extra: runtimeAgain });
+                return runColdSwitch(j.page, j.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows });
+            };
+            expect(await run({ disabled: true, by: 'witness' })).toMatchObject({ verdict: 'PASS', evidence: { runtimeRule: 'evidence-only', runtimeAgainRequests: 1 } });
+            expect(await run({ disabled: false, by: 'none' })).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'] });
+        });
+        it('ruling 2, live: reads the account\'s own rows before the press and after the session page; exactly one project and brief PASS', async () => {
+            const j = fakeJourney();
+            const r = await runColdSwitch(j.page, j.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins,
+                ownedBriefRows: j.ownedBriefRows, sleep: async () => undefined });
+            expect(r).toMatchObject({ verdict: 'PASS', evidence: { brief: { status: 'ok', projects: 1, briefs: 1, points: 1, takes: 0 } } });
+            expect(r.rowEvidence).toMatchObject({ 'brief.status': 'ok', 'brief.projects': 1, 'brief.briefs': 1 });
+            // A second project (a double press, or a retry) FAILs; rows that never show, or a read with no reader, HOLD.
+            const two = { ...ROWS_AFTER, projects: ['p1', 'p2'], briefs: [{ id: 'b1', project_id: 'p1' }, { id: 'b2', project_id: 'p2' }] };
+            const j2 = fakeJourney({ written: two });
+            expect(await runColdSwitch(j2.page, j2.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j2.openFocus, pins: () => j2.markerPins,
+                ownedBriefRows: j2.ownedBriefRows, sleep: async () => undefined })).toMatchObject({ verdict: 'FAIL', codes: ['brief-write-not-exactly-one'] });
+            const j3 = fakeJourney({ written: null });
+            expect(await runColdSwitch(j3.page, j3.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j3.openFocus, pins: () => j3.markerPins,
+                ownedBriefRows: j3.ownedBriefRows, sleep: async () => undefined })).toMatchObject({ verdict: 'HOLD', codes: ['brief-write-unread'] });
+            // No reader for the account's rows: nothing is pressed (F9 owner: no write without an owned before-snapshot).
+            const j4 = fakeJourney();
+            expect(await runColdSwitch(j4.page, j4.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j4.openFocus, pins: () => j4.markerPins }))
+                .toMatchObject({ verdict: 'HOLD', codes: ['brief-before-unread', 'speech-side-not-observed'] });
+            expect(j4.order).not.toContain('press objective-setup-submit');
+        });
+        it('F9 owner: the run-owned account is checked again right before "Head to session"; another or unknown owner never presses (HOLD)', async () => {
+            // Signed back in, but the page then holds another account (or the read fails): no write, no read of rows after.
+            for (const ownerNow of [async () => false, async () => { throw new Error('storage gone'); }]) {
+                const j = fakeJourney({ signedIn: false });
+                let calls = 0;
+                const signedIn = async () => { calls += 1; if (calls === 1) return false; return ownerNow(); };
+                const r = await runColdSwitch(j.page, j.witness, { signedIn, signInOnShownForm: async () => { j.order.push('sign in'); },
+                    openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows });
+                expect(j.order).not.toContain('press objective-setup-submit');
+                expect(r).toMatchObject({ verdict: 'HOLD' });
+                expect(r.codes).toEqual(expect.arrayContaining(['owner-not-confirmed-before-write', 'speech-side-not-observed']));
+                expect(calls).toBe(2);
+            }
+            // The owner confirmed and the before-snapshot read: it presses (PASS).
+            const ok = fakeJourney();
+            expect(await runColdSwitch(ok.page, ok.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: ok.openFocus, pins: () => ok.markerPins,
+                ownedBriefRows: ok.ownedBriefRows })).toMatchObject({ verdict: 'PASS' });
+            expect(ok.order).toContain('press objective-setup-submit');
+            // A before-snapshot that failed is no snapshot: no press.
+            const unread = fakeJourney();
+            const r = await runColdSwitch(unread.page, unread.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: unread.openFocus, pins: () => unread.markerPins,
+                ownedBriefRows: async () => { throw new Error('rls'); } });
+            expect(unread.order).not.toContain('press objective-setup-submit');
+            expect(r.codes).toContain('brief-before-unread');
+        });
+        it('F9 owner, bounded: a brief refused before the press stops at the points dialog at once; a read that never answers is not read (HOLD)', async () => {
+            // Refused (the owner is not confirmed): the page stays on the points dialog, so no read of the wait can ever say ready there.
+            let sleeps = 0;
+            const refused = fakeJourney({ signedIn: false });
+            const r = await runColdSwitch(refused.page, refused.witness, { signedIn: async () => false, signInOnShownForm: async () => undefined,
+                openFocus: refused.openFocus, pins: () => refused.markerPins, ownedBriefRows: refused.ownedBriefRows, boundMs: 2_000, sleep: async () => { sleeps += 1; } });
+            expect(r).toMatchObject({ verdict: 'HOLD' });
+            expect(r.codes).toEqual(expect.arrayContaining(['owner-not-confirmed-before-write', 'speech-side-not-observed']));
+            expect(sleeps).toBe(0);
+            // A read that never answers: the owner check, the rows before the press, the rows after it. Each is bounded and HOLDs.
+            const never = () => new Promise<never>(() => undefined);
+            const nth = <T>(first: T) => { let n = 0; return async () => ((n += 1) === 1 ? first : never()); };
+            const hung = () => new Promise((done) => { setTimeout(() => { done('hung'); }, 3_000); });
+            const run = (reads: { signedIn: () => Promise<boolean>; ownedBriefRows: () => Promise<OwnedBriefRows | null> }) => {
+                const j = fakeJourney();
+                return Promise.race([runColdSwitch(j.page, j.witness, { ...reads, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins, readBoundMs: 50 }), hung()]);
+            };
+            expect(await run({ signedIn: nth(true), ownedBriefRows: async () => ROWS_BEFORE })).toMatchObject({ verdict: 'HOLD', codes: expect.arrayContaining(['owner-not-confirmed-before-write']) });
+            expect(await run({ signedIn: async () => true, ownedBriefRows: never })).toMatchObject({ verdict: 'HOLD', codes: expect.arrayContaining(['brief-before-unread']) });
+            expect(await run({ signedIn: async () => true, ownedBriefRows: nth<OwnedBriefRows | null>(ROWS_BEFORE) })).toMatchObject({ verdict: 'HOLD', codes: ['brief-write-unread'] });
+        });
+        it('0034 1: the owner is read again after the asynchronous before-snapshot, right before the press; changed or unread never presses', async () => {
+            const never = () => new Promise<never>(() => undefined);
+            const run = async (atPress: () => Promise<boolean>) => {
+                const j = fakeJourney();
+                const log: string[] = [];
+                let owner = 0;
+                // Entry and the check before the rows: the run-owned account. The read after the rows: `atPress`.
+                const signedIn = async () => { owner += 1; log.push('owner'); return owner <= 2 ? true : atPress(); };
+                const ownedBriefRows = async () => { log.push('rows'); return j.ownedBriefRows(); };
+                const r = await runColdSwitch(j.page, j.witness, { signedIn, ownedBriefRows, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins,
+                    readBoundMs: 50, sleep: async () => undefined });
+                return { r, log, presses: j.order.filter((o) => o === 'press objective-setup-submit').length };
+            };
+            // Right on the first read, another account (or the read fails) on the second: no press, HOLD.
+            for (const atPress of [async () => false, async () => { throw new Error('storage gone'); }]) {
+                const { r, log, presses } = await run(atPress);
+                expect(presses).toBe(0);
+                expect(log).toEqual(['owner', 'owner', 'rows', 'owner']);
+                expect(r).toMatchObject({ verdict: 'HOLD', codes: expect.arrayContaining(['owner-not-confirmed-before-write', 'speech-side-not-observed']) });
+            }
+            // Unread on the second (it never answers): bounded, no press.
+            const hung = await run(never);
+            expect(hung.presses).toBe(0);
+            expect(hung.r.codes).toContain('owner-not-confirmed-before-write');
+            // Control: the same account on every read presses once, and the recheck comes after the rows and before the press.
+            const ok = await run(async () => true);
+            expect(ok.presses).toBe(1);
+            expect(ok.log.slice(0, 4)).toEqual(['owner', 'owner', 'rows', 'owner']);
+            expect(ok.r).toMatchObject({ verdict: 'PASS', codes: [] });
+        });
+        it('0034 4a: the run-entry owner read is bounded too; one that never answers HOLDs owner-unread-at-entry with no sign-in and no press', async () => {
+            const never = () => new Promise<never>(() => undefined);
+            const hung = () => new Promise((done) => { setTimeout(() => { done('hung'); }, 3_000); });
+            const j = fakeJourney({ signedIn: false });
+            let signIns = 0;
+            const r = await Promise.race([runColdSwitch(j.page, j.witness, { signedIn: never, signInOnShownForm: async () => { signIns += 1; },
+                openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows, readBoundMs: 50 }), hung()]);
+            expect(r).toMatchObject({ verdict: 'HOLD', codes: expect.arrayContaining(['owner-unread-at-entry']) });
+            expect(signIns).toBe(0);
+            expect(j.order).not.toContain('press objective-setup-submit');
+            expect(j.order).not.toContain('goto /auth/signin');
+            // Control: an entry read that answers "signed out" still signs back in and goes on (the first test above, bounded alike).
+            const back = fakeJourney({ signedIn: false });
+            let now = false;
+            expect(await runColdSwitch(back.page, back.witness, { signedIn: async () => now, signInOnShownForm: async () => { now = true; },
+                openFocus: back.openFocus, pins: () => back.markerPins, ownedBriefRows: back.ownedBriefRows, readBoundMs: 50 })).toMatchObject({ verdict: 'PASS' });
+        });
+        it('Sam 4, live: the row carries the witness\'s request coverage by phase, page and worker (flat), and null when the witness has none', async () => {
+            const j = fakeJourney();
+            const r = await runColdSwitch(j.page, j.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows });
+            expect(r).toMatchObject({ verdict: 'PASS', evidence: { coverage: COVERAGE } });
+            expect(r.rowEvidence).toMatchObject({ 'coverage.playwright.first': 9, 'coverage.recordedFromPage.first': 3, 'coverage.recordedFromWorkers.first': 6,
+                'coverage.recordedFromWorkers.reuse': 0, 'coverage.workersAttached': 2 });
+            const none = fakeJourney({ coverage: null });
+            expect((await runColdSwitch(none.page, none.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: none.openFocus, pins: () => none.markerPins,
+                ownedBriefRows: none.ownedBriefRows })).rowEvidence.coverage).toBeNull();
+        });
+        it('"ready, then failed", live: the wait keeps reading past the first ready; a failure between two polls is latched and HOLDs', async () => {
+            const held = fakeJourney();
+            const ok = await runColdSwitch(held.page, held.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: held.openFocus, pins: () => held.markerPins,
+                ownedBriefRows: held.ownedBriefRows });
+            expect(ok).toMatchObject({ verdict: 'PASS', evidence: { meaningHold: 'held' } });
+            expect(ok.evidence.focusSeen!.readyStreak).toBeGreaterThanOrEqual(READY_HOLD_READS);
+            // The card shows ready when the latch arms (read 0), flips to failed for one commit on the wait's first read, then shows ready for every poll.
+            const flip = fakeJourney({ failOnRead: 1 });
+            const r = await runColdSwitch(flip.page, flip.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: flip.openFocus, pins: () => flip.markerPins,
+                ownedBriefRows: flip.ownedBriefRows });
+            expect(r).toMatchObject({ verdict: 'HOLD', codes: ['focus-meaning-failed-after-ready'], evidence: { focus: { meaningReady: true }, meaningHold: 'failed-after-ready' } });
+        });
+        it('without the brief write it stops at the points dialog and holds, never passes', async () => {
+            const j = fakeJourney({ briefAllowed: false });
+            const r = await runColdSwitch(j.page, j.witness, { signedIn: async () => true, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows, briefAllowed: false });
+            expect(j.order).not.toContain('press objective-setup-submit');
+            expect(r).toMatchObject({ verdict: 'HOLD', codes: ['speech-side-not-observed'] });
+        });
+        it('a step that breaks is held, and the watch is still read and stopped', async () => {
+            const j = fakeJourney({ signedIn: false });
+            const r = await runColdSwitch(j.page, j.witness, { signedIn: async () => false, signInOnShownForm: null, openFocus: j.openFocus, pins: () => j.markerPins, ownedBriefRows: j.ownedBriefRows });
+            expect(j.order).toEqual(['switched false', 'observed', 'cache mode', 'stop']);
+            expect(r.verdict).toBe('HOLD');
+            expect(r.codes).toEqual(expect.arrayContaining(['prefetch_unfinished', 'cache-unread']));
+        });
+        it('knows whether the page holds this account\'s session, and never guesses from unreadable storage', async () => {
+            const token = (sub: string) => ({ key: 'sb-x-auth-token', value: JSON.stringify({ access_token: `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`, user: { id: sub } }) });
+            const pageWith = (entries: unknown) => ({ evaluate: async () => { if (entries instanceof Error) throw entries; return entries; } }) as never;
+            expect(await signedInAs(pageWith([token('u-1')]), 'u-1')).toBe(true);
+            expect(await signedInAs(pageWith([token('u-2')]), 'u-1')).toBe(false);
+            expect(await signedInAs(pageWith([]), 'u-1')).toBe(false);
+            expect(await signedInAs(pageWith(new Error('closed')), 'u-1')).toBe(false);
+            expect(await signedInAs(pageWith([token('u-1')]), '')).toBe(false);
+        });
+        it('reads the Focus page in one task', () => {
+            const ids = new Set(['mic-download', 'focus-meaning-ready']);
+            g.document = { querySelector: (sel: string) => (ids.has(/data-testid="([^"]+)"/.exec(sel)?.[1] ?? '') ? { getClientRects: () => [1], disabled: false, getAttribute: () => null } : null),
+                documentElement: { getAttribute: () => 'download-required' } };
+            expect(readFocusInPage()).toEqual({ dialog: false, sessionPage: true, meaningReady: true, meaningFailed: false, micStartEnabled: false, micDownloadShown: true, modelStatus: 'download-required',
+                meaningCopy: null, meaningPct: null });
+        });
+        // The product's words. Base: FocusMeaningOptIn.tsx `{status.fromCache ? 'Loading meaning-based detection…' : 'Downloading meaning-based
+        // detection…'} {status.pct}%`. Focus thread's bars patch (b0a19796): meaningReadiness.ts meaningProgressCopy.
+        it.each([
+            ['Downloading meaning-based detection… 14%', 'downloading', 14],
+            ['Loading meaning-based detection… 60%', 'loading', 60],
+            ['Downloaded 100%. Starting meaning-based detection…', 'starting-downloaded', 100],
+            ['Loaded 100%. Starting meaning-based detection…', 'starting-loaded', 100],
+            ['Something else 3%', 'other', 3],
+        ])('reads the card line "%s" as %s', (text, copy, pct) => {
+            g.document = { querySelector: (sel: string) => {
+                if (sel.includes('[role="progressbar"]')) return { getAttribute: (k: string) => (k === 'aria-valuenow' ? String(pct) : null) };
+                return /data-testid="focus-meaning-progress"/.test(sel) ? { getClientRects: () => [1], textContent: text, getAttribute: () => null } : null;
+            }, documentElement: { getAttribute: () => 'ready' } };
+            expect(readFocusInPage()).toMatchObject({ meaningCopy: copy, meaningPct: pct });
+        });
+        it('the card words it reads are the ones this tree renders (the bars patch b0a19796: meaningProgressCopy)', () => {
+            const card = source('components/session/FocusMeaningOptIn.tsx');
+            const readiness = source('services/objective/meaning/meaningReadiness.ts');
+            expect(readiness).toContain('export function meaningProgressCopy');
+            expect(readiness).toContain("`${fromCache ? 'Loaded' : 'Downloaded'} 100%. Starting meaning-based detection…`");
+            expect(readiness).toContain("`${fromCache ? 'Loading' : 'Downloading'} meaning-based detection… ${pct}%`");
+            expect(card).toContain('{meaningProgressCopy(status)}');
+            expect(card).not.toContain("{status.fromCache ? 'Loading meaning-based detection…' : 'Downloading meaning-based detection…'} {status.pct}%");
+            expect(card).toContain('data-testid="focus-meaning-progress"');
+            expect(card).toContain('data-testid="focus-meaning-preparing"');
+            expect(card).toContain('role="progressbar"');
+        });
+    });
+
+    describe('ruling 2: the one project and brief "Head to session" writes, and the cleanup that removes them', () => {
+        it('good: exactly one new project, one new brief in it, its point, nothing earlier changed, no take', () => {
+            expect(BRIEF_OK).toEqual({ status: 'ok', codes: [], created: { projects: 1, briefs: 1, points: 1, takes: 0 } });
+            // Rows of an earlier Focus set stay; only the new ones count.
+            const earlier: OwnedBriefRows = { projects: ['p0'], briefs: [{ id: 'b0', project_id: 'p0' }], points: [{ id: 'pt0', brief_id: 'b0' }], takes: [] };
+            const later: OwnedBriefRows = { projects: ['p0', 'p1'], briefs: [...earlier.briefs, { id: 'b1', project_id: 'p1' }], points: [...earlier.points, { id: 'pt1', brief_id: 'b1' }], takes: [] };
+            expect(briefWriteVerdict(earlier, later).status).toBe('ok');
+        });
+        it.each([
+            ['nothing written', ROWS_BEFORE, ['brief-write-not-exactly-one', 'brief-write-points-not-in-brief']],
+            ['two projects', { ...ROWS_AFTER, projects: ['p1', 'p2'] }, ['brief-write-not-exactly-one']],
+            ['two briefs', { ...ROWS_AFTER, briefs: [{ id: 'b1', project_id: 'p1' }, { id: 'b2', project_id: 'p1' }] }, ['brief-write-not-exactly-one']],
+            ['a brief outside the new project', { ...ROWS_AFTER, briefs: [{ id: 'b1', project_id: 'p9' }] }, ['brief-write-brief-not-in-project']],
+            ['a point in another brief', { ...ROWS_AFTER, points: [{ id: 'pt1', brief_id: 'b9' }] }, ['brief-write-points-not-in-brief']],
+            ['an earlier take gone', { ...ROWS_AFTER, takes: ['take-a'] }, ['brief-write-changed-earlier-rows']],
+            ['a new take', { ...ROWS_AFTER, takes: ['take-a', 'take-b', 'take-c'] }, ['switch-created-a-take']],
+        ] as const)('FAIL: %s', (_n, after, codes) => {
+            expect(briefWriteVerdict(ROWS_BEFORE, after as OwnedBriefRows)).toMatchObject({ status: 'fail', codes });
+            expect(judge(FIXED, { briefWrite: briefWriteVerdict(ROWS_BEFORE, after as OwnedBriefRows) })).toMatchObject({ verdict: 'FAIL', codes });
+        });
+        it('a read that failed is HOLD, never PASS; with no brief written nothing is read', () => {
+            expect(briefWriteVerdict(null, ROWS_AFTER)).toMatchObject({ status: 'unread', codes: ['brief-write-unread'] });
+            expect(judge(FIXED, { briefWrite: undefined })).toMatchObject({ verdict: 'HOLD', codes: ['brief-write-unread'] });
+            expect(judge(FIXED, { briefWritten: false, briefWrite: undefined, focus: { ...READY, dialog: true, sessionPage: false } }).codes).toEqual(['speech-side-not-observed']);
+        });
+        it('reads only this account\'s rows (user_id = the run\'s uid), ids only, and any failed read is null', async () => {
+            const asked: string[] = [];
+            const table = (rows: unknown, error: unknown = null) => ({ select: (cols: string) => ({ eq: async (col: string, v: string) => { asked.push(`${cols}|${col}=${v}`); return { data: rows, error }; } }) });
+            const data: Record<string, unknown> = { objective_project: [{ id: 'p1' }], objective_brief: [{ id: 'b1', project_id: 'p1' }], objective_brief_point: [{ id: 'pt1', brief_id: 'b1' }], sessions: [{ id: 's1' }] };
+            const admin = { from: (t: string) => table(data[t]) };
+            expect(await readOwnedBriefRows(admin, 'u-1')).toEqual({ projects: ['p1'], briefs: [{ id: 'b1', project_id: 'p1' }], points: [{ id: 'pt1', brief_id: 'b1' }], takes: ['s1'] });
+            expect(asked.sort()).toEqual(['id,brief_id|user_id=u-1', 'id,project_id|user_id=u-1', 'id|user_id=u-1', 'id|user_id=u-1']);
+            expect(await readOwnedBriefRows({ from: (t: string) => table(data[t], t === 'objective_brief' ? { code: '42501' } : null) }, 'u-1')).toBeNull();
+            expect(await readOwnedBriefRows({ from: () => table(null) }, 'u-1')).toBeNull();
+            expect(await readOwnedBriefRows(null, 'u-1')).toBeNull();
+        });
+        it('PIN: every table it writes is read back to zero by user_id at the existing run-owned cleanup (cascade, never pre-deleted)', async () => {
+            const { RESIDUE_CHECKS, PRE_DELETE_TABLES } = await import('../live/helpers/runOwnedCleanup');
+            for (const t of BRIEF_WRITE_TABLES) {
+                expect(RESIDUE_CHECKS.filter((c) => c.table === t)).toEqual([{ table: t, column: 'user_id' }]);
+                expect(PRE_DELETE_TABLES).not.toContain(t);
+            }
+            const cleanup = readFileSync(new URL('../live/helpers/runOwnedCleanup.ts', import.meta.url), 'utf8');
+            expect(cleanup).toContain('for (const { table, column } of RESIDUE_CHECKS) {');
+            expect(cleanup).toContain('requireZeroResidue(count, table);');
+            // J1 cleans up its run-owned account with that cleanup.
+            const j1 = readFileSync(new URL('../live/rwt-open-mic-first-session.live.spec.ts', import.meta.url), 'utf8');
+            expect(j1).toContain('cleanupRunOwnedAccount({ admin: admin as never, capturedUid, createdEmail, runOwnedPrefix: RWT_ACCOUNT_PREFIX })');
+        });
+    });
 });

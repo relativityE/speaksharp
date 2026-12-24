@@ -40,7 +40,7 @@ export const ConfidencePreCard: React.FC<{
     <section data-testid="confidence-pre" aria-label="Practice loop" className="rounded-xl border border-primary/20 bg-background p-4 space-y-2">
         {!loopStarted ? (
             <>
-                <p className="text-sm text-foreground/80">Want to practise this as a loop? Record, read the tip, then repeat it.</p>
+                <p className="text-sm text-foreground/80">Want to practice this as a loop? Record, read the tip, then repeat it.</p>
                 <Button type="button" size="sm" variant="outline" data-testid="confidence-start-loop" onClick={onStartLoop}>Start a practice loop</Button>
             </>
         ) : (

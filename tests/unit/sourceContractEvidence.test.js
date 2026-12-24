@@ -565,9 +565,9 @@ test('practice loop wiring rejects a fix counted from the saved action alone, or
   assert.equal(proof.liveExecution,'NOT RUN');
   assert.equal(proof.checks,4);assert.equal(proof.detectedFaults,4);
   for(const [from,to] of [
-    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'))","await visibleNonEmptyPhrase('Try this next run')"],
-    ["(await visibleNonEmptyPhrase('Coach’s note')) || ","(await visibleNonEmptyPhrase('Try this next run')) || "],
-    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'))","1"],
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('What to improve'))","await visibleNonEmptyPhrase('What to improve')"],
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || ","(await visibleNonEmptyPhrase('What to improve')) || "],
+    ["(await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('What to improve'))","1"],
     ["await visibleNonEmptyPhrase('What went well')","1"],
     ['renderedPhraseCounts: { whatWentWell, whatToImprove }','renderedPhraseCounts: { whatWentWell: 1, whatToImprove: 1 }'],
     ['const failures = practiceLoopJourneyFailures(evidence);','const failures: string[] = [];'],

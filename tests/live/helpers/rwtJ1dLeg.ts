@@ -17,7 +17,13 @@ import { classifyJourneyWrite, digestOf, historyResponseIds, isOwnerHistoryRead,
     loadedReviewSessionId, type MicState, type RecentRowValues, type SavedTakeFacts, type ShownTranscript } from './rwtJ1dJourney';
 import { DELIVERY_KEYS, type DeliveryKey, readSessionRowMarkersInPage } from './rwtDeliveryMarkers';
 import { PR_A_MARKERS } from './rwtPrAReviewChecks';
+import { type CompareObservation, type GoalBarRead, readCompareDialogInPage, readGoalBarInPage, readPracticeSpellingInPage,
+    readRuleMethodInPage, type RuleMethodRead } from './rwtProgressPageChecks';
+import { type AfterRecordingImprovement, expectedSessionImprovement, type ImprovementAdmin, readImprovementScreen,
+    SAVED_IMPROVEMENT } from './rwtSessionImprovementShown';
 import { routeOf, SignOutRecorder } from './rwtSignOutRecorder';
+import { type ControlsPage, exerciseProgressControls, readProgressOverviewInPage } from './rwtProgressOverview';
+import { fillerMapSaved, readRepeatSavedInPage, REPEAT_SIGNAL_TESTIDS, type RepeatObservation, repeatOriginInPage } from './rwtRepeatOrigin';
 
 export interface J1dLegContext {
     page: Page;
@@ -33,6 +39,13 @@ export interface J1dLegContext {
     signInOnShownForm: () => Promise<void>;
     /** Nightly audit Dec 23: each known take's saved values, read before sign-out (readSavedTakeFacts), by take id; null when unread. */
     savedTakes?: Readonly<Record<string, SavedTakeFacts>> | null;
+    /**
+     * Finding 51: J1.b's repeat take C (one of `takeIds`), C's after-recording Session improvement as J1.b read it, and the
+     * service-role client for the app's calculation over C's saved rows. Absent → the row HOLDs.
+     */
+    improvementTakeId?: string | null;
+    afterRecordingImprovement?: AfterRecordingImprovement | null;
+    improvementAdmin?: ImprovementAdmin | null;
 }
 
 /**
@@ -69,6 +82,73 @@ async function recentRowValues(page: Page, takeId: string): Promise<RecentRowVal
         return shown.length === 1 ? shown[0] : null;
     }, takeId).catch(() => null);
     return { markers, duration };
+}
+
+/**
+ * Finding 44: the person taps "How we worked this out" on the rule card (a <details>; no write), then the opened method is read.
+ * Bounded: waits up to 5 s for the card the Recent rows' history produces; no card stays a HOLD.
+ */
+async function ruleMethodAfterTap(page: Page): Promise<RuleMethodRead | null> {
+    try {
+        const card = page.getByTestId('try-this-next');
+        await card.first().waitFor({ state: 'visible', timeout: 5_000 }).catch(() => undefined);
+        if ((await card.count()) === 1) await card.getByTestId('hero-method').click({ timeout: 5_000 }).catch(() => undefined);
+        return await page.evaluate(readRuleMethodInPage, undefined);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Finding 45: tick the two Recent rows' Compare boxes (newest first, so session 1 is the newest), press "Compare Selected (2)",
+ * read the dialog, close it. Client state only (no request, no write). A Compare box or button that is not there is not offered.
+ */
+async function compareRecentRows(page: Page, ids: readonly [string, string]): Promise<CompareObservation> {
+    try {
+        for (const id of ids) {
+            const box = page.getByTestId(`session-history-item-${id}`).getByRole('checkbox');
+            if ((await box.count()) !== 1) return { kind: 'not_offered' };
+            await box.click({ timeout: 5_000 });
+        }
+        const press = page.getByRole('button', { name: 'Compare Selected (2)' });
+        if (!(await press.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false))) return { kind: 'not_offered' };
+        await press.click({ timeout: 5_000 });
+        await page.locator('[aria-label="Session Comparison"]').first().waitFor({ state: 'visible', timeout: 5_000 }).catch(() => undefined);
+        return { kind: 'read', takes: [digestOf(ids[0]), digestOf(ids[1])], read: await page.evaluate(readCompareDialogInPage, undefined) };
+    } catch {
+        return { kind: 'unread' };
+    } finally {
+        await Promise.resolve().then(() => page.keyboard.press('Escape')).catch(() => undefined);
+    }
+}
+
+/** Finding 49: the Goals card, polled (bounded) until its weekly count has loaded ("N / G", not "—"); returns at once when it has. */
+async function goalBar(page: Page, timeoutMs = 10_000): Promise<GoalBarRead | null> {
+    let read: GoalBarRead | null = null;
+    await pollUntil(() => /^\d+ ?\/ ?\d+$/.test(read?.value ?? ''), async (ms) => {
+        read = await page.evaluate(readGoalBarInPage, undefined).catch(() => null);
+        if (!/^\d+ ?\/ ?\d+$/.test(read?.value ?? '')) await page.waitForTimeout(ms);
+    }, timeoutMs);
+    return read;
+}
+
+/**
+ * Nightly audit Dec 24 (M6): one reopened take's repeat block against the owner's saved attempt, read first with the page's own
+ * session (no write). Only a take that has a saved attempt waits (bounded, returns at once) for its block to render; a take with
+ * none is read at once, so a block shown without an attempt still FAILs.
+ */
+async function repeatObservationOf(page: Page, origin: string, anonKey: string | null, takeId: string,
+    savedTakes: Readonly<Record<string, SavedTakeFacts>> | null): Promise<RepeatObservation> {
+    const saved = anonKey ? await page.evaluate(readRepeatSavedInPage, { origin, anon: anonKey, id: takeId, tokenKey: AUTH_TOKEN_KEY.source }).catch(() => null) : null;
+    if (saved && saved !== 'none') await page.getByTestId('repeat-origin').first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
+    const read = await page.evaluate(repeatOriginInPage, REPEAT_SIGNAL_TESTIDS).catch(() => null);
+    const both = saved && saved !== 'none' ? [savedTakes?.[takeId], savedTakes?.[saved.originalId]] : [savedTakes?.[takeId]];
+    const measured = both.some((f) => !f) ? null : {
+        pace: both.every((f) => f!.signals.pace.state === 'measured'),
+        pauses: both.every((f) => f!.signals.pauses.state === 'measured' || f!.signals.pauses.state === 'either_zero'),
+        fillers: both.every((f) => fillerMapSaved(f!.signals.fillers)),
+    };
+    return { read, saved, measured };
 }
 
 /** Bound on waiting for the product's logout call to answer after the sign-out click. */
@@ -174,6 +254,10 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         micAtReturnEntry: null, micOnDeepLink: null, writes: null, finalSignOut: null, recorder: null,
         savedTakes: ctx.savedTakes ? Object.fromEntries(Object.entries(ctx.savedTakes).map(([id, f]) => [digestOf(id), f])) : null,
         shownTranscripts: null, recentRowValues: null,
+        improvementTakeDigest: ctx.improvementTakeId && known.includes(ctx.improvementTakeId) ? digestOf(ctx.improvementTakeId) : null,
+        afterRecordingImprovement: ctx.afterRecordingImprovement ?? null, savedImprovement: null, expectedImprovement: null,
+        ruleMethod: null, compare: null, goalBar: null, practiceSpelling: null,
+        progressOverview: null, progressControls: null, repeatOrigins: null,
     };
     try {
         // Owner and the paired control (before): the signed-in owner reads the exact take.
@@ -262,19 +346,41 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             }
             obs.listedAfterReturn = listed;
             obs.recentRowValues = values;
+            // Elon's UI review Dec 24: what the person reads on this same Progress page (no write, no extra navigation).
+            obs.goalBar = await goalBar(page);
+            obs.ruleMethod = await ruleMethodAfterTap(page);
+            // Finding 50: after the rule card has rendered (its button is the one "Practise" today), one read of the visible page.
+            obs.practiceSpelling = await page.evaluate(readPracticeSpellingInPage, undefined).catch(() => null);
+            const recent = historyIds.slice(0, RECENT_SESSIONS_SHOWN);
+            if (recent.length === 2 && recent.every((id) => listed.includes(digestOf(id)))) obs.compare = await compareRecentRows(page, [recent[0], recent[1]]);
         }
+        // Nightly audit Dec 24 (M7, #19): the overview's header, focus and cards as shown, one page read (no wait); then (#21/#22/
+        // #41) each control pressed once, bounded, ending on the menu's own "Reset to default". Nothing is written to the account.
+        obs.progressOverview = await page.evaluate(readProgressOverviewInPage, undefined).catch(() => null);
+        obs.progressControls = obs.progressOverview ? await exerciseProgressControls(page as unknown as ControlsPage).catch(() => null) : null;
         await countAcquisitions();
         const reopened: Record<string, boolean> = {};
         const transcripts: Record<string, ShownTranscript> = {};
+        const repeats: RepeatObservation[] = [];
         for (const id of known) {
             await page.goto(`/progress/${id}`);
             reopened[digestOf(id)] = (await loadedReviewSessionId(page)) === id;
             // Only a detail that loaded THIS take is read; another take's transcript is never attributed to it.
             if (reopened[digestOf(id)]) transcripts[digestOf(id)] = await shownTranscript(page);
+            // Nightly audit Dec 24 (M6, Sam's ruling): a reopened repeat states its saved target, the original tip and only measured
+            // signals, with no clarity and no "like" counted. Every loaded take is read; only J1.b's repeat renders the block.
+            if (reopened[digestOf(id)]) repeats.push(await repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null));
+            // Finding 51: on C's own loaded detail, its Session improvement (bounded; returns once settled) and the calculation.
+            if (reopened[digestOf(id)] && id === ctx.improvementTakeId) {
+                obs.savedImprovement = await readImprovementScreen(page as never, SAVED_IMPROVEMENT, await pageUid(page), { boundTakeId: id })
+                    .catch(() => null);
+                obs.expectedImprovement = await expectedSessionImprovement(ctx.improvementAdmin ?? null, id, ownerUid);
+            }
             await countAcquisitions();
         }
         obs.reopened = reopened;
         obs.shownTranscripts = transcripts;
+        obs.repeatOrigins = repeats.length === known.length ? repeats : null;
 
         // The paired control (after): the same owner reads the exact take again.
         if (anonKey && requestedId && (await pageUid(page)) === ownerUid) {

@@ -53,6 +53,8 @@ import {
     worseVerdict, closeTabReleaseVerdict, MID_TAKE_CAP_MS, midTakeReached, liveDraftInPage, enabledCaptureControlInPage,
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
+import { type InterruptedItemRead, interruptedItemInPage, interruptedShownVerdict } from './helpers/rwtInterruptedShown';
+import { type HomeResumeRead, homeResumeInPage, homeResumeVerdict } from './helpers/rwtHomeResume';
 import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displacedFenceVerdict, sameBrowserRefusedVerdict } from './helpers/rwtTwoPlaces';
 import {
     ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, LAPSE_MARGIN_MS, OCCUPIED_COPY, SLOT_DEADLINE_MS, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
@@ -64,6 +66,7 @@ import {
     otherWindowKeepsChoiceVerdict, signOutLanded,
 } from './helpers/rwtOneInstance';
 import { reopenSavedTake } from './helpers/rwtAdverseJourney';
+import { clarityDetailInPage, legacyClarityDetailVerdict } from './helpers/rwtLegacyClarityDetail';
 import { reviewReopenVerdict, savedTranscriptDigest } from './helpers/rwtAdverseRecovery';
 import {
     type CardRowRead, type SavedRow, type StatRead, reviewCardRowsInPage, reviewShownValuesVerdict, savedRowForTake, savedStatCardsInPage, savedStatsShownVerdict,
@@ -284,7 +287,7 @@ function countStorageWrites(page: Page, storage: { writes: number }): void {
  * render its list, so nothing is judged from an empty page.
  */
 async function readHistory(page: Page, leftId: string, replacementId: string | null): Promise<{
-    abandoned: ClosedTabRecoveryFacts['history']; replacement: ClosedTabReplacementHistory | null;
+    abandoned: ClosedTabRecoveryFacts['history']; replacement: ClosedTabReplacementHistory | null; shown: InterruptedItemRead | null;
 } | null> {
     const nav = page.getByTestId('nav-analytics-link').first();
     if (!(await nav.click({ timeout: 20_000 }).then(() => true, () => false))) return null;
@@ -311,7 +314,9 @@ async function readHistory(page: Page, leftId: string, replacementId: string | n
         replacement = { distinct: leftId !== replacementId, visible, completed: await completed.count(),
             interrupted: await page.getByTestId(`interrupted-take-item-${replacementId}`).count() };
     }
-    return { abandoned: { interruptedItems, otherInterruptedItems, savedItems, itemControls }, replacement };
+    // Audit Dec 24 (M9): the item's own numbers and the header above the list, in one page read (no wait; the list is shown).
+    const shown = await page.evaluate(interruptedItemInPage, leftId).catch(() => null);
+    return { abandoned: { interruptedItems, otherInterruptedItems, savedItems, itemControls }, replacement, shown };
 }
 /** J5.c: the reopened tab whose recovery is judged at the end, and the left take's id as its own Start's creation bound it. */
 type RecoveryProbe = { page: Page; leftId: string | null; admitted: boolean; replacementId: string | null; leftAt: number };
@@ -334,7 +339,7 @@ async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtRece
     const probe = o.probe;
     const baseline = o.baseline;
     const leftId = probe?.leftId ?? null;
-    const historyFacts: { replacement: ClosedTabReplacementHistory | null } = { replacement: null };
+    const historyFacts: { replacement: ClosedTabReplacementHistory | null; shown: InterruptedItemRead | null; metrics: unknown } = { replacement: null, shown: null, metrics: null };
     if (admin && o.uid && baseline && probe && leftId) {
         if (probe.admitted) {
             await steps.step('closed-tab recovery replay', async (alive) => {
@@ -367,9 +372,16 @@ async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtRece
         if (probe.admitted) {
             await steps.step('closed-tab recovery history', async (alive) => {
                 const history = await readHistory(probe.page, leftId, probe.replacementId);
+                // Audit Dec 24 (M9): the left take's recovered numbers, as saved, for its Interrupted item (owner and id on the row).
+                const { data: recovered, error: recoveredError } = await admin!.from('sessions').select('id,user_id,interrupted_metrics')
+                    .eq('user_id', o.uid).eq('id', leftId);
+                const recoveredRow = !recoveredError && Array.isArray(recovered) && recovered.length === 1
+                    && recovered[0].id === leftId && recovered[0].user_id === o.uid ? recovered[0] : null;
                 if (alive() && history) {
                     f.history = history.abandoned;
                     historyFacts.replacement = history.replacement;
+                    historyFacts.shown = history.shown;
+                    historyFacts.metrics = recoveredRow?.interrupted_metrics ?? null;
                 }
             }, RECOVERY_HISTORY_STEP_MS);
         }
@@ -381,6 +393,10 @@ async function judgeClosedTabRecovery(steps: FinalizationSteps, receipt: RwtRece
         rows.row('left take recovered once, as interrupted, after the tab closed', outcome.status, outcome.detail, outcome.evidence);
         const replacement = closedTabReplacementHistoryVerdict(historyFacts.replacement);
         rows.row('replacement take appears once as completed in History', replacement.status, replacement.detail, replacement.evidence);
+        // Audit Dec 24 (M9, R1/R5): the Interrupted item shows the recovered words, pace and length, and the Progress header above it
+        // counts only the completed takes (the product's completed-only read, taken at the journey's end). Numbers only.
+        const shown = interruptedShownVerdict({ read: historyFacts.shown, metrics: historyFacts.metrics, completedTakes: f.completedOnlyIds?.length ?? null });
+        rows.row('the interrupted take shows its recovered numbers in History and Progress leaves it out', shown.status, shown.detail, { reason: shown.reason });
         const late = lateRetrySaveVerdict(null);
         rows.row('late Retry Save after the keep saves its take once', late.status, late.detail, late.evidence);
         const never = neverReturnVerdict(null);
@@ -1209,6 +1225,11 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                 savedStatsShownVerdict({ row: successorRow, reads: statReads }));
             receipt.row('the next take reopens with its saved transcript, pace and fillers', reopened.status, reopened.detail,
                 { listed: seen.listed, detailShown: seen.detailShown, reloadShown: seen.reloadShown, statReads: statReads.length });
+            // Nightly audit Dec 24 (M4, Sam's ruling): the same reloaded detail shows no legacy clarity score on this account's default
+            // focus (only Custom may show it, labelled as the legacy diagnostic), and its Session improvement never names it. No wait.
+            const clarityRead = seen.reloadShown ? await returned.evaluate(clarityDetailInPage, undefined).catch(() => null) : null;
+            const clarityShown = legacyClarityDetailVerdict(clarityRead ? [clarityRead] : null);
+            receipt.row('the next take reopens with no default clarity score', clarityShown.status, clarityShown.detail, { reason: clarityShown.reason, reloadShown: seen.reloadShown });
         }
     } catch (error) {
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
@@ -1609,11 +1630,21 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             // the privacy choice again (5 s absence window), the owner's consent row must still read back as the run's choice, and
             // A's saved take must reopen there by id with the same digest.
             let promptShown: boolean | null = null;
+            let homeB: HomeResumeRead | null = null;
             if (admitted) {
                 await deviceB.goto('/practice', { waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => undefined);
                 const ready = await waitForAppVisibleReady(deviceB, 15_000).then(() => true, () => false);
                 promptShown = ready ? await deviceB.getByTestId(PRACTICE_PRIVACY_PROMPT.root).waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false) : null;
+                // Audit Dec 24 (M11): the same Practice page's "From your last session" band (bounded wait for it, then one read).
+                if (ready) {
+                    await deviceB.getByTestId('home-resume-band').first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
+                    homeB = await deviceB.evaluate(homeResumeInPage, undefined).catch(() => null);
+                }
             }
+            // Audit Dec 24 (M11, R6/R1): Coaching No, so A's take has no AI review to quote; the band names it with its saved length.
+            const home = admitted ? homeResumeVerdict({ read: homeB, newest: savedRowA, aiReviewSaved: false })
+                : { status: 'HOLD' as const, reason: 'not_admitted', detail: 'the other device was never admitted' };
+            receipt.row('Home names the last take with its saved length and no borrowed advice', home.status, home.detail, { reason: home.reason });
             const choice = admin && owner.uid ? await ownerChoiceStillRecorded(admin as unknown as ChoiceClient, owner.uid, ABANDON_TWO_PLACES_CONSENT_MODE) : null;
             const seenB = admitted && savedId && saved.digest ? await reopenSavedTake(deviceB, savedId)
                 : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };

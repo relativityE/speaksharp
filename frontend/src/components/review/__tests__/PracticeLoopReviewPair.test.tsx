@@ -11,7 +11,7 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
     it('R3 #2176 / #2187: the saved action heads the next run, with its measured fact, evidence and the action inside it, and no second AI action', () => {
         render(<PracticeLoopReviewPair whatWorked="Clear opening." whatToTryNext="Pause instead of um." evidence={['6.2 filler words a minute, above your target.']} action={<button type="button">Go</button>} nextAction={{ sessionId: 'take-1', action: PACE }} testId="pair" />);
         expect(screen.getByRole('heading', { name: 'What went well' })).toBeInTheDocument();
-        expect(screen.getAllByRole('heading', { name: 'Try this next run' })).toHaveLength(1);
+        expect(screen.getAllByRole('heading', { name: 'What to improve' })).toHaveLength(1);
         const block = screen.getByTestId('review-next-action');
         expect(block).toHaveClass('bg-signature');
         expect(block).toHaveAttribute('data-next-action-session', 'take-1');
@@ -37,10 +37,11 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         expect(screen.getAllByTestId('review-next-action')).toHaveLength(1);
         expect(screen.getByTestId('review-next-action')).not.toHaveTextContent(/words per minute/);
     });
-    it('#40: no saved action → no next-run heading and no AI tip; one honest no-step state, evidence, the action and "What went well" stay', () => {
+    it('#40/#43: no saved action → both feedback headings, no AI tip; one honest no-step state, evidence, the action and "What went well" stay', () => {
         render(<PracticeLoopReviewPair whatWorked="Clear opening." whatToTryNext="Pause instead of um." evidence={['6.2 filler words a minute.']} action={<button type="button">Go</button>} nextAction={null} />);
         expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
-        expect(screen.queryAllByRole('heading', { name: /next run/i })).toHaveLength(0);
+        // PO 2026-12-24 (#43): the two feedback headings are the same in every settled state; the reason below stays honest.
+        expect(screen.getAllByRole('heading').map((h) => h.textContent)).toEqual(['What to improve', 'What went well']);
         // PO 2026-12-23 (#40): no saved measurable action → the AI's unverified tip is hidden; one honest state.
         expect(screen.queryByTestId('review-try-next')).toBeNull();
         expect(screen.queryByText('Pause instead of um.')).toBeNull();
@@ -58,7 +59,7 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         const follows = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
         const wentWell = screen.getByRole('heading', { name: 'What went well' });
         // Reading order (headings as a screen reader lists them) and focus order (the one action) both put the next run first.
-        expect(screen.getAllByRole('heading').map((h) => h.textContent)).toEqual(['Try this next run', 'What went well']);
+        expect(screen.getAllByRole('heading').map((h) => h.textContent)).toEqual(['What to improve', 'What went well']);
         expect(follows(screen.getByTestId('review-next-action-title'), wentWell)).toBe(true);
         expect(follows(screen.getByTestId('review-evidence'), wentWell)).toBe(true);
         expect(follows(screen.getByRole('button', { name: 'Go' }), wentWell)).toBe(true);

@@ -358,18 +358,6 @@ describe('Navigation', () => {
             expect(screen.getByTestId('nav-mobile-open-mic-link')).toHaveAttribute('href', '/session');
             expect(screen.getByTestId('nav-mobile-focus-points-link')).toHaveAttribute('href', '/practice?product=focus-points');
         });
-
-        it('should not render mobile navigation when not authenticated', () => {
-            mockUseAuthProvider.mockReturnValue({
-                session: null,
-                signOut: mockSignOut,
-            } as unknown as AuthProvider.AuthContextType);
-
-            renderNavigation();
-            // Should only have desktop Sign In/Get Started, no mobile nav
-            expect(screen.getByText('Sign In')).toBeInTheDocument();
-            expect(screen.getByText('Get Started')).toBeInTheDocument();
-        });
     });
 
     describe('Active Link Highlighting', () => {

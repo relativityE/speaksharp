@@ -431,10 +431,10 @@ const initialState: SessionState = {
     isBooting: false,
 };
 
+/** Always a percent. A value of 1 used to be read as a finished fraction, so a download at 1% showed 100%. */
 const normalizeModelLoadingProgress = (progress: number | null): number | null => {
     if (progress === null || !Number.isFinite(progress)) return null;
-    const percent = progress > 0 && progress <= 1 ? progress * 100 : progress;
-    return Math.max(0, Math.min(100, Math.round(percent)));
+    return Math.max(0, Math.min(100, Math.round(progress)));
 };
 
 const sentenceCaseStart = (text: string): string => {

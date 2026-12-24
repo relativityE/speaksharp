@@ -17,6 +17,7 @@ import type { Page, Request, Route, TestInfo } from '@playwright/test';
 import { test, expect } from './helpers/rwtProductionTest';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { awaitParentTakeWitness } from './helpers/rwtParentWitness';
+import { trackedCountInPage, trackedCountVerdict } from './helpers/rwtTrackedFillerCount';
 import {
     AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, loadRwtFixture, rwtLaunchArgs, suppressPageSnapshot, telemetryClassRows,
     stopOnPrivateModelStartFailure,
@@ -28,6 +29,7 @@ import { coachingRequestBudgetRow } from './helpers/rwtCoachingCollector';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import { HarnessParityTap, type StartPressBudget } from './helpers/rwtHarnessParity';
 import { openProductsItem } from './helpers/productsMenu';
+import { progressCardInPage, progressCardVerdict } from './helpers/rwtOpenMicProgressCard';
 import {
     expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecording,
     stopBenchmarkRecording, waitForPrivateEngineReady,
@@ -41,6 +43,7 @@ import {
     parseCompletionAttempt, awaitRetryReceipt, j4aRetrySaveTake, retryReceiptEnvelopeJourney, retryReceiptPathCounts, retryReceiptSighting, NOT_REOPENED, type ReopenRead, detailRouteSessionId, nextTakeOriginVerdict, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, savedTranscriptDigest, transcriptDigest,
     type ShownTranscript, type StatRead, savedRowForTake, savedStatCardsInPage, savedStatsShownVerdict, shownReviewTranscriptInPage, shownTranscriptVerdict,
 } from './helpers/rwtSaveRetryAttempts';
+import { fullTranscriptInPage, fullTranscriptVerdict } from './helpers/rwtFullTranscript';
 import {
     J4A_COACHING_MAXIMUM, J4A_COACHING_ROUTE, J4A_START_PRESS_BUDGET, j4aCoachingBlockedRow, j4aCoachingGuard, j4aNoSecondTakeVerdict,
     j4aOneSaveForAccountVerdict, j4aPrivacyCleanupVerdict, j4aRequestNeverReachedVerdict,
@@ -140,6 +143,18 @@ async function reopenFromAnalytics(page: Page, id: string): Promise<ReopenRead &
 }
 
 const persistedId = (page: Page) => page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
+
+/**
+ * Nightly audit Dec 24 (M13): the Open Mic start's filler line against the app's counted set plus the account's own words. A
+ * bounded wait for the line (returns at once), one page read, one owner-scoped count; only the verdict is written.
+ */
+async function trackedCountRow(page: Page, receipt: RwtReceipt, uid: string): Promise<void> {
+    await page.getByTestId('tracked-filler-words-count').first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
+    const shownCount = await page.evaluate(trackedCountInPage, undefined).catch(() => null);
+    const own = await Promise.resolve(admin!.from('user_filler_words').select('id', { count: 'exact', head: true }).eq('user_id', uid)).catch(() => null);
+    const counted = trackedCountVerdict(shownCount, !own || own.error || typeof own.count !== 'number' ? null : own.count);
+    receipt.row('J4.a: the Open Mic start states the counted filler words', counted.status, counted.detail, { reason: counted.reason });
+}
 
 /**
  * Audit Dec 23 (#36): the review the person sees after Retry Save, polled for up to 15 s until a transcript surface shows text
@@ -331,6 +346,9 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         })();
         await openProductsItem(page, 'open-mic');
         await page.waitForURL(/\/session/, { timeout: 45_000 });
+        // Nightly audit Dec 24 (M13, Sam's ruling): J4.a's first Open Mic start states the fillers the app counts (um, uh, ah, you know,
+        // plus the account's own words).
+        if (j4a) await trackedCountRow(page, receipt, owner.uid);
 
         // #1593 (Sam, #1662 RETURN control 3): the injected save failure is expected only for THIS take, until Retry Save.
         watch.setFaultPhase(true);
@@ -443,6 +461,24 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
                 where: 'the review after Retry Save' });
             receipt.row('J4.a: the review after Retry Save shows the saved transcript', shown.status, shown.detail,
                 { reason: shown.reason, surface: shownAfterRetry?.surface ?? null, savedRowRead: savedRow !== null });
+            // Audit Dec 24 (M3, R4): the transcript as a person reads it. When the capped card clips, press "Read full transcript"
+            // (bounded, no fixed wait) and require the cap lifted and the whole visible text = the saved words; when it fits, no
+            // control may be offered. Text stays in the page/memory; only the verdict and booleans are written.
+            const cardBefore = await page.evaluate(fullTranscriptInPage, undefined).catch(() => null);
+            let pressedFull = false;
+            let cardAfter = cardBefore;
+            if (cardBefore && cardBefore.capped === 'true' && cardBefore.overflows === true && cardBefore.button > 0) {
+                const expand = page.getByTestId('read-full-transcript').first();
+                pressedFull = await expand.click({ timeout: 5_000 }).then(() => true, () => false);
+                if (pressedFull) {
+                    await expand.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined);
+                    cardAfter = await page.evaluate(fullTranscriptInPage, undefined).catch(() => null);
+                }
+            }
+            const full = fullTranscriptVerdict({ before: cardBefore, pressed: pressedFull, after: cardAfter,
+                saved: savedRow ? { state: savedRow.transcript_state, text: savedRow.transcript } : null });
+            receipt.row('J4.a: the full transcript opens on the review and holds the saved words', full.status, full.detail, { reason: full.reason, pressed: pressedFull,
+                clippedBefore: cardBefore ? cardBefore.capped === 'true' && cardBefore.overflows === true : null });
             // Its independent readback needs the receipt this Retry Save sends (run 50626502970 never received one). The settle before
             // the page closes ends on ANY sent batch, and a close loses an event still queued. Watch, bounded, for the receipt that
             // names THIS take on the path its readback stage expects (`retry_full_save`, completenessGate). This sends nothing and
@@ -475,6 +511,11 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         await page.waitForURL('**/session', { timeout: 45_000 });
         origin.sessionOpened = new URL(page.url()).pathname === '/session';
         await waitForPrivateEngineReady(page, 600_000);
+        // Nightly audit Dec 24 (M5, Sam's ruling): this Open Mic start, after the Retry Save take is saved, shows no legacy clarity
+        // score and no promise of a comparison it will not give. One page read, no wait.
+        const startCard = progressCardVerdict(await page.evaluate(progressCardInPage, undefined).catch(() => null),
+            retryRow === null ? null : retryRow.status === 'completed');
+        receipt.row('the Open Mic start shows no clarity score or unkept comparison', startCard.status, startCard.detail, { reason: startCard.reason });
         await startBenchmarkRecording(page, `save-retry-${variant}-2`, undefined, { beforeClick: () => gate.confirm() });
         gate.recordPass();
         await expectBenchmarkRecordingStarted(page, `save-retry-${variant}-2`);

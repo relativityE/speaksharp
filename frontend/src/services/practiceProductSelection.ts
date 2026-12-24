@@ -53,6 +53,17 @@ function select(selection: PendingProductSelection): ProductSelectionOutcome {
   return 'applied';
 }
 
+/**
+ * Whether a Focus Points press no longer stands: the person has since chosen Open Mic or other points. A choice that had to be
+ * deferred counts at once, because the take it was deferred for has not begun.
+ */
+export function focusChoiceChanged(
+  pressedFor: ObjectiveBrief,
+  state: Pick<ReturnType<typeof useSessionStore.getState>, 'activeObjectiveBrief' | 'pendingProductSelection'> = useSessionStore.getState(),
+): boolean {
+  return state.activeObjectiveBrief !== pressedFor || Boolean(state.pendingProductSelection);
+}
+
 /** Choose Open Mic for the next take: no Focus brief, markers or Focus coaching can reach it. */
 export function chooseOpenMic(): ProductSelectionOutcome {
   return select({ product: 'open_mic' });

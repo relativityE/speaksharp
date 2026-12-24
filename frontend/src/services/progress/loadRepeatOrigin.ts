@@ -1,4 +1,4 @@
-import { countedFillerRepeat } from './countedFillers';
+import { compareCountedFillers, countedFillerRepeat } from './countedFillers';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 import { paceGoalForCue, type StructuredTarget } from './progressPresentation';
@@ -91,8 +91,12 @@ interface OriginRecommendationRow {
 }
 
 type ComparisonValues = { before: number; after: number };
+/** PO/Sam 2026-12-24: measured delivery only. Legacy clarity is not compared; each is null when either take lacks it. */
 export interface RepeatDeliveryComparisons {
-    clarity: ComparisonValues;
+    /** Words per minute. */
+    pace: ComparisonValues | null;
+    /** um, uh, ah and "you know" per 100 words. */
+    countedFillers: ComparisonValues | null;
     extendedPausesPerMinute: ComparisonValues | null;
 }
 
@@ -387,22 +391,21 @@ async function completedRepeatResult(
     if (!completeEvidence(next)) return unavailable;
     const after = metricValue(next, recommendation.target_metric);
     if (after === null) return unavailable;
-    const clarityBefore = source.clarity_raw;
-    const clarityAfter = next.clarity_raw;
-    const comparisons = typeof clarityBefore === 'number' && typeof clarityAfter === 'number'
-        && clarityBefore >= 0 && clarityBefore <= 100 && clarityAfter >= 0 && clarityAfter <= 100
-        ? {
-            clarity: { before: clarityBefore, after: clarityAfter },
-            extendedPausesPerMinute: compareExtendedPauseRates(sessionRows, userId, source, next),
-        }
-        : null;
     const fillersOf = (id: string) => exactSession(sessionRows, userId, id)?.filler_counts;
+    const originalFillers = { fillerCounts: fillersOf(originalSessionId), words: source.word_count };
+    const repeatFillers = { fillerCounts: fillersOf(sessionId), words: next.word_count };
+    const paceBefore = metricValue(source, 'pace');
+    const paceAfter = metricValue(next, 'pace');
+    const comparisons: RepeatDeliveryComparisons = {
+        pace: paceBefore !== null && paceAfter !== null && paceBefore > 0 && paceAfter > 0 ? { before: paceBefore, after: paceAfter } : null,
+        countedFillers: compareCountedFillers(originalFillers, repeatFillers),
+        extendedPausesPerMinute: compareExtendedPauseRates(sessionRows, userId, source, next),
+    };
     return {
         repeatResult: recommendation.target_metric === 'filler_rate'
-            ? countedFillerRepeat(recommendation, { before, after },
-                { fillerCounts: fillersOf(originalSessionId), words: source.word_count }, { fillerCounts: fillersOf(sessionId), words: next.word_count })
+            ? countedFillerRepeat(recommendation, { before, after }, originalFillers, repeatFillers)
             : { status: 'available', metric: recommendation.target_metric,
                 direction: recommendation.target_direction, units: recommendation.target_units, before, after },
-        ...(comparisons ? { comparisons } : {}),
+        comparisons,
     };
 }

@@ -1,8 +1,7 @@
 /**
  * #1491 6238566653 — the mic shows the download progress the session store actually holds.
  *
- * The store publishes an integer PERCENT (`normalizeModelLoadingProgress` turns a 0..1 fraction into one and clamps to
- * 0–100). MicCard read the same value as a fraction, so every stored value from 1 upwards rendered as 100% — a cold
+ * The store publishes an integer PERCENT (`normalizeModelLoadingProgress` rounds it and clamps to 0–100). MicCard read the same value as a fraction, so every stored value from 1 upwards rendered as 100% — a cold
  * Private download claimed to be complete from its first percent. These tests write through the store's real setter,
  * read the value back, and render it, so the two ends of the contract can never disagree again.
  */
@@ -27,11 +26,14 @@ function renderFromStore(input: number | null) {
 afterEach(() => useSessionStore.getState().setModelLoadingProgress(null));
 
 describe('#1491 MicCard renders the store\'s download progress truthfully', () => {
-    it.each([
-        ['a percent', 42, 42],
-        ['a fraction (normalized by the store)', 0.42, 42],
-    ])('%s: the store holds 42 and the mic shows 42%%, never 100%%', (_label, input, expected) => {
+    // PO 2026-12-24: the store also took a 0..1 fraction, so it read a download at 1% as finished. Every engine sends a percent.
+    it.each([[0.4, 0], [1, 1], [2, 2]])('RED: the first percent of a download (%s) reads as itself, never 100%%', (input, expected) => {
         expect(renderFromStore(input)).toBe(expected);
+        expect(screen.getByTestId('mic-progress')).toHaveTextContent(new RegExp(`^${expected}%$`));
+    });
+
+    it('a percent: the store holds 42 and the mic shows 42%, never 100%', () => {
+        expect(renderFromStore(42)).toBe(42);
         expect(screen.getByTestId('mic-progress')).toHaveTextContent(/^42%$/);
         expect(screen.getByTestId('mic-status')).toHaveTextContent(/Downloading private transcription… 42%/);
         expect(screen.getByTestId('mic-status')).not.toHaveTextContent(/100%/);

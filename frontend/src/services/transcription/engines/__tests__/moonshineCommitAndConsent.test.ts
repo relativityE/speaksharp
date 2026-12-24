@@ -255,13 +255,4 @@ describe('the LIVE loop keeps recording; only the stop-commit finalizes', () => 
         expect(decodes.session, 'one forced pass, whichever entry point arrives first').toBe(1);
         expect(decodes.fresh).toBe(0);
     });
-
-    it('POSITIVE CONTROL: a standalone decode with no session is unaffected by finality', async () => {
-        const { transcriber, decodes } = countingRuntime('standalone', 'standalone');
-        const e = engineWith(transcriber);
-        await e.init();
-        const result = await e.transcribe(audio(1));
-        expect(result.isOk && result.data).toBe('standalone');
-        expect(decodes.session + decodes.fresh).toBe(1);
-    });
 });

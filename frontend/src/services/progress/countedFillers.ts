@@ -4,6 +4,19 @@ import type { RepeatResultView } from './loadSessionProgress';
 /** One take's saved filler map and the word count of its evaluation. */
 export interface CountedFillerTake { fillerCounts: unknown; words: number | null | undefined }
 
+/** Counted fillers per 100 words, or null when none was measured (an unverified zero is never a value). */
+const percentOfWords = ({ fillerCounts, words }: CountedFillerTake): number | null => {
+    const counted = measuredFillerTotal(countedFillerEvidence({ filler_counts: fillerCounts, total_words: words }));
+    return counted === null || counted <= 0 || typeof words !== 'number' || words <= 0 ? null : (counted / words) * 100;
+};
+
+/** Both takes' counted fillers, or null when either has none measured. */
+export function compareCountedFillers(original: CountedFillerTake, repeat: CountedFillerTake): { before: number; after: number } | null {
+    const before = percentOfWords(original);
+    const after = percentOfWords(repeat);
+    return before === null || after === null ? null : { before, after };
+}
+
 /**
  * #38 (PO 2026-12-23, review) — a filler repeat re-measured from BOTH takes' saved maps, counting only um, uh, ah
  * and "you know", in the original units (percent of words). The server's `source_metric_value`, outcome and target count
@@ -17,13 +30,9 @@ export function countedFillerRepeat(
     server: { before: number; after: number },
     original: CountedFillerTake, repeat: CountedFillerTake,
 ): RepeatResultView {
-    const percentOfWords = ({ fillerCounts, words }: CountedFillerTake): number | null => {
-        const counted = measuredFillerTotal(countedFillerEvidence({ filler_counts: fillerCounts, total_words: words }));
-        return counted === null || counted <= 0 || typeof words !== 'number' || words <= 0 ? null : (counted / words) * 100;
-    };
-    const before = percentOfWords(original);
-    const after = percentOfWords(repeat);
-    if (before === null || after === null) return { status: 'unavailable', legacyConflict: true };
+    const counted = compareCountedFillers(original, repeat);
+    if (counted === null) return { status: 'unavailable', legacyConflict: true };
+    const { before, after } = counted;
     const same = (a: number, b: number) => Math.abs(a - b) < 0.005; // the server may store a rounded percent
     return {
         status: 'available', metric: 'filler_rate', direction: recommendation.target_direction, units: recommendation.target_units,

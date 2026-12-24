@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 import { safeLocalStorageSet, safeLocalStorageRemove, safeLocalStorageGetJSON } from '@/lib/safeStorage';
 import { goalsService } from '@/services/domainServices';
@@ -28,6 +28,11 @@ const readStoredGoals = (key: string): StoredGoals => {
 const storeGoals = (key: string, goals: UserGoals, pending: boolean) =>
     safeLocalStorageSet(key, JSON.stringify({ goals, pending }));
 
+/** An unsaved goal being saved again, per account key. A newer save waits for it, so the older value can never land last. */
+const recoveries = new Map<string, Promise<unknown>>();
+/** Accounts whose unsaved goal was already retried in this page load: one automatic try each, never a loop. */
+const retried = new WeakMap<QueryClient, Set<string>>();
+
 /**
  * Custom hook for managing user goals with Supabase sync and localStorage fallback.
  * 
@@ -51,8 +56,27 @@ export function useGoals() {
         queryKey: ['userGoals', userId],
         queryFn: async ({ signal }): Promise<GoalSaveResult> => {
             const local = readStoredGoals(storageKey);
-            if (!userId || local.pending) {
-                return { goals: local.goals, status: 'local-only', syncError: Boolean(userId && local.pending) };
+            if (!userId) return { goals: local.goals, status: 'local-only', syncError: false };
+            if (local.pending) {
+                // An earlier save never reached the account. It is saved again here, but only onto the account state the user chose it
+                // from (`version`, carried by the stored goals); a newer account goal is kept and shown instead.
+                const unsaved: GoalSaveResult = { goals: local.goals, status: 'local-only', syncError: true };
+                const tried = retried.get(queryClient) ?? new Set<string>();
+                if (tried.has(storageKey)) return unsaved;
+                retried.set(queryClient, tried.add(storageKey));
+                const recovery = goalsService.saveUnsaved(userId, local.goals.weeklyGoal, local.goals.version);
+                recoveries.set(storageKey, recovery);
+                try {
+                    const remote = await recovery;
+                    const now = readStoredGoals(storageKey);
+                    if (now.pending && now.goals.weeklyGoal === local.goals.weeklyGoal) storeGoals(storageKey, remote, false);
+                    return { goals: remote, status: 'synced', syncError: false };
+                } catch (err) {
+                    logger.info({ err }, '[useGoals] Unsaved goal still not accepted; keeping local goals');
+                    return unsaved;
+                } finally {
+                    if (recoveries.get(storageKey) === recovery) recoveries.delete(storageKey);
+                }
             }
 
             try {
@@ -82,6 +106,7 @@ export function useGoals() {
             storeGoals(key, merged, Boolean(ownerId));
 
             if (ownerId) {
+                await recoveries.get(key)?.catch(() => undefined);
                 try {
                     return { goals: await goalsService.upsert(ownerId, newGoals), status: 'synced', syncError: false };
                 } catch (err) {

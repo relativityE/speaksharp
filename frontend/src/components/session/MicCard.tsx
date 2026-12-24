@@ -59,6 +59,8 @@ export interface MicCardProps {
      * contradiction this removes: the card must state the real reason instead.
      */
     blockedReason?: string | null;
+    /** What `blockedReason` is about, when it is not the last session finishing (the default). */
+    blockedLabel?: string;
     /**
      * #1258 C10 — a Start is in progress (press accepted, capture not yet live). The control keeps its size and place,
      * reads `Starting…` and is disabled; `Mic ready on this device` is hidden because it is not yet true.
@@ -79,7 +81,7 @@ const MicGlyph: React.FC = () => (
 export const MicCard: React.FC<MicCardProps> = ({
     onStart, devices, selectedDeviceId, onSelectDevice, error,
     privateModelStatus = 'ready', modelLoadingProgress, modelLoadSource = pageModelLoadSource(), onDownloadModel, disabled,
-    blockedReason, starting = false,
+    blockedReason, blockedLabel, starting = false,
 }) => {
     const deviceList = devices ?? [];
     const hasPicker = deviceList.length > 0;
@@ -116,7 +118,7 @@ export const MicCard: React.FC<MicCardProps> = ({
     // must keep its own copy.
     const isBlockedFromStart = !!blockedReason && !modelError;
     const status = isBlockedFromStart
-        ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: 'Finishing your last session' }
+        ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: blockedLabel ?? 'Finishing your last session' }
         : checking
         ? { dot: 'var(--brand-neutral-secondary)', text: 'var(--brand-neutral-secondary)', label: 'Checking private transcription…' }
         : availabilityUnknown
@@ -186,7 +188,7 @@ export const MicCard: React.FC<MicCardProps> = ({
     // retrying setup starts no recording.
     const primaryDisabled = starting || (isRetryAction ? false : (!!disabled || loading || checking));
     const primaryTitle = starting ? 'Starting…' : isBlockedFromStart
-        ? 'Just a moment…'
+        ? (blockedLabel ? 'Start recording' : 'Just a moment…')
         : checking ? 'Checking…'
         : isColdStart
         ? 'Download & start recording'
@@ -218,7 +220,7 @@ export const MicCard: React.FC<MicCardProps> = ({
                         : isColdStart
                         ? 'Download & start recording'
                         : modelError ? 'Retry Private setup'
-                        : isBlockedFromStart ? 'Start recording — unavailable while your last session finishes'
+                        : isBlockedFromStart ? (blockedLabel ? `Start recording — unavailable: ${blockedLabel}` : 'Start recording — unavailable while your last session finishes')
                         : 'Start recording'}
                     data-testid={checking ? 'mic-checking' : isColdStart ? 'mic-download' : modelError ? 'mic-retry' : 'mic-start'}
                     className="flex min-w-0 flex-[1_1_16rem] items-center gap-4 rounded-lg text-left disabled:opacity-60"

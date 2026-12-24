@@ -148,7 +148,7 @@ describe('#1258 D7 TrendsCard', () => {
         expect(container.querySelector('.recharts-wrapper')).toBeNull();
         expect(screen.getByTestId('trend-row-pace_trend').textContent).toContain('Avg 100 wpm');
         expect(screen.getByTestId('trend-row-pause_trend').textContent).toContain('After 3 more sessions');
-        expect(screen.getByTestId('trend-row-clarity_trend').textContent).toContain('Clear delivery');
+        expect(screen.getByTestId('trend-row-clarity_trend').textContent).toContain('Clear Delivery (legacy diagnostic)');
         expect(screen.getByTestId('trend-row-filler_words').textContent).toContain('2 in your latest session');
 
         fireEvent.click(screen.getByTestId('trend-row-pace_trend'));

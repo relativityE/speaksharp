@@ -1,7 +1,7 @@
 /**
  * Meaning-based detection, ON BY DEFAULT behind the flag (PO 2026-11-29: no separate opt-in). Flag off: nothing renders and
  * no matcher is touched. Flag on: opening Focus Points sets it up with no button — verified cache first for a browser that
- * loaded it before, else one download with truthful progress; ready is stated; a failure falls back to keywords with a retry.
+ * loaded it before, else one download with truthful progress; ready is stated; a failure is stated with a retry, and Start waits.
  */
 import { act, fireEvent, render, screen } from '../../../../tests/support/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,6 @@ import FocusMeaningOptIn, { MEANING_ABOUT_COPY, MEANING_READY_COPY } from '../Fo
 import { setUpMeaningDetection } from '@/services/objective/meaning/setUpMeaningDetection';
 import { MeaningMatcher, peekMeaningMatcher, resetMeaningMatcherForTests } from '@/services/objective/meaning/MeaningMatcher';
 import { MEANING_CONSENT_STORAGE_KEY, meaningConsentTerms, recordMeaningConsent } from '@/services/objective/meaning/meaningModelConsent';
-import { MEANING_MODEL_APPROX_MB } from '@/services/objective/meaning/meaningAssetPins';
 import { MEANING_NOT_CACHED } from '@/services/objective/meaning/meaningWorkerProtocol';
 import { createFakeMeaningWorker, memoryStore, type FakeMeaningWorker } from '@/services/objective/meaning/__tests__/fakeMeaningWorker';
 
@@ -48,7 +47,7 @@ describe('FocusMeaningOptIn', () => {
     describe('flag on', () => {
         beforeEach(() => vi.stubEnv('VITE_FOCUS_MEANING_MATCHER_ENABLED', 'true'));
 
-        it('there is no opt-in button: mounting starts the one-time download, with the pinned size stated', () => {
+        it('there is no opt-in button: mounting starts the one-time download, with no size stated', () => {
             const { workers, store } = install();
             render(<FocusMeaningOptIn />);
             expect(screen.queryByTestId('focus-meaning-enable')).not.toBeInTheDocument();
@@ -56,7 +55,7 @@ describe('FocusMeaningOptIn', () => {
             expect(workers[0].last('load').mode).toBe('download');
             expect(store.data.has(MEANING_CONSENT_STORAGE_KEY)).toBe(true);
             expect(screen.getByTestId('focus-meaning-about')).toHaveTextContent(MEANING_ABOUT_COPY);
-            expect(MEANING_ABOUT_COPY).toContain(`about ${MEANING_MODEL_APPROX_MB} MB, downloaded once`);
+            expect(MEANING_ABOUT_COPY, 'PO 2026-12-24: no download size').not.toMatch(/\d|MB/);
             // Points light up by meaning during the take, so the panel must not say the check waits for Stop.
             expect(MEANING_ABOUT_COPY).toMatch(/by meaning as you speak, on this device/);
             expect(MEANING_ABOUT_COPY).not.toMatch(/after you stop/i);
@@ -66,18 +65,18 @@ describe('FocusMeaningOptIn', () => {
             const { workers } = install();
             render(<FocusMeaningOptIn />);
             const load = workers[0].last('load');
-            act(() => workers[0].emit({ id: load.id, type: 'progress', pct: 42 }));
+            act(() => workers[0].emit({ id: load.id, type: 'progress', pct: 42, downloading: true }));
             expect(screen.getByTestId('focus-meaning-progress')).toHaveTextContent('Downloading meaning-based detection… 42%');
             expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
             await act(async () => { workers[0].emit({ id: load.id, type: 'loaded', loadTimeMs: 3 }); });
             expect(screen.getByTestId('focus-meaning-ready')).toHaveTextContent(MEANING_READY_COPY);
         });
 
-        it('failure → keyword fallback stated; retry starts a fresh download; no automatic retry loop', async () => {
+        it('failure → says Focus Points can’t start without it (PO 2026-12-24); retry starts a fresh download; no automatic retry loop', async () => {
             const { workers } = install();
             render(<FocusMeaningOptIn />);
             await act(async () => { workers[0].emit({ id: workers[0].last('load').id, type: 'error', code: 'MEANING_MODEL_DOWNLOAD_FAILED' }); });
-            expect(screen.getByTestId('focus-meaning-failed')).toHaveTextContent('Your points will be checked by keywords.');
+            expect(screen.getByTestId('focus-meaning-failed')).toHaveTextContent('Focus Points can’t start without it.');
             expect(workers).toHaveLength(1);
 
             fireEvent.click(screen.getByTestId('focus-meaning-retry'));

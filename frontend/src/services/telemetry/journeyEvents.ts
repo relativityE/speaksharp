@@ -36,6 +36,7 @@ export type IntentOutcome =
     | 'blocked_stale_client'
     | 'blocked_lock_held'
     | 'blocked_privacy_unread'
+    | 'blocked_focus_models'
     | 'failed';
 
 export type IntentKind = 'start' | 'stop';

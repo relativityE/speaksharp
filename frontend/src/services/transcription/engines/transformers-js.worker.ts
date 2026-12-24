@@ -22,6 +22,8 @@ type WorkerRequest =
         modelAssetFiles?: readonly string[];
         /** The candidate's model files: setup counts as downloaded only when every one is done (setupActivity). */
         setupFiles?: readonly string[];
+        /** Each of those files' size, from the candidate's pins: what the download percent is measured against. */
+        setupFileBytes?: Readonly<Record<string, number>>;
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -129,6 +131,7 @@ async function init(
     responsePins?: AssetResponsePin[],
     modelAssetFiles?: readonly string[],
     setupFiles?: readonly string[],
+    setupFileBytes?: Readonly<Record<string, number>>,
 ): Promise<void> {
     if (transcriber) {
         post({ id, type: 'ready' });
@@ -156,6 +159,11 @@ async function init(
         const activity = trackSetupActivity(event);
         if (activity) post({ id, type: 'setup-activity', downloading: activity.downloading });
     };
+    const aggregateProgress = createProgressAggregator(setupFileBytes);
+    const reportPercent = (event: ProgressEvent) => {
+        const overall = aggregateProgress(event);
+        if (overall !== null) post({ id, type: 'progress', progress: overall });
+    };
     if (responsePins) {
         env.useBrowserCache = false;
         restorePackageFetch?.();
@@ -169,6 +177,7 @@ async function init(
             (url, loaded) => {
                 const file = setupFileForUrl(url);
                 if (file) reportSetupActivity({ status: 'progress', file, loaded });
+                if (file && setupFileBytes) reportPercent({ file, loaded });
             });
     }
 
@@ -224,13 +233,9 @@ async function init(
         }, (checkpoint) => post({ id, type: 'model-assets', checkpoint }),
         assetFetch ? (file) => !assetFetch.usedFetch(file) : undefined)
         : undefined;
-    const aggregateProgress = createProgressAggregator();
     const progress_callback = (data: ProgressEvent) => {
         trackAssets?.(data);
-        const overall = aggregateProgress(data);
-        if (overall !== null) {
-            post({ id, type: 'progress', progress: overall });
-        }
+        reportPercent(data);
         // After the percent, so a file's final `done` lands as "not downloading" once its 100% is posted.
         reportSetupActivity(data);
     };
@@ -372,7 +377,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
                 case 'init':
                     await init(request.id, request.isE2E, request.model, request.assetPrefixes ?? [],
                         request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins, request.modelAssetFiles,
-                        request.setupFiles);
+                        request.setupFiles, request.setupFileBytes);
                     break;
                 case 'transcribe':
                     await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence);

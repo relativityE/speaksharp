@@ -2,30 +2,40 @@ import React from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { UserFillerWordsManager } from './UserFillerWordsManager';
 import { useUserFillerWords } from '@/hooks/useUserFillerWords';
-import { FILLER_WORD_KEYS } from '@/config';
+import { TRUE_FILLER_WORDS } from '@/config';
 
 /**
  * G16 / SESSION_BEFORE_DELTA D3 — the filler-word control as its own small rail card, under the progress card.
  *
  * In the transcript header it was a yellow link beside a yellow button inside the same card: three yellows
- * in one row when `before` offers exactly one action. Here it is an underlined ink `Edit` link, and the
- * tracked-word count states what is already being listened for. The trigger keeps the
- * `add-custom-word-button` identity, so every flow that adds a word before recording is unchanged.
+ * in one row when `before` offers exactly one action. Here it is an underlined ink `Edit` link. The trigger keeps
+ * the `add-custom-word-button` identity, so every flow that adds a word before recording is unchanged.
+ *
+ * PO/Sam 2026-12-24: the card names the words that ARE counted as fillers (um, uh, ah, you know), the same set as the
+ * review, Progress and coaching. A total of every listened-for word promised counts no page shows. The person's own
+ * words are counted separately, never in the filler number.
  */
-const BUILTIN_FILLER_WORDS = Object.values(FILLER_WORD_KEYS);
+const COUNTED_WORDS = TRUE_FILLER_WORDS.map((word) => word.toLowerCase()).join(', ');
 
 export const TrackedFillerWordsCard: React.FC = () => {
     const { userFillerWords } = useUserFillerWords();
-    const allWords = [...BUILTIN_FILLER_WORDS, ...userFillerWords];
+    const ownWords = userFillerWords.length;
     return (
         <section
             className="flex items-center justify-between gap-3 rounded-[14px] border border-neutral-border-strong bg-neutral-page px-5 py-4"
             data-testid="tracked-filler-words-card"
             aria-label="Tracked filler words"
         >
-            <p className="text-[14px] font-bold text-neutral-body" data-testid="tracked-filler-words-count">
-                Tracking {allWords.length} filler words
-            </p>
+            <div className="min-w-0">
+                <p className="text-[14px] font-bold text-neutral-body" data-testid="tracked-filler-words-count">
+                    Counting {COUNTED_WORDS}
+                </p>
+                {ownWords > 0 && (
+                    <p className="mt-0.5 text-[13px] text-neutral-secondary" data-testid="tracked-own-words">
+                        {ownWords === 1 ? 'Your 1 own word is counted separately' : `Your ${ownWords} own words are counted separately`}
+                    </p>
+                )}
+            </div>
             <Popover>
                 <PopoverTrigger asChild>
                     <button
@@ -43,8 +53,7 @@ export const TrackedFillerWordsCard: React.FC = () => {
                      * removed. The chip list that shipped here beside it named every custom word a second time:
                      * the user read the same word twice in one popover, and `user-filler-words.e2e` failed with a
                      * strict-mode violation (its post-removal check matched two elements) on `main@289da05a`.
-                     * The card's own `Tracking N filler words` still states what is listened for, including the
-                     * built-ins the manager does not list.
+                     * The card itself names the built-in words, which the manager does not list.
                      */}
                     <UserFillerWordsManager />
                 </PopoverContent>

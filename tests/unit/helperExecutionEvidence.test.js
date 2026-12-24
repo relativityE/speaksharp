@@ -69,16 +69,39 @@ const AHT1811_HELPERS=[
   // Nightly audit Dec 23 (W20): the audit series' changed helpers, each through the unit test that calls it (never UNCOVERED).
   ['tests/billing/user-journey/progressRowValues.ts','tests/unit/nightlySandboxStrengthen.test.ts',["progressRowValuesFailure"]],
   ['tests/billing/user-journey/retryBodyIdentity.ts','tests/unit/nightlySandboxStrengthen.test.ts',["sameJson","retryBodyIdentity"]],
-  ['tests/live/helpers/paymentWallRead.ts','tests/unit/nightlySandboxStrengthen.test.ts',["readWall"]],
+  ['tests/live/helpers/paymentWallRead.ts','tests/unit/nightlySandboxStrengthen.test.ts',["readWall","readSavedDetailWall","withSavedDetail"]],
   ['tests/live/helpers/savedMetricsConsistency.ts','tests/unit/nightlySandboxStrengthen.test.ts',["countTranscriptWords","calculateWpm","savedMetricsConsistency"]],
   ['tests/live/helpers/rwtDeliveryMarkers.ts','tests/unit/rwtDeliveryMarkers.test.ts',["savedFillerRate","savedDeliverySignals","deliveryMarkerVerdict","deliverySignalsVerdict","deliverySaveConfirmed","focusDeliveryAfterSaveVerdict","readSessionRowMarkersInPage"]],
   ['tests/live/helpers/rwtFillerBreakdown.ts','tests/unit/rwtFillerBreakdown1550.test.ts',["readFillerBreakdown","readReviewFillerMarks"]],
   ['tests/live/helpers/rwtFocusCoachingIntegrity.ts','tests/unit/rwtFocusCoachingIntegrity.test.ts',["focusCoachingIntegrityVerdict"]],
   ['tests/live/helpers/rwtFocusDecidedEvent.ts','tests/unit/rwtFocusDecidedEvent.test.ts',["savedResultOf","focusDecidedFieldsOf","savedVerdictsByPosition","focusDecidedEventVerdict","focusDecidedEvidence","focusDecidedDetail"]],
   ['tests/live/helpers/rwtJ3Strengthen.ts','tests/unit/rwtJ3Strengthen.test.ts',["focusDetectionEngineVerdict","notDetectedExplainedVerdict","undetectedPraiseVerdict"]],
+  ['tests/live/helpers/rwtFocusAddFillers.ts','tests/unit/rwtFocusAddFillers.test.ts',["armAddFillersObserverInPage","readAddFillersRecordInPage","armAddFillersWatch","focusAddFillersVerdict"]],
   ['tests/live/helpers/saveJournalDenialVerdict.ts','tests/unit/saveJournalDenialVerdict.test.ts',["journalDenialSettledVerdict","canonicalRunKey"]],
   ['tests/live/helpers/saveJournalSweepDenialVerdict.ts','tests/unit/saveJournalSweepDenialVerdict.test.ts',["sweepDenialSettledVerdict"]],
   ['tests/live/helpers/rwtRailByEngine.ts','tests/unit/rwtRailByEngine.test.ts',["legendBeforeVerdict","finalRailByEngineVerdict"]],
+  ['tests/live/helpers/rwtTrackedFillerCount.ts','tests/unit/rwtPrAReviewChecks.test.ts',["trackedCountInPage","trackedCountVerdict"]],
+  // Elon's UI review Dec 24 (findings 43-51): each new helper through the unit test that calls it.
+  ['tests/live/helpers/rwtSessionImprovementShown.ts','tests/unit/rwtSessionImprovementShown.test.ts',["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
+    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc"]],
+  ['tests/live/helpers/rwtPdfTruth.ts','tests/unit/rwtPdfTruth.test.ts',["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict"]],
+  ['tests/live/helpers/rwtProgressPageChecks.ts','tests/unit/rwtProgressPageChecks.test.ts',["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalBarInPage","goalBarVerdict",
+    "readPracticeSpellingInPage","practiceSpellingVerdict"]],
+  // Nightly audit Dec 24 (human-experience checks): each new helper through the unit test that calls it.
+  ['tests/live/helpers/rwtReviewNumbers.ts','tests/unit/rwtAdverseRecovery.test.ts',["readReviewNumbersInPage","formatTimerOf","expectedReviewNumbers","reviewNumbersVerdict"]],
+  ['tests/live/helpers/rwtLegacyClarityDetail.ts','tests/unit/rwtLegacyClarityDetail.test.ts',["clarityDetailInPage","legacyClarityDetailVerdict"]],
+  ['tests/live/helpers/rwtFullTranscript.ts','tests/unit/rwtOrdinaryAuditStrengthen1223.test.ts',["fullTranscriptInPage","fullTranscriptVerdict"]],
+  ['tests/live/helpers/rwtProgressOverview.ts','tests/unit/rwtProgressOverview.test.ts',["readProgressOverviewInPage","progressHeaderVerdict","defaultFocusVerdict","progressControlsVerdict","exerciseProgressControls"]],
+  ['tests/live/helpers/rwtInterruptedShown.ts','tests/unit/rwtInterruptedShown.test.ts',["interruptedItemInPage","interruptedShownVerdict"]],
+  ['tests/live/helpers/rwtOpenMicProgressCard.ts','tests/unit/rwtOpenMicProgressCard.test.ts',["progressCardInPage","progressCardVerdict"]],
+  ['tests/live/helpers/rwtHomeResume.ts','tests/unit/rwtHomeResume.test.ts',["homeResumeInPage","homeResumeVerdict"]],
+  ['tests/live/helpers/rwtCoachingOffLink.ts','tests/unit/rwtAdverse1258.test.ts',["privacyCardInPage","coachingOffLinkVerdict"]],
+  ['tests/live/helpers/rwtPraiseSource.ts','tests/unit/rwtJ1aReviewChecks.test.ts',["praiseInPage","praiseSourceVerdict"]],
+  ['tests/live/helpers/rwtRepeatOrigin.ts','tests/unit/rwtRepeatOrigin.test.ts',["repeatOriginInPage","readRepeatSavedInPage","repeatOriginVerdict","fillerMapSaved"]],
+  // F9 (PO human test Dec 24): Open Mic then Focus Points downloads no model again, through the unit test that calls it.
+  ['tests/live/helpers/rwtColdSwitch.ts','tests/unit/rwtFinalization1532.test.ts',["pinnedModelCaches","readModelCachesInPage","cacheMarkerOf","readFocusInPage","seenAcross","judgeColdSwitch","runColdSwitch","signedInAs","runtimeRedownloadIsEvidenceOnly","readOwnedBriefRows","briefWriteVerdict"]],
+  // PO human test Dec 24: the download bars against the bytes, through the unit test that calls them.
+  ['tests/live/helpers/rwtDownloadBar.ts','tests/unit/rwtPracticeConsent1882.test.ts',["familyBytes","judgeDownloadBar","installBarRecorderInPage","stopBarRecorderInPage","startBarRecorder"]],
 ];
 test('AHT-02 through AHT-15 helpers select exact offline callable consumers on helper-only changes',()=>{
   for(const [helperFile,testFile,callables] of AHT1811_HELPERS) {

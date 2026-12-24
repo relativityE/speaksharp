@@ -634,10 +634,10 @@ const wiring={
     "expect(verdict.ok, verdict.message).toBe(true);",
   ],
   // #2187 (R3): the one fix counted for the 1+1 contract is the AI step under "Coach’s note" when the take also shows its saved
-  // action under "Try this next run", and the heading it had before R3 otherwise; both counts reach the verdict.
+  // action under "What to improve", and the heading it had before R3 otherwise; both counts reach the verdict.
   'tests/live/practice-loop-journey.live.spec.ts':[
     "const whatWentWell = await visibleNonEmptyPhrase('What went well');",
-    "const whatToImprove = (await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('Try this next run'));",
+    "const whatToImprove = (await visibleNonEmptyPhrase('Coach’s note')) || (await visibleNonEmptyPhrase('What to improve'));",
     'renderedPhraseCounts: { whatWentWell, whatToImprove },',
     'const failures = practiceLoopJourneyFailures(evidence);',
   ],

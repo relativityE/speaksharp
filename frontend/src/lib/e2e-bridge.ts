@@ -322,14 +322,14 @@ class MockPrivateWhisper {
                 setTimeout(() => {
                     if (this.onModelLoadProgress) {
                         logger.info('[MockPrivateWhisper] Firing initial progress: 0.1');
-                        this.onModelLoadProgress(0.1);
+                        this.onModelLoadProgress(10);
                     }
                 }, 50);
 
                 // Expose advance function to E2EConfig and Window
                 e2eWindow.__E2E_ADVANCE_PROGRESS__ = (progress: number) => {
                     logger.info(`[MockPrivateWhisper] Advancing progress to ${progress}`);
-                    if (this.onModelLoadProgress) this.onModelLoadProgress(progress);
+                    if (this.onModelLoadProgress) this.onModelLoadProgress(progress * 100); // the app takes a percent
 
                     if (progress >= 1) {
                         logger.info('[MockPrivateWhisper] Download complete via manual advance');
@@ -356,7 +356,7 @@ class MockPrivateWhisper {
                     const progress = progressSteps[stepIndex];
                     logger.info(`[MockPrivateWhisper] Auto progress: ${progress}`);
 
-                    if (this.onModelLoadProgress) this.onModelLoadProgress(progress);
+                    if (this.onModelLoadProgress) this.onModelLoadProgress(progress * 100); // the app takes a percent
 
                     if (progress >= 1.0) {
                         clearInterval(interval);

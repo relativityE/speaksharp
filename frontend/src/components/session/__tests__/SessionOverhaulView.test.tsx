@@ -6,7 +6,7 @@ vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
     TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
     TRANSFORMERS_V2_WASM_ASSET_URLS: {},
 }));
-import { SessionOverhaulView, type SessionOverhaulViewProps } from '../SessionOverhaulView';
+import { FILLER_RATE_UNAVAILABLE_REASON, RATE_LENGTH_UNAVAILABLE_REASON, SessionOverhaulView, type SessionOverhaulViewProps } from '../SessionOverhaulView';
 import type { SttStatus } from '@/types/transcription';
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
@@ -38,30 +38,13 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(screen.getByTestId('prompt-offer')).toBeInTheDocument();
     });
 
-    it('CASUALTY G16 D1: a first session gets the progress CARD with its plain baseline line, never a disclaimer', () => {
-        render(<SessionOverhaulView {...base} history={[]} />);
-        expect(screen.queryByTestId('comparable-progress-notice')).toBeNull();
-        expect(screen.queryByText(/no universal score/i)).toBeNull();
-        const card = screen.getByTestId('clarity-vs-last-session');
-        expect(screen.getByTestId('session-slot-d')).toContainElement(card);
-        expect(card).toHaveTextContent('Your progress'); // G18: the eyebrow names the outcome, not the composite
-        expect(card.textContent ?? '').not.toMatch(/clarity vs last session/i);
-        expect(card).toHaveTextContent('First session — this run becomes your baseline.');
-    });
-
-    it('CASUALTY G16 D1: a returning user gets a surface with a body — never the bare "See your progress" heading', () => {
-        render(
-            <SessionOverhaulView
-                {...base}
-                history={[{ id: 's1', user_id: 'user-1', created_at: '2026-09-01T00:00:00Z', duration: 90 }]}
-            />,
-        );
+    // PO/Sam 2026-12-24: legacy clarity left the Open Mic start surface, and no other score took its place.
+    it('CASUALTY: before a take the rail holds only the filler words, with no clarity or progress score', () => {
+        render(<SessionOverhaulView {...base} />);
         const slotD = screen.getByTestId('session-slot-d');
-        expect(slotD.textContent ?? '').not.toMatch(/See your progress/);
-        const card = screen.getByTestId('clarity-vs-last-session');
-        expect(card).toHaveAttribute('data-progress-body', 'no-history');
-        // Not their first session, so the card must not say it is.
-        expect(card.textContent ?? '').not.toMatch(/first session/i);
+        expect(slotD).toContainElement(screen.getByTestId('tracked-filler-words-card'));
+        expect(screen.queryByTestId('clarity-vs-last-session')).toBeNull();
+        expect(slotD.textContent ?? '').not.toMatch(/clarity|progress|baseline|%|→/i);
     });
 
     it('CASUALTY G16 D3: the filler-word control is its own rail card — the transcript header carries no link or tick', () => {
@@ -675,6 +658,28 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
     // back to the finished-brief SNAPSHOT or the whole FP review screen (coverage card, delivery strip,
     // highlights) silently reverts to the generic Open-Mic screen. This is the bug the width-regression
     // e2e caught in the real save→render flow.
+    // J3 row 11: a saved Focus take whose script has no fillers showed "Fillers (/min): —" and never said why.
+    it.each([
+        ['no filler was written down', 84, {}, FILLER_RATE_UNAVAILABLE_REASON],
+        ['the take has no saved length', null, { um: { count: 2 }, total: { count: 2 } }, RATE_LENGTH_UNAVAILABLE_REASON],
+    ])('a saved Focus take says why its filler rate is missing: %s', (_name, durationSeconds, fillerCounts, reason) => {
+        render(<SessionOverhaulView {...base} objectivePoints={null} completedObjectivePoints={POINTS} showAnalyticsPrompt transcriptContent=""
+            reviewTranscript={{ kind: 'available', text: 'I will name the price now.' }} elapsedTime={84}
+            reviewPace={{ kind: 'saved', wpm: 127 }} reviewPauses={{ kind: 'measured', count: 3 }}
+            reviewTotals={{ kind: 'saved', durationSeconds, words: 6, fillerCounts, ownWordCounts: null } as never} />);
+        expect(screen.getByTestId('focus-delivery-fillers')).toHaveAttribute('data-state', 'unavailable');
+        expect(screen.getByTestId('focus-delivery-signals-reason')).toHaveTextContent(reason);
+    });
+
+    it('CONTROL: a saved Focus take with every rate measured states no reason', () => {
+        render(<SessionOverhaulView {...base} objectivePoints={null} completedObjectivePoints={POINTS} showAnalyticsPrompt transcriptContent=""
+            reviewTranscript={{ kind: 'available', text: 'I will um name the um price now.' }} elapsedTime={84}
+            reviewPace={{ kind: 'saved', wpm: 127 }} reviewPauses={{ kind: 'measured', count: 3 }}
+            reviewTotals={{ kind: 'saved', durationSeconds: 60, words: 8, fillerCounts: { um: { count: 2 }, total: { count: 2 } }, ownWordCounts: null } as never} />);
+        expect(screen.getByTestId('focus-delivery-fillers')).toHaveAttribute('data-value', '2.0');
+        expect(screen.queryByTestId('focus-delivery-signals-reason')).toBeNull();
+    });
+
     it('objective after via the completed SNAPSHOT (live brief cleared on save) → FP review still renders', () => {
         render(
             <SessionOverhaulView
@@ -849,6 +854,15 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(screen.getByTestId('this-run-card-pace')).toHaveTextContent('120');
         // #1258 R2-2: the value is the bare count; the per-minute rate is no longer printed beside it.
         expect(screen.getByTestId('this-run-card-fillers').textContent).toBe('6');
+    });
+
+    it('after Stop, shows a repeated number exactly as it was saved', () => {
+        const saved = 'My code is 7, 7, 7, 7, 7, 7, 7, 7.';
+        render(
+            <SessionOverhaulView {...base} showAnalyticsPrompt transcriptContent={saved}
+                reviewTranscript={{ kind: 'available', text: saved }} elapsedTime={0} scoringElapsedSeconds={20} />,
+        );
+        expect(screen.getByTestId('session-shell')).toHaveTextContent(saved);
     });
 
     it('CASUALTY: during finalizing (no snapshot, no retained transcript) words and pace are withheld, never "0"', () => {

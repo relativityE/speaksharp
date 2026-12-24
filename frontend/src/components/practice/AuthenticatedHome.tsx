@@ -295,7 +295,7 @@ export function AuthenticatedHome({
                         className="mt-1 font-extrabold text-[color:var(--ss-text)]"
                         style={{ fontSize: 'clamp(30px, 5vw, 42px)', lineHeight: 1.05, letterSpacing: '-0.03em' }}
                     >
-                        {resuming ? 'What would you like to do?' : 'Pick how you want to practise.'}
+                        {resuming ? 'What would you like to do?' : 'Pick how you want to practice.'}
                     </h1>
                 </div>
 

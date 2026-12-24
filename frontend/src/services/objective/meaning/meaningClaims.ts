@@ -109,17 +109,202 @@ const months = (norm: string): string[] => MONTHS.filter((mo) => new RegExp(`\\b
 const contentStems = (norm: string): string[] => (norm.match(/[a-z']+/g) ?? []).filter((w) => w.length >= 3 && !STOP.has(w)
     && !MONTHS.includes(w) && !['usd', 'pct'].includes(w)).map(stem);
 
-/** Split a point into claims at " and " / ";" when the right side carries its own predicate (≥2 content words or a number/month). */
-export function splitClaims(point: string): string[] {
-    const parts = point.split(/\s*;\s*|,\s+and\s+|\s+and\s+/i);
-    const claims: string[] = [];
-    for (const p of parts) {
-        const n = normalizeNumbers(p);
-        const standalone = contentStems(n).length >= 2 || numbers(n).length > 0 || months(n).length > 0;
-        if (claims.length && !standalone) claims[claims.length - 1] += ' and ' + p;
-        else claims.push(p);
+// ── Which half of "… and …" owns a verb (2026-12-24) ─────────────────────────────────────────────────────────
+// Verbs a rehearsal point commonly uses. AMBIGUOUS ones are just as often nouns ("status requests", "office costs"), so
+// away from the front of a phrase they never prove that the phrase has its own verb.
+const PLAIN_VERBS = ['achieve', 'add', 'adopt', 'agree', 'announce', 'approve', 'ask', 'assign', 'automate', 'avoid', 'become', 'begin',
+    'bring', 'choose', 'close', 'collect', 'combine', 'compare', 'complete', 'create', 'decide', 'define', 'deliver', 'deploy', 'describe',
+    'document', 'eliminate', 'enable', 'ensure', 'establish', 'expand', 'explain', 'find', 'finish', 'fix', 'follow', 'gather', 'get', 'give',
+    'grow', 'happen', 'help', 'hire', 'identify', 'implement', 'improve', 'introduce', 'invite', 'keep', 'know', 'launch', 'learn', 'let',
+    'lose', 'maintain', 'make', 'meet', 'merge', 'migrate', 'monitor', 'need', 'negotiate', 'offer', 'open', 'pay', 'prepare', 'present',
+    'prevent', 'prioritize', 'protect', 'prove', 'provide', 'publish', 'recruit', 'reduce', 'remain', 'remove', 'replace', 'require', 'resolve',
+    'save', 'schedule', 'select', 'sell', 'send', 'serve', 'simplify', 'solve', 'spend', 'stay', 'take', 'teach', 'tell', 'train', 'try',
+    'understand', 'use', 'validate', 'verify', 'want', 'win', 'write'];
+const AMBIGUOUS_VERBS = ['answer', 'budget', 'build', 'call', 'cap', 'change', 'check', 'cost', 'cut', 'decrease', 'demo', 'design', 'focus',
+    'fund', 'hold', 'increase', 'invest', 'lead', 'limit', 'measure', 'move', 'pilot', 'plan', 'raise', 'release', 'repeat', 'report',
+    'request', 'review', 'run', 'set', 'share', 'ship', 'show', 'staff', 'start', 'stop', 'support', 'switch', 'test', 'track', 'update',
+    'upgrade', 'visit', 'work'];
+const ANY_VERB = new Set([...PLAIN_VERBS, ...AMBIGUOUS_VERBS]);
+const PLAIN_VERB = new Set(PLAIN_VERBS);
+const IRREGULAR_PAST = /^(ran|led|took|made|gave|got|went|said|thought|told|did|had|was|were|began|chose|held|kept|met|sent|won|lost|paid|came|knew)$/;
+const AUXILIARY = /^(is|are|was|were|be|been|am|will|would|should|shall|must|can|could|might|do|does|did|has|have|had|cannot|\S+n't|\S+'(ll|re|ve|d))$/;
+const PREPOSITION = /^(to|in|on|by|for|with|at|of|from|under|over|before|after|until|within|without|across|during|between|against|through|into|onto|per|than|about|around)$/;
+// A phrase opening with one of these is not a bare object: a subject, a clause word, a negation or a time/place phrase.
+const NOT_AN_OBJECT = /^(we|i|you|he|she|it|they|there|not|never|no|then|also|so|if|when|because|that|which|who|what|how|why|as|instead|only|again)$/;
+const OBJECT_PRONOUN = /^(it|them|us|him|her|me)$/;
+
+const wordsOf = (text: string): string[] => (text.toLowerCase().replace(/[’]/g, "'").match(/[a-z0-9$%'.-]+/g) ?? [])
+    .map((w) => w.replace(/[.]+$/, '')).filter(Boolean);
+/** The base verb of a present-tense form ("grows" → "grow"), or null. */
+const presentVerb = (word: string, verbs: Set<string>): string | null => {
+    for (const base of [word, word.replace(/s$/, ''), word.replace(/es$/, ''), word.replace(/ies$/, 'y')]) if (verbs.has(base)) return base;
+    return null;
+};
+
+/** Does this phrase carry its own subject, verb or negation? When unsure the answer is yes, so nothing is added to it. */
+function hasOwnPredicate(phrase: string): boolean {
+    const words = wordsOf(phrase);
+    const [first, second] = words;
+    if (!first || NOT_AN_OBJECT.test(first) || PREPOSITION.test(first) || /ly$/.test(first) || ANY_VERB.has(first)) return true;
+    if (second && OBJECT_PRONOUN.test(second)) return true; // "onboard them": the first word is a verb we do not list
+    if (words.some((w) => AUXILIARY.test(w))) return true;
+    const preposition = words.findIndex((w) => PREPOSITION.test(w));
+    return words.slice(1, preposition === -1 ? undefined : preposition).some((w) => presentVerb(w, PLAIN_VERB) !== null);
+}
+
+/** The words up to and including the verb of a claim that has a direct object ("We will not cut the team" → "We will not cut"). */
+function verbPhrase(claim: string): string | null {
+    const raw = claim.trim().split(/\s+/);
+    const words = raw.map((w) => w.toLowerCase().replace(/[’]/g, "'").replace(/[.,]+$/, ''));
+    for (let i = 0; i < Math.min(words.length, 7); i++) {
+        if (i > 0 && PREPOSITION.test(words[i]) && words[i] !== 'to') return null;
+        const led = i === 0 || /^(we|i|you|they|to|not|never)$/.test(words[i - 1]) || AUXILIARY.test(words[i - 1]);
+        const verb = i === 0 ? ANY_VERB.has(words[0]) : presentVerb(words[i], led ? ANY_VERB : PLAIN_VERB) !== null;
+        // "need to hire": the verb that takes the object is the one after "to".
+        if (!verb || words[i + 1] === 'to') continue;
+        const object = words[i + 1];
+        return object && !PREPOSITION.test(object) ? raw.slice(0, i + 1).join(' ') : null;
     }
-    return claims.map((c) => c.trim()).filter(Boolean);
+    return null;
+}
+
+/**
+ * Split a point into claims at " and " / ";" when the right side carries its own predicate (≥2 content words or a number/month).
+ *
+ * 2026-12-24: when both halves are objects of ONE verb ("Measure missed deadlines and time spent on status requests"), the
+ * second keeps that verb. As a bare phrase it is not a statement, and the model "supported" it from unrelated sentences.
+ * Nothing is added to a half with its own subject, verb or negation, or to a bare month or number.
+ */
+export const splitClaims = (point: string): string[] => claimsOf(point).map((claim) => claim.text);
+
+/** The same claims, each saying whether it was given the shared verb. */
+export function claimsOf(point: string): { text: string; verbAdded: boolean }[] {
+    const parts = point.split(/(\s*;\s*|,\s+and\s+|\s+and\s+)/i);
+    const claims: { text: string; verbAdded: boolean }[] = [];
+    for (let i = 0; i < parts.length; i += 2) {
+        const p = parts[i];
+        const n = normalizeNumbers(p);
+        const stems = contentStems(n).length;
+        const standalone = stems >= 2 || numbers(n).length > 0 || months(n).length > 0;
+        if (claims.length && !standalone) { claims[claims.length - 1].text += ' and ' + p; continue; }
+        const joinedByAnd = i > 0 && !parts[i - 1].includes(';');
+        const verb = joinedByAnd && stems > 0 && !hasOwnPredicate(p) ? verbPhrase(claims[claims.length - 1]?.text ?? '') : null;
+        claims.push({ text: verb ? `${verb} ${p.trim()}` : p, verbAdded: verb !== null });
+    }
+    return claims.map((c) => ({ ...c, text: c.text.trim() })).filter((c) => c.text !== '');
+}
+
+// Words too common to show that a sentence is about one particular claim. Verbs on the list above count as generic too.
+const GENERIC_NOUNS = ['time', 'thing', 'way', 'lot', 'people', 'part', 'kind', 'spent', 'day', 'week', 'month', 'quarter', 'year', 'hour'];
+const GENERIC = new Set([...PLAIN_VERBS, ...GENERIC_NOUNS].map(stem));
+
+/**
+ * Does the spoken text use a word that is specific to THIS claim (or its synonym)? The claim's own verb and generic words
+ * do not count, so a claim made only of those has no word that can show a weak match is about it.
+ */
+export function sharesSpecificWord(claim: string, text: string): boolean {
+    const verb = stem(verbPhrase(claim)?.split(/\s+/).pop() ?? '');
+    const said = new Set(contentStems(normalizeNumbers(text)));
+    return contentStems(normalizeNumbers(claim)).some((word) => word !== verb && !GENERIC.has(word) && said.has(word));
+}
+
+// ── A claim whose action was said without its time detail (2026-12-24) ───────────────────────────────────────
+const COUNT = '(?:\\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|sixty|ninety|(?:a )?few|a couple of)';
+const SPAN = '(?:business |working )?(?:hour|day|week|month|quarter|year)s?';
+const DATE = `(?:(?:early |mid-?|late |the end of )?(?:${MONTHS.join('|')})(?: \\d{1,2}(?:st|nd|rd|th)?)?(?: \\d{4})?|(?:mon|tues|wednes|thurs|fri|satur|sun)day|q[1-4]|the end of the (?:week|month|quarter|year))`;
+const TIME_TAIL = new RegExp(`[,\\s]+(?:(?:for|over|within|in|during|by|before|after|until|on)\\s+(?:the next |the first |about |around )?(?:${COUNT}[ -]${SPAN}|${DATE})|(?:this|next) (?:week|month|quarter|year))[.]?$`, 'i');
+
+/** The claim without its closing duration or date, or null when it has none or too little would be left to prove. */
+export function claimWithoutTime(claim: string): string | null {
+    const core = claim.trim().replace(TIME_TAIL, '');
+    return core !== claim.trim() && contentStems(normalizeNumbers(core)).length >= 2 ? core : null;
+}
+
+// ── A time that contradicts the claim's own (2026-12-24) ────────────────────────────────────────────────────
+interface SaidTime { kind: 'length' | 'offset' | 'month' | 'weekday' | 'quarter'; value: string; hours: number; atMost: boolean; atLeast: boolean }
+const HOURS: Record<string, number> = { hour: 1, day: 24, week: 168, month: 730, quarter: 2190, year: 8760 };
+const LENGTH = /(?:\b(for|over|within|in|during|after|about|around|just|only|than|least|most|under|to|takes?|lasts?) )?\b(\d+(?:\.\d+)?|an?) (business |working )?(hour|day|week|month|quarter|year)s?\b(?! (?:ago|earlier|later|old|from now)\b)/g;
+const DATES: [SaidTime['kind'], RegExp][] = [['month', new RegExp(`\\b(?:${MONTHS.join('|')})\\b`, 'g')],
+    ['weekday', /\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/g], ['quarter', /\bq[1-4]\b/g]];
+
+/** The lengths and dates a text names. "Two weeks ago", "twice a week" and "one day we will" are not lengths. */
+function timesIn(text: string): SaidTime[] {
+    const norm = normalizeNumbers(text.replace(/-(?=(?:hour|day|week|month|quarter|year)\b)/gi, ' '))
+        .replace(/\b(\d+) (?:to|or) (\d+) ((?:business |working )?(?:hour|day|week|month|quarter|year)s?)\b/g, '$1 $3 or $2 $3');
+    const lengths = Array.from(norm.matchAll(LENGTH)).flatMap((m): SaidTime[] => {
+        const [, lead, count, working, unit] = m;
+        const single = /^an?$/.test(count);
+        if (!lead && (single || (count === '1' && unit === 'day'))) return [];
+        const hours = (single ? 1 : Number(count)) * HOURS[unit] * (working && unit === 'day' ? 7 / 5 : 1);
+        return [{ kind: lead === 'in' || lead === 'after' ? 'offset' : 'length', value: `${single ? 1 : count} ${working ?? ''}${unit}`, hours,
+            atMost: /^(within|under|most)$/.test(lead ?? '') || /(less than|up to) \S+ (business |working )?[a-z]+$/.test(norm.slice(0, m.index + m[0].length)),
+            atLeast: lead === 'least' || /more than \S+ (business |working )?[a-z]+$/.test(norm.slice(0, m.index + m[0].length)) }];
+    });
+    const dates = DATES.flatMap(([kind, re]) => Array.from(norm.matchAll(re)).map((m): SaidTime => ({ kind, value: m[0], hours: 0, atMost: false, atLeast: false })));
+    return [...lengths, ...dates.filter((d) => d.value !== 'may' || /\b(in|by|until|before|after|on) may\b/i.test(text))];
+}
+
+const isLength = (time: SaidTime): boolean => time.kind === 'length' || time.kind === 'offset';
+/** Same length in the same unit exactly, or in another unit within a tenth ("four weeks" is "a month"). */
+const sameTime = (a: SaidTime, b: SaidTime): boolean => a.value === b.value
+    || (a.hours > 0 && a.value.split(' ').pop() !== b.value.split(' ').pop() && Math.min(a.hours, b.hours) / Math.max(a.hours, b.hours) > 0.9);
+const satisfies = (own: SaidTime, said: SaidTime): boolean => sameTime(own, said)
+    || (own.atMost && said.hours < own.hours) || (own.atLeast && said.hours > own.hours);
+/** "for two weeks" and "in June" answer different questions, and so do "for two weeks" and "in three weeks". */
+const comparable = (own: SaidTime, said: SaidTime, ownText: string): boolean => (isLength(own) && isLength(said)
+    ? own.kind === said.kind || !new RegExp(`\\b${own.kind === 'length' ? 'for' : 'in'} `, 'i').test(ownText) : own.kind === said.kind);
+
+/**
+ * Does the spoken text give the claim's length or date a DIFFERENT value? True only when it names a time of the same kind and
+ * none that satisfies the claim's. A text that names no such time is missing the detail, not contradicting it.
+ */
+export function contradictsTime(claim: string, text: string): boolean {
+    const said = timesIn(text);
+    return timesIn(claim).some((own) => {
+        const others = said.filter((time) => comparable(own, time, claim));
+        return others.length > 0 && !others.some((time) => satisfies(own, time));
+    });
+}
+
+/** Does the spoken text itself give the claim's own length or date? Then a time in the next sentence is about something else. */
+export const sameTimeSaid = (claim: string, text: string): boolean =>
+    timesIn(claim).some((own) => timesIn(text).some((said) => comparable(own, said, claim) && satisfies(own, said)));
+
+/** The text names times, but none is the claim's ("in June" for "for two weeks"): it neither proves nor contradicts that detail. */
+export const namesOnlyOtherTimes = (claim: string, text: string): boolean =>
+    timesIn(claim).length > 0 && timesIn(text).length > 0 && !sameTimeSaid(claim, text);
+
+/** The start of the next clause when it only adds a time to this one ("For three weeks."), else nothing. */
+export const timeFragment = (next: string | undefined): string => next !== undefined
+    && /^(for|over|within|in|during|by|before|after|until|on)\b/i.test(next) && !/\b(we|i|you|they|he|she|it)\b/i.test(next) ? next : '';
+
+/** The verb a clause ends on, when nothing but the speaker's own auxiliary stands before it ("…we will pilot", "we're piloting"). */
+const SPEAKER_ENDS_ON = /\b(?:we|i)(?:'(?:ll|re|m)|\s+(?:will|shall|can|should|must|are|am))?\s+(?:(?:going|planning)\s+to\s+)?(\S+)$/;
+
+/**
+ * Speech recognition can cut the speaker's own sentence after its verb ("…we will pilot. The board with one team for two
+ * weeks."). True only when `previous` is the speaker's sentence ending on its verb, not negated differently from the claim,
+ * and `text` opens with `party` and has no verb of its own. When the claim names that object, the verb must be the claim's.
+ * When the point is worded differently ("One group will try it out…"), any action verb will do, but it must directly follow
+ * the speaker. It says nothing about any other clause, so a party's own statement ("The board thinks…") never qualifies.
+ */
+export function continuesOwnObject(claim: string, party: string, previous: string, text: string): boolean {
+    if (NEGATORS.test(previous.toLowerCase()) !== NEGATORS.test(claim.toLowerCase())) return false;
+    const before = wordsOf(previous);
+    const object = party.toLowerCase();
+    const endsOn = (verb: string, last: string) => last === verb || last === verb.replace(/e$/, '') + 'ing';
+    if (claim.toLowerCase().includes(object)) {
+        const verb = verbPhrase(claim)?.split(/\s+/).pop()?.toLowerCase();
+        if (!verb || !endsOn(verb, before[before.length - 1] ?? '')) return false;
+        if (!before.slice(0, -1).some((w) => /^(we|i)('(ll|re|d|ve|m))?$/.test(w))) return false;
+    } else {
+        const last = SPEAKER_ENDS_ON.exec(before.join(' '))?.[1];
+        if (last === undefined || ![...ANY_VERB].some((verb) => endsOn(verb, last))) return false;
+    }
+    if (!text.trim().toLowerCase().startsWith(object)) return false;
+    const rest = wordsOf(text.trim().slice(object.length));
+    return rest.length > 0 && PREPOSITION.test(rest[0]) && !rest.some((w) => AUXILIARY.test(w) || IRREGULAR_PAST.test(w)
+        || (/(s|ed)$/.test(w) && presentVerb(w.replace(/ed$/, ''), ANY_VERB) !== null) || (/ed$/.test(w) && ANY_VERB.has(w.replace(/d$/, ''))));
 }
 
 const RANK: Record<RuleState, number> = { absent: 0, weak: 1, hedged: 2, contradicted: 3, supported: 4 };

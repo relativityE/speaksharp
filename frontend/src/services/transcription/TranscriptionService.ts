@@ -23,6 +23,7 @@ import { calculateTranscriptStats, TranscriptStats } from '@/utils/fillerWordUti
 import { TranscriptionFSM, TranscriptionState } from './TranscriptionFSM';
 import { syncForensicAnchors, mapToRuntimeState, syncEngineReady } from '../../lib/forensicAnchors';
 import { createMicStream } from './utils/audioUtils';
+import { CaptureWithheldError } from './captureWithheld';
 import { pushE2EEvent, isBridgeActive } from '@/lib/e2eProbe';
 import { FailureManager } from './FailureManager';
 import { publishTelemetry } from '../telemetry/sessionTelemetryBus';
@@ -1053,6 +1054,7 @@ export default class TranscriptionService {
     // #891: re-arm the immediate-start gate for this recording so a stale value from a prior
     // session can't let the FSM emit "Speak now" before the mic has warmed up.
     this.privateMicReadyToSpeak = false;
+    this.assertMayCapture();
     this.modelStatusBeforeMic = pageModelStatus();
     this.expectedModelStatusGeneration = pageModelStatusGeneration();
     this.fsm.transition({ type: 'START_REQUESTED' });
@@ -1080,6 +1082,7 @@ export default class TranscriptionService {
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
       return { success: false };
     }
+    this.assertMayCapture(); // the person can take minutes to answer the prompt
 
     // 2. Unified Strategy Enrollment (Authoritative Gate - Consolidates Task 5.1.1)
     const requestedMode = this.policy.preferredMode || 'private';
@@ -1101,6 +1104,18 @@ export default class TranscriptionService {
     }
   }
 
+  private captureWithheld: (() => string | null) | null = null;
+
+  /** Asked right before and after every microphone request, before the engine starts and once it has: a reason stops the take. */
+  public setCaptureGuard(captureWithheld: (() => string | null) | null): void {
+    this.captureWithheld = captureWithheld;
+  }
+
+  private assertMayCapture(): void {
+    const reason = this.captureWithheld?.() ?? null;
+    if (reason !== null) throw new CaptureWithheldError(reason);
+  }
+
   /**
    * Unified Entry Point for starting transcription.
    */
@@ -1114,6 +1129,7 @@ export default class TranscriptionService {
     this.options.userWords = userWords;
     // J3.b: decided per take by the caller (a Focus Points take with points). Off unless said otherwise.
     this.focusDetectionForTake = takeOptions.focusDetection === true;
+    this.assertMayCapture();
     if (runtimePolicy) await this.updatePolicy(runtimePolicy);
     // #P1-observability: fresh diagnostic slate per start attempt so a stale leaf from a prior failed
     // start can never be misattributed as the cause of a later, unrelated failure.
@@ -1186,6 +1202,7 @@ export default class TranscriptionService {
       throw new Error(`TRANSCRIPTION_START_BLOCKED_STATE:${this.fsm.getState()}`);
     }
 
+    this.assertMayCapture();
     const runId = this.runId; // 🛡️ Step 4: Capture runId for async coupling
 
     try {
@@ -1202,6 +1219,7 @@ export default class TranscriptionService {
       this.engineEpoch += 1;
       this.strategy.setFocusDetection?.(this.focusDetectionForTake);
       await this.strategy.start(this.mic!, this.options.userWords ?? []);
+      this.assertMayCapture();
 
       // 🛡️ Step 4: Strict Success Coupling
       if (this.runId !== runId) {
@@ -1227,6 +1245,7 @@ export default class TranscriptionService {
       this.isModeLocked = true; // 🔒 Lock intent upon successful engine start
     } catch (error) {
       if (this.runId !== runId) return; // Ignore failures from stale runs
+      if (error instanceof CaptureWithheldError) throw error; // not a failure of this engine: its caller retires it
 
       logger.error({ runId, error }, '[TranscriptionService] Strategy execution FAILED');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
@@ -1289,6 +1308,7 @@ export default class TranscriptionService {
   private async ensureMicReadyForStart(): Promise<boolean> {
     if (this.mic) return true;
 
+    this.assertMayCapture();
     this.modelStatusBeforeMic = pageModelStatus();
     this.expectedModelStatusGeneration = pageModelStatusGeneration();
     try {
@@ -1299,7 +1319,6 @@ export default class TranscriptionService {
       } else {
         this.mic = await createMicStream();
       }
-      return true;
     } catch (error) {
       this.micError = error as Error;
       this.micAcquisitionRefused = true; // J7.a — see `micAcquisitionRefused`
@@ -1313,6 +1332,8 @@ export default class TranscriptionService {
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
       return false;
     }
+    this.assertMayCapture();
+    return true;
   }
 
   private createE2EMockMic(): MicStream {
@@ -2044,7 +2065,7 @@ export default class TranscriptionService {
    * Manages model progress with deterministic cleanup.
    */
   private processModelLoadProgress(progress: number | null): void {
-    const percent = progress !== null ? Math.max(0, Math.min(100, Math.round(progress > 0 && progress <= 1 ? progress * 100 : progress))) : null;
+    const percent = progress !== null ? Math.max(0, Math.min(100, Math.round(progress))) : null;
     // MAXDEPTH FIX (Part 3, root cause from the trace): the worker emits ~hundreds of
     // progress events during base.en download but only ~100 DISTINCT integer percents.
     // Without this guard every event wrote modelLoadingProgress (directly, bypassing the

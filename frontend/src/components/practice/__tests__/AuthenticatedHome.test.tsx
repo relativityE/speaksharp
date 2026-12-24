@@ -25,6 +25,12 @@ import { PRODUCT_NAMES } from '@/constants/productNames';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 const SESSION: RecentSession = {
     id: 'sess-1',
     created_at: '2026-07-20T10:00:00.000Z',
@@ -241,7 +247,7 @@ describe('H-4 — the resume band is slot B', () => {
         renderHome({ lastSession: null });
         expect(screen.queryByTestId('home-resume-band')).toBeNull();
         // The first-session page is a greeting and two cards, and that is a complete page.
-        expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/pick how you want to practise/i);
+        expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/pick how you want to practice/i);
         expect(screen.getByTestId('practice-card-freeform')).toBeInTheDocument();
         expect(screen.getByTestId('home-first-run')).toHaveTextContent('Your audio never leaves this browser.');
     });

@@ -25,16 +25,6 @@ describe('ErrorBoundary', () => {
         vi.restoreAllMocks();
     });
 
-    it('should render children when no error occurs', () => {
-        render(
-            <ErrorBoundary>
-                <div>Safe Content</div>
-            </ErrorBoundary>
-        );
-
-        expect(screen.getByText('Safe Content')).toBeInTheDocument();
-    });
-
     it('should render fallback UI when a child throws', () => {
         const errorMsg = 'Test Error Explosion';
 

@@ -51,7 +51,7 @@ describe('FocusPointsRail — topic line + rename (#1046 G6/G7)', () => {
         ];
         render(<FocusPointsRail rows={afterRows} topic="Micro-Decisions" sessionState="after" detection={{ engine: 'nli' }} />);
         const missed = screen.getByTestId('focus-point-2-not-detected');
-        expect(missed).toHaveTextContent(/^We couldn’t detect this point in the transcript\.$/);
+        expect(missed).toHaveTextContent(/^Not detected in the transcript$/);
         // Honest: no "waste"/"behind"/"seconds off-point" phrasing.
         for (const b of ['wasted', 'behind', 'off-point', 'seconds off']) expect(missed.textContent!.toLowerCase()).not.toContain(b);
     });
@@ -209,6 +209,17 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
         expect(legend).toHaveTextContent('Not detected (after you stop)');
     });
 
+    it('#47: after Stop the key names only final states, never "Not heard yet"', () => {
+        const states = () => [...screen.getByTestId('focus-points-legend').querySelectorAll('li')].map((li) => li.textContent!.replace(/[✓≈]/g, ''));
+        const { rerender } = render(<FocusPointsRail rows={during} sessionState="after" detection={{ engine: 'nli' }} />);
+        expect(states()).toEqual(['Detected', 'Partly detected', 'Not detected']);
+        rerender(<FocusPointsRail rows={during.map((r, i) => (i === 3 ? { ...r, meaningVerified: false } : r))} sessionState="after" detection={{ engine: 'nli' }} />);
+        expect(states()).toEqual(['Detected', 'Partly detected', 'Not detected', 'Meaning unverified']);
+        rerender(<FocusPointsRail rows={during} sessionState="after" detection={{ engine: 'keyword', fallback: true }} />);
+        expect(states()).toEqual(['Meaning unverified']);
+        expect(screen.getByTestId('focus-points-rail')).not.toHaveTextContent('Not heard yet');
+    });
+
     it('during: green detected, yellow partial, and not-yet-heard points say so visibly — never red before Stop', () => {
         render(<FocusPointsRail rows={during} sessionState="during" nextIndex={2} detection={{ engine: 'nli' }} />);
         expect(screen.getByTestId('focus-point-0-marker')).toHaveClass('bg-progress-bar');
@@ -229,11 +240,13 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
         // The point's number, not a "wrong answer" ✕.
         expect(marker).toHaveTextContent(/^4$/);
         const status = screen.getByTestId('focus-point-3-status');
-        expect(status).toHaveTextContent(/^Not detected$/);
+        // #48: one line per missed point, never the same verdict twice.
+        expect(status).toHaveTextContent(/^Not detected in the transcript$/);
+        expect(screen.getByTestId('focus-point-3').textContent!.match(/detect/gi)).toHaveLength(1);
         expect(status).toBeVisible();
         expect(status).not.toHaveClass('sr-only');
         expect(screen.getByTestId('focus-point-3')).toHaveClass('bg-state-error-ground');
-        expect(screen.getByTestId('focus-point-3-not-detected')).toHaveTextContent(/^We couldn’t detect this point in the transcript\.$/);
+        expect(screen.getByTestId('focus-point-3-not-detected')).toHaveTextContent(/^Not detected in the transcript$/);
         // PM RETURN (G20): no row repeats the paraphrase caveat; the limitation note appears exactly once, after the list.
         expect(screen.queryAllByText(/different words|covered it differently/i)).toHaveLength(1);
         const notes = screen.getAllByTestId('focus-points-detection-note');
@@ -305,7 +318,7 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
         expect(screen.getByTestId('focus-point-0-status')).toHaveTextContent(/^Detected$/);
         expect(screen.getByTestId('focus-point-0-status')).toBeVisible();
         expect(screen.getByTestId('focus-point-1-status')).toHaveTextContent(/^Partly detected$/);
-        expect(screen.getByTestId('focus-point-2-status')).toHaveTextContent(/^Not detected$/);
+        expect(screen.getByTestId('focus-point-2-status')).toHaveTextContent(/^Not detected in the transcript$/);
         expect(document.querySelectorAll('[data-testid="focus-points-rail-list"] .sr-only')).toHaveLength(0);
     });
 });
@@ -340,7 +353,7 @@ describe('FocusPointsRail — meaning provenance, no false marks', () => {
     it('zero keyword matches on fallback are not semantic misses', () => {
         render(<FocusPointsRail rows={rows} sessionState="after" detection={{ engine: 'keyword', fallback: true }} />);
         expect(screen.getByTestId('focus-points-rail').querySelector('[data-marker="missed"], .text-state-error')).toBeNull();
-        expect(screen.getAllByText('Meaning unverified')).toHaveLength(3);
+        for (let i = 0; i < rows.length; i++) expect(screen.getByTestId(`focus-point-${i}-status`)).toHaveTextContent('Meaning unverified');
     });
     it('live keyword hits remain neutral; a verified semantic hit can light green', () => {
         const { rerender } = render(<FocusPointsRail rows={findings} sessionState="during" detection={{ engine: 'keyword' }} nextIndex={2} />);

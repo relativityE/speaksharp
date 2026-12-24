@@ -24,6 +24,8 @@ import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { readWall } from '../../live/helpers/paymentWallRead';
 import { progressRowValuesFailure, type ProgressRowCells } from './progressRowValues';
 import { DELIVERY_KEYS, deliverySignalsVerdict, savedDeliverySignals, type DeliveryKey, type MarkerRead } from '../../live/helpers/rwtDeliveryMarkers';
+import { PDF_SAVED_COLUMNS, pdfTruthVerdict } from '../../live/helpers/rwtPdfTruth';
+import { transientPrivateDir } from '../../live/helpers/rwtTransientFile';
 import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
 import type { PROOF_JOURNEYS } from './journeySteps.mjs';
 
@@ -1079,7 +1081,8 @@ class SandboxJourney {
       // agree with the visible value AND with the saved row the member reads back. The seeded row has no filler map and no pause
       // metrics, so its fillers and pauses must be unavailable with a reason, never a number (a "0" fabricates a measured zero).
       // A failed marker or saved read stops the journey as `_unobserved` (missing evidence), never as a pass.
-      const { data: savedRows, error: savedError } = await this.member.from('sessions').select('id,wpm,duration,filler_counts,pause_metrics')
+      // total_words too: the M8 PDF verdict below reads it (PDF_SAVED_COLUMNS).
+      const { data: savedRows, error: savedError } = await this.member.from('sessions').select(PDF_SAVED_COLUMNS)
         .eq('user_id', this.uid).in('id', [this.older, this.newest]);
       const savedOf = (sid: string) => (savedError || !Array.isArray(savedRows) ? null : (savedRows.find((r) => r.id === sid) ?? null));
       const marker = async (sid: string, key: DeliveryKey): Promise<MarkerRead | null | undefined> => {
@@ -1098,6 +1101,23 @@ class SandboxJourney {
         const key = DELIVERY_KEYS.find((k) => v.perKey[k] === v.reason) ?? 'row';
         if (v.status === 'HOLD') throw new Error(`BILLING_JOURNEY:progress_${label}_${key}_unobserved`);
         if (v.status === 'FAIL') throw new Error(`BILLING_JOURNEY:progress_${label}_${key}_${v.reason}`);
+      }
+      // Nightly audit Dec 24 (M8, Sam's ruling): the seeded older session has no pause snapshot and no filler map, so its PDF must
+      // say "Not measured" for those (never "0") and list no filler. One download from this Progress row; the file is written
+      // outside every uploaded path, read in memory and removed. Only the verdict leaves (rwtPdfTruth.ts). About 2-4 s.
+      const olderPdf = transientPrivateDir('pdf-j9a');
+      try {
+        const pdfButton = other.getByTestId(`download-pdf-btn-${this.older}`).first();
+        const [download] = await Promise.all([other.waitForEvent('download', { timeout: 30_000 }), pdfButton.click({ timeout: 10_000 })]);
+        const file = olderPdf.file('j9a-older-session.pdf');
+        await download.saveAs(file);
+        // Loaded here, not at module load: the PDF reader (pdfjs) is only needed once a PDF exists (as J1.a's PDF readback).
+        const { extractPdfText } = await import('../../helpers/pdfText');
+        const pdf = pdfTruthVerdict({ text: await extractPdfText(file).catch(() => null), saved: savedOf(this.older) });
+        if (pdf.status === 'HOLD') throw new Error(`BILLING_JOURNEY:progress_older_pdf_${pdf.reason}_unobserved`);
+        if (pdf.status === 'FAIL') throw new Error(`BILLING_JOURNEY:progress_older_pdf_${pdf.reason}`);
+      } finally {
+        olderPdf.remove();
       }
       this.steps.add('progress_opens');
 

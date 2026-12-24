@@ -31,6 +31,7 @@ import { acquisitionComponentGroupsFor, acquisitionScopeFor } from '../candidate
 import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
 import { modelResponsePins } from '../candidateAssetRequests';
+import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
 import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
 import {
@@ -50,6 +51,7 @@ type WorkerRequest =
         responsePins?: AssetResponsePin[];
         modelAssetFiles?: readonly string[];
         setupFiles?: readonly string[];
+        setupFileBytes?: Readonly<Record<string, number>>;
         expectedComponentGroups?: Array<{
             prefixes: string[];
             minimumUniqueCount: number;
@@ -226,6 +228,14 @@ function summarizeRawResult(result: unknown): UnknownRecord {
     return summary;
 }
 
+/** The size of every file the model needs, from the candidate's pins, or undefined when any is unknown. */
+function setupFileBytes(candidate: Candidate): Record<string, number> | undefined {
+    const sizes = new Map((candidate.assets.files ?? []).map((file) => [file.path, file.bytes]));
+    const files = candidate.execution.cacheFiles ?? [];
+    if (files.length === 0 || files.some((file) => !sizes.has(file))) return undefined;
+    return Object.fromEntries(files.map((file) => [file, sizes.get(file)!]));
+}
+
 export class TransformersJSEngine extends STTEngine {
     public readonly type: EngineType = 'transformers-js';
     private transcriber: Pipeline | null = null;
@@ -378,12 +388,13 @@ export class TransformersJSEngine extends STTEngine {
                 options.onModelLoadProgress(0);
             }
 
-            const progress_callback = (data: { progress?: number }) => {
+            const aggregateProgress = createProgressAggregator(setupFileBytes(
+                (this.options as { resolvedCandidate?: Candidate }).resolvedCandidate ?? effectiveCandidate().candidate));
+            const progress_callback = (data: ProgressEvent) => {
                 // The download cannot be aborted: a superseded attempt keeps reporting after teardown (review of 29c088e4).
                 if (superseded()) return;
-                if (options.onModelLoadProgress && data.progress !== undefined) {
-                    options.onModelLoadProgress(data.progress);
-                }
+                const percent = aggregateProgress(data);
+                if (percent !== null) options.onModelLoadProgress?.(percent);
             };
 
             // Selected-model-aware: honor the resolved Private model's LOCAL asset dir (base.en default /
@@ -733,7 +744,7 @@ export class TransformersJSEngine extends STTEngine {
         }
         if (response.type === 'progress') {
             // During a teardown's round trip to the worker, its progress belongs to no live attempt (review of 29c088e4).
-            // Activity only: the percent can read 100% before the large files start, so it never ends the download phase.
+            // Activity only: without every file's size the percent can read 100% too early, so it never ends the download phase.
             if (!this.isTerminated && response.id === this.activeLoadRequestId) {
                 this.pendingWorkerRequests.get(response.id)?.noteSetupActivity?.();
             }
@@ -949,6 +960,7 @@ export class TransformersJSEngine extends STTEngine {
                     ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
                 // The setup timer's "every model file has arrived" (setupActivity). Without it, startup begins at `loaded`.
                 ...(candidateForAttempt.execution.cacheFiles ? { setupFiles: candidateForAttempt.execution.cacheFiles } : {}),
+                setupFileBytes: setupFileBytes(candidateForAttempt),
                 attempt,
             });
         } finally {

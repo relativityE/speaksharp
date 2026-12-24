@@ -15,6 +15,7 @@ import type { TabState } from '../live/helpers/rwtAbandonTakeover';
 import {
     ADVERSE_DOWNLOAD_FAILS_SUITE, ADVERSE_MIC_DENIED_SUITE, ADVERSE_OFFLINE_SUITE, requiredAutomatedRows, requiredHumanObservations,
 } from '../live/helpers/rwtAcceptance';
+import { COACHING_OFF_LINK_ROW_J7B, coachingOffLinkVerdict, type PrivacyCardRead, privacyCardInPage } from '../live/helpers/rwtCoachingOffLink';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const src = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
@@ -102,7 +103,11 @@ describe('guards — the spec, the acceptance map and the product stay in step',
                 const viaConstant = (step === NO_TAKE_SAVED_ROW && spec.includes('receipt.row(NO_TAKE_SAVED_ROW,'))
                     || (step === MIC_RECOVERY_SAVED_ROW && spec.includes('receipt.row(MIC_RECOVERY_SAVED_ROW,'))
                     // Audit Dec 23 (#7): the immediate-review row is written through its constant, in reopenRow, on every path.
-                    || (spec.includes(`export const IMMEDIATE_REVIEW_ROW = "${step}";`) && spec.includes('receipt.row(IMMEDIATE_REVIEW_ROW,'));
+                    || (spec.includes(`export const IMMEDIATE_REVIEW_ROW = "${step}";`) && spec.includes('receipt.row(IMMEDIATE_REVIEW_ROW,'))
+                    // Audit Dec 24 (M2): the review-numbers row is written through its constant (rwtReviewNumbers.ts), in reopenRow, on every path.
+                    || (src('tests/live/helpers/rwtReviewNumbers.ts').includes(`export const REVIEW_NUMBERS_ROW_J7 = "${step}";`) && spec.includes('receipt.row(REVIEW_NUMBERS_ROW_J7,'))
+                    // Audit Dec 24 (M15): J7.b's coaching-off link row, through its constant (rwtCoachingOffLink.ts), in reopenRow.
+                    || (src('tests/live/helpers/rwtCoachingOffLink.ts').includes(`export const COACHING_OFF_LINK_ROW_J7B = '${step}';`) && spec.includes('receipt.row(COACHING_OFF_LINK_ROW_J7B,'));
                 expect({ suite, step, written: written.includes(`'${step}'`) || viaConstant || step === 'coaching request budget' }).toEqual({ suite, step, written: true });
             }
         }
@@ -147,5 +152,54 @@ describe('guards — the spec, the acceptance map and the product stay in step',
         expect(allow).toBeGreaterThan(deniedBranch.indexOf("receipt.row('blocked microphone is stated truthfully',"));
         expect(allow).toBeGreaterThan(deniedBranch.indexOf('watch.setForbidRecording(false);'));
         expect(spec).not.toMatch(/route\.fulfill|addInitScript/);
+    });
+});
+
+// Moved from tests/unit/rwtCoachingOffLink.test.ts (Dec 24, Vitest execution ceiling of 12 batches of 8): rwtCoachingOffLink.ts's helper contract runs this file, whose J7 guards name its row.
+describe('rwtCoachingOffLink.ts (M15): the J7.b coaching-off link and Privacy & data', () => {
+    const SAVED = { transcriptSave: true, aiCoaching: false };
+    /** PrivacySettingsCard as a fake document: the card and its two Radix switches. */
+    const doc = (o: { cards?: number; status?: string; save?: string; ai?: string; aiDisabled?: boolean; noAi?: boolean }) => {
+        const sw = (checked: string, disabled: boolean) => ({ getAttribute: (n: string) => (n === 'aria-checked' ? checked : null), hasAttribute: (n: string) => n === 'disabled' && disabled });
+        return {
+            querySelectorAll: (sel: string) => (sel === '[data-testid="privacy-settings"]'
+                ? Array.from({ length: o.cards ?? 1 }, () => ({ getAttribute: (n: string) => (n === 'data-status' ? o.status ?? 'known' : null) })) : []),
+            querySelector: (sel: string) => (sel === '[data-testid="privacy-save-switch"]' ? sw(o.save ?? 'true', false)
+                : sel === '[data-testid="privacy-ai-switch"]' && !o.noAi ? sw(o.ai ?? 'false', o.aiDisabled ?? false) : null),
+        } as unknown as Pick<Document, 'querySelector' | 'querySelectorAll'>;
+    };
+    const card = (o: Parameters<typeof doc>[0] = {}, path = '/account'): PrivacyCardRead => privacyCardInPage(doc(o), { pathname: path });
+    const LINK = 'Turn on AI coaching';
+
+    describe('J7.b: the coaching-off link opens Privacy & data showing the saved choice (nightly audit Dec 24, M15)', () => {
+        it('names the J7.b row and reads the card in the page', () => {
+            expect(COACHING_OFF_LINK_ROW_J7B).toBe('the coaching-off link opens Privacy & data showing the saved choice');
+            expect(card()).toEqual({ path: '/account', cards: 1, status: 'known', save: { checked: 'true', disabled: false }, ai: { checked: 'false', disabled: false } });
+        });
+        it("PASS on today's link: Account, saving on, coaching off and ready to turn on", () => {
+            expect(coachingOffLinkVerdict({ link: LINK, pressed: true, card: card(), saved: SAVED })).toMatchObject({ status: 'PASS' });
+        });
+        it('fail-before: a link that lands nowhere (another page) FAILs', () => {
+            expect(coachingOffLinkVerdict({ link: LINK, pressed: true, card: card({}, '/session'), saved: SAVED })).toMatchObject({ status: 'FAIL', reason: 'landed_elsewhere' });
+        });
+        it.each([
+            ['no link on a Coaching No review', null, card(), 'link_missing'],
+            ['the saving-off link while saving is on', 'Change in Privacy & data', card(), 'link_wrong_for_choice'],
+            ['a switch showing coaching on', LINK, card({ ai: 'true' }), 'switch_not_saved_choice'],
+            ['a switch showing saving off', LINK, card({ save: 'false' }), 'switch_not_saved_choice'],
+            ['an AI switch that cannot be turned on', LINK, card({ aiDisabled: true }), 'ai_switch_unusable'],
+            ['the card still loading', LINK, card({ status: 'loading' }), 'card_not_settled'],
+            ['the card unavailable', LINK, card({ status: 'unavailable' }), 'card_not_settled'],
+            ['no card', LINK, card({ cards: 0 }), 'card_not_once'],
+            ['no AI switch', LINK, card({ noAi: true }), 'switch_missing'],
+        ])('FAILs %s', (_n, link, read, reason) => {
+            expect(coachingOffLinkVerdict({ link, pressed: true, card: read, saved: SAVED })).toMatchObject({ status: 'FAIL', reason });
+        });
+        it('HOLDs on unread evidence', () => {
+            expect(coachingOffLinkVerdict({ link: LINK, pressed: false, card: null, saved: SAVED }).reason).toBe('link_not_pressed');
+            expect(coachingOffLinkVerdict({ link: LINK, pressed: true, card: null, saved: SAVED }).reason).toBe('card_unread');
+            expect(coachingOffLinkVerdict({ link: LINK, pressed: true, card: card(), saved: null }).reason).toBe('choice_unread');
+            expect(coachingOffLinkVerdict({ link: LINK, pressed: true, card: card(), saved: { transcriptSave: true, aiCoaching: true } }).reason).toBe('coaching_on');
+        });
     });
 });

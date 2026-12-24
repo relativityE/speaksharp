@@ -2,8 +2,14 @@ import { render, screen, fireEvent } from '../../../../tests/support/test-utils'
 import { describe, it, expect, vi } from 'vitest';
 import { SessionVerdict } from '../SessionVerdict';
 
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // #1222 slot D (after), restructured by #1474 (G10): one insight line, optional supporting excerpts with
-// timestamps, one prominent `Try this next run` prescription, then the primary and secondary actions.
+// timestamps, one prominent `What to improve` prescription, then the primary and secondary actions.
 describe('SessionVerdict (#1222 slot D after)', () => {
     const base = {
         verdictLine: 'Your cleanest session yet.',
@@ -15,7 +21,7 @@ describe('SessionVerdict (#1222 slot D after)', () => {
     it('renders the one verdict line, the fix box, and the two actions', () => {
         render(<SessionVerdict {...base} />);
         expect(screen.getByTestId('verdict-line')).toHaveTextContent('Your cleanest session yet.');
-        expect(screen.getByTestId('verdict-fix')).toHaveTextContent(/Try this next run/i);
+        expect(screen.getByTestId('verdict-fix')).toHaveTextContent(/What to improve/i);
         expect(screen.getByTestId('verdict-fix')).toHaveTextContent(/4 of your 5 fillers/);
         expect(screen.getByTestId('verdict-practice-again')).toBeInTheDocument();
         expect(screen.getByTestId('verdict-see-all')).toBeInTheDocument();
@@ -56,7 +62,7 @@ describe('SessionVerdict (#1222 slot D after)', () => {
         expect(screen.queryByTestId('verdict-line'), 'no fabricated verdict line').toBeNull();
         expect(screen.queryByTestId('verdict-fix'), 'no fabricated fix box').toBeNull();
         expect(screen.queryByText(/Session review not requested/i)).toBeNull();
-        expect(screen.queryByText(/Try this next run/i)).toBeNull();
+        expect(screen.queryByText(/What to improve/i)).toBeNull();
 
         // The ACTIONS are not coaching and must survive: this is the only desktop control that starts
         // the next take.

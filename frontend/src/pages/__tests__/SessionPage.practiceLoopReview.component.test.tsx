@@ -258,11 +258,13 @@ describe('F-07 completed-session Practice Loop review', () => {
         expect(await screen.findAllByText('What went well')).toHaveLength(1);
         // The fix sits in the signature block (S-12b). Still exactly one of each: the 1+1 contract is unchanged.
         // #40 (PO 2026-12-23): this take has no saved measurable action, so the unverified AI sentence is hidden,
-        // one honest no-step state shows and no "Try this next run" action is shown.
+        // one honest no-step state shows under "What to improve" and no action is shown.
         expect(screen.queryByText('Coach’s note')).toBeNull();
         expect(screen.getAllByTestId('review-no-measured-step')).toHaveLength(1);
         expect(screen.getByText('Your opening stated the decision clearly.')).toBeInTheDocument();
-        expect(screen.queryByText('Try this next run')).not.toBeInTheDocument();
+        expect(screen.getAllByText('What to improve')).toHaveLength(1);
+        expect(screen.queryByTestId('review-next-action-title')).not.toBeInTheDocument();
+        expect(screen.queryByText('Put the supporting example before the implementation detail.')).not.toBeInTheDocument();
         expect(screen.getByText('Your opening stated the decision clearly.')).toBeInTheDocument();
         expect(screen.queryByText(/Session saved — nice work/i)).not.toBeInTheDocument();
     });

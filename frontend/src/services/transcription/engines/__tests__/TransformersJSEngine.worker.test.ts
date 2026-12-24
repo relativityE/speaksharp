@@ -45,6 +45,7 @@ type FakeWorkerMessage = {
     decodeOptions?: Record<string, unknown>;
     captureEvidence?: boolean;
     setupFiles?: readonly string[];
+    setupFileBytes?: Readonly<Record<string, number>>;
 };
 
 class FakeWorker {
@@ -397,6 +398,13 @@ describe('Private model setup timeout: a stall fails fast, a slow but moving dow
         const init = fakeWorkerInstances[0]!.postMessage.mock.calls[0]![0];
         expect(init.setupFiles).toEqual(expect.arrayContaining(
             ['config.json', 'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']));
+    });
+
+    it('sends the size of every one of those files, from the candidate’s own pins, so the percent is of the whole download', async () => {
+        await start();
+        const init = fakeWorkerInstances[0]!.postMessage.mock.calls[0]![0];
+        expect(Object.keys(init.setupFileBytes ?? {}).sort()).toEqual([...init.setupFiles!].sort());
+        expect(init.setupFileBytes).toMatchObject({ 'config.json': 2_202, 'onnx/decoder_model_merged_quantized.onnx': 53_707_027 });
     });
 
     it('a download that trickles forever is still bounded by the overall cap', async () => {

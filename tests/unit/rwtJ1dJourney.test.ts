@@ -5,10 +5,11 @@ import {
     deepLinkExactReturnVerdict, deepLinkRenderedOwnDetailVerdict, digestOf, historyPreservedVerdict, historyResponseIds,
     isOwnerHistoryRead, J1D_ADMISSION_ENV, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, type J1dObservations,
     j1dRunnerAdmission, j1dVerdicts, noRecordingOrSessionWriteVerdict, RECENT_SESSIONS_SHOWN, returnOwnerPreservedVerdict,
-    readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
+    newestSavedProduct, readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
 } from '../live/helpers/rwtJ1dJourney';
 import { DELIVERY_KEYS, type DeliveryKey, type MarkerRead } from '../live/helpers/rwtDeliveryMarkers';
 import { SIGNOUT_MIN_OBSERVATION_MS, type SignOutObservation } from '../live/helpers/rwtSignOutRecorder';
+import type { RepeatObservation, RepeatOriginRead } from '../live/helpers/rwtRepeatOrigin';
 
 const plan = createRequire(import.meta.url)('../../tools/cloud-test/nightly/journey-plan.cjs') as {
     NATIVE_LEG_ROWS: Record<string, readonly string[]>;
@@ -39,15 +40,30 @@ const SAVED: Record<string, SavedTakeFacts> = {
     [TAKE_A]: expired(169.4, 50, { um: 4, you_know: 3 }), [TAKE_B]: expired(212, 42, { ah: 7 }), [TAKE_C]: expired(141.2, 51, { um: 1, you_know: 1 }),
     [TAKE_D]: { ...savedTakeFactsOf({ transcript_state: 'available', transcript: 'x', wpm: 138, duration: 7, filler_counts: {}, pause_metrics: null }), transcriptDigest: NEWEST_TEXT_DIGEST },
 };
+// M7: each take's saved product and time (A oldest … D newest), as readSavedTakeFacts now selects them.
+[TAKE_A, TAKE_B, TAKE_C, TAKE_D].forEach((t, i) => { SAVED[t] = { ...SAVED[t], product: 'open_mic', createdAt: `2026-12-24T09:0${i}:00Z` }; });
+/** RowMetric's reason for each unavailable signal (AnalyticsDashboard.tsx missingReason): each names its own signal (CP-1). */
+const ROW_REASON: Record<DeliveryKey, string> = { pace: 'Pace wasn\u2019t measured for this take', pauses: 'Pauses weren\u2019t measured for this take', fillers: 'Fillers weren\u2019t measured for this take' };
 /** The row the product shows for a saved take: a rate to one decimal, or the dash with its reason. */
 const rowOf = (f: SavedTakeFacts) => ({ duration: f.duration, markers: Object.fromEntries(DELIVERY_KEYS.map((k) => {
     const s = f.signals[k];
     const value = s.state === 'measured' ? String(k === 'pace' ? s.value : Number(s.value.toFixed(1))) : null;
-    return [k, value === null ? { state: 'unavailable', value: null, reason: 'not measured for this take', text: `${k}—` } : { state: 'measured', value, reason: null, text: `${k}${value}` }];
+    return [k, value === null ? { state: 'unavailable', value: null, reason: ROW_REASON[k as DeliveryKey], text: `${k}—` } : { state: 'measured', value, reason: null, text: `${k}${value}` }];
 })) as Record<DeliveryKey, MarkerRead | null | undefined> });
 const shows = (value: string): MarkerRead => ({ state: 'measured', value, reason: null, text: value });
 /** Take `t`'s passing row with one marker replaced. */
 const rowWith = (t: string, k: DeliveryKey, m: MarkerRead | null | undefined) => ({ ...rowOf(SAVED[t]), markers: { ...rowOf(SAVED[t]).markers, [k]: m } });
+
+/** M6: v5's repeat block on C (v5 RepeatOriginSection.tsx:85-144) and v6b2's (RepeatOriginSection.tsx:89-162: no clarity comparison). */
+const REPEAT_TIP = 'Slow down a little and let each point land.';
+const REPEAT_FIXED: RepeatOriginRead = { sections: 1, text: 'Repeat of your 24 Dec, 09:01 session Practice target: Pace, decrease toward 150 wpm. Pace: 212 → 141 wpm (original session → this repeat). Fillers counted now (um, uh, ah, you know): 2.0 → 1.0 percent of words Long pauses: 1.4 → 1.2 per minute',
+    clarityBlock: false, tip: `Coaching tip from the original session: “${REPEAT_TIP}”`, target: 'Practice target: Pace, decrease toward 150 wpm.',
+    values: 'Pace: 212 → 141 wpm (original session → this repeat).', pauses: 'Long pauses: 1.4 → 1.2 per minute', pace: null,
+    fillers: 'Fillers counted now (um, uh, ah, you know): 2.0 → 1.0 percent of words' };
+const REPEAT_V5: RepeatOriginRead = { ...REPEAT_FIXED, clarityBlock: true, target: null, fillers: null,
+    text: 'Repeat of your 24 Dec, 09:01 session Pace: 212 → 141 wpm (original session → this repeat). Progress clarity: 70% → 76% This repeat estimate includes detected words like “like.” Your session score may count fillers differently. Long pauses: 1.4 → 1.2 per minute' };
+const MEASURED_ALL = { pace: true, pauses: true, fillers: true };
+const NOT_A_REPEAT: RepeatObservation = { read: { sections: 0, text: null, clarityBlock: false, tip: null, target: null, values: null, pauses: null, pace: null, fillers: null }, saved: 'none', measured: MEASURED_ALL };
 
 /** A complete, passing J1.d observation. Each failing control below changes exactly one fact. */
 const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
@@ -71,6 +87,29 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
         [TAKE_D]: { kind: 'available', digest: NEWEST_TEXT_DIGEST },
     },
     recentRowValues: Object.fromEntries(Object.entries(SAVED).map(([t, f]) => [t, rowOf(f)])),
+    // Finding 51 on the FIXED app: C shows the same Session improvement % after recording and reopened, the calculation's.
+    improvementTakeDigest: TAKE_C,
+    afterRecordingImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'percent', label: '+4.2%' }, evaluationWritten: true },
+    savedImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'percent', label: '+4.2%' } },
+    expectedImprovement: { status: 'comparison', percentLabel: '+4.2%', reason: null },
+    // Findings 44, 45, 49, 50 on the FIXED Progress page.
+    ruleMethod: { cards: 1, open: true, empty: false, clarity: false, pace: true, pauses: true, fillers: true },
+    // v4's dialog shows each row's own value, or "Not measured" where the row has none (SessionComparisonDialog.tsx:52-54).
+    compare: { kind: 'read', takes: [TAKE_D, TAKE_C], read: { dialogs: 1, clarity: false, pausesNamed: true, fillerRateNamed: true, values: {
+        ...Object.fromEntries(DELIVERY_KEYS.map((k) => [`${k}-1`, rowOf(SAVED[TAKE_D]).markers[k]?.value ?? 'Not measured'])),
+        ...Object.fromEntries(DELIVERY_KEYS.map((k) => [`${k}-2`, rowOf(SAVED[TAKE_C]).markers[k]?.value ?? 'Not measured'])),
+    } as never } },
+    goalBar: { value: '4 / 5', width: '80%', tick: false, tickExplained: false },
+    practiceSpelling: { practiseShown: 0, buttonText: 'Practice fillers' },
+    // Nightly audit Dec 24: today's overview after the return, and a press sequence where every control did what it names.
+    progressOverview: { headerLine: "You've done 4 sessions since 24 Dec.", latest: 'Latest: Open Mic, 24 Dec · Working on Speak Clearly',
+        focusText: 'Focus: Speak Clearly', focusSelected: 'speak_clearly', statCards: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'] },
+    progressControls: { focusMenu: { options: ['Speak ClearlyTrends: pace, pauses and fillers over your sessions.', 'Track ProgressTrends: weekly activity, pace and fillers over your sessions.', 'CustomAdvanced: choose specific metrics when you already know what to inspect.'],
+        checked: ['Speak ClearlyTrends: pace, pauses and fillers over your sessions.'] }, customSelected: 'custom',
+        statPicker: { label: 'Display Stats (4/4)Speaking Pace', items: 9 }, analysisPicker: { label: 'Display Analysis (3/4)Pace trend', items: 6 },
+        resetSelected: 'speak_clearly', resetCards: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'], stoppedAt: null },
+    // M6 on the ruled fix: C's repeat block (RepeatOriginSection.tsx ids) with the saved target and tip and no clarity; A, B, D are not repeats.
+    repeatOrigins: [NOT_A_REPEAT, NOT_A_REPEAT, { read: REPEAT_FIXED, saved: { tip: REPEAT_TIP, targetMetric: 'pace', originalId: 'take-b' }, measured: MEASURED_ALL }, NOT_A_REPEAT],
     ...over,
 });
 
@@ -83,6 +122,55 @@ describe('J1.d rows are the nightly plan\'s native J1.d rows', () => {
         expect(plan.JOURNEY_INVOCATIONS.J1D.spec).toBe('tests/live/rwt-open-mic-first-session.live.spec.ts');
         expect(plan.JOURNEY_INVOCATIONS.J1D.worker).toBe('J1.a');
         expect(plan.JOURNEY_INVOCATIONS.J1D.account).toBe('reuses:J1.a');
+    });
+});
+
+describe('finding 51 on J1.d: session-improvement-after-recording-equals-saved', () => {
+    const row = (o: J1dObservations) => j1dVerdicts(o)['session-improvement-after-recording-equals-saved'];
+    it('is a J1.d row before the sign-out pair', () => {
+        expect(J1D_ROWS.slice(-2)).toEqual(['signout-no-unauthorized-read', 'signout-no-stale-request']);
+        expect(J1D_ROWS.indexOf('session-improvement-after-recording-equals-saved')).toBe(J1D_ROWS.indexOf('return-signed-out') + 1);
+    });
+    it('today\'s app (no block after recording) FAILs; the fixed app PASSes; no hand-over from J1.b HOLDs', () => {
+        expect(row(good({ afterRecordingImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'absent' }, evaluationWritten: true } })))
+            .toMatchObject({ status: 'FAIL', reason: 'missing_after_recording' });
+        expect(row(good()).status).toBe('PASS');
+        expect(row(good({ afterRecordingImprovement: null })).status).toBe('HOLD');
+        expect(row(good({ improvementTakeDigest: null })).status).toBe('HOLD');
+    });
+    it('the owner is the one signed in before sign-out: another owner\'s read HOLDs', () => {
+        expect(row(good({ ownerBefore: OTHER, ownerAfterReturn: OTHER })).status).toBe('HOLD');
+    });
+});
+
+describe('findings 44, 45, 49, 50 on J1.d: the Progress page a returning person reads', () => {
+    const v = (o: J1dObservations) => j1dVerdicts(o);
+    it('44 progress-method-names-three-signals: today\'s clarity method FAILs, the fixed one PASSes, unread HOLDs', () => {
+        expect(v(good({ ruleMethod: { cards: 1, open: true, empty: false, clarity: true, pace: true, pauses: true, fillers: true } }))['progress-method-names-three-signals'].status).toBe('FAIL');
+        expect(v(good())['progress-method-names-three-signals'].status).toBe('PASS');
+        expect(v(good({ ruleMethod: null }))['progress-method-names-three-signals'].status).toBe('HOLD');
+    });
+    it('45 progress-compare-shows-three-measures: today\'s Clarity dialog FAILs; the fixed one PASSes against the rows J1.d read', () => {
+        const fixed = good().compare as Extract<NonNullable<J1dObservations['compare']>, { kind: 'read' }>;
+        expect(v(good({ compare: { ...fixed, read: { ...fixed.read, clarity: true, pausesNamed: false, fillerRateNamed: false } } }))['progress-compare-shows-three-measures'])
+            .toMatchObject({ status: 'FAIL', reason: 'clarity_shown' });
+        expect(v(good())['progress-compare-shows-three-measures'].status).toBe('PASS');
+        // Session 2 is C: a pace that is not C's Progress row value FAILs.
+        expect(v(good({ compare: { ...fixed, read: { ...fixed.read, values: { ...fixed.read.values, 'pace-2': '150' } } } }))['progress-compare-shows-three-measures'].status).toBe('FAIL');
+        expect(v(good({ compare: null }))['progress-compare-shows-three-measures'].status).toBe('HOLD');
+        expect(v(good({ recentRowValues: null }))['progress-compare-shows-three-measures'].status).toBe('HOLD');
+    });
+    it('49 progress-goal-bar-fills-to-goal: today 53.3% at 4 of 5 FAILs, 80% PASSes; the count is the run\'s four saves', () => {
+        expect(v(good({ goalBar: { value: '4 / 5', width: '53.333333333333336%', tick: true, tickExplained: false } }))['progress-goal-bar-fills-to-goal'])
+            .toMatchObject({ status: 'FAIL', reason: 'fill_not_toward_goal' });
+        expect(v(good())['progress-goal-bar-fills-to-goal'].status).toBe('PASS');
+        expect(v(good({ knownTakesHold: 'inventory incomplete' }))['progress-goal-bar-fills-to-goal'].status).toBe('HOLD');
+        expect(v(good({ goalBar: { value: '3 / 5', width: '60%', tick: false, tickExplained: false } }))['progress-goal-bar-fills-to-goal'].status).toBe('FAIL');
+    });
+    it('50 progress-practice-spelled-one-way: today\'s "Practise fillers" FAILs, "Practice fillers" PASSes, unread HOLDs', () => {
+        expect(v(good({ practiceSpelling: { practiseShown: 1, buttonText: 'Practise fillers' } }))['progress-practice-spelled-one-way'].status).toBe('FAIL');
+        expect(v(good())['progress-practice-spelled-one-way'].status).toBe('PASS');
+        expect(v(good({ practiceSpelling: null }))['progress-practice-spelled-one-way'].status).toBe('HOLD');
     });
 });
 
@@ -162,6 +250,27 @@ describe('history-preserved: values shown after the return = saved before sign-o
         expect(historyPreservedVerdict(good()).status).toBe('PASS');
         for (const raw of ['1', '2']) expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_C]: rowWith(TAKE_C, 'fillers', shows(raw)) } })).status).toBe('FAIL');
         expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_D]: rowWith(TAKE_D, 'fillers', shows('0')) } })).status).toBe('FAIL');
+    });
+    it('Progress overview rows (M7, #19, #21/#22/#41) are J1.d rows, judged on the return\'s overview', () => {
+        const v = j1dVerdicts(good());
+        for (const row of ['progress-header-counts-saved-takes', 'progress-default-focus', 'progress-controls-open'] as const) expect([row, v[row].status]).toEqual([row, 'PASS']);
+        // The header counts the owner's four saved takes; a count of the history page, or a stale one, FAILs.
+        const header = (line: string) => j1dVerdicts(good({ progressOverview: { ...good().progressOverview!, headerLine: line } }))['progress-header-counts-saved-takes'].status;
+        expect(header("You've done 3 sessions since 24 Dec.")).toBe('FAIL');
+        expect(header("You've done 5 sessions since 24 Dec.")).toBe('FAIL');
+        // The newest take's product, read from the saved rows (D is newest): a Focus Points label FAILs.
+        expect(j1dVerdicts(good({ progressOverview: { ...good().progressOverview!, latest: 'Latest: Focus Points, 24 Dec · Working on Speak Clearly' } }))['progress-header-counts-saved-takes'].status).toBe('FAIL');
+        expect(newestSavedProduct(good())).toBe('open_mic');
+        expect(newestSavedProduct(good({ savedTakes: { ...SAVED, [TAKE_D]: { ...SAVED[TAKE_D], product: 'focus_points' } } }))).toBe('focus_points');
+        expect(newestSavedProduct(good({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], createdAt: null } } }))).toBeNull();
+        // An unread known-take inventory is HOLD, never PASS.
+        expect(j1dVerdicts(good({ knownTakesHold: 'unread' }))['progress-header-counts-saved-takes'].status).toBe('HOLD');
+        expect(j1dVerdicts(good({ progressOverview: null }))['progress-header-counts-saved-takes'].status).toBe('HOLD');
+        expect(j1dVerdicts(good({ progressOverview: null }))['progress-default-focus'].status).toBe('HOLD');
+        expect(j1dVerdicts(good({ progressControls: null }))['progress-controls-open'].status).toBe('HOLD');
+        expect(j1dVerdicts(good({ progressControls: { ...good().progressControls!, stoppedAt: 'stat_cards' } }))['progress-controls-open'].status).toBe('FAIL');
+        // #19: the return shows another focus than the default the account never changed.
+        expect(j1dVerdicts(good({ progressOverview: { ...good().progressOverview!, focusSelected: 'track_progress', focusText: 'Focus: Track Progress' } }))['progress-default-focus'].status).toBe('FAIL');
     });
     it('only the two Recent rows are compared (older takes are not rows)', () => {
         const rows = { ...good().recentRowValues, [TAKE_A]: { ...rowWith(TAKE_A, 'pace', shows('1')), duration: '0:01' } };
@@ -395,6 +504,25 @@ describe('recorder rows come from the sign-out recorder', () => {
         // the sign-out (answeredSeq), exactly as before.
         const stale = { sentSeq: 8, answeredSeq: 9, deliveredSeq: null, method: 'GET', path: '/rest/v1/sessions', oldSession: true, status: 401, failed: false };
         expect(j1dVerdicts(good({ recorder: { ...recorderPass(), requests: [stale] } }))['signout-no-stale-request'].status).toBe('FAIL');
+    });
+});
+
+describe('M6 on J1.d: repeat-page-shows-saved-target-no-clarity', () => {
+    const row = (o: J1dObservations) => j1dVerdicts(o)['repeat-page-shows-saved-target-no-clarity'];
+    const withC = (c: Partial<RepeatObservation>) => good({ repeatOrigins: good().repeatOrigins!.map((r, i) => (i === 2 ? { ...r, ...c } : r)) });
+    it('is a J1.d row after the Progress controls and before the sign-out pair', () => {
+        expect(J1D_ROWS.indexOf('repeat-page-shows-saved-target-no-clarity')).toBe(J1D_ROWS.indexOf('progress-controls-open') + 1);
+        expect(J1D_ROWS.slice(-2)).toEqual(['signout-no-unauthorized-read', 'signout-no-stale-request']);
+    });
+    it("FAILs v5's repeat page on C (Progress clarity, \"like\" counted); PASSes the ruled fix; HOLDs unread evidence", () => {
+        expect(row(withC({ read: REPEAT_V5 })).status).toBe('FAIL');
+        expect(row(good()).status).toBe('PASS');
+        expect(row(withC({ saved: undefined })).status).toBe('HOLD');
+        expect(row(good({ repeatOrigins: null })).status).toBe('HOLD');
+        expect(row(good({ repeatOrigins: [NOT_A_REPEAT, NOT_A_REPEAT, NOT_A_REPEAT, NOT_A_REPEAT] })).status).toBe('HOLD');
+    });
+    it('FAILs a tip from another take', () => {
+        expect(row(withC({ saved: { tip: 'Pause before each point.', targetMetric: 'pace', originalId: 'take-b' } })).status).toBe('FAIL');
     });
 });
 

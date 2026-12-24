@@ -26,24 +26,29 @@ const NO_READBACK_STAGE_LEGS=Object.freeze(configured.flatMap(d=>Object.values(d
 const LEAVE_ROWS=['take-is-recording-before-leaving','leaving-mid-recording-releases-the-microphone','return-does-not-resume-the-abandoned-take',
     'return-start-is-truthful','recovery-notice-is-truthful','next-take-saves-only-itself','no-cloud-stt-request'];
 const DOWNLOAD_ROWS=['model-download-failure-is-stated-truthfully','retry-downloads-the-model-and-a-take-saves',
-    'the-recovered-take-reopens-from-analytics','no-cloud-stt-request','recovered-take-review-shows-saved-transcript'];
+    'the-recovered-take-reopens-from-analytics','no-cloud-stt-request','recovered-take-review-shows-saved-transcript',
+    'recovered-take-review-shows-saved-numbers'];
 const NO_READBACK_CONTRACT=Object.freeze(Object.fromEntries(Object.entries({
     'J4.b':['completion-request-altered-once','recovery-banner-is-truthful','no-discard-after-the-save-resolves','retry-save-leaves-one-saved-session',
         'retry-save-saved-the-exact-payload-once','completion-attempts-are-the-fault-and-one-retry','next-take-saves-only-itself',
         'review-reopens-the-saved-take','review-reopens-the-retry-save-take','cleanup-removed-privacy-choice','start-press-budget','no-cloud-stt','owned-pages-closed',
-        'reopened-saved-take-shows-saved-numbers','reopened-retry-save-take-shows-saved-numbers'],
+        'reopened-saved-take-shows-saved-numbers','reopened-retry-save-take-shows-saved-numbers','open-mic-start-no-clarity-score'],
     'J5.a':['cold-start-is-pending','start-transition-observed','abandoned-start-settles-after-leaving','leaving-pending-start-releases-microphone',
         'leaving-pending-start-creates-no-session','return-to-open-mic-exposes-truthful-start-state','return-does-not-resume-abandoned-recording',
         'deliberate-recovery-take-saved'],
     'J5.b':[...LEAVE_ROWS,'leave-prompt-answered-leave','leaving-saved-the-left-take','cold-first-press-mic-disabled-while-loading'],
     'J5.c':[...LEAVE_ROWS,'left-take-recovered-once-as-interrupted','exact-replacement-completed-history-once','late-retry-save-saves-once',
-        'never-return-take-keeps-nothing-past-its-keep','next-take-review-shows-saved-values','next-take-reopens-with-saved-values'],
+        'never-return-take-keeps-nothing-past-its-keep','next-take-review-shows-saved-values','next-take-reopens-with-saved-values',
+        'interrupted-item-shows-recovered-numbers','next-take-reopens-no-default-clarity'],
     'J6':['enforcement-on-for-this-run','second-tab-refused','other-device-refused','try-again-still-refused','first-browser-take-saved-once',
         'first-browser-take-reopens','first-browser-login-revoked-only','other-device-enters-after-confirmed-close','other-device-survives-refresh',
-        'scenario-execution','no-cloud-stt-request','first-browser-review-shows-saved-values','other-window-keeps-choice-and-take'],
+        'scenario-execution','no-cloud-stt-request','first-browser-review-shows-saved-values','other-window-keeps-choice-and-take',
+        'home-names-last-take'],
     'J7.a':['blocked-microphone-is-stated-truthfully','no-take-is-saved-after-the-blocked-start','after-allowing-the-microphone-a-take-saves',
-        'the-recovered-take-reopens-from-analytics','no-cloud-stt-request','recovered-take-review-shows-saved-transcript'],
-    'J7.b':DOWNLOAD_ROWS,
+        'the-recovered-take-reopens-from-analytics','no-cloud-stt-request','recovered-take-review-shows-saved-transcript',
+        'recovered-take-review-shows-saved-numbers'],
+    // Audit Dec 24 (M15): J7.b alone presses the coaching-off link.
+    'J7.b':[...DOWNLOAD_ROWS,'coaching-off-link-opens-saved-choice'],
     'J7.c':DOWNLOAD_ROWS,
 }).map(([leg,rows])=>[leg,Object.freeze([...rows].sort())])));
 const CONTRACT_REASON='product-proven-telemetry-not-applicable';
@@ -104,20 +109,23 @@ const REGISTERED_ROWS=Object.freeze(Object.fromEntries(Object.entries({
         'recovery notice is truthful', 'return Start is truthful', 'next take saves only itself', 'no Cloud STT request',
         'left take recovered once, as interrupted, after the tab closed', 'replacement take appears once as completed in History',
         'late Retry Save after the keep saves its take once', 'never-return take keeps nothing past its keep',
-        'the review of the next take shows its saved words and pace', 'the next take reopens with its saved transcript, pace and fillers'],
+        'the review of the next take shows its saved words and pace', 'the next take reopens with its saved transcript, pace and fillers',
+        'the interrupted take shows its recovered numbers in History and Progress leaves it out',
+        'the next take reopens with no default clarity score'],
     'abandon-and-two-tabs-navigate-away':[
         'take is recording before leaving', 'leaving mid-recording releases the microphone', 'return does not resume the abandoned take',
         'recovery notice is truthful', 'return Start is truthful', 'next take saves only itself', 'no Cloud STT request',
         'leave prompt answered Leave', 'leaving saved the left take', 'cold first press keeps the mic disabled while the model loads'],
     'adverse-mic-model-download-fails':[
         'model download failure is stated truthfully', 'Retry downloads the model and a take saves', 'no Cloud STT request',
-        'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript"],
+        'the coaching-off link opens Privacy & data showing the saved choice',
+        'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript", "the recovered take's review shows its saved pace, fillers and length"],
     'adverse-mic-model-mic-denied':[
         'blocked microphone is stated truthfully', 'no take is saved after the blocked Start', 'no Cloud STT request',
-        'after allowing the microphone a take saves', 'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript"],
+        'after allowing the microphone a take saves', 'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript", "the recovered take's review shows its saved pace, fillers and length"],
     'adverse-mic-model-offline-mid-download':[
         'model download failure is stated truthfully', 'Retry downloads the model and a take saves', 'no Cloud STT request',
-        'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript"],
+        'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript", "the recovered take's review shows its saved pace, fillers and length"],
     'pending-start-navigation':[
         'cold Start is pending', 'Start transition observed', 'abandoned Start settles after leaving',
         'leaving pending Start releases microphone', 'leaving pending Start creates no session',
@@ -125,6 +133,7 @@ const REGISTERED_ROWS=Object.freeze(Object.fromEntries(Object.entries({
         'deliberate recovery take saved'],
     'save-retry-recovery-response-lost':[
         'completion request altered once', 'recovery banner is truthful', 'no Discard after the save resolves',
+        'the Open Mic start shows no clarity score or unkept comparison',
         'Retry Save leaves one saved session', 'next take saves only itself', 'Retry Save saved the exact payload once',
         'review reopens the saved take', 'completion attempts are the fault and one Retry', 'review reopens the Retry Save take',
         'J4.b: cleanup removed the privacy choice',

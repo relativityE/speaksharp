@@ -80,8 +80,10 @@ test.describe('outcome 4: the repeat shows what it repeated', () => {
       await expect(link).toHaveAttribute('href', `/progress/${ORIGINAL_ID}`);
       await expect(page.getByTestId('repeat-origin-values'))
         .toHaveText('Fillers counted now (um, uh, ah, you know): 1.6 → 0.8 percent of words (original session → this repeat).');
-      await expect(page.getByTestId('repeat-clarity-comparison')).toContainText('Progress clarity: 88% → 92%');
-      await expect(page.getByTestId('repeat-clarity-comparison')).toContainText('Your session score may count fillers differently.');
+      // PO/Sam 2026-12-24: the saved practice target with measured pace and pauses; no clarity, and "like" is no filler.
+      await expect(page.getByTestId('repeat-origin-target')).toHaveText(/^Practice target: Filler rate, decrease toward \d+(\.\d+)? percent of words\.$/);
+      await expect(page.getByTestId('repeat-pace-comparison')).toHaveText('Pace: 142 → 142 words per minute');
+      await expect(block).not.toContainText(/clarity|like/i);
       await expect(page.getByTestId('repeat-pause-comparison')).toHaveText('Long pauses: 2.0 → 1.0 per minute');
       await expect(page.getByTestId('repeat-origin-outcome'))
         .toHaveText('Filler rate was lower on the repeat than in the original session.');

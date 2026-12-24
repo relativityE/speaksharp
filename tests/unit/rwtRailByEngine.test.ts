@@ -16,9 +16,12 @@ const src = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
 
 const BEFORE_LEGEND = 'Not heard yet';
 const FULL_LEGEND = 'Not heard yet\nPartly detected\nDetected\nNot detected (after you stop)';
+/** #47: after Stop the key names only final states. */
+const AFTER_LEGEND = 'Detected\nPartly detected\nNot detected';
+const AFTER_NEUTRAL = 'Meaning unverified';
 const row = (kind: string, over: Partial<RailRowObservation> = {}): RailRowObservation => ({
     kind, status: kind === 'missed' ? 'missing' : kind, green: kind === 'covered', yellow: kind === 'partial', red: kind === 'missed',
-    text: kind === 'covered' ? 'p\nDetected at 0:05' : kind === 'partial' ? 'p\nPartly detected' : kind === 'missed' ? 'p\nNot detected\nWe couldn’t detect this point in the transcript.' : 'p', ...over,
+    text: kind === 'covered' ? 'p\nDetected at 0:05' : kind === 'partial' ? 'p\nPartly detected' : kind === 'missed' ? 'p\nNot detected in the transcript' : 'p', ...over,
 });
 const neutral = (): RailRowObservation => ({ kind: 'pending', status: 'unverified', green: false, yellow: false, red: false, text: 'p\nMeaning unverified' });
 const J3B = () => [row('covered'), row('covered'), row('partial'), row('missed')];
@@ -42,43 +45,47 @@ describe("'rail legend' before the take (#2302: only the pending state)", () => 
 
 describe("'final rail colours and words' after Stop, by the engine that decided", () => {
     it('meaning: verdict colours and words with the full key PASS', () => {
-        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: J3B() })).toEqual({ status: 'PASS', reason: 'meaning_verdicts' });
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: J3B() })).toEqual({ status: 'PASS', reason: 'meaning_verdicts' });
     });
     it('keywords: every row neutral "Meaning unverified", no verdict key, PASSes; the old rule FAILed it', () => {
         const rows = [neutral(), neutral(), neutral(), neutral()];
-        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: BEFORE_LEGEND, rows })).toEqual({ status: 'PASS', reason: 'neutral_unverified' });
-        expect(finalRailByEngineVerdict({ engine: null, legend: BEFORE_LEGEND, rows }).status).toBe('PASS');
+        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: AFTER_NEUTRAL, rows })).toEqual({ status: 'PASS', reason: 'neutral_unverified' });
+        expect(finalRailByEngineVerdict({ engine: null, legend: AFTER_NEUTRAL, rows }).status).toBe('PASS');
         expect(oldFinal(rows)).toBe(false);
     });
     it('#18 FAIL-before: a red "Not detected" row under keywords PASSed the old rule; it FAILs now', () => {
         for (const engine of ['keyword', null]) {
             expect(oldFinal(J3B())).toBe(true);
-            expect(finalRailByEngineVerdict({ engine, legend: FULL_LEGEND, rows: J3B() })).toEqual({ status: 'FAIL', reason: 'colour_under_keyword' });
-            expect(finalRailByEngineVerdict({ engine, legend: BEFORE_LEGEND, rows: [neutral(), neutral(), neutral(), row('missed')] }))
+            expect(finalRailByEngineVerdict({ engine, legend: AFTER_LEGEND, rows: J3B() })).toEqual({ status: 'FAIL', reason: 'colour_under_keyword' });
+            expect(finalRailByEngineVerdict({ engine, legend: AFTER_NEUTRAL, rows: [neutral(), neutral(), neutral(), row('missed')] }))
                 .toEqual({ status: 'FAIL', reason: 'red_under_keyword' });
         }
     });
     it('NEGATIVE under keywords: verdict words, a non-neutral row, a verdict key', () => {
-        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: BEFORE_LEGEND, rows: [neutral(), { ...neutral(), text: 'p\nNot detected' }] }).reason).toBe('verdict_words_under_keyword');
-        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: BEFORE_LEGEND, rows: [neutral(), { ...neutral(), status: 'missing' }] }).reason).toBe('not_neutral');
-        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: BEFORE_LEGEND, rows: [neutral(), { ...neutral(), text: 'p' }] }).reason).toBe('not_neutral');
-        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: FULL_LEGEND, rows: [neutral()] }).reason).toBe('verdict_key_under_keyword');
+        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: AFTER_NEUTRAL, rows: [neutral(), { ...neutral(), text: 'p\nNot detected' }] }).reason).toBe('verdict_words_under_keyword');
+        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: AFTER_NEUTRAL, rows: [neutral(), { ...neutral(), status: 'missing' }] }).reason).toBe('not_neutral');
+        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: AFTER_NEUTRAL, rows: [neutral(), { ...neutral(), text: 'p' }] }).reason).toBe('not_neutral');
+        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: AFTER_LEGEND, rows: [neutral()] }).reason).toBe('verdict_key_under_keyword');
+    });
+    it('#47 NEGATIVE: a key that still says "Not heard yet" after Stop FAILs, by meaning or by keywords', () => {
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: J3B() })).toEqual({ status: 'FAIL', reason: 'live_state_after_stop' });
+        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: BEFORE_LEGEND, rows: [neutral()] })).toEqual({ status: 'FAIL', reason: 'live_state_after_stop' });
     });
     it('NEGATIVE under meaning: wrong colour or word, a pending row, an incomplete key, an absent row', () => {
-        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: [row('covered', { green: false })] }).reason).toBe('covered_wrong');
-        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: [row('partial', { text: 'p' })] }).reason).toBe('partial_wrong');
-        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: [row('missed', { red: false })] }).reason).toBe('missed_wrong');
-        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: [row('pending', { status: 'pending' })] }).reason).toBe('final_row_unexpected');
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('covered', { green: false })] }).reason).toBe('covered_wrong');
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('partial', { text: 'p' })] }).reason).toBe('partial_wrong');
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('missed', { red: false })] }).reason).toBe('missed_wrong');
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('pending', { status: 'pending' })] }).reason).toBe('final_row_unexpected');
         expect(finalRailByEngineVerdict({ engine: 'nli', legend: BEFORE_LEGEND, rows: J3B() }).reason).toBe('legend_incomplete');
-        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: [row('covered'), null] }).reason).toBe('row_absent');
-        expect(finalRailByEngineVerdict({ engine: 'nli', legend: FULL_LEGEND, rows: [] }).reason).toBe('row_absent');
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('covered'), null] }).reason).toBe('row_absent');
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [] }).reason).toBe('row_absent');
     });
 });
 
 describe('a take in which meaning checked only some points (review ruling, 2026-12-24)', () => {
     const labelled = (r: RailRowObservation, label: string): RailRowObservation => ({ ...r, label });
     const mixed = () => [labelled(row('covered'), 'Name the price'), labelled(row('missed'), 'State the guarantee'), labelled(neutral(), 'Ask for the date')];
-    const judge = (rows: RailRowObservation[], action: string | null = null, legend = FULL_LEGEND) => finalRailByEngineVerdict({ engine: 'nli', legend, rows, action });
+    const judge = (rows: RailRowObservation[], action: string | null = null, legend = AFTER_LEGEND) => finalRailByEngineVerdict({ engine: 'nli', legend, rows, action });
     it('a truthful mix of verified states and neutral "Meaning unverified" PASSes, and may name a verified miss as the action', () => {
         expect(judge(mixed())).toEqual({ status: 'PASS', reason: 'meaning_verdicts_part_verified' });
         expect(judge(mixed(), 'Make this point next run: “State the guarantee”.')).toEqual({ status: 'PASS', reason: 'meaning_verdicts_part_verified' });
@@ -100,7 +107,7 @@ describe('a take in which meaning checked only some points (review ruling, 2026-
         }
     });
     it('NEGATIVE: under keywords no point may be named as an action either', () => {
-        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: BEFORE_LEGEND, rows: [labelled(neutral(), 'Ask for the date')], action: 'Make this point next run: “Ask for the date”.' }))
+        expect(finalRailByEngineVerdict({ engine: 'keyword', legend: AFTER_NEUTRAL, rows: [labelled(neutral(), 'Ask for the date')], action: 'Make this point next run: “Ask for the date”.' }))
             .toEqual({ status: 'FAIL', reason: 'unverified_point_named_as_action' });
     });
     it('the outcome and timing rows stay separate: an expected point left unverified still FAILs both', () => {
@@ -116,7 +123,7 @@ describe('a take in which meaning checked only some points (review ruling, 2026-
 describe("pins: #2302's rail renders what the verdicts read, and railStateRows writes both rows from them", () => {
     const RAIL = src('frontend/src/components/session/FocusPointsRail.tsx');
     it('the key is full only when semantic; an unverified row says so; the note names nli only when semantic', () => {
-        expect(RAIL).toContain("{(semantic ? LEGEND : LEGEND.filter((item) => item.kind === 'pending')).map((item) => (");
+        expect(RAIL).toContain("{(isAfter ? finalLegend(semantic, anyUnverified) : semantic ? LEGEND : LEGEND.filter((item) => item.kind === 'pending')).map((item) => (");
         expect(RAIL).toContain("data-status={unverified ? 'unverified' : isPartial ? 'partial' : isCovered ? 'covered' : isMissed ? 'missing' : 'pending'}");
         expect(RAIL).toContain('Meaning unverified');
         expect(RAIL).toContain('const semantic = semanticEngine && rows.some(isMeaningVerifiedFocusRow);');

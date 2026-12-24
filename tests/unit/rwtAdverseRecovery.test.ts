@@ -17,6 +17,7 @@ import { mapToRuntimeState } from '../../frontend/src/lib/forensicAnchors';
 import { createProgressAggregator } from '../../frontend/src/services/transcription/engines/progressAggregator';
 import { BetweenFilesHold, ModelTransferTracker, readPendingStartSnapshot } from '../live/helpers/rwtAdverse';
 import type { SessionRowFacts } from '../live/helpers/rwtSaveRetry';
+import { expectedReviewNumbers, formatTimerOf, readReviewNumbersInPage, REVIEW_NUMBERS_ROW_J7, type ReviewNumbersRead, reviewNumbersVerdict } from '../live/helpers/rwtReviewNumbers';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AJ_PATH = path.resolve(here, '../live/helpers/rwtAdverseJourney.ts');
@@ -153,7 +154,7 @@ describe('rwtAdverseJourney.ts — the recovery presses, in source order', () =>
     it('the recovery is judged on the full own-saved readback against the pre-press baseline', () => {
         const src = aj();
         // the PM's review of set 2: user_id is selected so the immediate review binds the owner on the row itself.
-        expect(fn(src, 'readNewTakeRows')).toContain(".select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at')");
+        expect(fn(src, 'readNewTakeRows')).toContain(".select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at,wpm,duration,filler_counts')");
         expect(fn(src, 'saveRecoveredTake')).toContain('recoverySavedVerdict({ variant, preconditionEstablished, attempt, savedId, rows: read.rows })');
         const baseline = src.indexOf('baseline: await readSessionIds(owner.uid)');
         expect(baseline).toBeGreaterThan(src.indexOf('claimed = await prepareRunOwnedAccount('));
@@ -1355,5 +1356,71 @@ describe('failed-J7.c reconnect settlement', () => {
         expect(cleanup).not.toHaveBeenCalled();
         await expect(guardColdStartCleanup({ ...args, expectedOwner: null })).resolves.toBe('deleted');
         expect(readZero).toHaveBeenCalledExactlyOnceWith(ID);
+    });
+});
+
+// Moved from tests/unit/rwtReviewNumbers.test.ts (Dec 24, Vitest execution ceiling of 12 batches of 8): rwtReviewNumbers.ts's helper contract runs this file, J7's recovery consumer (whose readNewTakeRows carries the M2 numbers).
+describe('rwtReviewNumbers.ts (M2): the review numbers, through the J7 recovery consumer', () => {
+    /** A minimal document: `[data-testid="…"]` lookups over a flat list, and the html element's attributes. */
+    const doc = (els: Record<string, string[]>, html: Record<string, string> = {}) => ({
+        documentElement: { getAttribute: (n: string) => html[n] ?? null },
+        querySelectorAll: (sel: string) => (els[/^\[data-testid="(.+)"\]$/.exec(sel)?.[1] ?? ''] ?? []).map((t) => ({ textContent: t })),
+    }) as unknown as Pick<Document, 'querySelectorAll' | 'documentElement'>;
+
+    const ID = 'take-1';
+    const CONFIRMED = { 'data-session-persisted': 'true', 'data-session-persisted-id': ID };
+    /** The saved row of the PO's #8 take: 92 wpm, 49 s, four counted fillers and two discourse words. */
+    const SAVED = { wpm: 91.6, duration: 49, filler_counts: { um: 3, uh: 1, ah: 1, you_know: 2, like: 2, so: 1 } };
+    /** Today's correct review of it (ThisRunCard: Math.round(saved wpm), the four-key count; RunShape: formatTimer). */
+    const RIGHT = { 'this-run-card-pace': ['92'], 'this-run-card-fillers': ['7'], 'run-shape-duration': ['00:49'] };
+    const read = (over: Record<string, string[] | undefined> = {}, html = CONFIRMED): ReviewNumbersRead => {
+        const els = Object.fromEntries(Object.entries({ ...RIGHT, ...over }).filter(([, v]) => v !== undefined)) as Record<string, string[]>;
+        return readReviewNumbersInPage(doc(els, html));
+    };
+
+    describe('the review shows the saved pace, counted fillers and length (nightly audit Dec 24, M2)', () => {
+        it('names the J7 row', () => {
+            expect(REVIEW_NUMBERS_ROW_J7).toBe("the recovered take's review shows its saved pace, fillers and length");
+        });
+        it('expected values follow the product: round(wpm), the four-key count when > 0, formatTimer(duration)', () => {
+            expect(expectedReviewNumbers(SAVED)).toEqual({ pace: '92', fillers: '7', duration: '00:49' });
+            expect(formatTimerOf(605.9)).toBe('10:05');
+            // Discourse-only or empty maps claim no count; a total-only or unknown-key map is refused whole.
+            expect(expectedReviewNumbers({ wpm: 120, duration: 7, filler_counts: { like: 4 } }).fillers).toBeNull();
+            expect(expectedReviewNumbers({ wpm: 120, duration: 7, filler_counts: {} }).fillers).toBeNull();
+            expect(expectedReviewNumbers({ wpm: 120, duration: 7, filler_counts: { total: 4 } }).fillers).toBeNull();
+            expect(expectedReviewNumbers({ wpm: 120, duration: 7, filler_counts: { um: 1, hmm: 2 } }).fillers).toBeNull();
+            expect(expectedReviewNumbers({ wpm: null, duration: null, filler_counts: null })).toEqual({ pace: null, fillers: null, duration: null });
+        });
+        it("today's correct review PASSes", () => {
+            expect(reviewNumbersVerdict({ read: read(), savedId: ID, saved: SAVED })).toEqual({ status: 'PASS', reason: 'review_numbers_equal_saved' });
+            // No counted filler: no Fillers row is the right thing to show.
+            expect(reviewNumbersVerdict({ read: read({ 'this-run-card-fillers': undefined }), savedId: ID, saved: { ...SAVED, filler_counts: { so: 2 } } }).status).toBe('PASS');
+        });
+        it("fail-before: the PO's #8 review (pace from the page timer, 81 vs saved 92) FAILs", () => {
+            expect(reviewNumbersVerdict({ read: read({ 'this-run-card-pace': ['81'] }), savedId: ID, saved: SAVED })).toEqual({ status: 'FAIL', reason: 'pace_not_saved' });
+        });
+        it.each([
+            ['the length from the page timer (0:47 vs saved 0:49)', { 'run-shape-duration': ['00:47'] }, SAVED, 'duration_not_saved'],
+            ['the three-key count (you know dropped)', { 'this-run-card-fillers': ['5'] }, SAVED, 'fillers_not_saved'],
+            ['discourse words counted as fillers', { 'this-run-card-fillers': ['10'] }, SAVED, 'fillers_not_saved'],
+            ['the unrounded saved pace', { 'this-run-card-pace': ['91.6'] }, SAVED, 'pace_not_saved'],
+            ['a count shown where none was saved', {}, { ...SAVED, filler_counts: { like: 3 } }, 'fillers_invented'],
+            ['a pace shown where none was saved', {}, { ...SAVED, wpm: null }, 'pace_invented'],
+            ['the saved count hidden', { 'this-run-card-fillers': undefined }, SAVED, 'fillers_missing'],
+            ['the saved pace shown as "—"', { 'this-run-card-pace': undefined, 'this-run-card-pace-unavailable': ['—'] }, SAVED, 'pace_saved_value_hidden'],
+            ['the length missing', { 'run-shape-duration': undefined }, SAVED, 'duration_missing'],
+            ['two pace values on screen', { 'this-run-card-pace': ['92', '81'] }, SAVED, 'pace_not_saved'],
+        ])('FAILs %s', (_n, over, saved, reason) => {
+            expect(reviewNumbersVerdict({ read: read(over as Record<string, string[] | undefined>), savedId: ID, saved })).toEqual({ status: 'FAIL', reason });
+        });
+        it('HOLDs, never PASSes, without a confirmed save of this take or a saved row', () => {
+            expect(reviewNumbersVerdict({ read: read({ 'this-run-card-pace': ['81'] }, {}), savedId: ID, saved: SAVED })).toEqual({ status: 'HOLD', reason: 'save_unconfirmed' });
+            expect(reviewNumbersVerdict({ read: read({}, { 'data-session-persisted': 'true', 'data-session-persisted-id': 'other' }), savedId: ID, saved: SAVED }).reason).toBe('save_unconfirmed');
+            expect(reviewNumbersVerdict({ read: null, savedId: ID, saved: SAVED }).reason).toBe('review_unread');
+            expect(reviewNumbersVerdict({ read: read(), savedId: null, saved: SAVED }).reason).toBe('no_saved_take');
+            expect(reviewNumbersVerdict({ read: read(), savedId: ID, saved: null }).reason).toBe('saved_unread');
+            expect(reviewNumbersVerdict({ read: read(), savedId: ID, saved: { ...SAVED, duration: null } }).reason).toBe('saved_duration_unread');
+        });
     });
 });

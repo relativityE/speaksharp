@@ -12,8 +12,12 @@
  *   - Windows = each clause, plus an adjacent clause PAIR only where neither clause alone entails the claim
  *     (a claim spread over two clauses).
  *   - A claim is SUPPORTED when P(entailment) >= ENTAIL_THRESHOLD in its EARLIEST such window; WEAK when its
- *     best P(entailment) >= WEAK_THRESHOLD.
+ *     best P(entailment) >= WEAK_THRESHOLD (a claim given the shared verb also needs a word specific to it).
  *   - Deterministic guard: a number/month CONTRADICTION found by the rules vetoes the model's support.
+ *   - A claim whose ACTION is entailed on its own, but whose closing duration or date was not said, is WEAK (2026-12-24).
+ *     The action must pass the same threshold and guards.
+ *   - A window that gives the claim's duration or date a DIFFERENT value is never evidence for it, at any model score.
+ *     One that names only times of another kind ("in June" for "for two weeks") can show the action, never the whole claim.
  *   - Point COVERED when every claim is supported — it landed at the moment the LAST claim is first supported;
  *     PARTIAL when any claim is supported or weak; else MISSING.
  *   - Subject / attribution guards on the supporting clause (v3):
@@ -21,6 +25,8 @@
  *       group claim (customers / managers) + a different group leading the clause → no credit (missing);
  *       a bare "they / them / it" leading the clause                             → at most partial;
  *       a reported view ("X claims / says / asked …")                            → no credit (missing).
+ *     One narrow exception (2026-12-24): in a clause pair, a party that is the OBJECT of the speaker's own sentence, cut
+ *     off after its verb ("we will pilot. The board with one team…"), is not a third party (`continuesOwnObject`).
  *
  * NOT IN THIS VERSION — "couldn't verify". The prototype's v3 also gated every point on transcript reliability
  * (two local STT models agreeing) and showed "couldn't verify" instead of red. That gate, its UI state and its
@@ -32,7 +38,7 @@
  * evidence cannot be attributed is reported missing rather than guessed.
  */
 import type { TalkingPointCoverage, TranscriptSegment } from '@/services/rehearsal/outcomeScorecard';
-import { numberOrMonthVeto, splitClaims } from './meaningClaims';
+import { claimsOf, claimWithoutTime, continuesOwnObject, contradictsTime, namesOnlyOtherTimes, numberOrMonthVeto, sameTimeSaid, sharesSpecificWord, timeFragment } from './meaningClaims';
 
 export interface NliScores {
     /** P(entailment) for premise ⇒ hypothesis, 0..1. */
@@ -100,20 +106,26 @@ export function toHypothesis(claim: string): string {
     return (IMPERATIVE.has(first) ? 'We will ' + c[0].toLowerCase() + c.slice(1) : c) + '.';
 }
 
+interface ClaimSearch {
+    /** The best allowed window that entails the hypothesis, if any. */
+    hit?: { win: Window; e: number };
+    singles: { win: Window; e: number }[];
+    maxE: number;
+    guardRejected: boolean;
+}
+
 /**
- * `allowed` is the subject/attribution guard for ONE candidate window: a window it rejects (a reported view, another
- * party) never supports the claim, so a later valid window is still considered (Codex P2 on #1995).
- * `guardRejected` records that the claim WAS entailed, but only by rejected windows.
+ * Where one hypothesis is entailed. `verdict` is the subject/attribution guard for ONE candidate window: a window it
+ * rejects (a reported view, another party) never supports the claim, so a later valid window is still considered (Codex P2
+ * on #1995). `guardRejected` records that the claim WAS entailed, but only by rejected windows.
  */
-async function evaluateClaim(claim: string, wins: Window[], nli: NliFn,
-    verdict: (text: string) => 'missing' | 'partial' | null): Promise<ClaimState> {
+async function searchWindows(claim: string, hypothesis: string, wins: Window[], nli: NliFn,
+    verdict: (text: string) => 'missing' | 'partial' | null): Promise<ClaimSearch> {
     const allowed = (text: string) => verdict(text) !== 'missing';
     // Fully attributed: neither the window nor any clause of a pair reads as a bare pronoun (which caps a point at partial).
     const full = (win: Window) => [win.text, ...(win.parts ?? [])].every((text) => verdict(text) === null);
-    const h = toHypothesis(claim);
-    const veto = numberOrMonthVeto(claim, wins);
     const singles: { win: Window; e: number }[] = [];
-    for (const win of wins) singles.push({ win, e: (await nli(win.text, h)).entail });
+    for (const win of wins) singles.push({ win, e: (await nli(win.text, hypothesis)).entail });
     const entailedSingles = singles.filter((x) => x.e >= ENTAIL_THRESHOLD);
     const allowedSingles = entailedSingles.filter((x) => allowed(x.win.text));
     const fullSingle = allowedSingles.find((x) => full(x.win));
@@ -123,18 +135,21 @@ async function evaluateClaim(claim: string, wins: Window[], nli: NliFn,
     // first coverage. Pairs after the earliest FULLY attributed single cannot beat it, so the search stops there.
     for (let i = 1; i < wins.length && wins[i].startSec < (fullSingle?.win.startSec ?? Infinity); i++) {
         if (singles[i - 1].e >= ENTAIL_THRESHOLD || singles[i].e >= ENTAIL_THRESHOLD) continue;
-        const text = wins[i - 1].text + ' ' + wins[i].text;
-        const e = (await nli(text, h)).entail;
+        const [first, second] = [wins[i - 1].text, wins[i].text];
+        const text = first + ' ' + second;
+        const e = (await nli(text, hypothesis)).entail;
         // Both clauses must pass the attribution guards on their own (Codex P2 on #1995): the guard reads a clause's leading
         // words, so a later "Competitors do that in March" would otherwise ride on the speaker's first clause.
-        if (e >= ENTAIL_THRESHOLD && !(allowed(text) && allowed(wins[i - 1].text) && allowed(wins[i].text))) {
+        const party = OTHER_PARTIES.exec(leadOf(second))?.[0];
+        const ownObject = !allowed(second) && party !== undefined && continuesOwnObject(claim, party, first, second);
+        if (e >= ENTAIL_THRESHOLD && !(allowed(text) && allowed(first) && (allowed(second) || ownObject))) {
             guardRejected = true;
             continue;
         }
         if (e >= ENTAIL_THRESHOLD) {
             const sources = Array.from(new Set([...wins[i - 1].sources, ...wins[i].sources]));
             // Stamped at the start of the clause that completes the claim (prototype v2).
-            const win = { text, startSec: wins[i].startSec, sources, parts: [wins[i - 1].text, wins[i].text] };
+            const win = { text, startSec: wins[i].startSec, sources, parts: ownObject ? [first] : [first, second] };
             pairHits.push({ win, e });
             if (full(win)) break;
         }
@@ -143,19 +158,50 @@ async function evaluateClaim(claim: string, wins: Window[], nli: NliFn,
     // be capped by an earlier "They do that…"); within the same level the earliest window wins.
     const candidates = [...allowedSingles, ...pairHits].sort((a, b) => a.win.startSec - b.win.startSec);
     const hit = candidates.find((x) => full(x.win)) ?? candidates[0];
-    const pairHit = pairHits.length ? pairHits[0] : undefined;
-    const maxE = Math.max(0, ...singles.map((x) => x.e), pairHit?.e ?? 0);
-    if (hit && !veto) return { claim, state: 'supported', atSec: hit.win.startSec, entail: hit.e, window: hit.win };
-    if (guardRejected && !veto) return { claim, state: 'absent', atSec: null, entail: maxE, guardRejected: true };
-    if (veto) return { claim, state: 'contradicted', atSec: null, entail: maxE };
+    return { hit, singles, maxE: Math.max(0, ...singles.map((x) => x.e), pairHits[0]?.e ?? 0), guardRejected };
+}
+
+/** The same search over several runs of neighbouring clauses, read as one: the best fully attributed window, else the earliest. */
+async function searchRuns(claim: string, runs: Window[][], nli: NliFn, verdict: (text: string) => 'missing' | 'partial' | null): Promise<ClaimSearch> {
+    const found: ClaimSearch[] = [];
+    for (const run of runs) found.push(await searchWindows(claim, toHypothesis(claim), run, nli, verdict));
+    const hits = found.flatMap((x) => x.hit ?? []);
+    const full = (win: Window) => [win.text, ...(win.parts ?? [])].every((text) => verdict(text) === null);
+    return { hit: hits.find((x) => full(x.win)) ?? hits[0], singles: found.flatMap((x) => x.singles),
+        maxE: Math.max(0, ...found.map((x) => x.maxE)), guardRejected: found.some((x) => x.guardRejected) };
+}
+
+async function evaluateClaim({ text: claim, verbAdded }: ReturnType<typeof claimsOf>[number], wins: Window[], nli: NliFn,
+    verdict: (text: string) => 'missing' | 'partial' | null): Promise<ClaimState> {
+    const allowed = (text: string) => verdict(text) !== 'missing';
+    // A window (or a fragment right after it) that gives the claim another duration or date is a wrong detail, so it is left out
+    // before the model's score is read. Leaving one out must never make its neighbours look adjacent, so the rest are searched in runs.
+    const wrongTime = (i: number) => contradictsTime(claim, wins[i].text)
+        || (!sameTimeSaid(claim, wins[i].text) && contradictsTime(claim, timeFragment(wins[i + 1]?.text)));
+    const runs: Window[][] = [[]];
+    wins.forEach((win, i) => { if (wrongTime(i)) runs.push([]); else runs[runs.length - 1].push(win); });
+    // A window that names only times of another kind can't prove the whole claim; its action is judged on its own below (Sam 2026-12-24).
+    const wholeClaim: NliFn = async (premise, hypothesis) =>
+        (namesOnlyOtherTimes(claim, premise) ? { entail: 0, contradict: 0 } : nli(premise, hypothesis));
+    const { hit, singles, maxE, guardRejected } = await searchRuns(claim, runs, wholeClaim, verdict);
+    if (numberOrMonthVeto(claim, wins)) return { claim, state: 'contradicted', atSec: null, entail: maxE };
+    if (hit) return { claim, state: 'supported', atSec: hit.win.startSec, entail: hit.e, window: hit.win };
+    if (guardRejected) return { claim, state: 'absent', atSec: null, entail: maxE, guardRejected: true };
     // Weak evidence passes the same attribution guards (Codex P2 on #1995): someone else's tentative view is never
     // partial coverage of the speaker's point, because any evidence is persisted as detected.
-    const weakCandidates = singles.filter((x) => allowed(x.win.text));
+    // A claim that was given the shared verb must also share a word specific to it (2026-12-24). Below the support threshold the
+    // model gives such a claim 0.3-0.4 on unrelated sentences, which marked a point nobody had started on. Full support, and
+    // every other claim, needs no shared word.
+    const weakCandidates = singles.filter((x) => allowed(x.win.text) && (!verbAdded || sharesSpecificWord(claim, x.win.text)));
     const maxAllowed = Math.max(0, ...weakCandidates.map((x) => x.e));
     if (maxAllowed >= WEAK_THRESHOLD) {
         const best = weakCandidates.find((x) => x.e === maxAllowed);
         return { claim, state: 'weak', atSec: best?.win.startSec ?? null, entail: maxAllowed, window: best?.win };
     }
+    // The action without its closing duration or date.
+    const core = claimWithoutTime(claim);
+    const action = core === null ? null : (await searchRuns(core, runs, nli, verdict)).hit;
+    if (action) return { claim, state: 'weak', atSec: action.win.startSec, entail: action.e, window: action.win };
     return { claim, state: 'absent', atSec: null, entail: maxE };
 }
 
@@ -233,12 +279,12 @@ function quoteFor(win: Window, segments: TranscriptSegment[]): string {
 /** Score ONE point. `segments` must already be sorted and non-empty-text. */
 async function scorePoint(point: string, segments: TranscriptSegment[], wins: Window[], nli: NliFn): Promise<TalkingPointCoverage> {
     const missing = (): TalkingPointCoverage => ({ point, status: 'missing', matchRatio: 0 });
-    const claimTexts = splitClaims(point);
+    const claimTexts = claimsOf(point);
     if (claimTexts.length === 0 || wins.length === 0) return missing();
 
     const claims: ClaimState[] = [];
     for (const claim of claimTexts) {
-        claims.push(await evaluateClaim(claim, wins, nli, (text) => windowVerdict(point, claim, text)));
+        claims.push(await evaluateClaim(claim, wins, nli, (text) => windowVerdict(point, claim.text, text)));
     }
     // A claim entailed only by rejected windows (another party, a reported view) still rejects the point, as before.
     if (claims.some((c) => c.guardRejected)) return missing();

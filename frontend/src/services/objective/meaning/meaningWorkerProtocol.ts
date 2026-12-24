@@ -14,7 +14,8 @@ export type MeaningWorkerRequest =
     | { id: number; type: 'destroy' };
 
 export type MeaningWorkerResponse =
-    | { id: number; type: 'progress'; pct: number }
+    /** `downloading` once this load has had to request a file: until then everything came from the verified cache. */
+    | { id: number; type: 'progress'; pct: number; downloading?: boolean }
     | { id: number; type: 'loaded'; loadTimeMs: number }
     | { id: number; type: 'nli-result'; entail: number; contradict: number }
     | { id: number; type: 'destroyed' }
