@@ -198,11 +198,12 @@ export const getSessionById = async (sessionId: string): Promise<PracticeSession
 export type SaveSessionResult =
   | { status: 'saved'; session: PracticeSession }
   | { status: 'usage_exceeded'; error?: string }
-  | { status: 'failed'; reason: 'invalid_input' | 'rpc_error' | 'server_rejected' | 'lease_not_held' };
+  | { status: 'failed'; reason: 'rpc_error'; rpcCode?: string; uncertain?: true }
+  | { status: 'failed'; reason: 'invalid_input' | 'server_rejected' | 'lease_not_held' };
 
 export const saveSession = async (
-  // `save_only` (#1476): a missing-row Retry Save asks the server for a row that can never record — no lease, no slot.
-  sessionData: Partial<PracticeSession> & { user_id: string; save_only?: boolean },
+  // `save_only` (#1476): a missing-row Retry Save asks the server for a row that can never record — no active lease or slot. The original admission may be referenced.
+  sessionData: Partial<PracticeSession> & { user_id: string; save_only?: boolean; lease_id?: string | null },
   profile: UserProfile,
   engineType: string = 'native',
   idempotencyKey?: string,
@@ -228,11 +229,15 @@ export const saveSession = async (
   for (const field of CONTENT_FIELDS) delete contentFreeSessionData[field];
   // #1476: the account-wide recording lease this take holds. Sent inside the existing JSONB (no new RPC argument), so a
   // server without the #1476 fence simply ignores it; with the fence, a take must carry the caller's live lease.
-  const takeLease = currentTakeLeaseId();
+  // #2079: a recovery belongs to the lease captured on the original take, never whatever is held now.
+  // A legacy save-only draft without an admission sends no lease (and gains no expired-trial exception).
+  const takeLease = 'lease_id' in sessionData ? sessionData.lease_id ?? null
+    : sessionData.save_only ? null : currentTakeLeaseId();
+  delete contentFreeSessionData.lease_id;
   if (takeLease !== null) contentFreeSessionData.lease_id = takeLease;
 
   logger.info({ userId: sessionData.user_id, duration: sessionData.duration, engineType, idempotencyKey }, '[Supabase DB] 💾 Saving session via RPC');
-  const { data, error } = await supabase.rpc('create_session_and_update_usage', {
+  const { data, error, status } = await supabase.rpc('create_session_and_update_usage', {
     p_session_data: contentFreeSessionData,
     p_engine_type: engineType,
     p_idempotency_key: idempotencyKey,
@@ -243,7 +248,13 @@ export const saveSession = async (
 
   if (error) {
     logger.error({ error }, 'Error during atomic session save and usage update:');
-    return { status: 'failed', reason: 'rpc_error' };
+    // PostgREST reports a fetch/transport failure as HTTP status 0 and an empty code.
+    // A server rejection (including a raised SQL exception) is NOT uncertain and must not
+    // authorize continuing a capture. Preserve only the bounded code, never the error text.
+    const rpcCode = typeof error.code === 'string' && error.code.length > 0 ? error.code : undefined;
+    return { status: 'failed', reason: 'rpc_error',
+      ...(rpcCode ? { rpcCode } : {}),
+      ...(status === 0 && !rpcCode ? { uncertain: true as const } : {}) };
   }
 
   if (data?.error === 'lease_not_held') return { status: 'failed', reason: 'lease_not_held' };

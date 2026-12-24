@@ -89,7 +89,7 @@ export const RUN_INVENTORY_SURFACES: readonly RunInventorySurface[] = Object.fre
         'session_attribution_challenge', 'session_attribution_unattributed', 'session_progress_content_evidence',
         'session_progress_evaluations', 'sessions', 'transcript_retention_arming',
         'transcript_retention_legacy_classifications', 'transcript_retention_replacement_context',
-        'transcript_retention_tombstones', 'usage_checkpoints', 'user_filler_words', 'user_goals', 'user_profiles'
+        'transcript_retention_tombstones', 'trial_expiry_save_admissions', 'usage_checkpoints', 'user_filler_words', 'user_goals', 'user_profiles'
     ], 'cascade', 'foreign key to the account (or to a row that has one) with ON DELETE CASCADE: gone when the account is, which the accounts source counts'),
     { table: 'rwt_feedback_fences', class: 'source', why: 'fences: unresolved fences bound to the run' },
     { table: 'account_save_journal_cleanup_claims', class: 'source', why: 'journal: open claims by run binding; an unbound claim is unreadable' },

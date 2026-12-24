@@ -47,7 +47,8 @@ vi.mock('../../lib/storage', () => ({
 // #1161: the trusted server producer seam. attestInvoke stands in for
 // getSupabaseClient().functions.invoke('attest-session-engine', ...). Default: a successful Private/Browser
 // attestation ({ attributed: true }). Tests override it to simulate rejection / transient failure.
-const { attestInvoke, finalizeObjectiveSessionOnSave } = vi.hoisted(() => ({
+const { attestInvoke, finalizeObjectiveSessionOnSave, sessionLookup } = vi.hoisted(() => ({
+    sessionLookup: vi.fn(),
     attestInvoke: vi.fn(
         (..._args: unknown[]): Promise<{ data: unknown; error: unknown }> =>
             Promise.resolve({ data: { attributed: true }, error: null }),
@@ -57,7 +58,7 @@ const { attestInvoke, finalizeObjectiveSessionOnSave } = vi.hoisted(() => ({
 vi.mock('../../lib/supabaseClient', () => ({
     getSupabaseClient: vi.fn(() => ({
         auth: {
-            getSession: vi.fn().mockResolvedValue({ data: { session: { user: { id: 'test-user' } } } })
+            getSession: sessionLookup
         },
         functions: { invoke: (...args: unknown[]) => attestInvoke(...args) },
     }))
@@ -147,6 +148,7 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         (controller as unknown as { pendingFullSaveRetry: unknown }).pendingFullSaveRetry = null;
 
         vi.clearAllMocks();
+        sessionLookup.mockReset().mockResolvedValue({ data: { session: { user: { id: 'test-user' } } } });
         finalizeObjectiveSessionOnSave.mockResolvedValue({
             ok: true,
             registered: true,
@@ -1799,6 +1801,29 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         expect(completeArgs.duration, 'precondition: a real recorded duration').toBeGreaterThan(0);
     });
 
+    it('#2079: initial-save retry replays the original admitted lease and its fixed save key, after the lease was released', async () => {
+        const storage = await import('../../lib/storage');
+        const log = await import('../loginSessionLog');
+        log.setCurrentLogin('test-user', 1_700_000_000_000);
+        const originalLease = 'cd156773-b5da-4f59-8c91-2ed2b5dc4af8';
+        vi.mocked(storage.saveSession).mockClear().mockResolvedValue({ status: 'saved', session: { id: 'new-row-2079' } } as never);
+        vi.mocked(storage.completeSession).mockResolvedValue({ success: true });
+        vi.mocked(storage.updateSession).mockResolvedValue({ success: true });
+        (controller as unknown as { pendingFullSaveRetry: unknown }).pendingFullSaveRetry = {
+            sessionId: null,
+            authEpoch: log.authEpoch(),
+            initialSave: { userId: 'test-user', recordingId: 'rec-2079', admittedLeaseId: originalLease, mode: 'private' },
+            completeArgs: PRODUCTION_VALID_COMPLETED_ARGS('early speech', 11),
+            attributionEvidence: null,
+        };
+        setUnresolved(true);
+        await expect(controller.retryRecordingSave()).resolves.toBe(true);
+        const [data, , , key] = vi.mocked(storage.saveSession).mock.calls[0];
+        expect(data).toMatchObject({save_only: true, lease_id: originalLease});
+        expect(key).toBe(originalLease);
+        log.setCurrentLogin(null, null);
+    });
+
     it.each([
         ['focus_points', { mode: 'focus_points', brief: { projectId: 'p1', briefId: 'b1', points: ['One'] }, segments: [], durationSeconds: 11 }, { product: 'focus_points' }],
         ['open_mic', { mode: 'open_mic' }, { product: 'open_mic' }],
@@ -2854,6 +2879,118 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         expect(firstArg).toBeDefined();
         expect(firstArg?.duration).toBe(300);
         expect(firstArg?.duration).not.toBe(388);
+    });
+
+    it.each([
+        [{ status: 'failed', reason: 'rpc_error', uncertain: true }, true],
+        [{ status: 'failed', reason: 'rpc_error', rpcCode: 'P0001' }, false],
+        [{ status: 'failed', reason: 'rpc_error' }, false],
+    ] as const)('#2079: only uncertain transport loss can continue an admitted Start %j', async (saveResult, continues) => {
+        const storage = await import('../../lib/storage');
+        const leaseApi = await import('../recordingLease');
+        const log = await import('../loginSessionLog');
+        const lease = 'ddd45678-1234-4234-8234-123456789abc';
+        const spy = vi.spyOn(leaseApi, 'currentTakeLeaseId').mockReturnValue(lease);
+        log.setCurrentLogin('test-user', 1_700_000_000_000);
+        beginJourney(); beginRecordingAttempt();
+        const svc = {
+            isServiceDestroyed: () => false, warmUp: vi.fn().mockResolvedValue(undefined),
+            getStrategy: () => undefined, getState: () => 'RECORDING', getMode: () => 'private',
+            getStartTime: () => Date.now(),
+            getMetadata: () => ({ engineVersion: 'v', modelName: 'm', deviceType: 'd' }),
+            setSessionId: vi.fn(), fsm: { is: () => false }, startTranscription: vi.fn().mockResolvedValue(undefined),
+            stopTranscription: vi.fn().mockResolvedValue({ success: true, transcript: 'A normal admitted take.', stats: {} }),
+            destroy: vi.fn().mockResolvedValue(undefined),
+        };
+        clearDraft(); resetLifecycle();
+        const priv = controller as unknown as { service: unknown; sessionId: string | null; state: string; pendingInitialSaveContext: unknown };
+        priv.service = svc; priv.sessionId = null; priv.state = 'IDLE';
+        vi.mocked(storage.saveSession).mockResolvedValueOnce(saveResult);
+        try {
+            await controller.startRecording(buildPolicyForUser(true, 'private')).catch(() => undefined);
+            await controller.whenStable().catch(() => undefined);
+            expect(storage.saveSession).toHaveBeenCalledWith(expect.objectContaining({ lease_id: lease, duration: 0 }), expect.anything(), 'private', lease, expect.anything());
+            expect(controller.getState() === 'RECORDING').toBe(continues);
+            const expected = expect.objectContaining({ admittedLeaseId: lease, userId: 'test-user' });
+            expect(continues ? priv.pendingInitialSaveContext : null).toEqual(continues ? expected : null);
+        } finally {
+            spy.mockRestore();
+            log.setCurrentLogin(null, null);
+            resetLifecycle();
+        }
+    });
+
+    it.each([
+        ['transport', false, { status: 'failed', reason: 'rpc_error', uncertain: true }],
+        ['database timeout', false, { status: 'failed', reason: 'rpc_error', rpcCode: '57014' }],
+        ['gateway 5xx', false, { status: 'failed', reason: 'rpc_error' }],
+        ['displaced', false, { status: 'failed', reason: 'lease_not_held' }],
+        ['offline auth', true, null],
+        ['successor recording', false, { status: 'failed', reason: 'rpc_error' }],
+    ] as const)('#2079: finalized no-row Stop retains immutable completion (%s)', async (name, offline, failed) => {
+        const storage = await import('../../lib/storage');
+        const log = await import('../loginSessionLog');
+        log.setCurrentLogin('test-user', 1_700_000_000_000);
+        const T0 = 1_700_000_000_000;
+        vi.setSystemTime(T0 + 42_000);
+        const take = 'rec-2079';
+        const lease = '12345678-1234-4234-8234-123456789abc';
+        const transcript = 'This is the original recorded take.';
+        const localReview = vi.fn();
+        vi.mocked(storage.saveSession).mockClear();
+        if (failed) vi.mocked(storage.saveSession).mockResolvedValueOnce(failed);
+        if (offline) sessionLookup.mockResolvedValue({ data: { session: null }, error: new Error('offline') });
+        const priv = controller as unknown as {
+            service: unknown; state: string; sessionId: string | null; currentRecordingId: string;
+            capturedUserId: string; pendingInitialSaveContext: unknown; recordingStartedUnresolved: boolean;
+            pendingFullSaveRetry: unknown; currentRecordingSubject: unknown;
+        };
+        priv.service = {
+            getMode: () => 'private', getState: () => 'RECORDING', getStartTime: () => T0,
+            stopTranscription: vi.fn().mockResolvedValue({ success: true, transcript, stats: {} }),
+            destroy: vi.fn().mockResolvedValue(undefined), isServiceDestroyed: () => false,
+            getMetadata: () => ({ engineVersion: 'v', modelName: 'm', deviceType: 'browser' }),
+            setSessionId: vi.fn(),
+        };
+        priv.state = 'RECORDING';
+        priv.sessionId = null;
+        priv.currentRecordingId = take;
+        priv.currentRecordingSubject = { subject_boot_id: 'boot', subject_journey_id: 'journey', subject_attempt_id: 'attempt-2079', subject_attempt_seq: 1 };
+        priv.capturedUserId = 'test-user';
+        priv.recordingStartedUnresolved = true;
+        priv.pendingFullSaveRetry = null;
+        priv.pendingInitialSaveContext = { userId: 'test-user', recordingId: take, mode: 'private', admittedLeaseId: lease };
+        useSessionStore.getState().setRuntimeState('RECORDING');
+        useSessionStore.getState().setSTTMode('private');
+        await controller.stopRecording({ onLocalTranscriptReview: localReview }).catch(() => undefined);
+        await controller.whenStable().catch(() => undefined);
+        expect(controller.pendingResolutionKind()).toBe('initial_save');
+        expect(priv.pendingFullSaveRetry).toMatchObject({
+            sessionId: null, initialSave: { recordingId: take, admittedLeaseId: lease },
+            completeArgs: { status: 'completed', duration: 42, finalTranscript: transcript },
+        });
+        sessionLookup.mockResolvedValue({ data: { session: { user: { id: 'another-user' } } } });
+
+        await expect(controller.retryExpiredTrialInitialSave('other', 'attempt-2079')).resolves.toBe(false);
+        await expect(controller.retryExpiredTrialInitialSave('test-user', 'wrong-attempt')).resolves.toBe(false);
+        expect(storage.saveSession).toHaveBeenCalledTimes(offline ? 0 : 1);
+        // An auth session that changed before React's owner state updates must not receive the original take.
+        await expect(controller.retryExpiredTrialInitialSave('test-user', 'attempt-2079')).resolves.toBe(false);
+        expect(storage.saveSession).toHaveBeenCalledTimes(offline ? 0 : 1);
+        expect(localReview).not.toHaveBeenCalled();
+        sessionLookup.mockResolvedValue({ data: { session: { user: { id: 'test-user' } } } });
+        vi.mocked(storage.saveSession).mockResolvedValueOnce({ status: 'saved', session: { id: 'retry-result' } } as never);
+        vi.mocked(storage.completeSession).mockImplementationOnce(async () => {
+            if (name === 'successor recording') priv.currentRecordingId = 'rec-successor';
+            return { success: true, transcriptOutcome: 'not_provided' };
+        });
+        await expect(controller.retryExpiredTrialInitialSave('test-user', 'attempt-2079')).resolves.toBe(true);
+        expect(storage.saveSession).toHaveBeenLastCalledWith(expect.objectContaining({ save_only: true, lease_id: lease }), expect.anything(), 'private', lease, expect.anything());
+        expect(storage.completeSession).toHaveBeenLastCalledWith('retry-result', expect.objectContaining({ duration: 42, finalTranscript: transcript }));
+        const expectedReviews = name === 'successor recording' ? []
+            : [[{ recordingId: take, ownerId: 'test-user', sessionId: 'retry-result', text: transcript }]];
+        expect(localReview.mock.calls).toEqual(expectedReviews);
+        log.setCurrentLogin(null, null);
     });
 
     // #1535 Codex P2 r4116626845 (PM RETURN 5859089409): `sessions.product` is immutable, so the late-create fallback
