@@ -277,6 +277,17 @@ function renderHostedNightlySummary(report){
     // J1.a plays a synthetic recording, so no leg hears a person's own fillers (#3, open as #1818).
     const notCovered=['','Not covered by this nightly: real-voice fillers (#3 / #1818 open). J1.a plays synthetic speech, so a green run does not show that a person\'s "um" and "uh" are caught.'];
     const j5c=sel?.parents?.['J5.c'];
+    // Display only: on a full plan a journey's row reads FAIL when one of its selected legs is FAIL in the selection, whatever the
+    // legs' strict verdicts were (a required row's FAIL is the leg's FAIL even under a strict HOLD), and never reads PASS while one
+    // of them is not PASS there (a strict PASS can be held, for example for a missing required row). Otherwise, including NOT RUN
+    // and partial execution, the row reads as before. The report's own fields are unchanged.
+    const journeyShown=j=>{
+        if(sel?.scope!=='full'||!sel.parents)return j.plannedOutcome;
+        const own=j.subtests.filter(l=>l.required&&sel.parents[l.id]).map(l=>sel.parents[l.id].status);
+        if(own.includes('FAIL'))return 'FAIL';
+        if(j.plannedOutcome!=='PASS')return j.plannedOutcome;
+        return own.every(x=>x==='PASS')?'PASS':'HOLD';
+    };
     // `not applicable` is only for the reviewed no-readback legs; anywhere else a readback was required and is not proven.
     const telemetryLabel=(id,v)=>v==='verified'?'verified':v==='not-declared'&&NO_READBACK_STAGE_LEGS.includes(id)?'not applicable':'not proven';
     const launchedLabel=v=>v===true?'yes':v===false?'no':'unknown';
@@ -289,7 +300,7 @@ function renderHostedNightlySummary(report){
             REOPEN_FIELDS.map(k=>`${k} ${e.reopen[k]?'yes':'no'}`).join(', ')}`),
         ...(sel.qualification==='subset-only'?['','Subset run: not full-nightly or release evidence.']:[])]:[];
     return [header,'',verdictLine,...tallyLines,...notCovered,...legLines,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
-        ...journeys.map(j=>`| ${j.journey} | ${j.plannedOutcome} | ${j.plannedExecuted}/${j.required} |`),
+        ...journeys.map(j=>`| ${j.journey} | ${journeyShown(j)} | ${j.plannedExecuted}/${j.required} |`),
         '', '### J1.e — trial expires during a take',
         ...details.map(([key,label])=>`- ${label}: ${['PASS','FAIL'].includes(trial?.[key])?trial[key]:'NOT RUN'}`),
         ...[['crossing','Expiry crossing'],['freshSignIn','Fresh sign-in']].flatMap(([key,label])=>{

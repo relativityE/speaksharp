@@ -172,6 +172,14 @@ test('the verdict line gives planned counts; what happened, required rows, rows 
     assert.deepEqual([missing.parents['J4.a'], missing.verdict, missing.proof],
         [{ status: 'NOT_SET', reason: 'required-row-not-proven', launched: true }, 'NOT_SET', 'required-rows-not-proven']);
     assert.deepEqual(missing.tally.requiredRows, { planned: requiredCount, PASS: requiredCount - 1, FAIL: 0, missing: 1 });
+    // The journey table never reads PASS beside a leg the selection holds or fails; the report's own journey field is unchanged.
+    const missingReport = build(full.legs.map(id => id === 'J4.a' ? row(id, rowsFor(id, (r) => { const { [first]: _gone, ...rest } = r; return rest; })) : row(id)));
+    assert.equal(missingReport.journeys.find(j => j.journey === 'J4').plannedOutcome, 'PASS');
+    const tableRow = (report, journey) => renderHostedNightlySummary(report).split('\n').filter(l => l.startsWith(`| ${journey} |`)).at(-1);
+    assert.equal(tableRow(missingReport, 'J4'), '| J4 | HOLD | 2/2 |');
+    assert.equal(tableRow(missingReport, 'J5'), '| J5 | PASS | 3/3 |');
+    assert.equal(tableRow(green, 'J4'), '| J4 | PASS | 2/2 |');
+    assert.equal(tableRow(build(full.legs.map(id => id === 'J6' ? row(id, rowsFor(id, (r) => ({ ...r, [Object.keys(r)[0]]: 'FAIL' }))) : row(id))), 'J6'), '| J6 | FAIL | 1/1 |');
     // The reconciliation still inherits J4.a's whole-leg PASS; a full pass is not claimed beside a missing required row.
     assert.deepEqual([g.fullPass, missing.fullPass], [true, false]);
     assert.match(renderHostedNightlySummary(build(full.legs.map(id => id === 'J4.a' ? row(id, { rows: {} }) : row(id)))),
@@ -180,13 +188,19 @@ test('the verdict line gives planned counts; what happened, required rows, rows 
     const failed = build(full.legs.map(id => id === 'J6' ? row(id, rowsFor(id, (r) => ({ ...r, [Object.keys(r)[0]]: 'FAIL' }))) : row(id))).selection;
     assert.deepEqual([failed.parents.J6.status, failed.verdict], ['FAIL', 'FAIL']);
     // A required row's FAIL is FAIL even when the leg's strict verdict was held for another reason (here: readback not proven).
-    const heldFail = build(full.legs.map(id => id === 'J4.a' ? row(id, { outcome: 'HOLD', reason: 'independent-telemetry-readback-not-proven', telemetry: 'unverified',
-        ...rowsFor(id, (r) => ({ ...r, [Object.keys(r)[0]]: 'FAIL' })) }) : row(id))).selection;
+    const heldFailReport = build(full.legs.map(id => id === 'J4.a' ? row(id, { outcome: 'HOLD', reason: 'independent-telemetry-readback-not-proven', telemetry: 'unverified',
+        ...rowsFor(id, (r) => ({ ...r, [Object.keys(r)[0]]: 'FAIL' })) }) : row(id)));
+    const heldFail = heldFailReport.selection;
+    // The journey table shows that FAIL too, though the leg's own strict verdict was HOLD.
+    assert.notEqual(heldFailReport.journeys.find(j => j.journey === 'J4').plannedOutcome, 'FAIL');
+    assert.equal(tableRow(heldFailReport, 'J4'), '| J4 | FAIL | 2/2 |');
     assert.deepEqual([heldFail.parents['J4.a'], heldFail.verdict, heldFail.fullPass],
         [{ status: 'FAIL', reason: 'observed-fail', launched: true }, 'FAIL', false]);
     // Held with no failing row stays held, never FAIL.
-    const held = build(full.legs.map(id => id === 'J4.a' ? row(id, { outcome: 'HOLD', reason: 'independent-telemetry-readback-not-proven', telemetry: 'unverified' }) : row(id))).selection;
+    const heldReport = build(full.legs.map(id => id === 'J4.a' ? row(id, { outcome: 'HOLD', reason: 'independent-telemetry-readback-not-proven', telemetry: 'unverified' }) : row(id)));
+    const held = heldReport.selection;
     assert.equal(held.parents['J4.a'].status, 'NOT_SET');
+    assert.equal(tableRow(heldReport, 'J4'), `| J4 | ${heldReport.journeys.find(j => j.journey === 'J4').plannedOutcome} | 2/2 |`);
     // A leg with no row adapter is judged on its strict verdict alone: no rows of its own never holds it.
     assert.equal(green.selection.parents['J1.a'].status, 'PASS');
     // A leg that never launched is NOT RUN on the actual line, not counted as run; a launched leg with no receipt is HOLD.
