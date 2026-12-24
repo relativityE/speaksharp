@@ -113,7 +113,9 @@ const CHILDREN = WRITER_JOBS.map(j => j.job);
 const AFTER = ['nightly-journey-report', 'nightly-cleanup-writer'];
 // Cut (c): the one helper job. It holds no credential, starts only after the issuer admitted, and nothing waits on it.
 const HELPERS = ['playwright-cache-warm'];
-const isChild = n => n !== ISSUER && !AFTER.includes(n) && !HELPERS.includes(n);
+// The time limit: one job after the report and the writer, run whenever both are, reading GitHub's times and writing nothing.
+const GATE = 'nightly-duration-gate';
+const isChild = n => n !== ISSUER && !AFTER.includes(n) && !HELPERS.includes(n) && n !== GATE;
 
 test('enabled schedule with blank manual inputs: issuer, all 17 children, report and writer run; 23 rows owned', () => {
     const { ran, jobs } = simulate({ event: 'schedule', inputs: {}, vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' } });
@@ -122,6 +124,8 @@ test('enabled schedule with blank manual inputs: issuer, all 17 children, report
     assert.ok(!ran.includes('preflight') && !ran.includes('weekly-billing-single-account'));
     // The report and the writer each wait for every child, and the children own exactly the 23 required rows.
     for (const n of AFTER) assert.deepEqual([...jobs[n].needs].sort(), [ISSUER, ...CHILDREN].sort(), n);
+    assert.ok(ran.includes(GATE), ran.join(','));
+    assert.deepEqual(jobs[GATE].needs, [ISSUER, ...AFTER]);
     assert.deepEqual(WRITER_JOBS.flatMap(j => j.legs).sort(), [...REQUIRED].sort());
 });
 
@@ -138,6 +142,7 @@ test('subset plan: a selected job with no next_safe stops every later selected j
     const stopped = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: plan, unsafe: ['ordinary-j4-a'] });
     assert.deepEqual(stopped.ran.filter(isChild), ['coaching-j3-a', 'ordinary-j4-a']);
     assert.ok(AFTER.every(n => stopped.ran.includes(n)), 'report and cleanup still run after a stop');
+    assert.ok(stopped.ran.includes(GATE), 'the time limit is judged after a stop too');
     // A grouped job runs whole: selecting J7.d's job is by its group's leg (the plan always carries the whole group).
     const del = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.e', 'J1.f', 'J7.d'] });
     assert.deepEqual(del.ran.filter(isChild), ['trial-j1-e', 'sandbox-deletion']);
@@ -186,7 +191,7 @@ test('the report gets the plan digest and GitHub\'s job results, and its last st
 
 test('cut (c) cache helper: admitted runs only, no credential, and no leg, report or writer waits on it', () => {
     const jobs = jobsOf(YML);
-    assert.deepEqual(Object.keys(jobs).filter(n => !isChild(n) && n !== ISSUER && !AFTER.includes(n) &&
+    assert.deepEqual(Object.keys(jobs).filter(n => !isChild(n) && n !== ISSUER && !AFTER.includes(n) && n !== GATE &&
         !['preflight', 'weekly-billing-single-account'].includes(n)), HELPERS);
     const body = YML.slice(YML.indexOf('\n  playwright-cache-warm:\n'), YML.indexOf('\n  coaching-j1:\n'));
     assert.deepEqual(jobs['playwright-cache-warm'].needs, [ISSUER]);

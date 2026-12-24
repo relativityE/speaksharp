@@ -748,6 +748,9 @@ jobs:
           set -euo pipefail
           verdict="$(jq -er '.selection.verdict | select(. == "PASS" or . == "FAIL" or . == "NOT_SET")' nightly-journey-report.json || echo NOT_SET)"
           echo "### Nightly verdict: ${verdict}" >> "$GITHUB_STEP_SUMMARY"
+          # Reported beside the verdict: whether every required row of the ordinary browser legs was an evaluated PASS.
+          proof="$(jq -er '.selection.proof | select(. == "required-rows-proven" or . == "required-rows-not-proven")' nightly-journey-report.json || echo required-rows-not-proven)"
+          echo "Required rows: ${proof}" >> "$GITHUB_STEP_SUMMARY"
           if [ "$verdict" != "PASS" ]; then
             echo "::error::Nightly verdict ${verdict} for the selected checks"
             exit 1
@@ -823,3 +826,27 @@ jobs:
             jq -r '(.legs // {}) | to_entries[] | "- \(.key): \(.value.cleanup)"' "$out" 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$rc" -ne 0 ]; then echo "::error::Nightly cleanup not recorded: ${reason}"; exit "$rc"; fi
+
+  nightly-duration-gate:
+    # The nightly's time limit: under 60 minutes from the run's creation through the verified report AND the cleanup record,
+    # or the run is not a pass. Reads GitHub's own run and job times for attempt 1; writes nothing and changes no verdict
+    # above it, so a slow run fails here even when every check passed.
+    if: ${{ always() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.result == 'success' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    needs: [reviewed-browser-issuer, nightly-journey-report, nightly-cleanup-writer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.23.4'
+      - name: Nightly duration, run creation through the report and the cleanup record
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/cloud-test/nightly/nightly-duration-gate-cli.cjs >> "$GITHUB_STEP_SUMMARY"
