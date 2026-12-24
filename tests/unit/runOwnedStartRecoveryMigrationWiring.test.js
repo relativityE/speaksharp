@@ -27,6 +27,7 @@ const J1E_RECOVERY = '20261219210000';
 const REFUSED_SAVE = '20261219235500';
 const NEVER_BILLED = '20261222160000';
 const DELETION_ADMISSION = '20261223020000';
+const GOAL_SYNC = '20261224025117';
 const RECOVERY_FILE = '20261217013000_run_owned_interrupted_start_recovery.sql';
 const LOCK = '20261216190000';
 const J6 = '20261215170000';
@@ -66,7 +67,8 @@ describe('J7.c run-owned start recovery migration in the exact allowlist', () =>
         expect(order.indexOf(J1E_RECOVERY)).toBe(order.indexOf(CANARY_REFRESH) + 1);
         expect(order.indexOf(NEVER_BILLED)).toBe(order.indexOf(REFUSED_SAVE) + 1);
         expect(order.indexOf(DELETION_ADMISSION)).toBe(order.indexOf(NEVER_BILLED) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(DELETION_ADMISSION) + 1);
+        expect(order.indexOf(GOAL_SYNC)).toBe(order.indexOf(DELETION_ADMISSION) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(GOAL_SYNC) + 1);
         expect(config).toMatchObject({ targetVersion: RECOVERY, targetFile: RECOVERY_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -80,9 +82,9 @@ describe('J7.c run-owned start recovery migration in the exact allowlist', () =>
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, REFUND]);
             const after = applied(before, RECOVERY);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, REFUND], appliedDelta: `${RECOVERY}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, REFUND], appliedDelta: `${RECOVERY}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${RECOVERY_FILE}`, config)).toEqual({ files: [RECOVERY_FILE] });
