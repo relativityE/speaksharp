@@ -11,7 +11,7 @@ import {INFRA_PROBE_FILE,validatePlaywrightExecution} from './playwrightExecutio
 import {validateSmokeExecution} from '../j1d-smoke/ciEvidence.mjs';
 import {SMOKE_CONFIG,SMOKE_FILE,SMOKE_HELPERS,smokeAffected} from '../j1d-smoke/smokeEvidence.mjs';
 import {COACHING_EDGE_TEST,COACHING_QUALITY_TEST,nativeTestRoute,nativeHelper,validateNativeReceipt,SQL_CONTRACTS,sqlContract,sqlSourceBinding,validateSqlWitness,
-  NATIVE_BATCH_SIZE,NATIVE_MAX_BATCHES,reconcileExecutionBatches} from './nativeTestExecutionEvidence.mjs';
+  NATIVE_BATCH_SIZE,reconcileExecutionBatches} from './nativeTestExecutionEvidence.mjs';
 import {pythonTestRoute,validatePythonReceipt} from './pythonTestExecutionEvidence.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -427,6 +427,10 @@ const VITEST_EXECUTION_TIMEOUT_OVERRIDES = Object.freeze({
 });
 export const vitestExecutionTimeoutMs = testFile => VITEST_EXECUTION_TIMEOUT_OVERRIDES[testFile] ?? 60_000;
 
+// Vitest only: an increment that changes many test files needs more than native's eight batches. Still finite, still eight
+// files a batch and still refused, never trimmed, beyond it. The native and Python ceilings are unchanged.
+export const VITEST_MAX_BATCHES=12;
+
 export function selectExecutionContracts(root,evidenceFiles,{helpersOnly=false}={}) {
   const selected=(helpersOnly?[]:evidenceFiles
     .filter(file=>['vitest','vitest-fixture'].includes(executionRoute(file,root)?.runner) && !TEST_EFFICACY_CONTRACTS.some(c=>c.testFile===file))
@@ -451,9 +455,9 @@ export function selectExecutionContracts(root,evidenceFiles,{helpersOnly=false}=
     const ordinary=selected.findIndex(item=>item!==contract && item.testFile===contract.testFile && !item.helper && !item.fixtureFile && !item.sourceFiles);
     if(ordinary>=0) {selected.splice(ordinary,1);contract.consumerExecution=true;}
   }
-  // Same bound as native execution: batches keep the eight-file budget; the fixed ceiling refuses, never trims.
-  if(selected.length>NATIVE_BATCH_SIZE*NATIVE_MAX_BATCHES)
-    throw new Error(`NOT RUN: changed Vitest execution exceeds ${NATIVE_MAX_BATCHES} batches of ${NATIVE_BATCH_SIZE} files`);
+  // Batches keep the eight-file budget; the fixed ceiling refuses, never trims.
+  if(selected.length>NATIVE_BATCH_SIZE*VITEST_MAX_BATCHES)
+    throw new Error(`NOT RUN: changed Vitest execution exceeds ${VITEST_MAX_BATCHES} batches of ${NATIVE_BATCH_SIZE} files`);
   return selected.map((contract,n)=>({...contract,batch:Math.floor(n/NATIVE_BATCH_SIZE)}));
 }
 // Shared conservative policy; the consumer supplies the actual Git diff, not receipt claims.

@@ -81,8 +81,8 @@ export const MOCK_TRANSCRIPTS = [
  * existing zero-filler behaviour.
  */
 export const MOCK_TRANSCRIPTS_WITH_FILLERS = [
-  // #1314 C3: the after-state breakdown is the TRUE-filler tier (um/uh/ah/you know since PO 2026-12-23, + user words);
-  // discourse markers (like/so/actually/…) are tracked but NOT chipped. Each line carries a real true filler so
+  // #1314 C3: the after-state breakdown is the TRUE-filler tier (um/uh/ah + user words); discourse
+  // markers (like/so/you know/…) are tracked but NOT chipped. Each line carries a real true filler so
   // the ranked breakdown is driven by genuine counted evidence regardless of streaming timing.
   'Um, welcome everyone to the session.',
   'This is, like, a test of live transcript streaming, um, you know.',
