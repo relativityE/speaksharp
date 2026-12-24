@@ -500,13 +500,15 @@ test('PO 12-20: a held J1 check publishes only its fixed reason codes, and never
     // The J3 checks name their reasons the same way.
     const focus = 'Focus coaching differs between takes';
     for (const [dispatch, name] of [['J3.a', 'focus-points-session'], ['J3.b', 'focus-points-partial']]) for (const [step, detail, evidence, codes] of [
-        [numeric, PLANTED[0], { reason: 'not-observed' }, ['not-observed']],
         [binding, PLANTED[0], { take: 'first', reason: 'saved_evidence_read_timeout' }, ['first:saved_evidence_read_timeout']],
         [focus, 'no coaching witness was captured for the takes', { firstWitness: 'none' }, ['no-coaching-witness']],
         [focus, 'two saved coaching pairs are needed to compare', { firstWitness: 'take', repeatWitness: 'hold:no_successful_generation_observed' },
             ['two-saved-pairs-needed', 'repeat:no_successful_generation_observed']],
         [focus, PLANTED[0], { firstWitness: `hold:${PLANTED[1]}` }, ['reason-unlisted']],
     ]) assert.deepEqual((await published([{ step, verdict: 'HOLD', detail, evidence }], dispatch, name)).codes, [codes], `${dispatch} ${step}`);
+    // Only Open Mic compares a repeat's numbers, so Focus Points never names that row.
+    for (const [dispatch, name] of [['J3.a', 'focus-points-session'], ['J3.b', 'focus-points-partial']])
+        assert.deepEqual((await published([{ step: numeric, verdict: 'HOLD', detail: PLANTED[0], evidence: { reason: 'not-observed' } }], dispatch, name)).codes, [], `${dispatch} ${numeric}`);
     // The telemetry check is settled by the readback, so its reasons come from that verdict file and never from the receipt.
     const { observedHoldCodes } = require('../hold-codes.cjs');
     const telemetry = { step: 'journey telemetry received', verdict: 'HOLD', detail: PLANTED[0], evidence: { reason: PLANTED[1] } };

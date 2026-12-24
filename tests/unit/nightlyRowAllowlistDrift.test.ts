@@ -42,7 +42,9 @@ const literalRows = (source: string): string[] =>
     [...source.matchAll(/\.row\(\s*'((?:[^'\\]|\\.)+)'/g)].map((m) => m[1].replace(/\\'/g, "'"));
 /** The shared writers every J3–J7 journey runs: each literal row they record is a harness row or excluded for a reason. */
 const HARNESS_WRITERS = ['tests/live/helpers/rwtWatchdog.ts', 'tests/live/helpers/rwtHarnessParity.ts'];
-const HARNESS_EXCLUDED: Readonly<Record<string, string>> = {};
+const HARNESS_EXCLUDED: Readonly<Record<string, string>> = {
+    'saved and displayed comparison numbers match': 'J1.b alone records it, under its own map: a Focus Points repeat has no target, so it stores and shows no comparison',
+};
 const unmappedHarness = (sources: readonly string[]) =>
     [...new Set(sources.flatMap(literalRows))].filter((s) => !ANY_HARNESS.includes(s) && !Object.hasOwn(HARNESS_EXCLUDED, s));
 const read = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
@@ -56,7 +58,6 @@ const LIVE_SOURCES = [...HARNESS_WRITERS, 'tests/live/helpers/rwtJourney.ts', 't
 const KIND_WRITERS: Readonly<Record<string, RegExp>> = {
     'scenario execution': /row\(\s*'scenario execution'/,
     'probe saves isolated': /probeSaveIsolationRow\(|row\(\s*'probe saves isolated'/,
-    'saved and displayed comparison numbers match': /numericComparisonRow\(/,
     analytics: /row\(\s*'analytics'/,
     'feedback fence open': /FeedbackFence|feedbackFence/,
     'feedback fence close': /FeedbackFence|feedbackFence/,

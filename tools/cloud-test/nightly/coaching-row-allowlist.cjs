@@ -202,7 +202,7 @@ const FOCUS_FULL_ONLY = Object.freeze([
     ['Open Mic take kept out of Focus', 'open-mic-take-kept-out-of-focus'],
 ]);
 const FOCUS_PARTIAL_ONLY = Object.freeze([
-    ['repeat result names the measured metric', 'repeat-names-metric'],
+    ['no repeat comparison is shown or stored without a target', 'no-comparison-without-a-target'],
     ['run-owned cleanup', 'run-owned-cleanup'],
     ['J3.b: repeat take saved and reopened against the fixture', 'repeat-take-saved-and-reopened'],
     ['Focus coaching helps cover the chosen points', 'focus-coaching-helps-cover-the-chosen-points'],
@@ -321,7 +321,6 @@ const ORDINARY_HARNESS = Object.freeze([
 ]);
 const FOCUS_HARNESS = Object.freeze([
     ['probe saves isolated', 'probe-saves-isolated'],
-    ['saved and displayed comparison numbers match', 'comparison-numbers-match'],
     ['analytics', 'analytics'],
     ['feedback fence open', 'feedback-fence-open'],
     ['feedback fence close', 'feedback-fence-close'],
