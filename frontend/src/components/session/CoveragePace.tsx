@@ -103,7 +103,8 @@ export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, verifiedCov
         >
             <p className="text-[12px] font-extrabold uppercase tracking-wide text-neutral-secondary">Coverage &amp; pace</p>
 
-            <div className="mt-3 flex items-end justify-between gap-3.5">
+            {/* Wraps: "meaning unverified" beside "Unavailable" is wider than a narrow card, and must not widen the page. */}
+            <div className="mt-3 flex flex-wrap items-end justify-between gap-3.5">
                 {/* Left — the glanceable count. The numerator is the dominant element; the total is smaller. */}
                 <div className="flex items-baseline gap-2.5" data-testid="coverage-pace-count">
                     <span className="font-extrabold leading-none tracking-[-0.035em]" style={{ color: countColor }}>
@@ -114,7 +115,7 @@ export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, verifiedCov
 
                 {/* Right — the measured per-point dial. Absent entirely when no guide is set. */}
                 {hasGuide && (
-                    <div className="text-right" data-testid="coverage-pace-perpoint">
+                    <div className="ml-auto text-right" data-testid="coverage-pace-perpoint">
                         <div className="text-[24px] font-extrabold leading-none tracking-[-0.028em] tabular-nums" style={{ color: overGuide ? 'var(--brand-signature-text)' : 'var(--brand-neutral-body)' }}>
                             {pacePerPointSec != null ? fmtDuration(pacePerPointSec) : 'Unavailable'}
                             {pacePerPointSec != null && <span className="text-[15px] font-bold" style={{ color: 'var(--brand-neutral-muted)' }}> /point</span>}

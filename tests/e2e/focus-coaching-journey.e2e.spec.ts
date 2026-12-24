@@ -73,7 +73,10 @@ test.describe('RWT item 4 — Focus-aware coaching through the rendered review',
     // SETTLED: the persisted pair renders.
     const pair = page.getByTestId('ai-suggestions-pair');
     await expect(pair).toBeVisible({ timeout: 30_000 });
-    await expect(pair).toContainText(PAIR.what_worked);
+    // PO 2026-12-23 (item 7d, #16): praise comes from the same point results as the next step. None was confirmed by meaning here, so
+    // the AI's own praise for a point is not shown and no point is credited.
+    await expect(pair).toContainText('Its points weren’t confirmed by meaning, so none are credited here.');
+    await expect(pair).not.toContainText(PAIR.what_worked);
     // PO 2026-12-23 (items 7a and #40): only the on-device meaning model may call a point missed, and this build has none. So the
     // take has no next step from its points, and the AI's own step is not shown in its place.
     const shown = await expectShownNextStep(page, pair, PAIR.what_to_try_next, await persistedSessionId(page), 'Focus take, meaning unverified');
