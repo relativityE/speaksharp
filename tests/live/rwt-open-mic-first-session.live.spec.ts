@@ -31,11 +31,15 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dRunnerAdmission, j1dVerdicts, readSavedTakeFacts } from './helpers/rwtJ1dJourney';
 import { runJ1dLeg } from './helpers/rwtJ1dLeg';
+import { type AfterRecordingImprovement, readAfterRecordingImprovement } from './helpers/rwtSessionImprovementShown';
 import { J1C_LEG, J1C_ROW, sessionRowsReader, shortStopRow, shortStopTakeOf, type ShortStopTake } from './helpers/rwtShortStop';
 import { test } from './helpers/rwtProductionTest';
 import { MainThreadTrace, TRACE_OP_TIMEOUT_MS, TRACE_START_WORST_CASE_MS, TRACE_STOP_WORST_CASE_MS, boundedStopWithTrace, withDeadline } from './helpers/rwtMainThreadTrace';
 import { DiagnosticRecord, ProcessSampler, diagnosticWindowFor, requireWindowBudget, runBoundedWindow } from './helpers/rwtDiagnosticWindow';
 import { readFillerBreakdown, readReviewFillerMarks, type BreakdownRead } from './helpers/rwtFillerBreakdown';
+// Nightly audit Dec 24 (M2, #23): the review's own numbers and the "What went well" label, against the saved row.
+import { readReviewNumbersInPage, type ReviewNumbersRead, reviewNumbersVerdict } from './helpers/rwtReviewNumbers';
+import { praiseInPage, praiseSourceVerdict } from './helpers/rwtPraiseSource';
 import { SCRIPT_RETENTION_ROW, pinnedScriptFor, reopenedTranscriptOf, scriptRetentionVerdict, type ReopenedTranscript } from './helpers/rwtScriptRetention';
 import {
     REVIEW_HIGHLIGHT_ROW, REVIEW_WORD_COUNT_ROW, afterStatsWordsVerdict, fillerHeadlineVerdict, nextStepRuleVerdict, reviewHighlightsVerdict, worstOf,
@@ -150,6 +154,9 @@ import { coachingSaveTiming, combineInterruptedClaims, interruptedTimingClaim, i
 import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
 import { observeActive } from './helpers/rwtNumericActive';
 import { openProductsItem } from './helpers/productsMenu';
+import { shippedModelSite, trackModelReuse } from './helpers/modelReuseWitness';
+import { COLD_SWITCH_ROW, readOwnedBriefRows, runColdSwitch, signedInAs } from './helpers/rwtColdSwitch';
+import { DOWNLOAD_BAR_ROW, startBarRecorder } from './helpers/rwtDownloadBar';
 import { OPEN_MIC_FIRST_SESSION_CONSENT_MODE, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient } from './helpers/rwtPracticeConsent';
 import {
     LEGACY_PHRASE, PROGRESS_FORMULA, REPEAT_METRIC_ROW, pressLinkage, repeatMetricPrerequisites, repeatMetricWordingVerdict,
@@ -192,7 +199,7 @@ const COACHING_WORD_TARGET = 10;
 const COACHING_WORD_TARGET_MIN = 8;
 /**
  * The strength's heading. The next step is read by test id (`readShownNext`), not by heading: it is this take's saved action
- * under "Try this next run", or the "no measured next step" sentence.
+ * under "What to improve", or the "no measured next step" sentence.
  */
 const WELL_HEADINGS = ['What went well'] as const;
 /** Same phrase, ignoring case, spacing and trailing punctuation. */
@@ -395,6 +402,19 @@ test.describe('RWT — Open Mic first session @live', () => {
         // #1532 Codex P1 r4124290575: sent-stream windows around each take's Start, so the takes are identified by the Start the
         // page sent (takeStartedAfter), independently of whether their saves arrive.
         let firstTakeFrom = 0;
+        // #2175: node monotonic upper bound, across the first Practice navigation and actual live capture.
+        // The existing rendered recording state is gated on stable real mic frames; this is NOT exact first-frame time.
+        let firstPracticeAt: number | null = null;
+        receipt.meta.firstPracticeToSpeakNowUpperBoundMs = null;
+        receipt.meta.firstPracticeToSaveAckMs = null;
+        receipt.meta.firstPracticeNetworkProfile = process.env.GITHUB_ACTIONS === 'true' ? 'hosted-default-unshaped' : 'local-default-unshaped';
+        const markFirstPracticeCapture = () => {
+            if (firstPracticeAt !== null && receipt.meta.firstPracticeToSpeakNowUpperBoundMs === null) {
+                const elapsed = Math.round(performance.now() - firstPracticeAt);
+                receipt.meta.firstPracticeToSpeakNowUpperBoundMs = elapsed;
+                receipt.meta.firstPracticeTwoMinuteTarget = elapsed <= 120_000 ? 'met-upper-bound' : 'upper-bound-exceeded';
+            }
+        };
         let repeatWindow: [number, number] | null = null;
         let stoppedAt = 0;
         // Codex r4199883470: where the inventory step starts — blind beacons before it cannot carry its events.
@@ -419,6 +439,8 @@ test.describe('RWT — Open Mic first session @live', () => {
         let repeatSessionId: string | null = null;
         // J1.b D2: the review's repeat take C (B is `repeatSessionId`, the save take, kept for its existing rows).
         let repeatTakeId: string | null = null;
+        // Finding 51: C's after-recording Session improvement, read on C's own review, judged by J1.d against C's reopened session.
+        let afterRecordingImprovementC: AfterRecordingImprovement | null = null;
         let repeatRecordingAt: number | null = null;
         // J1.b: the interrupted (save) take's coaching row, taken inside the repeat's recording window and written later.
         const lateCoaching = deferredLateCoachingSink(receipt);
@@ -456,6 +478,9 @@ test.describe('RWT — Open Mic first session @live', () => {
         let shortStopTake: ShortStopTake = 'not-started';
         // #1 (nightly audit Dec 23): 1 when the first take's failed coaching was retried once (its only extra request).
         let firstCoachingRetries = 0;
+        // F9 (PO human test 24 Dec): the model downloads on the page and every worker, from before the cold first load to the first
+        // Products → Focus Points at the end of J1 (rwtColdSwitch.ts). Network only; never stops the journey.
+        let modelReuse: Awaited<ReturnType<typeof trackModelReuse>> | null = null;
         const finish = finalizer.once(async () => {
             // Sam, #1662 RETURN: every step is bounded and isolated, so the account cleanup and the receipt always run.
             const steps = new FinalizationSteps();
@@ -628,6 +653,8 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── Row 1 — sign up, then sign back in through the real form ────────────────────────────────
             await test.step('row 1 — sign up and sign in', async () => {
                 await page.goto('/auth/signup');
+                // Sam ruling 1 (Dec 24): this config launches with the HTTP cache off; the witness turns it off itself and records it.
+                modelReuse = await trackModelReuse(page, shippedModelSite(new URL(page.url()).origin), { httpCache: 'disabled' });
                 await expect(page.getByTestId('auth-form')).toBeVisible({ timeout: 30_000 });
                 await requireApprovedSurface(page, receipt);
                 createdEmail = newDisposableEmail('open-mic');
@@ -652,6 +679,7 @@ test.describe('RWT — Open Mic first session @live', () => {
 
             // ── Row 2 — Open Mic, and the microphone stays closed on navigation ─────────────────────────
             await test.step('row 2 — reach Open Mic; no microphone on navigation', async () => {
+                firstPracticeAt = performance.now();
                 await page.goto('/practice');
                 await expect(page.getByTestId('practice-root')).toBeVisible({ timeout: 60_000 });
                 // #1835: saving and coaching stay off until the owner opts in, and an owner with no recorded choice is asked on
@@ -687,16 +715,21 @@ test.describe('RWT — Open Mic first session @live', () => {
             diag.mark('row3_entered');
             await test.step('row 3 — first microphone use and model acquisition', async () => {
                 const began = Date.now();
+                // PO human test 24 Dec ("progress bar shows user download status till 100%"): the bar on this cold first press, against
+                // the witness's bytes (rwtDownloadBar.ts). Reads only; judged after the existing wait below.
+                const bars = await startBarRecorder(page, modelReuse, { mode: 'open-mic' });
                 await selectBenchmarkMode(page, 'private');
                 // #1835 final readback (Sam, #1916): on a cold first use this helper itself presses Download to start speaking, which
                 // captures, so it reads consent back inside that press, immediately before the click. A warm cache presses nothing here
                 // and reads nothing back: the ordinary Start below then reads it back at its own click.
                 const setup = await stopOnPrivateModelStartFailure(receipt, 'row 3 — first microphone use and model acquisition', () => preparePrivateModelIfPrompted(page, 900_000, { beforeClick: async () => { await noMicBeforeFirstCapture(page, receipt); await captureGate().confirm(); } }));
                 takeAlreadyRunning = setup.recordingAlreadyStarted;
-                if (takeAlreadyRunning) captureGate().recordPass();
+                if (takeAlreadyRunning) { captureGate().recordPass(); markFirstPracticeCapture(); }
                 if (!takeAlreadyRunning) await waitForPrivateEngineReady(page, 600_000);
                 const acquisitionMs = Date.now() - began;
                 modelIdentityRow(receipt, run, await readSttIdentity(page), acquisitionMs, await readCpuRuntime(page));
+                const bar = await bars.finish();
+                receipt.row(DOWNLOAD_BAR_ROW, bar.verdict, bar.detail, bar.rowEvidence);
             });
 
             // Entitlement as the page received it, before the take writes anything (one ~50 s take + next Start).
@@ -711,6 +744,8 @@ test.describe('RWT — Open Mic first session @live', () => {
             // #2 #6 (#2300): one bounded page read of the review's markers after Stop (null = unread → HOLD).
             let prAMarkers: { fillerRate: MarkerRead | null; pauses: MarkerRead | null; pausesUnavailable: MarkerRead | null; pausesReason: string | null;
                 legend: { fillerCount: string | null; markCount: string | null; text: string | null } | null } | null = null;
+            // Nightly audit Dec 24 (M2): the review's Pace (wpm), Fillers (at least) and length, once the page confirmed this save.
+            let reviewNumbersA: ReviewNumbersRead | null = null;
             // #1258 Stop-stall diagnostic: one content-free browser-level trace across the take and Stop (summary → meta and
             // the diagnostic record). Recording it is idempotent and bounded, so every exit path below may ask for it.
             let mainThreadTrace: MainThreadTrace | null = null;
@@ -744,6 +779,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                                 // helper did not record): after the control wait, the reflex pause and the click guard.
                                 await startBenchmarkRecording(page, SUITE, undefined, { beforeClick: async () => { await noMicBeforeFirstCapture(page, receipt); await captureGate().confirm(); } });
                                 captureGate().recordPass();
+                                markFirstPracticeCapture();
                             }
                             diag.mark('row4_take_running');
                             // Stop inside the fixture's 15 s trailing silence: all speech, and never a second loop of it.
@@ -798,6 +834,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 await waitForBenchmarkSaveCandidate(page, SUITE, 180_000);
                 await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 120_000 });
                 persistedId = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
+                if (persistedId && firstPracticeAt !== null) receipt.meta.firstPracticeToSaveAckMs = Math.round(performance.now() - firstPracticeAt);
                 const saveMs = Date.now() - stoppedAt;
                 receipt.row('session saved', persistedId ? 'PASS' : 'FAIL', persistedId ? 'the take saved' : 'no persisted session id', { saveMs });
                 if (!persistedId) return;
@@ -834,6 +871,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                 }, { thisRunFillerRate: PR_A_MARKERS.thisRunFillerRate, thisRunPauses: PR_A_MARKERS.thisRunPauses,
                     thisRunPausesUnavailable: PR_A_MARKERS.thisRunPausesUnavailable, thisRunPausesReason: PR_A_MARKERS.thisRunPausesReason,
                     runShapeLegend: PR_A_MARKERS.runShapeLegend }), LIVE_READ_TIMEOUT_MS).then((r) => (r.kind === 'ok' ? r.value : null), () => null);
+                // M2: the page confirms THIS take's save (a condition, bounded; usually already true), then one read of the numbers.
+                await expect(page.locator('html')).toHaveAttribute('data-session-persisted-id', persistedId ?? '', { timeout: 30_000 }).catch(() => undefined);
+                reviewNumbersA = await page.evaluate(readReviewNumbersInPage, undefined).catch(() => null);
 
                 const card = page.getByTestId('ai-suggestions-card');
                 const terminal = await expect.poll(async () => card.getAttribute('data-review-state', { timeout: LIVE_READ_TIMEOUT_MS }).catch(() => null), { timeout: 180_000 })
@@ -1005,6 +1045,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                         // M1/M2 evidence: cut-short text, the on-screen clip read, the lengths and the soft 8-10-word target (never a verdict).
                         cutShort, shownWhole: clip ? clip.reason : null, phraseNodes: clip?.evidence.phraseNodes ?? null, clippedNodes: clip?.evidence.clippedNodes ?? null,
                         wellChars: (shownWell ?? '').length, nextChars: (modelNext ?? '').length, wellWords: well, nextWords: next, withinWordTarget: withinTarget });
+                // #23 (R5): "What went well" carries the "AI coaching" label exactly when it shows the saved AI text (Open Mic: always
+                // when one is saved). Same settled review, one page read; under EXTERNAL nothing AI is saved, so no label may show.
+                const praise = praiseSourceVerdict({ read: await page.evaluate(praiseInPage, undefined).catch(() => null), savedAiWell: savedWell === '' ? null : savedWell, aiExpected: true });
+                receipt.row('"What went well" is labelled AI coaching only for AI text', praise.status, praise.detail, { leg: 'J1.a', reason: praise.reason });
                 humanObservation(receipt, 'open_mic_coaching_relevant', 'Product 1 row 5', 'coaching is about this speech',
                     'each phrase relates to what was said in this take — not generic advice');
 
@@ -1022,7 +1066,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── Row 4 (continued) — fillers: seen vs saved vs the corpus ────────────────────────────────
             await test.step('row 4 — fillers against the saved row and the corpus', async () => {
                 if (!persistedId) { receipt.row('fillers', 'HOLD', 'no saved session to compare'); return; }
-                const { data: row, error } = await admin!.from('sessions').select('filler_counts,transcript,total_words,duration,pause_metrics')
+                const { data: row, error } = await admin!.from('sessions').select('filler_counts,transcript,total_words,duration,pause_metrics,wpm')
                     .eq('id', persistedId).eq('user_id', capturedUid).single();
                 if (error) throw new Error(`session read failed (fail closed): ${error.code ?? 'unknown'}`);
                 const counts = (row?.filler_counts ?? {}) as Record<string, number>;
@@ -1120,6 +1164,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                             : `a review measure is not the saved value (${measures.reason})`, { leg: 'J1.a', reason: measures.reason });
                     const legend = runShapeLegendVerdict({ read: mk !== null, fillerCount: mk?.legend?.fillerCount ?? null, markCount: mk?.legend?.markCount ?? null,
                         text: mk?.legend?.text ?? null, savedCounted });
+                    // M2 (R1): Pace = round(saved wpm), Fillers (at least) = the saved four-key count, length = formatTimer(saved duration).
+                    const numbersA = reviewNumbersVerdict({ read: reviewNumbersA, savedId: persistedId, saved: row });
+                    receipt.row('review pace, fillers and length = saved', numbersA.status, numbersA.status === 'PASS'
+                        ? 'the review shows the saved pace, counted fillers and length' : `a review number is not the saved value (${numbersA.reason})`,
+                        { leg: 'J1.a', reason: numbersA.reason });
                     receipt.row('run shape legend = saved fillers', legend.verdict,
                         legend.verdict === 'PASS' ? 'the run-shape legend counts each saved counted filler once, and marks each once'
                             : `the run-shape legend is not the saved fillers (${legend.reason})`, { leg: 'J1.a', ...legend.evidence, reason: legend.reason });
@@ -1458,6 +1507,12 @@ test.describe('RWT — Open Mic first session @live', () => {
                     if (!cWitnessed()) await page.waitForTimeout(500);
                 }
                 await coachingCapture.stop();
+                // Finding 51: still on C's review (after its acknowledged save and the witness wait), one bounded read of the
+                // after-recording Session improvement; it returns as soon as the block has settled. Judged by J1.d.
+                if (repeatTakeId && capturedUid) {
+                    afterRecordingImprovementC = await readAfterRecordingImprovement(page as never,
+                        { admin: admin as never, takeId: repeatTakeId, ownerUid: capturedUid }).catch(() => null);
+                }
                 const repeatCaptured = coachingCapture.get(repeatTakeId);
                 // Pace proof (PO 2026-12-22): B (fast baseline) → C (in band). C's saved pace, action and whole-clip ending are read once
                 // C's save is acknowledged; B's were read inside C's window. Pairs: B's saved pair from its owner-bound timing claim,
@@ -1776,7 +1831,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                         // Nightly audit Dec 23 (#7, #8): each known take's saved transcript state/digest, wpm, duration and fillers, read
                         // before sign-out, so the return is judged on values, not only ids (history-preserved). Unread stays HOLD.
                         const savedTakes = await readSavedTakeFacts(admin as never, capturedUid, takeIds);
-                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm, savedTakes });
+                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm, savedTakes,
+                            improvementTakeId: repeatTakeId, afterRecordingImprovement: afterRecordingImprovementC, improvementAdmin: admin as never });
                         const verdicts = j1dVerdicts(obs);
                         for (const a of j1dCaseAssertions(verdicts)) j1d.row(a.id, a.result, verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts].detail);
                     } catch (error) {
@@ -1787,6 +1843,18 @@ test.describe('RWT — Open Mic first session @live', () => {
                     j1d.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
                 });
             }
+
+            // ── F9 (PO human test 24 Dec): a cold Open Mic start, then the first Products → Focus Points, downloads no model again ──
+            // Last step of J1, same page and account (after J1.d, which ends signed out: signed back in on the shown form). Both models
+            // must be verified in Cache Storage before the switch, and nothing downloads after it (rwtColdSwitch.ts, Sam's rules).
+            // Leaving /session aborts an unsettled coaching request, so every sent request reaches its bounded end first.
+            await test.step('J1.a — Products → Focus Points after a cold Open Mic start', async () => {
+                await generations.settle();
+                // Sam ruling 2 (Dec 24): exactly one run-owned project and brief, read by this account's uid before and after the press.
+                const coldSwitch = await runColdSwitch(page, modelReuse, { signInOnShownForm, signedIn: () => signedInAs(page, capturedUid),
+                    ownedBriefRows: () => readOwnedBriefRows(admin as never, capturedUid) });
+                receipt.row(COLD_SWITCH_ROW, coldSwitch.verdict, coldSwitch.detail, coldSwitch.rowEvidence);
+            });
         } finally {
             await finish();
         }

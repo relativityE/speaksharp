@@ -10,30 +10,17 @@ import type { SessionImprovement } from '@/services/progress/sessionImprovement'
 import { SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementPercentLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
 /**
- * #G4 chunk 3: goal bars rebuilt as **actual-fill + goal-tick**. The old bar filled to
- * progress-toward-goal % (100% = goal), which hid how far past the goal you'd gone and made "on track"
- * indistinguishable from "smashed it". This fills to the ACTUAL value on a fixed scale and marks the goal
- * with a tick, so the bar reads as "here's where you are; here's the line". Fill turns green once the
- * actual value reaches the goal.
+ * PO 2026-12-24 (#49): the bar IS the goal, so it is full exactly when the goal is reached and turns green then. It used a
+ * 1.5x scale with an unlabelled marker, so a met goal looked two-thirds done.
  */
-const ActualFillBar: React.FC<{ actual: number; goal: number; max: number }> = ({ actual, goal, max }) => {
-    const safeMax = Math.max(max, 1);
-    const fillPct = Math.min(100, Math.max(0, (actual / safeMax) * 100));
-    const goalPct = Math.min(100, Math.max(0, (goal / safeMax) * 100));
-    const met = actual >= goal;
+const GoalBar: React.FC<{ actual: number; goal: number }> = ({ actual, goal }) => {
+    const fillPct = goal > 0 ? Math.min(100, Math.max(0, (actual / goal) * 100)) : 0;
     return (
-        <div className="relative h-2.5 w-full rounded-full bg-muted/50" data-testid="goal-actual-fill-track">
+        <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted/50" data-testid="goal-actual-fill-track">
             <div
-                className={`h-full rounded-full transition-all ${met ? 'bg-success' : 'bg-primary'}`}
+                className={`h-full rounded-full transition-all ${actual >= goal ? 'bg-state-success' : 'bg-primary'}`}
                 style={{ width: `${fillPct}%` }}
                 data-testid="goal-actual-fill"
-            />
-            {/* Goal tick — the line the fill is measured against. */}
-            <div
-                className="absolute top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-foreground/70"
-                style={{ left: `calc(${goalPct}% - 1.5px)` }}
-                data-testid="goal-tick"
-                aria-hidden="true"
             />
         </div>
     );
@@ -119,7 +106,7 @@ export const GoalsSection: React.FC<{ improvement?: SessionImprovement }> = ({ i
                         </span>
                         <span className="font-bold text-foreground" data-testid="weekly-sessions-value">{weeklySessions ?? '—'} <span className="text-muted-foreground font-normal">/ {weeklyGoal}</span></span>
                     </div>
-                    {weeklySessions !== null && <ActualFillBar actual={weeklySessions} goal={weeklyGoal} max={Math.max(weeklyGoal * 1.5, weeklySessions, 1)} />}
+                    {weeklySessions !== null && <GoalBar actual={weeklySessions} goal={weeklyGoal} />}
                 </div>
 
                 <div className="space-y-1.5" data-testid="goals-improvement">

@@ -16,6 +16,7 @@
 import { computeWasmThreadCount, getHardwareThreads, isCrossOriginIsolated } from '../../transcription/utils/wasmThreads';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from '../../transcription/engines/transformersV2WasmAssets';
 import { MEANING_MODEL_CACHE, type MeaningResponsePin } from './meaningAssetPins';
+import { downloadFile, filesPercent, MEANING_RECEIVING_EVERY_MS, readKeptFile } from './meaningFiles';
 import { MEANING_NOT_CACHED, type MeaningLoadMode, type MeaningWorkerRequest, type MeaningWorkerResponse } from './meaningWorkerProtocol';
 
 type Tokenizer = (text: string, options: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -34,32 +35,6 @@ function post(response: MeaningWorkerResponse): void {
     self.postMessage(response);
 }
 
-const hex = (buf: ArrayBuffer): string => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
-
-async function verified(bytes: ArrayBuffer, pin: MeaningResponsePin): Promise<boolean> {
-    if (bytes.byteLength !== pin.bytes) return false;
-    return hex(await crypto.subtle.digest('SHA-256', bytes)) === pin.sha256;
-}
-
-/** Stream one pinned file, reporting bytes as they arrive. */
-async function download(pin: MeaningResponsePin, onBytes: (received: number) => void): Promise<ArrayBuffer> {
-    const response = await fetch(pin.url, { credentials: 'same-origin' });
-    if (!response.ok || !response.body) throw new Error('MEANING_MODEL_DOWNLOAD_FAILED');
-    const reader = response.body.getReader();
-    const out = new Uint8Array(pin.bytes);
-    let received = 0;
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (received + value.byteLength > pin.bytes) throw new Error('MEANING_MODEL_INTEGRITY_FAILED');
-        out.set(value, received);
-        received += value.byteLength;
-        onBytes(received);
-    }
-    if (received !== pin.bytes) throw new Error('MEANING_MODEL_INTEGRITY_FAILED');
-    return out.buffer;
-}
-
 /**
  * Every pinned file, verified, as bytes in memory. Cached files are re-verified (a corrupt entry is deleted and,
  * in `download` mode, fetched again); missing files are fetched only in `download` mode.
@@ -70,35 +45,50 @@ async function acquire(id: number, mode: MeaningLoadMode, pins: MeaningResponseP
     const total = pins.reduce((sum, p) => sum + p.bytes, 0);
     let done = 0;
     let lastPct = -1;
-    const report = (bytes: number) => {
-        const pct = total > 0 ? Math.min(100, Math.floor((bytes / total) * 100)) : 100;
-        if (pct > lastPct) { lastPct = pct; post({ id, type: 'progress', pct }); }
-    };
-    const files = new Map<string, ArrayBuffer>();
-    for (const pin of pins) {
-        const cached = await cache.match(pin.url);
-        if (cached) {
-            const bytes = await cached.arrayBuffer();
-            if (await verified(bytes, pin)) {
-                files.set(pin.url, bytes);
-                done += pin.bytes;
-                report(done);
-                continue;
-            }
-            await cache.delete(pin.url);
+    let lastSaid = Date.now();
+    let lastBytes = 0;
+    let downloading = false;
+    // A grown total the throttle held back. It is said once, when the throttle allows, unless a post says it sooner. So a burst of
+    // bytes is never lost to the throttle, and the page's allowance runs from the last real bytes, or at most 15 s after them.
+    let held: ReturnType<typeof setTimeout> | undefined;
+    const sayReceiving = () => { clearTimeout(held); held = undefined; lastSaid = Date.now(); post({ id, type: 'receiving', bytes: lastBytes }); };
+    const report = (arriving: number, startsDownload = false) => {
+        const pct = filesPercent(done, arriving, total);
+        if (pct > lastPct || startsDownload) {
+            lastPct = pct; lastSaid = Date.now(); clearTimeout(held); held = undefined;
+            post({ id, type: 'progress', pct, downloading });
         }
-        if (mode === 'cache-only') throw new Error(MEANING_NOT_CACHED);
-        const base = done;
-        const bytes = await download(pin, (received) => report(base + received));
-        if (!(await verified(bytes, pin))) throw new Error('MEANING_MODEL_INTEGRITY_FAILED');
-        await cache.put(pin.url, new Response(bytes.slice(0), {
-            headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(pin.bytes) },
-        }));
-        files.set(pin.url, bytes);
-        done += pin.bytes;
-        report(done);
+    };
+    // Each read of a file being downloaded: a new percent when there is one, otherwise, only when the received total has grown, a
+    // throttled word that bytes are still coming. An empty read, or none at all, says nothing, so a real stall still runs out.
+    const received = (arriving: number) => {
+        const before = lastPct;
+        report(arriving);
+        const bytes = done + arriving;
+        if (bytes <= lastBytes) return;
+        lastBytes = bytes;
+        if (lastPct !== before) return;
+        const wait = MEANING_RECEIVING_EVERY_MS - (Date.now() - lastSaid);
+        if (wait <= 0) sayReceiving();
+        else held ??= setTimeout(sayReceiving, wait);
+    };
+    try {
+        const files = new Map<string, ArrayBuffer>();
+        for (const pin of pins) {
+            const kept = await readKeptFile(cache, pin);
+            if (!kept && mode === 'cache-only') throw new Error(MEANING_NOT_CACHED);
+            if (!kept && !downloading) { downloading = true; report(0, true); }
+            const bytes = kept ?? await downloadFile(cache, pin, received);
+            files.set(pin.url, bytes);
+            done += pin.bytes;
+            report(0);
+        }
+        return files;
+    } finally {
+        // The load's files are acquired, or it failed: nothing it held back is said after that.
+        clearTimeout(held);
+        held = undefined;
     }
-    return files;
 }
 
 /** Serve the model directory from verified memory only; leave every other request (e.g. ORT wasm) alone. */

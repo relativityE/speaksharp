@@ -87,6 +87,18 @@ it('exact read-only guards, weekly-only grant, owner/access controls and inverse
     await expect(as('anon','','SELECT * FROM public.user_goals')).rejects.toThrow(/permission denied/);
     await expect(as('authenticated',A,'UPDATE public.user_goals SET clarity_goal=100 WHERE user_id=$1',[A])).rejects.toThrow(/permission denied/);
     await expect(as('authenticated',A,'DELETE FROM public.user_goals WHERE user_id=$1',[A])).rejects.toThrow(/permission denied/);
+    // The app's automatic retry (goalsService.saveUnsaved), as the signed-in owner under exactly this grant: it lands only on
+    // the row version it was chosen from, and without a version it only creates.
+    const version = async id => (await as('authenticated',id,'SELECT updated_at::text AS v FROM public.user_goals WHERE user_id=$1',[id]))[0].v;
+    const retry = (id, n, v) => as('authenticated',id,'UPDATE public.user_goals SET weekly_goal=$2 WHERE user_id=$1 AND updated_at=$3::timestamptz RETURNING *',[id,n,v]);
+    const createOnly = (id, n) => as('authenticated',id,'INSERT INTO public.user_goals(user_id,weekly_goal) VALUES ($1,$2) ON CONFLICT(user_id) DO NOTHING RETURNING *',[id,n]);
+    const chosenFrom = await version(A);
+    expect((await retry(A,8,chosenFrom))[0].weekly_goal).toBe(8);
+    expect(await version(A)).not.toBe(chosenFrom);
+    expect(await retry(A,2,chosenFrom)).toEqual([]); // the row has moved on, as when another device saved first
+    expect(await createOnly(A,2)).toEqual([]);
+    expect(await retry(B,2,await version(A))).toEqual([]); // the version of another owner's row reaches nothing
+    expect((await rows()).find(row => row.user_id === A).weekly_goal).toBe(8);
     const saved = await rows();
     await run(inverse);
     await run(pre);

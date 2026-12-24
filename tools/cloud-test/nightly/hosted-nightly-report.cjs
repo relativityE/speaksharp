@@ -16,7 +16,7 @@ const TELEMETRY=new Set(['verified','not-declared','unverified']);
 // still need verified readback.
 const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadbackContractGap}=require('./no-readback-stage.cjs');
 const {TELEMETRY_REFUSALS,READBACK_CAUSES}=require('./telemetry-refusals.cjs');
-const {selectionCatalog,uncoveredDesignRows}=require('./receipt-subtests.cjs');
+const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
 
 /** Project rows from the trusted same-attempt receipt reader. A fixture/sandbox verdict never proves a deployed run. */
 /**
@@ -110,11 +110,21 @@ function selectionVerdict({plan,pins,plannedFor,jobResults}){
     }));
     // Parent: any required FAIL, or the leg's own observed FAIL, is FAIL; PASS only when every required subtest PASSED and the
     // leg itself is an evaluated PASS (cleanup, product and telemetry as above); otherwise NOT_SET.
-    // A full nightly keeps its strict qualification unchanged: each parent is its leg's strict verdict (Sam 12-17 20:03).
+    // A full nightly keeps its strict qualification (reviewed 12-17): each parent is its leg's strict verdict, and a leg
+    // whose reviewed receipt rows the report can carry (an ordinary browser leg) also needs each of its required rows as an
+    // evaluated PASS: a strict PASS with a required row missing or not passing is NOT_SET, never PASS. A leg with no row
+    // adapter is judged on its strict verdict alone; its catalog rows are checked inside that verdict, not row by row.
     const parents=Object.fromEntries(plan.requestedLegs.map(id=>{
         const required=plan.tests.filter(t=>t.split('::')[0]===id).map(t=>subtests[t]);
         const leg=legState[id];
-        if(!subset)return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
+        if(!subset){
+            // A required row's observed FAIL is the leg's FAIL whatever its strict verdict was (PASS, or held for another reason).
+            if(hasEvaluatedRowAdapter(id)&&leg.status!=='FAIL'&&required.some(x=>x.status==='FAIL'))
+                return [id,{status:'FAIL',reason:'observed-fail',launched:true}];
+            if(leg.status==='PASS'&&hasEvaluatedRowAdapter(id)&&required.some(x=>x.status!=='PASS'))
+                return [id,{status:NOT_SET,reason:'required-row-not-proven',launched:true}];
+            return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
+        }
         if(leg.status==='FAIL'||required.some(x=>x.status==='FAIL'))return [id,{status:'FAIL',reason:'observed-fail',launched:true}];
         if(required.length>0&&required.every(x=>x.status==='PASS')&&leg.status==='PASS')
             return [id,{status:'PASS',reason:'every-required-subtest-passed',launched:true}];
@@ -123,13 +133,37 @@ function selectionVerdict({plan,pins,plannedFor,jobResults}){
     const failed=plan.requestedLegs.filter(id=>parents[id].status==='FAIL');
     const allPass=plan.requestedLegs.every(id=>parents[id].status==='PASS');
     const verdict=failed.length?'FAIL':allPass&&r.outcome==='PASS'?'PASS':NOT_SET;
+    const uncovered=Object.fromEntries(plan.requestedLegs.map(id=>[id,uncoveredDesignRows(id)]).filter(([,rows])=>rows.length));
+    // Reported beside the verdict, never read by it: the legs planned on the served app and in the Stripe test-mode sandbox,
+    // each side's actual PASS, FAIL, NOT_SET after launch (held) and never launched (a job GitHub skipped); and the planned
+    // rows in three kinds that never mix: the required rows of the ordinary browser legs (each needs its own PASS), the rows
+    // of legs with no row adapter (checked inside their leg's verdict, so they never have a result of their own), and the
+    // journey-plan design rows of the ordinary legs that no reviewed receipt row carries.
+    const legStatus=x=>x.status==='PASS'||x.status==='FAIL'?x.status:x.launched===false?'neverLaunched':NOT_SET;
+    const count=ids=>{
+        const c={planned:ids.length,PASS:0,FAIL:0,[NOT_SET]:0,neverLaunched:0};
+        for(const id of ids)c[legStatus(parents[id])]+=1;
+        return c;
+    };
+    const sandboxLegs=plan.requestedLegs.filter(id=>TEST_MODE_IDS.has(id));
+    const rowsOf=f=>plan.tests.filter(t=>plan.requestedLegs.includes(t.split('::')[0])&&f(t.split('::')[0]));
+    const requiredRows=rowsOf(hasEvaluatedRowAdapter);
+    const requiredProven=requiredRows.filter(t=>subtests[t].status==='PASS').length;
+    const tally={served:count(plan.requestedLegs.filter(id=>!TEST_MODE_IDS.has(id))),sandbox:{...count(sandboxLegs),ids:sandboxLegs},
+        requiredRows:{planned:requiredRows.length,PASS:requiredProven,
+            FAIL:requiredRows.filter(t=>subtests[t].status==='FAIL').length,missing:requiredRows.length-requiredProven-
+                requiredRows.filter(t=>subtests[t].status==='FAIL').length},
+        checkedInsideLegVerdict:rowsOf(id=>!hasEvaluatedRowAdapter(id)).length,
+        designRowsWithoutReceiptRow:Object.values(uncovered).reduce((n,rows)=>n+rows.length,0)};
+    const proof=requiredProven===requiredRows.length?'required-rows-proven':'required-rows-not-proven';
     return {planDigest:plan.digest,scope:plan.scope,legs:[...plan.legs],requestedLegs:[...plan.requestedLegs],
         // A subset never counts as full-nightly or release evidence.
         qualification:subset?'subset-only':'nightly-full',verdict,
         ...(verdict===NOT_SET?{reason:allPass?'incidental-leg-or-cleanup-not-cleared':'required-subtest-not-set'}:{}),
-        fullPass:r.fullPass,failed,parents,subtests,product,telemetry,
+        // The reconciliation still inherits each leg's whole-leg PASS, so a full pass also needs every required row proven.
+        fullPass:r.fullPass&&proof==='required-rows-proven',failed,parents,subtests,product,telemetry,tally,proof,
         // Uncovered design requirements (journey-plan rows with no reviewed receipt mapping): visible, never a pass.
-        uncovered:Object.fromEntries(plan.requestedLegs.map(id=>[id,uncoveredDesignRows(id)]).filter(([,rows])=>rows.length)),
+        uncovered,
         // A row filter is not standalone execution: these legs launched whole; only the named rows are judged.
         rowFilters:[...plan.reportFilters],
         // Evidence only (never read by a status): J7.b's review-reopen booleans when published.
@@ -228,8 +262,32 @@ function renderHostedNightlySummary(report){
         ['cleanup','Run-owned cleanup verified'],
     ];
     const sel=report.selection;
+    const t=sel?.tally;
+    // Planned counts only on the verdict line; what actually happened is on its own lines, so an unlaunched leg never reads as run.
+    const split=t?` — planned: ${t.served.planned} on the served app, ${t.sandbox.planned} in the Stripe test-mode sandbox${
+        t.sandbox.ids.length?` (${t.sandbox.ids.join(', ')})`:''}`:'';
     const verdictLine=sel?`**Nightly verdict: ${sel.verdict}**${sel.scope?` (${sel.scope} plan: ${sel.legs.join(', ')})`:''}`+
-        `${sel.failed?.length?` — FAIL: ${sel.failed.join(', ')}`:''}${sel.reason?` — ${sel.reason}`:''}`:'**Nightly verdict: NOT_SET**';
+        `${sel.failed?.length?` — FAIL: ${sel.failed.join(', ')}`:''}${sel.reason?` — ${sel.reason}`:''}${split}`:'**Nightly verdict: NOT_SET**';
+    const counted=c=>`PASS ${c.PASS}, FAIL ${c.FAIL}, HOLD ${c[NOT_SET]}, NOT RUN ${c.neverLaunched}`;
+    const r=t?.requiredRows;
+    const tallyLines=t?['',`Served app, actual: ${counted(t.served)} (of ${t.served.planned} planned legs).`,
+        `Stripe test-mode sandbox (not the served app), actual: ${counted(t.sandbox)} (of ${t.sandbox.planned} planned legs).`,
+        `Required rows of the ordinary browser legs: ${r.PASS} of ${r.planned} PASS${r.FAIL?`, ${r.FAIL} FAIL`:''}${r.missing?`, ${r.missing} missing (their legs are not passes)`:''}.`,
+        `Not judged row by row in this run: ${t.checkedInsideLegVerdict} rows of legs that report only a whole-leg verdict, and ${t.designRowsWithoutReceiptRow} design rows with no receipt row. None of them is a pass, and some have no check at all.`]:[];
+    // J1.a plays a synthetic recording, so no leg hears a person's own fillers (#3, open as #1818).
+    const notCovered=['','Not covered by this nightly: real-voice fillers (#3 / #1818 open). J1.a plays synthetic speech, so a green run does not show that a person\'s "um" and "uh" are caught.'];
+    const j5c=sel?.parents?.['J5.c'];
+    // Display only: on a full plan a journey's row reads FAIL when one of its selected legs is FAIL in the selection, whatever the
+    // legs' strict verdicts were (a required row's FAIL is the leg's FAIL even under a strict HOLD), and never reads PASS while one
+    // of them is not PASS there (a strict PASS can be held, for example for a missing required row). Otherwise, including NOT RUN
+    // and partial execution, the row reads as before. The report's own fields are unchanged.
+    const journeyShown=j=>{
+        if(sel?.scope!=='full'||!sel.parents)return j.plannedOutcome;
+        const own=j.subtests.filter(l=>l.required&&sel.parents[l.id]).map(l=>sel.parents[l.id].status);
+        if(own.includes('FAIL'))return 'FAIL';
+        if(j.plannedOutcome!=='PASS')return j.plannedOutcome;
+        return own.every(x=>x==='PASS')?'PASS':'HOLD';
+    };
     // `not applicable` is only for the reviewed no-readback legs; anywhere else a readback was required and is not proven.
     const telemetryLabel=(id,v)=>v==='verified'?'verified':v==='not-declared'&&NO_READBACK_STAGE_LEGS.includes(id)?'not applicable':'not proven';
     const launchedLabel=v=>v===true?'yes':v===false?'no':'unknown';
@@ -241,8 +299,8 @@ function renderHostedNightlySummary(report){
         ...Object.entries(sel.evidence??{}).filter(([,e])=>e.reopen).map(([id,e])=>`\n${id} review reopen: ${
             REOPEN_FIELDS.map(k=>`${k} ${e.reopen[k]?'yes':'no'}`).join(', ')}`),
         ...(sel.qualification==='subset-only'?['','Subset run: not full-nightly or release evidence.']:[])]:[];
-    return [header,'',verdictLine,...legLines,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
-        ...journeys.map(j=>`| ${j.journey} | ${j.plannedOutcome} | ${j.plannedExecuted}/${j.required} |`),
+    return [header,'',verdictLine,...tallyLines,...notCovered,...legLines,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
+        ...journeys.map(j=>`| ${j.journey} | ${journeyShown(j)} | ${j.plannedExecuted}/${j.required} |`),
         '', '### J1.e — trial expires during a take',
         ...details.map(([key,label])=>`- ${label}: ${['PASS','FAIL'].includes(trial?.[key])?trial[key]:'NOT RUN'}`),
         ...[['crossing','Expiry crossing'],['freshSignIn','Fresh sign-in']].flatMap(([key,label])=>{
@@ -254,6 +312,7 @@ function renderHostedNightlySummary(report){
         ...(trial?.observedCopy&&trial.subscribeBeforeWall==='FAIL'?[`- Observed copy: “${trial.observedCopy}”`]:[]),
         ...(report.supplemental?.closedTabRetention?['','### J5.c — isolated checks on the disposable stack (they complete J5.c only when its live checks and cleanup all pass)',
             ...report.supplemental.closedTabRetention.map(c=>`- ${RETENTION_LABEL[c.check]??'Unknown check'}: ${c.outcome}`),
+            ...(j5c?[`- J5.c: ${j5c.status}${j5c.status==='PASS'?'':` (${j5c.reason})`}. A missing or non-PASS check above leaves J5.c not proven.`]:[]),
             '- Not exercised: one-instance enforcement off, and the expiry schedule itself (the job was run directly).']:[])].join('\n');
 }
 module.exports={NO_READBACK_STAGE_LEGS,buildHostedNightlyReport,renderHostedNightlySummary,selectionVerdict};

@@ -2,6 +2,12 @@ import { render, screen } from '../../../../tests/support/test-utils';
 import { SessionComparisonDialog } from '../SessionComparisonDialog';
 import { describe, it, expect, vi } from 'vitest';
 
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Mock Radix UI Dialog to avoid portal issues in tests
 vi.mock('@/components/ui/dialog', () => ({
     Dialog: ({ children, open }: { children: React.ReactNode, open: boolean }) => open ? <div>{children}</div> : null,
@@ -15,8 +21,8 @@ interface SessionMetrics {
     id: string;
     created_at: string;
     wpm: number | null;
-    clarity_score: number | null;
-    filler_count: number | null;
+    pauses_per_min: number | null;
+    fillers_per_min: number | null;
     duration_seconds: number;
 }
 
@@ -25,16 +31,16 @@ const mockSessions: [SessionMetrics, SessionMetrics] = [
         id: '1',
         created_at: '2025-01-01T10:00:00Z',
         wpm: 120,
-        clarity_score: 85,
-        filler_count: 10,
+        pauses_per_min: 8.5,
+        fillers_per_min: 10,
         duration_seconds: 60,
     },
     {
         id: '2',
         created_at: '2025-01-02T10:00:00Z',
         wpm: 140,
-        clarity_score: 90,
-        filler_count: 5,
+        pauses_per_min: 9.5,
+        fillers_per_min: 5,
         duration_seconds: 60,
     },
 ];
@@ -69,21 +75,25 @@ describe('SessionComparisonDialog', () => {
         expect(screen.getAllByText('140').length).toBeGreaterThan(0);
 
         // Check progress labels
-        expect(screen.getAllByText(/WPM/i).length).toBeGreaterThan(0);
-        expect(screen.getAllByText(/Clarity/i).length).toBeGreaterThan(0);
-        expect(screen.getAllByText(/Filler/i).length).toBeGreaterThan(0);
+        // #45: the same three measures as a Recent sessions row, twice as values and once as a change; no Clarity.
+        for (const label of [/^Pace \(wpm\):/, /^Pauses \(\/min\):/, /^Fillers \(\/min\):/]) expect(screen.getAllByText(label)).toHaveLength(3);
+        expect(screen.queryByText(/clarity|clear delivery/i)).toBeNull();
+        // Only fillers have a better direction: pace and pauses change without a good/bad colour.
+        const [pace, pauses, fillers] = screen.getAllByTestId('improvement-indicator');
+        for (const el of [pace, pauses]) { expect(el).toHaveClass('text-muted-foreground'); expect(el).not.toHaveClass('text-status'); }
+        expect(fillers).toHaveClass('text-status');
     });
 
-    it('#1047: an unmeasured (null) transcript-derived metric renders N/A, never a sentinel 0', () => {
+    it('#1047: an unmeasured (null) transcript-derived metric renders "Not measured", never a sentinel 0', () => {
         const withNulls: [SessionMetrics, SessionMetrics] = [
-            { ...mockSessions[0], wpm: null, clarity_score: null, filler_count: null },
+            { ...mockSessions[0], wpm: null, pauses_per_min: null, fillers_per_min: null },
             mockSessions[1],
         ];
         render(
             <SessionComparisonDialog open={true} onOpenChange={() => { }} sessions={withNulls} />
         );
-        // Session 1's unmeasured metrics show N/A (not 0), and its delta rows are N/A too.
-        expect(screen.getAllByText('N/A').length).toBeGreaterThanOrEqual(3);
+        // Session 1's unmeasured metrics say "Not measured" (not 0), and so do its delta rows.
+        expect(screen.getAllByText('Not measured').length).toBeGreaterThanOrEqual(3);
         // The zero that a sentinel would have produced must NOT appear for the nulled metrics.
         expect(screen.queryByText('0%')).not.toBeInTheDocument();
     });

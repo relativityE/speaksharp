@@ -5,9 +5,10 @@
  *   absent       — no consent recorded for the shipped pins; nothing will be fetched.
  *   consented    — consent recorded, model not loaded in this page (it may or may not be in the cache).
  *   downloading  — the worker is acquiring/loading; `pct` is verified bytes over the pinned total. `fromCache`
- *                  says these bytes are being read from the verified cache, not the network.
+ *                  says nothing has been requested from the network so far. Sign-out clears the consent but not the files, so
+ *                  only what the worker finds decides this, never whether a consent was on record.
  *   ready        — the worker has the model in memory; `match()` may use it.
- *   failed       — the last load failed; the user may retry.
+ *   failed       — the last load failed, or a ready model broke; the user may retry.
  *
  * Who may start what:
  *   - `ensureLoaded()` records consent and may DOWNLOAD. It is called only from the user's explicit opt-in.
@@ -24,11 +25,14 @@ import type { TalkingPointCoverage, TranscriptSegment } from '@/services/rehears
 import { computeMeaningCoverage, type NliScores } from './meaningCoverage';
 import { MEANING_MODEL_ID, meaningModelResponsePins, meaningModelScope } from './meaningAssetPins';
 import {
+    keepMeaningReceipt,
     meaningConsentTerms,
     meaningReceiptCovers,
     readMeaningConsent,
-    recordMeaningConsent,
 } from './meaningModelConsent';
+import { MEANING_LOAD_STALL_MS } from './meaningFiles';
+import type { MeaningFilesFetch } from './meaningFilesFetch';
+import { registerMeaningMatcher } from './meaningReadiness';
 import {
     MEANING_NOT_CACHED,
     type MeaningLoadMode,
@@ -43,6 +47,13 @@ export type MeaningMatcherStatus =
     | { kind: 'downloading'; pct: number; fromCache: boolean }
     | { kind: 'ready' }
     | { kind: 'failed'; code: string };
+
+/**
+ * A load that receives nothing for this long is stopped as failed. Start waits for this model, so a stalled connection must
+ * end in a failure the person can retry, never in a wait without end. It counts from the last progress, not from the start,
+ * so a slow download that keeps moving is never cut off; the same allowance covers starting the model once the bytes are in.
+ */
+export { MEANING_LOAD_STALL_MS } from './meaningFiles';
 
 /** The minimal Worker surface used here, so tests can supply a fake. */
 export interface MeaningWorkerLike {
@@ -119,9 +130,7 @@ export class MeaningMatcher {
         if (this.status.kind === 'ready') return;
         if (this.loading) return this.loading;
         try {
-            const terms = meaningConsentTerms();
-            if (this.deps.store === undefined) recordMeaningConsent(terms, this.deps.now().toISOString());
-            else recordMeaningConsent(terms, this.deps.now().toISOString(), this.deps.store);
+            keepMeaningReceipt('focus-points', this.deps.now().toISOString(), this.deps.store);
         } catch (err) {
             this.setStatus({ kind: 'failed', code: 'MEANING_CONSENT_NOT_PERSISTED' });
             emitMeaningSetup({ stage: 'failed', source: 'download', failureCode: 'MEANING_CONSENT_NOT_PERSISTED' });
@@ -141,10 +150,30 @@ export class MeaningMatcher {
         }
     }
 
+    /**
+     * Focus Points was opened while Open Mic was still fetching these files: show that fetch's progress and wait for it, so
+     * nothing is requested twice. True once every file is kept; false, with status `failed`, when it failed.
+     */
+    async follow(files: MeaningFilesFetch): Promise<boolean> {
+        const show = () => { this.setStatus({ kind: 'downloading', pct: files.pct(), fromCache: files.fromCache() }); };
+        show();
+        const stop = files.subscribe(show);
+        const code = await files.done;
+        stop();
+        if (code === null) return true;
+        this.setStatus({ kind: 'failed', code });
+        emitMeaningSetup({ stage: 'failed', source: 'download', failureCode: code });
+        return false;
+    }
+
     private load(mode: MeaningLoadMode): Promise<void> {
-        const fromCache = mode === 'cache-only';
-        this.setStatus({ kind: 'downloading', pct: 0, fromCache });
-        const source = fromCache ? 'cache' : 'download';
+        // After a fetch Focus Points waited for, reading those files back is no second download: its bar stays where it is.
+        const followed = this.status.kind === 'downloading' ? this.status : null;
+        const show = (pct: number, downloading = false) => {
+            this.setStatus({ kind: 'downloading', pct: Math.max(pct, followed?.pct ?? 0), fromCache: !downloading && (followed?.fromCache ?? true) });
+        };
+        show(0);
+        const source = mode === 'cache-only' ? 'cache' : 'download';
         const startedAt = performance.now();
         emitMeaningSetup({ stage: 'started', source });
         // Review of #2010: if creating the worker throws synchronously, this whole body (finally included) runs before
@@ -153,14 +182,29 @@ export class MeaningMatcher {
         const token = {};
         this.loadingToken = token;
         const run = (async () => {
+            let stall: ReturnType<typeof setTimeout> | undefined;
             try {
                 const worker = this.ensureWorker();
                 const id = this.nextId++;
                 await new Promise<void>((resolve, reject) => {
+                    const watch = () => {
+                        clearTimeout(stall);
+                        stall = setTimeout(() => { this.pending.get(id)?.reject(new Error('MEANING_MODEL_LOAD_STALLED')); }, MEANING_LOAD_STALL_MS);
+                    };
+                    watch();
+                    let receivedBytes = 0;
                     this.pending.set(id, {
                         resolve: (response) => {
                             if (response.type === 'progress') {
-                                this.setStatus({ kind: 'downloading', pct: response.pct, fromCache });
+                                watch();
+                                show(response.pct, response.downloading);
+                                return;
+                            }
+                            // New bytes below the next whole percent: the allowance starts again and the bar stays. Only this load's
+                            // own request reaches here (another id, or a replaced worker, is never routed to it), and only a total
+                            // that grew counts: a repeated or older count restarts nothing.
+                            if (response.type === 'receiving') {
+                                if (response.bytes > receivedBytes) { receivedBytes = response.bytes; watch(); }
                                 return;
                             }
                             this.pending.delete(id);
@@ -193,6 +237,7 @@ export class MeaningMatcher {
                 logger.warn({ code, mode }, '[MeaningMatcher] model load did not complete');
                 throw err;
             } finally {
+                clearTimeout(stall);
                 if (this.loadingToken === token) { this.loading = null; this.loadingToken = null; }
             }
         })();
@@ -208,15 +253,21 @@ export class MeaningMatcher {
             this.pending.get(event.data.id)?.resolve(event.data);
         };
         worker.onerror = () => {
-            if (this.worker !== worker) return;
-            const error = new Error('MEANING_WORKER_ERROR');
-            [...this.pending.values()].forEach((p) => p.reject(error));
-            this.pending.clear();
-            this.disposeWorker();
-            if (this.status.kind === 'ready') this.setStatus({ kind: 'failed', code: 'MEANING_WORKER_ERROR' });
+            if (this.worker === worker) this.lose('MEANING_WORKER_ERROR');
         };
         this.worker = worker;
         return worker;
+    }
+
+    /**
+     * The model broke: its worker crashed, or it answered a question with an error. Drop it and everything it was asked. If it
+     * was ready it no longer is, so Start closes and the page offers Try again. A load under way reports its own failure.
+     */
+    private lose(code: string): void {
+        [...this.pending.values()].forEach((p) => p.reject(new Error(code)));
+        this.pending.clear();
+        this.disposeWorker();
+        if (this.status.kind === 'ready') this.setStatus({ kind: 'failed', code });
     }
 
     private disposeWorker(): void {
@@ -252,7 +303,8 @@ export class MeaningMatcher {
                 resolve: (response) => {
                     this.pending.delete(id);
                     if (response.type === 'nli-result') resolve({ entail: response.entail, contradict: response.contradict });
-                    else reject(new Error(response.type === 'error' ? response.code : 'MEANING_WORKER_PROTOCOL'));
+                    else if (response.type === 'error') { reject(new Error(response.code)); this.lose(response.code); }
+                    else reject(new Error('MEANING_WORKER_PROTOCOL'));
                 },
                 reject: (error) => { this.pending.delete(id); reject(error); },
             });
@@ -323,7 +375,10 @@ let singleton: MeaningMatcher | null = null;
 
 /** The page's matcher, created on first use (the opt-in control). Creating it starts nothing. */
 export function getMeaningMatcher(): MeaningMatcher {
-    if (!singleton) singleton = new MeaningMatcher();
+    if (!singleton) {
+        singleton = new MeaningMatcher();
+        registerMeaningMatcher(singleton);
+    }
     return singleton;
 }
 
@@ -335,4 +390,5 @@ export function peekMeaningMatcher(): MeaningMatcher | null {
 /** Test seam. */
 export function resetMeaningMatcherForTests(next: MeaningMatcher | null = null): void {
     singleton = next;
+    registerMeaningMatcher(next);
 }

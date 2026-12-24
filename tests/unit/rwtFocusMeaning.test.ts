@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { computeObjectiveCoverage } from '../../frontend/src/services/objective/objectiveCoverage';
 import { focusDecidedEventVerdict, type FocusDecidedFields, type FocusDecidedInput } from '../live/helpers/rwtFocusDecidedEvent';
-import { briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, readTakeEngine, settleMeaningSetup, PARAPHRASED_POINT, paraphraseVerdict, type ParaphraseObservation } from '../live/helpers/rwtFocusMeaning';
+import { armMeaningHold, armMeaningHoldInPage, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, readMeaningHold, readMeaningHoldInPage, readTakeEngine, settleMeaningSetup, PARAPHRASED_POINT, paraphraseVerdict, type MeaningHold, type ParaphraseObservation } from '../live/helpers/rwtFocusMeaning';
 
 const manifest = JSON.parse(readFileSync('tests/fixtures/rwt/rwt-fixtures.manifest.json', 'utf8')).fixtures as Record<string, { points: string[]; pointAudioWindows: ([number, number] | null)[] }>;
 const FULL = manifest.focus_points_tts;
@@ -113,16 +113,106 @@ describe('the paraphrase row needs the first take\'s own event to agree', () => 
 });
 
 describe('meaningReadyVerdict (#10)', () => {
-    it('passes when the page said ready before the recording began', () => {
-        expect(meaningReadyVerdict({ state: 'ready', readAtMs: 10, startedAtMs: 11 })).toMatchObject({ verdict: 'PASS' });
+    /** The latch read at the end of the live window: ready was seen, and nothing after it said otherwise. */
+    const HELD: MeaningHold = { readySeen: true, failedAfterReady: false, keywordAfterReady: false, failedNow: false };
+    it('passes when the page said ready before the recording began and it stayed ready through the take', () => {
+        expect(meaningReadyVerdict({ state: 'ready', readAtMs: 10, startedAtMs: 11, hold: HELD })).toMatchObject({ verdict: 'PASS' });
     });
     it.each([['the setup failed', 'failed', 'setup_failed'], ['the setup was still running at the limit', 'preparing', 'not_ready_in_time'], ['the page never offered it', 'absent', 'not_offered']] as const)(
         'negative control: %s fails', (_n, state, reason) => {
-            expect(meaningReadyVerdict({ state, readAtMs: 10, startedAtMs: 11 })).toMatchObject({ verdict: 'FAIL', reason });
+            expect(meaningReadyVerdict({ state, readAtMs: 10, startedAtMs: 11, hold: HELD })).toMatchObject({ verdict: 'FAIL', reason });
         });
-    it.each([['the page could not be read', { state: 'unread', readAtMs: 10, startedAtMs: 11 }], ['ready was read only after the start', { state: 'ready', readAtMs: 12, startedAtMs: 11 }],
-        ['the start was not timed', { state: 'ready', readAtMs: 10, startedAtMs: null }]] as const)('holds when %s', (_n, o) => {
+    it.each([['the page could not be read', { state: 'unread', readAtMs: 10, startedAtMs: 11, hold: HELD }], ['ready was read only after the start', { state: 'ready', readAtMs: 12, startedAtMs: 11, hold: HELD }],
+        ['the start was not timed', { state: 'ready', readAtMs: 10, startedAtMs: null, hold: HELD }]] as const)('holds when %s', (_n, o) => {
         expect(meaningReadyVerdict(o).verdict).toBe('HOLD');
+    });
+    // Elon, Dec 24: with more than one model thread the worker says ready, then fails within ~30 ms. The first read is "ready".
+    it.each([
+        ['the card failed after it said ready (worker error)', { ...HELD, failedAfterReady: true }, 'ready_then_failed'],
+        ['the card shows the failure at the decision', { ...HELD, failedNow: true }, 'ready_then_failed'],
+        ['the live rail fell back to keywords after the ready', { ...HELD, keywordAfterReady: true }, 'ready_then_fell_back'],
+    ] as const)('"ready, then failed": %s FAILs, though the first read said ready', (_n, hold, reason) => {
+        expect(meaningReadyVerdict({ state: 'ready', readAtMs: 10, startedAtMs: 11, hold })).toMatchObject({ verdict: 'FAIL', reason });
+    });
+    it('a latch that was not armed or not read, or never saw the ready, HOLDs, never PASS', () => {
+        for (const hold of [null, { ...HELD, readySeen: false }]) {
+            expect(meaningReadyVerdict({ state: 'ready', readAtMs: 10, startedAtMs: 11, hold })).toMatchObject({ verdict: 'HOLD', reason: 'ready_not_held_unread' });
+        }
+    });
+    it('the journey arms the latch at the ready read, before anything that may press Start, and decides the row after the live window', () => {
+        const journey = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
+        const at = (text: string) => { const i = journey.indexOf(text); expect(i).toBeGreaterThan(-1); return i; };
+        expect(at('const meaningSetup = await settleMeaningSetup(page);')).toBeLessThan(at('const meaningHoldArmed = await armMeaningHold(page);'));
+        expect(at('const meaningHoldArmed = await armMeaningHold(page);')).toBeLessThan(at("const setup = await stopOnPrivateModelStartFailure(receipt, 'first take model acquisition'"));
+        const decided = at('const meaningReady = meaningReadyVerdict({ state: meaningSetup, readAtMs: meaningReadAt, startedAtMs: meaningStartedAt, hold: meaningHold });');
+        expect(at('const sealed: MarkerObserverSnapshot | null = armed.ok ? await freezeMarkerObserver(page, armed.token) : null;')).toBeLessThan(decided);
+        expect(decided).toBeLessThan(at("receipt.row('live marker changes'"));
+        expect(journey.split("receipt.row('meaning check ready before the recording starts'")).toHaveLength(2);
+        // The Products → Focus Points switch counts as ready only if a fresh latch saw no failure through its take.
+        expect(journey).toContain('const switchHoldArmed = meaningReadyAfterSwitch && await armMeaningHold(page, true);');
+        expect(journey).toContain("modelReuse?.switched('focus-points', meaningReadyAfterSwitch && switchStop.pressed && !!switchMeaning?.readySeen && !switchMeaning.failedAfterReady && !switchMeaning.failedNow);");
+    });
+});
+
+describe('the in-page "ready, then failed" latch (runs the shipped in-page functions against a stub document)', () => {
+    // jsdom (the default environment here) has its own document and MutationObserver: each is swapped and put back exactly.
+    const g = globalThis as Record<string, unknown>;
+    const restores: Array<() => void> = [];
+    const swap = (key: string, value: unknown) => {
+        const before = Object.getOwnPropertyDescriptor(g, key);
+        Object.defineProperty(g, key, { value, configurable: true, writable: true });
+        restores.push(() => { if (before) Object.defineProperty(g, key, before); else delete g[key]; });
+    };
+    afterEach(() => { while (restores.length) restores.pop()!(); delete g.__rwtMeaningHold__; });
+    /** A document whose shown test ids (and the rail's data-engine) change; every change fires the observers, as the browser does. */
+    const stage = () => {
+        let shown = new Set<string>();
+        let engine: string | null = null;
+        const observers: Array<() => void> = [];
+        delete g.__rwtMeaningHold__;
+        swap('document', { documentElement: {}, querySelector: (sel: string) => {
+            const id = /data-testid="([^"]+)"/.exec(sel)?.[1] ?? '';
+            const wantEngine = /data-engine="([^"]+)"/.exec(sel)?.[1];
+            return shown.has(id) && (!wantEngine || engine === wantEngine) ? {} : null;
+        } });
+        swap('MutationObserver', class { constructor(cb: () => void) { observers.push(cb); } observe() {} disconnect() { observers.splice(0); } });
+        return { show: (ids: string[], e: string | null = null) => { shown = new Set(ids); engine = e; observers.forEach((cb) => cb()); } };
+    };
+    it('latches a failure shown for one commit after the ready, even if the card is gone again at the read', () => {
+        const page = stage();
+        page.show(['focus-meaning-ready']);
+        expect(armMeaningHoldInPage()).toBe(true);
+        page.show(['focus-meaning-failed']);
+        page.show([]);
+        expect(readMeaningHoldInPage()).toEqual({ readySeen: true, failedAfterReady: true, keywordAfterReady: false, failedNow: false });
+    });
+    it('latches the live rail falling back to keywords while recording (the card is not shown then)', () => {
+        const page = stage();
+        page.show(['focus-meaning-ready']);
+        armMeaningHoldInPage();
+        page.show(['focus-points-detection-note'], 'nli');
+        expect(readMeaningHoldInPage()).toMatchObject({ keywordAfterReady: false });
+        page.show(['focus-points-detection-note'], 'keyword');
+        expect(readMeaningHoldInPage()).toMatchObject({ keywordAfterReady: true, failedAfterReady: false });
+    });
+    it('a failure before any ready is the setup state, not a ready that failed; a reset starts a new latch', () => {
+        const page = stage();
+        page.show(['focus-meaning-failed']);
+        armMeaningHoldInPage();
+        expect(readMeaningHoldInPage()).toEqual({ readySeen: false, failedAfterReady: false, keywordAfterReady: false, failedNow: true });
+        page.show(['focus-meaning-ready']);
+        page.show(['focus-meaning-failed']);
+        expect(readMeaningHoldInPage()).toMatchObject({ failedAfterReady: true });
+        page.show(['focus-meaning-ready']);
+        armMeaningHoldInPage(true);
+        expect(readMeaningHoldInPage()).toEqual({ readySeen: true, failedAfterReady: false, keywordAfterReady: false, failedNow: false });
+    });
+    it('never armed on this document: null (HOLD); a page that cannot be read: false / null', async () => {
+        stage();
+        expect(readMeaningHoldInPage()).toBeNull();
+        const closed = { evaluate: async () => { throw new Error('closed'); } };
+        await expect(armMeaningHold(closed)).resolves.toBe(false);
+        await expect(readMeaningHold(closed)).resolves.toBeNull();
     });
 });
 

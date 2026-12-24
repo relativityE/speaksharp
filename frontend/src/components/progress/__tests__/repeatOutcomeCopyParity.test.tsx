@@ -71,8 +71,6 @@ describe('outcome 4: the repeat page states the stored result in ProgressPanel\'
         ['filler_rate', 'decrease', 'moved', { status: 'available', before: 0.3, after: 0.3 - 1e-9 }],
         ['pace', 'increase', 'moved', { status: 'available', before: 128.4, after: 140.6 }],
         ['pace', 'increase', 'did_not_move', { status: 'available', before: 140, after: 132 }],
-        ['clear_delivery', 'maintain', 'moved', { status: 'available', before: 88, after: 88 }],
-        ['clear_delivery', 'maintain', 'did_not_move', { status: 'available', before: 88.4, after: 87.9 }],
     ];
     for (const [metric, direction, outcome, result] of cases) {
         it(`${metric} ${direction} ${outcome} ${result?.status === 'available' ? `${result.before}→${result.after}` : ''}`, async () => {
@@ -88,8 +86,9 @@ describe('outcome 4: the repeat page states the stored result in ProgressPanel\'
         });
     }
 
+    // A legacy clear_delivery target makes no comparison claim on the repeat's page (PO/Sam 2026-12-24).
     it('not comparable: the same sentence on both pages', async () => {
-        for (const metric of ['filler_rate', 'pace', 'clear_delivery'] as const) {
+        for (const metric of ['filler_rate', 'pace'] as const) {
             cleanup();
             renderBoth(metric, 'decrease', 'not_comparable', null);
             const repeatOutcome = await screen.findByTestId('repeat-origin-outcome');

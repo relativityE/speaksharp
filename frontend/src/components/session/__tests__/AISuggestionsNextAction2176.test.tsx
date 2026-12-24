@@ -49,7 +49,7 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
         render(<AISuggestions sessionId={A} canReview product="open_mic" initialSuggestions={PAIR} />);
         await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', A));
         expect(screen.getByTestId('review-next-action')).toHaveTextContent(/Lift pace toward 130 words per minute[\s\S]*This take: 112 words per minute/);
-        expect(screen.getAllByRole('heading', { name: /next run/i })).toHaveLength(1);
+        expect(screen.getAllByRole('heading', { name: 'What to improve' })).toHaveLength(1);
         expect(screen.queryByTestId('review-try-next')).not.toBeInTheDocument();
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Synthetic worked.');
     });
@@ -83,7 +83,7 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
         await waitFor(() => expect(loadSavedSessionReview).toHaveBeenCalledWith(B));
         await waitFor(() => expect(screen.getByTestId('review-no-next-action')).toBeInTheDocument());
         expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
-        expect(screen.queryAllByRole('heading', { name: /next run/i })).toHaveLength(0);
+        expect(screen.getAllByRole('heading', { name: 'What to improve' })).toHaveLength(1);
     });
 
     it('FAULT: a read whose row is not provably this take\'s shows no action, even when it carries one', async () => {

@@ -7,9 +7,10 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { PDF_SAVED_COLUMNS } from '../live/helpers/rwtPdfTruth';
 import {
     deliveryMarkerVerdict, deliverySaveConfirmed, deliverySignalsVerdict, focusDeliveryAfterSaveVerdict, readSessionRowMarkersInPage,
-    savedDeliverySignals, savedFillerRate,
+    FOCUS_STRIP_REASONS, savedDeliverySignals, savedFillerRate, SIGNAL_REASON_WORDS,
     type MarkerRead,
 } from '../live/helpers/rwtDeliveryMarkers';
 
@@ -119,6 +120,78 @@ describe('savedDeliverySignals: the seeded J9.a row and the #38 smoke cases', ()
     });
 });
 
+describe('CP-1: an unavailable signal\'s reason must be about that signal, not any reason on the strip', () => {
+    const ID = 'take-1';
+    const confirmed = { persisted: 'true', id: ID };
+    const { savedNumbers, savedPace, fillerRate, rateLength } = FOCUS_STRIP_REASONS;
+    // J3.a/J3.b fixtures have no um/uh/ah/"you know": the saved filler rate is unavailable (no_counted_filler) every night.
+    const saved = savedDeliverySignals({ wpm: 132, duration: 60, filler_counts: { so: 1 }, pause_metrics: { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 } },
+        { allZeroPauses: 'either', pace: 'rounded' });
+    // FocusDeliveryStrip.tsx:69-77 (both builds): ONE `focus-delivery-signals-reason` for the whole strip, given to every unavailable marker.
+    const strip = (reason: string | null) => ({ pace: measured('132'), pauses: unavailable(reason, 'Pauses (/min): —'), fillers: unavailable(reason, 'Fillers (/min): —') });
+    const verdict = (reason: string | null, markers = strip(reason), s = saved) => focusDeliveryAfterSaveVerdict({ confirmation: confirmed, persistedId: ID, markers, saved: s });
+    /** savedTakeMetrics.ts:142 PAUSES_ALL_ZERO_REASON (both builds). */
+    const PAUSE_ONLY = 'No pauses were saved for this take, so its pause rate isn\u2019t known.';
+
+    it('TODAY 0045e15a (SessionOverhaulView.tsx:1356-1357: pace and pause reasons only): the pause sentence does not cover fillers → FAIL', () => {
+        const today = [null, PAUSE_ONLY].filter(Boolean).join(' ');
+        expect(verdict(today)).toMatchObject({ status: 'FAIL', reason: 'filler_reason_missing' });
+        expect(verdict(today).perKey).toEqual({ pace: 'measured_equals_saved', pauses: 'unavailable_with_reason', fillers: 'filler_reason_missing' });
+        // Both rates of a fully measured pause snapshot: no reason node at all today → FAIL no_reason, as before.
+        expect(verdict(null, { ...strip(null), pauses: measured('0.0', 'Pauses (/min): 0.0') })).toMatchObject({ status: 'FAIL', reason: 'no_reason' });
+    });
+    it('v4 (SessionOverhaulView.tsx:691-697 joins each "—"\'s own sentence): PASS, also with several sentences together', () => {
+        expect(verdict(`${PAUSE_ONLY} ${fillerRate}`).status).toBe('PASS');
+        expect(verdict(fillerRate, { ...strip(fillerRate), pauses: measured('0.0', 'Pauses (/min): 0.0') }).status).toBe('PASS');
+        expect(verdict(`${savedPace} ${PAUSE_ONLY} ${fillerRate}`, { ...strip(`${savedPace} ${PAUSE_ONLY} ${fillerRate}`), pace: unavailable(`${savedPace} ${PAUSE_ONLY} ${fillerRate}`) },
+            savedDeliverySignals({ duration: 60, filler_counts: { so: 1 }, pause_metrics: null }, { allZeroPauses: 'either', pace: 'rounded' })).status).toBe('PASS');
+        // None of the numbers readable: the one sentence covers every signal.
+        expect(verdict(savedNumbers).status).toBe('PASS');
+    });
+    it('fillers need the filler sentence itself; the rate-length sentence counts only when the take has counted fillers and no length', () => {
+        // A take whose fillers are unconfirmed: a generic "rates aren\'t shown" is not the filler reason.
+        expect(verdict(`${PAUSE_ONLY} ${rateLength}`).perKey.fillers).toBe('filler_reason_missing');
+        expect(verdict('Fillers were not shown.').perKey.fillers).toBe('filler_reason_missing');
+        const noLength = savedDeliverySignals({ wpm: 132, duration: null, filler_counts: { um: 2 }, pause_metrics: { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 1 } },
+            { allZeroPauses: 'either', pace: 'rounded' });
+        expect(noLength.fillers).toEqual({ state: 'unavailable', reason: 'no_duration' });
+        expect(verdict(rateLength, undefined, noLength)).toMatchObject({ status: 'PASS' });
+        expect(verdict(PAUSE_ONLY, undefined, noLength).perKey.fillers).toBe('filler_reason_missing');
+    });
+    it('Progress rows (one reason per signal, AnalyticsDashboard.tsx RowMetric) keep the word rule; each word set names only its signal', () => {
+        const row = savedDeliverySignals({ wpm: 12, duration: 60 });
+        expect(deliverySignalsVerdict({ pace: measured('12'), pauses: unavailable('Pauses weren\u2019t measured for this take'), fillers: unavailable('Fillers weren\u2019t measured for this take') }, row).status).toBe('PASS');
+        expect(deliverySignalsVerdict({ pace: measured('12'), pauses: unavailable('No recorded length for this take, so no pause rate'), fillers: unavailable('No recorded length for this take, so no filler rate') }, row).status).toBe('PASS');
+        expect(deliverySignalsVerdict({ pace: measured('12'), pauses: unavailable('Fillers weren\u2019t measured for this take'), fillers: unavailable('Fillers weren\u2019t measured for this take') }, row))
+            .toMatchObject({ status: 'FAIL', reason: 'reason_not_about_signal' });
+        expect(SIGNAL_REASON_WORDS.pace.test(savedPace)).toBe(true);
+        expect(SIGNAL_REASON_WORDS.fillers.test(PAUSE_ONLY)).toBe(false);
+        // Without a key the single-marker rule is unchanged (callers that judge one marker on its own).
+        expect(deliveryMarkerVerdict(unavailable(PAUSE_ONLY), saved.fillers).status).toBe('PASS');
+        expect(deliveryMarkerVerdict(unavailable(PAUSE_ONLY), saved.fillers, 'fillers').reason).toBe('reason_not_about_signal');
+        expect(deliveryMarkerVerdict(unavailable(PAUSE_ONLY), saved.fillers, 'fillers', 'focus_strip').reason).toBe('filler_reason_missing');
+    });
+});
+
+/**
+ * PIN: FOCUS_STRIP_REASONS are copied from SessionOverhaulView.tsx (it cannot be imported in Node; see the helper). Each copy must
+ * equal the exported constant in the source. This series lands with Elon's v5, which exports all four, so this pin requires
+ * them unconditionally (on main 0045e15a alone it fails, as it should: today's strip has no filler reason).
+ */
+describe('PIN: the Focus strip reason sentences equal SessionOverhaulView.tsx', () => {
+    const src = readFileSync('frontend/src/components/session/SessionOverhaulView.tsx', 'utf8');
+    const exported = (name: string) => new RegExp(`export const ${name} = "([^"]*)";`).exec(src)?.[1] ?? null;
+    it('saved-numbers and saved-pace sentences (both builds)', () => {
+        expect(exported('SAVED_NUMBERS_UNAVAILABLE_REASON')).toBe(FOCUS_STRIP_REASONS.savedNumbers);
+        expect(exported('SAVED_PACE_UNAVAILABLE_REASON')).toBe(FOCUS_STRIP_REASONS.savedPace);
+    });
+    it('the two rate sentences equal the exported constants, and the filler one is used when no filler rate is shown (v5)', () => {
+        expect(exported('FILLER_RATE_UNAVAILABLE_REASON')).toBe(FOCUS_STRIP_REASONS.fillerRate);
+        expect(exported('RATE_LENGTH_UNAVAILABLE_REASON')).toBe(FOCUS_STRIP_REASONS.rateLength);
+        expect(src).toContain('reviewFillerCount === null ? FILLER_RATE_UNAVAILABLE_REASON : null');
+    });
+});
+
 describe('A21 (J3 #17): the Focus delivery read is tied to this take\'s confirmed save', () => {
     const ID = 'take-1';
     const saved = savedDeliverySignals({ wpm: 132, duration: 60, filler_counts: { um: 2, uh: 1 }, pause_metrics: { silencePercentage: 10, transitionPauses: 3, extendedPauses: 1, longestPause: 2 } }, { allZeroPauses: 'either' });
@@ -215,7 +288,9 @@ describe('wiring: the J3 row and the J9.a reads use #2300\'s marker names, and t
     });
     it('J9.a: each owned row, its three markers, against the member\'s saved rows', () => {
         expect(BILL).toContain('other.getByTestId(`session-row-${key}-${sid}`)');
-        expect(BILL).toContain(".select('id,wpm,duration,filler_counts,pause_metrics')");
+        // M8 (Sam's hunk S-M8) widens J9.a's select to PDF_SAVED_COLUMNS; the three-marker read still needs all five columns.
+        expect(BILL).toContain('.select(PDF_SAVED_COLUMNS)');
+        for (const c of ['id', 'wpm', 'duration', 'filler_counts', 'pause_metrics']) expect(PDF_SAVED_COLUMNS.split(',')).toContain(c);
         expect(BILL).not.toContain('session-history-metric-');
     });
 });

@@ -189,9 +189,11 @@ describe('#1045 buildTakeaways — exactly two, one of them the action (§7)', (
         expect(takeawaysWithinLimits(t)).toBe(true);
     });
 
-    it('recognises a genuine improvement over the previous comparable session', () => {
-        const t = buildTakeaways(withClarity(mk(), 88), withClarity(mk({ sessionId: 's0' }), 80));
-        expect(t.whatWorked).toBe('Clearer than your previous comparable session');
+    // PO/Sam 2026-12-24: the older clear-delivery movement is not claimed, however large; Session improvement compares takes.
+    it('never claims the older clear-delivery movement, even for a large eligible gain', () => {
+        const previous = withClarity(mk({ sessionId: 's0', fillerCount: 30 }), 60);
+        expect(buildTakeaways(withClarity(mk({ wpm: 140 }), 95), previous).whatWorked).toBe('Pace stayed in range');
+        expect(buildTakeaways(withClarity(mk({ wpm: 220, fillerCount: 9 }), 95), previous).whatWorked).toBe('At least 9 filler words');
     });
 
     it('is deterministic — no AI, no randomness', () => {
@@ -205,33 +207,6 @@ describe('#1045 buildTakeaways — exactly two, one of them the action (§7)', (
                 expect(s).not.toMatch(/speaker|speaking ability|overall|score|grade|rank/i);
             }
         }
-    });
-});
-
-describe('#1045 buildTakeaways — "clearer than last" clears the same gates as direction (review batch 2)', () => {
-    const cur = (clarityRaw: number, over: Partial<SessionEvidence> = {}) => withClarity(mk(over), clarityRaw);
-
-    it('a SUB-threshold gain over the previous session is NOT claimed as improvement', () => {
-        // +2 points, below the 3-point meaningful-movement policy.
-        const t = buildTakeaways(cur(92), cur(90, { sessionId: 's0' }));
-        expect(t.whatWorked).not.toMatch(/^Clearer than/);
-    });
-
-    it('a threshold-meeting gain in the SAME cohort IS claimed', () => {
-        const t = buildTakeaways(cur(94, { fillerCount: 30 }), cur(90, { sessionId: 's0', fillerCount: 30 }));
-        expect(t.whatWorked).toBe('Clearer than your previous comparable session');
-    });
-
-    it('a large gain against a DIFFERENT cohort is NOT claimed (setup changed)', () => {
-        const previous = cur(80, { sessionId: 's0', modelName: 'other-model' });
-        const t = buildTakeaways(cur(95, { fillerCount: 30 }), previous);
-        expect(t.whatWorked).not.toMatch(/^Clearer than/);
-    });
-
-    it('an INELIGIBLE previous session is never used as the comparison', () => {
-        const previous = { ...cur(80, { sessionId: 's0' }), eligible: false } as ProgressEvaluation;
-        const t = buildTakeaways(cur(95, { fillerCount: 30 }), previous);
-        expect(t.whatWorked).not.toMatch(/^Clearer than/);
     });
 });
 

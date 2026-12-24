@@ -47,9 +47,16 @@ const OPEN_MIC = [
     // #2300: the review's measures and the run-shape legend against the saved row (J1 #2 #6).
     ['review measures = saved', 'review-measures-saved', 'J1.a'],
     ['run shape legend = saved fillers', 'run-shape-legend-saved', 'J1.a'],
+    // Nightly audit Dec 24 (M2, #23).
+    ['review pace, fillers and length = saved', 'review-numbers-saved', 'J1.a'],
+    ['"What went well" is labelled AI coaching only for AI text', 'what-went-well-ai-label', 'J1.a'],
     ['human: spoken "uh" detected and saved (human speech)', 'human-uh-detected', 'J1.a'],
     ...FILLERS.map(([word, id]) => [`filler "${word}" vs corpus`, `filler-${id}-corpus`, 'J1.a']),
     ['Products menu opened in the session', 'products-menu-in-session', 'J1.a'],
+    // F9 (PO human test 24 Dec): Open Mic first, then Focus Points for the first time (rwtColdSwitch.ts).
+    ['Open Mic then Focus Points downloads no model again', 'open-mic-then-focus-no-download', 'J1.a'],
+    // PO human test 24 Dec: the speech bar on the cold first press, against the bytes (rwtDownloadBar.ts, J1 spec row 3).
+    ['download bar shows only what has arrived, to 100%', 'download-bar-truthful', 'J1.a'],
     ['Back from Progress restores the session', 'back-from-progress', 'J1.a'],
     ['restored review', 'restored-review', 'J1.a'],
     ['Back requests no coaching', 'back-no-coaching', 'J1.a'],
@@ -105,6 +112,13 @@ const OPEN_MIC = [
 
 const J1D = ['history-preserved', 'switches-mic-off', 'signed-out', 'return-owner-preserved', 'no-recording-or-session-write',
     'return-entry-mic-off', 'deep-link-exact-return', 'deep-link-rendered-own-detail', 'deep-link-mic-off', 'return-signed-out',
+    // Elon's UI review Dec 24 (findings 43-51), before the sign-out pair as in journey-plan NATIVE_LEG_ROWS.
+    'session-improvement-after-recording-equals-saved', 'progress-method-names-three-signals',
+    'progress-compare-shows-three-measures', 'progress-goal-bar-fills-to-goal', 'progress-practice-spelled-one-way',
+    // Nightly audit Dec 24 (M7, #19, #21/#22/#41).
+    'progress-header-counts-saved-takes', 'progress-default-focus', 'progress-controls-open',
+    // Nightly audit Dec 24 (M6).
+    'repeat-page-shows-saved-target-no-clarity',
     'signout-no-unauthorized-read', 'signout-no-stale-request'].map((id) => [`J1.d:${id}`, id, 'J1.d']);
 
 function freezeSuite(rows) {
@@ -143,6 +157,8 @@ const FOCUS_COMMON = Object.freeze([
     ['rail before speaking', 'rail-before-speaking'],
     ['model identity', 'model-identity'],
     ['meaning check ready before the recording starts', 'meaning-check-ready-before-start'],
+    // PO human test 24 Dec: the download bars on Focus Points' cold first use, against the bytes (rwtDownloadBar.ts, FPJ rows 8–10).
+    ['download bar shows only what has arrived, to 100%', 'download-bar-truthful'],
     ['live marker changes', 'live-marker-changes'],
     ['next point marked', 'next-point-marked'],
     ['marker timing vs audio', 'marker-timing-vs-audio'],
@@ -202,6 +218,8 @@ const FOCUS_COMMON = Object.freeze([
     ['Focus detection note names its engine', 'focus-detection-engine'],
     // #14 (#2302): one ordered focus_points_decided event for the first take, with its engine and reason.
     ['Focus points decided: one ordered event for this take', 'focus-points-decided-event'],
+    // Nightly audit Dec 24 (M12): no "Add your filler words" control that does nothing.
+    ['Focus review shows no dead filler-word control', 'focus-review-no-dead-filler-control'],
 ]);
 const FOCUS_FULL_ONLY = Object.freeze([
     ['no repeat comparison is shown or stored without a target', 'no-comparison-without-a-target'],
@@ -252,10 +270,16 @@ const SAVE_RETRY_REQUEST_LOST_ONLY = Object.freeze([
     ['J4.a: no coaching request left the browser', 'no-coaching-request-left-browser'],
     // Audit Dec 23 (#36): the transcript shown after Retry Save holds the saved words.
     ['J4.a: the review after Retry Save shows the saved transcript', 'review-after-retry-shows-saved-transcript'],
+    // Audit Dec 24 (M3): the full transcript opens on the review and holds the saved words.
+    ['J4.a: the full transcript opens on the review and holds the saved words', 'full-transcript-opens-holds-saved-words'],
+    // Nightly audit Dec 24 (M13): the first Open Mic start states the fillers the app counts.
+    ['J4.a: the Open Mic start states the counted filler words', 'open-mic-start-states-counted-fillers'],
 ]);
 const SAVE_RETRY_RESPONSE_LOST_ONLY = Object.freeze([
     ['next take saves only itself', 'next-take-saves-only-itself'],
     ['review reopens the saved take', 'review-reopens-the-saved-take'],
+    // Nightly audit Dec 24 (M5): the next take's Open Mic start shows no clarity score or unkept comparison.
+    ['the Open Mic start shows no clarity score or unkept comparison', 'open-mic-start-no-clarity-score'],
     ['review reopens the Retry Save take', 'review-reopens-the-retry-save-take'],
     ['J4.b: cleanup removed the privacy choice', 'cleanup-removed-privacy-choice'],
     // Audit Dec 23 (#8): both reopened details show the saved pace and um/uh/ah filler headline.
@@ -301,6 +325,10 @@ const ABANDON_CLOSE_TAB_ONLY = Object.freeze([
     // Audit Dec 23 (#8, #36): the successor's review and its reopened detail show the saved values.
     ['the review of the next take shows its saved words and pace', 'next-take-review-shows-saved-values'],
     ['the next take reopens with its saved transcript, pace and fillers', 'next-take-reopens-with-saved-values'],
+    // Audit Dec 24 (M9): the Interrupted item's recovered numbers, and the Progress header leaving it out.
+    ['the interrupted take shows its recovered numbers in History and Progress leaves it out', 'interrupted-item-shows-recovered-numbers'],
+    // Nightly audit Dec 24 (M4): the reopened detail shows no legacy clarity score by default.
+    ['the next take reopens with no default clarity score', 'next-take-reopens-no-default-clarity'],
 ]);
 const ADVERSE_MIC_DENIED = Object.freeze([
     ['blocked microphone is stated truthfully', 'blocked-microphone-is-stated-truthfully'],
@@ -310,6 +338,7 @@ const ADVERSE_MIC_DENIED = Object.freeze([
     ['the recovered take reopens from Analytics', 'the-recovered-take-reopens-from-analytics'],
     // Audit Dec 23 (#7): the review right after the recovered take saved shows its saved transcript.
     ["the recovered take's review shows its saved transcript", 'recovered-take-review-shows-saved-transcript'],
+    ["the recovered take's review shows its saved pace, fillers and length", 'recovered-take-review-shows-saved-numbers'],
 ]);
 const ADVERSE_DOWNLOAD = Object.freeze([
     ['model download failure is stated truthfully', 'model-download-failure-is-stated-truthfully'],
@@ -317,7 +346,11 @@ const ADVERSE_DOWNLOAD = Object.freeze([
     ['no Cloud STT request', 'no-cloud-stt-request'],
     ['the recovered take reopens from Analytics', 'the-recovered-take-reopens-from-analytics'],
     ["the recovered take's review shows its saved transcript", 'recovered-take-review-shows-saved-transcript'],
+    ["the recovered take's review shows its saved pace, fillers and length", 'recovered-take-review-shows-saved-numbers'],
 ]);
+// Audit Dec 24 (M15): J7.b alone also presses the coaching-off link on its recovered take's review.
+const ADVERSE_DOWNLOAD_FAILS = Object.freeze([...ADVERSE_DOWNLOAD,
+    ['the coaching-off link opens Privacy & data showing the saved choice', 'coaching-off-link-opens-saved-choice']]);
 const ONE_INSTANCE = Object.freeze([
     ['one-instance enforcement is on for this run', 'enforcement-on-for-this-run'],
     ['a second tab of the same browser is refused at the app boundary', 'second-tab-refused'],
@@ -333,6 +366,8 @@ const ONE_INSTANCE = Object.freeze([
     // Audit Dec 23 (#8, #34): A's review after Stop shows the saved values; another window keeps consent and the take.
     ["the first browser's review shows its saved words and pace", 'first-browser-review-shows-saved-values'],
     ['another window keeps the privacy choice and the saved take', 'other-window-keeps-choice-and-take'],
+    // Audit Dec 24 (M11): Home's "From your last session" band on the other device.
+    ['Home names the last take with its saved length and no borrowed advice', 'home-names-last-take'],
 ]);
 
 // Rows the shared harness records outside the acceptance list, so before these groups a failing one was published only as
@@ -387,7 +422,7 @@ const ORDINARY_ROW_ALLOWLIST = new Map([
     ['abandon-and-two-tabs-close-tab', ownedWithHarness('J5.c', ORDINARY_HARNESS, ORDINARY_BASE, ABANDON_COMMON, ABANDON_CLOSE_TAB_ONLY)],
     ['one-instance-strict', ownedWithHarness('J6', ORDINARY_HARNESS, ORDINARY_BASE, ONE_INSTANCE)],
     ['adverse-mic-model-mic-denied', ownedWithHarness('J7.a', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_MIC_DENIED)],
-    ['adverse-mic-model-download-fails', ownedWithHarness('J7.b', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_DOWNLOAD)],
+    ['adverse-mic-model-download-fails', ownedWithHarness('J7.b', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_DOWNLOAD_FAILS)],
     ['adverse-mic-model-offline-mid-download', ownedWithHarness('J7.c', ORDINARY_HARNESS, ORDINARY_BASE, ADVERSE_DOWNLOAD)],
 ]);
 /**
@@ -405,7 +440,7 @@ const REQUIRED_PRODUCT_STEPS = new Map([
     ['abandon-and-two-tabs-close-tab', steps(ABANDON_COMMON, ABANDON_CLOSE_TAB_ONLY)],
     ['one-instance-strict', steps(ONE_INSTANCE)],
     ['adverse-mic-model-mic-denied', steps(ADVERSE_MIC_DENIED)],
-    ['adverse-mic-model-download-fails', steps(ADVERSE_DOWNLOAD)],
+    ['adverse-mic-model-download-fails', steps(ADVERSE_DOWNLOAD_FAILS)],
     ['adverse-mic-model-offline-mid-download', steps(ADVERSE_DOWNLOAD)],
 ]);
 /** The same rows by reviewed id (content-free): suite -> frozen ids, in the same order. */

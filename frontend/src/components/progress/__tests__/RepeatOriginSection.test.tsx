@@ -56,23 +56,60 @@ describe('outcome 4 RepeatOriginSection', () => {
         expect(screen.getByTestId('repeat-origin')).not.toHaveTextContent(FORBIDDEN);
     });
 
-    it('shows both supplemental comparisons without implying improvement', async () => {
-        loadRepeatOrigin.mockResolvedValue(repeat({
-            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: { before:2, after:1 } },
-        }));
+    const MEASURED = { pace: { before:128.4, after:140.6 }, countedFillers: { before:1.6, after:0.8 }, extendedPausesPerMinute: { before:2, after:1 } };
+    // PO/Sam 2026-12-24: the saved practice target, then pace, pauses and fillers. No clarity, and "like" is no filler.
+    it('CASUALTY: shows the saved practice target and the measured pace and pauses, never clarity or "like"', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({ comparisons: MEASURED }));
         renderSection();
-        expect(await screen.findByTestId('repeat-clarity-comparison')).toHaveTextContent('Progress clarity: 84% → 89%');
-        expect(screen.getByTestId('repeat-clarity-comparison')).toHaveTextContent('Your session score may count fillers differently.');
+        expect(await screen.findByTestId('repeat-origin-target')).toHaveTextContent('Practice target: Filler rate, decrease toward 2 percent of words.');
+        expect(screen.getByTestId('repeat-pace-comparison')).toHaveTextContent('Pace: 128 → 141 words per minute');
         expect(screen.getByTestId('repeat-pause-comparison')).toHaveTextContent('Long pauses: 2.0 → 1.0 per minute');
+        // Its values are already on the target line above.
+        expect(screen.queryByTestId('repeat-filler-comparison')).toBeNull();
+        expect(screen.queryByTestId('repeat-clarity-comparison')).toBeNull();
+        expect(screen.getByTestId('repeat-origin').textContent ?? '').not.toMatch(/clarity|like/i);
         expect(screen.getByTestId('repeat-delivery-comparisons')).not.toHaveTextContent(FORBIDDEN);
     });
 
     it('distinguishes missing pause data from zero', async () => {
         loadRepeatOrigin.mockResolvedValue(repeat({
-            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: null },
+            comparisons: { pace: null, countedFillers: null, extendedPausesPerMinute: null },
         }));
         renderSection();
         expect(await screen.findByTestId('repeat-pause-comparison')).toHaveTextContent('Not enough measured pause data to compare.');
+        expect(screen.getByTestId('repeat-pace-comparison')).toHaveTextContent('Pace: Not measured in both takes.');
+    });
+
+    it('a pace target: fillers are compared below it on the four counted words, and pace is not repeated', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({ comparisons: MEASURED,
+            target: { metric: 'pace', direction: 'increase', targetValue: 130, units: 'wpm' },
+            repeatResult: { status: 'available', metric: 'pace', direction: 'increase', units: 'wpm', before: 128.4, after: 140.6 } }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-filler-comparison'))
+            .toHaveTextContent('Fillers counted now (um, uh, ah, you know): 1.6 → 0.8 percent of words');
+        expect(screen.queryByTestId('repeat-pace-comparison')).toBeNull();
+    });
+
+    it('CASUALTY: a legacy Clear Delivery target is named as legacy, with no clarity values, outcome or progress', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({ comparisons: MEASURED,
+            target: { metric: 'clear_delivery', direction: 'maintain', targetValue: 88, units: 'points' },
+            repeatResult: { status: 'available', metric: 'clear_delivery', direction: 'maintain', units: 'points', before: 84, after: 89 } }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-origin-target'))
+            .toHaveTextContent('Practice target: Clear Delivery (legacy diagnostic). It isn’t compared here.');
+        expect(screen.queryByTestId('repeat-origin-values')).toBeNull();
+        expect(screen.queryByTestId('repeat-origin-outcome')).toBeNull();
+        expect(screen.getByTestId('repeat-origin').textContent ?? '').not.toMatch(/84|89|clarity/);
+        expect(screen.getByTestId('repeat-pace-comparison')).toBeInTheDocument();
+        expect(screen.getByTestId('repeat-filler-comparison')).toBeInTheDocument();
+    });
+
+    it('an older filler target judged on other words is not shown beside the counted values', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({ repeatResult: { status: 'available', metric: 'filler_rate', direction: 'decrease',
+            units: 'percent of words', before: 1.6, after: 0.8, measurement: 'counted_fillers', legacyConflict: true } }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-origin-outcome')).toHaveTextContent('counted other words too');
+        expect(screen.queryByTestId('repeat-origin-target')).toBeNull();
     });
 
     it('completed, did not move: states the stored observation without a verdict', async () => {

@@ -13,7 +13,7 @@ import { verifiedAiActionTitle } from '@/services/review/verifiedAiAction';
  * before reading the sentence beneath it.
  *
  * R3 #2176 (PO, Dec 12): "one saved, measurable next action per take — pace when relevant in Open Mic, a point/coverage
- * action in Focus; AI may explain it but not add a second action; no valid signal means no action." The "Try this next run"
+ * action in Focus; AI may explain it but not add a second action; no valid signal means no action." The "What to improve"
  * block is the take's ONE saved action and its measured "This take" fact, bound to the take it was read from. The coaching
  * prompt still asks the AI for its own next step, so when a saved action exists that sentence is NOT shown (#2187 review P2,
  * The call: "Keep What went well; omit the independent AI action when a saved action exists").
@@ -45,7 +45,7 @@ export const SavedNextActionBlock: React.FC<{
         >
             {/* #1480 theme matrix: signature-text on the signature fill is 3.53:1, below AA for 11px; ink is the tile's text colour. */}
             <div className="flex items-center justify-between gap-2">
-                <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-ink">Try this next run</h4>
+                <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-ink">What to improve</h4>
                 {aiTitle && <span className="text-[11px] font-bold text-ink" data-testid="review-next-action-source">AI coaching</span>}
             </div>
             <p className="mt-1.5 text-[16px] font-extrabold leading-[1.48] text-ink" data-testid="review-next-action-title">{aiTitle ?? copy.title}</p>
@@ -115,7 +115,8 @@ export const PracticeLoopReviewPair: React.FC<{
                 // PO 2026-12-23 (#40): with no saved measurable action there is no verified target, so the AI's own
                 // prescriptive tip is NOT shown (its exact response stays saved as evidence). One honest state instead.
                 <div className="rounded-xl bg-signature px-5 py-[18px]" data-testid="review-no-next-action">
-                    <p className="text-[14px] font-semibold leading-snug text-ink" data-testid="review-no-measured-step">{noActionReason ?? NO_MEASURED_STEP_COPY}</p>
+                    <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-ink">What to improve</h4>
+                    <p className="mt-1.5 text-[14px] font-semibold leading-snug text-ink" data-testid="review-no-measured-step">{noActionReason ?? NO_MEASURED_STEP_COPY}</p>
                     {evidenceBlock}
                     {action && <div className="mt-4">{action}</div>}
                 </div>

@@ -25,7 +25,7 @@ import { FINALIZE_CLEANUP_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup,
 import { applyRwtIdentity, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { applyHumanReflex, resolveHumanReflexMs } from './helpers/rwtHumanReflex';
 import { admittedInstance, observeOwnedExpiryRefusals } from './helpers/rwtTrialRefusalBrowser';
-import { readWall } from './helpers/paymentWallRead';
+import { readSavedDetailWall, readWall, withSavedDetail } from './helpers/paymentWallRead';
 import { savedMetricsConsistency } from './helpers/savedMetricsConsistency';
 
 const require = createRequire(import.meta.url);
@@ -281,13 +281,20 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                             savedCoaching ? 'coaching was saved for the expired take' : coaching.reason);
                     }
                 }
+                // Sam, Dec 24 ruling 4: the run's own saved take at its detail route is behind the wall too (positive: the wall shows
+                // there; negative: no "Export PDF", row PDF or detail panel). With no saved take the detail is not observed: HOLD.
+                const detailWall = observedTake ? await readSavedDetailWall(freshPage, observedTake).catch(() => null) : null;
+                if (detailWall) {
+                    await freshPage.goto('/practice').then(() => freshPage.getByTestId('trial-payment-wall').waitFor({ state: 'visible', timeout: 30_000 }))
+                        .catch(() => undefined);
+                }
                 if (wall.wallShown) {
                     await signOutThroughProduct(freshPage);
                     await expect.poll(() => sessionUid(freshPage), { timeout: 30_000 }).toBeNull();
                     receipt.row('J1.e: billing deletion and sign-out available', accountAccess ? 'PASS' : 'FAIL',
                         accountAccess ? 'billing and deletion actions visible; sign-out verified' : 'billing or account deletion action missing');
                 }
-                return { tick, oldSessionSignedOut: true, authenticatedFresh, wall };
+                return { tick, oldSessionSignedOut: true, authenticatedFresh, wall: withSavedDetail(wall, detailWall) };
             },
             cleanupOnlyOwnedAccount: async () => {
                 await closeBrowser();

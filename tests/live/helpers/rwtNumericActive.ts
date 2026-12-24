@@ -89,6 +89,16 @@ export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; 
             '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
         ]),
     }),
+    // PO/Sam 2026-12-24: only ProgressPanel.tsx changed. It no longer shows the older clear-delivery movement; its `progress-direction`
+    // line now says which history the take has. The persisted values and the `progress-attempt-values` line this check reads are unchanged.
+    Object.freeze({
+        id: 'neutral-comparison-1224', sealedAt: 'the change that removed the clear-delivery movement', fillers: 'counted' as const, sha256: Object.freeze([
+            'f562c249f25daaf52fc1cc5aec2b740b985a8b4200298cbc906b5053db8ceaad',
+            '187327def86e9200ed8ebf1c312aac77400b89de5f0ce33c8b8d3bf3763398e3',
+            '507bfab671a476325bbc0f38124f324edb0270c1ac0d79b0dc6b409afa7aee99',
+            '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
+        ]),
+    }),
 ]);
 
 /** What the panel calls the counted measurement; the page's own copy is pinned to this in the unit test. */

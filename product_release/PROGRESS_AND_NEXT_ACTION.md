@@ -122,7 +122,7 @@ not change the requirement.
 
 **Current source behavior:** compare the two stored clear-delivery values for the latest eligible take and its previous comparable take. The first eligible take remains baseline context, not the headline comparison once a previous comparable take exists. No baseline, a restarted cohort, or missing eligible evidence is not a zero change.
 
-- **Inputs:** the server's unrounded clear-delivery value uses persisted filler proportion, error markers and pace penalties. The display shows the difference in points and rounds only for presentation. The disclosure can also show relative change against the previous comparable value; a zero reference has no defensible percentage.
+- **Inputs:** the server's unrounded clear-delivery value uses persisted filler proportion, error markers and pace penalties. The values are stored, but their movement is not displayed: the saved review says only whether an earlier comparable session exists (§6). A zero reference has no defensible percentage.
 - **Separate facts:** individual filler, pace, clarity and pause measurements keep their own labels. A linked repeat can also show the selected target and separately named clarity or pause comparisons. Focus Points coverage never becomes an Open Mic delivery score.
 - **Designed but not exposed:** the #1206 aggregate in `aggregateProgress.ts` is not the current headline comparison. Its historical filler+clarity weighting and planned pace/pause signals are not a shipped composite. Preserve the quality-mapping definitions below for consistency; do not treat them as runtime evidence that all signals are combined.
 
@@ -159,7 +159,7 @@ In the Practice Loop’s saved review, show one signed percentage change labeled
 
 ---
 
-Use the saved review’s general Progress panel and its existing evidence disclosure. Do not require an explicit Practice Again link: an ordinary comparable saved take must also show its improvement when reopened. Leave the linked-repeat detail and the single next action separate.
+Use the saved review’s general Progress panel. Do not require an explicit Practice Again link: an ordinary comparable saved take must also show its improvement when reopened. Leave the linked-repeat detail and the single next action separate.
 
 Implementation checks:
 - Convert each take’s raw pace and pause values to their delivery measures before smoothing. For example, 110 and 170 WPM must not average into an apparently ideal 140 WPM; both takes were outside the target range.
@@ -182,13 +182,13 @@ Publish this entry in the product FAQ only when the rollup ships. Reconcile the 
 
 | State | Wording |
 |---|---|
-| Improved | **"Clearer than your previous comparable session: 80% → 85%."** |
-| Declined | **"Less clear than your previous comparable session: 85% → 80%."** |
-| Below meaningful-movement policy | **"Holding steady since your previous comparable session: 80% → 82%."** |
-| No baseline yet | **"Baseline established — we'll compare future eligible sessions with this one."** |
-| Not comparable | **"Not enough comparable data yet"**; a changed cohort explains the restart. |
+| Earlier comparable session exists | **"You have an earlier comparable session for this recording setup."** |
+| First comparable session | **"This is your first comparable session for this recording setup."** |
+| Changed cohort | **"Comparison restarted for this recording setup."** |
+| Not eligible for comparison | **"Comparison is unavailable for this session."**, with the exclusion reason. |
+| Not enough evidence | **"More evidence is needed before a reliable comparison is available."** |
 
-Direction is a neutral observation about these two clear-delivery values, not praise, blame, or a verdict about the person. The current source uses a **3-point** meaningful-movement threshold on unrounded values (`MEANINGFUL_MOVEMENT_POINTS`). This is a product policy value, not observed variance. A zero reference cannot establish a relative improvement or decline.
+These lines state only whether a comparison exists. The saved review and the exported PDF do not show the older clear-delivery movement; Session improvement (§5) is the only general improvement figure; a linked repeat keeps its own labelled result. Direction in the source is a neutral observation about two clear-delivery values, not praise, blame, or a verdict about the person. The current source uses a **3-point** meaningful-movement threshold on unrounded values (`MEANINGFUL_MOVEMENT_POINTS`). This is a product policy value, not observed variance. A zero reference cannot establish a relative improvement or decline.
 
 ---
 
@@ -228,8 +228,8 @@ No displayed movement may depend on evidence the user cannot inspect.
 
 | Take | Eligible | Clear delivery | Shown |
 |---|---|---|---|
-| First eligible | Yes | 80% | Baseline established; no movement claimed. |
-| Second eligible, same cohort | Yes | 85% | **"Clearer than your previous comparable session: 80% → 85%."** The movement is five points; the disclosure may also show 6.25% relative change, rounded for display. |
+| First eligible | Yes | 80% | **"This is your first comparable session for this recording setup."** No movement is claimed. |
+| Second eligible, same cohort | Yes | 85% | **"You have an earlier comparable session for this recording setup."** The five-point clear-delivery movement is not displayed. |
 | Third, 22 seconds long | No | — | `too_short`: no movement is claimed, and the previous eligible take remains available for comparison. |
 | Fourth eligible, different engine cohort | Yes | 82% | **"Comparison restarted for this recording setup."** No cross-cohort change is computed. |
 

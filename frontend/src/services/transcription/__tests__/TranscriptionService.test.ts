@@ -10,6 +10,12 @@ import { STTEngine } from '../../../contracts/STTEngine';
 import { Result, TranscriptionModeOptions } from '../modes/types';
 import { EngineType } from '../../../contracts/IPrivateSTTEngine';
 
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/lib/toast', () => ({
     toast: {
         info: vi.fn(),
@@ -259,7 +265,8 @@ describe('TranscriptionService', () => {
         expect(sanitizeTranscriptText('Testing (laughter) one [SILENCE] two')).toBe('Testing one two');
         expect(sanitizeTranscriptText('>> On the stale smell')).toBe('On the stale smell');
         expect(sanitizeTranscriptText('*Spits* Stay, my told wild tales to frightened him.')).toBe('Stay, my told wild tales to frightened him.');
-        expect(sanitizeTranscriptText('Basically, a dash of peppers, oil, beef stew. 1.2, 1.5.')).toBe('Basically, a dash of peppers, oil, beef stew.');
+        // Stray decimals the retired tiny.en model once wrote. Text alone cannot tell them from spoken numbers, so they stay.
+        expect(sanitizeTranscriptText('Basically, a dash of peppers, oil, beef stew. 1.2, 1.5.')).toBe('Basically, a dash of peppers, oil, beef stew. 1.2, 1.5.');
     });
 
     it('REGRESSION: forwards later partials without re-sending stale final transcript', async () => {

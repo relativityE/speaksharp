@@ -117,8 +117,9 @@ test.describe('Analytics Suite & Data Matrix', () => {
       await expect(page.getByText(/session analysis/i)).toBeVisible();
       
       // Verify Detail Metrics
-      await expect(page.getByText(/clear delivery/i)).toBeVisible();
       await expect(page.getByTestId('stat-card-speaking_pace')).toBeVisible();
+      // PO/Sam 2026-12-24: the legacy Clear Delivery diagnostic is offered only under the Custom focus.
+      await expect(page.getByText(/clear delivery/i)).toHaveCount(0);
     }
   });
 

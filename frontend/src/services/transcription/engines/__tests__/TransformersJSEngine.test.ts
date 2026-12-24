@@ -31,6 +31,9 @@ const { mockPipeline, mockEnv, mockWasm } = vi.hoisted(() => {
     };
 });
 
+// Keep the packaged WASM URLs out of the isolated evidence copy.
+vi.mock('../transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 // Mock the flagging system - aligned with window.__SS_E2E__
 vi.mock('@/config/TestFlags', () => ({
     ENV: {
@@ -83,7 +86,8 @@ describe('TransformersJSEngine (Unit)', () => {
         mockPipeline.mockImplementation(async (_task, _model, options) => {
             // Trigger the progress callback to satisfy the "trigger progress" test case
             if (options?.progress_callback) {
-                options.progress_callback({ progress: 50 });
+                // As the library reports it: a file, and its bytes. Half of the whole download.
+                options.progress_callback({ status: 'progress', file: 'onnx/decoder_model_merged_quantized.onnx', progress: 74, loaded: 39_600_000, total: 53_707_027 });
             }
             
             // Return a mock transcriber function

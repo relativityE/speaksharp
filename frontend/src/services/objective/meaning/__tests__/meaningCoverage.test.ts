@@ -399,6 +399,76 @@ describe('polarity and weak evidence (Codex P2s on #1995, round 4)', () => {
     });
 });
 
+describe('limits of the shared verb and the continued object (2026-12-24)', () => {
+    it.each([
+        ['a bare month', 'Ship the mobile app in June and September', ['Ship the mobile app in June', 'September']],
+        ['a list item after a semicolon', 'Cut travel spend; two new offices', ['Cut travel spend', 'two new offices']],
+    ])('%s never gets the verb', (_name, point, claims) => {
+        expect(splitClaims(point)).toEqual(claims);
+    });
+    it('a continued object counts only after the speaker\'s own sentence', async () => {
+        const rules: Rule[] = [{ premise: /pilot[.] The board with one team/, entail: 0.99 }];
+        const point = 'Pilot the board with one team for two weeks.';
+        const fragment = seg(4, 'The board with one team for two weeks.');
+        expect((await one(point, [seg(1, 'Next year will pilot.'), fragment], rules)).status).toBe('missing');
+        expect((await one(point, [seg(1, 'We will pilot.'), fragment], rules)).status).toBe('covered');
+    });
+});
+
+describe('weak evidence must be about the point (2026-12-24)', () => {
+    const POINT = 'Measure missed deadlines and time spent on status requests.';
+    it('a sentence that shares no content word earns nothing from a weak model score', async () => {
+        // Real whisper-base.en text and real nli-deberta-v3-xsmall score.
+        const said = 'Signs an owner and deadline to every task.';
+        const result = await one(POINT, [seg(3, said)], [{ premise: /^Signs an owner/, hypothesis: /time spent on status requests/, entail: 0.376 }]);
+        expect(result.status).toBe('missing');
+        expect(result.evidence).toBeUndefined();
+    });
+    it('CONTROL: the same weak score on the point\'s own words is still partial', async () => {
+        const segments = [seg(3, 'We looked at status requests.')];
+        const result = await one(POINT, segments, [{ premise: /status requests/, hypothesis: /time spent on status requests/, entail: 0.376 }]);
+        expect(result.status).toBe('partial');
+        expectAttributed(result, segments);
+    });
+    it('CONTROL: a paraphrase with no shared word that the model fully supports still counts', async () => {
+        const result = await one('Onboarding keeps customers longer', [seg(3, 'People stay when the first week goes well.')], [{ premise: /People stay/, entail: 0.9 }]);
+        expect(result.status).toBe('covered');
+    });
+    it.each([
+        ['the point\'s own verb', 'We will measure the room before we start.'],
+        ['a generic noun', 'It is time to talk about lunch.'],
+        ['a common verb', 'We spent the morning outside.'],
+        ['a word from the other half only', 'The deadlines are on the wall.'],
+    ])('sharing only %s earns nothing from a weak score', async (_name, said) => {
+        const result = await one(POINT, [seg(3, said)], [{ premise: /./, hypothesis: /time spent on status requests/, entail: 0.5 }]);
+        expect(result.status).toBe('missing');
+    });
+    it('CONTROL: a claim made only of generic words can still be partly covered by them', async () => {
+        expect((await one('Save time', [seg(3, 'This might save some time.')], [{ premise: /./, entail: 0.5 }])).status).toBe('partial');
+    });
+    it('a half with the shared verb and only generic words of its own earns nothing from a weak score', async () => {
+        const point = 'Measure milestones and time spent';
+        expect(splitClaims(point)).toEqual(['Measure milestones', 'Measure time spent']);
+        const rules = (entail: number): Rule[] => [{ premise: /./, hypothesis: /time spent/, entail }];
+        expect((await one(point, [seg(3, 'It is time for lunch.')], rules(0.45))).status).toBe('missing');
+        // Only the weak level needs a specific word: full support still counts.
+        expect((await one(point, [seg(3, 'We will measure how long it all takes.')], rules(0.9))).status).toBe('partial');
+    });
+    it.each([
+        ['a single claim', 'Onboarding keeps customers longer', 'Clients stay when setup is easy.'],
+        ['a half that keeps its own words', 'Hire two engineers and launch the app in June', 'It goes live around then.'],
+    ])('CONTROL: %s keeps partial credit for a loose paraphrase with no shared word', async (_name, point, said) => {
+        expect((await one(point, [seg(3, said)], [{ premise: /./, entail: 0.45 }])).status).toBe('partial');
+    });
+    it('an off-topic sentence with a higher weak score does not hide the speaker\'s own weaker one', async () => {
+        const segments = [seg(1, 'Signs an owner and deadline to every task.'), seg(5, 'We looked at status requests.')];
+        const result = await one(POINT, segments, [
+            { premise: /^Signs an owner/, hypothesis: /status requests/, entail: 0.5 }, { premise: /^We looked/, hypothesis: /status requests/, entail: 0.35 }]);
+        expect(result.status).toBe('partial');
+        expect(result.evidence?.timestampSec).toBe(5);
+    });
+});
+
 
 describe('clause pairs check both clauses\' attribution (Codex P2 on #1995, round 6)', () => {
     it('another party\'s clause cannot complete the speaker\'s claim through a pair', async () => {
@@ -473,5 +543,266 @@ describe('pre-enable follow-up (deferred Codex P2s on #1995)', () => {
             { premise: /^We will hire two engineers\. They do that in March\.$/, entail: 0.995 },
         ]);
         expect(result.status).toBe('partial');
+    });
+});
+
+/**
+ * 2026-12-24 (PO approved): three marking defects found with the real speech and meaning models on the Focus Points
+ * recordings. "Measure missed deadlines and time spent on status requests" was marked before it was said in 30 of 30
+ * runs, because its second half became the verbless claim "time spent on status requests.", which the model scores as
+ * supported by unrelated sentences.
+ */
+describe('a shared verb belongs to both of its objects', () => {
+    it.each([
+        ['Measure missed deadlines and time spent on status requests', ['Measure missed deadlines', 'Measure time spent on status requests']],
+        ['Hire two engineers and three designers', ['Hire two engineers', 'Hire three designers']],
+        ['We will measure missed deadlines and time spent on status requests', ['We will measure missed deadlines', 'We will measure time spent on status requests']],
+        ['We will not cut the support team and the training budget', ['We will not cut the support team', 'We will not cut the training budget']],
+        ['Cut travel spend by 20% and office costs by 10%', ['Cut travel spend by 20%', 'Cut office costs by 10%']],
+        ['Measure missed deadlines and time spent on requests and late customer replies',
+            ['Measure missed deadlines', 'Measure time spent on requests', 'Measure late customer replies']],
+    ])('CASUALTY: "%s"', (point, claims) => {
+        expect(splitClaims(point)).toEqual(claims);
+    });
+
+    it.each([
+        ['its own imperative', 'Keep the pilot under $50k and launch in June', ['Keep the pilot under $50k', 'launch in June']],
+        ['its own subject', 'Customers want faster checkout and managers need weekly reports', ['Customers want faster checkout', 'managers need weekly reports']],
+        ['its own pronoun', 'Hire two engineers and we train them in March', ['Hire two engineers', 'we train them in March']],
+        ['its own auxiliary', 'Cut travel costs and headcount will stay flat', ['Cut travel costs', 'headcount will stay flat']],
+        ['its own finite verb', 'Cut travel costs and customer revenue grows in June', ['Cut travel costs', 'customer revenue grows in June']],
+        ['its own negation', 'Hire two engineers and not three designers', ['Hire two engineers', 'not three designers']],
+        ['an unlisted verb taking an object', 'Hire two engineers and onboard them in March', ['Hire two engineers', 'onboard them in March']],
+        ['only a month or number', 'Launch in June and September', ['Launch in June', 'September']],
+        ['no verb in the first half', 'Faster checkout and fewer support calls', ['Faster checkout', 'fewer support calls']],
+    ])('CONTROL: %s is kept as written', (_name, point, claims) => {
+        expect(splitClaims(point)).toEqual(claims);
+    });
+
+    const POINT = 'Measure missed deadlines and time spent on status requests';
+    // What the real model does with the fragment: it "supports" it from anything. The full claim it judges correctly.
+    const rules: Rule[] = [
+        { premise: /./, hypothesis: /^time spent on status requests/i, entail: 0.91 },
+        { premise: /measure missed deadlines/i, hypothesis: /missed deadlines/i, entail: 0.95 },
+        { premise: /time spent on status requests/i, hypothesis: /measure time spent/i, entail: 0.94 },
+    ];
+    it('CASUALTY: an unrelated sentence earns it nothing', async () => {
+        const [r] = await computeMeaningCoverage([POINT], [seg(1, 'Status updates are scattered today.')], fakeNli(rules));
+        expect(r.status).toBe('missing');
+    });
+    it('either half alone is partial, both halves are covered', async () => {
+        expect((await one(POINT, [seg(1, 'We will measure missed deadlines.')], rules)).status).toBe('partial');
+        expect((await one(POINT, [seg(1, 'We will measure time spent on status requests.')], rules)).status).toBe('partial');
+        expect((await one(POINT, [seg(1, 'We will measure missed deadlines.'), seg(3, 'We will measure time spent on status requests.')], rules)).status).toBe('covered');
+    });
+});
+
+describe('a party that is the OBJECT of the speaker\'s own cut-off sentence', () => {
+    const POINT = 'Pilot the board with one team for two weeks';
+    const rules: Rule[] = [{ premise: /pilot\W+the board with one team for two weeks/i, entail: 0.99 }, { premise: /the board (thinks|does|pilots|ran|wanted)/i, entail: 0.99 }];
+    it('CASUALTY: "we will pilot. The board with one team for two weeks." is the speaker\'s own point', async () => {
+        const segments = [seg(1, 'For help, third, we will pilot.'), seg(4, 'The board with one team for two weeks.')];
+        const r = await one(POINT, segments, rules);
+        expect(r.status).toBe('covered');
+        expectAttributed(r, segments);
+    });
+    it.each([
+        ['the board has a view', 'We will pilot.', 'The board thinks one team for two weeks is enough.'],
+        ['the board acts', 'We will pilot.', 'The board does one team for two weeks.'],
+        ['the board has the same verb', 'We will pilot.', 'The board pilots with one team for two weeks.'],
+        ['the board acted in the past', 'We will pilot.', 'The board ran it with one team for two weeks.'],
+        ['the fragment ends in the board\'s own verb', 'We will pilot.', 'The board with one team for two weeks wanted more.'],
+        ['someone else is the actor', 'The engineers will pilot.', 'The board with one team for two weeks.'],
+        ['it is reported', 'Jordan says we will pilot.', 'The board with one team for two weeks.'],
+        ['the speaker\'s sentence has another verb', 'We will review.', 'The board with one team for two weeks.'],
+        ['the speaker\'s sentence was already complete', 'We will pilot the app.', 'The board with one team for two weeks.'],
+        ['the speaker said the opposite', 'We will not pilot.', 'The board with one team for two weeks.'],
+    ])('CONTROL: %s: no credit, even if the model agrees', async (_name, a, b) => {
+        // The model accepts the two clauses together, so only the attribution rule decides.
+        expect((await one(POINT, [seg(1, a), seg(4, b)], [{ premise: /[.] The board/, entail: 0.99 }])).status).toBe('missing');
+    });
+    describe('when the point is worded differently, so it never names the object', () => {
+        const REWORDED = 'One group will try it out for fourteen days.';
+        const believed: Rule[] = [{ premise: /[.] /, entail: 0.85 }];
+        it.each([
+            ['we will', 'For help, third, we will pilot.'],
+            ['we\'ll', 'Third, we\'ll pilot.'],
+            ['we are …ing', 'We are piloting.'],
+            ['we are going to', 'We are going to pilot.'],
+        ])('CASUALTY: "%s pilot. The board with one team for two weeks." is still the speaker\'s own point', async (_name, a) => {
+            const segments = [seg(1, a), seg(4, 'The board with one team for two weeks.')];
+            const r = await one(REWORDED, segments, believed);
+            expect(r.status).toBe('covered');
+            expectAttributed(r, segments);
+        });
+        it.each([
+            ['the board has a view', 'We will pilot.', 'The board thinks one team for two weeks is enough.'],
+            ['the board acts', 'We will pilot.', 'The board does one team for two weeks.'],
+            ['the board acted in the past', 'We will pilot.', 'The board ran it with one team for two weeks.'],
+            ['the fragment ends in the board\'s own verb', 'We will pilot.', 'The board with one team for two weeks wanted more.'],
+            ['someone else is the actor', 'The engineers will pilot.', 'The board with one team for two weeks.'],
+            ['it is reported', 'Jordan says we will pilot.', 'The board with one team for two weeks.'],
+            ['the speaker asked someone else to', 'We told Jordan to pilot.', 'The board with one team for two weeks.'],
+            ['the speaker\'s sentence was already complete', 'We will pilot the app.', 'The board with one team for two weeks.'],
+            ['the speaker\'s sentence has no action', 'We will be there.', 'The board with one team for two weeks.'],
+            ['the speaker\'s sentence ends on a word that is not an action', 'We are ready.', 'The board with one team for two weeks.'],
+            ['the speaker said the opposite', 'We will not pilot.', 'The board with one team for two weeks.'],
+            ['the length is wrong', 'We will pilot.', 'The board with one team for three weeks.'],
+        ])('CONTROL: %s: no credit, even if the model agrees', async (_name, a, b) => {
+            expect((await one(REWORDED, [seg(1, a), seg(4, b)], believed)).status).toBe('missing');
+        });
+        it('CONTROL: the model must still accept the two clauses together', async () => {
+            const segments = [seg(1, 'We will pilot.'), seg(4, 'The board with one team for two weeks.')];
+            expect((await one(REWORDED, segments, [{ premise: /[.] /, entail: 0.69 }])).status).toBe('missing');
+        });
+        it('CONTROL: a point about another party is not made by an object of the speaker\'s sentence', async () => {
+            const segments = [seg(1, 'We will pilot.'), seg(4, 'The board with one team for two weeks.')];
+            expect((await one('Give engineers fourteen days to try it.', segments, believed)).status).toBe('missing');
+        });
+    });
+    it('CONTROL: the board clause alone is never enough', async () => {
+        expect((await one(POINT, [seg(4, 'The board with one team for two weeks.')], [{ premise: /./, entail: 0.99 }])).status).toBe('missing');
+    });
+});
+
+describe('the action was said but its time detail was not', () => {
+    const POINT = 'Pilot the board with one team for two weeks';
+    // The real model gives the whole claim 0.001 when the duration is missing, and judges the action on its own.
+    const rules: Rule[] = [
+        { premise: /for two weeks/i, hypothesis: /for two weeks/i, entail: 0.98 },
+        { premise: /pilot the board with one team/i, hypothesis: /pilot the board with one team\.$/i, entail: 0.97 },
+    ];
+    it('CASUALTY: is partial, with the sentence that said it', async () => {
+        const segments = [seg(1, 'Status updates are scattered.'), seg(4, 'We will pilot the board with one team.')];
+        const r = await one(POINT, segments, rules);
+        expect(r.status).toBe('partial');
+        expect(r.evidence).toEqual({ quote: 'We will pilot the board with one team.', timestampSec: 4 });
+    });
+    it('CONTROL: with the detail it is covered, not partial', async () => {
+        expect((await one(POINT, [seg(4, 'We will pilot the board with one team for two weeks.')], rules)).status).toBe('covered');
+    });
+    it('CONTROL: a WRONG duration earns nothing', async () => {
+        expect((await one(POINT, [seg(4, 'We will pilot the board with one team for five weeks.')], rules)).status).toBe('missing');
+    });
+    it('CONTROL: a wrong duration said right after the action earns nothing, and never joins its two neighbours', async () => {
+        expect((await one(POINT, [seg(4, 'We will pilot the board with one team.'), seg(6, 'For three days.')], rules)).status).toBe('missing');
+        const joined: Rule[] = [{ premise: /we will pilot[.] .*with one team/i, hypothesis: /one team[.]$/i, entail: 0.97 }];
+        expect((await one(POINT, [seg(1, 'We will pilot.'), seg(3, 'It lasts for five months.'), seg(5, 'It works with one team.')], joined)).status).toBe('missing');
+    });
+    describe.each([0.45, 0.9])('a wrong time the model scores %s for the WHOLE claim', (entail) => {
+        const believed: Rule[] = [{ premise: /pilot|starts/i, entail }];
+        it.each([
+            ['another number of weeks', 'We will pilot the board with one team for three weeks.'],
+            ['another number of weeks in digits', 'We will pilot the board with one team for 3 weeks.'],
+            ['a hyphenated duration', 'We will run a three-week pilot of the board with one team.'],
+            ['another unit', 'We will pilot the board with one team for two months.'],
+            ['a single week', 'We will pilot the board with one team for a week.'],
+        ])('%s earns nothing', async (_name, said) => {
+            expect((await one(POINT, [seg(4, said)], believed)).status).toBe('missing');
+        });
+        it('a wrong duration said right after the action earns nothing', async () => {
+            expect((await one(POINT, [seg(4, 'We will pilot the board with one team.'), seg(6, 'For three weeks.')], believed)).status).toBe('missing');
+        });
+        it('a wrong date earns nothing', async () => {
+            expect((await one('Our pilot starts on Monday', [seg(4, 'Our pilot starts on Friday.')], believed)).status).toBe('missing');
+        });
+        it('CONTROL: a distinct correct statement later still counts, at its own time', async () => {
+            const segments = [seg(4, 'We will pilot the board with one team for three weeks.'), seg(9, 'We will pilot the board with one team for two weeks.')];
+            const r = await one(POINT, segments, believed);
+            expect(r.status).toBe(entail >= ENTAIL_THRESHOLD ? 'covered' : 'partial');
+            expect(r.evidence).toEqual({ quote: segments[1].text, timestampSec: 9 });
+        });
+        it.each([
+            ['the same duration in other units', 'We will pilot the board with one team for fourteen days.'],
+            ['the same duration in working days', 'We will pilot the board with one team for ten working days.'],
+            ['the right duration beside another time', 'In June we will pilot the board with one team for two weeks.'],
+            ['when it was agreed', 'Three weeks ago we agreed to pilot the board with one team.'],
+            ['how often the team meets', 'We will pilot the board with one team and meet twice a week.'],
+            ['the right duration beside another length', 'We will pilot the board with one team for two weeks, with one hour of training.'],
+            ['the right duration, then a fragment about something else', 'We will pilot the board with one team for two weeks. For one hour every morning.'],
+            ['the right duration, then an unrelated time', 'We will pilot the board with one team for two weeks. In three weeks we report back.'],
+        ])('CONTROL: %s is not a wrong duration', async (_name, said) => {
+            expect((await one(POINT, [seg(4, said)], believed)).status).not.toBe('missing');
+        });
+    });
+    describe('a point that names two times ("from ten days to three days")', () => {
+        const FROM_TO = 'Cut onboarding from ten days to three days';
+        // As the real model answers: the whole point only from both times, the bare action from any sentence about it.
+        const believed: Rule[] = [
+            { premise: /(ten days|10 ).*(three days|3 days)/i, entail: 0.95 },
+            { premise: /onboarding/i, hypothesis: /^We will cut onboarding\.$/i, entail: 0.95 },
+        ];
+        const say = (...texts: string[]) => one(FROM_TO, texts.map((text, i) => seg(4 + 2 * i, text)), believed);
+        it.each([
+            ['in one sentence', ['We will cut onboarding from ten days to three days.']],
+            ['with a short form', ['We will cut onboarding from 10 to 3 days.']],
+            ['over two sentences', ['Onboarding takes ten days today.', 'We will cut it to three days.']],
+        ])('is covered when both are said %s', async (_name, texts) => {
+            expect((await say(...texts)).status).toBe('covered');
+        });
+        it.each([
+            ['the new time', 'We will cut onboarding to three days.'],
+            ['the old time', 'We will cut onboarding, which takes ten days.'],
+        ])('CASUALTY: is partial, not missing, when only %s is said', async (_name, text) => {
+            const r = await say(text);
+            expect(r.status).toBe('partial');
+            expect(r.evidence).toEqual({ quote: text, timestampSec: 4 });
+        });
+        it('one time said first does not hide the full statement later', async () => {
+            const r = await say('We will cut onboarding to three days.', 'So, onboarding goes from ten days to three days.');
+            expect(r.status).toBe('covered');
+            expect(r.evidence?.timestampSec).toBe(6);
+        });
+        it.each([
+            ['a wrong new time', 'We will cut onboarding from ten days to five days.'],
+            ['a wrong old time', 'We will cut onboarding from eight days to three days.'],
+            ['only a wrong time', 'We will cut onboarding to five days.'],
+        ])('CONTROL: %s earns nothing', async (_name, text) => {
+            expect((await say(text)).status).toBe('missing');
+        });
+        it('CONTROL: one correct time earns nothing when the model does not accept the sentence', async () => {
+            expect((await one(FROM_TO, [seg(4, 'Lunch is in three days.')], [{ premise: /onboarding/i, entail: 0.95 }])).status).toBe('missing');
+        });
+        it('CONTROL: one correct time earns nothing from someone else\'s mouth', async () => {
+            expect((await say('Competitors cut onboarding to three days.')).status).toBe('missing');
+        });
+    });
+    describe('a time of another kind ("in June" for "two weeks") neither proves nor contradicts the claim', () => {
+        const said = 'We will pilot the board with one team in June.';
+        const whole = (entail: number): Rule => ({ premise: /pilot/i, hypothesis: /for two weeks/i, entail });
+        const action: Rule = { premise: /pilot the board with one team/i, hypothesis: /one team\.$/i, entail: 0.97 };
+        it.each([0.45, 0.9])('is partial when the action itself is entailed, whatever the whole claim scores (%s)', async (entail) => {
+            const r = await one(POINT, [seg(4, said)], [whole(entail), action]);
+            expect(r.status).toBe('partial');
+            expect(r.evidence).toEqual({ quote: said, timestampSec: 4 });
+        });
+        it.each([0.45, 0.9])('is missing when the action itself is not entailed (%s)', async (entail) => {
+            expect((await one(POINT, [seg(4, said)], [whole(entail)])).status).toBe('missing');
+        });
+        it('CONTROL: the right duration in the next clause still completes it', async () => {
+            expect((await one(POINT, [seg(4, said), seg(6, 'For two weeks.')], [{ premise: /June\. For two weeks/, hypothesis: /for two weeks/i, entail: 0.9 }, action])).status).toBe('covered');
+        });
+    });
+    it('CONTROL: a time limit is not contradicted by a shorter time', async () => {
+        const rules2: Rule[] = [{ premise: /answer/i, entail: 0.9 }];
+        expect((await one('Answer every ticket within two days', [seg(4, 'We will answer every ticket within one hour.')], rules2)).status).toBe('covered');
+        expect((await one('Answer every ticket within two days', [seg(4, 'We will answer every ticket within five days.')], rules2)).status).toBe('missing');
+        // "in two weeks" is when it happens, not a limit.
+        expect((await one('Answer the survey in two weeks', [seg(4, 'We will answer the survey in one week.')], rules2)).status).toBe('missing');
+    });
+    it('CONTROL: shared words without the action, or someone else\'s action, earn nothing', async () => {
+        expect((await one(POINT, [seg(4, 'The team likes the board.')], rules)).status).toBe('missing');
+        expect((await one(POINT, [seg(4, 'Competitors pilot the board with one team.')], rules)).status).toBe('missing');
+    });
+    it('CONTROL: a claim that is little more than its date is not split', async () => {
+        const calls: Array<[string, string]> = [];
+        const [r] = await computeMeaningCoverage(['Launch in June'], [seg(1, 'We will launch.')], fakeNli([{ premise: /launch/i, hypothesis: /launch\.$/i, entail: 0.99 }], calls));
+        expect(r.status).toBe('missing');
+        expect(new Set(calls.map(([, h]) => h))).toEqual(new Set(['We will launch in June.']));
+    });
+    it('the action is asked about only when the whole claim was not found', async () => {
+        const calls: Array<[string, string]> = [];
+        await computeMeaningCoverage([POINT], [seg(4, 'We will pilot the board with one team for two weeks.')], fakeNli(rules, calls));
+        expect(new Set(calls.map(([, h]) => h)).size).toBe(1);
     });
 });

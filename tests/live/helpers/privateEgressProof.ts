@@ -862,25 +862,41 @@ export type Message = { id?: number; error?: unknown; method?: string; params?: 
 
 /** How long a worker, or the browser holding a request, has to answer before the take is unproven. */
 const CHILD_REPLY_MS = 10_000;
+const ENDED_NOTICE_MS = 500;
+/** What became of asking one worker to turn its HTTP cache off. `ended`: it was gone before it answered. */
+export type WorkerCache = 'asked' | 'acked' | 'refused' | 'ended';
 
 /**
- * What one page session and every worker below it announces, each worker watched before it runs. `by` names the session: the page
+ * What one page session and every worker below it announces, each worker watched as soon as it is attached. `by` names the session: the page
  * is 1, and request ids are unique within a session only.
  */
 export function watchTargets(root: Send, onMessage: (by: number, message: Message) => void,
-    onFault: (fault: 'worker_not_watched' | 'other_target_opened') => void): (message: Message) => void {
+    onFault: (fault: 'worker_not_watched' | 'other_target_opened') => void,
+    /**
+     * The model-reuse witness only; the privacy proof passes nothing and stays strict: any worker that does not answer is a fault.
+     * `toleratesEnded`: a worker that ended before it answered is not a fault (the caller must then hear Target.detachedFromTarget and
+     * check what that worker asked for elsewhere). `onWorkerCache`: every worker is also asked to turn its HTTP cache off.
+     */
+    { toleratesEnded = false, onWorkerCache }: { toleratesEnded?: boolean; onWorkerCache?: (by: number, state: WorkerCache) => void } = {}): (message: Message) => void {
     let watched = 0;
-    const watch = (send: Send): (message: Message) => void => {
-        const children = new Map<string, (message: Message) => void>(), by = watched += 1;
-        return (message: Message) => {
+    type Watch = { by: number; read: (message: Message) => void; end: () => void };
+    const watch = (send: Send): Watch => {
+        const children = new Map<string, Watch>(), by = watched += 1;
+        // A worker that ends takes the workers it started with it, and no message says so for each of them.
+        const end = () => { for (const child of children.values()) child.end(); children.clear(); };
+        return { by, end, read: (message: Message) => {
             const { method, params = {} } = message;
             onMessage(by, message);
             if (method === 'Target.receivedMessageFromTarget') {
                 const { sessionId, message } = params as { sessionId: string; message: string };
-                children.get(sessionId)?.(JSON.parse(message) as Message);
+                children.get(sessionId)?.read(JSON.parse(message) as Message);
+            } else if (toleratesEnded && method === 'Target.detachedFromTarget') {
+                const sessionId = String(params.sessionId);
+                children.get(sessionId)?.end();
+                children.delete(sessionId);
             } else if (method === 'Target.attachedToTarget') {
                 const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
-                let id = 0;
+                let id = 0, ended = false, answered = false;
                 const waiting = new Map<number, (reply: Message) => void>();
                 // Settles on the worker's OWN reply, not on the browser having passed the message along.
                 const sendChild: Send = (m, p = {}) => new Promise((resolve, reject) => {
@@ -893,18 +909,32 @@ export function watchTargets(root: Send, onMessage: (by: number, message: Messag
                 // An audio worklet has no network of its own; any other kind of target is outside this record.
                 if (!worker && !/worklet/.test(targetInfo.type)) onFault('other_target_opened');
                 const onChild = worker ? watch(sendChild) : null;
-                children.set(sessionId, (message) => { if (message.id === undefined) onChild?.(message); else waiting.get(message.id)?.(message); });
+                const cache = onChild ? onWorkerCache : undefined, self = onChild?.by ?? 0;
+                cache?.(self, 'asked');
+                children.set(sessionId, {
+                    by: self,
+                    read: (message) => { if (message.id === undefined) onChild?.read(message); else waiting.get(message.id)?.(message); },
+                    end: () => { ended = true; if (!answered) cache?.(self, 'ended'); onChild?.end(); },
+                });
                 void (async () => {
                     if (worker) {
                         await sendChild('Network.enable');
+                        if (cache) await sendChild('Network.setCacheDisabled', { cacheDisabled: true })
+                            .then(() => { answered = true; cache(self, 'acked'); }, () => { if (!ended) { answered = true; cache(self, 'refused'); } });
                         await sendChild('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
                     }
                     await sendChild('Runtime.runIfWaitingForDebugger');
-                })().catch(() => { onFault('worker_not_watched'); });
+                    // One that ended first owes no answer. It may still have run: Playwright watches the same workers and lets
+                    // them go on its own, so what they asked for has to be checked against Playwright's list by the caller.
+                })().catch(async () => {
+                    // A send can fail a moment before the browser announces that the worker ended.
+                    if (toleratesEnded && !ended) await new Promise((resolve) => { setTimeout(resolve, ENDED_NOTICE_MS); });
+                    if (!ended) onFault('worker_not_watched');
+                });
             }
-        };
+        } };
     };
-    return watch(root);
+    return watch(root).read;
 }
 
 /**

@@ -19,6 +19,7 @@ import { GoalsSection } from './analytics/GoalsSection';
 import { InterruptedTakesSection, type InterruptedTakesReadFailed } from './analytics/InterruptedTakes';
 import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
+import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
 import { SavedFocusPointsCoverage } from './analytics/SavedFocusPointsCoverage';
 import { SavedPracticeLoopReview } from './analytics/SavedPracticeLoopReview';
@@ -242,8 +243,8 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
         id: 'clarity_score',
         // PO 2026-12-23 (option a, no migration): a limited legacy score over the newest sessions whose fillers were
         // measured. A take with unmeasured fillers scores as if it had none, so it is left out; with none left, "—" and why.
-        label: 'Clear delivery (legacy)',
-        getLabel: (recent) => `Clear delivery (legacy) \u00b7 last ${plural(recent.sessions, 'session', 'sessions')} \u00b7 ${recent.fillerMeasuredSessions ?? 0} with measured fillers`,
+        label: LEGACY_CLEAR_DELIVERY_LABEL,
+        getLabel: (recent) => `${LEGACY_CLEAR_DELIVERY_LABEL} \u00b7 last ${plural(recent.sessions, 'session', 'sessions')} \u00b7 ${recent.fillerMeasuredSessions ?? 0} with measured fillers`,
         icon: <Target size={24} className="text-foreground/70" />,
         metric: 'clarity',
         getValue: (_stats, recent) => (recent.fillerMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgClarity ?? null) : null,
@@ -317,7 +318,7 @@ const ANALYSIS_SLIDE_OPTIONS: AnalysisSlideConfig[] = [
     },
     {
         id: 'clarity_trend',
-        label: 'Clear Delivery Trend',
+        label: LEGACY_CLEAR_DELIVERY_LABEL,
         description: 'Monitor your speech clarity percentage'
     },
     {
@@ -365,7 +366,7 @@ const ANALYTICS_TOOL_GROUPS: AnalyticsToolGroup[] = [
     {
         id: 'track_progress',
         label: 'Track Progress',
-        purpose: 'Shows how much you practise: total sessions, total practice time, average session length and session improvement.',
+        purpose: 'Shows how much you practice: total sessions, total practice time, average session length and session improvement.',
         outcome: 'Trends: weekly activity, pace and fillers over your sessions.',
         statCardIds: ['total_sessions', 'total_practice_time', 'avg_session_length', 'session_improvement'],
         analysisSlideIds: ['weekly_activity', 'pace_trend', 'filler_words'],
@@ -537,18 +538,26 @@ const NotMeasured: React.FC<{ reason: string }> = ({ reason }) => (
     <span title={reason} aria-label={reason} data-testid="row-metric-not-measured">—</span>
 );
 
-const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessionHistory, isPro: _isPro, isSelected, onToggleSelect, profileName }) => {
+/** One take's pace, pauses/min and fillers/min, each only from that measure's own evidence. Shared by the Recent sessions row
+ *  and the Compare window, so the two can never disagree (#45). */
+const takeRates = (session: PracticeSession) => {
     const metrics = getSessionAnalysisMetrics(session);
-    // #1306 metrics-only: a metric shows iff its value is persisted (metric-presence provenance).
-    const wpm = typeof session.wpm === 'number' ? metrics.wpm : null;
+    const seconds = session.duration ?? 0;
+    return {
+        // #1306 metrics-only: a metric shows iff its value is persisted (metric-presence provenance).
+        wpm: typeof session.wpm === 'number' ? metrics.wpm : null,
+        pausesPerMin: seconds > 0 && hasValidPauseEvidence(session.pause_metrics)
+            ? calculateRatePerMinute(getSessionPauseCount(session), seconds, 1) : null,
+        fillersPerMin: seconds > 0 && metrics.fillerCount !== null
+            ? calculateRatePerMinute(metrics.fillerCount, seconds, 1) : null,
+    };
+};
+
+const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessionHistory, isPro: _isPro, isSelected, onToggleSelect, profileName }) => {
     // PO 2026-12-23 (Progress): each row shows the take's rates — pace, pauses/min and fillers/min — each only from that
     // measure's own evidence for this take (valid pause snapshot; observed true-filler count). Otherwise "—" with why.
-    const seconds = session.duration ?? 0;
-    const hasLength = seconds > 0;
-    const pausesPerMin = hasLength && hasValidPauseEvidence(session.pause_metrics)
-        ? calculateRatePerMinute(getSessionPauseCount(session), seconds, 1) : null;
-    const fillersPerMin = hasLength && metrics.fillerCount !== null
-        ? calculateRatePerMinute(metrics.fillerCount, seconds, 1) : null;
+    const hasLength = (session.duration ?? 0) > 0;
+    const { wpm, pausesPerMin, fillersPerMin } = takeRates(session);
     // Why a value is missing: no recorded length (no rate is possible) is a different reason from an unmeasured signal.
     const missingReason = (what: string, verb: 'was' | 'were') => hasLength
         ? `${what} ${verb === 'was' ? 'wasn\u2019t' : 'weren\u2019t'} measured for this take`
@@ -707,6 +716,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         [selectedFocusId]
     );
     const isCustomFocus = selectedFocusId === 'custom';
+    const showLegacyClearDelivery = isCustomFocus && customStatCards.includes('clarity_score');
 
     useEffect(() => {
         try {
@@ -781,19 +791,17 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         const sessions = selectedSessions.map(id => sessionsById.get(id)).filter(Boolean);
         if (sessions.length !== 2) return null;
         return sessions.map(s => {
-            const metrics = getSessionAnalysisMetrics(s!);
-            // #1047: comparison metrics are transcript-derived — gate each on transcript-state provenance so a
-            // not_captured/expired session compares as N/A (null), never as a sentinel 0.
-            const clarityShowable = metrics.isClarityScorable && typeof s!.clarity_score === 'number';
+            // #45: the same measures, evidence and rounding as the Recent sessions row; unmeasured stays null.
+            const { wpm, pausesPerMin, fillersPerMin } = takeRates(s!);
             return {
                 id: s!.id,
                 created_at: s!.created_at,
-                wpm: typeof s!.wpm === 'number' ? metrics.wpm : null,
-                clarity_score: clarityShowable ? metrics.clarityScore : null,
-                filler_count: metrics.fillerCount,
+                wpm,
+                pauses_per_min: pausesPerMin === null ? null : Number(pausesPerMin),
+                fillers_per_min: fillersPerMin === null ? null : Number(fillersPerMin),
                 duration_seconds: s!.duration,
             };
-        }) as [{ id: string; created_at: string; wpm: number | null; clarity_score: number | null; filler_count: number | null; duration_seconds: number }, { id: string; created_at: string; wpm: number | null; clarity_score: number | null; filler_count: number | null; duration_seconds: number }];
+        }) as React.ComponentProps<typeof SessionComparisonDialog>['sessions'];
     }, [selectedSessions, sessionHistory]);
 
     const trendData = useMemo((): TrendDataPoint[] => {
@@ -931,6 +939,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         <DropdownMenuRadioItem key={group.id} value={group.id} className="items-start">
                             <span className="flex flex-col gap-0.5">
                                 <span className="font-semibold">{group.label}</span>
+                                {/* PO 2026-12-24 (#32): each choice names the cards it shows, then its trends. */}
+                                <span className="text-xs leading-snug text-muted-foreground">{group.purpose}</span>
                                 <span className="text-xs leading-snug text-muted-foreground">{group.outcome}</span>
                             </span>
                         </DropdownMenuRadioItem>
@@ -1017,7 +1027,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                     {/* #1306 metrics-only: no transcript is stored, so there is no transcript-quality caveat. */}
 
                     {/* Session Metrics Summary */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className={`grid grid-cols-1 ${showLegacyClearDelivery ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-4`}>
                         {/* #1047 PR-U1: transcript-derived tiles show only when transcript-state provenance
                             allows it; a not_captured session's sentinel 0/{} renders as Not enough data, an
                             expired session still shows its genuinely persisted measurements. */}
@@ -1034,11 +1044,12 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             description={targetSessionMetrics.wpmExplanation}
                             testId={TEST_IDS.STAT_CARD_SPEAKING_PACE}
                         />
+                        {/* PO/Sam 2026-12-24: a legacy diagnostic, only for someone who chose Custom and its card. */}
                         {/* #1045: one vocabulary for absent evidence. A bare "--" reads as a rendering
                             glitch; "Not enough data" states what is actually true about this session. */}
-                        <StatCard
+                        {showLegacyClearDelivery && <StatCard
                             icon={<Target />}
-                            label="Clear Delivery"
+                            label={LEGACY_CLEAR_DELIVERY_LABEL}
                             value={(targetSessionMetrics.isClarityScorable && typeof targetSession.clarity_score === 'number') ? targetSessionMetrics.clarityScore : NOT_ENOUGH_DATA}
                             unit={(targetSessionMetrics.isClarityScorable && typeof targetSession.clarity_score === 'number') ? '%' : undefined}
                             // #1131 round-4 (#1): withhold the recomputed clarity narrative ONLY for an EXPIRED
@@ -1047,7 +1058,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             // its honest "cannot be scored" copy.
                             description={targetSessionMetrics.clarityExplanation}
                             testId={TEST_IDS.CLARITY_SCORE_VALUE}
-                        />
+                        />}
                         <StatCard
                             icon={<TrendingUp />}
                             label="Detected filler words"

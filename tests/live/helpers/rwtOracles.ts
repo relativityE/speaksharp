@@ -140,7 +140,9 @@ export function focusCoachingProvenanceVerdict(input: { savedVersion: string | n
  * (list, PDF, detail, reload) BEFORE Share feedback, so feedback lands in the journey the reload minted. Each stage set
  * is bound to the journey that exercised it — never one journey claimed for events that span two: the recording stages bind to the
  * journey of the FIRST canary `session_saved` (the take the suite verifies); `share_feedback` to the journey of the
- * first canary `feedback_submit`; `session_pdf_export` to the journey of the first canary `session_pdf_downloaded`. Every other canary journey is reported, never qualified. A required anchor that was
+ * first canary `feedback_submit`; `session_pdf_export` to the journey of the first canary `session_pdf_downloaded` (live, with
+ * action-time bindings: the first one sent at or after its own capture, so J1.a's PDF is proved for its own take, not merely first
+ * globally — Sam, Dec 24 ruling 3; any other PDF event is report-only). Every other canary journey is reported, never qualified. A required anchor that was
  * never sent is listed in `missingBindings` (fail closed), never dropped. A feedback-only journey is qualified against
  * its own stage families, singletons and (no) acquisition — `exactlyOnceFamiliesForStages` / `declaresRecordingStage`.
  */
@@ -284,7 +286,11 @@ export function bindReadbackJourneys(
         if (!identityIsValid) { miss = 'identity_mismatch'; return null; }
         if (!bootWasObserved) { miss = 'boot_not_latest'; return null; }
         if (!routeWasObserved) { miss = 'route_not_latest'; return null; }
-        const sentAnchor = [...canary].filter((event) => event.event === anchorName).sort((a, b) => a.at - b.at)[0];
+        // Sam, Dec 24 ruling 3: J1.a's PDF event is proved for its own take: the one its own press sent, i.e. the first PDF event
+        // at or after the action-time capture taken just before pressing that take's download (J1 spec, download-pdf-btn-<take>).
+        // Any other PDF event (an earlier one, another leg's or take's) is report-only: it is never this binding's anchor.
+        const sentAnchor = [...canary].filter((event) => event.event === anchorName && (stage !== 'session_pdf_export' || event.at >= binding.capturedAt))
+            .sort((a, b) => a.at - b.at)[0];
         if (sentAnchor && (sentAnchor.journeyId !== binding.journeyId
             || sentAnchor.bootId !== binding.bootId || sentAnchor.releaseSha !== binding.releaseSha)) { miss = 'anchor_mismatch'; return null; }
         return binding.journeyId;

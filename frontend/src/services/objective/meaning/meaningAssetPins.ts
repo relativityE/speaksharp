@@ -41,6 +41,3 @@ export function meaningModelResponsePins(origin: string): MeaningResponsePin[] {
     const scope = meaningModelScope(origin);
     return MEANING_MODEL_FILES.map((f) => ({ url: new URL(f.path, scope).href, sha256: f.sha256, bytes: f.bytes }));
 }
-
-/** Rounded decimal megabytes, for user-facing copy. Derived from the pins, never typed by hand. */
-export const MEANING_MODEL_APPROX_MB = Math.round(MEANING_MODEL_TOTAL_BYTES / 1_000_000);

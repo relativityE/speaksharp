@@ -60,6 +60,8 @@ const ev = (session_id: string, over: Row = {}): Row => ({
     error_marker_count: 0, wpm: 142, word_count: 245, cohort_key: COHORT, baseline_session_id: null,
     previous_comparable_session_id: null, ...over,
 });
+/** The delivery measures both fixture takes carry: pace, and um/uh/ah/"you know" per 100 words. Never clarity. */
+const COMPARED = { pace: { before: 142, after: 142 }, countedFillers: { before: (4 / 245) * 100, after: 0.8 }, extendedPausesPerMinute: null };
 const attempt = (over: Row = {}): Row => ({
     id: 'att-1', user_id: USER, recommendation_id: 'rec-a', lifecycle: 'completed', outcome: 'moved',
     practice_session_id: 'B', next_comparable_session_id: 'B', ...over,
@@ -95,7 +97,7 @@ describe('outcome 4 loadRepeatOrigin', () => {
             lifecycle: 'completed', outcome: 'moved',
             repeatResult: { status: 'available', metric: 'filler_rate', direction: 'decrease', units: 'percent of words', before: (4 / 245) * 100, after: 0.8, measurement: 'counted_fillers' },
             tip: { status: 'not_saved' },
-            comparisons: { clarity: { before: 88, after: 88 }, extendedPausesPerMinute: null },
+            comparisons: COMPARED,
         });
     });
 
@@ -411,7 +413,7 @@ describe('supplemental linked-repeat comparisons', () => {
     function pair() {
         tables.session_progress_evaluations = [
             ev('A', { clarity_raw: 84, duration_seconds: 120 }),
-            ev('B', { clarity_raw: 89, duration_seconds: 60 }),
+            ev('B', { clarity_raw: 89, duration_seconds: 60, filler_count: 2, word_count: 250 }),
             ev('C', { clarity_raw: 100, duration_seconds: 60 }),
         ];
         tables.sessions = tables.sessions.map(row => ({
@@ -421,33 +423,42 @@ describe('supplemental linked-repeat comparisons', () => {
                 : { silencePercentage: 6, transitionPauses: 3, extendedPauses: 1, longestPause: 1.8 },
         }));
     }
-    it('shows same-cohort clarity and long pauses per minute for only the linked two takes', async () => {
+    it('shows same-cohort pace, counted fillers and long pauses per minute for only the linked two takes', async () => {
         pair();
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({
-            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: { before:2, after:1 } },
+            comparisons: { ...COMPARED, extendedPausesPerMinute: { before:2, after:1 } },
         });
     });
-    it('withholds pause comparisons when a row is another owner even if the query returns it', async () => {
+    it('withholds pauses and fillers when a row is another owner even if the query returns it', async () => {
         pair();
         tables.sessions[1].user_id = 'another-user';
         ignoreFilters.sessions = true;
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({
-            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: null },
+            comparisons: { ...COMPARED, countedFillers: null, extendedPausesPerMinute: null },
         });
     });
-    it('withholds pause comparisons on an unobservable all-zero snapshot, not clarity', async () => {
+    it('withholds pause comparisons on an unobservable all-zero snapshot, not pace or fillers', async () => {
         pair();
         tables.sessions[1].pause_metrics = { silencePercentage:0, transitionPauses:0, extendedPauses:0, longestPause:0 };
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({
-            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: null },
+            comparisons: { ...COMPARED, extendedPausesPerMinute: null },
         });
     });
     it('recognizes zero extended pauses when shorter measured pauses prove the snapshot is not default zero', async () => {
         pair();
         tables.sessions[1].pause_metrics = { silencePercentage:3, transitionPauses:2, extendedPauses:0, longestPause:1.1 };
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({
-            comparisons: { clarity: { before:84, after:89 }, extendedPausesPerMinute: { before:2, after:0 } },
+            comparisons: { ...COMPARED, extendedPausesPerMinute: { before:2, after:0 } },
         });
+    });
+    it('CASUALTY: clarity is never part of a repeat comparison', async () => {
+        pair();
+        expect(JSON.stringify(await loadRepeatOrigin('B', USER))).not.toMatch(/clarity/);
+    });
+    it('CASUALTY: a take with only everyday words ("like", "so") has no measured filler to compare', async () => {
+        pair();
+        tables.sessions[1].filler_counts = { like: 9, so: 4 };
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ comparisons: { pace: COMPARED.pace, countedFillers: null } });
     });
     it('does not compare a different recording setup', async () => {
         pair();

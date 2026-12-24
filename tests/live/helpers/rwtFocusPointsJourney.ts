@@ -20,11 +20,13 @@ import {
 } from './benchmark-utils';
 import { MODEL_COMPARISON_AUTH_KEY } from './practiceLoopJourney';
 import { MODEL_REUSE_DETAIL, trackModelReuse, shippedModelSite } from './modelReuseWitness';
+import { DOWNLOAD_BAR_ROW, startBarRecorder, type BarRecorder } from './rwtDownloadBar';
 import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict, detectedCountExpected, expectsLiveChange, focusPointMeetsExpectation, liveChangeFailures, persistedVerdictMismatches, newSetSourcePoints, newSetEditVerdicts, setupIsBlank, switchIsolationVerdict, switchSaveOffVerdicts, switchSavedFocusProduct, completingPageMarkersInPage, SWITCH_METRICS_ONLY_ROW, SWITCH_CARRY_OVER_TESTED_ROW, switchSourceState, railShowsExactFourPoints, labelHeardIn, focusBackReloadVerdict, focusIdentityObservation, firstTakeSavedExactlyOnceVerdict, type SwitchSourceSnapshot } from './rwtOracles';
 import { cleanupRunOwnedAccount } from './runOwnedCleanup';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, armWatchdog, watchProfileFor, type JourneyFinalizer } from './rwtWatchdog';
 import { savedFocusIdentityVerdict } from './rwtSavedFocusIdentity';
 import { FIRST_TAKE_SAVED_BINDING_ROW, FOCUS_DETECTION_ENGINE_ROW, firstTakeSessionSavedVerdict, focusDetectionEngineVerdict, notDetectedTrueMissVerdict, readFocusDetectionInPage } from './rwtJ3Strengthen';
+import { type AddFillersPage, armAddFillersWatch, focusAddFillersVerdict } from './rwtFocusAddFillers';
 import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, averagePerPointVerdict, focusSavedTimingVerdict, fullyCoveredCountExpected, j3ConsentRowRecorder, paceBasisOf, type PaceShown, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 import { railSettled, readRailRowCount } from './rwtLiveTimedTake';
@@ -114,7 +116,7 @@ import {
     type CueRead, type FocusSet, type SessionRow, type TargetRead,
 } from './rwtFocusSameTarget';
 import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, type PanelReading } from './repeatMetricWording';
-import { PARAPHRASED_POINT, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, type ParaphraseObservation, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
+import { PARAPHRASED_POINT, armMeaningHold, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, type ParaphraseObservation, readMeaningHold, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
 // #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
 import { FOCUS_DECIDED_CONTRACT, FOCUS_DECIDED_ROW, focusDecidedDetail, focusDecidedEventVerdict, focusDecidedEvidence, savedVerdictsByPosition, type FocusDecidedInput } from './rwtFocusDecidedEvent';
@@ -263,6 +265,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     receipt.row('base_q4 primary', 'HOLD', 'the one-run switch cannot select v4 base_q4 yet; this run is not base_q4 evidence');
     const tap = new AnalyticsTap();
     let modelReuse: Awaited<ReturnType<typeof trackModelReuse>> | null = null;
+    // PO human test 24 Dec ("progress bar shows user download status till 100%"): the bars a person sees on this cold first use,
+    // against the witness's bytes, from row 8 to the first take's start (rwtDownloadBar.ts). Reads only; adds no wait.
+    let downloadBars: BarRecorder | null = null;
     tap.attach(page);
     // #1593 fail early: an unexpected failure, refusal or stall ends the journey in seconds, not at the timeout.
     const watch = armWatchdog({ page, tap, profile: watchProfileFor(suite), label: suite });
@@ -673,6 +678,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         await test.step('row 8 — Products → Focus Points opens the setup', async () => {
             await page.goto('/practice');
             await expect(page.getByTestId('practice-root')).toBeVisible({ timeout: 60_000 });
+            // From here Focus Points and its session are client-side moves, so the in-page recorder sees both downloads.
+            downloadBars = await startBarRecorder(page, modelReuse, { mode: 'focus' });
             // #1835: a fresh owner is asked on this first Practice visit. Settled before any take; an unknown build stops here.
             const migrationFiles = (() => { try { return readdirSync(resolvePath(process.cwd(), 'backend/supabase/migrations')); } catch { return null; } })();
             // J3 consent gate (Sam, Nov 20): the required row is written exactly once, by the gate, at the FIRST capture-capable
@@ -761,6 +768,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // #10: before anything that may press Start.
             const meaningSetup = await settleMeaningSetup(page);
             const meaningReadAt = Date.now();
+            // "Ready, then failed" (Elon, Dec 24): from this read on, the page latches any failure or keyword fallback shown after the
+            // ready; the row is decided at the end of the live window, after the take's own matching ran (rwtFocusMeaning.ts).
+            const meaningHoldArmed = await armMeaningHold(page);
             // #1593 case 3: arm BEFORE preparePrivateModelIfPrompted, which can itself start the take.
             const armed = await armMarkerObserver(page, points.length, true);
             markerToken = armed.token;
@@ -782,8 +792,12 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 try { await startBenchmarkRecording(page, suite, undefined, firstClick); } finally { firstPressedAt += firstClick.spentMs(); }
                 captureGate().recordPass();
             }
-            const meaningReady = meaningReadyVerdict({ state: meaningSetup, readAtMs: meaningReadAt, startedAtMs: Date.now() });
-            receipt.row('meaning check ready before the recording starts', meaningReady.verdict, meaningReady.detail, { reason: meaningReady.reason });
+            const meaningStartedAt = Date.now();
+            if (downloadBars) {
+                const bars = await downloadBars.finish();
+                downloadBars = null;
+                receipt.row(DOWNLOAD_BAR_ROW, bars.verdict, bars.detail, bars.rowEvidence);
+            }
             if (firstCueOnce) startedAt = Date.now(); // Preserve the original Start-to-Stop metrics boundary.
             const playback = cueAligned || firstCueOnce ? await playAfterCue() : null;
             if (!firstCueOnce) startedAt = Date.now();
@@ -807,6 +821,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const nextMarker = nextPointMarkedVerdict(markerWindow.freeze());
             // #1593 case 3: drain and freeze the live window before any verdict or Stop; later callbacks cannot change it.
             const sealed: MarkerObserverSnapshot | null = armed.ok ? await freezeMarkerObserver(page, armed.token) : null;
+            // #10 decided here: ready before the start, and still ready (no failure, no keyword fallback) through the live window.
+            const meaningHold = meaningHoldArmed ? await readMeaningHold(page) : null;
+            const meaningReady = meaningReadyVerdict({ state: meaningSetup, readAtMs: meaningReadAt, startedAtMs: meaningStartedAt, hold: meaningHold });
+            receipt.row('meaning check ready before the recording starts', meaningReady.verdict, meaningReady.detail,
+                { reason: meaningReady.reason, readyHeld: meaningHold ? !meaningHold.failedAfterReady && !meaningHold.keywordAfterReady && !meaningHold.failedNow : 'unread' });
             if (sealed) paraphraseLive = { sealed: true, status: sealed.observations.filter((o) => o.point === PARAPHRASED_POINT.index).slice(-1)[0]?.status ?? null };
             // J3.b overlap marker pass counters for this take (numbers only), so a Stop fallback is recorded, never silent.
             const focusDetect = await page.evaluate(() => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: FocusDetectCounters }).__PRIVATE_FOCUS_DETECT__ ?? null)
@@ -879,6 +898,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // #1897 (Sam, f2bb1ae HOLD): the final take check and the Stop click run together in one page task, bound to the
             // take this monitor saw go live; a dropped, replaced or never-live take gets no click, and the journey stops here.
             const firstMonitor = firstTakeMonitor;
+            // Nightly audit Dec 24 (M12, Sam's ruling; HOLDS-BARS §3): an in-page observer is armed BEFORE Stop, so an "Add your
+            // filler words" shown for even one commit is seen; it is pressed at once and must open the own-word editor (nothing typed).
+            const addFillers = await armAddFillersWatch(page as unknown as AddFillersPage);
             const firstStop = firstMonitor
                 ? await stopMonitoredTake(page, firstMonitor, () => confirmBenchmarkStopped(page, suite, 180_000))
                 : { pressed: false, reason: 'monitor_unreadable' as const };
@@ -914,6 +936,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // null statuses, and null is not 'pending', so "nothing pending" settled at once and graded four nulls).
             await expect.poll(async () => railSettled(await readRailRowCount(page), (await readRail(page, points.length)).statuses, points.length),
                 { timeout: 60_000 }).toBe(true).catch(() => undefined);
+            const addFillersSeen = await addFillers.stop();
             const final = (await readRail(page, points.length)).statuses;
             firstTakeRail = final;
             if (fixtureKey === PARAPHRASED_POINT.fixture) {
@@ -954,6 +977,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 ? 'the detection note\'s words match the engine it names' : engineRow.status === 'HOLD'
                     ? 'the detection note was not read after Stop' : 'the detection note claims a different engine from the one it names',
             { reason: engineRow.reason });
+            const addFillersRow = focusAddFillersVerdict(addFillersSeen);
+            receipt.row('Focus review shows no dead filler-word control', addFillersRow.status, addFillersRow.detail, { reason: addFillersRow.reason,
+                armed: addFillersSeen.armed, maxShown: addFillersSeen.maxShown, longestShownMs: addFillersSeen.longestShownMs, pressed: addFillersSeen.pressed ?? 'not needed' });
 
             const covered = Number(await page.getByTestId('coverage-pace-covered').innerText().catch(() => 'NaN'));
             const total = Number((await page.getByTestId('coverage-pace-total').innerText().catch(() => '')).replace('/', ''));
@@ -1751,6 +1777,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 await expect(page.getByTestId('focus-points-rail')).toBeVisible({ timeout: 45_000 }).catch(() => undefined);
                 const railPendingBefore = (await readRail(page, points.length)).statuses.every((s) => s === 'pending');
                 const meaningReadyAfterSwitch = await page.getByTestId('focus-meaning-ready').waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false);
+                // "Ready, then failed": a fresh latch for this visit; the switch counts as ready only if no failure showed through its take.
+                const switchHoldArmed = meaningReadyAfterSwitch && await armMeaningHold(page, true);
                 // Pre-Start boundary: no Focus review can exist yet, so any coaching pair here is the Open Mic take's.
                 const staleCoachingBeforeStart = (await page.getByTestId('ai-suggestions-pair').count()) > 0;
                 const windows = fixture.entry.pointAudioWindows ?? [];
@@ -1821,7 +1849,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     receipt.row(SWITCH_CARRY_OVER_TESTED_ROW, parts.carryOverTested.verdict, parts.carryOverTested.detail,
                         { markerSource: 'completing_page', markersRead: pageMarkers !== null, markerSupport: markerSupport.join(',') });
                 }
-                modelReuse?.switched('focus-points', meaningReadyAfterSwitch && switchStop.pressed);
+                const switchMeaning = switchHoldArmed ? await readMeaningHold(page) : null;
+                modelReuse?.switched('focus-points', meaningReadyAfterSwitch && switchStop.pressed && !!switchMeaning?.readySeen && !switchMeaning.failedAfterReady && !switchMeaning.failedNow);
                 const reuse = await modelReuse?.result();
                 await modelReuse?.stop();
                 receipt.row('switching products downloads no model again', reuse?.verdict ?? 'HOLD', MODEL_REUSE_DETAIL[reuse?.verdict ?? 'HOLD'], {

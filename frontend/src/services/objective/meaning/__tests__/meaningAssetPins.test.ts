@@ -8,7 +8,6 @@ import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import pins from '../meaningAssetPins.json' with { type: 'json' };
 import {
-    MEANING_MODEL_APPROX_MB,
     MEANING_MODEL_FILES,
     MEANING_MODEL_PIN_DIGEST,
     MEANING_MODEL_TOTAL_BYTES,
@@ -61,9 +60,8 @@ describe('meaning model pins', () => {
         expect(onnx[0].bytes).toBeLessThan(100_000_000);
     });
 
-    it('derives the quoted size and the request URLs from the pins', () => {
+    it('derives the total size and the request URLs from the pins', () => {
         expect(MEANING_MODEL_TOTAL_BYTES).toBe(onDisk.reduce((s, f) => s + f.bytes, 0));
-        expect(MEANING_MODEL_APPROX_MB).toBe(Math.round(MEANING_MODEL_TOTAL_BYTES / 1_000_000));
         const scope = meaningModelScope('https://example.test');
         expect(scope).toBe('https://example.test/models/nli-deberta-v3-xsmall/');
         const urls = meaningModelResponsePins('https://example.test');

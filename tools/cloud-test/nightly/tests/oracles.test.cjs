@@ -236,6 +236,21 @@ describe('payment wall', () => {
         }
         expect(paymentWallVerdict(wall({ historyVisible: 'no' })).outcome).toBe('HOLD');
     });
+    it('fails an observed violation even when another field is not observed (never HOLDs a known leak)', () => {
+        expect(paymentWallVerdict(wall({ exportVisible: true, pdfVisible: null }))).toEqual({ outcome: 'FAIL', detail: 'an export is offered (not observed: pdfVisible)' });
+        expect(paymentWallVerdict(wall({ wallShown: false, progressVisible: undefined })).outcome).toBe('FAIL');
+        expect(paymentWallVerdict(null).outcome).toBe('HOLD');
+    });
+    it('0034: a seen promoted delete FAILs, and a wrong-route read with a seen leak FAILs, whatever else is not observed', () => {
+        const unread = { wallShown: null, payActionVisible: null, deleteOffered: null, historyVisible: null, progressVisible: null, pdfVisible: null, exportVisible: null, recordStartEnabled: null };
+        expect(paymentWallVerdict({ ...unread, deletePromoted: true })).toEqual({ outcome: 'FAIL',
+            detail: 'deleting the account is promoted over paying (not observed: wallShown, payActionVisible, deleteOffered, historyVisible, progressVisible, pdfVisible, exportVisible, recordStartEnabled)' });
+        // The wrong-route shape withSavedDetail returns (every detail field null, savedDetail carried) with one leak seen there.
+        for (const leak of ['historyVisible', 'progressVisible', 'pdfVisible', 'exportVisible', 'recordStartEnabled'])
+            expect(paymentWallVerdict({ ...unread, deletePromoted: null, [leak]: true, savedDetail: { onDetailRoute: false } }).outcome).toBe('FAIL');
+        // Nothing seen: HOLD, never PASS.
+        expect(paymentWallVerdict({ ...unread, deletePromoted: null, savedDetail: { onDetailRoute: false } }).outcome).toBe('HOLD');
+    });
 });
 describe('trial-expired-server-refuses', () => {
     const required = ['start', 'save', 'coaching'];

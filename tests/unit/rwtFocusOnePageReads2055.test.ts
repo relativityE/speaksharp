@@ -20,7 +20,7 @@ const card = (id: string, phrase: string) =>
     `<section data-testid="saved-review" data-session-id="${id}" data-review-state="review" data-product="focus_points">
         <div data-testid="saved-review-pair"><p data-testid="review-what-went-well">${phrase}</p>
         <div data-testid="review-next-action" data-next-action-session="${id}" data-next-action-kind="focus_coverage" data-next-action-source="app">
-        <p data-testid="review-next-action-title">Cover point 2 next run.</p><p data-testid="review-next-action-measure">This take: 1 of 2 points detected.</p></div></div></section>`;
+        <h4>What to improve</h4><p data-testid="review-next-action-title">Cover point 2 next run.</p><p data-testid="review-next-action-measure">This take: 1 of 2 points detected.</p></div></div></section>`;
 
 function render(html: string): void {
     document.body.innerHTML = html;

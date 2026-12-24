@@ -3,11 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { saveAs } from 'file-saver';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { PracticeSession as Session } from '../../types/session';
-
-const loadSessionProgress = vi.fn();
-vi.mock('@/services/progress/loadSessionProgress', () => ({
-  loadSessionProgress: (...args: unknown[]) => loadSessionProgress(...args),
-}));
+import { deriveNextActionSignal } from '@/utils/nextAction';
 
 vi.mock('jspdf', async (importOriginal) => {
   return await importOriginal<typeof import('jspdf')>();
@@ -48,7 +44,6 @@ const mockRemoveChild = vi.fn();
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
-  loadSessionProgress.mockResolvedValue({ status: 'insufficient', sessionId: '123' });
   // Mock document methods
   vi.spyOn(document, 'createElement').mockImplementation(mockCreateElement as unknown as typeof document.createElement);
   vi.spyOn(document.body, 'appendChild').mockImplementation(mockAppendChild);
@@ -99,11 +94,8 @@ describe('generateSessionPdf', () => {
         ['Session ID', '123'],
         ['Total Words', '120'],
         ['Speaking Pace (WPM)', '140 (Optimal Range)'],
-        // The read model classifies this session `insufficient`, so the PDF must NOT claim "Available for
-        // comparable Progress" — it uses neutral wording derived from eligibility.
-        ['Clear-delivery evidence', 'Recorded — not yet comparable'],
-        // #1306 + #1231: the headline is the TRUE-filler tier — um(5). "like"(3) is a discourse marker, shown
-        // in the per-word breakdown below but excluded from the headline.
+        // #1306 + #1231: the headline is the TRUE-filler tier — um(5). "like"(3) is a discourse marker, excluded
+        // from the headline and from the per-word table (PO/Sam 2026-12-24).
         ['Total Filler Words', '5'],
         ['Transcription Mode', 'Not recorded'],
         ['Engine Details', 'Not recorded'],
@@ -118,7 +110,7 @@ describe('generateSessionPdf', () => {
     // Verify second call: Filler words table (breakdown of the stored flat map).
     expect(autoTable).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
       head: [['Filler Word', 'Frequency']],
-      body: [['um', 5], ['like', 3]]
+      body: [['um', 5]]
     }));
 
     // Verify actual generated PDF text commands, not only DOM/export signals.
@@ -133,35 +125,15 @@ describe('generateSessionPdf', () => {
     expect(savedPdf.filename).toBe('TestUser_session_0_20250923.pdf');
   });
 
-  it('exports the same persisted comparable Progress action and contexts as saved review', async () => {
-    loadSessionProgress.mockResolvedValue({
-      status: 'eligible',
-      sessionId: '123',
-      comparison: 'previous',
-      direction: { direction: 'improved', deltaPoints: 6, deltaPercent: 7.14, reason: null, text: 'Clearer than your previous comparable session: 84% → 90%.' },
-      baselineContext: 'Clearer than your first comparable session: 80% → 90%.',
-      disclosure: {
-        referenceSessionId: 'prev-1', referenceRole: 'previous comparable session', alsoFirstComparable: false,
-        cohortKey: 'private|v2|base|clarity_v1', currentClarityPoints: 90, referenceClarityPoints: 84,
-        deltaPoints: 6, deltaPercent: 7.14, units: 'clear-delivery points',
-      },
-      takeaways: {
-        whatWorked: 'Very few filler words',
-        practiceThisNext: 'Cut filler words toward 3%',
-        target: { metric: 'filler_rate', direction: 'decrease', targetValue: 3, units: 'percent of words' },
-      },
-      recommendationId: 'rec-123',
-      latestAttempt: null,
-    });
-
-    await generateSessionPdf(mockSession, 'TestUser');
+  it('exports the one saved action and no second action or clear-delivery comparison', async () => {
+    const next_action_signal = deriveNextActionSignal({ durationSeconds: 120, wordCount: 300, wpm: 160, countedFillerTotal: 6 });
+    await generateSessionPdf({ ...mockSession, next_action_signal } as Session, 'TestUser');
     const savedPdf = await getSavedPdf();
-    expect(savedPdf.text).toContain('(Comparable Progress) Tj');
-    expect(savedPdf.text).toContain('(Practice this next) Tj');
-    expect(savedPdf.text).toContain('(Cut filler words toward 3%) Tj');
-    // G18: the export carries the same two-value sentence as the panel and the card — one metric, one unit.
-    expect(savedPdf.text).toContain('(Clearer than your previous comparable session: 84% -> 90%.) Tj');
-    expect(savedPdf.text).toContain('(Clearer than your first comparable session: 80% -> 90%.) Tj');
+    // PO/Sam 2026-12-24: the older Progress page repeated an action and a clear-delivery movement the app no longer shows.
+    expect(savedPdf.text).toContain('(Your Next Action) Tj');
+    expect(savedPdf.text.match(/\(Your Next Action\) Tj/g)).toHaveLength(1);
+    expect(savedPdf.text).toContain('(Session Metrics) Tj');
+    for (const gone of ['Comparable Progress', 'Practice this next', 'Cut filler words toward', 'Clearer than your']) expect(savedPdf.text).not.toContain(gone);
   });
 
   // #1258 (PM RETURN, #1535): callers report `session_pdf_downloaded` only on a real save, so the generator says which.
@@ -174,14 +146,6 @@ describe('generateSessionPdf', () => {
     await expect(generateSessionPdf(mockSession, 'TestUser')).resolves.toBe(false);
     // The person still sees the failure (the generator's toast wrapper forwards to sonner's error toast).
     expect(vi.mocked(toast.error).mock.calls.some((c) => String(c[0]).includes('Failed to generate PDF report'))).toBe(true);
-  });
-
-  it('still exports the session when comparable Progress cannot be loaded', async () => {
-    loadSessionProgress.mockRejectedValue(new Error('offline'));
-    await expect(generateSessionPdf(mockSession, 'TestUser')).resolves.toBe(true);
-    const savedPdf = await getSavedPdf();
-    expect(savedPdf.text).toContain('(SpeakSharp Session Report) Tj');
-    expect(savedPdf.text).not.toContain('(Comparable Progress) Tj');
   });
 
   it('names same-day sessions by user, session number, and date', () => {
@@ -219,7 +183,7 @@ describe('generateSessionPdf', () => {
     expect(savedPdf.text).toContain('(Duration: 14 seconds) Tj');
   });
 
-  it('excludes synthetic total filler rows and preserves zero pause metrics', async () => {
+  it('excludes synthetic total filler rows and keeps a real zero beside measured pauses', async () => {
     await generateSessionPdf({
       ...mockSession,
       engine: 'private',
@@ -231,26 +195,51 @@ describe('generateSessionPdf', () => {
         like: 3,
       },
       pause_metrics: {
-        silencePercentage: 0,
-        transitionPauses: 0,
+        silencePercentage: 4,
+        transitionPauses: 3,
         extendedPauses: 0,
-        longestPause: 0,
+        longestPause: 1.2,
       },
     } as unknown as Session);
 
     expect(autoTable).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({
       body: expect.arrayContaining([
         ['Transcription Mode', 'Private'],
-        ['Silence Percentage', '0.0%'],
-        ['Short Pauses (0.5-1.5s)', '0'],
+        ['Silence Percentage', '4.0%'],
+        ['Short Pauses (0.5-1.5s)', '3'],
         ['Long Pauses (>1.5s)', '0'],
-        ['Longest Pause', '0.0s'],
+        ['Longest Pause', '1.2s'],
       ])
     }));
 
     expect(autoTable).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
-      body: [['um', 2], ['like', 3]]
+      body: [['um', 2]]
     }));
+  });
+
+  // PO/Sam 2026-12-24: the PDF follows the saved evidence. An all-zero snapshot is what the app saves when no audio
+  // reached the pause detector, so it is unknown, like a missing one.
+  it.each([
+    ['missing', undefined],
+    ['partial', { silencePercentage: 4 }],
+    ['all zero', { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 }],
+  ])('CASUALTY: %s pause evidence reads Not measured, never 0', async (_name, pause_metrics) => {
+    await generateSessionPdf({ ...mockSession, pause_metrics } as unknown as Session);
+    const body = vi.mocked(autoTable).mock.calls[0][1].body as string[][];
+    for (const row of ['Silence Percentage', 'Short Pauses (0.5-1.5s)', 'Long Pauses (>1.5s)', 'Longest Pause']) {
+      expect(body).toContainEqual([row, 'Not measured']);
+    }
+  });
+
+  it.each([0, undefined, NaN])('CASUALTY: an unknown length (%s) reads Not measured, never "0 seconds"', async (duration) => {
+    await generateSessionPdf({ ...mockSession, duration } as unknown as Session);
+    expect((await getSavedPdf()).text).toContain('(Duration: Not measured) Tj');
+  });
+
+  it('CASUALTY: the legacy Clear Delivery diagnostic is not in the PDF', async () => {
+    await generateSessionPdf({ ...mockSession, clarity_score: 90 } as unknown as Session);
+    const body = vi.mocked(autoTable).mock.calls[0][1].body as string[][];
+    expect(body.flat().join(' ')).not.toMatch(/clear.delivery|clarity/i);
   });
 
   it('handles sessions with no measured filler map (NULL → no filler table)', async () => {
@@ -264,14 +253,14 @@ describe('generateSessionPdf', () => {
     }));
   });
 
-  it('CASUALTY #1472: an empty filler map ({}) renders NO filler table and NO zero headline (N/A, never a clean 0)', async () => {
+  it('CASUALTY #1472: an empty filler map ({}) renders NO filler table and NO zero headline (Not measured, never a clean 0)', async () => {
     await generateSessionPdf({
       ...mockSession,
       filler_counts: {}, // an unverifiable zero over saved words — never "no fillers"
     } as unknown as Session);
 
     expect(autoTable).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({
-      body: expect.arrayContaining([['Total Filler Words', 'N/A']]),
+      body: expect.arrayContaining([['Total Filler Words', 'Not measured']]),
     }));
     const fillerTableRendered = vi.mocked(autoTable).mock.calls.some(
       ([, opts]) => JSON.stringify((opts as { head?: unknown })?.head ?? null).includes('Filler Word'),
@@ -349,6 +338,14 @@ describe('getPdfFillerTableData — the stored flat filler_counts is authoritati
     expect(rows).toEqual([]);
   });
 
+  it('CASUALTY: lists only um, uh, ah and "you know"; "like" and other everyday words are not fillers', () => {
+    const rows = getPdfFillerTableData({
+      ...base,
+      filler_counts: { like: 9, so: 4, you_know: 2, ah: 1, uh: 0, um: 3 },
+    } as unknown as Session);
+    expect(rows).toEqual([['um', 3], ['ah', 1], ['you know', 2]]);
+  });
+
   it('persisted fillers render from the saved flat map', () => {
     const rows = getPdfFillerTableData({
       ...base,
@@ -374,18 +371,18 @@ describe('getPdfFillerTableData — the stored flat filler_counts is authoritati
   });
 });
 
-describe('generateSessionPdf — metric-presence: unmeasured metrics render N/A, never a sentinel zero', () => {
+describe('generateSessionPdf — metric-presence: unmeasured metrics read Not measured, never a sentinel zero', () => {
   const base = (over: Partial<Session>): Session => ({
     id: 'mp', user_id: 'user1', created_at: '2025-09-23T10:00:00Z', duration: 300,
     ...over,
   } as unknown as Session);
 
-  it('renders N/A (not measured zero) for absent words and an unmeasured filler map', async () => {
+  it('says Not measured (not a measured zero) for absent words and an unmeasured filler map', async () => {
     await generateSessionPdf(base({ total_words: undefined, filler_counts: undefined }), 'TestUser');
     expect(autoTable).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({
       body: expect.arrayContaining([
-        ['Total Words', 'N/A'],
-        ['Total Filler Words', 'N/A'],
+        ['Total Words', 'Not measured'],
+        ['Total Filler Words', 'Not measured'],
       ]),
     }));
   });
@@ -403,16 +400,16 @@ describe('generateSessionPdf — metric-presence: unmeasured metrics render N/A,
   it('CASUALTY #1472 (Browser PM 6102458581): a discourse-only map ({ like: 2 }) over saved words has NO "0" filler total', async () => {
     await generateSessionPdf(base({ total_words: 190, filler_counts: { like: 2 } }), 'TestUser');
     expect(autoTable).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({
-      body: expect.arrayContaining([['Total Filler Words', 'N/A']]),
+      body: expect.arrayContaining([['Total Filler Words', 'Not measured']]),
     }));
   });
 
-  it('CASUALTY #1472: an empty filler map ({}) with an absent word count renders N/A for both, never a zero', async () => {
+  it('CASUALTY #1472: an empty filler map ({}) with an absent word count says Not measured for both, never a zero', async () => {
     await generateSessionPdf(base({ total_words: undefined, filler_counts: {} }), 'TestUser');
     expect(autoTable).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({
       body: expect.arrayContaining([
-        ['Total Words', 'N/A'],
-        ['Total Filler Words', 'N/A'],
+        ['Total Words', 'Not measured'],
+        ['Total Filler Words', 'Not measured'],
       ]),
     }));
     // No legacy universal-score / coaching rows for any session.
@@ -536,15 +533,9 @@ describe('generateSessionPdf — metric-presence: unmeasured metrics render N/A,
 
 describe('#1573 Codex P1 (review 5460913397) — the save is bound to the initiating login', () => {
   const boundSession = { id: '123', user_id: 'owner-a', created_at: '2026-10-08T12:00:00Z', duration: 60, total_words: 10, wpm: 100, clarity_score: 80, transcript: 'x' } as unknown as Session;
-  it('CASUALTY: a login change during the progress read means nothing is saved and false is returned', async () => {
-    let current = true;
-    let settleProgress!: () => void;
-    loadSessionProgress.mockReturnValueOnce(new Promise((resolve) => { settleProgress = () => resolve({ status: 'insufficient', sessionId: '123' }); }));
+  it('CASUALTY: a login that already changed means nothing is saved and false is returned', async () => {
     vi.mocked(saveAs).mockClear();
-    const pending = generateSessionPdf(boundSession, 'Ann', false, [], () => current);
-    current = false;          // the account changes while the PDF is being built
-    settleProgress();
-    await expect(pending).resolves.toBe(false);
+    await expect(generateSessionPdf(boundSession, 'Ann', false, [], () => false)).resolves.toBe(false);
     expect(saveAs).not.toHaveBeenCalled();
   });
 
@@ -557,28 +548,13 @@ describe('#1573 Codex P1 (review 5460913397) — the save is bound to the initia
 
 describe('#1573 Codex P1 4223029906 — no prior-account filename once the login changed', () => {
   const boundSession2 = { id: '124', user_id: 'owner-a', created_at: '2026-10-08T12:00:00Z', duration: 60, total_words: 10, wpm: 100, clarity_score: 80 } as unknown as Session;
-  it('CASUALTY: an identity change during the DEFERRED Progress read → no filename toast, no saved file, false', async () => {
-    const { toast } = await import('sonner');
-    vi.mocked(toast.info).mockClear();
-    vi.mocked(toast.dismiss).mockClear();
-    vi.mocked(saveAs).mockClear();
-    let current = true;
-    let settleProgress!: () => void;
-    loadSessionProgress.mockReturnValueOnce(new Promise((resolve) => { settleProgress = () => resolve({ status: 'insufficient', sessionId: '124' }); }));
-    const pending = generateSessionPdf(boundSession2, 'previous@account.example', false, [], () => current);
-    current = false;          // sign-out / account switch while Progress is still loading
-    settleProgress();
-    await expect(pending).resolves.toBe(false);
-    expect(vi.mocked(toast.info).mock.calls.some(([msg]) => /Saving as/.test(String(msg)))).toBe(false);
-    expect(saveAs).not.toHaveBeenCalled();
-    expect(vi.mocked(toast.dismiss).mock.calls.map(([id]) => id).sort()).toEqual(['pdf-gen', 'pdf-gen-name']);
-  });
-
   it('CASUALTY: the "Saving as" toast (which names the previous account) is never shown, and both toasts are dismissed', async () => {
     const { toast } = await import('sonner');
     vi.mocked(toast.info).mockClear();
     vi.mocked(toast.dismiss).mockClear();
+    vi.mocked(saveAs).mockClear();
     await expect(generateSessionPdf(boundSession2, 'previous@account.example', false, [], () => false)).resolves.toBe(false);
+    expect(saveAs).not.toHaveBeenCalled();
     expect(vi.mocked(toast.info).mock.calls.some(([msg]) => /Saving as/.test(String(msg)))).toBe(false);
     expect(vi.mocked(toast.dismiss).mock.calls.map(([id]) => id).sort()).toEqual(['pdf-gen', 'pdf-gen-name']);
   });

@@ -37,13 +37,13 @@ export const RuleCard: React.FC<RuleCardProps> = ({ sessionsUsed, ...signals }) 
             <div className="mt-3.5 flex flex-wrap items-center gap-4">
                 {metric && (
                     <Button asChild variant="outline" className="h-10" data-testid="hero-practise-now">
-                        <Link to="/session">Practise {metric}</Link>
+                        <Link to="/session">Practice {metric}</Link>
                     </Button>
                 )}
                 <details className="text-[14px] font-bold text-neutral-secondary">
                     <summary className="cursor-pointer list-none underline underline-offset-[3px]" data-testid="hero-method">How we worked this out</summary>
                     <p className="mt-2 max-w-md text-[13px] font-normal leading-snug text-neutral-secondary">
-                        We compare each delivery signal (pace, fillers, clarity, pause rhythm) against its target across your last {sessionsUsed} sessions and surface the one with the largest, most persistent gap — never more than one at a time.
+                        We compare each delivery signal (pace, pauses and fillers) against its target across your last {sessionsUsed} sessions and surface the one with the largest, most persistent gap — never more than one at a time.
                     </p>
                 </details>
             </div>

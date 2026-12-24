@@ -6,7 +6,7 @@ import React from 'react';
  * G10 names what this surface contains, in this order:
  *   1. ONE direct session-specific insight (21px/800) — never a paragraph.
  *   2. Supporting transcript excerpts with timestamps, when the review supplies them.
- *   3. ONE prominent `Try this next run` prescription.
+ *   3. ONE prominent `What to improve` prescription.
  *   4. The primary `Practice again?` action, in the brand accent.
  *   5. The secondary `See all sessions` action.
  *
@@ -99,7 +99,7 @@ export const SessionVerdict: React.FC<SessionVerdictProps> = ({
                     className="mt-3 rounded-lg border border-signature bg-ink-raised p-3"
                     data-testid="verdict-fix"
                 >
-                    <p className="text-[11px] font-bold uppercase tracking-wide text-signature">Try this next run</p>
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-signature">What to improve</p>
                     <p className="mt-1 text-[15px] font-semibold leading-relaxed text-ink-text">{fixLine}</p>
                 </div>
             )}

@@ -13,7 +13,15 @@
  */
 import { createHash } from 'node:crypto';
 import type { Verdict } from './rwtAbandonTakeover';
-import { DELIVERY_KEYS, type DeliveryKey, deliveryMarkerVerdict, deliverySignalsVerdict, type MarkerRead, savedDeliverySignals, type SavedSignal } from './rwtDeliveryMarkers';
+import { cardValuesVerdict, defaultFocusVerdict, keptFocusVerdict, PROGRESS_CONTROLS_ROW, PROGRESS_DEFAULT_FOCUS_ROW, PROGRESS_HEADER_ROW, type ProgressControlsObservation,
+    progressControlsVerdict, progressHeaderVerdict, type ProgressOverviewRead, type SavedCardPart, type SavedCardParts, worstOf } from './rwtProgressOverview';
+import { COUNTED_FILLER_KEYS, DELIVERY_KEYS, type DeliveryKey, deliveryMarkerVerdict, deliverySignalsVerdict, type MarkerRead, savedDeliverySignals, type SavedSignal } from './rwtDeliveryMarkers';
+import { type CompareObservation, compareMeasuresVerdict, type GoalBarRead, goalBarVerdict, type GoalDialogRead, goalDialogVerdict, type GoalRoundTrip, goalRoundTripVerdict, practiceSpellingVerdict, type PracticeSpellingRead,
+    PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW, PROGRESS_METHOD_ROW, PROGRESS_PRACTICE_SPELLING_ROW, type RuleMethodRead,
+    ruleMethodVerdict } from './rwtProgressPageChecks';
+import { REPEAT_ORIGIN_ROW, type RepeatObservation, repeatOriginVerdict } from './rwtRepeatOrigin';
+import { type AfterRecordingImprovement, type ExpectedShown, type ImprovementScreen, improvementAfterRecordingVerdict,
+    SESSION_IMPROVEMENT_AFTER_RECORDING_ROW } from './rwtSessionImprovementShown';
 import { routeOf, SIGNOUT_STALE_REQUEST_ROW, SIGNOUT_UNAUTHORIZED_READ_ROW, type SignOutObservation, signOutStaleRequestVerdict,
     signOutUnauthorizedReadVerdict } from './rwtSignOutRecorder';
 
@@ -23,6 +31,13 @@ export const J1D_LEG = 'J1.d' as const;
 export const J1D_ROWS = Object.freeze([
     'history-preserved', 'switches-mic-off', 'signed-out', 'return-owner-preserved', 'no-recording-or-session-write',
     'return-entry-mic-off', 'deep-link-exact-return', 'deep-link-rendered-own-detail', 'deep-link-mic-off', 'return-signed-out',
+    // Elon's UI review Dec 24 (findings 43-51): what a returning person reads on Progress and on a reopened take.
+    SESSION_IMPROVEMENT_AFTER_RECORDING_ROW, PROGRESS_METHOD_ROW, PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW,
+    PROGRESS_PRACTICE_SPELLING_ROW,
+    // Nightly audit Dec 24 (M7, #19, #21/#22/#41): the Progress overview J1.d already opens, judged as a person reads and uses it.
+    PROGRESS_HEADER_ROW, PROGRESS_DEFAULT_FOCUS_ROW, PROGRESS_CONTROLS_ROW,
+    // Nightly audit Dec 24 (M6, Sam's ruling): a reopened repeat states its saved target and evidence, with no clarity.
+    REPEAT_ORIGIN_ROW,
     SIGNOUT_UNAUTHORIZED_READ_ROW, SIGNOUT_STALE_REQUEST_ROW,
 ] as const);
 export type J1dRow = (typeof J1D_ROWS)[number];
@@ -109,6 +124,35 @@ export interface J1dObservations {
     savedTakes: Readonly<Record<string, SavedTakeFacts>> | null;
     shownTranscripts: Readonly<Record<string, ShownTranscript>> | null;
     recentRowValues: Readonly<Record<string, RecentRowValues>> | null;
+    /**
+     * Finding 51: J1.b's repeat take C (digest), its after-recording Session improvement (read by J1.b, handed over in memory), what
+     * C's reopened saved session shows, and the app's calculation over C's saved rows. null when not observed. Optional so an
+     * observation built before this row existed is simply unobserved (HOLD).
+     */
+    improvementTakeDigest?: string | null;
+    afterRecordingImprovement?: AfterRecordingImprovement | null;
+    savedImprovement?: ImprovementScreen | null;
+    expectedImprovement?: ExpectedShown | 'unread' | null;
+    /** Findings 44, 45, 49, 50 (rwtProgressPageChecks.ts), on /progress after the return: what each read showed; null = not observed. */
+    ruleMethod?: RuleMethodRead | null;
+    /** Finding 45: the Compare dialog over the two Recent rows (their digests in dialog order), judged against those rows. */
+    compare?: CompareObservation | null;
+    /** Finding 49: the Goals card's weekly count and bar. */
+    goalBar?: GoalBarRead | null;
+    /** #28: "Set goals" opened and closed, nothing saved. */
+    goalDialog?: GoalDialogRead | null;
+    /** #49: the weekly goal saved as 4, the bar then shown, and the goal put back to 5, on the run's own account. */
+    goalRoundTrip?: GoalRoundTrip | null;
+    /** Finding 50: the page's visible "Practise" words and the practice button's label. */
+    practiceSpelling?: PracticeSpellingRead | null;
+    /** Nightly audit Dec 24: the Progress overview after the return (header, focus, cards), and the controls' press sequence. */
+    progressOverview?: ProgressOverviewRead | null;
+    /** #19/#20: the overview before sign-out as an account that never chose a focus sees it, then after choosing Track Progress. */
+    defaultOverview?: ProgressOverviewRead | null;
+    chosenOverview?: ProgressOverviewRead | null;
+    progressControls?: ProgressControlsObservation | null;
+    /** M6: each reopened known take's repeat block, its saved attempt and whether both takes measured pace and pauses. */
+    repeatOrigins?: ReadonlyArray<RepeatObservation> | null;
 }
 
 /** What a saved take's detail must show: its transcript state (and the trimmed text's digest when available) and its row values. */
@@ -117,6 +161,10 @@ export interface SavedTakeFacts {
     transcriptDigest: string | null;
     /** What the Recent sessions row must show: pace, pauses/min and counted fillers/min (rwtDeliveryMarkers.ts, as J9.a), and m:ss. */
     signals: Record<DeliveryKey, SavedSignal>; duration: string | null;
+    /** The saved product and creation time (M7: the header's "Latest"); null when not a string. */
+    product?: string | null; createdAt?: string | null;
+    /** #24/#26: what this take adds to each Progress card; null = not read. */
+    measured?: Record<DeliveryKey, SavedCardPart | 'unmeasured' | null>;
 }
 /** What a reopened detail showed: exactly one transcript kind (or none/several), and the shown text's digest when available. */
 export interface ShownTranscript { kind: 'available' | 'expired' | 'not_captured' | 'unavailable' | 'none' | 'several'; digest: string | null }
@@ -125,13 +173,28 @@ export interface RecentRowValues { markers: Record<DeliveryKey, MarkerRead | nul
 
 const mmss = (seconds: number): string => { const s = Math.max(0, Math.round(seconds)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
+/** The counts behind a saved row's card values: total words, the two pause counts and the counted fillers, over the row's seconds. */
+function savedMeasurements(row: Parameters<typeof savedTakeFactsOf>[0]): NonNullable<SavedTakeFacts['measured']> {
+    const { pauses, fillers } = savedDeliverySignals(row);
+    const seconds = typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration > 0 ? row.duration : null;
+    const words = row.total_words;
+    const over = (count: number): SavedCardPart | null => (seconds === null ? null : { count, seconds });
+    const sum = (of: unknown, keys: readonly string[]) => keys.reduce((n, k) => n + ((of as Record<string, number | undefined>)[k] ?? 0), 0);
+    return {
+        pace: words === undefined ? null : typeof words === 'number' && Number.isFinite(words) && words > 0 ? over(words) : 'unmeasured',
+        pauses: pauses.state === 'measured' ? over(sum(row.pause_metrics, ['transitionPauses', 'extendedPauses'])) : 'unmeasured',
+        fillers: fillers.state === 'measured' ? over(sum(row.filler_counts, COUNTED_FILLER_KEYS)) : 'unmeasured',
+    };
+}
+
 /**
  * A saved row's facts, by the product's own rules: the transcript view (storage.ts resolveTranscriptView: expired/not_captured
  * suppress text, available needs non-blank text, anything else is unavailable); pace, pauses/min and fillers/min
  * by the shared saved-row rules (savedDeliverySignals: a value not measured is unavailable, never 0); duration = m:ss of the saved
  * seconds, else null.
  */
-export function savedTakeFactsOf(row: { transcript_state?: unknown; transcript?: unknown; wpm?: unknown; duration?: unknown; filler_counts?: unknown; pause_metrics?: unknown }): SavedTakeFacts {
+export function savedTakeFactsOf(row: { transcript_state?: unknown; transcript?: unknown; wpm?: unknown; duration?: unknown; filler_counts?: unknown; pause_metrics?: unknown;
+    product?: unknown; created_at?: unknown; total_words?: unknown }): SavedTakeFacts {
     const text = typeof row.transcript === 'string' ? row.transcript.trim() : '';
     const transcriptState = row.transcript_state === 'expired' ? 'expired' : row.transcript_state === 'not_captured' ? 'not_captured'
         : row.transcript_state === 'available' && text !== '' ? 'available' : 'unavailable';
@@ -139,8 +202,20 @@ export function savedTakeFactsOf(row: { transcript_state?: unknown; transcript?:
         transcriptState,
         transcriptDigest: transcriptState === 'available' ? digestOf(text) : null,
         signals: savedDeliverySignals(row),
+        measured: savedMeasurements(row),
         duration: typeof row.duration === 'number' && Number.isFinite(row.duration) ? mmss(row.duration) : null,
+        product: typeof row.product === 'string' ? row.product : null,
+        createdAt: typeof row.created_at === 'string' ? row.created_at : null,
     };
+}
+
+/** M7: the newest known take's saved product (by created_at); null when any known take's time or product is unread. */
+export function newestSavedProduct(o: Pick<J1dObservations, 'knownTakeDigests' | 'savedTakes'>): string | null {
+    if (!o.savedTakes || o.knownTakeDigests.length === 0) return null;
+    const facts = o.knownTakeDigests.map((t) => o.savedTakes![t]);
+    if (facts.some((f) => !f || !f.createdAt || Number.isNaN(Date.parse(f.createdAt)))) return null;
+    const newest = [...facts].sort((a, b) => Date.parse(b!.createdAt!) - Date.parse(a!.createdAt!))[0]!;
+    return newest.product ?? null;
 }
 
 /** The structural slice of a Supabase client this read needs (stubbable). */
@@ -157,7 +232,7 @@ export async function readSavedTakeFacts(admin: SavedTakesAdmin | null, ownerUid
     if (!admin || !ownerUid || takeIds.length === 0) return null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        const read = Promise.resolve(admin.from('sessions').select('id,user_id,transcript_state,transcript,wpm,duration,filler_counts,pause_metrics')
+        const read = Promise.resolve(admin.from('sessions').select('id,user_id,transcript_state,transcript,wpm,duration,filler_counts,pause_metrics,product,created_at,total_words')
             .eq('user_id', ownerUid).in('id', takeIds));
         const answer = await Promise.race([read, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })]);
         if (!answer || answer.error || !Array.isArray(answer.data)) return null;
@@ -203,7 +278,7 @@ export function savedValuesShownVerdict(o: J1dObservations, recent: readonly str
         if (!shown) { unread += 1; continue; }
         const row = deliverySignalsVerdict(shown.markers, saved.signals);
         const durationUnread = shown.duration === null || saved.duration === null;
-        if (row.status === 'FAIL') { rowsDiffer += 1; for (const k of DELIVERY_KEYS) if (deliveryMarkerVerdict(shown.markers[k], saved.signals[k]).status === 'FAIL') wrong.add(`${k}:${row.perKey[k]}`); }
+        if (row.status === 'FAIL') { rowsDiffer += 1; for (const k of DELIVERY_KEYS) if (deliveryMarkerVerdict(shown.markers[k], saved.signals[k], k).status === 'FAIL') wrong.add(`${k}:${row.perKey[k]}`); }
         else if (!durationUnread && shown.duration !== saved.duration) { rowsDiffer += 1; wrong.add('duration'); }
         else if (row.status === 'HOLD' || durationUnread) unread += 1;
     }
@@ -329,7 +404,26 @@ export function deepLinkRenderedOwnDetailVerdict(o: J1dObservations): Verdict {
     return { status: 'PASS', detail: 'the deep link rendered the requested take for its own owner' };
 }
 
+/** Finding 45: the dialog's two sessions against the Progress rows J1.d read for the same takes (history-preserved checks those rows against the saved rows). */
+function compareVerdictOf(o: J1dObservations): Verdict {
+    const takes = o.compare?.kind === 'read' ? o.compare.takes : null;
+    return compareMeasuresVerdict(o.compare,
+        [takes ? o.recentRowValues?.[takes[0]]?.markers : undefined, takes ? o.recentRowValues?.[takes[1]]?.markers : undefined]);
+}
+
+/** #24/#26: the known takes' saved measurements per card; null when the inventory, a value or the cards' window of four is not established. */
+function savedCardParts(o: J1dObservations): SavedCardParts | null {
+    const known = o.knownTakeDigests;
+    if (o.knownTakesHold || !o.savedTakes || known.length === 0 || known.length > 4 || known.some((t) => !o.savedTakes![t]?.measured)) return null;
+    const of = (key: DeliveryKey): readonly SavedCardPart[] | null => {
+        const all = known.map((t) => o.savedTakes![t].measured![key]);
+        return all.includes(null) ? null : all.flatMap((part) => (part && part !== 'unmeasured' ? [part] : []));
+    };
+    return { speaking_pace: of('pace'), pause_rhythm: of('pauses'), filler_words_per_min: of('fillers') };
+}
+
 /** Every J1.d row's verdict. Exactly the J1D rows, each present; a row with no evidence is HOLD. */
+const progressRow = (v: { status: Verdict['status']; detail: string }): Verdict => ({ status: v.status, detail: v.detail });
 export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, Verdict>> {
     const fromRecorder = (f: (x: SignOutObservation) => Verdict): Verdict => (o.recorder ? f(o.recorder) : { status: 'HOLD', detail: 'the sign-out recorder did not observe the sign-out' });
     return Object.freeze({
@@ -343,6 +437,21 @@ export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, Verdict
         'deep-link-rendered-own-detail': deepLinkRenderedOwnDetailVerdict(o),
         'deep-link-mic-off': micOff(o.micOnDeepLink, 'on the deep link'),
         'return-signed-out': signedOutVerdict(o.finalSignOut, 'the final sign-out'),
+        [SESSION_IMPROVEMENT_AFTER_RECORDING_ROW]: improvementAfterRecordingVerdict({ takeDigest: o.improvementTakeDigest ?? null,
+            ownerDigest: o.ownerBefore, after: o.afterRecordingImprovement, saved: o.savedImprovement, expected: o.expectedImprovement }),
+        [PROGRESS_METHOD_ROW]: ruleMethodVerdict(o.ruleMethod),
+        [PROGRESS_COMPARE_ROW]: compareVerdictOf(o),
+        // The run's saved takes are all inside the app's rolling 7 days (useAnalytics.ts:98); only an exact inventory counts.
+        [PROGRESS_GOAL_BAR_ROW]: worstOf(goalBarVerdict(o.goalBar, o.knownTakesHold || o.knownTakeDigests.length === 0 ? null : o.knownTakeDigests.length),
+            goalDialogVerdict(o.goalDialog, o.goalBar?.value ?? null),
+            goalRoundTripVerdict(o.goalRoundTrip, o.knownTakesHold || o.knownTakeDigests.length === 0 ? null : o.knownTakeDigests.length)),
+        [PROGRESS_PRACTICE_SPELLING_ROW]: practiceSpellingVerdict(o.practiceSpelling),
+        [PROGRESS_HEADER_ROW]: progressRow(progressHeaderVerdict({ read: o.progressOverview,
+            savedTakes: o.knownTakesHold || o.knownTakeDigests.length === 0 ? null : o.knownTakeDigests.length, newestProduct: newestSavedProduct(o) })),
+        [PROGRESS_DEFAULT_FOCUS_ROW]: progressRow(worstOf(defaultFocusVerdict(o.defaultOverview), cardValuesVerdict(o.defaultOverview, savedCardParts(o)),
+            keptFocusVerdict({ chosen: o.chosenOverview, returned: o.progressOverview }))),
+        [PROGRESS_CONTROLS_ROW]: progressRow(progressControlsVerdict(o.progressControls, 'Track Progress')),
+        [REPEAT_ORIGIN_ROW]: progressRow(repeatOriginVerdict(o.repeatOrigins)),
         [SIGNOUT_UNAUTHORIZED_READ_ROW]: fromRecorder(signOutUnauthorizedReadVerdict),
         [SIGNOUT_STALE_REQUEST_ROW]: fromRecorder(signOutStaleRequestVerdict),
     } as Record<J1dRow, Verdict>);

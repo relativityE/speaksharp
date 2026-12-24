@@ -177,7 +177,7 @@ export function readInterruptedReviewInPage(sessionId: string): {
  * is never a match.
  */
 /** The fixed heading SavedNextActionBlock renders above the take's saved action (pinned to the component by a unit test). */
-export const SAVED_NEXT_ACTION_HEADING = 'Try this next run';
+export const SAVED_NEXT_ACTION_HEADING = 'What to improve';
 
 export function expiredNextActionBinding(count: number, action: { session: string | null; kind: string | null; title: string; measure: string; lines: readonly string[] } | null,
     sessionId: string, row: TargetRow): 'bound' | 'unbound' | 'unverified' {

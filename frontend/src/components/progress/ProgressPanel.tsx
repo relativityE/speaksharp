@@ -77,6 +77,13 @@ function RepeatValues({ result }: { result: RepeatResultView | null | undefined 
     );
 }
 
+/** PO/Sam 2026-12-24: which history this take has. How it changed is Session improvement's job, never the older clear-delivery movement. */
+const COMPARISON_STATE = {
+    previous: 'You have an earlier comparable session for this recording setup.',
+    baseline: 'This is your first comparable session for this recording setup.',
+    restarted: 'Comparison restarted for this recording setup.',
+} as const;
+
 const REASON_LABELS: Record<ExclusionReason, string> = {
     not_completed: 'This session was not completed, so it cannot be compared.',
     too_short: 'This session was too short for a reliable comparison.',
@@ -171,21 +178,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
             )}
         </div>}
         <div className="space-y-1" aria-label="Supporting comparison evidence">
-            <p className="text-sm text-foreground/80" data-testid="progress-direction">{view.direction.text}</p>
-            <p className="text-xs text-foreground/80" data-testid="progress-baseline-context">{view.baselineContext}</p>
-            {view.disclosure && (
-                <details className="text-xs text-foreground/70" data-testid="progress-disclosure">
-                    <summary className="cursor-pointer text-foreground/80">How this was measured</summary>
-                    <dl className="mt-1 space-y-0.5">
-                        <div><dt className="inline font-semibold">Compared with:</dt>{' '}
-                            <dd className="inline" data-testid="progress-disclosure-reference">{view.disclosure.referenceRole} (session {view.disclosure.referenceSessionId}){view.disclosure.alsoFirstComparable ? ', also your first-session baseline' : ''}</dd></div>
-                        <div><dt className="inline font-semibold">Recording cohort:</dt>{' '}
-                            <dd className="inline" data-testid="progress-disclosure-cohort">{view.disclosure.cohortKey}</dd></div>
-                        <div><dt className="inline font-semibold">Inputs:</dt>{' '}
-                            <dd className="inline" data-testid="progress-disclosure-inputs">this session {view.disclosure.currentClarityPoints} vs {view.disclosure.referenceClarityPoints} {view.disclosure.units} ({view.disclosure.deltaPoints >= 0 ? '+' : ''}{view.disclosure.deltaPoints} {view.disclosure.units})</dd></div>
-                    </dl>
-                </details>
-            )}
+            <p className="text-sm text-foreground/80" data-testid="progress-direction">{COMPARISON_STATE[view.comparison]}</p>
         </div>
         <dl>
             <div data-testid="progress-what-worked"><dt className="text-xs font-semibold uppercase tracking-wide text-foreground">Evidence-backed observation</dt><dd className="mt-0.5 text-sm text-foreground/80">{view.takeaways.whatWorked}</dd></div>

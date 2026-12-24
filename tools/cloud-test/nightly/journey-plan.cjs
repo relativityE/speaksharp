@@ -214,7 +214,15 @@ const NEW_ROWS = Object.freeze([
 const NATIVE_LEG_ROWS = Object.freeze({
     'J1.d': Object.freeze(['history-preserved', 'switches-mic-off', 'signed-out', 'return-owner-preserved',
         'no-recording-or-session-write', 'return-entry-mic-off', 'deep-link-exact-return', 'deep-link-rendered-own-detail',
-        'deep-link-mic-off', 'return-signed-out', 'signout-no-unauthorized-read', 'signout-no-stale-request']),
+        'deep-link-mic-off', 'return-signed-out',
+        // Elon's UI review Dec 24 (findings 43-51): Progress and the reopened take as a returning person reads them.
+        'session-improvement-after-recording-equals-saved', 'progress-method-names-three-signals',
+        'progress-compare-shows-three-measures', 'progress-goal-bar-fills-to-goal', 'progress-practice-spelled-one-way',
+        // Nightly audit Dec 24 (M7, #19, #21/#22/#41): the Progress overview the return already opens.
+        'progress-header-counts-saved-takes', 'progress-default-focus', 'progress-controls-open',
+        // Nightly audit Dec 24 (M6, Sam's ruling): the reopened repeat's saved target and evidence, with no clarity.
+        'repeat-page-shows-saved-target-no-clarity',
+        'signout-no-unauthorized-read', 'signout-no-stale-request']),
 });
 /** Retired legacy cases: their catalog rows stay below as the archival migration record only, routed to no leg. */
 const RETIRED_CASES = Object.freeze(['AHT-15']);

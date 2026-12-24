@@ -7,30 +7,37 @@ const { notCounts } = require('../counts.cjs');
 const WALL_FIELDS = Object.freeze(['wallShown', 'payActionVisible', 'deleteOffered', 'deletePromoted', 'historyVisible', 'progressVisible', 'pdfVisible', 'exportVisible', 'recordStartEnabled']);
 /** Names the fields that are not an explicit boolean: a field the spec forgot to map is never read as healthy. */
 const notObserved = (o, fields, type) => fields.filter((f) => typeof o?.[f] !== type);
+/**
+ * A violation that was observed FAILs even when another field is not observed (Sam, Dec 24 wall route: "retain known violations
+ * as FAIL"); a field only counts as a violation when it is the explicit boolean that says so. With no observed violation, any
+ * field that is not an explicit boolean HOLDs, never PASSes.
+ */
 function paymentWallVerdict(w) {
     const missing = notObserved(w, WALL_FIELDS, 'boolean');
+    const problems = [];
+    if (w?.wallShown === false)
+        problems.push('no payment wall');
+    if (w?.payActionVisible === false)
+        problems.push('no way to pay');
+    if (w?.deleteOffered === false)
+        problems.push('deleting the account is not offered');
+    if (w?.deletePromoted === true)
+        problems.push('deleting the account is promoted over paying');
+    if (w?.historyVisible === true)
+        problems.push('History is reachable');
+    if (w?.progressVisible === true)
+        problems.push('Progress is reachable');
+    if (w?.pdfVisible === true)
+        problems.push('a PDF is offered');
+    if (w?.exportVisible === true)
+        problems.push('an export is offered');
+    if (w?.recordStartEnabled === true)
+        problems.push('recording can start');
+    if (problems.length > 0)
+        return { outcome: 'FAIL', detail: missing.length > 0 ? `${problems.join('; ')} (not observed: ${missing.join(', ')})` : problems.join('; ') };
     if (missing.length > 0)
         return { outcome: 'HOLD', detail: `not observed: ${missing.join(', ')}` };
-    const problems = [];
-    if (!w.wallShown)
-        problems.push('no payment wall');
-    if (!w.payActionVisible)
-        problems.push('no way to pay');
-    if (!w.deleteOffered)
-        problems.push('deleting the account is not offered');
-    if (w.deletePromoted)
-        problems.push('deleting the account is promoted over paying');
-    if (w.historyVisible)
-        problems.push('History is reachable');
-    if (w.progressVisible)
-        problems.push('Progress is reachable');
-    if (w.pdfVisible)
-        problems.push('a PDF is offered');
-    if (w.exportVisible)
-        problems.push('an export is offered');
-    if (w.recordStartEnabled)
-        problems.push('recording can start');
-    return problems.length > 0 ? { outcome: 'FAIL', detail: problems.join('; ') } : { outcome: 'PASS', detail: 'walled: pay offered, delete available but not promoted, no past data' };
+    return { outcome: 'PASS', detail: 'walled: pay offered, delete available but not promoted, no past data' };
 }
 /**
  * The answers that mean "refused for lack of entitlement": 402 or 403. A 401 means the token itself was rejected (stale,

@@ -104,21 +104,70 @@ export function readSessionRowMarkersInPage(ids: Record<DeliveryKey, string>): R
 const NUMBER = /-?\d+(?:\.\d+)?/;
 
 /**
- * One marker against what the page shows and what was saved.
+ * CP-1 (can't-pass audit at ab2c1001): an unavailable signal's reason must be about THAT signal. The Focus strip has one shared
+ * reason sentence for all three (FocusDeliveryStrip.tsx `focus-delivery-signals-reason`), so a pause reason stood in for a missing
+ * filler rate. Progress rows carry one reason per signal (AnalyticsDashboard.tsx RowMetric), each naming it.
+ */
+export const SIGNAL_REASON_WORDS: Readonly<Record<DeliveryKey, RegExp>> = Object.freeze({
+    pace: /\bpace\b|\bwpm\b|\bwords? (?:a|per) minute\b/i,
+    pauses: /\bpaus/i,
+    fillers: /\bfiller/i,
+});
+
+/**
+ * The Focus strip's own reason sentences (Elon's combined UI fix v4, SessionOverhaulView.tsx:14-20, joined into the one
+ * `focus-delivery-signals-reason` by `reviewRatesUnavailable`, :690-698). COPIED, not imported: SessionOverhaulView.tsx cannot load
+ * in the nightly's Node process (its import graph reaches Vite-only asset imports, e.g.
+ * services/transcription/engines/transformersV2WasmAssets.ts:6 `@xenova/transformers/dist/ort-wasm.wasm?url` and
+ * engines/TransformersJSEngine.ts:27 `./transformers-js.worker.ts?worker&url`). tests/unit/rwtDeliveryMarkers.test.ts pins each
+ * string to the exported constant in the source. Several may show together, so each is matched by containment.
+ */
+export const FOCUS_STRIP_REASONS = Object.freeze({
+    /** SAVED_NUMBERS_UNAVAILABLE_REASON: none of the take's numbers can be read (covers every signal). */
+    savedNumbers: "This take's saved numbers aren't available, so they aren't shown.",
+    /** SAVED_PACE_UNAVAILABLE_REASON. */
+    savedPace: "Pace wasn't saved with this take, so it isn't shown.",
+    /** FILLER_RATE_UNAVAILABLE_REASON (v4): the filler rate's own reason. */
+    fillerRate: "Fillers couldn't be confirmed for this take, so no filler rate is shown.",
+    /** RATE_LENGTH_UNAVAILABLE_REASON (v4): a count with no saved length has no per-minute rate (pauses and fillers). */
+    rateLength: "This take has no saved length, so its pause and filler rates aren't shown.",
+});
+
+/** How an unavailable marker's reason is judged: named (Progress rows: the reason names its signal) or the Focus strip's sentences. */
+export type ReasonRule = 'named' | 'focus_strip';
+
+/**
+ * The Focus strip, per signal: SAVED_NUMBERS covers all; fillers need the filler-rate sentence itself (or, when the saved take
+ * has counted fillers but no length, the rate-length sentence); pace and pauses need a sentence that names them (the pause
+ * reasons, savedTakeMetrics.ts PAUSES_*, and the rate-length sentence all do).
+ */
+function focusStripReasonVerdict(reason: string, saved: SavedSignal, key: DeliveryKey): MarkerVerdict | null {
+    if (reason.includes(FOCUS_STRIP_REASONS.savedNumbers)) return null;
+    if (key === 'fillers') {
+        const lengthCase = saved.state === 'unavailable' && saved.reason === 'no_duration' && reason.includes(FOCUS_STRIP_REASONS.rateLength);
+        return reason.includes(FOCUS_STRIP_REASONS.fillerRate) || lengthCase ? null : { status: 'FAIL', reason: 'filler_reason_missing' };
+    }
+    return SIGNAL_REASON_WORDS[key].test(reason) ? null : { status: 'FAIL', reason: 'reason_not_about_signal' };
+}
+
+/**
+ * One marker against what the page shows and what was saved. `key`, when given, also requires an unavailable marker's reason to
+ * be about that signal: `rule` 'named' (default) — the reason names it (SIGNAL_REASON_WORDS), FAIL reason_not_about_signal;
+ * 'focus_strip' — the strip's own sentences (FOCUS_STRIP_REASONS), FAIL filler_reason_missing / reason_not_about_signal.
  *  FAIL: marker absent; unknown state; a measured value where the saved row has none (an invented number, a "0" included);
  *        unavailable where the saved row has a value; a measured value that is not a number, differs from the visible number, or
  *        differs at all from the saved value as the product rounds it; unavailable without a reason, or showing a number.
  *  A complete all-zero pause snapshot right after the save (`either_zero`) accepts exactly a measured 0 or unavailable with a reason.
  *  HOLD: the marker read or the saved read failed.
  */
-export function deliveryMarkerVerdict(marker: MarkerRead | null | undefined, saved: SavedSignal): MarkerVerdict {
+export function deliveryMarkerVerdict(marker: MarkerRead | null | undefined, saved: SavedSignal, key?: DeliveryKey, rule: ReasonRule = 'named'): MarkerVerdict {
     if (marker === undefined) return { status: 'HOLD', reason: 'marker_unread' };
     if (saved.state === 'unread') return { status: 'HOLD', reason: 'saved_unread' };
     if (marker === null) return { status: 'FAIL', reason: 'marker_missing' };
     const text = (marker.text ?? '').trim();
     if (saved.state === 'either_zero') {
-        if (marker.state === 'measured') return deliveryMarkerVerdict(marker, { state: 'measured', value: 0 });
-        if (marker.state === 'unavailable') return deliveryMarkerVerdict(marker, { state: 'unavailable', reason: saved.reason });
+        if (marker.state === 'measured') return deliveryMarkerVerdict(marker, { state: 'measured', value: 0 }, key, rule);
+        if (marker.state === 'unavailable') return deliveryMarkerVerdict(marker, { state: 'unavailable', reason: saved.reason }, key, rule);
         return { status: 'FAIL', reason: 'unknown_state' };
     }
     if (marker.state === 'measured') {
@@ -134,15 +183,20 @@ export function deliveryMarkerVerdict(marker: MarkerRead | null | undefined, sav
         if (saved.state === 'measured') return { status: 'FAIL', reason: 'saved_value_hidden' };
         if (!marker.reason || marker.reason.trim() === '') return { status: 'FAIL', reason: 'no_reason' };
         if ((marker.value ?? '').trim() !== '' || NUMBER.test(text)) return { status: 'FAIL', reason: 'unavailable_shows_number' };
+        if (key && rule === 'focus_strip') { const bad = focusStripReasonVerdict(marker.reason, saved, key); if (bad) return bad; }
+        else if (key && !SIGNAL_REASON_WORDS[key].test(marker.reason)) return { status: 'FAIL', reason: 'reason_not_about_signal' };
         return { status: 'PASS', reason: 'unavailable_with_reason' };
     }
     return { status: 'FAIL', reason: 'unknown_state' };
 }
 
-/** All three signals of one surface: the worst verdict decides (FAIL over HOLD over PASS); reasons are kept per key. */
-export function deliverySignalsVerdict(markers: Record<DeliveryKey, MarkerRead | null | undefined>, saved: Record<DeliveryKey, SavedSignal>):
-    MarkerVerdict & { perKey: Record<DeliveryKey, string> } {
-    const per = Object.fromEntries(DELIVERY_KEYS.map((k) => [k, deliveryMarkerVerdict(markers[k], saved[k])])) as Record<DeliveryKey, MarkerVerdict>;
+/**
+ * All three signals of one surface: the worst verdict decides (FAIL over HOLD over PASS); reasons are kept per key. Each key is
+ * judged with its own name, so an unavailable signal needs a reason about itself (CP-1).
+ */
+export function deliverySignalsVerdict(markers: Record<DeliveryKey, MarkerRead | null | undefined>, saved: Record<DeliveryKey, SavedSignal>,
+    rule: ReasonRule = 'named'): MarkerVerdict & { perKey: Record<DeliveryKey, string> } {
+    const per = Object.fromEntries(DELIVERY_KEYS.map((k) => [k, deliveryMarkerVerdict(markers[k], saved[k], k, rule)])) as Record<DeliveryKey, MarkerVerdict>;
     const all = Object.values(per);
     const status = all.some((v) => v.status === 'FAIL') ? 'FAIL' : all.some((v) => v.status === 'HOLD') ? 'HOLD' : 'PASS';
     const first = all.find((v) => v.status === status)!;
@@ -180,5 +234,6 @@ export function focusDeliveryAfterSaveVerdict(o: {
     if (o.confirmation === undefined) return hold('confirmation_unread');
     if (!o.persistedId) return hold('no_saved_take');
     if (!deliverySaveConfirmed(o.confirmation, o.persistedId)) return hold('save_unconfirmed');
-    return deliverySignalsVerdict(o.markers, o.saved);
+    // The strip's one shared reason: each unavailable signal needs its own sentence in it (CP-1, FOCUS_STRIP_REASONS).
+    return deliverySignalsVerdict(o.markers, o.saved, 'focus_strip');
 }

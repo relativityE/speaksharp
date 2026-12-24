@@ -119,6 +119,14 @@ describe('SessionAfterState — the shared slot map', () => {
         for (const token of ['So', 'um', 'today']) expect(text).toContain(token);
     });
 
+    // PO/Sam 2026-12-24: the footer carried an "Add your filler words" button that did nothing when pressed.
+    it('CASUALTY: the transcript footer offers no button that does nothing', () => {
+        render(<SessionAfterState {...afterProps} />);
+        expect(screen.getByTestId('after-stats')).toHaveTextContent('5 fillers');
+        expect(screen.queryByTestId('after-add-fillers')).toBeNull();
+        expect(screen.queryByText(/add your filler words/i)).toBeNull();
+    });
+
     it('shows the stats strip', () => {
         render(<SessionAfterState {...afterProps} />);
         expect(screen.getByTestId('after-stats')).toHaveTextContent('5 fillers · 142 wpm · 2:04 spoken');

@@ -82,7 +82,7 @@ describe('#10: opening Focus Points loads the meaning model', () => {
         render(<SessionPage />);
         await waitFor(() => expect(loads()).toHaveLength(1));
         const { id } = workers[0].last('load');
-        act(() => workers[0].emit({ id, type: 'progress', pct: 42 }));
+        act(() => workers[0].emit({ id, type: 'progress', pct: 42, downloading: true }));
         const bar = await screen.findByTestId('live-session-header');
         expect(bar).toHaveAttribute('data-state', 'downloading');
         expect(bar).toHaveTextContent('Downloading meaning-based detection… 42%');

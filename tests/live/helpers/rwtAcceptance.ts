@@ -536,6 +536,8 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'known script retained', 'review word count matches saved',
     // #2300 (PR-A, merged): J1 #2 the review's measures and #6 the run-shape legend against the saved row.
     'review measures = saved', 'run shape legend = saved fillers',
+    // Nightly audit Dec 24 (M2, #23): the review's pace, fillers and length, and the "What went well" label (Elon hunk E-0001).
+    'review pace, fillers and length = saved', '"What went well" is labelled AI coaching only for AI text',
     'Back from Progress restores the session', 'restored review', 'Back requests no coaching',
     'Analytics action', 'analytics session detail', 'reopen after reload', 'analytics detail shows both AI suggestions',
     'saved review is the first block', '"From this session" evidence', 'one practice action', 'session PDF',
@@ -544,6 +546,11 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'saved product marker', 'next Start', 'next take stopped, microphone off', 'telemetry sent', 'coaching telemetry sent',
     'inventory events sent', 'revisit is not a generation', 'model download vs setup timing', 'feedback retention',
     'Practice again press → arrival (sent)', 'feedback outcome (sent)',
+    // F9 (PO human test 24 Dec): a cold Open Mic start, then the first Products → Focus Points, downloads no model again
+    // (rwtColdSwitch.ts; written by the J1 spec's last step).
+    'Open Mic then Focus Points downloads no model again',
+    // PO human test 24 Dec: the speech bar on row 3's cold first press, against the bytes received (rwtDownloadBar.ts; J1 spec row 3).
+    'download bar shows only what has arrived, to 100%',
     // #1258 (PM 6114590729): the report → exact coaching request chain, and real coaching provenance (prompt binding).
     'feedback diagnostic chain', 'coaching prompt binding',
 ]);
@@ -585,6 +592,11 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'Focus points decided: one ordered event for this take',
     // #10: the on-device meaning check is ready before the recording starts, full and partial alike.
     'meaning check ready before the recording starts',
+    // Nightly audit Dec 24 (M12, Sam's ruling): no "Add your filler words" that does nothing, full and partial alike.
+    'Focus review shows no dead filler-word control',
+    // PO human test 24 Dec ("progress bar shows user download status till 100%"): both bars on the cold first use, against the
+    // bytes received (rwtDownloadBar.ts; written by rwtFocusPointsJourney.ts rows 8–10), full and partial alike.
+    'download bar shows only what has arrived, to 100%',
 ]);
 /** J3.b (#1904) only: the one repeat take on the same set, saved on its own, against the fixture and reopened. */
 const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['no repeat comparison is shown or stored without a target', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points',
@@ -700,6 +712,10 @@ const SAVE_RETRY_J4A_ROWS = Object.freeze([
     'J4.a: one take, nothing after Retry', 'J4.a: cleanup removed the privacy choice', 'J4.a: no coaching request left the browser',
     // Audit Dec 23 (#36): the transcript shown after Retry Save holds the saved words.
     'J4.a: the review after Retry Save shows the saved transcript',
+    // Audit Dec 24 (M3): "Read full transcript" lifts the cap and the whole visible transcript is the saved one (rwtFullTranscript.ts).
+    'J4.a: the full transcript opens on the review and holds the saved words',
+    // Nightly audit Dec 24 (M13, Sam's ruling): the first Open Mic start states the fillers the app counts.
+    'J4.a: the Open Mic start states the counted filler words',
 ]);
 const SAVE_RETRY_REQUEST_LOST_PRODUCT_ROWS = Object.freeze([
     ...SAVE_RETRY_PRODUCT_ROWS.filter((row) => !SAVE_RETRY_NEXT_TAKE_ROWS.includes(row)), ...SAVE_RETRY_J4A_ROWS,
@@ -708,7 +724,9 @@ const SAVE_RETRY_REQUEST_LOST_PRODUCT_ROWS = Object.freeze([
  * J4.b (response lost), #1835 (Sam, Nov 20): its own run-owned account proves Save: Yes / Coaching: No at each Start click, and
  * cleanup removes the owner's privacy choice. It carries none of J4.a's own rows.
  */
-const SAVE_RETRY_J4B_ROWS = Object.freeze(['practice privacy choice', 'J4.b: cleanup removed the privacy choice']);
+const SAVE_RETRY_J4B_ROWS = Object.freeze(['practice privacy choice', 'J4.b: cleanup removed the privacy choice',
+    // Nightly audit Dec 24 (M5, Sam's ruling): the next take's Open Mic start shows no clarity score or unkept comparison.
+    'the Open Mic start shows no clarity score or unkept comparison']);
 const SAVE_RETRY_RESPONSE_LOST_PRODUCT_ROWS = Object.freeze([...SAVE_RETRY_PRODUCT_ROWS, ...SAVE_RETRY_J4B_ROWS]);
 /**
  * #1258 R2 (row 16) — `rwt-abandon-and-two-tabs`: leaving mid-recording (navigate away; close the tab) and the same
@@ -741,7 +759,11 @@ const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'l
  */
 const ABANDON_CLOSE_TAB_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, CLOSED_TAB_TAKE_ROW, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, LATE_RETRY_SAVE_ROW, NEVER_RETURN_ROW,
     // Audit Dec 23 (#8, #36): the successor's review and its reopened detail show the saved values.
-    'the review of the next take shows its saved words and pace', 'the next take reopens with its saved transcript, pace and fillers']);
+    'the review of the next take shows its saved words and pace', 'the next take reopens with its saved transcript, pace and fillers',
+    // Audit Dec 24 (M9): the Interrupted item's recovered numbers, and the Progress header leaving it out (rwtInterruptedShown.ts).
+    'the interrupted take shows its recovered numbers in History and Progress leaves it out',
+    // Nightly audit Dec 24 (M4, Sam's ruling): the reopened detail shows no legacy clarity score by default.
+    'the next take reopens with no default clarity score']);
 const TWO_TAB_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'same-browser tab is refused', 'another device is refused by the account lease',
     'take-over moves the one engine',
@@ -771,11 +793,15 @@ const ADVERSE_MIC_PRODUCT_ROWS = Object.freeze([
     'no Cloud STT request', 'coaching request budget', ...MIC_DENIED_RECOVERY_ROWS,
     // Audit Dec 23 (#7): the recovered take's immediate review shows its saved transcript.
     "the recovered take's review shows its saved transcript",
+    // Audit Dec 24 (M2): the same review's Pace, Fillers (at least) and length = the saved row (rwtReviewNumbers.ts).
+    "the recovered take's review shows its saved pace, fillers and length",
 ]);
 const ADVERSE_DOWNLOAD_PRODUCT_ROWS = Object.freeze([
     ...SUPPLEMENTAL_ACCOUNT_ROWS, 'practice privacy choice', 'model download failure is stated truthfully', 'Retry downloads the model and a take saves',
     'no Cloud STT request', 'coaching request budget', 'the recovered take reopens from Analytics',
     "the recovered take's review shows its saved transcript",
+    // Audit Dec 24 (M2): the same review's Pace, Fillers (at least) and length = the saved row (rwtReviewNumbers.ts).
+    "the recovered take's review shows its saved pace, fillers and length",
 ]);
 const RETURNING_USER_PRODUCT_ROWS = Object.freeze([
     'returning-user sign-in', 'returning account state', 'Products → Open Mic', 'returning-user access', 'Products → Focus Points',
@@ -827,6 +853,10 @@ export function requiredAutomatedRows(suite: string): { required: readonly strin
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ADVERSE_MIC_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ADVERSE_DOWNLOAD_FAILS_SUITE:
+            // Audit Dec 24 (M15): J7.b alone also presses the coaching-off link (rwtCoachingOffLink.ts).
+            return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW],
+                product: [...ADVERSE_DOWNLOAD_PRODUCT_ROWS, 'the coaching-off link opens Privacy & data showing the saved choice'],
+                absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };
         case ADVERSE_OFFLINE_SUITE:
             return { required: [...ALWAYS_AUTOMATED_ROWS, RUN_OWNED_CLEANUP_ROW], product: ADVERSE_DOWNLOAD_PRODUCT_ROWS,
                 absent: [...JOURNEY_READBACK_ROWS, ...NO_COACHING_RESULT_ROWS] };

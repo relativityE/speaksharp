@@ -258,6 +258,73 @@ describe('domainServices', () => {
                 expect(requests).toHaveLength(2);
             });
 
+            describe('saveUnsaved — a retry that only lands on the account state the user chose from', () => {
+                type Row = { user_id: string; weekly_goal: number; clarity_goal: number; updated_at: string };
+                /** A PostgREST double behind the real SDK. `beforeWrite` is the other device, saving after this one started. */
+                const account = (initial: Row | null, beforeWrite?: (rows: Map<string, Row>) => void) => {
+                    vi.useRealTimers();
+                    const rows = new Map<string, Row>(initial ? [[initial.user_id, initial]] : []);
+                    const client = createClient('https://goals.unit.invalid', 'synthetic-public-key', {
+                        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+                        global: { fetch: async (input, init) => {
+                            const url = new URL(String(input)); const method = init?.method ?? 'GET';
+                            if (method === 'GET') return Response.json(rows.get('owner-a') ?? { code: 'PGRST116' }, { status: rows.has('owner-a') ? 200 : 406 });
+                            beforeWrite?.(rows); beforeWrite = undefined;
+                            const body = JSON.parse(String(init?.body)); const row = rows.get('owner-a');
+                            if (method === 'PATCH') {
+                                expect(Object.keys(body)).toEqual(['weekly_goal']);
+                                if (!row || url.searchParams.get('user_id') !== 'eq.owner-a' || url.searchParams.get('updated_at') !== `eq.${row.updated_at}`) return Response.json([]);
+                                const next = { ...row, ...body, updated_at: '2026-12-24T10:05:00+00:00' }; rows.set('owner-a', next);
+                                return Response.json([next]);
+                            }
+                            expect(new Headers(init?.headers).get('prefer')).toContain('resolution=ignore-duplicates');
+                            expect(Object.keys(body).sort()).toEqual(['user_id', 'weekly_goal']);
+                            if (row) return Response.json([]);
+                            const created = { clarity_goal: 90, updated_at: '2026-12-24T10:05:00+00:00', ...body }; rows.set('owner-a', created);
+                            return Response.json([created]);
+                        } },
+                    });
+                    vi.spyOn(supabaseModule, 'getSupabaseClient').mockReturnValue(client as ReturnType<typeof supabaseModule.getSupabaseClient>);
+                    return rows;
+                };
+                const V1 = '2026-12-24T10:00:00.123456+00:00', V2 = '2026-12-24T10:04:00+00:00';
+                const row = (weekly_goal: number, updated_at: string): Row => ({ user_id: 'owner-a', weekly_goal, clarity_goal: 88, updated_at });
+
+                it('saves when the account is unchanged since, sending the weekly goal only', async () => {
+                    const rows = account(row(3, V1));
+                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ written: true, goals: { weeklyGoal: 11, clarityGoal: 88 } });
+                    expect(rows.get('owner-a')?.weekly_goal).toBe(11);
+                });
+                it('creates the goal when the account has none', async () => {
+                    const rows = account(null);
+                    await expect(goalsService.saveUnsaved('owner-a', 11)).resolves.toMatchObject({ written: true, goals: { weeklyGoal: 11 } });
+                    expect(rows.get('owner-a')?.weekly_goal).toBe(11);
+                });
+                it.each([
+                    ['another device saves between this load and the write', row(3, V1), V1],
+                    ['another device creates the first goal between this load and the write', null, undefined],
+                ])('NEGATIVE, two devices interleaved: %s; the newer goal stays and is returned', async (_n, initial, version) => {
+                    const rows = account(initial, (r) => { r.set('owner-a', row(5, V2)); });
+                    await expect(goalsService.saveUnsaved('owner-a', 11, version)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 5, version: V2 } });
+                    expect(rows.get('owner-a')).toEqual(row(5, V2));
+                });
+                it('NEGATIVE: with no known account version, an existing goal is never overwritten', async () => {
+                    const rows = account(row(3, V1));
+                    await expect(goalsService.saveUnsaved('owner-a', 11)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 3 } });
+                    expect(rows.get('owner-a')).toEqual(row(3, V1));
+                });
+                it('NEGATIVE: the same number saved again elsewhere is still newer account state', async () => {
+                    const rows = account(row(3, V2));
+                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 3 } });
+                    expect(rows.get('owner-a')?.weekly_goal).toBe(3);
+                });
+                it('NEGATIVE: another device saving the very number being retried is not this retry\'s own write', async () => {
+                    const rows = account(row(3, V1), (r) => { r.set('owner-a', row(11, V2)); });
+                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 11, version: V2 } });
+                    expect(rows.get('owner-a')).toEqual(row(11, V2));
+                });
+            });
+
             it('does not forward a foreign owner, row identity or database fields from a goals DTO', async () => {
                 const mockClient = createSupabaseMock({ weekly_goal: 8, clarity_goal: 95 }, null);
                 vi.spyOn(supabaseModule, 'getSupabaseClient').mockReturnValue(mockClient);

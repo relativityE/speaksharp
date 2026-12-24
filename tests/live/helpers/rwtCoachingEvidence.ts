@@ -159,13 +159,15 @@ interface PromptGenerationReceipt {
     attempt_1_status?: number | null;
     attempt_2_reason?: string | null;
     attempt_2_status?: number | null;
+    attempt_3_reason?: string | null;
+    attempt_3_status?: number | null;
   };
 }
 
 /** The Edge diagnostic's Auto-fallback fields, copied into the generation receipt only when the Edge emitted them. */
 export const AUTO_FALLBACK_RESPONSE_KEYS = Object.freeze([
   'fallback_mode', 'fallback_path', 'fallback_moved', 'fallback_claude', 'fallback_override',
-  'attempt_1_reason', 'attempt_1_status', 'attempt_2_reason', 'attempt_2_status',
+  'attempt_1_reason', 'attempt_1_status', 'attempt_2_reason', 'attempt_2_status', 'attempt_3_reason', 'attempt_3_status',
 ] as const);
 
 export interface RwtCoachingTakeEvidence {
@@ -560,8 +562,9 @@ export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, rel
   // A receipt that claims the Auto fallback must prove all of it; one that does not claim it keeps today's exact rules.
   // Edge sends fallback_mode:'auto' on every Auto request, so the claim is a move or a Claude answer for a Gemini
   // selection, never the mode alone (a first-attempt Gemini success is ordinary Gemini proof).
-  const fallback = response.fallback_moved === true || response.provider === 'anthropic_claude'
+  const fallback = claimsAutoMove(response) || response.provider === 'anthropic_claude'
     && approvedCoachingProvider(String(response.configured_model)) === 'google_gemini';
+  const route = fallback ? provenAutoRecovery(take, releaseSha) : null;
   const requestMatches = request.sessionId === take.savedInputReadback.sessionId
     && request.product === take.savedInputReadback.product
     && request.requestId === response.request_id && request.attemptId === response.attempt_id
@@ -571,14 +574,14 @@ export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, rel
         && take.diagnosticAttemptId === request.attemptId
         && take.diagnosticClientAttempt === request.clientAttempt));
   const responseMatches = response.status === 200 && response.outcome === 'success' && response.reason === 'none'
-    && response.provider === (fallback ? 'anthropic_claude' : approvedCoachingProvider(String(response.configured_model)))
+    && response.provider === (fallback ? (route === 'claude' ? 'anthropic_claude' : route === 'other_gemini' ? 'google_gemini' : null) : approvedCoachingProvider(String(response.configured_model)))
     && response.source === 'fresh' && response.has_session === true
     && response.provider === take.authorityReceipt.provider
     && response.product === take.savedInputReadback.product && response.client_release_id === releaseSha
     && isApprovedCoachingSelection(String(response.configured_model))
     && (take.source !== 'fresh' || response.configured_model === take.configuredModel)
     && response.observed_model === take.authorityReceipt.model
-    && (fallback ? APPROVED_CLAUDE_MODELS.includes(String(response.observed_model))
+    && (fallback ? route !== null
       : response.configured_model === coachingContract.model
       ? (response.observed_model === coachingContract.model
         || /^-\d{3}$/.test(String(response.observed_model).slice(coachingContract.model.length))
@@ -587,7 +590,7 @@ export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, rel
     && Number.isInteger(response.provider_attempts) && Number(response.provider_attempts) >= 1
     && response.retry_count === Number(response.provider_attempts) - 1
     && response.session_binding_sha256 === expectedSessionBinding;
-  if (!requestMatches || !responseMatches || (fallback && !provenAutoFallback(take, releaseSha))) {
+  if (!requestMatches || !responseMatches || (fallback && route === null)) {
     return { verdict: 'FAIL' as const, reason: 'generation_request_or_session_binding_mismatch', recomputedSha256: computed };
   }
   if (!SHA64.test(String(response.prompt_sha256)) || response.prompt_sha256 !== computed
@@ -616,34 +619,68 @@ export function isApprovedCoachingSelection(id: string): boolean {
 }
 
 /**
- * PO 2026-12-04 coaching fallback (Sam 2026-12-14): Auto may answer a selected Gemini's request with an approved Claude. That
- * Claude answer counts ONLY when the take's own bound generation receipt (same request, attempt, session binding and release)
- * proves the whole path: Auto mode, exactly `selected_gemini>claude`, moved, Claude reserved inside the cap, no Claude-first
- * override, an eligible first failure (the Gemini's own timeout, a 429 or a 503), and a fresh approved Claude answer on the
- * second attempt. A cache replay, a pin, an override start or any other path keeps today's rule: the model's own provider.
+ * Exact current Auto policy (#2234): all movable Gemini failures may reach the configured Claude, then
+ * the other Gemini. No Claude-first override. This only validates the response route; saved take/request
+ * identity is bound in provenAutoRecovery below. A valid lower-Gemini outcome is NOT a Claude witness.
  */
-export function provenAutoFallback(take: RwtCoachingTakeEvidence, releaseSha: string): boolean {
+const AUTO_CLAUDE_MODEL = 'claude-sonnet-5-5';
+const claimsAutoMove = (r: Record<string, unknown>): boolean => r.fallback_moved === true || (typeof r.fallback_path === 'string' && r.fallback_path.includes('>'));
+const CLAUDE_NOT_SENT = new Set(['cap_reached', 'cap_unavailable', 'unavailable', 'no_time']);
+const MOVABLE_2XX = new Set(['provider_malformed_response', 'invalid_shape', 'over_character_ceiling', 'missing_model_version']);
+const http2xx = (status: unknown): boolean => typeof status === 'number' && Number.isInteger(status) && status >= 200 && status < 300;
+export function isAutoMovableFailure(reason: unknown, status: unknown): boolean {
+  if (reason === 'provider_http_4xx') return status === 408 || status === 429;
+  if (reason === 'provider_http_5xx') return typeof status === 'number' && Number.isInteger(status) && status >= 500 && status < 600;
+  if (reason === 'provider_timeout' || reason === 'provider_transport') return status === null || http2xx(status);
+  return typeof reason === 'string' && MOVABLE_2XX.has(reason) && http2xx(status);
+}
+export function autoRecoveryRoute(r: Record<string, unknown>): 'claude' | 'other_gemini' | null {
+  const selected = String(r.configured_model);
+  const observed = String(r.observed_model);
+  if (r.fallback_mode !== 'auto' || r.fallback_moved !== true || r.fallback_override !== 'none'
+    || r.status !== 200 || r.outcome !== 'success' || r.reason !== 'none' || r.source !== 'fresh'
+    || approvedCoachingProvider(selected) !== 'google_gemini'
+    || !isAutoMovableFailure(r.attempt_1_reason, r.attempt_1_status)) return null;
+  const two = r.provider_attempts === 2 && r.retry_count === 1
+    && r.attempt_2_reason === 'none' && r.attempt_2_status === 200
+    && r.attempt_3_reason == null && r.attempt_3_status == null;
+  if (r.fallback_path === 'selected_gemini>claude')
+    return two && r.fallback_claude === 'reserved' && r.provider === 'anthropic_claude'
+      && observed === AUTO_CLAUDE_MODEL ? 'claude' : null;
+  // The provider registry selects the incumbent if the original selected model differs, otherwise a distinct
+  // readiness-approved alternate. The receipt must still identify a different approved Gemini as the answer.
+  const alternate = r.provider === 'google_gemini' && approvedCoachingProvider(observed) === 'google_gemini'
+    && (selected !== coachingContract.model ? observed === coachingContract.model
+      : observed !== selected && !(observed.startsWith(selected) && /^-\d{3}$/.test(observed.slice(selected.length))));
+  if (!alternate) return null;
+  if (r.fallback_path === 'selected_gemini>other_gemini')
+    return two && CLAUDE_NOT_SENT.has(String(r.fallback_claude)) ? 'other_gemini' : null;
+  if (r.fallback_path === 'selected_gemini>claude>other_gemini')
+    return r.fallback_claude === 'reserved' && r.provider_attempts === 3 && r.retry_count === 2
+      && isAutoMovableFailure(r.attempt_2_reason, r.attempt_2_status)
+      && r.attempt_3_reason === 'none' && r.attempt_3_status === 200 ? 'other_gemini' : null;
+  return null;
+}
+function provenAutoRecovery(take: RwtCoachingTakeEvidence, releaseSha: string): 'claude' | 'other_gemini' | null {
   const proof = take.promptGenerationReceipt;
-  if (!proof || take.source !== 'fresh') return false;
+  if (!proof || take.source !== 'fresh') return null;
   const r = proof.response;
   const q = proof.request;
-  const eligibleFailure = r.attempt_1_reason === 'provider_timeout'
-    || (r.attempt_1_reason === 'provider_http_4xx' && r.attempt_1_status === 429)
-    || (r.attempt_1_reason === 'provider_http_5xx' && r.attempt_1_status === 503);
-  return r.fallback_mode === 'auto' && r.fallback_path === 'selected_gemini>claude' && r.fallback_moved === true
-    && r.fallback_claude === 'reserved' && ['none', 'set', 'not_set'].includes(String(r.fallback_override))
-    && eligibleFailure && r.attempt_2_reason === 'none' && r.attempt_2_status === 200
-    && r.status === 200 && r.outcome === 'success' && r.reason === 'none' && r.source === 'fresh'
-    && approvedCoachingProvider(String(r.configured_model)) === 'google_gemini' && r.configured_model === take.configuredModel
-    && r.provider === 'anthropic_claude' && APPROVED_CLAUDE_MODELS.includes(String(r.observed_model))
-    && r.provider_attempts === 2 && r.retry_count === 1 && take.providerAttempts === 2 && take.retryCount === 1
+  const route = autoRecoveryRoute(r);
+  const bound = r.configured_model === take.configuredModel
+    && r.provider_attempts === take.providerAttempts && r.retry_count === take.retryCount
     && q.sessionId === take.sessionId && q.product === take.product
     && q.requestId === take.diagnosticRequestId && q.attemptId === take.diagnosticAttemptId
     && q.clientAttempt === take.diagnosticClientAttempt
     && r.request_id === q.requestId && r.attempt_id === q.attemptId && r.client_attempt === q.clientAttempt
     && q.clientReleaseId === releaseSha && r.client_release_id === releaseSha
     && r.session_binding_sha256 === coachingSessionBindingSha256(take.userId, take.sessionId)
-    && take.authorityReceipt.provider === 'anthropic_claude' && take.authorityReceipt.model === r.observed_model;
+    && take.authorityReceipt.provider === r.provider && take.authorityReceipt.model === r.observed_model;
+  return bound ? route : null;
+}
+/** #2173 specifically requires the second hop to be Claude; alternate Gemini never counts as that evidence. */
+export function provenAutoFallback(take: RwtCoachingTakeEvidence, releaseSha: string): boolean {
+  return provenAutoRecovery(take, releaseSha) === 'claude';
 }
 
 function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: string): void {
@@ -689,10 +726,11 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
 
   const receipt = take.authorityReceipt;
   const computedSuggestionSha256 = canonicalSuggestionSha256(receipt.ai_suggestions);
+  const autoRoute = provenAutoRecovery(take, releaseSha);
   if (receipt.session_id !== take.sessionId || receipt.user_id !== take.userId
-    || receipt.provider !== (provenAutoFallback(take, releaseSha) ? 'anthropic_claude' : approvedCoachingProvider(take.configuredModel))
+    || receipt.provider !== (autoRoute === 'claude' ? 'anthropic_claude' : autoRoute === 'other_gemini' ? 'google_gemini' : approvedCoachingProvider(take.configuredModel))
     // A receipt that claims an Auto move must prove all of it, even when the configured model alone would pass (a pin).
-    || (take.promptGenerationReceipt?.response.fallback_moved === true && !provenAutoFallback(take, releaseSha))
+    || (take.promptGenerationReceipt && claimsAutoMove(take.promptGenerationReceipt.response) && autoRoute === null)
     || receipt.provider_request_made !== true
     || !MODEL_ID.test(receipt.model) || !SHA64.test(receipt.receipt_suggestion_sha256)
     || !SHA64.test(receipt.current_suggestion_sha256)

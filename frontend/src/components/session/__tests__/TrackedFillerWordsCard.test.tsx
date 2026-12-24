@@ -1,7 +1,12 @@
 import { render, screen, fireEvent, within } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi } from 'vitest';
 import { TrackedFillerWordsCard } from '../TrackedFillerWordsCard';
-import { FILLER_WORD_KEYS } from '@/config';
+
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 const CUSTOM_WORD = 'antigravity';
 // The manager reads the whole hook, so the double is the whole contract: one saved custom word.
@@ -23,10 +28,17 @@ vi.mock('@/hooks/useUserFillerWords', () => ({
 
 // G16 D3 — the filler-word control is its own rail card with an ink `Edit` link (it left the transcript header).
 describe('TrackedFillerWordsCard (G16 D3)', () => {
-    it('states how many words are tracked, from the real list rather than a hard-coded number', () => {
+    // PO/Sam 2026-12-24: exactly four words are counted as fillers. The card used to say "Tracking 14 filler words".
+    it('CASUALTY: names exactly the four counted words, and never a bigger number', () => {
         render(<TrackedFillerWordsCard />);
-        expect(screen.getByTestId('tracked-filler-words-count'))
-            .toHaveTextContent(`Tracking ${Object.values(FILLER_WORD_KEYS).length + 1} filler words`);
+        const line = screen.getByTestId('tracked-filler-words-count');
+        expect(line).toHaveTextContent(/^Counting um, uh, ah, you know$/);
+        expect(line.textContent ?? '').not.toMatch(/\d|like|basically|actually/i);
+    });
+
+    it('says the person’s own words are counted separately, not as fillers', () => {
+        render(<TrackedFillerWordsCard />);
+        expect(screen.getByTestId('tracked-own-words')).toHaveTextContent('Your 1 own word is counted separately');
     });
 
     it('CASUALTY: the Edit control is an underlined INK link, never the yellow action colour', () => {

@@ -417,7 +417,7 @@ test.describe('#1474 G10 — the saved review, rendered, at 1280×800', () => {
 // Natural growth is accepted: section identity and order are stable, and the C/D row may move with the review's height.
 // What replaced the strict all-four-tops oracle (its expected-failure tracker was retired after the mapping review):
 //   1. USEFUL COACHING AT EYE LEVEL — at the TOP OF THE PAGE (the spec scrolls there; that observation is not proof of the
-//      page's own automatic placement), the actual prescription ("Try this next run") is fully visible above any fixed
+//      page's own automatic placement), the actual prescription ("What to improve") is fully visible above any fixed
 //      bar; in pending and terminal states the truthful headline is. A card header sliver does not count. The exact
 //      maximum coaching text, message and saved evidence are asserted to have rendered BEFORE anything is measured.
 //   2. THE REPEAT/RETRY ACTION — Open Mic "Practice again", Focus "Retry this set" — is FULLY unobscured once brought into
@@ -518,7 +518,7 @@ async function measureViewport(page: Page, product: Product, state: GammaState, 
     let coaching: ViewportResult['coaching'] = null;
     if (await coachingLocator.count()) {
         const c = await clearance(coachingLocator.first());
-        coaching = { which: state === 'full' || state === 'partial' ? 'Try this next run' : 'review headline', top: c.top, bottom: c.bottom,
+        coaching = { which: state === 'full' || state === 'partial' ? 'What to improve' : 'review headline', top: c.top, bottom: c.bottom,
             usableBottom: c.usableBottom, fullyVisible: c.fullyUnobscured };
     }
     const action = product === 'open_mic' ? page.getByTestId('verdict-practice-again') : page.getByRole('button', { name: /Retry this set/ });

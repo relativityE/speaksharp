@@ -1492,6 +1492,84 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await finish();
                 });
 
+                it('a number really repeated ("7, 7, 7, 7") is kept when two decodes of its audio agree', async () => {
+                    await begin(0);
+                    scripted(['after that we will', 'read the code 7, 7, 7, 7', 'read the code 7, 7, 7, 7, 7.', 'marker text', 'before anyone else uses it'], () => 0);
+                    const a = gapped(); const b = batch(); const c = batch(); const d = batch();
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                    // One decode alone proves nothing: the words are held for the second, not dropped or shown.
+                    expect(updates().filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will']);
+                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
+                    frame?.(d); await vi.advanceTimersByTimeAsync(1000);
+                    const finals = updates().filter((u) => u.final).map((u) => u.final);
+                    expect(finals).toEqual(['after that we will', 'read the code 7, 7, 7, 7, 7.', 'before anyone else uses it']);
+                    await finish();
+                });
+
+                describe('quiet speech that ends in a repeated number, then a pause', () => {
+                    // Loud enough to be held for a second decode (0.03), quiet enough that the pause after it averages under the pause gate.
+                    const quiet = () => new Float32Array(batch().length).fill(0.035);
+                    const pause = () => new Float32Array(2 * SR);
+                    const quietTake = async (texts: string[]) => {
+                        await begin(0);
+                        scripted(texts, () => 0);
+                        (privateWhisper as unknown as { pauseDetector: { isMeaningfullySilent(): boolean } }).pauseDetector.isMeaningfullySilent = () => true;
+                        frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                        frame?.(quiet()); await vi.advanceTimersByTimeAsync(1000);
+                    };
+                    const shown = () => updates().filter((u) => u.final).map((u) => u.final);
+
+                    it('CASUALTY: the words are still shown live, not lost in the pause', async () => {
+                        await quietTake(['after that we will', 'read the code 7, 7, 7, 7', 'read the code 7, 7, 7, 7', 'marker text']);
+                        expect(shown()).toEqual(['after that we will']); // held for its second decode
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will', 'read the code 7, 7, 7, 7']);
+                        await finish();
+                    });
+
+                    it.each([['comes back empty', ''], ['hears only a noise tag', '[BLANK_AUDIO]']])('a second decode that %s confirms no number: only the words before it are shown, once', async (_name, second) => {
+                        await quietTake(['after that we will', 'read the code 7, 7, 7, 7', second, 'marker text']);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will', 'read the code']);
+                        await finish();
+                    });
+
+                    it('CONTROL: with no words before the numbers, an empty second decode shows nothing', async () => {
+                        await quietTake(['after that we will', '7, 7, 7, 7', '', 'marker text']);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will']);
+                        await finish();
+                    });
+
+                    it('CONTROL: two decodes that differ are still a decoder loop, so no number is shown', async () => {
+                        await quietTake(['after that we will', 'pilot the board with 1,2,3,3,3,3,3', 'pilot the board with one 2,3,3,3,3,3', 'marker text']);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will', 'pilot the board with one']);
+                        await finish();
+                    });
+
+                    it('CONTROL: a pause with nothing held is still never decoded', async () => {
+                        await quietTake(['after that we will', 'before anyone else uses it', 'marker text']);
+                        const before = audioCalls().length;
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(audioCalls().length).toBe(before);
+                        await finish();
+                    });
+                });
+
+                it('a spoken list of different numbers is emitted at once, with no second decode', async () => {
+                    await begin(0);
+                    scripted(['after that we will', 'hire in groups of 10, 20, 30.', 'marker text'], () => 0);
+                    const a = gapped(); const b = batch();
+                    frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                    expect(updates().filter((u) => u.final).map((u) => u.final)).toEqual(['after that we will', 'hire in groups of 10, 20, 30.']);
+                    await finish();
+                });
+
                 it('control: a carry-led silence hallucination ("Thank you.") is still dropped, not decoded again', async () => {
                     await begin(0);
                     scripted(['after that we will', 'Thank you.', 'before anyone else uses it'], () => 0);
@@ -2015,16 +2093,16 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const audio = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES + 500).fill(0.25);
         engine.utteranceAudioChunks = [audio];
         engine.utteranceSampleCount = audio.length;
-        mocks.transcribe.mockResolvedValueOnce(Result.ok('*Spits* The puppy, like, chewed up the new shoes. 1.2.'));
+        mocks.transcribe.mockResolvedValueOnce(Result.ok('*Spits* The puppy, like, chewed up the new shoes. 7, 7, 7, 7.'));
 
         await engine.commitWholeUtteranceTranscript();
 
-        expect(engine.wholeUtteranceTranscript).toBe('The puppy, like, chewed up the new shoes.');
-        expect(await engine.getTranscript()).toBe('The puppy, like, chewed up the new shoes.');
+        expect(engine.wholeUtteranceTranscript).toBe('The puppy, like, chewed up the new shoes. 7, 7, 7, 7.');
+        expect(await engine.getTranscript()).toBe('The puppy, like, chewed up the new shoes. 7, 7, 7, 7.');
         // The whole-utterance stop decode is AUTHORITATIVE: it must carry replacesRollingTranscript
         // so downstream merges REPLACE (not append onto) the garbled streaming preview (#87/#88 guard).
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { final: 'The puppy, like, chewed up the new shoes.', replacesRollingTranscript: true },
+            transcript: { final: 'The puppy, like, chewed up the new shoes. 7, 7, 7, 7.', replacesRollingTranscript: true },
         });
     });
 
@@ -2154,11 +2232,57 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await privateWhisper.stop();
     });
 
-    it('REGRESSION: prefers a clean visible provisional over a first-final candidate with numeric junk', async () => {
+    it('spoken numbers at the end of the take are saved, not treated as decoder junk', async () => {
+        await privateWhisper.init();
+        const engine = privateWhisper as unknown as {
+            currentTranscript: string;
+            utteranceAudioChunks: Float32Array[];
+            utteranceSampleCount: number;
+            wholeUtteranceTranscript: string | null;
+            commitWholeUtteranceTranscript: () => Promise<void>;
+            getTranscript: () => Promise<string>;
+        };
+        engine.currentTranscript = 'The budget is';
+        const audio = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES + 500).fill(0.25);
+        engine.utteranceAudioChunks = [audio];
+        engine.utteranceSampleCount = audio.length;
+        mocks.transcribe.mockResolvedValueOnce(Result.ok('The budget is 500.'));
+
+        await engine.commitWholeUtteranceTranscript();
+
+        expect(engine.wholeUtteranceTranscript).toBe('The budget is 500.');
+        expect(await engine.getTranscript()).toBe('The budget is 500.');
+    });
+
+    it('a forced final that ends in a spoken list of numbers is kept, not dropped with its words', async () => {
+        await privateWhisper.init();
+        const engine = privateWhisper as unknown as {
+            status: string;
+            currentTranscript: string;
+            audioChunks: Float32Array[];
+            bufferedSampleCount: number;
+            hasDetectedSpeech: boolean;
+            processAudio: (options?: { force?: boolean }) => Promise<void>;
+        };
+        const tailAudio = new Float32Array(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES + 200).fill(0.5);
+        engine.status = 'transcribing';
+        engine.currentTranscript = 'We will hire people in groups of';
+        engine.audioChunks = [tailAudio];
+        engine.bufferedSampleCount = tailAudio.length;
+        engine.hasDetectedSpeech = true;
+        mocks.transcribe.mockResolvedValueOnce(Result.ok('10, 20, 30.'));
+
+        await engine.processAudio({ force: true });
+
+        expect(engine.currentTranscript).toBe('We will hire people in groups of 10, 20, 30.');
+    });
+
+    it('REGRESSION: a first final that loops into one number leaves the clean preview up and is decoded again', async () => {
         vi.useFakeTimers();
         mocks.transcribe
             .mockResolvedValueOnce(Result.ok('Basically, a dash of peppers foil.'))
-            .mockResolvedValueOnce(Result.ok('Basically, a dash of peppers, oil, beef stew. 1.2, 1.5.'));
+            .mockResolvedValueOnce(Result.ok('Basically, a dash of peppers, oil, beef stew. 1,2,3,3,3,3,3'))
+            .mockResolvedValueOnce(Result.ok('Basically, a dash of peppers, oil, beef stew.'));
         await privateWhisper.init();
 
         let frameCallback: ((frame: Float32Array) => void) | undefined;
@@ -2184,7 +2308,14 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { final: 'Basically, a dash of peppers foil.' },
+            transcript: { partial: 'Basically, a dash of peppers foil.' },
+        });
+
+        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+
+        expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
+            transcript: { final: 'Basically, a dash of peppers, oil, beef stew.' },
         });
 
         await privateWhisper.stop();

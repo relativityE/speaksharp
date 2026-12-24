@@ -97,6 +97,12 @@ import { installSttEvidenceCollector } from '@/services/transcription/sttEvidenc
 import { installSttIdentityAccessor } from '@/services/transcription/sttIdentity';
 import { evaluateRuntimeCandidateTakeGate } from '@/services/transcription/runtimeCandidateTakeGate';
 import { accessRefusalCopy, accessRefusalFor, noteAccessRefused, refusedTakeStatus, usageRefusalReason } from '@/services/accessRefusal';
+import { FOCUS_START_COPY, focusStartBlock } from '@/services/objective/meaning/meaningReadiness';
+import { CaptureWithheldError } from '@/services/transcription/captureWithheld';
+import { focusChoiceChanged } from '@/services/practiceProductSelection';
+
+/** Why a Focus Points start was dropped, for the log only: the person chose something else, so nothing is shown. */
+const FOCUS_CHOICE_CHANGED = 'FOCUS_CHOICE_CHANGED';
 
 declare global {
     interface Window {
@@ -1303,6 +1309,34 @@ export class SpeechRuntimeController {
         const kept = this.keptAcrossPages;
         this.keptAcrossPages = null;
         if (kept && this.isUnusedReadyEngine(kept)) this.reset('identity_change');
+    }
+
+    /**
+     * PO 2026-12-24 — the meaning model was lost, or the product changed, between the press and the capture. Nothing was recorded, so this ends as a
+     * refused Start, not a failed one: the microphone and engine are closed first (the caller releases the account lease on that
+     * proof), the last take's review stays, and the page is at rest with the reason shown.
+     */
+    private async settleWithheldCapture(
+        refusal: CaptureWithheldError, service: TranscriptionService, intent: { token: string; settlement?: IntentSettlement }, token: LifecycleToken,
+    ): Promise<void> {
+        logger.warn('[controller] startRecording stopped before capture: the meaning model was lost or the product was changed');
+        this.setEngineReady(false);
+        this.detachService(service);
+        try {
+            await service.destroy();
+        } catch (destroyError: unknown) {
+            logger.warn({ code: destroyError instanceof Error ? destroyError.name : 'unknown' }, '[controller] closing the withheld take\'s service failed');
+        }
+        // A reset or a newer Start took over while it closed: that one owns the page, the lock and the status.
+        if (token.cancelled || token.version !== this.lifecycleVersion || !isCurrentIntent(intent.token)) return;
+        this.pendingInitialSaveContext = null;
+        // Settled before READY, which would otherwise resume this intent. Resolved, not rejected: the caller reads the state.
+        intent.settlement?.resolve();
+        retireRecordingIntent('superseded', intent.token);
+        await this.transition('READY', refusal, token);
+        // Someone who chose something else sees no error; releasing the lock applies the choice the menu had deferred.
+        if (refusal.message !== FOCUS_CHOICE_CHANGED) useSessionStore.getState().setSTTStatus({ type: 'error', message: refusal.message });
+        this.releaseRefusedStartLock();
     }
 
     /** #1258 — a previous take's service would not terminate: refuse rather than run this take on it. */
@@ -4743,6 +4777,15 @@ export class SpeechRuntimeController {
             refuseStart(accessRefusalCopy(refusedAccess.reason).message);
             return;
         }
+        // PO 2026-12-24: no Focus Points take starts until both models are ready. The page holds Start; this is the gate, and
+        // it also covers a held Start that resumes after the speech download when the meaning model was lost meanwhile.
+        const focusBrief = useSessionStore.getState().activeObjectiveBrief;
+        const focusBlock = focusStartBlock(Boolean(focusBrief));
+        if (focusBlock !== null) {
+            logger.warn({ focusBlock }, '[controller] startRecording blocked: the Focus Points meaning model is not ready');
+            refuseStart(FOCUS_START_COPY[focusBlock].reason);
+            return;
+        }
         if (this.pendingAttributionRetry || this.pendingFullSaveRetry || this.pendingDiscardSettlement || this.recordingStartedUnresolved
             || this.leftTakeSaveOutstanding()) {
             logger.warn({ pendingSession: (this.pendingFullSaveRetry ?? this.pendingAttributionRetry ?? this.pendingDiscardSettlement)?.sessionId ?? null, kind: this.pendingResolutionKind(), unresolved: this.recordingStartedUnresolved, leftTakeSaving: this.leftTakeSaveOutstanding() }, '[controller] startRecording blocked: prior recording unresolved (#1033)');
@@ -5205,7 +5248,19 @@ export class SpeechRuntimeController {
                 // J3.b: only a Focus Points take with points runs the overlap marker pass. Same rule as the take's
                 // locked product at RECORDING (`setReviewedTakeProduct`), read from the same brief at this Start.
                 const focusDetection = (useSessionStore.getState().activeObjectiveBrief?.points?.length ?? 0) > 0;
-                await service.startTranscription(policy, userWords, { focusDetection });
+                // During the waits above (engine, sign-in, attestation) and the microphone prompt the meaning model can be lost, or
+                // the person can choose Open Mic or other points, which the menu defers. The service asks again where the capture
+                // really begins, so this start stands only for the points it was pressed for.
+                service.setCaptureGuard?.(!focusBrief ? null : () => {
+                    if (focusChoiceChanged(focusBrief)) return FOCUS_CHOICE_CHANGED;
+                    const block = focusStartBlock(true);
+                    return block && FOCUS_START_COPY[block].reason;
+                });
+                try {
+                    await service.startTranscription(policy, userWords, { focusDetection });
+                } finally {
+                    service.setCaptureGuard?.(null);
+                }
                 // #1431 — `startTranscription` is a real suspension point. A hard reset can advance
                 // the lifecycle, detach/destroy this service, and establish a successor recording
                 // while this await is unresolved. Reject the obsolete continuation before it binds
@@ -5470,6 +5525,10 @@ export class SpeechRuntimeController {
                 }
             } catch (err: unknown) {
                 this.isEmissionsSafe = false;
+                if (err instanceof CaptureWithheldError) {
+                    await this.settleWithheldCapture(err, service, intent, _token);
+                    return;
+                }
                 // #1415 — PREPARATION IS NOT FAILURE.
                 //
                 // `executeStrategy` refuses to start from any state but READY and throws

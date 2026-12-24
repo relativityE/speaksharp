@@ -8,6 +8,8 @@ interface ProgressIndicatorProps {
     label: string;
     unit?: string;
     inverse?: boolean; // For metrics where lower is better (e.g., filler words)
+    decimals?: number;
+    neutral?: boolean; // For metrics with a target range (pace, pauses): the change is shown without a good/bad colour
 }
 
 export const ProgressIndicator: React.FC<ProgressIndicatorProps> = ({
@@ -16,13 +18,15 @@ export const ProgressIndicator: React.FC<ProgressIndicatorProps> = ({
     label,
     unit = '',
     inverse = false,
+    neutral = false,
+    decimals,
 }) => {
     const delta = value - previousValue;
     const percentChange = previousValue !== 0 ? (delta / previousValue) * 100 : 0;
 
     // Determine if this is an improvement
-    const isImprovement = inverse ? delta < 0 : delta > 0;
-    const isRegression = inverse ? delta > 0 : delta < 0;
+    const isImprovement = !neutral && (inverse ? delta < 0 : delta > 0);
+    const isRegression = !neutral && (inverse ? delta > 0 : delta < 0);
 
     const Icon = delta > 0 ? ArrowUp : delta < 0 ? ArrowDown : Minus;
     const colorClass = isImprovement
@@ -35,7 +39,7 @@ export const ProgressIndicator: React.FC<ProgressIndicatorProps> = ({
         <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{label}:</span>
             <span className="text-lg font-bold">
-                {value}
+                {decimals === undefined ? value : value.toFixed(decimals)}
                 {unit}
             </span>
             <div className={cn('flex items-center gap-1 text-sm', colorClass)} data-testid="improvement-indicator">

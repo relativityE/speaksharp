@@ -171,8 +171,9 @@ export function paceGoalForCue(cue: NextActionSignal): (typeof PACE_PRACTICE)[ke
  */
 export function buildTakeaways(
     current: ProgressEvaluation,
-    previous: ProgressEvaluation | null,
-    opts: { meaningfulPoints?: number; cue?: NextActionSignal } = {},
+    /** Not read since 2026-12-24; kept so the stored-progress writer and loader stay unchanged. */
+    _previous: ProgressEvaluation | null,
+    opts: { cue?: NextActionSignal } = {},
 ): Takeaways {
     // ── Action selection (PROVISIONAL clarity_v1 policy). Action copy is aligned to the target it
     //    carries, so the words and the structured target can never disagree. ──
@@ -191,21 +192,9 @@ export function buildTakeaways(
     // ── Observation: a genuine positive when one exists, otherwise a NEUTRAL MEASURED fact. The fallback
     //    must never be participation/completion-based — §7c "completion is not performance". ──
     let whatWorked: string;
-    // #1254 (Sam 6243870280): "Clearer than your previous comparable session" — the comparison is the previous ELIGIBLE,
-    // same-cohort evaluation, which need not be the last recording (an intervening ineligible take is skipped), so the
-    // copy names exactly that. It is a COMPARISON claim, so it must clear the SAME two gates the
-    // direction statement does: the previous session must be eligible and in the SAME cohort, and the
-    // gain must reach the meaningful-movement threshold (§6). A sub-threshold or cross-cohort tick is not
-    // a claimable improvement — otherwise takeaways and direction could disagree.
-    const improvedVsPrevious =
-        previous != null && previous.eligible
-        && previous.clarityRaw != null && current.clarityRaw != null
-        && previous.cohortKey === current.cohortKey
-        && (current.clarityRaw - previous.clarityRaw) >= (opts.meaningfulPoints ?? MEANINGFUL_MOVEMENT_POINTS);
-
-    if (improvedVsPrevious) {
-        whatWorked = 'Clearer than your previous comparable session';
-    } else if (current.wpm !== null && current.wpm >= PACE_MIN_WPM && current.wpm <= PACE_MAX_WPM) {
+    // PO/Sam 2026-12-24: never the older clear-delivery comparison ("Clearer than your previous…"). Session improvement is the
+    // app's one comparison, so this observation is a fact about this take alone.
+    if (current.wpm !== null && current.wpm >= PACE_MIN_WPM && current.wpm <= PACE_MAX_WPM) {
         whatWorked = 'Pace stayed in range';
     } else {
         // No valid positive: a neutral MEASURED observation — a fact about this session's delivery, not

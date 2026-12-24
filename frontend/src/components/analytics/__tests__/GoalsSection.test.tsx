@@ -74,6 +74,18 @@ describe('GoalsSection (#1472 availability)', () => {
             expect(screen.getByTestId('goals-section').textContent).not.toMatch(/newest take vs|previous comparable take/);
         });
 
+        it('#49: the bar is full exactly at the goal, with no unexplained marker', () => {
+            for (const [count, width] of [[2, '40%'], [5, '100%'], [6, '100%']] as const) {
+                complete(count);
+                const { unmount } = render(<GoalsSection improvement={{ status: 'baseline' }} />);
+                expect(screen.getByTestId('goal-actual-fill')).toHaveStyle({ width });
+                // `bg-success` is not one of the app's colours, so a met goal used to draw an invisible bar.
+                expect(screen.getByTestId('goal-actual-fill')).toHaveClass(width === '100%' ? 'bg-state-success' : 'bg-primary');
+                expect(screen.queryByTestId('goal-tick')).toBeNull();
+                unmount();
+            }
+        });
+
         it('NEGATIVE CONTROL: no Clear delivery goal, bar or praise, even with a stored clarity goal and an 88% average', () => {
             complete(2);
             render(<GoalsSection improvement={{ status: 'baseline' }} />);
@@ -88,7 +100,7 @@ describe('GoalsSection (#1472 availability)', () => {
             complete(0);
             const { rerender } = render(<GoalsSection improvement={{ status: 'baseline' }} />);
             expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('—');
-            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Baseline set. Record another comparable take to see a change.');
+            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Baseline established. Record another comparable take to see a change.');
             rerender(<GoalsSection improvement={{ status: 'unavailable' }} />);
             expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Needs two comparable saved takes with pace, pauses and fillers measured.');
             rerender(<GoalsSection />);

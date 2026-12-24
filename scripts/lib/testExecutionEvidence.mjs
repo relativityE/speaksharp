@@ -145,6 +145,7 @@ const deployedCoachingAlignedReaderSha256 = Object.freeze([
   'd905822a1ef8865887886b12ebf3b8a5c53f05b4ac3571590935dfbe93640457', // #38 + #40: counted filler rate and one shown next step; the earlier reviewed reader stays listed
   '15a3951e1a5956eeb10d43334d72eb1304b94ba0ca3f633f3187b9cd1b6843e3', // Focus points judged on this device; both earlier reviewed readers stay listed
   '60178d7c9f26d5fa5319f01ed4870c71e298d60aeec5cfaacd5cac400afbab3b', // #38: only the released three-signal prompt binds a live take; earlier reviewed readers stay listed
+  'ccab36399d645027012a111e4175f07c01db9bd8765f48885f68f0e2237b866a', // #2173: Auto recovery reaches Claude or the other Gemini; only a Claude answer proves the paid hop
 ]);
 const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',

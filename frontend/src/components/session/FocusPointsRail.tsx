@@ -113,6 +113,17 @@ const LEGEND: ReadonlyArray<{ kind: MarkerKind; label: string }> = [
     { kind: 'missed', label: 'Not detected (after you stop)' },
 ];
 
+/**
+ * PO 2026-12-24 (#47): after Stop nothing is "not heard yet". The key names only the final states shown: the three
+ * meaning results, and "Meaning unverified" when a point has no meaning result.
+ */
+const finalLegend = (semantic: boolean, anyUnverified: boolean): ReadonlyArray<{ kind: MarkerKind; label: string }> => [
+    ...(semantic ? [
+        { kind: 'covered', label: 'Detected' }, { kind: 'partial', label: 'Partly detected' }, { kind: 'missed', label: 'Not detected' },
+    ] as const : []),
+    ...(anyUnverified ? [{ kind: 'pending', label: 'Meaning unverified' }] as const : []),
+];
+
 export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
     rows,
     sessionState,
@@ -180,7 +191,7 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
             {/* The key explains result colours; it is omitted while checking or when no check is possible. */}
             {!checking && !unavailable && (
             <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5" data-testid="focus-points-legend" aria-label="What the colours mean">
-                {(semantic ? LEGEND : LEGEND.filter((item) => item.kind === 'pending')).map((item) => (
+                {(isAfter ? finalLegend(semantic, anyUnverified) : semantic ? LEGEND : LEGEND.filter((item) => item.kind === 'pending')).map((item) => (
                     <li key={item.kind} className="flex items-center gap-1.5 text-[12px] font-semibold text-neutral-secondary" data-state={item.kind}>
                         <Marker kind={item.kind} index={-1} />
                         <span>{item.label}</span>
@@ -246,12 +257,9 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
                                     "Not detected" (a paraphrase may have covered it) — never a "Missed"
                                     accusation — and the feedback is an ACTION for the retry, not a made-up cause. */}
                                 {isMissed && (
-                                    <p className="mt-0.5 text-[12px] font-bold text-state-error" data-testid={`focus-point-${i}-status`}>Not detected</p>
-                                )}
-                                {isMissed && (
-                                    <p className="mt-1 text-[13px] leading-snug text-state-error" data-testid={`focus-point-${i}-not-detected`}>
-                                        {/* G20: the paraphrase caveat is stated ONCE, below the list (focus-points-detection-note). */}
-                                        We couldn’t detect this point in the transcript.
+                                    <p className="mt-0.5 text-[12px] font-bold text-state-error" data-testid={`focus-point-${i}-status`}>
+                                        {/* PO 2026-12-24 (#48): said once per point. The paraphrase caveat is below the list (G20). */}
+                                        <span data-testid={`focus-point-${i}-not-detected`}>Not detected in the transcript</span>
                                     </p>
                                 )}
                             </div>

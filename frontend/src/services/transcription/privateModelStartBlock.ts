@@ -1,3 +1,4 @@
+import { PRIVATE_AVAILABILITY_UNKNOWN } from './privateAvailability';
 import type { TranscriptionMode } from './TranscriptionPolicy';
 
 /**
@@ -40,6 +41,11 @@ export const PRIVATE_MODEL_STATUSES_BLOCKING_START = ['loading', 'init-failed', 
 
 /** The one control that must never be disabled by model readiness, because pressing it is the fix. */
 export const PRIVATE_MODEL_STATUS_STARTED_BY_THE_USER = 'download-required';
+
+/** The speech model is not on this device (or that could not be confirmed): the press is what downloads it. */
+export function isPrivateModelCold(presentedStatus: string | null | undefined): boolean {
+    return presentedStatus === PRIVATE_MODEL_STATUS_STARTED_BY_THE_USER || presentedStatus === PRIVATE_AVAILABILITY_UNKNOWN;
+}
 
 export function isPrivateModelBlockingStart(
     effectiveMode: TranscriptionMode | null | undefined,

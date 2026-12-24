@@ -5,20 +5,22 @@
  * Renders NOTHING unless the flag is on. When on, opening Focus Points sets it up with no button:
  *   - a browser that loaded it before is made ready from the verified cache first (no network for model files);
  *   - otherwise (or on a cache miss) the pinned files are downloaded once, with truthful byte-level progress;
- *   - a failure says the points will be checked by keywords and offers a retry.
+ *   - a failure says Focus Points can't start without it and offers a retry.
  *
- * The model runs on this device, during the take and for the final check at Stop. While it is not ready the page says the
- * points are keyword-based, and Stop keeps the keyword verdict, which credits no point.
+ * The model runs on this device, during the take and for the final check at Stop. Start waits until it is ready (PO
+ * 2026-12-24, `meaningReadiness.ts`). If it is lost during a take, the page says the points are keyword-based, and Stop
+ * keeps the keyword verdict, which credits no point.
  */
 import React, { useEffect } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import { setUpMeaningDetection } from '@/services/objective/meaning/setUpMeaningDetection';
 import { useMeaningMatcherStatus } from '@/services/objective/meaning/useMeaningMatcherStatus';
-import { MEANING_MODEL_APPROX_MB } from '@/services/objective/meaning/meaningAssetPins';
+import { meaningProgressCopy } from '@/services/objective/meaning/meaningReadiness';
 
 export const MEANING_PREPARING_COPY = 'Preparing meaning-based detection…';
 export const MEANING_READY_COPY = 'Meaning-based detection is ready';
-export const MEANING_ABOUT_COPY = `Checks your points by meaning as you speak, on this device (about ${MEANING_MODEL_APPROX_MB} MB, downloaded once).`;
+/** No download size here (PO 2026-12-24): the bar shows how the download is going. */
+export const MEANING_ABOUT_COPY = 'Checks your points by meaning as you speak, on this device.';
 
 const FocusMeaningOptInControl: React.FC = () => {
     const status = useMeaningMatcherStatus();
@@ -43,7 +45,7 @@ const FocusMeaningOptInControl: React.FC = () => {
             {status.kind === 'downloading' && (
                 <div role="status" data-testid="focus-meaning-progress">
                     <p className="text-[13px] font-semibold text-neutral-body">
-                        {status.fromCache ? 'Loading meaning-based detection…' : 'Downloading meaning-based detection…'} {status.pct}%
+                        {meaningProgressCopy(status)}
                     </p>
                     <div
                         role="progressbar"
@@ -65,7 +67,7 @@ const FocusMeaningOptInControl: React.FC = () => {
             {status.kind === 'failed' && (
                 <div role="alert" data-testid="focus-meaning-failed">
                     <p className="text-[13px] font-semibold text-state-error">
-                        Meaning-based detection couldn&rsquo;t be set up. Your points will be checked by keywords.
+                        Meaning-based detection couldn&rsquo;t be set up. Focus Points can&rsquo;t start without it.
                     </p>
                     <button
                         type="button"

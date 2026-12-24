@@ -33,6 +33,10 @@ vi.mock('@/services/progress/openAttempt', () => ({
 }));
 vi.mock('@/lib/logger', () => ({ default: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() } }));
 import { ProgressPanel } from '../ProgressPanel';
+import { AfterTakeImprovement } from '../AfterTakeImprovement';
+import { sessionImprovementPercentLabel, sessionImprovementReason } from '@/services/progress/sessionImprovementCopy';
+
+type SessionImprovementResult = NonNullable<Parameters<typeof sessionImprovementReason>[0]>;
 
 const VIEW = {
     status: 'eligible', sessionId: 's1', comparison: 'previous', latestAttempt: null,
@@ -82,11 +86,38 @@ describe('Session improvement on the normal saved review', () => {
         expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
     });
 
+    // The after-recording screen and the saved session describe one result, so they must read the same (#51).
+    it('writes a drop with the same sign as the after-recording screen', async () => {
+        const measures = { filler: 80, pace: 80, pause: 80 };
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
+        const drop = { status: 'comparison', before: 80, after: 78.8, percent: -1.5, reference: measures, current: measures } as unknown as SessionImprovementResult;
+        loadSessionImprovement.mockResolvedValue(drop);
+        renderPanel(true);
+        expect(await screen.findByTestId('session-improvement-value')).toHaveTextContent('\u22121.5%');
+        expect(screen.getByTestId('session-improvement-value').textContent).toBe(sessionImprovementPercentLabel(drop));
+    });
+
+    it.each([
+        { status: 'baseline' }, { status: 'unavailable' }, { status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }] },
+    ])('gives the same reason as the after-recording screen when there is no percent: $status', async (improvement) => {
+        const result = improvement as unknown as SessionImprovementResult;
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
+        loadSessionImprovement.mockResolvedValue(result);
+        renderPanel(true);
+        await waitFor(() => expect(screen.getByTestId('session-improvement-reason').textContent).toBe(sessionImprovementReason(result)));
+        const savedReason = screen.getByTestId('session-improvement-reason').textContent;
+        expect(screen.queryByTestId('session-improvement-value')).toBeNull();
+        render(<QueryClientProvider client={new QueryClient()}><AfterTakeImprovement sessionId="s1" ownerId="user-1" /></QueryClientProvider>);
+        // The after-recording screen re-reads an unavailable take for a few seconds before it settles.
+        await waitFor(() => expect(screen.getByTestId('after-take-improvement-detail').textContent).toBe(savedReason), { timeout: 14_000 });
+        expect(screen.getByTestId('after-take-improvement-value')).toHaveTextContent('—');
+    }, 20_000);
+
     it('shows only separately measured trends when the three-signal comparison is unavailable', async () => {
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
         loadSessionImprovement.mockResolvedValue({ status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }, { metric: 'pause', before: 50, after: 60 }] });
         renderPanel(true);
-        expect(await screen.findByText('Overall three-signal delivery comparison unavailable.')).toBeInTheDocument();
+        expect(await screen.findByText('Not every signal was measured in these takes, so there is no overall comparison.')).toBeInTheDocument();
         const panel = screen.getByTestId('session-improvement');
         expect(panel).toHaveTextContent('Pace: 60.0 → 70.0');
         expect(panel).toHaveTextContent('Pauses: 50.0 → 60.0');
@@ -117,7 +148,7 @@ describe('Session improvement on the normal saved review', () => {
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'baseline' });
         loadSessionImprovement.mockResolvedValue({ status: 'baseline' });
         renderPanel(true);
-        expect(await screen.findByText('Baseline established')).toBeInTheDocument();
+        expect(await screen.findByText('Baseline established. Record another comparable take to see a change.')).toBeInTheDocument();
         expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('%');
     });
 
@@ -191,17 +222,10 @@ describe('#1047 U2 ProgressPanel', () => {
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();
     });
 
-    it('#1254: renders the loader\'s comparison takeaway naming the previous COMPARABLE session, never "last session"', async () => {
-        // The string is what loadSessionProgress produces for s2 vs its persisted previous comparable s0 when an ineligible
-        // s1 sits between them (loadSessionProgress.test.ts '#1254'); this asserts the panel renders it verbatim.
-        loadSessionProgress.mockResolvedValue({
-            ...VIEW,
-            takeaways: { ...VIEW.takeaways, whatWorked: 'Clearer than your previous comparable session' },
-        });
+    it('renders the loader\'s measured observation verbatim', async () => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, takeaways: { ...VIEW.takeaways, whatWorked: 'Pace stayed in range' } });
         renderPanel(true);
-        const worked = await screen.findByTestId('progress-what-worked');
-        expect(worked).toHaveTextContent('Clearer than your previous comparable session');
-        expect(worked).not.toHaveTextContent(/last session/i);
+        expect(await screen.findByTestId('progress-what-worked')).toHaveTextContent('Pace stayed in range');
     });
 
     it.each([
@@ -288,8 +312,7 @@ describe('#1047 U2 ProgressPanel', () => {
     it('shows exactly two eligible takeaways and the canonical action', async () => {
         loadSessionProgress.mockResolvedValue(VIEW);
         renderPanel();
-        expect(await screen.findByTestId('progress-direction')).toHaveTextContent('Clearer than your previous comparable session: 80% → 84%.');
-        expect(screen.getByTestId('progress-baseline-context')).toHaveTextContent('Clearer than your first comparable session: 80% → 90%.');
+        expect(await screen.findByTestId('progress-direction')).toHaveTextContent('You have an earlier comparable session for this recording setup.');
         expect(screen.getByTestId('progress-what-worked')).toHaveTextContent('Very few filler words');
         expect(screen.getByTestId('progress-practice-next')).toHaveTextContent('Cut filler words toward 3%');
         expect(screen.getByTestId('progress-accept')).toHaveTextContent('Practice this next');
@@ -297,16 +320,20 @@ describe('#1047 U2 ProgressPanel', () => {
         expect(loadSessionProgress).toHaveBeenCalledWith('s1', authUserId);
     });
 
-    it('renders an inspectable evidence disclosure: reference session, cohort, inputs, and units', async () => {
-        loadSessionProgress.mockResolvedValue(VIEW);
-        renderPanel();
-        const disclosure = await screen.findByTestId('progress-disclosure');
-        expect(disclosure).toBeTruthy();
-        // The validated reference session, the cohort/mode, and the raw inputs with their units are all present.
-        expect(screen.getByTestId('progress-disclosure-reference')).toHaveTextContent('previous comparable session (session s0)');
-        expect(screen.getByTestId('progress-disclosure-cohort')).toHaveTextContent('private|v2|base|clarity_v1');
-        expect(screen.getByTestId('progress-disclosure-inputs')).toHaveTextContent('this session 84 vs 80 clear-delivery points');
-        expect(screen.getByTestId('progress-disclosure-inputs')).toHaveTextContent('+4 clear-delivery points');
+    // PO/Sam 2026-12-24: Session improvement is the page's one comparison. The older clear-delivery movement is not shown beside it.
+    it.each([
+        [true, 'previous', 'You have an earlier comparable session for this recording setup.'],
+        [false, 'previous', 'You have an earlier comparable session for this recording setup.'],
+        [true, 'baseline', 'This is your first comparable session for this recording setup.'],
+        [true, 'restarted', 'Comparison restarted for this recording setup.'],
+    ] as const)('shows no legacy clear-delivery movement (review-owned %s, %s)', async (reviewOwned, comparison, line) => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison });
+        renderPanel(reviewOwned);
+        expect(await screen.findByTestId('progress-direction')).toHaveTextContent(line);
+        const panel = screen.getByTestId('progress-panel');
+        expect(panel).not.toHaveTextContent(/clearer than|clear-delivery points|80%|84%|90%/i);
+        expect(screen.queryByTestId('progress-baseline-context')).toBeNull();
+        expect(screen.queryByTestId('progress-disclosure')).toBeNull();
     });
 
     it('navigates only after server attempt and durable local handoff succeed', async () => {
@@ -441,7 +468,7 @@ describe('#1047 U2 ProgressPanel', () => {
     it('when the review owns the next action: metrics stay, the competing sentence and button do not', async () => {
         loadSessionProgress.mockResolvedValue(VIEW);
         renderPanel(true);
-        expect(await screen.findByTestId('progress-direction')).toHaveTextContent('Clearer than your previous comparable session');
+        expect(await screen.findByTestId('progress-direction')).toHaveTextContent('You have an earlier comparable session for this recording setup.');
         expect(screen.getByTestId('progress-what-worked')).toBeInTheDocument();
         expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();

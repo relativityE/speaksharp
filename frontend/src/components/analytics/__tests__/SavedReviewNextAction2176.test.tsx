@@ -102,8 +102,8 @@ function oneMeasurableActionFor(id: string, target: RegExp): string[] {
     const action = shown[0];
     if (action && action.getAttribute('data-next-action-session') !== id) why.push('the next action is not bound to the reopened take');
     if (action && !target.test(action.textContent ?? '')) why.push(`the next action does not name the measurable change (${action.textContent})`);
-    // The saved AI sentence may explain, never act: one "next run" heading on the card, and it is the saved action's.
-    const headings = screen.queryAllByRole('heading', { name: /next run/i });
+    // The saved AI sentence may explain, never act: one "What to improve" heading on the card, and it is the saved action's.
+    const headings = screen.queryAllByRole('heading', { name: 'What to improve' });
     if (headings.length !== 1 || (action && !action.contains(headings[0]))) why.push('the AI sentence is shown as a second next action');
     if (invoke.mock.calls.length !== 0) why.push('the coaching function was called on a reopen');
     return why;
@@ -146,7 +146,9 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
             render(<SavedPracticeLoopReview sessionId={id} />);
             await settle(id);
             expect(actions()).toHaveLength(0);
-            expect(screen.queryAllByRole('heading', { name: /next run/i })).toHaveLength(0);
+            expect(screen.queryAllByRole('heading', { name: 'What to improve' })).toHaveLength(1);
+            expect(screen.getByTestId('review-no-measured-step')).toBeInTheDocument();
+            expect(screen.queryByText(PAIR.what_to_try_next)).toBeNull();
         }
     });
 
@@ -184,7 +186,7 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
             await waitFor(() => expect(actions()).toHaveLength(1));
             expect(actions()[0]).toHaveAttribute('data-next-action-session', XO);
             expect(actions()[0]?.textContent ?? '').toMatch(/150 words per minute[\s\S]*This take: 172 words per minute/);
-            expect(screen.queryAllByRole('heading', { name: /next run/i })).toHaveLength(1);
+            expect(screen.queryAllByRole('heading', { name: 'What to improve' })).toHaveLength(1);
             expect(invoke).not.toHaveBeenCalled();
         });
 

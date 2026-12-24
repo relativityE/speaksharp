@@ -278,17 +278,16 @@ test.describe('#1047 U3 canonical cross-page truth', () => {
     await navigateToRoute(page, `/analytics/${SESSION_ID}`);
     await expect(page.getByTestId('progress-panel')).toBeVisible();
     await expect(page.getByTestId('progress-what-worked')).toHaveCount(1);
-    // #1254 (Sam 6243870280): the takeaway names what was actually compared — the previous COMPARABLE session.
-    await expect(page.getByTestId('progress-what-worked')).toContainText('Clearer than your previous comparable session');
-    await expect(page.getByTestId('progress-what-worked')).not.toContainText('last session');
+    // PO/Sam 2026-12-24: a measured fact about this take, never the older clear-delivery comparison.
+    await expect(page.getByTestId('progress-what-worked')).toContainText(/Pace stayed in range|At least \d+ filler words|Pace measured this session/);
     // #1258 G20 (PM 2026-09-25): the saved review at the top owns the ONE next action; Progress keeps its metrics
     // and drops its competing sentence and button. The linked repeat runs through the review's control.
     await expect(page.getByTestId('progress-practice-next')).toHaveCount(0);
     await expect(page.getByTestId('saved-review-practice')).toHaveCount(1);
-    // G18: the panel states the MOVE in the app's own clarity unit (`84% → 90%`), never a percent-of-previous.
-    await expect(page.getByTestId('progress-direction')).toHaveText(/Clearer than your previous comparable session: \d+% → \d+%\./);
-    await expect(page.getByTestId('progress-direction')).not.toHaveText(/7\.3%/);
-    await expect(page.getByTestId('progress-baseline-context')).toHaveText(/previous comparable session is also your first-session baseline/i);
+    // PO/Sam 2026-12-24: Session improvement is the page's one comparison; the older clear-delivery movement is not shown.
+    await expect(page.getByTestId('session-improvement')).toBeVisible();
+    await expect(page.getByTestId('progress-direction')).toHaveText('You have an earlier comparable session for this recording setup.');
+    await expect(page.getByTestId('progress-panel')).not.toContainText(/clearer than|clear-delivery points/i);
     await expect(page.getByTestId('progress-accept')).toHaveCount(0);
     await expect(page.getByText(/SpeakSharp Score/i)).toHaveCount(0);
     // #1306 Step 3: absence is correct HERE for a specific reason — this journey's session is seeded
@@ -319,11 +318,11 @@ test.describe('#1047 U3 canonical cross-page truth', () => {
     expect(pdfText).not.toContain('Today I presented the same saved session truth with clear evidence.');
     expect(pdfText).not.toContain('SpeakSharp Score');
     expect(pdfText).not.toContain('The saved-session evidence made the recommendation concrete.');
-    expect(pdfText).toContain('Close the next attempt with the requested decision and owner.');
-    expect(pdfText).toContain('Comparable Progress');
-    // G18: the export carries the same sentence as the panel, with the arrow transliterated for WinAnsi.
-    expect(pdfText).toMatch(/Clearer than your previous comparable session: \d+% -> \d+%\./);
-    expect(pdfText).not.toContain('7.3%');
+    // PO/Sam 2026-12-24: one saved action, and no second action or clear-delivery comparison from the older Progress page.
+    expect(pdfText.split('Your Next Action')).toHaveLength(2);
+    expect(pdfText).not.toContain('Close the next attempt with the requested decision and owner.');
+    expect(pdfText).not.toContain('Comparable Progress');
+    expect(pdfText).not.toMatch(/Clearer than your/);
     expect(forbiddenCloudRequests).toEqual([]);
   });
 });

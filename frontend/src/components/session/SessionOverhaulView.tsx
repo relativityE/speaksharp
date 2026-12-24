@@ -14,6 +14,10 @@ const LIVE_TOTALS: ReviewTotals = { kind: 'live' };
 export const SAVED_PACE_UNAVAILABLE_REASON = "Pace wasn't saved with this take, so it isn't shown.";
 /** The same, when none of a saved take's numbers can be read. */
 export const SAVED_NUMBERS_UNAVAILABLE_REASON = "This take's saved numbers aren't available, so they aren't shown.";
+/** 2026-12-24 (J3 row 11): why a Focus take shows "—" for its filler rate. No filler written down is not proof of none said. */
+export const FILLER_RATE_UNAVAILABLE_REASON = "Fillers couldn't be confirmed for this take, so no filler rate is shown.";
+/** A count with no saved length has no per-minute rate. */
+export const RATE_LENGTH_UNAVAILABLE_REASON = "This take has no saved length, so its pause and filler rates aren't shown.";
 import { useSessionStore } from '@/stores/useSessionStore';
 import { progressGateNotice } from '@/services/progress/progressStartGate';
 import { usePromptOfferDismissed } from '@/hooks/usePromptOfferDismissed';
@@ -21,9 +25,8 @@ import { useHeldTip } from '@/hooks/useHeldTip';
 import { ThisRunRail } from './ThisRunRail';
 import { OnDeviceCountsContext } from './onDeviceCounts';
 import { ThisRunCard } from './ThisRunCard';
+import { AfterTakeImprovement } from '@/components/progress/AfterTakeImprovement';
 import { getNextPrompt, getNextSample } from '@/services/practice/practiceOnramp';
-import { ClarityVsLastSessionCard } from './ClarityVsLastSessionCard';
-import type { ClarityMove } from '@/hooks/useClarityMove';
 import { TrackedFillerWordsCard } from './TrackedFillerWordsCard';
 import { SessionVerdict } from './SessionVerdict';
 import { ConfidencePostCard, ConfidencePreCard, ConfidenceYouSaid } from './ConfidenceCheck';
@@ -81,8 +84,6 @@ const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
  * flag is ON; the default SessionPage body is unchanged.
  *
  * Wiring reality (honest, per the PO decision 2026-08-08):
- *  - Progress (slot C) uses REAL session history; the `during` state appends the in-progress session so the
- *    percentage ticks live.
  *  - The live waveform is sampled from the app's scalar `micLevel` (the engine exposes no spectrum).
  *  - Transcript highlights reuse the app's own filler tokenizer.
  *  - **after** is TRANSCRIPT-ONLY (the app retains no audio): the review shows a static captured amplitude
@@ -98,6 +99,8 @@ export interface SessionOverhaulViewProps {
     /** Focus Points: the last review's on-device suggestion, for the one recording Practice again started. */
     practiceCue?: string | null;
     authUserId: string | null;
+    /** #51: the finished take once its save is confirmed, and its owner. Null until then: no improvement is shown. */
+    improvementTake?: { sessionId: string; ownerId: string } | null;
     /** PO 2026-12-23 (#8, A6): the take's pace authority, resolved by the parent (`resolveReviewPace`). `saved`
      *  = the owned snapshot or the same-take/owner persisted row; `unavailable` = confirmed save with neither; `live`
      *  (default) = a genuinely unsaved take, the only case that may compute pace from the timer. */
@@ -147,7 +150,7 @@ export interface SessionOverhaulViewProps {
      * Absent, it falls back to `onStartStop`.
      */
     onPracticeAgain?: () => void;
-    /** Real practice history (newest-first is fine; the adapter re-orders). */
+    /** Practice history. Callers pass it, but the view has not read it since the rail lost its pre-take score (2026-12-24). */
     history: PracticeSession[];
     /** #1222 S12a — Private model lifecycle so a first-time user can download + start on the new page. */
     privateModelStatus?: string;
@@ -169,11 +172,6 @@ export interface SessionOverhaulViewProps {
     /** Completed-session Practice Loop review. SessionPage owns its persistence-ready/session-id gate. */
     practiceLoopReview?: React.ReactNode;
     onSeeAllSessions?: () => void;
-    /**
-     * G16 D1/D4 — the resolved `before` comparison for slot D, or null for the no-number body. The SAME object
-     * decides the page subtitle's `· vs {date}` clause, so the two can never disagree.
-     */
-    beforeProgress?: ClarityMove;
     /** #1231 R1 — live-updating tail (rendered muted/settling) + post-Stop finalizing banner. */
     interimTranscript?: string;
     isFinalizing?: boolean;
@@ -182,6 +180,10 @@ export interface SessionOverhaulViewProps {
      * still saving. Shown on the before-state mic card in place of the Progress gate's notice. Null: no such wait.
      */
     startBlockedNotice?: string | null;
+    /** Focus Points: the meaning model holds Start (`isButtonDisabled` already includes it). Its panel, with Try again, is shown. */
+    focusStartHeld?: boolean;
+    /** Why, for the control itself. Null while the speech model has its own status to show there. */
+    focusStartNotice?: { label: string; reason: string } | null;
     /** #891 — finalize-time estimate (s) for the "Finalizing… ~Ns" countdown in the transcript banner. */
     finalizeEstimateSeconds?: number | null;
     /**
@@ -246,6 +248,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     practiceTarget,
     practiceCue = null,
     authUserId,
+    improvementTake = null,
     reviewPace = LIVE_PACE,
     reviewTotals = LIVE_TOTALS,
     reviewPauses = LIVE_PAUSES,
@@ -279,10 +282,11 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     aiSuggestions: _aiSuggestions,
     practiceLoopReview,
     onSeeAllSessions,
-    beforeProgress,
     interimTranscript,
     isFinalizing,
     startBlockedNotice = null,
+    focusStartHeld = false,
+    focusStartNotice = null,
     finalizeEstimateSeconds,
     objectivePoints,
     objectiveTopic,
@@ -297,7 +301,6 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     onEditPoints,
     onRetryPoints,
     onNewSet,
-    history,
 }) => {
     // #1474 — the owner-scoped opener for the Navigation-owned Share Feedback dialog ("Count look wrong?" in THIS RUN).
     const openShareFeedback = useOpenShareFeedback(authUserId);
@@ -678,6 +681,15 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         ? calculateRatePerMinute(count, reviewSeconds, 1) : null;
     const reviewPauseRate = inAfter && reviewPauses.kind === 'measured' ? perMinute(reviewPauses.count) : null;
     const reviewPauseReason = inAfter && reviewPauses.kind === 'unavailable' ? reviewPauses.reason : null;
+    const reviewFillerRate = perMinute(reviewFillerCount);
+    // Every "—" in the Focus delivery strip states its own reason, so a missing filler rate is never left unexplained.
+    const reviewRatesUnavailable = [
+        reviewPace.kind === 'unavailable' ? SAVED_PACE_UNAVAILABLE_REASON : null,
+        reviewPauseReason,
+        reviewFillerCount === null ? FILLER_RATE_UNAVAILABLE_REASON : null,
+        (reviewPauses.kind === 'measured' && reviewPauseRate === null) || (reviewFillerCount !== null && reviewFillerRate === null)
+            ? RATE_LENGTH_UNAVAILABLE_REASON : null,
+    ].filter((reason): reason is string => reason !== null).join(' ') || null;
     // Every word-count surface reads the withheld value: an unknown count is omitted, never printed as 0.
     const wordsPart = shownReviewWords === null ? null : `${shownReviewWords} ${shownReviewWords === 1 ? 'word' : 'words'}`;
     const fillerStatsLine = [reviewFillerCount === null ? null : `${reviewFillerCount} ${reviewFillerCount === 1 ? 'filler' : 'fillers'}`, wordsPart]
@@ -1075,10 +1087,10 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="during" nextIndex={coverage.nextIndex}
             detection={liveByMeaning ? { engine: 'nli' } : meaningReady ? { engine: 'nli', unavailableReason: LIVE_READY_NOTE } : { engine: 'keyword', fallback: isFocusMeaningMatcherEnabled(), unavailableReason: LIVE_KEYWORD_NOTE }} />
         : undefined;
-    const objectiveAfterSlotD = coverage
+    const objectiveAfterRail = coverage
         ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="after" onRetry={chooseRetryPoints} onNewSet={onNewSet ? chooseNewSet : undefined}
             detection={objectiveCoverageDetection ?? undefined}
-            retryDisabled={repeatActionDisabled} retryStarting={startupWaiting} retryDescribedBy={gateBlocksStart ? 'run-shape-blocked-reason' : undefined} />
+            retryDisabled={repeatActionDisabled} retryStarting={startupWaiting} retryDescribedBy={gateBlocksStart || focusStartNotice ? 'run-shape-blocked-reason' : undefined} />
         : isObjective
             ? <FocusPointsRail
                 rows={pendingObjectiveRows}
@@ -1091,10 +1103,12 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                 onRetry={chooseRetryPoints}
                 retryDisabled={repeatActionDisabled}
                 retryStarting={startupWaiting}
-                retryDescribedBy={gateBlocksStart ? 'run-shape-blocked-reason' : undefined}
+                retryDescribedBy={gateBlocksStart || focusStartNotice ? 'run-shape-blocked-reason' : undefined}
                 onNewSet={onNewSet ? chooseNewSet : undefined}
             />
             : undefined;
+    // `Retry` needs the model too, so when it is not ready the review shows its progress, or its Try again, beside the points.
+    const objectiveAfterSlotD = objectiveAfterRail && focusStartHeld ? <>{objectiveAfterRail}{meaningOptIn}</> : objectiveAfterRail;
 
 
     if (sessionState === 'before') {
@@ -1103,13 +1117,9 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         const beforeRail = isObjective
             ? (objectiveBeforeSlotC || objectivePlanSlotD ? <>{objectiveBeforeSlotC}{objectivePlanSlotD}</> : null)
             : (
-                // G16 D1+D3: slot D is always a surface — the progress card (never a bare heading) and, under it,
-                // the tracked-filler-words card that left the transcript header. The numeric body is wired when
-                // the comparison metric is decided; until then every user gets the truthful no-number body.
-                <>
-                    <ClarityVsLastSessionCard move={beforeProgress ?? { kind: (history ?? []).length === 0 ? 'first-session' : 'no-comparison' }} />
-                    <TrackedFillerWordsCard />
-                </>
+                // PO/Sam 2026-12-24: the legacy clarity comparison left this rail and no other score replaces it. What
+                // changed since last time is shown after a take and on Progress.
+                <TrackedFillerWordsCard />
             );
         const confidencePre = confidencePilotOn && authUserId && !linkedRepeatPending
             // A loop whose take already finished is over: a new set (or any return here) offers a fresh, explicit start.
@@ -1127,7 +1137,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     modelLoadingProgress,
                     onDownloadModel,
                     disabled: isButtonDisabled || gateBlocksStart,
-                    blockedReason: startBlockedNotice ?? gateNotice,
+                    blockedReason: startBlockedNotice ?? gateNotice ?? focusStartNotice?.reason,
+                    blockedLabel: startBlockedNotice ?? gateNotice ? undefined : focusStartNotice?.label,
                     starting: startupWaiting,
                 }}
                 transcript={{
@@ -1287,7 +1298,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     // #1533 (Codex P2, PM FIX NOW): the same owner-scoped reason the `before` mic shows. The refusal
                     // copy in the recorder status is removed once the gate is published, so without this the held
                     // after-session mic had no visible explanation on desktop.
-                    blockedReason: gateBlocksStart ? gateNotice : null,
+                    blockedReason: gateBlocksStart ? gateNotice : focusStartNotice?.reason ?? null,
+                    blockedLabel: gateBlocksStart ? undefined : focusStartNotice?.label,
                 }}
                 transcript={{
                     tokens: confidencePostPending ? renderedReviewTokens.map((t) => ({ text: t.text })) : renderedReviewTokens,
@@ -1317,7 +1329,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     />
                     : afterReview}
                 // Until the post questions are answered or skipped, nothing measured is shown (rail, highlights, counts).
-                rail={confidencePostPending ? null : afterRail}
+                rail={confidencePostPending ? null : <>{afterRail}{inAfter && improvementTake && <AfterTakeImprovement {...improvementTake} />}</>}
                 finalizing={isFinalizing}
                 finalizeEstimateSeconds={finalizeEstimateSeconds}
                 // #1046 Focus Points: highlights mean coverage here, not fillers — the footer says so, and
@@ -1352,9 +1364,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     signals={inAfter && reviewPauses.kind !== 'live' ? {
                         pace: reviewWpm === null ? null : String(Math.round(reviewWpm)),
                         pauses: reviewPauseRate,
-                        fillers: perMinute(reviewFillerCount),
-                        reason: savedTotalsUnavailable ? SAVED_NUMBERS_UNAVAILABLE_REASON
-                            : [reviewPace.kind === 'unavailable' ? SAVED_PACE_UNAVAILABLE_REASON : null, reviewPauseReason].filter(Boolean).join(' ') || null,
+                        fillers: reviewFillerRate,
+                        reason: savedTotalsUnavailable ? SAVED_NUMBERS_UNAVAILABLE_REASON : reviewRatesUnavailable,
                     } : null}
                 />
             )}

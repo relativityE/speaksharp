@@ -43,13 +43,6 @@ describe('useBrowserSupport', () => {
     expect(result.current.error).toBeNull();
   });
 
-  it('reports supported when WASM + media + storage are available', () => {
-    setMedia({ getUserMedia: () => Promise.resolve() });
-    const { result } = renderHook(() => useBrowserSupport());
-    expect(result.current.isSupported).toBe(true);
-    expect(result.current.error).toBeNull();
-  });
-
   it('presence of Web Speech changes NOTHING either way', () => {
     // Guards against a partial revert that reintroduces the retired engine as a signal.
     setMedia({ getUserMedia: () => Promise.resolve() });

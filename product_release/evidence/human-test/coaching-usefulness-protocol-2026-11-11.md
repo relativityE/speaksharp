@@ -45,13 +45,13 @@ Both clocks are recorded for every session where they apply.
 
 ## Rubric (Yes/No per pair)
 
-Each pair is read as its two actual parts: **What went well** (`what_worked`) and **Try this next run**
+Each pair is read as its two actual parts: **What went well** (`what_worked`) and **What to improve**
 (`what_to_try_next`). G and S are judged on both parts; a pair passes only if both parts do.
 
 - **G Grounded:** every claim and quote in either part appears in the saved transcript or the metrics shown.
 - **S Specific:** swap test. If either part would still read as true under another session in the sample, it fails.
 - **W What went well:** states something true of this take; where nothing went well, a neutral fact. Invented praise fails.
-- **A Actionable:** "Try this next run" is one concrete step for the next take, not a number recital.
+- **A Actionable:** "What to improve" is one concrete step for the next take, not a number recital.
 - **F Focus fit** (Focus only): matches which points were and were not detected.
 - **U Would try it** (speaker only): "Will you try this on your next take?"
 

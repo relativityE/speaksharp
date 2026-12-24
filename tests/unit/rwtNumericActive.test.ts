@@ -209,7 +209,7 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
         const current = Object.fromEntries(NUMERIC_CONSUMER_PATHS.map((p) => [p, readFileSync(resolve(__dirname, '../..', p))]));
         const sealed = NUMERIC_SOURCE_SETS[NUMERIC_SOURCE_SETS.length - 1];
         const isSealed = NUMERIC_CONSUMER_PATHS.every((p, i) => sha256(current[p]) === sealed.sha256[i]);
-        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'counted-fillers-38' : null);
+        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'neutral-comparison-1224' : null);
         for (const p of NUMERIC_CONSUMER_PATHS.slice(2)) {
             expect([p, matchingNumericSet(R, blobs({ ...current, [p]: HISTORICAL_BYTES[p] }))]).toEqual([p, null]);
         }

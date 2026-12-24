@@ -1,0 +1,159 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { COUNTED_FILLERS_LABEL, LEGACY_CLEAR_DELIVERY_LABEL } from '../../frontend/src/components/progress/repeatOutcomeCopy';
+import { fillerMapSaved, readRepeatSavedInPage, RETIRED_CLARITY_TESTID, REPEAT_ORIGIN_ROW, REPEAT_SIGNAL_TESTIDS, type RepeatObservation, repeatOriginInPage, repeatOriginVerdict,
+    type RepeatSaved } from '../live/helpers/rwtRepeatOrigin';
+
+/**
+ * A fake repeat page: one `section[data-testid="repeat-origin"]` holding the given parts, each found by its own test id. Texts are
+ * the component's own strings over J1.b-like stored values (J1.b repeats with a pace target, SLOW_DOWN).
+ * v5 (frontend/src/components/progress/RepeatOriginSection.tsx at v5): tip :85-98, values :105-116, the clarity block
+ * `repeat-clarity-comparison` :130-137 ("Progress clarity: a% → b%" + "…detected words like “like.”…"), pauses :139-144.
+ * v6b2 (this tree, RepeatOriginSection.tsx): tip :89-103, target :105-107, values :118-124, `repeat-delivery-comparisons` :136-162
+ * with pace :139-146 (hidden here: pace is the target shown above), fillers :147-154, pauses :155-160; pace sentence :163-165.
+ */
+type Id = 'repeat-origin-tip' | 'repeat-origin-target' | 'repeat-origin-values' | 'repeat-clarity-comparison' | 'repeat-pause-comparison'
+    | 'repeat-pace-comparison' | 'repeat-filler-comparison' | 'repeat-origin-pace';
+type Parts = Partial<Record<Id, string>>;
+const page = (sections: Parts[]) => {
+    const els = sections.map((p) => ({
+        textContent: ['Repeat of your 24 Dec, 09:01 session', ...Object.values(p)].join(' '),
+        querySelectorAll: (sel: string) => { const id = /^\[data-testid="(.+)"\]$/.exec(sel)?.[1] ?? ''; return id in p ? [{ textContent: p[id as keyof Parts] }] : []; },
+    }));
+    return repeatOriginInPage(REPEAT_SIGNAL_TESTIDS, { querySelectorAll: (sel: string) => (sel === '[data-testid="repeat-origin"]' ? els : []) } as unknown as Pick<Document, 'querySelectorAll'>);
+};
+const TIP = 'Slow down a little and let each point land.';
+const TIP_LINE = `Coaching tip from the original session: “${TIP}”`;
+const VALUES = 'Pace: 212 → 141 wpm (original session → this repeat).';
+const V5: Parts = {
+    'repeat-origin-tip': TIP_LINE,
+    'repeat-origin-values': VALUES,
+    'repeat-clarity-comparison': 'Progress clarity: 70% → 76% This repeat estimate includes detected words like “like.” Your session score may count fillers differently.',
+    'repeat-pause-comparison': 'Long pauses: 1.4 → 1.2 per minute',
+};
+// v6b2's markup for the same stored repeat (practiceTargetSentence; COUNTED_FILLERS_LABEL; NOT_MEASURED_COPY :24).
+const V6B2: Parts = {
+    'repeat-origin-tip': TIP_LINE,
+    'repeat-origin-target': 'Practice target: Pace, decrease toward 150 wpm.',
+    'repeat-origin-values': VALUES,
+    'repeat-filler-comparison': `${COUNTED_FILLERS_LABEL}: 2.0 → 1.0 percent of words`,
+    'repeat-pause-comparison': 'Long pauses: 1.4 → 1.2 per minute',
+};
+const SAVED: RepeatSaved = { tip: TIP, targetMetric: 'pace', originalId: 'take-b' };
+const MEASURED = { pace: true, pauses: true, fillers: true };
+const obs = (read: ReturnType<typeof page>, over: Partial<RepeatObservation> = {}): RepeatObservation => ({ read, saved: SAVED, measured: MEASURED, ...over });
+const NOT_REPEAT = obs(page([]), { saved: 'none' });
+
+describe(`M6: ${REPEAT_ORIGIN_ROW}`, () => {
+    it('names the row and the ids matched to v6b2; reads one repeat block', () => {
+        expect(REPEAT_ORIGIN_ROW).toBe('repeat-page-shows-saved-target-no-clarity');
+        expect(REPEAT_SIGNAL_TESTIDS).toEqual({ pace: ['repeat-origin-pace', 'repeat-pace-comparison'], pauses: ['repeat-pause-comparison'],
+            fillers: ['repeat-filler-comparison'], target: 'repeat-origin-target', values: 'repeat-origin-values', tip: 'repeat-origin-tip' });
+        expect(RETIRED_CLARITY_TESTID).toBe('repeat-clarity-comparison');
+        expect(repeatOriginInPage.toString()).toContain(`'[data-testid="${RETIRED_CLARITY_TESTID}"]'`);
+        expect(page([V5])).toMatchObject({ sections: 1, clarityBlock: true, tip: TIP_LINE, values: VALUES, target: null, pace: null, fillers: null });
+        expect(page([V6B2])).toMatchObject({ sections: 1, clarityBlock: false, target: V6B2['repeat-origin-target'], fillers: V6B2['repeat-filler-comparison'] });
+        expect(page([]).sections).toBe(0);
+        // The quoted tip is not part of the scanned text (a tip may say "like" without counting it).
+        expect(page([{ ...V6B2, 'repeat-origin-tip': 'Coaching tip from the original session: “Drop fillers like um.”' }]).text).not.toContain('like');
+    });
+    it('PIN: every id v6b2 renders in RepeatOriginSection.tsx, and the retired clarity block is gone', () => {
+        const src = readFileSync('frontend/src/components/progress/RepeatOriginSection.tsx', 'utf8');
+        for (const id of [...REPEAT_SIGNAL_TESTIDS.pace, ...REPEAT_SIGNAL_TESTIDS.pauses, ...REPEAT_SIGNAL_TESTIDS.fillers, REPEAT_SIGNAL_TESTIDS.target,
+            REPEAT_SIGNAL_TESTIDS.values, REPEAT_SIGNAL_TESTIDS.tip]) expect(src).toContain(`data-testid="${id}"`);
+        expect(src).not.toContain(RETIRED_CLARITY_TESTID);
+        expect(src).not.toMatch(/Progress clarity|detected words like/);
+        expect(src).toContain('{result.measurement === \'counted_fillers\' ? COUNTED_FILLERS_LABEL : metric}: {before} → {after} {result.units} (original session → this repeat).');
+        expect(src).toContain('<p data-testid="repeat-origin-target" className="text-sm text-foreground/80">{practiceTargetSentence(view.target)}</p>');
+    });
+    it("FAILs v5's repeat page: legacy clarity as progress, and \"like\" as a detected filler", () => {
+        expect(repeatOriginVerdict([NOT_REPEAT, obs(page([V5]))])).toMatchObject({ status: 'FAIL', reason: 'clarity_shown_as_progress' });
+        const likeOnly = { ...V6B2, 'repeat-pause-comparison': 'Long pauses: 1.4 → 1.2 per minute. Fillers detected include like.' };
+        expect(repeatOriginVerdict([obs(page([likeOnly]))]).reason).toBe('discourse_counted_as_filler');
+    });
+    it("PASSes v6b2's repeat page: the saved target, the original tip, measured signals only, no clarity", () => {
+        expect(repeatOriginVerdict([NOT_REPEAT, obs(page([V6B2]))])).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
+        // Either take without a measure: v6b2 says so in words (RepeatOriginSection.tsx:24, :159), never a number.
+        const notMeasured = { ...V6B2, 'repeat-filler-comparison': `${COUNTED_FILLERS_LABEL}: Not measured in both takes.`,
+            'repeat-pause-comparison': 'Long pauses: Not enough measured pause data to compare.' };
+        expect(repeatOriginVerdict([obs(page([notMeasured]), { measured: { pace: true, pauses: false, fillers: false } })]).status).toBe('PASS');
+        // A filler target shown re-measured on the counted words; the pace comparison then shows (:139-146).
+        const fillers = { ...V6B2, 'repeat-origin-target': 'Practice target: Filler rate, decrease toward 2 percent of words.',
+            'repeat-origin-values': `${COUNTED_FILLERS_LABEL}: 4.0 → 2.0 percent of words (original session → this repeat).`,
+            'repeat-filler-comparison': undefined, 'repeat-pace-comparison': 'Pace: 160 → 150 words per minute' };
+        delete (fillers as Parts)['repeat-filler-comparison'];
+        expect(repeatOriginVerdict([obs(page([fillers]), { saved: { ...SAVED, targetMetric: 'filler_rate' } })]).status).toBe('PASS');
+        // A legacy clarity target is named and not compared (v6b2 :73, :105-117; repeatOutcomeCopy practiceTargetSentence).
+        const legacy: Parts = { 'repeat-origin-tip': TIP_LINE, 'repeat-origin-target': `Practice target: ${LEGACY_CLEAR_DELIVERY_LABEL}. It isn’t compared here.` };
+        expect(repeatOriginVerdict([obs(page([legacy]), { saved: { ...SAVED, targetMetric: 'clear_delivery' } }), obs(page([V6B2]))]).status).toBe('PASS');
+        // No tip kept, and none claimed.
+        expect(repeatOriginVerdict([obs(page([{ ...V6B2, 'repeat-origin-tip': 'No coaching tip is kept for this repeat.' }]), { saved: { ...SAVED, tip: null } })]).status).toBe('PASS');
+    });
+    it.each([
+        ['another take\'s tip', { ...V6B2, 'repeat-origin-tip': 'Coaching tip from the original session: “Pause before each point.”' }, {}, 'tip_not_original'],
+        ['"no tip" while one was saved', { ...V6B2, 'repeat-origin-tip': 'No coaching tip is kept for this repeat.' }, {}, 'tip_not_original'],
+        ['values naming a target other than the saved one', { ...V6B2, 'repeat-origin-target': 'Practice target: Filler rate, decrease toward 2 percent of words.' },
+            { saved: { ...SAVED, targetMetric: 'filler_rate' } }, 'target_not_saved'],
+        ['a practice target other than the saved one', { ...V6B2, 'repeat-origin-target': 'Practice target: Filler rate, decrease toward 2 percent of words.' }, {}, 'target_not_saved'],
+        ['a pause change one take did not measure', V6B2, { measured: { pace: true, pauses: false, fillers: true } }, 'signal_without_evidence'],
+        ['a pace change one take did not measure', { ...V6B2, 'repeat-origin-pace': 'Your pace moved from 212 to 141 wpm.' }, { measured: { pace: false, pauses: true, fillers: true } }, 'signal_without_evidence'],
+        ['a filler change one take has no map for', V6B2, { measured: { pace: true, pauses: true, fillers: false } }, 'signal_without_evidence'],
+        ['a repeat block for a take with no saved attempt', V6B2, { saved: 'none' }, 'repeat_without_saved_attempt'],
+    ] as const)('FAILs %s', (_n, parts, over, reason) => {
+        expect(repeatOriginVerdict([obs(page([parts]), over as Partial<RepeatObservation>)])).toMatchObject({ status: 'FAIL', reason });
+    });
+    it('FAILs two blocks; HOLDs unread pages, unread saved attempts or evidence, no repeat shown, and no stored comparison', () => {
+        expect(repeatOriginVerdict([obs(page([V6B2, V6B2]))]).reason).toBe('repeat_block_twice');
+        expect(repeatOriginVerdict(null).reason).toBe('repeat_unread');
+        expect(repeatOriginVerdict([obs(page([V6B2])), { read: null, saved: undefined, measured: null }]).reason).toBe('repeat_unread');
+        expect(repeatOriginVerdict([obs(page([V6B2]), { saved: undefined })]).reason).toBe('saved_attempt_unread');
+        expect(repeatOriginVerdict([obs(page([V6B2]), { saved: null })]).reason).toBe('saved_attempt_unread');
+        expect(repeatOriginVerdict([obs(page([V6B2]), { measured: null })]).reason).toBe('evidence_unread');
+        expect(repeatOriginVerdict([NOT_REPEAT, NOT_REPEAT]).reason).toBe('no_repeat_shown');
+        // A repeat shown without its stored comparison ("not available"): the page was seen, the compared signals were not.
+        const unavailable: Parts = { 'repeat-origin-tip': TIP_LINE, 'repeat-origin-target': V6B2['repeat-origin-target'],
+            'repeat-origin-values': 'The original and repeat values for this comparison are not available.' };
+        expect(repeatOriginVerdict([obs(page([unavailable]))])).toMatchObject({ status: 'HOLD', reason: 'no_stored_comparison' });
+    });
+    it('HOLDs one valid repeat plus another saved repeat whose block is absent (a known saved repeat is never skipped)', () => {
+        const otherSaved: RepeatObservation = obs(page([]), { saved: { ...SAVED, originalId: 'other-original' } });
+        expect(repeatOriginVerdict([obs(page([V6B2])), otherSaved])).toMatchObject({ status: 'HOLD', reason: 'saved_repeat_block_missing' });
+        // A FAIL elsewhere still wins; a take with no saved attempt and no block is still not a repeat (PASS stays reachable).
+        expect(repeatOriginVerdict([otherSaved, obs(page([V6B2, V6B2]))]).reason).toBe('repeat_block_twice');
+        expect(repeatOriginVerdict([NOT_REPEAT, obs(page([V6B2]))]).status).toBe('PASS');
+        // An unread saved attempt with no block is not a known repeat either: no_repeat_shown when nothing else shows one.
+        expect(repeatOriginVerdict([obs(page([]), { saved: null })]).reason).toBe('no_repeat_shown');
+    });
+    it('fillerMapSaved: a measured map or a map with no counted filler is saved; no map, a malformed or total-only map is not', () => {
+        expect(fillerMapSaved({ state: 'measured', value: 2 })).toBe(true);
+        expect(fillerMapSaved({ state: 'unavailable', reason: 'no_counted_filler' })).toBe(true);
+        expect(fillerMapSaved({ state: 'unavailable', reason: 'no_duration' })).toBe(true);
+        for (const reason of ['no_filler_map', 'malformed_filler_map', 'total_only']) expect(fillerMapSaved({ state: 'unavailable', reason })).toBe(false);
+        expect(fillerMapSaved({ state: 'unread' })).toBe(false);
+        expect(fillerMapSaved(null)).toBe(false);
+    });
+});
+
+describe('readRepeatSavedInPage: the owner\'s saved attempt, read with the page\'s own session', () => {
+    const storage = { length: 1, key: () => 'sb-x-auth-token', getItem: () => JSON.stringify({ access_token: 'owner-jwt' }) } as unknown as Pick<Storage, 'length' | 'key' | 'getItem'>;
+    const fetchOf = (attempts: unknown, recs: unknown, seen: string[] = []) => (async (url: string, init?: { headers?: Record<string, string> }) => {
+        seen.push(`${url} ${init?.headers?.authorization}`);
+        const body = url.includes('progress_recommendation_attempts') ? attempts : recs;
+        return { ok: body !== 'error', json: async () => body };
+    }) as unknown as typeof fetch;
+    const args = (f: typeof fetch) => ({ origin: 'https://db.example', anon: 'anon', id: 'take-c', tokenKey: '^sb-.*-auth-token$', f, storage });
+    it('returns the tip, target and original take, with the owner\'s bearer; none and failures are told apart', async () => {
+        const seen: string[] = [];
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practised_tip: ` ${TIP} `, practice_session_id: 'take-c' }],
+            [{ id: 'r1', source_session_id: 'take-b', target_metric: 'pace' }], seen)))).resolves.toEqual(SAVED);
+        expect(seen.every((s) => s.endsWith('Bearer owner-jwt'))).toBe(true);
+        expect(seen[0]).toContain('practice_session_id=eq.take-c');
+        await expect(readRepeatSavedInPage(args(fetchOf([], [])))).resolves.toBe('none');
+        await expect(readRepeatSavedInPage(args(fetchOf('error', [])))).resolves.toBeNull();
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practice_session_id: 'take-c' }, { recommendation_id: 'r2', practice_session_id: 'take-c' }], [])))).resolves.toBeNull();
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practised_tip: null, practice_session_id: 'take-c' }],
+            [{ id: 'r1', source_session_id: 'take-b', target_metric: 'pace' }])))).resolves.toEqual({ ...SAVED, tip: null });
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practice_session_id: 'take-c' }], 'error')))).resolves.toBeNull();
+    });
+});

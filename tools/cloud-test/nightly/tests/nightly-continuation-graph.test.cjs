@@ -74,7 +74,7 @@ function producerFailures(text, job) {
 }
 
 const PLAN = 'fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs)';
-const NOT_LEGS = new Set([REPORT, 'nightly-cleanup-writer']);
+const NOT_LEGS = new Set([REPORT, 'nightly-cleanup-writer', 'nightly-duration-gate']);
 /** The leg a job's own condition selects it by (Sam 12-17 plan gate), or null. */
 const selfLeg = (cond) => {
     const m = new RegExp(String.raw`(?:^| && )contains\(fromJSON\(needs\.reviewed-browser-issuer\.outputs\.plan_legs\), '([^']+)'\)(?: && |$)`).exec(cond ?? '');

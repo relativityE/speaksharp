@@ -50,6 +50,11 @@ vi.mock('recharts', () => ({
 // Define strict Mock Data matching Interfaces
 // PO 2026-12-23 (A7): the saved focus is per account (key + ':' + owner id).
 const FOCUS_KEY_TEST_USER = 'speaksharp_analytics_tool_group_v1:test-user';
+/** Clear Delivery is a Custom-only legacy diagnostic: the person has to pick Custom and its card. */
+const pickClearDelivery = () => {
+    localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+    localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['clarity_score']));
+};
 
 const mockProfile: UserProfile = {
     id: 'test-user',
@@ -401,6 +406,15 @@ describe('AnalyticsDashboard', () => {
         expect(sessionItems.length).toBeGreaterThan(0);
     });
 
+    // PO 2026-12-24 (#32): the menu itself says which cards each choice shows.
+    it('the focus menu names the four cards of Speak Clearly and of Track Progress', async () => {
+        renderComponent({ sessionHistory: mockSessionHistory });
+        fireEvent.pointerDown(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER), { button: 0, ctrlKey: false });
+        const [speak, track] = await screen.findAllByRole('menuitemradio');
+        for (const card of ['speaking pace', 'pauses per minute', 'fillers per minute', 'session improvement']) expect(speak).toHaveTextContent(card);
+        for (const card of ['total sessions', 'total practice time', 'average session length', 'session improvement']) expect(track).toHaveTextContent(card);
+    });
+
     // PO 2026-12-23: three focus options — Speak Clearly (default), Track Progress, Custom. Each preset shows exactly
     // its measured cards, and none shows the legacy Clear delivery score.
     it.each([
@@ -454,10 +468,10 @@ describe('AnalyticsDashboard', () => {
             // PO 2026-12-23 (#27): the recommendation is labelled as one; NEGATIVE CONTROL: it never reads like the chosen focus.
             expect(within(card).getByTestId('rule-card-chip').textContent).toBe('Recommended focus: pace');
             expect(within(card).getByTestId('rule-card-chip').textContent).not.toMatch(/^Focus:/);
-            expect(within(card).getByRole('link', { name: 'Practise pace' })).toHaveAttribute('href', '/session');
+            expect(within(card).getByRole('link', { name: 'Practice pace' })).toHaveAttribute('href', '/session');
             expect(within(card).getByText('How we worked this out')).toBeInTheDocument();
             // Retired: the ◎ "Do this next" eyebrow, the imperative headline, the WHAT TO TRY list and the yellow button.
-            expect(card.textContent).not.toMatch(/Do this next|What to try|Practise this now|Pick up the pace on familiar points/i);
+            expect(card.textContent).not.toMatch(/Do this next|What to try|Practi[sc]e this now|Pick up the pace on familiar points/i);
             expect(card.querySelector('.bg-signature')).toBeNull();
         });
 
@@ -530,7 +544,7 @@ describe('AnalyticsDashboard', () => {
             renderComponent({ sessionHistory: history });
             const card = screen.getByTestId('stat-card-clarity_score');
             // Newest 4: two measured ({um:2}, {um:1}); the `{}` and null takes are left out.
-            expect(card).toHaveTextContent('Clear delivery (legacy) · last 4 sessions · 2 with measured fillers');
+            expect(card).toHaveTextContent('Clear Delivery (legacy diagnostic) · last 4 sessions · 2 with measured fillers');
             expect(screen.getByTestId('stat-card-clarity_score-interpretation')).not.toHaveTextContent('—');
             expect(screen.getByTestId('stat-card-clarity_score-detail')).toHaveTextContent('Limited legacy score, not a fluency assessment.');
         });
@@ -579,7 +593,7 @@ describe('AnalyticsDashboard', () => {
             // PO 2026-12-23: Clear delivery is not a recommendation signal, so the sentence never names it.
             expect(screen.getByTestId('try-this-next-action')).not.toHaveTextContent(/clarity|clear delivery/i);
             expect(within(card).queryByTestId('rule-card-chip')).toBeNull();
-            expect(within(card).queryByRole('link', { name: /Practise/ })).toBeNull();
+            expect(within(card).queryByRole('link', { name: /Practi[sc]e/ })).toBeNull();
         });
     });
 
@@ -629,7 +643,7 @@ describe('AnalyticsDashboard', () => {
         expect(screen.queryByTestId('accuracy-comparison')).not.toBeInTheDocument();
     });
 
-    it('uses persisted WPM and clarity values for session comparison instead of recalculating legacy fields', () => {
+    it('#45: Compare shows the rows’ own pace, pauses/min and fillers/min; an unmeasured one says so, and Clarity is gone', () => {
         renderComponent({
             sessionHistory: [
                 {
@@ -663,8 +677,11 @@ describe('AnalyticsDashboard', () => {
         expect(screen.getByText('Session Comparison')).toBeInTheDocument();
         expect(screen.getAllByText('111').length).toBeGreaterThan(0);
         expect(screen.getAllByText('123').length).toBeGreaterThan(0);
-        expect(screen.getAllByText('77%').length).toBeGreaterThan(0);
-        expect(screen.getAllByText('88%').length).toBeGreaterThan(0);
+        const dialog = within(screen.getByText('Session Comparison').closest('[role="dialog"]') as HTMLElement);
+        expect(dialog.getByText('2.0')).toBeInTheDocument();
+        expect(dialog.getAllByText('1.0')).toHaveLength(2); // its value and its change row
+        expect(dialog.getAllByText('Not measured')).toHaveLength(3); // no pause evidence in either take, so no change either
+        expect(dialog.queryByText(/clarity|77%|88%/i)).toBeNull();
     });
 
     it('does not double-count synthetic total filler rows in session detail metrics', () => {
@@ -711,7 +728,35 @@ describe('AnalyticsDashboard', () => {
         expect(screen.getByTestId('filler-count-value')).toHaveTextContent('2');
     });
 
+    describe('PO/Sam 2026-12-24: Clear Delivery on a saved session is a Custom-only legacy diagnostic', () => {
+        const saved = [{
+            id: 'session-1', user_id: 'test-user', created_at: '2023-01-01T10:00:00Z',
+            duration: 60, total_words: 120, wpm: 120, clarity_score: 90, filler_counts: { um: 2 },
+        }];
+        it.each([null, 'speak_clearly', 'track_progress'])('CASUALTY: focus %s shows pace and fillers, never Clear Delivery', (focus) => {
+            if (focus) localStorage.setItem(FOCUS_KEY_TEST_USER, focus);
+            renderComponent({ sessionId: 'session-1', sessionHistory: saved });
+            expect(screen.getByTestId('stat-card-speaking_pace')).toBeInTheDocument();
+            expect(screen.getByTestId('filler-count-value')).toHaveTextContent('2');
+            expect(screen.queryByTestId('clarity-score-value')).toBeNull();
+            expect(document.body.textContent ?? '').not.toMatch(/Clear Delivery/i);
+        });
+        it('Custom with the card picked shows it, labelled as a legacy diagnostic', () => {
+            pickClearDelivery();
+            renderComponent({ sessionId: 'session-1', sessionHistory: saved });
+            expect(screen.getByTestId('clarity-score-value')).toHaveTextContent('Clear Delivery (legacy diagnostic)');
+            expect(screen.getByTestId('clarity-score-value')).toHaveTextContent('90');
+        });
+        it('NEGATIVE CONTROL: Custom without the card picked does not show it', () => {
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+            localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['speaking_pace']));
+            renderComponent({ sessionId: 'session-1', sessionHistory: saved });
+            expect(screen.queryByTestId('clarity-score-value')).toBeNull();
+        });
+    });
+
     it('explains session detail metrics so users can understand the numbers', () => {
+        pickClearDelivery();
         renderComponent({
             sessionId: 'session-1',
             sessionHistory: [
@@ -734,6 +779,7 @@ describe('AnalyticsDashboard', () => {
     });
 
     it('does not show a fake perfect clarity score when a saved session has no transcript or words', () => {
+        pickClearDelivery();
         renderComponent({
             sessionId: 'empty-session',
             sessionHistory: [
@@ -756,6 +802,7 @@ describe('AnalyticsDashboard', () => {
     });
 
     it('#1306: a session with persisted clarity + words shows BOTH the value AND its explanation (metric-presence)', () => {
+        pickClearDelivery();
         // There is no transcript_state to "withhold" an explanation on — a persisted metric renders its value
         // and its explanation together.
         renderComponent({
@@ -971,7 +1018,7 @@ describe('AnalyticsDashboard', () => {
             expect(screen.queryByRole('button', { name: /Get Suggestions/i })).not.toBeInTheDocument();
             // Measurements remain visible.
             expect(screen.getAllByText('Speaking Pace').length).toBeGreaterThan(0);
-            expect(screen.getByTestId('clarity-score-value')).toHaveTextContent(/85/);
+            expect(screen.getByTestId('filler-count-value')).toHaveTextContent('5');
         });
 
         // #1258 (PM RETURN, #1535 cycle 1): `session_pdf_downloaded` names a SUCCESS. It is sent only after the PDF was

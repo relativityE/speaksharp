@@ -39,6 +39,12 @@ function clock(seconds: number): string {
 /** Shown for a saved Focus take: whether its points were made in meaning is not something the saved results can say. */
 export const FOCUS_MEANING_UNVERIFIED = 'Meaning unverified for this take’s points.';
 
+/** PO 2026-12-24 (#46): the person's own words for the point. A number is used only when the saved label is blank. */
+function pointName(point: SavedFocusPoint, index: number): string {
+    const label = point.label.trim().replace(/[.,;:]+$/, '');
+    return label ? `“${label}”` : `point ${index + 1}`;
+}
+
 function withDuration(lines: string[], durationSeconds: number | null): string[] {
     return lines.length > 0 && typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
         ? [...lines, `Recorded for ${clock(durationSeconds)}.`] : lines;
@@ -56,10 +62,10 @@ export function focusPointsEvidence(points: readonly SavedFocusPoint[], duration
         return withDuration(lines, durationSeconds);
     }
     const detected = points.flatMap((p, i) => (p.status === 'detected'
-        ? [p.detectedAtSeconds !== null ? `point ${i + 1} at ${clock(p.detectedAtSeconds)}` : `point ${i + 1}`]
+        ? [p.detectedAtSeconds !== null ? `${pointName(p, i)} at ${clock(p.detectedAtSeconds)}` : pointName(p, i)]
         : []));
-    const notDetected = points.flatMap((p, i) => (p.status === 'not_detected' ? [`point ${i + 1}`] : []));
-    const notChecked = points.flatMap((p, i) => (p.status === 'unavailable' ? [`point ${i + 1}`] : []));
+    const notDetected = points.flatMap((p, i) => (p.status === 'not_detected' ? [pointName(p, i)] : []));
+    const notChecked = points.flatMap((p, i) => (p.status === 'unavailable' ? [pointName(p, i)] : []));
     if (detected.length > 0) lines.push(`Detected: ${detected.join(', ')}.`);
     if (notDetected.length > 0) lines.push(`Not detected: ${notDetected.join(', ')}.`);
     if (notChecked.length > 0) lines.push(`Not checked: ${notChecked.join(', ')}.`);

@@ -184,12 +184,14 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     const j6Row = fullReport.journeys.find(j => j.journey === 'J6').subtests[0];
     assert.deepEqual([j6Row.outcome, j6Row.reason], ['PASS', 'product-proven-telemetry-not-applicable']);
     assert.match(renderHostedNightlySummary(fullReport), /\| J6 \| PASS \| evaluated-pass \| yes \| PASS \| not applicable \|/);
-    // Any one gap keeps each leg out: a failed, missing or extra row, a HOLD product, a readback that did not qualify, unproven
-    // cleanup, another hold reason or no product verdict. An observed FAIL stays FAIL. A duplicate claim earns nothing.
+    // Any one gap keeps each leg out: a missing or extra row, a HOLD product, a readback that did not qualify, unproven
+    // cleanup, another hold reason or no product verdict. An observed FAIL stays FAIL, and a required row's observed FAIL is the
+    // leg's FAIL even though its strict verdict was held. A duplicate claim earns nothing.
     const fullLeg = (id, edit) => v(full.legs.map(x => row(x, x === id ? edit : {})), full).parents[id].status;
     for (const id of NO_READBACK_STAGE_LEGS) {
         const rows = allPass(id).rows; const [first, ...rest] = Object.keys(rows);
-        for (const edit of [{ rows: { ...rows, [first]: 'FAIL' } }, { rows: Object.fromEntries(rest.map(r => [r, 'PASS'])) }, { rows: undefined },
+        assert.equal(fullLeg(id, { rows: { ...rows, [first]: 'FAIL' } }), 'FAIL', `${id}: a required row that failed`);
+        for (const edit of [{ rows: Object.fromEntries(rest.map(r => [r, 'PASS'])) }, { rows: undefined },
             { rows: { ...rows, 'not-a-reviewed-row': 'PASS' } }, { product: 'HOLD' }, { product: undefined }, { telemetry: 'unverified' },
             { telemetry: undefined }, { cleanupVerified: false }, { reason: 'saved-take-witness-not-verified' }])
             assert.equal(fullLeg(id, edit), 'NOT_SET', `${id} ${JSON.stringify(edit)}`);

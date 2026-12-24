@@ -13,6 +13,7 @@ import { trendSummary } from './trendSummary';
 import { FillerWordsBreakdown } from './FillerWordsBreakdown';
 import { fillerBreakdownModel, fillerSummary } from './fillerBreakdown';
 import { WeeklyActivityChart } from './WeeklyActivityChart';
+import { LEGACY_CLEAR_DELIVERY_LABEL } from '@/components/progress/repeatOutcomeCopy';
 
 interface TrendRow { id: string; title: string; color: string; summary: React.ReactNode; body: React.ReactNode }
 
@@ -48,7 +49,7 @@ export const TrendsCard: React.FC<TrendsCardProps> = ({ slideIds, trendData, ses
             case 'pause_trend':
                 return [{ id, title: 'Pause rhythm', color: metricConfig.pauses.color, summary: trendSummary('pauses', trendData), body: <TrendChart metric="pauses" data={trendData} bare /> }];
             case 'clarity_trend':
-                return [{ id, title: 'Clear delivery', color: metricConfig.clarity.color, summary: trendSummary('clarity', trendData), body: <TrendChart metric="clarity" data={trendData} bare /> }];
+                return [{ id, title: LEGACY_CLEAR_DELIVERY_LABEL, color: metricConfig.clarity.color, summary: trendSummary('clarity', trendData), body: <TrendChart metric="clarity" data={trendData} bare /> }];
             case 'filler_words':
                 return [{ id, title: 'Filler words', color: metricConfig.fillers.color, summary: fillerSummary(fillerModel), body: <FillerWordsBreakdown model={fillerModel} /> }];
             case 'weekly_activity':

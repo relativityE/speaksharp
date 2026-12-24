@@ -13,6 +13,7 @@ import {
 } from '../live/helpers/rwtJ1aReviewChecks';
 import { FILLER_ADVICE } from '../live/helpers/rwtCoachingConsistency';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
+import { PRAISE_SOURCE_ROW, type PraiseRead, praiseInPage, praiseSourceVerdict } from '../live/helpers/rwtPraiseSource';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const src = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
@@ -150,7 +151,7 @@ describe('wiring', () => {
     const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
     it('the new and strengthened rows are written from the saved row, and the new rows are required', () => {
         expect(REVIEW_WORD_COUNT_ROW).toBe('review word count matches saved');
-        expect(spec).toContain("select('filler_counts,transcript,total_words,duration,pause_metrics')");
+        expect(spec).toContain("select('filler_counts,transcript,total_words,duration,pause_metrics,wpm')");
         expect(spec).toContain('receipt.row(REVIEW_WORD_COUNT_ROW, words.verdict,');
         expect(spec).toContain('receipt.row(REVIEW_HIGHLIGHT_ROW, highlights.verdict,');
         expect(spec).toContain("receipt.row('coachable filler headline', headline.verdict,");
@@ -170,5 +171,47 @@ describe('wiring', () => {
         expect(spec).not.toContain('await page.waitForTimeout(3_000); // give an eager acquisition time to show itself');
         expect(spec.match(/await noMicBeforeFirstCapture\(page, receipt\); await captureGate\(\)\.confirm\(\);/g)?.length).toBe(2);
         expect(spec).toContain("receipt.row('no mic on navigation', 'HOLD', 'no capture-capable click was reached");
+    });
+});
+
+// Moved from tests/unit/rwtPraiseSource.test.ts (Dec 24, Vitest execution ceiling of 12 batches of 8): rwtPraiseSource.ts's helper contract runs this file, with J1's other review checks.
+describe('rwtPraiseSource.ts (#23): the AI coaching label only on saved AI text', () => {
+    const WELL = 'You kept a steady pace through the middle section.';
+    const doc = (o: { cards?: number; labels?: number; text?: string }) => {
+        const card = {
+            querySelectorAll: (sel: string) => (sel === '[data-testid="review-what-went-well-source"]' ? Array.from({ length: o.labels ?? 1 }, () => ({ textContent: 'AI coaching' })) : []),
+            querySelector: (sel: string) => (sel === '[data-testid="review-what-went-well"]' ? { textContent: o.text ?? WELL } : null),
+        };
+        return { querySelectorAll: (sel: string) => (sel === '[data-testid="review-what-went-well-card"]' ? Array.from({ length: o.cards ?? 1 }, () => card) : []) } as unknown as Pick<Document, 'querySelectorAll'>;
+    };
+    const read = (o: Parameters<typeof doc>[0] = {}): PraiseRead => praiseInPage(doc(o));
+
+    describe('"What went well" is labelled AI coaching only for AI text (nightly audit Dec 24, #23)', () => {
+        it('names the row and reads the card in the page', () => {
+            expect(PRAISE_SOURCE_ROW).toBe('"What went well" is labelled AI coaching only for AI text');
+            expect(read()).toEqual({ cards: 1, labels: 1, labelText: 'AI coaching', text: WELL });
+        });
+        it("PASS on today's Open Mic review (saved AI text, labelled) and a Focus take's app line (no label)", () => {
+            expect(praiseSourceVerdict({ read: read(), savedAiWell: WELL, aiExpected: true }).status).toBe('PASS');
+            expect(praiseSourceVerdict({ read: read({ labels: 0, text: 'Your points weren’t credited.' }), savedAiWell: WELL, aiExpected: false }).status).toBe('PASS');
+            expect(praiseSourceVerdict({ read: read({ cards: 0 }), savedAiWell: null, aiExpected: true }).status).toBe('PASS');
+        });
+        it('fail-before: app text under an "AI coaching" label FAILs', () => {
+            expect(praiseSourceVerdict({ read: read({ text: 'Your points weren’t credited.' }), savedAiWell: WELL, aiExpected: false })).toMatchObject({ status: 'FAIL', reason: 'app_text_labelled_ai' });
+        });
+        it.each([
+            ['the saved AI text without its label', { labels: 0 }, WELL, true, 'ai_text_unlabelled'],
+            ['another sentence under the label', { text: 'Great job overall!' }, WELL, true, 'labelled_text_not_saved'],
+            ['the saved AI text not shown', { cards: 0 }, WELL, true, 'ai_card_missing'],
+            ['two labels', { labels: 2 }, WELL, true, 'duplicated'],
+            ['two cards', { cards: 2 }, WELL, true, 'duplicated'],
+            ['a label with no AI coaching saved', {}, null, true, 'app_text_labelled_ai'],
+        ] as const)('FAILs %s', (_n, over, saved, aiExpected, reason) => {
+            expect(praiseSourceVerdict({ read: read(over), savedAiWell: saved, aiExpected })).toMatchObject({ status: 'FAIL', reason });
+        });
+        it('HOLDs on unread evidence', () => {
+            expect(praiseSourceVerdict({ read: null, savedAiWell: WELL, aiExpected: true }).reason).toBe('review_unread');
+            expect(praiseSourceVerdict({ read: read(), savedAiWell: undefined, aiExpected: true }).reason).toBe('saved_unread');
+        });
     });
 });

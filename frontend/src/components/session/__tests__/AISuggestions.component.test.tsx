@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, cleanup, waitFor } from '../../../../tests/support/test-utils';
+import { render, screen, cleanup, waitFor, within } from '../../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { POINTS_NOT_CREDITED } from '@/services/review/focusMeaningReview';
@@ -824,7 +824,7 @@ describe('AISuggestions Integration', () => {
 
             // The pair is rendered as the strength plus the fix; what the user must be able to read is the SENTENCES,
             // not the old labels. R3 #2176: with no saved measurable action the fix is the coach's note, never a
-            // "Try this next run" action.
+            // advice presented as an action.
             await waitFor(() => {
                 expect(screen.getByTestId('ai-suggestions-pair')).toBeInTheDocument();
                 expect(screen.getByText('What went well')).toBeInTheDocument();
@@ -833,7 +833,8 @@ describe('AISuggestions Integration', () => {
                 expect(screen.queryByText('Cut the repeated setup and close on the decision.')).toBeNull();
                 expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.');
             });
-            expect(screen.queryByText('Try this next run')).not.toBeInTheDocument();
+            // #43: its heading stays, over that honest state.
+                expect(within(screen.getByTestId('review-no-next-action')).getByRole('heading')).toHaveTextContent('What to improve');
         });
 
         it('rejects a malformed or expanded response instead of rendering partial coaching', async () => {

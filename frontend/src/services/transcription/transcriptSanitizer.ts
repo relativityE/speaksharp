@@ -1,6 +1,9 @@
 /**
  * Strip STT metadata tokens such as [MUSIC], [BLANK_AUDIO], *cough*, or
  * (applause) while preserving the spoken transcript text around them.
+ *
+ * Numbers are content and are never removed here: "The budget is 500." used to be saved as "The budget is". A number
+ * repeated many times may be a decoder loop or something the person said, so it is only flagged (detectRepetitionRisk).
  */
 export function sanitizeTranscriptText(raw: string): string {
   return raw
@@ -11,7 +14,6 @@ export function sanitizeTranscriptText(raw: string): string {
     .replace(/\*[^*]+\*/g, '')
     .replace(/\[[A-Z_\s]+\]/gi, '')
     .replace(/\([a-z\s]+\)/gi, '')
-    .replace(/(?:^|[\s.?!,])(?:\d+(?:\.\d+)?)(?:\s*,\s*\d+(?:\.\d+)?)*\s*[.!?]?\s*$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }

@@ -15,7 +15,7 @@ import {
 } from './rwtJourney';
 import { type RunOwner, prepareRunOwnedAccount } from './rwtDisposableAccount';
 import {
-    adverseConsentMode, captureConsentGate, coachingMaximumForConsent, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
+    adverseConsentMode, captureConsentGate, coachingMaximumForConsent, CONSENT_MODES, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
 } from './rwtPracticeConsent';
 import { isRecording, observeCloudStt, persistedId, tabState } from './rwtPageState';
 import { bindReadbackJourneys } from './rwtOracles';
@@ -37,7 +37,9 @@ import {
     type RecoveryAcquisition, micRecoveryPlan, micRecoverySavedVerdict, recoveryAcquisition, samePageRecoveryState, sameDocument,
 } from './rwtMicRecovery';
 import type { SessionRowFacts } from './rwtSaveRetry';
-import { type SavedRow, type ShownTranscript, savedTranscriptForTake, shownReviewTranscriptInPage, shownTranscriptVerdict } from './rwtSaveRetryAttempts';
+import { type SavedRow, type ShownTranscript, savedRowForTake, savedTranscriptForTake, shownReviewTranscriptInPage, shownTranscriptVerdict } from './rwtSaveRetryAttempts';
+import { readReviewNumbersInPage, REVIEW_NUMBERS_ROW_J7, type ReviewNumbersRead, reviewNumbersVerdict } from './rwtReviewNumbers';
+import { COACHING_OFF_LINK_ROW_J7B, coachingOffLinkVerdict, type PrivacyCardRead, readPrivacyCard } from './rwtCoachingOffLink';
 import { type MicControlsRead, micControlsInPage } from './rwtPendingStartRecovery';
 import { APP_UNSETTLED_LEASE_RECORD_PREFIX, awaitParentTakeWitness, recoveryMayStart, requestLeaseId, startLeaseDigest } from './rwtParentWitness';
 import {
@@ -375,13 +377,29 @@ async function readAccountSessions(uid: string): Promise<AccountSessionRead | nu
     return readSessionIds(uid).then((ids) => ({ uid, ids }), () => null);
 }
 
+/** Audit Dec 24 (M15): the off band's link on the review, pressed once (bounded condition waits), and the page it opened. */
+type OffLinkObservation = { link: string | null; pressed: boolean; card: PrivacyCardRead | null };
+async function pressCoachingOffLink(page: Page): Promise<OffLinkObservation> {
+    const link = page.getByTestId('ai-suggestions-privacy-link').first();
+    const shown = await link.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+    const text = shown ? ((await link.textContent({ timeout: 5_000 }).catch(() => null)) ?? '').trim() || null : null;
+    if (!text) return { link: null, pressed: false, card: null };
+    const pressed = await link.click({ timeout: 5_000 }).then(() => true, () => false);
+    if (!pressed) return { link: text, pressed, card: null };
+    await page.waitForURL((u) => u.pathname === '/account', { timeout: 15_000 }).catch(() => undefined);
+    const card = page.getByTestId('privacy-settings').first();
+    await card.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined);
+    await expect.poll(() => card.getAttribute('data-status', { timeout: 2_000 }).catch(() => null), { timeout: 10_000 }).not.toBe('loading').catch(() => undefined);
+    return { link: text, pressed, card: await readPrivacyCard(page) };
+}
+
 /**
  * The account's rows written since the baseline, as content-free facts, and the saved transcript's trimmed SHA-256 per row. The
  * transcript text is read here and digested at once; only states, lengths and digests leave this function.
  */
 async function readNewTakeRows(uid: string, baseline: readonly string[]): Promise<{ rows: SessionRowFacts[]; digests: Map<string, string | null>; saved: readonly SavedRow[] }> {
     const { data, error } = await admin!.from('sessions')
-        .select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at').eq('user_id', uid).order('created_at');
+        .select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at,wpm,duration,filler_counts').eq('user_id', uid).order('created_at');
     if (error || !Array.isArray(data)) throw new Error(`session row read failed (fail closed): ${error?.code ?? 'unreadable'}`);
     const fresh = data.filter((row) => !baseline.includes(String(row.id)));
     const digests = new Map(fresh.map((row) => [String(row.id), savedTranscriptDigest(row)] as const));
@@ -407,6 +425,8 @@ async function saveRecoveredTake(page: Page, variant: AdverseVariant, preconditi
     let savedId: string | null = null;
     let read: Awaited<ReturnType<typeof readNewTakeRows>> = { rows: [], digests: new Map(), saved: [] };
     let shown: ShownTranscript = null;
+    let numbers: ReviewNumbersRead | null = null;
+    let offLink: OffLinkObservation | null = null;
     if (attempt.recorded) {
         await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
         await stopBenchmarkRecording(page, label, 180_000);
@@ -414,6 +434,11 @@ async function saveRecoveredTake(page: Page, variant: AdverseVariant, preconditi
         savedId = await persistedId(page);
         if (savedId) takes.push(savedId);
         shown = await readImmediateReview(page);
+        // Audit Dec 24 (M2): the same review's Pace, Fillers (at least) and length, one page read, no wait.
+        numbers = await page.evaluate(readReviewNumbersInPage, undefined).catch(() => null);
+        // Audit Dec 24 (M15): J7.b only (one Coaching No leg is enough): press the off band's link and read where it lands. The
+        // reopen below starts from its own /analytics navigation, so leaving the review here changes nothing it reads.
+        if (variant === 'download-fails') offLink = await pressCoachingOffLink(page);
         read = await readNewTakeRows(owner.uid, owner.baseline);
     }
     const verdict = recoverySavedVerdict({ variant, preconditionEstablished, attempt, savedId, rows: read.rows });
@@ -422,7 +447,8 @@ async function saveRecoveredTake(page: Page, variant: AdverseVariant, preconditi
         newSessionRows: read.rows.length, falseReadyAfterRetry: attempt.falseReady ?? null,
     };
     return { verdict, evidence, savedId, savedDigest: savedId ? read.digests.get(savedId) ?? null : null,
-        immediate: { shown, saved: savedTranscriptForTake(read.saved, owner.uid, savedId) } };
+        immediate: { shown, saved: savedTranscriptForTake(read.saved, owner.uid, savedId), numbers, savedRow: savedRowForTake(read.saved, owner.uid, savedId).row },
+        ...(variant === 'download-fails' ? { offLink } : {}) };
 }
 
 /**
@@ -458,16 +484,32 @@ export async function reopenSavedTake(page: Page, sessionId: string): Promise<Re
 /** The review-reopen row for the recovery take; HOLD without navigating when there is no saved take or saved transcript. */
 /** Audit Dec 23 (#7): the immediate review of the recovered take, judged on its own row in every J7 variant. */
 export const IMMEDIATE_REVIEW_ROW = "the recovered take's review shows its saved transcript";
-type ImmediateReview = { shown: ShownTranscript; saved: { state: unknown; text: unknown } | null };
+type ImmediateReview = { shown: ShownTranscript; saved: { state: unknown; text: unknown } | null;
+    /** Audit Dec 24 (M2): the review's numbers read right after the save, and the owner's bound saved row (null: not bound). */
+    numbers?: ReviewNumbersRead | null; savedRow?: SavedRow | null };
 
 async function reopenRow(receipt: RwtReceipt, page: Page,
-    recovered: { savedId: string | null; savedDigest: string | null; immediate?: ImmediateReview }, useProgressAction = false): Promise<void> {
+    recovered: { savedId: string | null; savedDigest: string | null; immediate?: ImmediateReview; offLink?: OffLinkObservation | null },
+    useProgressAction = false): Promise<void> {
     // Audit Dec 23 (#7): written first, on every path (no saved take: HOLD), before the reopen navigates away from the review.
     const immediate = recovered.immediate;
     const review = immediate && recovered.savedId
         ? shownTranscriptVerdict({ savedState: immediate.saved?.state, savedText: immediate.saved?.text, shown: immediate.shown, where: 'the review right after the recovered take saved' })
         : { status: 'HOLD' as const, reason: 'no_saved_take', detail: 'no recovered take was saved, so its review was not judged' };
     receipt.row(IMMEDIATE_REVIEW_ROW, review.status, review.detail, { reason: review.reason, surface: immediate?.shown?.surface ?? null });
+    // Audit Dec 24 (M2, R1): the same review's Pace (wpm), Fillers (at least) and length = the saved row, on every path (no take: HOLD).
+    const numbers = reviewNumbersVerdict({ read: immediate?.numbers, savedId: recovered.savedId, saved: immediate?.savedRow });
+    receipt.row(REVIEW_NUMBERS_ROW_J7, numbers.status, numbers.status === 'PASS'
+        ? 'the review right after the recovered take saved shows its saved pace, counted fillers and length'
+        : `the recovered take's review numbers are not proven equal to the saved row (${numbers.reason})`, { reason: numbers.reason });
+    // Audit Dec 24 (M15, R7/R8): J7.b's own row, on every J7.b path ('offLink' present, null when no take recorded): the off band's
+    // link opens Privacy & data showing the run's fixed, read-back choice. No switch is pressed.
+    if (recovered.offLink !== undefined) {
+        const off = recovered.offLink === null
+            ? { status: 'HOLD' as const, reason: 'no_recovered_review', detail: 'no recovered take reached its review, so its coaching-off link was not pressed' }
+            : coachingOffLinkVerdict({ ...recovered.offLink, saved: CONSENT_MODES[adverseConsentMode('download-fails')] });
+        receipt.row(COACHING_OFF_LINK_ROW_J7B, off.status, off.detail, { reason: off.reason });
+    }
     const seen = recovered.savedId && recovered.savedDigest
         ? await (useProgressAction ? reopenMicRecoveryTake : reopenSavedTake)(page, recovered.savedId)
         : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
@@ -485,17 +527,17 @@ async function reopenRow(receipt: RwtReceipt, page: Page,
  * the recovery (`pressRecovery`) then presses only its variant's designed control (`RECOVERY_CONTROLS`), never in a loop, and
  * presses nothing when the page offers anything else. Each press, by its line:
  *  AHT-12 mic denied (J7.a; same-page recovery PO 2026-12-05) — at most 2, on the same page:
- *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:652);
- *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:707). No
+ *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:694);
+ *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:750). No
  *   third press, reload or new tab; a recovery that is not attempted (`micRecoveryPlan`) presses nothing. `mic-retry`
  *   none. The app asks for the microphone before it downloads, so a cold page offers `mic-download` for both presses. The catalog's
  *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
- *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:769);
- *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:351);
- *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:359).
- *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:799), then the same `mic-retry` and
- *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:351, :359).
+ *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:814);
+ *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:353);
+ *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:361).
+ *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:844), then the same `mic-retry` and
+ *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:353, :361).
  * #1835 (Sam, Nov 20; #1916): every press above runs `gate.confirm()` inside the press, immediately before its click
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
  * nothing pressed unless it is exactly the variant's fixed choice (`adverseConsentMode`: J7.a Save No; J7.b/c Save Yes, Coaching No).
@@ -699,6 +741,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             let savedId: string | null = null;
             let fresh: Awaited<ReturnType<typeof readNewTakeRows>> = { rows: [], digests: new Map(), saved: [] };
             let immediateShown: ShownTranscript = null;
+            let immediateNumbers: ReviewNumbersRead | null = null;
             if (plan.press) {
                 modeBefore = await sttMode(page);
                 // G3: the press's OWN acquisition is the first one invoked after this index.
@@ -718,6 +761,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                         savedId = await persistedId(page);
                         if (savedId) takes.push(savedId);
                         immediateShown = await readImmediateReview(page);
+                        immediateNumbers = await page.evaluate(readReviewNumbersInPage, undefined).catch(() => null);
                     }
                     // G4 reads the account whether or not a take recorded: a row with no recording is still a second row.
                     fresh = await readNewTakeRows(owner.uid, accountRows.baseline);
@@ -736,7 +780,8 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             });
             // G6: the recovered take reopens from Analytics by its own saved id (HOLD without navigating when nothing saved).
             await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null,
-                immediate: { shown: immediateShown, saved: savedTranscriptForTake(fresh.saved, owner.uid, savedId) } }, true);
+                immediate: { shown: immediateShown, saved: savedTranscriptForTake(fresh.saved, owner.uid, savedId),
+                    numbers: immediateNumbers, savedRow: savedRowForTake(fresh.saved, owner.uid, savedId).row } }, true);
             // G7: EXERCISED (the press's own acquisition was granted after a verified allow) is recorded apart from PASS.
             receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });
             if (receipt.meta.samePageRecovery === 'NOT_EXERCISED') receipt.meta.samePageRecoveryReason = recovery.detail;
@@ -889,7 +934,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                     ? 'the parent\'s look while the download was blocked did not verify its claim (no take; no lease, or offline exactly the held one), so recovery was not started'
                     : 'the parent\'s look while the download was blocked was not answered, so recovery was not started',
                     { parentBlockedLook: blockedLook });
-                await reopenRow(receipt, page, { savedId: null, savedDigest: null });
+                await reopenRow(receipt, page, { savedId: null, savedDigest: null, ...(variant === 'download-fails' ? { offLink: null } : {}) });
                 return;
             }
             // Remove the cause the way it ends for a person: the asset host answers again, or the network comes back.

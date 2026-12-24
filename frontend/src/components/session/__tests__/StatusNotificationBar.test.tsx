@@ -159,6 +159,12 @@ describe('StatusNotificationBar', () => {
         expect(screen.getByTestId('background-task-indicator')).toHaveTextContent('Complete');
     });
 
+    it.each(['initializing', 'downloading'] as const)('RED: at 100%% with the model still to start (%s), it never says Complete', (type) => {
+        render(<StatusNotificationBar status={{ type, message: 'Getting your mic ready…', progress: 100 }} />);
+        expect(screen.getByTestId('background-task-indicator')).toHaveTextContent('Starting...');
+        expect(screen.getByTestId('live-session-header')).not.toHaveTextContent(/complete/i);
+    });
+
     it('shows Private initialized state and far-right complete progress without extra guidance copy', () => {
         vi.mocked(useSessionStore).mockImplementation((selector: unknown) => {
             const state = {

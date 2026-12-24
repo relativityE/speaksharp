@@ -340,6 +340,7 @@ export async function readLiveCoachingPair(page: Pick<Page, 'evaluate'>, product
                 sessionId: n.getAttribute('data-next-action-session'), kind: n.getAttribute('data-next-action-kind'),
                 source: n.getAttribute('data-next-action-source'), label: text(n, 'review-next-action-source'),
                 title: text(n, 'review-next-action-title'), measure: text(n, 'review-next-action-measure'),
+                heading: [...n.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')].filter(shown).map((h) => h.innerText.trim()).join('\n'),
             })),
             noStep: all(block, 'review-no-measured-step').map((n) => n.innerText),
         };
@@ -621,6 +622,7 @@ export function readBoundFocusReviewPairInPage(sessionId: string): BoundFocusRev
             sessionId: n.getAttribute('data-next-action-session'), kind: n.getAttribute('data-next-action-kind'),
             source: n.getAttribute('data-next-action-source'), label: text(n, 'review-next-action-source'),
             title: text(n, 'review-next-action-title'), measure: text(n, 'review-next-action-measure'),
+            heading: [...n.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')].filter(shown).map((h) => h.innerText.trim()).join('\n'),
         })),
         noStep: all(pairs[0], 'review-no-measured-step').map((n) => n.innerText),
     };

@@ -21,8 +21,16 @@ export interface MeaningConsentTerms {
     maxBytes: number;
 }
 
+/**
+ * What led to the receipt: the app fetching the files by itself behind Open Mic, or the person opening Focus Points. It is
+ * about this model's files only. It is never an AI coaching choice, which is asked and kept elsewhere.
+ */
+export type MeaningReceiptOrigin = 'open-mic-background' | 'focus-points';
+
 export interface MeaningConsentReceipt extends MeaningConsentTerms {
     grantedAt: string;
+    /** Absent on receipts from before 2026-12-24, which all came from Focus Points. */
+    origin?: MeaningReceiptOrigin;
 }
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
@@ -76,8 +84,9 @@ export function recordMeaningConsent(
     terms: MeaningConsentTerms,
     grantedAt: string,
     store: Store | null = defaultStore(),
+    origin: MeaningReceiptOrigin = 'focus-points',
 ): MeaningConsentReceipt {
-    const receipt: MeaningConsentReceipt = { ...terms, grantedAt };
+    const receipt: MeaningConsentReceipt = { ...terms, grantedAt, origin };
     if (!store) {
         throw new MeaningConsentNotPersistedError('MEANING_CONSENT_NOT_PERSISTED: no storage is available');
     }
@@ -93,4 +102,10 @@ export function recordMeaningConsent(
         throw new MeaningConsentNotPersistedError('MEANING_CONSENT_NOT_PERSISTED: the decision was written but could not be read back');
     }
     return receipt;
+}
+
+/** Record a receipt for the shipped terms unless one still covers them: a valid one keeps its first date and origin. */
+export function keepMeaningReceipt(origin: MeaningReceiptOrigin, now: string, store: Store | null = defaultStore()): void {
+    const terms = meaningConsentTerms();
+    if (!meaningReceiptCovers(readMeaningConsent(store), terms)) recordMeaningConsent(terms, now, store, origin);
 }

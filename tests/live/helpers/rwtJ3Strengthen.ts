@@ -74,7 +74,7 @@ export function focusDetectionEngineVerdict(r: DetectionRead | null): J3sVerdict
 
 // ── J3.b not-detected explained ───────────────────────────────────────────────────────────────────────────────────────────────
 /** The rail's cause sentence for a not-detected point (FocusPointsRail.tsx; FocusPointsRail.test.tsx "states the real cause"). */
-export const NOT_DETECTED_CAUSE = 'We couldn\u2019t detect this point in the transcript.';
+export const NOT_DETECTED_CAUSE = 'Not detected in the transcript';
 
 /** `explanations[i]`: the trimmed text of `focus-point-<i>-not-detected`, or null when that element is absent or unread. */
 export function notDetectedExplainedVerdict(o: { statuses: readonly (string | null)[]; explanations: readonly (string | null)[] }): J3sVerdict {

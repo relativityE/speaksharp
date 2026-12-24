@@ -592,26 +592,58 @@ describe('RWT restricted synthetic coaching evidence', () => {
         provider: 'anthropic_claude', configured_model: 'gemini-4-hydrogen', observed_model: 'claude-sonnet-5-5',
         provider_attempts: 2, retry_count: 1,
         fallback_mode: 'auto', fallback_path: 'selected_gemini>claude', fallback_moved: true,
-        fallback_claude: 'reserved', fallback_override: 'set',
+        fallback_claude: 'reserved', fallback_override: 'none',
         attempt_1_reason: 'provider_timeout', attempt_1_status: null, attempt_2_reason: 'none', attempt_2_status: 200,
       });
       return bound;
     };
     const build = (firstTake: RwtCoachingTakeEvidence) => buildRwtCoachingEvidenceArtifact({ releaseSha, firstTake, repeatTake: repeat('99') });
 
-    // POSITIVE: both validators accept it (no throw; prompt binding PASS), as do a 429 and a 503 and the other override outcomes.
+    // POSITIVE: exact current Auto policy (#2234) accepts all movable failures, never the old override.
     expect(build(moved('61')).firstTake.promptBinding).toMatchObject({ verdict: 'PASS', reason: 'recomputed_from_bound_saved_prompt_inputs' });
     for (const edit of [
       (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_4xx', attempt_1_status: 429 }); },
       (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 503 }); },
-      (r: Proof['response']) => { Object.assign(r, { fallback_override: 'none' }); },
-      (r: Proof['response']) => { Object.assign(r, { fallback_override: 'not_set', observed_model: 'claude-haiku-5-5' }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_4xx', attempt_1_status: 408 }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 502 }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'invalid_shape', attempt_1_status: 200 }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_malformed_response', attempt_1_status: 200 }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'missing_model_version', attempt_1_status: 200 }); },
+      (r: Proof['response']) => { Object.assign(r, { attempt_1_reason: 'provider_transport', attempt_1_status: null }); },
     ]) {
       const ok = moved('62');
       edit(ok.promptGenerationReceipt!.response);
       ok.authorityReceipt.model = String(ok.promptGenerationReceipt!.response.observed_model);
       expect(build(ok).firstTake.promptBinding.verdict).toBe('PASS');
     }
+
+    // Lower Gemini may answer after a skipped Claude hop or a failed paid hop. These are valid
+    // user outcomes, but not proof that Claude answers successfully (#2173).
+    for (const viaClaude of [false, true]) {
+      const alternate = moved('69');
+      alternate.authorityReceipt.provider = 'google_gemini';
+      alternate.authorityReceipt.model = 'gemini-3.6-flash';
+      alternate.providerAttempts = viaClaude ? 3 : 2;
+      alternate.retryCount = alternate.providerAttempts - 1;
+      Object.assign(alternate.promptGenerationReceipt!.response, {
+        provider: 'google_gemini', observed_model: 'gemini-3.6-flash',
+        fallback_path: viaClaude ? 'selected_gemini>claude>other_gemini' : 'selected_gemini>other_gemini',
+        fallback_claude: viaClaude ? 'reserved' : 'cap_reached',
+        provider_attempts: alternate.providerAttempts, retry_count: alternate.retryCount,
+        attempt_2_reason: viaClaude ? 'provider_http_5xx' : 'none',
+        attempt_2_status: viaClaude ? 502 : 200,
+        ...(viaClaude ? { attempt_3_reason: 'none', attempt_3_status: 200 } : {}),
+      });
+      expect(build(alternate).firstTake.promptBinding.verdict).toBe('PASS');
+      alternate.promptGenerationReceipt!.response.observed_model = alternate.authorityReceipt.model = 'gemini-4-neon';
+      expect(evaluateCoachingPromptBinding(alternate, releaseSha).verdict).toBe('FAIL');
+    }
+    const wrongAutoClaude = moved('70');
+    wrongAutoClaude.promptGenerationReceipt!.response.observed_model = wrongAutoClaude.authorityReceipt.model = 'claude-haiku-5-5';
+    expect(evaluateCoachingPromptBinding(wrongAutoClaude, releaseSha).verdict).toBe('FAIL');
+    const oldOverride = moved('71');
+    oldOverride.promptGenerationReceipt!.response.fallback_override = 'set';
+    expect(evaluateCoachingPromptBinding(oldOverride, releaseSha).verdict).toBe('FAIL');
 
     // NEGATIVE: no fallback evidence at all — the Claude answer for a Gemini selection is refused, as before.
     const bare = moved('63');
@@ -630,9 +662,10 @@ describe('RWT restricted synthetic coaching evidence', () => {
       ['Claude-first override', (t) => { Object.assign(t.promptGenerationReceipt!.response, { fallback_override: 'applied', fallback_path: 'claude' }); }],
       ['override applied on the selected path', (t) => { t.promptGenerationReceipt!.response.fallback_override = 'applied'; }],
       ['other Gemini path', (t) => { t.promptGenerationReceipt!.response.fallback_path = 'selected_gemini>claude>other_gemini'; }],
-      ['nonqualifying 500', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 500 }); }],
+      ['inconsistent status for 5xx', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'provider_http_5xx', attempt_1_status: 429 }); }],
       ['nonqualifying 400', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'provider_http_4xx', attempt_1_status: 400 }); }],
-      ['nonqualifying transport', (t) => { t.promptGenerationReceipt!.response.attempt_1_reason = 'provider_transport'; }],
+      ['caller cancelled', (t) => { t.promptGenerationReceipt!.response.attempt_1_reason = 'request_cancelled'; }],
+      ['missing text is terminal', (t) => { Object.assign(t.promptGenerationReceipt!.response, { attempt_1_reason: 'missing_text', attempt_1_status: 200 }); }],
       ['Claude did not answer', (t) => { t.promptGenerationReceipt!.response.attempt_2_reason = 'invalid_shape'; }],
       ['unapproved Claude model', (t) => { t.promptGenerationReceipt!.response.observed_model = t.authorityReceipt.model = 'claude-opus-5-5'; }],
       ['a Claude pin (configured Claude)', (t) => { t.configuredModel = 'claude-sonnet-5-5'; t.promptGenerationReceipt!.response.configured_model = 'claude-sonnet-5-5'; }],
