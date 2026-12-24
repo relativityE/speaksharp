@@ -186,7 +186,8 @@ describe('RWT restricted synthetic coaching evidence', () => {
       expect([changed, evaluateCoachingPromptBinding(captured, released).verdict]).toEqual([changed, 'FAIL']);
     }
     // A take without the pause input cannot prove the released prompt.
-    const { pause_metrics: _pauses, ...noPauses } = metrics;
+    const noPauses: { pause_metrics?: unknown } & Record<string, unknown> = { ...metrics };
+    delete noPauses.pause_metrics;
     captured.savedInputReadback.metrics = noPauses;
     expect(evaluateCoachingPromptBinding(captured, released).verdict).toBe('HOLD');
   });
