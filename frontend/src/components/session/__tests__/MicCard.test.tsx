@@ -1,5 +1,10 @@
 import { render, screen, fireEvent } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { MicCard } from '../MicCard';
 
 // #1222 slot A — mic card: start control, Private-only (input-device picker not an engine selector), error in place.

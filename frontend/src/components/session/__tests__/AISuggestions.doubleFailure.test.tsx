@@ -12,6 +12,11 @@ import React from 'react';
 import { act, cleanup, render, screen, waitFor } from '../../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import AISuggestions from '../AISuggestions';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { analyticsBuffer } from '@/services/AnalyticsBuffer';
