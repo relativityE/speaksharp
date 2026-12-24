@@ -101,6 +101,12 @@ describe('renderedCoachingOf', () => {
         }
         expect(nextStepShownFor(NONE, null)).toBe(false);
     });
+    it('nextStepShownFor: this take\'s own action or the sentence counts; another take\'s action, a conflict or nothing never does', () => {
+        expect(nextStepShownFor(shown(), ID)).toBe(true);
+        expect(nextStepShownFor(NONE, ID)).toBe(true);
+        for (const step of [shown({ sessionId: OTHER }), { kind: 'conflict' }, { kind: 'none' }] as ShownNext[]) expect(nextStepShownFor(step, ID)).toBe(false);
+        expect(nextStepShownFor(shown(), null)).toBe(false);
+    });
 });
 
 describe('collectShownNextInPage (visible nodes only)', () => {

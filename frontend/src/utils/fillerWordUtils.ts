@@ -1,5 +1,5 @@
 import { FILLER_WORD_KEYS, TRUE_FILLER_WORDS, DISCOURSE_MARKER_WORDS } from '../config';
-import { STATIC_FILLER_VARIANTS } from './fillerVariants';
+import { builtInFillerKeyFor, STATIC_FILLER_VARIANTS } from './fillerVariants';
 
 // Interfaces for our data structures
 export interface FillerData {
@@ -176,3 +176,16 @@ export const calculateTranscriptStats = (
 export const limitArray = <T>(array: T[], maxLength: number): T[] => {
     return array.length > maxLength ? array.slice(-maxLength) : array;
 };
+
+/**
+ * The person's own tracked words in a live per-word map: words they chose, unless the word is already in the filler count.
+ * A word they chose that the app also tracks ("literally") is theirs; one they did not choose is not.
+ */
+export const ownWordCounts = (counts: FillerCounts | null | undefined, userWords: readonly string[]): Record<string, number> => Object.fromEntries(
+    Object.entries(counts ?? {}).flatMap(([word, entry]) => {
+        const count = entry?.count;
+        const builtIn = builtInFillerKeyFor(word);
+        const theirs = word !== 'total' && (builtIn === null || (userWords.includes(word) && !TRUE_FILLER_SET.has(builtIn)));
+        return theirs && Number.isInteger(count) && count > 0 ? [[word, count]] : [];
+    }),
+);

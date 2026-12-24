@@ -15,7 +15,7 @@ import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { ITranscriptionService } from '../../hooks/useSpeechRecognition/useTranscriptionService';
 import { completeSession } from '../../lib/storage';
-import { countFillerWords } from '../../utils/fillerWordUtils';
+import { countFillerWords, ownWordCounts } from '../../utils/fillerWordUtils';
 import { authEpoch, setCurrentLogin } from '../loginSessionLog';
 
 vi.mock('../transcription/engines/transformersV2WasmAssets', () => {
@@ -111,6 +111,25 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         expect(Object.isFrozen(snap?.metrics.fillerCounts)).toBe(true);
     });
 
+    it('keeps the person\'s own tracked words for this review only: in the snapshot, never in the saved row', async () => {
+        useSessionStore.getState().updateFillerData(countFillerWords(BEFORE_STOP, ['rollout']));
+        (controller as unknown as { service: unknown }).service = engine(null);
+        (controller as unknown as { userWords: string[] }).userWords = ['rollout'];
+        try { await controller.stopRecording(); } finally { (controller as unknown as { userWords: string[] }).userWords = []; }
+        const snap = useSessionStore.getState().savedTakeSnapshot;
+        expect(snap?.metrics.ownWordCounts).toEqual({ rollout: 1 });
+        expect(Object.isFrozen(snap?.metrics.ownWordCounts)).toBe(true);
+        expect(snap?.metrics.fillerCount, 'they are not fillers').toBe(3);
+        expect(lastRow().metrics?.fillerCounts, 'the saved map holds only the approved keys').not.toHaveProperty('rollout');
+    });
+
+    it('a word the person chose is theirs even when the app also tracks it; an unchosen marker and a counted filler are not', () => {
+        const counts = countFillerWords('um literally so um basically', ['literally']);
+        expect(ownWordCounts(counts, ['literally'])).toEqual({ literally: 1 });
+        expect(ownWordCounts(counts, []), 'nothing chosen').not.toHaveProperty('basically');
+        expect(ownWordCounts(countFillerWords('um um', ['um']), ['um']), 'um is already in the filler count').toEqual({});
+    });
+
     describe('the stop hands its caller the exact take it saved', () => {
         const stopWith = async (trailing: string | null) => {
             (controller as unknown as { service: unknown }).service = engine(trailing);
@@ -133,6 +152,19 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         it('NC: nothing when someone else signed in while the save was awaited', async () => {
             vi.mocked(completeSession).mockImplementationOnce(async () => { setCurrentLogin('someone-else', 2); return { success: true } as never; });
             expect(await stopWith(null)).not.toHaveBeenCalled();
+        });
+        it('NC: nothing when the same person signed out and back in while the save was awaited; that login has its own takes', async () => {
+            vi.mocked(completeSession).mockImplementationOnce(async () => {
+                setCurrentLogin(null, null);
+                setCurrentLogin('test-user', 2);
+                return { success: true } as never;
+            });
+            expect(await stopWith(null)).not.toHaveBeenCalled();
+            expect(useSessionStore.getState().savedTakeSnapshot).toBeNull();
+        });
+        it('control: the same login applied again (a token refresh) keeps the take\'s numbers', async () => {
+            vi.mocked(completeSession).mockImplementationOnce(async () => { setCurrentLogin('test-user', 1); return { success: true } as never; });
+            expect(await stopWith(null)).toHaveBeenCalledTimes(1);
         });
         it('NC: nothing when the lifecycle moved on while the save was awaited, so the stop no longer owns the page', async () => {
             vi.mocked(completeSession).mockImplementationOnce(async () => {

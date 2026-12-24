@@ -76,4 +76,5 @@ export const toDisplayableMetric = (
 };
 
 // #1045 finding 1: the pause rules live in their own leaf module, so the recorder can use them without this display module.
-export { PAUSE_EVIDENCE_FIELDS, hasCompletePauseSnapshot, hasValidPauseEvidence } from '@/contracts/pauseEvidence';
+// Relative on purpose: the test-efficacy pilot runs this file in a checkout with no `@/` alias.
+export { PAUSE_EVIDENCE_FIELDS, hasCompletePauseSnapshot, hasValidPauseEvidence } from '../contracts/pauseEvidence';

@@ -88,6 +88,14 @@ describe('resolveReviewTotals (#2, #17): a confirmed take shows its SAVED words,
         expect(resolveReviewTotals({ ...base, snapshotMetrics: null, savedRow: row, saveConfirmed: true }))
             .toEqual({ kind: 'saved', words: 121, durationSeconds: 60, fillerCounts: { um: 2 } });
     });
+    it('the person\'s own words come only from this take\'s snapshot, beside the fillers and never inside them', () => {
+        const withOwn: FinalTakeMetrics = { ...observed, ownWordCounts: { detectiontest: 2 } };
+        expect(resolveReviewTotals({ ...base, snapshotMetrics: withOwn, savedRow: row, saveConfirmed: true }))
+            .toEqual({ kind: 'saved', words: 40, durationSeconds: 36, fillerCounts: { um: 3 }, ownWordCounts: { detectiontest: 2 } });
+        expect(savedReceiptNumbers(withOwn), 'the receipt never carries what the person typed').toEqual(savedReceiptNumbers(observed));
+        // NC: a reopened take has no snapshot, and the row never stores these words, so nothing is claimed.
+        expect(resolveReviewTotals({ ...base, snapshotMetrics: null, savedRow: row, saveConfirmed: true })).not.toHaveProperty('ownWordCounts');
+    });
     it('a map that does not add up to the acknowledged total is refused', () => {
         expect(resolveReviewTotals({ ...base, snapshotMetrics: { ...observed, fillerCount: 2 }, savedRow: row, saveConfirmed: true }))
             .toMatchObject({ fillerCounts: { um: 2 } });

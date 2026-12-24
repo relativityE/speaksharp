@@ -1302,7 +1302,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     ? (coverage && coverage.coveredQuotes.length > 0
                         ? <span data-testid="coverage-footer">Highlights show where each point landed.</span>
                         : null)
-                    : <FillerBreakdown fillerData={reviewFillerData} stats={fillerStatsLine} evidence={reviewFillerEvidence} engine={reviewEngine} />}
+                    : <FillerBreakdown fillerData={reviewFillerData} stats={fillerStatsLine} evidence={reviewFillerEvidence} engine={reviewEngine} ownWords={savedTotals?.ownWordCounts} />}
             />
             {/*
                 The delivery strip is gated on `coverage` (from #1423): with no retained authority there is
@@ -1315,6 +1315,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     fillerData={reviewFillerData}
                     evidence={reviewFillerEvidence}
                     engine={reviewEngine}
+                    ownWords={savedTotals?.ownWordCounts}
                     hasMissedPoint={Boolean(coverage && coverage.coveredCount < coverage.total)}
                     signals={inAfter && reviewPauses.kind !== 'live' ? {
                         pace: reviewWpm === null ? null : String(Math.round(reviewWpm)),

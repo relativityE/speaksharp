@@ -52,7 +52,11 @@ export function savedTakeDisplayedWpm(metrics: FinalTakeMetrics | null): number 
  */
 export type ReviewTotals =
     | { kind: 'live' }
-    | { kind: 'saved'; words: number | null; durationSeconds: number | null; fillerCounts: FillerCounts | null }
+    | {
+        kind: 'saved'; words: number | null; durationSeconds: number | null; fillerCounts: FillerCounts | null;
+        /** The person's own tracked words, only from this take's owned snapshot; never part of the filler numbers. */
+        ownWordCounts?: Readonly<Record<string, number>>;
+    }
     | { kind: 'unavailable' };
 
 const savedCount = (value: unknown): number | null =>
@@ -90,7 +94,11 @@ export function resolveReviewTotals(input: {
         const fillerCounts = total === null ? null
             : [rowFillers, readPersistedFillerCounts(snapshot.fillerCounts) as FillerCounts | null]
                 .find((map) => map !== null && countedTotal(map) === total) ?? null;
-        return { kind: 'saved', words: savedCount(snapshot.wordCount), durationSeconds: savedCount(snapshot.durationSeconds), fillerCounts };
+        const own = snapshot.ownWordCounts;
+        return {
+            kind: 'saved', words: savedCount(snapshot.wordCount), durationSeconds: savedCount(snapshot.durationSeconds), fillerCounts,
+            ...(own && Object.keys(own).length > 0 ? { ownWordCounts: own } : {}),
+        };
     }
     if (!input.saveConfirmed) return { kind: 'live' };
     if (!ownRow) return { kind: 'unavailable' };

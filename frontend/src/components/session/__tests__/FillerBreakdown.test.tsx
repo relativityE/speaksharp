@@ -16,6 +16,36 @@ describe('FillerBreakdown (#1231 R2)', () => {
         expect(screen.getAllByTestId('filler-breakdown-count')[0]).toHaveTextContent('×5');
     });
 
+    it('a saved "you_know" key reads as words, never as a storage key', () => {
+        render(<FillerBreakdown fillerData={fillers({ um: 2, you_know: 1 })} evidence="observed" />);
+        const words = screen.getAllByTestId('filler-breakdown-word');
+        expect(words.map((el) => el.getAttribute('data-word'))).toEqual(['um', 'you know']);
+        expect(words[1]).toHaveTextContent('you know×1');
+        expect(screen.getByTestId('filler-breakdown')).not.toHaveTextContent('you_know');
+    });
+
+    it('the person\'s own tracked words are listed apart from the fillers, and say they are not in the count', () => {
+        render(<FillerBreakdown fillerData={fillers({ um: 2 })} evidence="observed" ownWords={{ basically_ours: 1, detectiontest: 3 }} />);
+        const own = screen.getByTestId('filler-breakdown-own-words');
+        expect(own).toHaveTextContent('Your own words (not in the filler count)');
+        const chips = [...own.querySelectorAll('[data-testid="filler-breakdown-word"]')].map((el) => [el.getAttribute('data-word'), el.textContent]);
+        expect(chips).toEqual([['detectiontest', 'detectiontest×3'], ['basically_ours', 'basically_ours×1']]);
+        expect(screen.getByTestId('filler-breakdown-list')).not.toHaveTextContent('detectiontest');
+    });
+
+    it('own words never turn an unconfirmed zero into a filler claim, and no own words shows no section', () => {
+        const { unmount } = render(<FillerBreakdown fillerData={fillers({})} evidence="unobservable" ownWords={{ detectiontest: 1 }} />);
+        expect(screen.getByTestId('filler-breakdown-empty')).toHaveTextContent(/couldn’t be confirmed for this take/i);
+        expect(screen.getByTestId('filler-breakdown-own-words')).toHaveTextContent('detectiontest×1');
+        unmount();
+        const none: Array<Record<string, number> | null | undefined> = [undefined, null, {}, { detectiontest: 0 }];
+        for (const ownWords of none) {
+            const view = render(<FillerBreakdown fillerData={fillers({ um: 1 })} evidence="observed" ownWords={ownWords} />);
+            expect(screen.queryByTestId('filler-breakdown-own-words')).toBeNull();
+            view.unmount();
+        }
+    });
+
     // #1472 (PM 5682359616): an empty map alone never proves a clean zero. Only a verified zero may say so.
     it('an empty breakdown with NO stated evidence does not claim "no filler words" — it says the zero is unverified', () => {
         render(<FillerBreakdown fillerData={fillers({})} />);

@@ -76,7 +76,7 @@ import type { TranscriptionServiceOptions } from '@/services/transcription/Trans
 import { pushE2EEvent } from '@/lib/e2eProbe';
 import { DistributedLock } from '@/lib/DistributedLock';
 import { validateEngine, STTEngine } from '@/contracts/STTEngine';
-import { FillerCounts, countFillerWords } from '@/utils/fillerWordUtils';
+import { FillerCounts, countFillerWords, ownWordCounts } from '@/utils/fillerWordUtils';
 import { calculateCoreSessionMetrics, getFillerTotal, isUsableFillerCounts } from '@/utils/sessionAnalysis';
 import { detectRepetitionRisk } from '@/utils/repetitionRisk';
 import { updateSession } from '@/lib/storage';
@@ -778,12 +778,12 @@ export class SpeechRuntimeController {
         return true;
     }
 
-    /** A6: a saved take's numbers, only while the person who recorded it is signed in: another account or a sign-out gets none. */
+    /** A6: a saved take's numbers, only within the login that recorded it: another account, a sign-out or a new sign-in gets none. */
     private savedTakeSnapshotFor(
         sessionId: string | null | undefined,
-        savedTake: Readonly<{ ownerId: string; metrics: Readonly<FinalTakeMetrics> }> | null | undefined,
+        savedTake: Readonly<{ ownerId: string; epoch: number; metrics: Readonly<FinalTakeMetrics> }> | null | undefined,
     ): SavedTakeSnapshot | null {
-        if (!sessionId || !savedTake || currentOwnerId() !== savedTake.ownerId) return null;
+        if (!sessionId || !savedTake || currentOwnerId() !== savedTake.ownerId || authEpoch() !== savedTake.epoch) return null;
         return Object.freeze({ sessionId, ownerId: savedTake.ownerId, metrics: savedTake.metrics });
     }
 
@@ -1406,7 +1406,7 @@ export class SpeechRuntimeController {
         // A live retry replays the exact completion payload. A rehydrated retry has no transcript.
         completeArgs: CompleteSessionOptions & { status: 'completed' };
         /** A6 — the take's owner and its acknowledged numbers, frozen with `completeArgs`. Absent on a rehydrated retry: none is published. */
-        savedTake?: Readonly<{ ownerId: string; metrics: Readonly<FinalTakeMetrics> }>;
+        savedTake?: Readonly<{ ownerId: string; epoch: number; metrics: Readonly<FinalTakeMetrics> }>;
         /** A draft from before drafts named their product (#1541) may name a row older than the #1476 write fence. */
         mayPredateWriteFence?: true;
         /** The identity (`authEpoch`) this retry was armed under. It is retired when that identity is no longer current. */
@@ -6663,15 +6663,17 @@ export class SpeechRuntimeController {
                             const finite = (n: number) => (Number.isFinite(n) ? n : null);
                             // The account this take was recorded by and the one saving it must agree where both are known.
                             const savedTakeOwner = stopOwnerId && userId && stopOwnerId !== userId ? null : stopOwnerId ?? userId ?? null;
-                            const savedTake: Readonly<{ ownerId: string; metrics: Readonly<FinalTakeMetrics> }> | null = savedTakeOwner
+                            const savedTake: Readonly<{ ownerId: string; epoch: number; metrics: Readonly<FinalTakeMetrics> }> | null = savedTakeOwner
                                 ? Object.freeze({
                                     ownerId: savedTakeOwner,
+                                    epoch: stopAuthEpoch,
                                     metrics: Object.freeze({
                                         durationSeconds: Math.round(duration),
                                         wordCount,
                                         wpm: finite(wpm),
                                         fillerCount: savedFillerKind === 'observed' ? savedFillerCount : null,
                                         fillerCounts: savedFillerMap === null ? null : Object.freeze({ ...savedFillerMap }) as Readonly<Record<string, number>>,
+                                        ownWordCounts: Object.freeze(ownWordCounts(fillerWords, this.userWords)),
                                         fillerEvidenceKind: savedFillerKind,
                                         clarityScore: finite(clarityScore),
                                         // Only the pause measures that were measured; {} = absent, never zero-filled.

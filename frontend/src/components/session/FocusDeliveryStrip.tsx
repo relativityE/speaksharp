@@ -28,11 +28,13 @@ export interface FocusDeliveryStripProps {
     evidence?: FillerEvidenceKind;
     /** PO 2026-12-23 option A: the take's STT mode, so an unconfirmed zero states why (see FillerBreakdown). */
     engine?: string | null;
+    /** The person's own tracked words in this take, shown apart from the fillers. */
+    ownWords?: Readonly<Record<string, number>> | null;
     /** PO 2026-12-23: the saved take's three signals. A string is shown as is; null shows "—", with `reason` saying why. */
     signals?: { pace: string | null; pauses: string | null; fillers: string | null; reason: string | null } | null;
 }
 
-export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCount, fillerData, hasMissedPoint, evidence, engine, signals = null }) => {
+export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCount, fillerData, hasMissedPoint, evidence, engine, ownWords, signals = null }) => {
     const [showDetail, setShowDetail] = React.useState(false);
     const plural = fillerCount === 1 ? 'filler' : 'fillers';
     const countClaimable = fillerCount > 0 || evidence === 'verified_zero';
@@ -82,6 +84,7 @@ export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCo
                         stats={countClaimable ? `${fillerCount} ${plural}` : undefined}
                         evidence={evidence}
                         engine={engine}
+                        ownWords={ownWords}
                     />
                 </div>
             )}

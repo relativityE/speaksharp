@@ -27,6 +27,9 @@ import { getSupabaseClient } from '@/lib/supabaseClient';
 import logger from '../lib/logger';
 import { readLastSessionFix } from '@/components/practice/lastSessionFix';
 import { coachingIneligibilityReason } from '@/utils/sessionEligibility';
+import { loadSavedSessionReview } from '@/services/review/savedSessionReview';
+import { savedNextActionCopy } from '@/services/review/savedNextAction';
+import { verifiedAiActionTitle } from '@/services/review/verifiedAiAction';
 import type { PracticeSession } from '@/types/session';
 import type { UserProfile } from '@/types/user';
 import { UserGoals } from '@/types/goals';
@@ -69,7 +72,7 @@ export const sessionService = {
         userId: string,
     ): Promise<Array<Pick<PracticeSession, 'id' | 'created_at' | 'duration' | 'status'> & { fix: string | null }>> {
         const supabase = getClient();
-        // Brief H-4: `ai_suggestions` is read for ONE purpose — the fix sentence the resume band quotes. It
+        // Brief H-4: `ai_suggestions` is read for ONE purpose — whether this take has a review to take a lesson from. It
         // is the review `get-ai-suggestions` already cached on this row; nothing here writes it, and the
         // prose is reduced to a plain string (or null) before it leaves this method, so the typed session
         // model and the #1306 client-persistence rule are untouched.
@@ -121,7 +124,18 @@ export const sessionService = {
             const ineligible = coachingIneligibilityReason(verdict);
             // An ineligible session still opens — it is the user's run — but it lends no lesson. Home's
             // band falls back to the run's own earned facts.
-            return { ...session, fix: ineligible ? null : fixCandidate };
+            if (ineligible) return { ...session, fix: null };
+            // PO 2026-12-23 (#40): the band names the SAME one saved, measurable action the review names, from the same
+            // resolver, never the AI's unverified tip. No action, or a read that cannot prove it is this take: no lesson.
+            try {
+                const { nextAction } = await loadSavedSessionReview(session.id);
+                return { ...session, fix: nextAction
+                    ? verifiedAiActionTitle(fixCandidate, nextAction) ?? savedNextActionCopy(nextAction).title
+                    : null };
+            } catch (reviewError) {
+                logger.warn({ error: reviewError }, '[sessionService.getRecentReviewable] saved action unreadable');
+                return { ...session, fix: null };
+            }
         }));
     },
 

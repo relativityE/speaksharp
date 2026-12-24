@@ -53,7 +53,7 @@ test.describe('#1047/#1231 filler breakdown states', () => {
     await expect(page.getByText(/cannot be verified yet/i)).toHaveCount(0);
   });
 
-  test('completed with ZERO fillers: after-state says the zero could not be verified, never "no fillers"', async ({ page }) => {
+  test('completed with ZERO fillers: after-state says the zero could not be confirmed, never "no fillers"', async ({ page }) => {
     await programmaticLoginWithRoutes(page, { userType: 'pro' });
     await navigateToRoute(page, '/session');
 
@@ -63,7 +63,7 @@ test.describe('#1047/#1231 filler breakdown states', () => {
     await expect(page.getByTestId('filler-breakdown')).toBeVisible({ timeout: 15000 });
     // #1472 (PM 5682359616): a transcript with words and no filler token cannot tell a fluent speaker from a recognizer
     // that dropped disfluencies, so the zero is UNOBSERVABLE. The empty breakdown says so and makes no clean claim.
-    await expect(page.getByTestId('filler-breakdown-empty')).toContainText('could not be verified');
+    await expect(page.getByTestId('filler-breakdown-empty')).toContainText('couldn’t be confirmed for this take');
     await expect(page.getByTestId('filler-breakdown-empty')).not.toContainText('No filler words detected');
     await expect(page.getByTestId('filler-breakdown-empty')).toHaveAttribute('data-evidence', 'unobservable');
 
@@ -79,7 +79,8 @@ test.describe('#1047/#1231 filler breakdown states', () => {
     await navigateToRoute(page, '/session');
 
     // Deliver the whole scripted text as one final; separate partials alone do not prove ingestion.
-    // An independent reading of this fixture gives two ums and one uh, not the discourse markers.
+    // An independent reading of this fixture gives two ums, one uh and one "you know" (a counted filler since PO 2026-12-23),
+    // not the discourse markers (like, basically, actually).
     await recordAndStop(page, [MOCK_TRANSCRIPTS_WITH_FILLERS.join(' ')]);
 
     await expect(page.getByTestId('filler-breakdown')).toBeVisible({ timeout: 15000 });
@@ -87,12 +88,15 @@ test.describe('#1047/#1231 filler breakdown states', () => {
     await expect(page.getByTestId('filler-breakdown-empty')).toHaveCount(0);
 
     const words = page.getByTestId('filler-breakdown-word');
-    await expect(words).toHaveCount(2);
+    await expect(words).toHaveCount(3);
     await expect(words.nth(0)).toHaveAttribute('data-word', 'um');
     await expect(words.nth(0).getByTestId('filler-breakdown-count')).toHaveText('×2');
-    await expect(words.nth(1)).toHaveAttribute('data-word', 'uh');
-    await expect(words.nth(1).getByTestId('filler-breakdown-count')).toHaveText('×1');
-    await expect(page.getByTestId('after-stats')).toHaveText(/^3 fillers · \d+ words$/);
+    for (const word of ['uh', 'you know']) {
+      const chip = page.locator(`[data-testid="filler-breakdown-word"][data-word="${word}"]`);
+      await expect(chip).toHaveCount(1);
+      await expect(chip.getByTestId('filler-breakdown-count')).toHaveText('×1');
+    }
+    await expect(page.getByTestId('after-stats')).toHaveText(/^4 fillers · \d+ words$/);
 
     // The after-state is review-only — the custom-word manager is a before-state control, not shown here.
     await expect(page.getByTestId(TEST_IDS.SESSION_SETTINGS_BUTTON)).toHaveCount(0);

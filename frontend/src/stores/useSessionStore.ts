@@ -89,6 +89,11 @@ export interface FinalTakeMetrics {
     fillerCount: number | null;
     /** The per-word map exactly as sent with this save, or null when it could not be read. The total alone never names the words. */
     fillerCounts: Readonly<Record<string, number>> | null;
+    /**
+     * The person's own tracked words heard in this take. In memory for this review only: they are never saved, sent, or
+     * counted as fillers, so a reopened take has none.
+     */
+    ownWordCounts?: Readonly<Record<string, number>>;
     fillerEvidenceKind: 'observed' | 'verified_zero' | 'unobservable' | 'no_speech' | 'unavailable';
     clarityScore: number | null;
     /** The pause numbers exactly as sent; read them only when `pauseEvidence` is `measured`. */
