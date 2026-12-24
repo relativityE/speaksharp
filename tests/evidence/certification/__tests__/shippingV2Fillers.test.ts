@@ -11,12 +11,15 @@
  * loaded with remote models disabled, decoded through `buildShippingDecodeOptions` (the builder the v2 worker uses), on
  * committed fixture audio. It then scores um, uh and ah as three separate types, at their scripted places.
  *
- * Two committed fixtures show the two ways the shipped decode loses a filler:
- *   - fixture-003 (2.8 s, the single-window branch): every scripted um and uh is dropped from the text.
+ * Two committed fixtures, both synthetic (TTS), show the two ways the shipped decode loses a filler:
+ *   - fixture-003 (2.8 s, the single-window branch): every scripted um and uh is dropped, and content words go with them.
+ *     Its checks are independent: counts by type, each filler at its scripted place, the other words kept, nothing invented.
  *   - open_mic_tts (60.7 s, the long-form strided branch): every scripted hesitation is caught in its place, but each
- *     scripted "Uh," is written "Ah,", so uh reads 0 of 3. This TTS voice's "Uh" is acoustically open (first formant near
- *     850 Hz against about 520 Hz for its own "um"), so this row may reflect the fixture's sound as much as the model.
- * A human recording behind this issue drops all of its scripted fillers on the same path; it is not committed here.
+ *     scripted "Uh," is written "Ah,". This TTS voice's scripted "Uh" may itself sound like "ah", so that block is a
+ *     LABEL reproduction on synthetic audio only. It is not the human acceptance check.
+ *
+ * The human acceptance check (a real speaker's um, uh and ah, each kept as its own type) is separate and is not in this
+ * file: no human filler recording is committed to this public repository.
  *
  * Each red assertion carries the decoded text, so a failure shows exactly what the decode wrote.
  *
@@ -33,7 +36,8 @@ import manifest from '../../../fixtures/corpus-manifest.json';
 import { createTransformersV2Arm } from '../arms/transformersV2Arm';
 import { decodeWav } from '../audio';
 import {
-    OPEN_MIC_TTS_ANNOTATIONS, alignFillers, fillerAnnotationsOf, referenceCount, referenceKeyFor, type FillerAnnotation, type ReferenceKey,
+    OPEN_MIC_TTS_ANNOTATIONS, REFERENCE_VARIANTS, alignFillers, fillerAnnotationsOf, referenceCount, referenceKeyFor,
+    type FillerAnnotation, type ReferenceKey,
 } from '../../../live/helpers/rwtFillerReference';
 
 const MODEL = 'whisper-base.en';
@@ -47,6 +51,12 @@ const OPEN_MIC_SCRIPT = /^OPEN_MIC="(.*)"$/m.exec(readFileSync(join(RWT, 'genera
 
 const F003 = corpusManifest.fixtures.find((f) => f.fixtureId === 'fixture-003')!;
 const F003_WAV = resolve('tests/evidence/fixtures/corpus', F003.path);
+/** fixture-003's scripted fillers, each with the unique phrase that follows it in the reference text. */
+const F003_ANNOTATIONS: readonly FillerAnnotation[] = [
+    { word: 'um', anchor: 'I think' },
+    { word: 'uh', anchor: 'we should' },
+    { word: 'um', anchor: 'review the plan' },
+];
 
 const HESITATIONS: readonly ReferenceKey[] = ['um', 'uh', 'ah'];
 /** um, uh and ah counted as three separate types (the PO keeps them apart). */
@@ -57,6 +67,16 @@ const placed = (text: string, annotations: readonly FillerAnnotation[]) =>
     alignFillers(text, annotations).instances.map((i) => ({ anchor: i.anchor, scripted: i.word, class: i.class, heard: i.observed }));
 const allMatched = (annotations: readonly FillerAnnotation[]) =>
     annotations.map((a) => ({ anchor: a.anchor, scripted: a.word, class: 'MATCH', heard: referenceKeyFor(a.word) }));
+
+/** Fillers invented anywhere outside a scripted place, by type. */
+const invented = (text: string, annotations: readonly FillerAnnotation[]) => {
+    const { inserted } = alignFillers(text, annotations);
+    return { um: inserted.um, uh: inserted.uh, ah: inserted.ah };
+};
+const HESITATION_WORDS = new Set(HESITATIONS.flatMap((k) => REFERENCE_VARIANTS[k]));
+/** The words other than um, uh and ah, in order, lower case, punctuation dropped. */
+const otherWords = (text: string): string[] =>
+    (text.toLowerCase().match(/[a-z0-9]+(?:'[a-z]+)?/g) ?? []).filter((w) => !HESITATION_WORDS.has(w));
 
 const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
@@ -97,6 +117,24 @@ describe('CONTROLS — the scorer passes a correct transcript and fails a droppe
         expect(typeCounts('So I think we should review the plan today')).toEqual({ um: 0, uh: 0, ah: 0 });
     });
 
+    it('fixture-003 reference text matches each filler at its place, keeps its other words and invents nothing', () => {
+        expect(placed(F003.referenceText, F003_ANNOTATIONS)).toEqual(allMatched(F003_ANNOTATIONS));
+        expect(otherWords(F003.referenceText)).toEqual(['so', 'i', 'think', 'we', 'should', 'review', 'the', 'plan', 'today']);
+        expect(invented(F003.referenceText, F003_ANNOTATIONS)).toEqual({ um: 0, uh: 0, ah: 0 });
+    });
+
+    it('negatives: a dropped filler, a moved filler, a lost word and an invented filler each fail their own check', () => {
+        const droppedUh = 'So um I think we should um review the plan today';
+        expect(placed(droppedUh, F003_ANNOTATIONS).map((p) => p.class)).toEqual(['MATCH', 'OMITTED', 'MATCH']);
+        const moved = 'So um I think we uh should um review the plan today';
+        expect(placed(moved, F003_ANNOTATIONS).map((p) => p.class)).toEqual(['MATCH', 'ANCHOR_MISSING', 'MATCH']);
+        expect(invented(moved, F003_ANNOTATIONS)).toEqual({ um: 0, uh: 1, ah: 0 });
+        expect(otherWords('So um I think uh we um review the plan today')).not.toEqual(otherWords(F003.referenceText));
+        const extra = 'So um I think uh we should um review the plan ah today';
+        expect(invented(extra, F003_ANNOTATIONS)).toEqual({ um: 0, uh: 0, ah: 1 });
+        expect(invented(`${OPEN_MIC_SCRIPT} Um, thanks.`, OPEN_MIC_TTS_ANNOTATIONS)).toEqual({ um: 1, uh: 0, ah: 0 });
+    });
+
     it('the Open Mic script itself matches every scripted hesitation, by type and place', () => {
         expect(fillerAnnotationsOf(OPEN_MIC)).toEqual([...OPEN_MIC_TTS_ANNOTATIONS]);
         expect(typeCounts(OPEN_MIC_SCRIPT)).toEqual({ um: 4, uh: 3, ah: 0 });
@@ -114,23 +152,50 @@ describe('CONTROLS — the scorer passes a correct transcript and fails a droppe
     });
 });
 
-describe('#3 — the shipped Private decode keeps each spoken filler, as its own type', () => {
-    it('fixture-003 (single window): um 2, uh 1, ah 0', () => {
+describe('#3 reproduction — fixture-003, single window: the shipped decode drops every filler', () => {
+    it('counts by type: um 2, uh 1, ah 0', () => {
         expect(f003Text).not.toBeNull();
         expect({ text: f003Text, counts: typeCounts(f003Text!) }).toEqual({ text: f003Text, counts: { um: 2, uh: 1, ah: 0 } });
     });
 
-    it('open_mic_tts (long form): every scripted hesitation is caught in its place, whatever its label', () => {
+    it('each filler at its scripted place, as its own type', () => {
+        expect({ text: f003Text, placed: placed(f003Text!, F003_ANNOTATIONS) })
+            .toEqual({ text: f003Text, placed: allMatched(F003_ANNOTATIONS) });
+    });
+
+    it('the other words are kept, in order', () => {
+        expect({ text: f003Text, words: otherWords(f003Text!) }).toEqual({ text: f003Text, words: otherWords(F003.referenceText) });
+    });
+
+    it('no filler is invented outside its scripted places', () => {
+        expect({ text: f003Text, invented: invented(f003Text!, F003_ANNOTATIONS) })
+            .toEqual({ text: f003Text, invented: { um: 0, uh: 0, ah: 0 } });
+    });
+});
+
+describe('#3 reproduction — open_mic_tts, long form: hesitations are caught in place', () => {
+    it('every scripted hesitation is caught in its place, whatever its label', () => {
         expect(openMicText).not.toBeNull();
         expect(placed(openMicText!, OPEN_MIC_TTS_ANNOTATIONS).map((p) => ({ anchor: p.anchor, caught: p.class === 'MATCH' || p.class === 'SUBSTITUTED' })))
             .toEqual(OPEN_MIC_TTS_ANNOTATIONS.map((a) => ({ anchor: a.anchor, caught: true })));
     });
 
-    it('open_mic_tts (long form): every scripted hesitation is in its place, as its own type', () => {
+    it('no filler is invented outside its scripted places', () => {
+        expect(invented(openMicText!, OPEN_MIC_TTS_ANNOTATIONS)).toEqual({ um: 0, uh: 0, ah: 0 });
+    });
+});
+
+/**
+ * LABEL reproduction on synthetic audio only. The TTS voice's scripted "Uh" may itself sound like "ah", so a pass or a
+ * fail here says how the model labels this fixture, not whether a human speaker's uh is kept as uh. That human
+ * acceptance check is separate and is not in this file.
+ */
+describe('#3 TTS label reproduction — open_mic_tts: scripted um and uh keep their own type (not the human acceptance check)', () => {
+    it('every scripted hesitation is in its place, as its own type', () => {
         expect(placed(openMicText!, OPEN_MIC_TTS_ANNOTATIONS)).toEqual(allMatched(OPEN_MIC_TTS_ANNOTATIONS));
     });
 
-    it('open_mic_tts (long form): um 4, uh 3, ah 0', () => {
+    it('um 4, uh 3, ah 0', () => {
         expect({ text: openMicText, counts: typeCounts(openMicText!) })
             .toEqual({ text: openMicText, counts: { um: 4, uh: 3, ah: 0 } });
     });
