@@ -176,6 +176,70 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
   }
 });
 
+Deno.test('a transient first selection read recovers once within the existing serving deadline', async () => {
+  let reads = 0;
+  const client = { from: () => {
+    const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => (
+      ++reads === 1
+        ? { data: null, error: { code: '' }, status: 0 }
+        : { data: { model: contract.model, revision: 2, checked: true, verified: true, probe_deadline: null }, error: null, status: 200 }
+    ) };
+    return q;
+  } };
+  assert.deepEqual(await readReadyCoachingModel(client as unknown as Parameters<typeof readReadyCoachingModel>[0], new AbortController().signal),
+    { kind: 'ready', model: contract.model, revision: 2 });
+  assert.equal(reads, 2);
+});
+
+Deno.test('selection transport exhaustion stays unavailable after at most two reads', async () => {
+  let reads = 0;
+  const client = { from: () => {
+    const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => {
+      reads++;
+      return { data: null, error: { code: '' }, status: 0 };
+    } };
+    return q;
+  } };
+  assert.deepEqual(await readReadyCoachingModel(client as unknown as Parameters<typeof readReadyCoachingModel>[0], new AbortController().signal),
+    { kind: 'unavailable' });
+  assert.equal(reads, 2);
+});
+
+Deno.test('an access refusal and malformed selection are not treated as retryable transport failures', async () => {
+  for (const first of [
+    { data: null, error: { code: '42501' }, status: 403 },
+    { data: { model: 'unknown-model', checked: true, verified: true }, error: null, status: 200 },
+  ]) {
+    let reads = 0;
+    const client = { from: () => {
+      const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => {
+        reads++;
+        return first;
+      } };
+      return q;
+    } };
+    assert.deepEqual(await readReadyCoachingModel(client as unknown as Parameters<typeof readReadyCoachingModel>[0], new AbortController().signal),
+      { kind: 'unavailable' });
+    assert.equal(reads, 1);
+  }
+});
+
+Deno.test('caller cancellation during the first selection read never starts a second read', async () => {
+  const controller = new AbortController();
+  let reads = 0;
+  const client = { from: () => {
+    const q = { select: () => q, eq: () => q, abortSignal: () => q, maybeSingle: async () => {
+      reads++;
+      controller.abort();
+      return { data: null, error: { code: '' }, status: 0 };
+    } };
+    return q;
+  } };
+  assert.deepEqual(await readReadyCoachingModel(client as unknown as Parameters<typeof readReadyCoachingModel>[0], controller.signal),
+    { kind: 'unavailable' });
+  assert.equal(reads, 1);
+});
+
 Deno.test('quick Stop waits for the committed revision; freshness expiry does not strand a long take', async () => {
   let reads = 0;
   const old = new Date(Date.now() - 60_000).toISOString();

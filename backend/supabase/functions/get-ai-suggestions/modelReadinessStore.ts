@@ -58,22 +58,39 @@ export async function readReadyCoachingModel(client: SupabaseClient, signal: Abo
   const deadline = Date.now() + 1500;
   const unavailable = { kind: 'unavailable' } as const;
   let lastUsable: CoachingServingModel | undefined;
+  // A transient first read must not strand an otherwise valid selection. Retry the SAME
+  // authorized read once, within the existing deadline. Invalid rows, access refusals, caller
+  // cancellation and exhausted budgets still fail closed; never select a different provider.
+  let initialReadRetried = false;
+  const retryInitialRead = () => {
+    if (lastUsable || initialReadRetried || signal.aborted || Date.now() >= deadline) return false;
+    initialReadRetried = true;
+    return true;
+  };
   for (;;) {
     if (signal.aborted) return unavailable;
     const remaining = deadline - Date.now();
-    if (lastUsable && remaining <= 0) return lastUsable;
+    if (remaining <= 0) return lastUsable ?? unavailable;
     try {
-      const { data, error } = await client.from('coaching_model_selection').select(COACHING_MODEL_SELECTION_FIELDS)
+      const { data, error, status } = await client.from('coaching_model_selection').select(COACHING_MODEL_SELECTION_FIELDS)
         .eq('single', true).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(700, remaining)))])).maybeSingle();
       if (signal.aborted) return unavailable;
-      if (error) return lastUsable ?? unavailable;
+      if (error) {
+        // PostgREST status 0 is a client-side transport failure. Only bounded transient
+        // gateway/service failures are retried; authorization/validation errors are not.
+        if ((status === 0 || status === 502 || status === 503 || status === 504) && retryInitialRead()) continue;
+        return lastUsable ?? unavailable;
+      }
       const selection = coachingServingModel(data);
       if (selection.kind === 'unavailable') return lastUsable ?? unavailable;
       if (lastUsable && !data) return lastUsable;
       lastUsable = selection;
       const inFlight = typeof data?.probe_deadline === 'string' && Date.parse(data.probe_deadline) > Date.now();
       if (!inFlight) return selection;
-    } catch {
+    } catch (error) {
+      const transient = error instanceof TypeError
+        || (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError'));
+      if (transient && retryInitialRead()) continue;
       return signal.aborted ? unavailable : lastUsable ?? unavailable;
     }
     const wait = Math.min(150, Math.max(0, deadline - Date.now()));
