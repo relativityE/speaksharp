@@ -17,7 +17,7 @@ import { getUnsettledDiscardRecordForUser } from '../unsettledDiscardRecord';
 
 vi.mock('../../lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../lib/storage', () => ({
-    saveSession: vi.fn().mockResolvedValue({ session: { id: 'test-sess' }, usageExceeded: false }),
+    saveSession: vi.fn().mockResolvedValue({ status: 'saved', session: { id: 'test-sess' } }),
     heartbeatSession: vi.fn().mockResolvedValue({ success: true }),
     completeSession: vi.fn().mockResolvedValue({ success: true }),
 }));

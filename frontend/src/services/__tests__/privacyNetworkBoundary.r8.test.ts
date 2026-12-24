@@ -666,9 +666,9 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         }
         const scope: TakeScope = { saving, coaching: consent === 'save and coaching', focus: label.startsWith('Focus'), heard: [WORDS], earlier: [SAID_BEFORE], typed: ['A better weekly team handoff', ...FOCUS_POINTS], owned: await recordsOf(TAKE) };
         const requests = sent.map(observed);
-        // A Start that failed left no row on the server, so what it sent cannot be bound to a take and is not claimed.
+        // A refused Start no longer issues an unbound attribution request. Every request, including retry, must be proven.
         expect(problems([...requests, ...analytics.map((a) => analyticsRequest(a.event, a.properties))].map((r) => judged(r, scope))),
-            `${label}: the live proof's closed list recognizes everything this app code sent`).toEqual(label.endsWith('retry') ? ['unproven attribution wrong_type recordingKey'] : []);
+            `${label}: the live proof's closed list recognizes everything this app code sent`).toEqual([]);
         for (const table of ['sessions', 'objective_brief', 'objective_session']) await expect(recordsOf(TAKE, table), `${label}: ${table} unread`).rejects.toThrow('could not be read');
         await expect(recordsOf(OTHER), `${label}: a take that is not this account's`).rejects.toThrow("the take's own row was not found");
         expectControls(requests, scope, label);

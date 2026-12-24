@@ -6830,6 +6830,12 @@ export class SpeechRuntimeController {
                                     authEpoch: stopAuthEpoch,
                                     completeArgs,
                                     savedTake,
+                                    // Offline auth can be temporarily absent; the original owner and epoch above
+                                    // still bind this take, and retry rechecks authenticated identity before saving.
+                                    localReview: options?.onLocalTranscriptReview && stopRecordingId && stopOwnerId
+                                        && (userId == null || userId === stopOwnerId)
+                                        ? { recordingId: stopRecordingId, ownerId: stopOwnerId, receive: options.onLocalTranscriptReview }
+                                        : undefined,
                                     attributionEvidence: attestationEvidence,
                                     subject: takeSubject,
                                     progressContext,

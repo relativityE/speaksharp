@@ -2926,7 +2926,8 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         ['gateway 5xx', false, { status: 'failed', reason: 'rpc_error' }],
         ['displaced', false, { status: 'failed', reason: 'lease_not_held' }],
         ['offline auth', true, null],
-    ] as const)('#2079: finalized no-row Stop retains immutable completion (%s)', async (_name, offline, failed) => {
+        ['successor recording', false, { status: 'failed', reason: 'rpc_error' }],
+    ] as const)('#2079: finalized no-row Stop retains immutable completion (%s)', async (name, offline, failed) => {
         const storage = await import('../../lib/storage');
         const log = await import('../loginSessionLog');
         log.setCurrentLogin('test-user', 1_700_000_000_000);
@@ -2935,6 +2936,7 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         const take = 'rec-2079';
         const lease = '12345678-1234-4234-8234-123456789abc';
         const transcript = 'This is the original recorded take.';
+        const localReview = vi.fn();
         vi.mocked(storage.saveSession).mockClear();
         if (failed) vi.mocked(storage.saveSession).mockResolvedValueOnce(failed);
         if (offline) sessionLookup.mockResolvedValue({ data: { session: null }, error: new Error('offline') });
@@ -2960,7 +2962,7 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         priv.pendingInitialSaveContext = { userId: 'test-user', recordingId: take, mode: 'private', admittedLeaseId: lease };
         useSessionStore.getState().setRuntimeState('RECORDING');
         useSessionStore.getState().setSTTMode('private');
-        await controller.stopRecording().catch(() => undefined);
+        await controller.stopRecording({ onLocalTranscriptReview: localReview }).catch(() => undefined);
         await controller.whenStable().catch(() => undefined);
         expect(controller.pendingResolutionKind()).toBe('initial_save');
         expect(priv.pendingFullSaveRetry).toMatchObject({
@@ -2975,12 +2977,19 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         // An auth session that changed before React's owner state updates must not receive the original take.
         await expect(controller.retryExpiredTrialInitialSave('test-user', 'attempt-2079')).resolves.toBe(false);
         expect(storage.saveSession).toHaveBeenCalledTimes(offline ? 0 : 1);
+        expect(localReview).not.toHaveBeenCalled();
         sessionLookup.mockResolvedValue({ data: { session: { user: { id: 'test-user' } } } });
         vi.mocked(storage.saveSession).mockResolvedValueOnce({ status: 'saved', session: { id: 'retry-result' } } as never);
-        vi.mocked(storage.completeSession).mockResolvedValueOnce({ success: true });
+        vi.mocked(storage.completeSession).mockImplementationOnce(async () => {
+            if (name === 'successor recording') priv.currentRecordingId = 'rec-successor';
+            return { success: true, transcriptOutcome: 'not_provided' };
+        });
         await expect(controller.retryExpiredTrialInitialSave('test-user', 'attempt-2079')).resolves.toBe(true);
         expect(storage.saveSession).toHaveBeenLastCalledWith(expect.objectContaining({ save_only: true, lease_id: lease }), expect.anything(), 'private', lease, expect.anything());
         expect(storage.completeSession).toHaveBeenLastCalledWith('retry-result', expect.objectContaining({ duration: 42, finalTranscript: transcript }));
+        const expectedReviews = name === 'successor recording' ? []
+            : [[{ recordingId: take, ownerId: 'test-user', sessionId: 'retry-result', text: transcript }]];
+        expect(localReview.mock.calls).toEqual(expectedReviews);
         log.setCurrentLogin(null, null);
     });
 
