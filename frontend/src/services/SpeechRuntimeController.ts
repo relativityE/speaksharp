@@ -62,6 +62,7 @@ import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
 import { countedFillerTotal } from '@/utils/fillerTiers';
 import { fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
+import { FILLER_PASS_KEY, FILLER_PASS_VERSION, savedFromFillerPass } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import type { UserProfile } from '@/types/user';
 import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transcription';
@@ -6781,6 +6782,8 @@ export class SpeechRuntimeController {
                                     return acc;
                                 }, {})
                                 : {};
+                            // #1818: `finalFillerCounts` was counted on `finalTranscript`; say which way that text was decoded.
+                            if (savedFromFillerPass(finalTranscript, result.fillerPassTranscript)) finalPauseMetrics[FILLER_PASS_KEY] = FILLER_PASS_VERSION;
                             const finalMetrics = {
                                 totalWords: wordCount,
                                 clarityScore,

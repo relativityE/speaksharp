@@ -7,6 +7,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { ProgressIndicator } from './ProgressIndicator';
+import { FILLER_METHOD_DIFFERS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 interface SessionMetrics {
@@ -18,6 +19,8 @@ interface SessionMetrics {
     /** PO 2026-12-24 (#45): the same three measures as a Recent sessions row; Clear delivery is not compared. */
     pauses_per_min: number | null;
     fillers_per_min: number | null;
+    /** The take's saved measurements, which say how its fillers were counted (#1818). */
+    measurements?: unknown;
     duration_seconds: number;
 }
 
@@ -152,7 +155,9 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                         {/* Pace and pauses have a target range, so a bigger number is neither better nor worse: no colour. */}
                         {renderDelta('Pace (wpm)', session2.wpm, session1.wpm, { neutral: true })}
                         {renderDelta('Pauses (/min)', session2.pauses_per_min, session1.pauses_per_min, { neutral: true, decimals: 1 })}
-                        {renderDelta('Fillers (/min)', session2.fillers_per_min, session1.fillers_per_min, { inverse: true, decimals: 1 })}
+                        {session1.fillers_per_min !== null && session2.fillers_per_min !== null && !sameFillerMethod(session1.measurements, session2.measurements)
+                            ? <p className="text-sm text-muted-foreground" data-testid="filler-method-differs">{FILLER_METHOD_DIFFERS_COPY}</p>
+                            : renderDelta('Fillers (/min)', session2.fillers_per_min, session1.fillers_per_min, { inverse: true, decimals: 1 })}
                     </CardContent>
                 </Card>
             </DialogContent>

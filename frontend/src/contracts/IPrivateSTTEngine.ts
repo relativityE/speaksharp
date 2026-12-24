@@ -117,7 +117,8 @@ export interface IPrivateSTTEngine {
      * user's speech. The caller knows which one it is -- `processAudio({ force: true })` is the commit
      * -- so it says so.
      */
-    transcribe(audio: Float32Array, options?: { final?: boolean }): Promise<Result<string, Error>>;
+    /** `spokenFillers` (#1818): the finished take's own decode; the engine may add the fillers a second pass agrees on. */
+    transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>>;
 
     /**
      * Clean up resources

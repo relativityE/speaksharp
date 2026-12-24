@@ -217,6 +217,15 @@ describe('generateSessionPdf', () => {
     }));
   });
 
+  it('#1818: the filler table says the "uh" and "ah" counts are estimates only when it lists one of them', async () => {
+    const foot = () => (vi.mocked(autoTable).mock.calls[1][1] as { foot?: Array<Array<{ content: string }>> }).foot;
+    await generateSessionPdf({ ...mockSession, filler_counts: { um: 1, uh: 3 } } as unknown as Session);
+    expect(foot()?.[0][0].content).toBe('"Uh" and "ah" counts are estimates. One can be counted as the other.');
+    vi.mocked(autoTable).mockClear();
+    await generateSessionPdf({ ...mockSession, filler_counts: { um: 1, you_know: 3 } } as unknown as Session);
+    expect(foot()).toBeUndefined();
+  });
+
   // PO/Sam 2026-12-24: the PDF follows the saved evidence. An all-zero snapshot is what the app saves when no audio
   // reached the pause detector, so it is unknown, like a missing one.
   it.each([

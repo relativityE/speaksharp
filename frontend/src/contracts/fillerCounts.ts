@@ -20,6 +20,13 @@ const APPROVED = new Set<string>(APPROVED_FILLER_KEYS);
  */
 export const COUNTED_FILLER_KEYS = ['um', 'uh', 'ah', 'you_know'] as const satisfies readonly ApprovedFillerKey[];
 
+/**
+ * #1818: the recognizer often writes a spoken "ah" as "uh", so the total is sounder than the split between the two. Shown beside every
+ * word-by-word list that names either one; a zero for one of them is never stated.
+ */
+export const UH_AH_ESTIMATE_NOTE = '\u201cUh\u201d and \u201cah\u201d counts are estimates. One can be counted as the other.';
+export const namesUhOrAh = (words: Iterable<string>): boolean => [...words].some((word) => word === 'uh' || word === 'ah');
+
 /** The ONLY shape persisted filler counts may take. `{}` (a measured zero) is a valid value. */
 export type PersistedFillerCounts = Partial<Record<ApprovedFillerKey, number>>;
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import type { FillerEvidenceKind } from '@/contracts/fillerEvidence';
+import { UH_AH_ESTIMATE_NOTE, namesUhOrAh } from '@/contracts/fillerCounts';
 import { unconfirmedFillerReason } from './fillerReasonCopy';
 
 /**
@@ -87,6 +88,9 @@ export const FillerBreakdown: React.FC<FillerBreakdownProps> = ({ fillerData, st
                 <p className="text-[12px] text-neutral-secondary" data-testid="filler-breakdown-empty" data-evidence={evidence ?? 'unobservable'}>
                     {emptyStateCopy(evidence, engine)}
                 </p>
+            )}
+            {namesUhOrAh(ranked.map(({ word }) => word)) && (
+                <p className="text-[12px] text-neutral-secondary" data-testid="filler-estimate-note">{UH_AH_ESTIMATE_NOTE}</p>
             )}
             {own.length > 0 && (
                 <div data-testid="filler-breakdown-own-words">

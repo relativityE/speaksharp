@@ -1,6 +1,8 @@
 /** #1258 D6 — Filler words on Progress (Rev 2 §5.8). The model lives in `fillerBreakdown.ts`. */
 import React from 'react';
 import { plural, shortDate } from '@/lib/displayFormat';
+import { UH_AH_ESTIMATE_NOTE, namesUhOrAh } from '@/contracts/fillerCounts';
+import { FILLER_METHOD_DIFFERS_COPY } from '@/contracts/fillerMethod';
 import type { FillerBreakdownModel } from './fillerBreakdown';
 
 const Cell: React.FC<{ n: number }> = ({ n }) => (
@@ -17,7 +19,7 @@ const Cell: React.FC<{ n: number }> = ({ n }) => (
 );
 
 export const FillerWordsBreakdown: React.FC<{ model: FillerBreakdownModel }> = ({ model }) => {
-    const { latest, previous, rows } = model;
+    const { latest, previous, rows, previousCountedDifferently } = model;
     if (!latest) {
         return <p className="text-[14px] font-semibold text-neutral-secondary">Appears after {plural(1, 'more session', 'more sessions')}</p>;
     }
@@ -31,6 +33,9 @@ export const FillerWordsBreakdown: React.FC<{ model: FillerBreakdownModel }> = (
                 <p className="mt-0.5 text-[14px] font-semibold text-neutral-muted">
                     {previous.count} in the one before ({shortDate(previous.createdAt)})
                 </p>
+            )}
+            {previousCountedDifferently && (
+                <p className="mt-0.5 text-[13px] text-neutral-secondary" data-testid="filler-method-differs">{`Your latest session and the one before: ${FILLER_METHOD_DIFFERS_COPY}`}</p>
             )}
             {rows.length > 0 && (
                 <>
@@ -56,6 +61,9 @@ export const FillerWordsBreakdown: React.FC<{ model: FillerBreakdownModel }> = (
                             ))}
                         </tbody>
                     </table>
+                    {namesUhOrAh(rows.map((r) => r.key)) && (
+                        <p className="mt-2 text-[13px] text-neutral-secondary" data-testid="filler-estimate-note">{UH_AH_ESTIMATE_NOTE}</p>
+                    )}
                 </>
             )}
         </div>

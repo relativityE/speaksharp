@@ -1,4 +1,5 @@
 import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
+import { sameFillerMethod } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
@@ -12,7 +13,8 @@ type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null>;
 type SeparateTrend = { metric: 'pace' | 'pause'; before: number; after: number };
 export type SessionImprovement =
     | { status: 'unavailable' | 'baseline' }
-    | { status: 'partial'; trends: SeparateTrend[] }
+    /** `fillerMethodDiffers` (#1818): fillers are left out because these takes counted them in different ways. */
+    | { status: 'partial'; trends: SeparateTrend[]; fillerMethodDiffers?: true }
     | { status: 'comparison'; before: number; after: number; percent: number; reference: DeliveryEvidence; current: DeliveryEvidence;
         /** PO 2026-12-23: how many comparable takes each rolling window averaged (reporting only; no formula change). */
         latestTakes: number; priorTakes: number };
@@ -126,6 +128,8 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
     const rows = await ports.sessions(chain.map(row => row.session_id));
     if (!rows || rows.length !== chain.length) return unavailable;
     const evidence: AvailableDeliveryEvidence[] = [];
+    let newestMeasurements: unknown;
+    let fillerMethodDiffers = false;
     let current: { id: string; date: number; product: string | null } | null = null;
     for (const row of chain) {
         const matches = rows.filter(session => session.id === row.session_id);
@@ -136,10 +140,15 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
             date > current.date || (date === current.date && session.id >= current.id)))) return unavailable;
         const delivery = assessAvailableDelivery(row, session);
         if (!delivery) return unavailable;
-        evidence.push(delivery);
+        if (!current) newestMeasurements = session.pause_metrics;
+        // #1818: a take counted another way (or an unknown way) keeps its pace and pauses; its fillers are not set beside the newest take's.
+        const comparable = sameFillerMethod(newestMeasurements, session.pause_metrics);
+        if (!comparable) fillerMethodDiffers = true;
+        evidence.push(comparable ? delivery : { ...delivery, filler: null });
         current = { id: session.id, date, product: session.product };
     }
-    return calculateSessionImprovement(evidence.reverse());
+    const improvement = calculateSessionImprovement(evidence.reverse());
+    return improvement.status === 'partial' && fillerMethodDiffers ? { ...improvement, fillerMethodDiffers } : improvement;
 }
 
 export function loadSessionImprovement(sessionId: string, ownerId: string): Promise<SessionImprovement> {

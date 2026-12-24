@@ -96,6 +96,93 @@ describe('transformers-js.worker protocol contract', () => {
         });
     });
 
+    describe('#1818: the filler pass and the take after it', () => {
+        const SECOND = 16_000;
+        /** A model whose tokens each take `tokenMs` on the test clock; `log` shows who had the model, and when. */
+        const start = async ({ tokenMs = 10, tokens = 4 } = {}) => {
+            const log: string[] = [];
+            const clock = { ms: 0 };
+            let next: (() => void) | null = null;
+            /** Set: the decode waits here at every token until the test lets it go on. */
+            const gate = { closed: false, open: () => { gate.closed = false; next?.(); } };
+            vi.stubGlobal('performance', { now: () => clock.ms, getEntriesByType: () => [] });
+            const ids: Record<string, number[]> = { '<|startofprev|>': [1], '<|startoftranscript|>': [2], '<|notimestamps|>': [3] };
+            const pipe = Object.assign(vi.fn(async () => { log.push('take'); return { text: 'the next take' }; }), {
+                tokenizer: { encode: (text: string) => ids[text] ?? [9, 9], decode: (out: number[]) => ` um ${out.length}` },
+                processor: async () => ({ input_features: {} }),
+                model: { generate: async (_: unknown, o: { decoder_input_ids: number[]; callback_function: () => void }) => {
+                    log.push('pass in');
+                    try {
+                        for (let n = 0; n < tokens; n += 1) {
+                            if (gate.closed) await new Promise<void>((resolve) => { next = resolve; });
+                            clock.ms += tokenMs;
+                            o.callback_function();
+                        }
+                        return [[...o.decoder_input_ids, 7, 7]];
+                    } finally { log.push('pass out'); }
+                } },
+            });
+            vi.doMock('@xenova/transformers', () => ({ env: {}, pipeline: async () => pipe }));
+            await loadWorkerModule();
+            dispatchWorkerMessage({ id: 1, type: 'init', isE2E: false });
+            await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 1, type: 'ready' }));
+            log.length = 0; // the warm-up
+            const reply = (id: number) => vi.waitFor(() => { const m = postedMessages.find((item) => item.id === id); expect(m).toBeDefined(); return m!; });
+            const pass = (id: number, seconds: number, budgetMs = 30_000) => dispatchWorkerMessage({ id, type: 'fillers', audio: new Float32Array(seconds * SECOND), hint: ' Um', windowSeconds: 30, budgetMs });
+            return { log, clock, gate, reply, pass };
+        };
+
+        it('reads every window of the take and says the pass is complete', async () => {
+            const { log, reply, pass } = await start();
+            pass(2, 70);
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, text: 'um 2 um 2 um 2' });
+            expect(log.filter((l) => l === 'pass in')).toHaveLength(3);
+        });
+
+        it('stops inside a window when the budget runs out, and gives no text of the part it read', async () => {
+            const { clock, reply, pass } = await start({ tokenMs: 9_000, tokens: 50 });
+            pass(2, 30);
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: false, text: '' });
+            expect(clock.ms).toBeLessThanOrEqual(36_000);
+        });
+
+        it('gives up after the first window when the take cannot be finished in time', async () => {
+            const { log, clock, reply, pass } = await start({ tokenMs: 2_000 });
+            pass(2, 300); // ten windows of 8 s each
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: false, text: '' });
+            expect(log.filter((l) => l === 'pass in')).toHaveLength(1);
+            expect(clock.ms).toBe(8_000);
+        });
+
+        it.each([true, false])('the next take never runs while a pass has the model, and stops it (asked to stop first: %s)', async (askedToStop) => {
+            const { log, gate, reply, pass } = await start();
+            gate.closed = true;
+            pass(2, 90);
+            await vi.waitFor(() => expect(log).toEqual(['pass in']));
+            if (askedToStop) dispatchWorkerMessage({ id: 0, type: 'stop-fillers' });
+            dispatchWorkerMessage({ id: 3, type: 'transcribe', audio: new Float32Array(SECOND) });
+            await new Promise((resolve) => { setTimeout(resolve, 20); });
+            expect(log).toEqual(['pass in']);
+            gate.open();
+            expect(await reply(3)).toMatchObject({ type: 'result', transcript: 'the next take' });
+            expect(log).toEqual(['pass in', 'pass out', 'take']);
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: false, text: '' });
+            // The model is free again: a later pass runs whole.
+            pass(4, 30);
+            expect(await reply(4)).toMatchObject({ complete: true });
+        });
+
+        it('a pass that fails says so and leaves the model to the next take', async () => {
+            const { reply, pass } = await start();
+            dispatchWorkerMessage({ id: 2, type: 'fillers', audio: null, hint: ' Um', windowSeconds: 30, budgetMs: 1 });
+            expect(await reply(2)).toMatchObject({ type: 'error' });
+            dispatchWorkerMessage({ id: 3, type: 'transcribe', audio: new Float32Array(SECOND) });
+            expect(await reply(3)).toMatchObject({ type: 'result' });
+            pass(4, 30);
+            expect(await reply(4)).toMatchObject({ complete: true });
+        });
+    });
+
     it('contract: model load failure responds with init error instead of ready', async () => {
         const pipeline = vi.fn(async () => {
             throw new Error('model artifact unavailable');

@@ -7,7 +7,7 @@ import { validateNextActionSignal, renderNextActionCopy } from '@/contracts/next
 import logger from './logger';
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
-import { COUNTED_FILLER_KEYS, readPersistedFillerCounts } from '@/contracts/fillerCounts';
+import { COUNTED_FILLER_KEYS, UH_AH_ESTIMATE_NOTE, namesUhOrAh, readPersistedFillerCounts } from '@/contracts/fillerCounts';
 import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
 
 // A more specific type for the internal, undocumented API
@@ -204,6 +204,9 @@ export const generateSessionPdf = async (
         startY: (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10,
         head: [['Filler Word', 'Frequency']],
         body: tableData,
+        // Straight quotes: the PDF's built-in font has no curly ones.
+        ...(namesUhOrAh(tableData.map(([word]) => word)) ? { foot: [[{ content: UH_AH_ESTIMATE_NOTE.replace(/[\u201c\u201d]/g, '"'), colSpan: 2 }]], showFoot: 'lastPage' as const,
+          footStyles: { fillColor: false as const, textColor: 90, fontStyle: 'normal' as const } } : {}),
         theme: 'striped',
         headStyles: { fillColor: [22, 160, 133] },
       });

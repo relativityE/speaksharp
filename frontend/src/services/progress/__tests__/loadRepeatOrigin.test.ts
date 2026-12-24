@@ -211,6 +211,15 @@ describe('outcome 4 same-target comparison: a repeat is measured against its own
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({ repeatResult: { status: 'unavailable', legacyConflict: true } });
     });
 
+    it('#1818: takes counted in different ways show their pace and pauses, and no filler movement', async () => {
+        tables.sessions[1].pause_metrics = { fillerPass: 1 };
+        const mixed = await loadRepeatOrigin('B', USER);
+        expect(mixed).toMatchObject({ repeatResult: { status: 'unavailable', legacyConflict: true, fillerMethodDiffers: true },
+            comparisons: { countedFillers: null, fillerMethodDiffers: true, pace: { before: expect.any(Number), after: expect.any(Number) } } });
+        tables.sessions[0].pause_metrics = { fillerPass: 1 };
+        expect(await loadRepeatOrigin('B', USER), 'control: both used the filler pass').toMatchObject({ repeatResult: { status: 'available', after: 0.8 } });
+    });
+
     it('#38: another owner\'s row never supplies the counts', async () => {
         ignoreFilters.sessions = true;
         tables.sessions.push({ id: 'B', user_id: 'someone-else', created_at: '2025-01-17T15:00:00.000Z', filler_counts: { um: 1 } });
@@ -251,6 +260,7 @@ describe('outcome 4 parity: the repeat shows exactly what the original session\'
         ['filler rate, moved', () => {}],
         ['filler rate, did not move', () => { tables.progress_recommendation_attempts[0].outcome = 'did_not_move'; tables.session_progress_evaluations[1] = ev('B', { filler_count: 9, word_count: 250 }); tables.sessions[1].filler_counts = { um: 9 }; }],
         ['filler rate, the server counted other words too', () => { tables.sessions[0].filler_counts = { um: 2, so: 2 }; }],
+        ['filler rate, counted in different ways', () => { tables.sessions[1].pause_metrics = { fillerPass: 1 }; }],
         ['filler rate, a take without a saved map', () => { tables.sessions[1].filler_counts = null; }],
         ['pace, increase', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'pace', target_direction: 'increase', target_units: 'wpm', source_metric_value: 142 }); tables.session_progress_evaluations[1] = ev('B', { wpm: 150 }); }],
         ['clear delivery, maintain', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'clear_delivery', target_direction: 'maintain', target_units: 'clear-delivery points', source_metric_value: 88 }); }],

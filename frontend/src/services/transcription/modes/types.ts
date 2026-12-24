@@ -7,7 +7,8 @@ import { STTStrategy } from '../STTStrategy';
 import { TranscriptionError } from '../errors';
 import type { ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 
-export type Result<T, E = Error> = { isOk: true; data: T } | { isOk: false; error: E };
+/** `fillerPass` (#1818): a complete filler pass produced this text. */
+export type Result<T, E = Error> = { isOk: true; data: T; fillerPass?: true } | { isOk: false; error: E };
 
 export const Result = {
   ok: <T>(data: T): Result<T, never> => ({ isOk: true, data }),

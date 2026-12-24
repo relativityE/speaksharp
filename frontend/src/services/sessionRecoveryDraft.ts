@@ -2,6 +2,7 @@ import type { TranscriptionMode } from '@/services/transcription/TranscriptionPo
 import type { NextActionSignal } from '@/contracts/nextActionSignal';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
+import { FILLER_PASS_KEY, FILLER_PASS_VERSION } from '@/contracts/fillerMethod';
 import { sanitizeRecordingSubject, type RecordingSubject } from '@/services/telemetry/recordingSubject';
 
 const RECOVERY_DRAFT_KEY = 'speaksharp_unsaved_session_draft';
@@ -74,6 +75,7 @@ function sanitizePauseMetrics(obj: unknown): Record<string, number> | undefined 
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (k === FILLER_PASS_KEY && v === FILLER_PASS_VERSION) { out[k] = v; continue; } // #1818: this exact constant only
     if (!APPROVED_PAUSE_KEYS.includes(k)) return undefined;               // unknown key → whole map unavailable
     if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;   // bad value → fail closed
     out[k] = v;

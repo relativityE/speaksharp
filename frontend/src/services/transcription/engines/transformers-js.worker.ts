@@ -36,6 +36,10 @@ type WorkerRequest =
         attempt?: { token: string; candidateId: string };
       }
     | { id: number; type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean }
+    /** #1818: decode the take again with a prompt of fillers. It stops at the next token once `budgetMs` has passed or it is asked to stop. */
+    | { id: number; type: 'fillers'; audio: Float32Array; hint: string; windowSeconds: number; budgetMs: number }
+    /** Nobody waits for the filler pass any more. No reply: the pass itself still answers, as not complete. */
+    | { id: number; type: 'stop-fillers' }
     | { id: number; type: 'destroy' };
 
 type WorkerResponse =
@@ -78,6 +82,7 @@ type WorkerResponse =
         resultShape: string;
         inputEvidence?: { sha256: string; samples: number; bytes: number };
       }
+    | { id: number; type: 'fillers'; text: string; complete: boolean; latencyMs: number }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; errorName: string; errorMessage: string };
 
@@ -369,6 +374,64 @@ async function transcribe(
     });
 }
 
+type HintedDecoder = {
+    tokenizer: { encode(text: string, pair: null, options: { add_special_tokens: boolean }): number[]; decode(ids: number[], options: { skip_special_tokens: boolean }): string };
+    processor(audio: Float32Array): Promise<{ input_features: unknown }>;
+    /** `callback_function` runs after every token. */
+    model: { generate(features: unknown, options: Record<string, unknown>): Promise<ArrayLike<ArrayLike<number | bigint>>> };
+};
+/** Whisper keeps 448 tokens of text in all; a 30-second window of speech needs well under this. */
+const HINTED_WINDOW_MAX_TOKENS = 200;
+
+/** Thrown from the decoder's per-token callback: the pass is stopped, not failed. */
+class FillerPassStopped extends Error {}
+/** The one filler pass that can be running. Anything else that needs the model stops it and waits until it has let go of it. */
+let fillerPass: { stop: boolean; settled: Promise<void> } | null = null;
+async function releaseModelFromFillerPass(): Promise<void> {
+    if (!fillerPass) return;
+    fillerPass.stop = true;
+    await fillerPass.settled;
+}
+
+/**
+ * The take decoded again, window by window, after a prompt of fillers. Its words are only ever compared (fillerHintMerge.ts).
+ * `complete` is false when any part of the take was left out: the caller then keeps the ordinary transcript as it is.
+ */
+async function transcribeFillers(id: number, audio: Float32Array, hint: string, windowSeconds: number, budgetMs: number, pass: { stop: boolean }): Promise<void> {
+    if (!transcriber) throw new Error('TransformersJS worker engine not initialized. Call init() first.');
+    const { tokenizer, processor, model } = transcriber as unknown as HintedDecoder;
+    const start = performance.now();
+    const encode = (text: string) => tokenizer.encode(text, null, { add_special_tokens: false }).map(Number);
+    const special = (token: string) => {
+        const ids = encode(token);
+        if (ids.length !== 1) throw new Error('The tokenizer has no single id for a Whisper control token');
+        return ids[0];
+    };
+    const prompt = [special('<|startofprev|>'), ...encode(hint), special('<|startoftranscript|>'), special('<|notimestamps|>')];
+    const step = Math.round(windowSeconds * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ);
+    const parts: string[] = [];
+    const windows = Math.ceil(audio.length / step);
+    const spent = () => performance.now() - start;
+    const stopIfOver = () => { if (pass.stop || spent() >= budgetMs) throw new FillerPassStopped(); };
+    let done = 0;
+    try {
+        for (; done < windows; done += 1) {
+            // Lets a waiting message in: the decode itself never gives the worker back between tokens.
+            await new Promise((resolve) => { setTimeout(resolve, 0); });
+            stopIfOver();
+            // At this pace the take cannot be finished in time, and a part of it is of no use: do not keep the person waiting.
+            if (done > 0 && (spent() / done) * windows > budgetMs) break;
+            const { input_features } = await processor(audio.subarray(done * step, (done + 1) * step));
+            const output = await model.generate(input_features, { decoder_input_ids: prompt, max_new_tokens: HINTED_WINDOW_MAX_TOKENS, callback_function: stopIfOver });
+            parts.push(tokenizer.decode(Array.from(output[0], Number).slice(prompt.length), { skip_special_tokens: true }).trim());
+        }
+    } catch (error) {
+        if (!(error instanceof FillerPassStopped)) throw error;
+    }
+    const complete = done === windows;
+    post({ id, type: 'fillers', text: complete ? parts.join(' ') : '', complete, latencyMs: Math.round(spent()) });
+}
+
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     const request = event.data;
     void (async () => {
@@ -380,9 +443,24 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
                         request.setupFiles, request.setupFileBytes);
                     break;
                 case 'transcribe':
+                    await releaseModelFromFillerPass();
                     await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence);
                     break;
+                case 'fillers':
+                {
+                    await releaseModelFromFillerPass();
+                    const pass = { stop: false, settled: Promise.resolve() };
+                    const run = transcribeFillers(request.id, request.audio, request.hint, request.windowSeconds, request.budgetMs, pass);
+                    pass.settled = run.catch(() => undefined);
+                    fillerPass = pass;
+                    try { await run; } finally { if (fillerPass === pass) fillerPass = null; }
+                    break;
+                }
+                case 'stop-fillers':
+                    if (fillerPass) fillerPass.stop = true;
+                    break;
                 case 'destroy':
+                    await releaseModelFromFillerPass();
                     transcriber = null;
                     restorePackageFetch?.(); restorePackageFetch = null;
                     post({ id: request.id, type: 'destroyed' });

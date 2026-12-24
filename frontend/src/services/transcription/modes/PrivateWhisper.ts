@@ -846,6 +846,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   // #891: index of the FIRST loud-speech frame; a long quiet run before it = room tone to trim.
   private utteranceFirstLoudSamples: number = -1;
   private wholeUtteranceTranscript: string = '';
+  /** #1818: the committed transcript of this take when a complete filler pass produced it; null for a plain decode. */
+  private fillerPassTranscript: string | null = null;
   // Timing anchors (diagnostics only) for explaining first-text / final-decode
   // latency. performance.now() ms; null until set this recording.
   private streamStartAtMs: number | null = null;
@@ -1017,6 +1019,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.status = 'uninitialized';
     this.currentTranscript = '';
     this.wholeUtteranceTranscript = '';
+    this.fillerPassTranscript = null;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
     this.captureLimitSignalled = false; // #1089: one signal per recording
@@ -1181,6 +1184,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.currentThreshold = PRIV_STT.SPEECH_START_RMS_THRESHOLD;
     this.currentTranscript = '';
     this.wholeUtteranceTranscript = '';
+    this.fillerPassTranscript = null;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
     this.captureLimitSignalled = false; // #1089: one signal per recording
@@ -2422,6 +2426,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     return this.wholeUtteranceTranscript.trim() || this.currentTranscript.trim();
   }
 
+  /** #1818: read beside `getTranscript()`, so the save can tell which way its fillers were counted. */
+  public getFillerPassTranscript(): string | null {
+    return this.fillerPassTranscript;
+  }
+
   protected async onDestroy(): Promise<void> {
     logger.info({ sId: this.serviceId, rId: this.instanceId }, '[PrivateWhisper] Terminating service...');
     if (this.processingInterval) {
@@ -2443,7 +2452,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.status = 'stopped';
   }
 
-  async transcribe(audio: Float32Array, options?: { final?: boolean }): Promise<Result<string, Error>> {
+  async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>> {
     return this.privateSTT.transcribe(audio, options);
   }
 
@@ -2972,7 +2981,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     //
     // Finality is a property of THIS call, not of the `force` flag on an unrelated one.
     this.pcmReceiptCapture?.decode(audio, true);
-    const result = await this.privateSTT.transcribe(audio, { final: true });
+    // #1818: only this whole-take decode asks for spoken fillers; the forced fallback covers part of a take and stays plain.
+    const result = await this.privateSTT.transcribe(audio, { final: true, spokenFillers: true });
     const decodeMs = Number((performance.now() - decodeStartedAtMs).toFixed(1));
     // Branch 3: the model decode itself.
     if (takeSeq === this.finalizeTakeSeq) this.finalizeDecodeMs = decodeMs;
@@ -3028,6 +3038,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.markFirstFinal();
     const replacedRollingTranscript = this.currentTranscript;
     this.wholeUtteranceTranscript = transcript;
+    this.fillerPassTranscript = result.fillerPass ? transcript : null;
     this.currentTranscript = transcript;
     pushPrivateTimeline('whole_utterance_commit_accept', {
       serviceId: this.serviceId,

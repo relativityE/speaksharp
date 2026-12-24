@@ -537,6 +537,14 @@ describe('#1548 the linked repeat shows the same target before → after', () =>
         expect(document.body).not.toHaveTextContent('Filler rate was lower on the repeat');
     });
 
+    it.each([true, false])('#1818: fillers counted in different ways: says so, and shows no target, outcome or change (review-owned: %s)', async (reviewOwned) => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, latestAttempt: completed, repeatResult: { status: 'unavailable', legacyConflict: true, fillerMethodDiffers: true } });
+        renderPanel(reviewOwned);
+        expect(await screen.findByTestId('progress-attempt-legacy-target')).toHaveTextContent('Fillers were counted in a different way in these two sessions, so they aren’t compared.');
+        for (const id of ['progress-attempt-target', 'progress-attempt-outcome']) expect(screen.queryByTestId(id)).toBeNull();
+        expect(document.body).not.toHaveTextContent('counted other words too');
+    });
+
     it('says a stored change below the displayed precision is below it, never printing two identical values as a change', async () => {
         const before = 0.3;
         const after = 0.3 - 4e-8; // a real stored difference smaller than six decimals

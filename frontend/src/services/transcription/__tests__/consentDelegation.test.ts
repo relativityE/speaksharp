@@ -98,7 +98,7 @@ describe('the caller signals finality, because the engine cannot infer it', () =
         const at = whisper.indexOf('private async commitWholeUtteranceTranscript(');
         const commit = whisper.slice(at, whisper.indexOf('const decodeMs', at) + 40);
         expect(commit, 'the primary commit must send final: true')
-            .toMatch(/privateSTT\.transcribe\(audio,\s*\{\s*final:\s*true\s*\}\)/);
+            .toMatch(/privateSTT\.transcribe\(audio,\s*\{\s*final:\s*true,\s*spokenFillers:\s*true\s*\}\)/);
     });
 
     it('CASUALTY: processAudio passes its `force` through as `final`', () => {
@@ -118,7 +118,7 @@ describe('the caller signals finality, because the engine cannot infer it', () =
         const whisper = src(WHISPER);
         const at = whisper.indexOf('async transcribe(audio: Float32Array');
         const method = whisper.slice(at, at + 260);
-        expect(method).toMatch(/options\?:\s*\{\s*final\?:\s*boolean\s*\}/);
+        expect(method).toMatch(/options\?:\s*\{\s*final\?:\s*boolean;\s*spokenFillers\?:\s*boolean\s*\}/);
         expect(method, 'options dropped here would strand the finality signal')
             .toMatch(/this\.privateSTT\.transcribe\(audio,\s*options\)/);
     });
