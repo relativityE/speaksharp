@@ -151,10 +151,10 @@ describe('reading the page', () => {
         await expect(readTakeEngine(page)).resolves.toEqual({ engine: null, fallbackShown: null });
     });
     it.each([
-        ['<p data-testid="focus-points-detection-note" data-engine="nli"></p>', { engine: 'nli', fallbackShown: false }],
-        ['<p data-testid="focus-points-detection-note" data-engine="keyword"></p><p data-testid="focus-points-detection-fallback"></p>', { engine: 'keyword', fallbackShown: true }],
-        ['<main></main>', { engine: null, fallbackShown: null }],
-    ])('reads what decided the take', async (html, expected) => {
+        ['meaning', '<p data-testid="focus-points-detection-note" data-engine="nli"></p>', { engine: 'nli', fallbackShown: false }],
+        ['a keyword fallback', '<p data-testid="focus-points-detection-note" data-engine="keyword"></p><p data-testid="focus-points-detection-fallback"></p>', { engine: 'keyword', fallbackShown: true }],
+        ['nothing shown', '<main></main>', { engine: null, fallbackShown: null }],
+    ])('reads what decided the take: %s', async (_n, html, expected) => {
         await expect(readTakeEngine(pageShowing(html).page)).resolves.toEqual(expected);
     });
 });
