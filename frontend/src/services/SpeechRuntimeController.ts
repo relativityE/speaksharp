@@ -7631,7 +7631,8 @@ export class SpeechRuntimeController {
                 if (canPublishShared()) {
                     // #18: only a completed meaning evaluation verifies a point. A keyword verdict, or a fallback to one, never does.
                     // Nor does a take with no words to judge: the rules call every point missing without asking the model.
-                    const byMeaning = objResult.engine === 'nli' && objResult.engineFallback === undefined && transcriptIdentity(segments) !== null;
+                    const nothingToJudge = transcriptIdentity(segments) === null;
+                    const byMeaning = objResult.engine === 'nli' && objResult.engineFallback === undefined && !nothingToJudge;
                     const rows = objResult.coverage.map((c) => ({
                         id: c.briefPointId, label: c.point, status: c.status, ...(byMeaning ? { meaningVerified: true } : {}),
                     }));
@@ -7653,6 +7654,7 @@ export class SpeechRuntimeController {
                     // #14: what decided this take's saved points, and every point's result, in one event.
                     emitFocusPointsDecided({
                         engine: objResult.engine, fallbackReason: objResult.engineFallback, verdicts: objResult.coverage.map((c) => c.status),
+                        nothingToJudge: objResult.engine === 'nli' && nothingToJudge,
                     });
                     // R5 diagnostic: content-free proof that this owned take published this exact
                     // terminal status chain. Disabled in normal sessions and never delays save/finalization.

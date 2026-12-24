@@ -643,10 +643,18 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
         expect(takeWitnessSnapshot(), 'gone with the next take').toBeNull();
     });
 
-    it('NC: a take with no words is not meaning-verified: the rules answered without asking the model', async () => {
+    it('NC: a take with no words is not meaning-verified, and its receipt says nothing was decided: the model was never asked', async () => {
+        const push = vi.spyOn(analyticsBuffer, 'push');
         finalizeObjectiveSessionOnSave.mockResolvedValue(done({ coverage: COVERAGE.map((c) => ({ ...c, status: 'missing' })) }));
         await stop(() => true, [{ text: '  ', startSec: 0 }]);
         expect(useSessionStore.getState().objectiveCoverageResult?.map((row) => (row as { meaningVerified?: boolean }).meaningVerified)).toEqual([undefined, undefined]);
         expect(localMeaningSnapshot()).toBeNull();
+        const decided = () => push.mock.calls.filter(([name]) => name === 'focus_points_decided').map(([, props]) => props);
+        expect(decided()).toEqual([{ decided_by: 'none', fallback_reason: 'no_words', points_decided: 0, point_verdicts: [] }]);
+        // CONTROL: the same result with words to judge is reported as decided by meaning.
+        push.mockClear();
+        await stop(() => true, [{ text: 'our pricing is predictable', startSec: 0 }]);
+        expect(decided()).toEqual([{ decided_by: 'meaning', fallback_reason: 'none', points_decided: 2, point_verdicts: ['missing', 'missing'] }]);
+        push.mockRestore();
     });
 });

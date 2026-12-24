@@ -33,7 +33,13 @@ export function emitFocusPointsDecided(input: {
     engine: CoverageEngine | undefined;
     fallbackReason: MeaningFallbackReason | undefined;
     verdicts: readonly CoverageStatus[];
+    /** The take had no words. The rules call every point missing without asking the model, which is not a check. */
+    nothingToJudge?: boolean;
 }): void {
+    if (input.nothingToJudge) {
+        safeEmit('focus_points_decided', { decided_by: 'none', fallback_reason: 'no_words', points_decided: 0, point_verdicts: [] }, 'HIGH');
+        return;
+    }
     const engine = input.engine ?? 'keyword';
     safeEmit('focus_points_decided', {
         decided_by: engine === 'nli' ? 'meaning' : 'keyword',

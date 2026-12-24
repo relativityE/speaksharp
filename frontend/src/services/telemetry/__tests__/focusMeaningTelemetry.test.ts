@@ -67,4 +67,8 @@ describe('focus_points_decided', () => {
         emitFocusPointsDecided({ engine, fallbackReason, verdicts });
         expect(sent('focus_points_decided')[0]).toMatchObject({ decided_by: 'keyword', fallback_reason: expected });
     });
+    it('no words to judge: nothing decided the points, whatever engine was ready', () => {
+        emitFocusPointsDecided({ engine: 'nli', fallbackReason: undefined, verdicts, nothingToJudge: true });
+        expect(sent('focus_points_decided')).toEqual([{ decided_by: 'none', fallback_reason: 'no_words', points_decided: 0, point_verdicts: [] }]);
+    });
 });

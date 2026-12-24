@@ -461,8 +461,8 @@ export const EVENT_SCHEMAS = Object.freeze({
     },
     /** #14 — what decided the take's SAVED points, why if it was not the meaning model, and every point's result in order. */
     focus_points_decided: {
-        decided_by: enumOf(['meaning', 'keyword']),
-        fallback_reason: enumOf(['none', 'feature_off', 'not_ready', 'timeout', 'error', 'no_result', 'unknown']),
+        decided_by: enumOf(['meaning', 'keyword', 'none']),
+        fallback_reason: enumOf(['none', 'feature_off', 'not_ready', 'timeout', 'error', 'no_result', 'no_words', 'unknown']),
         points_decided: { kind: 'int', min: 0, max: 100 } as FieldRule,
         point_verdicts: { kind: 'enum[]', values: ['covered', 'partial', 'missing'], maxLength: 100 } as FieldRule,
     },
