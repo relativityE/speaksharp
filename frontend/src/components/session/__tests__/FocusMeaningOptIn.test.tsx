@@ -5,6 +5,11 @@
  */
 import { act, fireEvent, render, screen } from '../../../../tests/support/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import FocusMeaningOptIn, { MEANING_ABOUT_COPY, MEANING_READY_COPY } from '../FocusMeaningOptIn';
 import { setUpMeaningDetection } from '@/services/objective/meaning/setUpMeaningDetection';
 import { MeaningMatcher, peekMeaningMatcher, resetMeaningMatcherForTests } from '@/services/objective/meaning/MeaningMatcher';
