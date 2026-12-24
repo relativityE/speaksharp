@@ -83,6 +83,20 @@ export function savedDeliverySignals(row: { wpm?: unknown; duration?: unknown; f
     return { pace, pauses, fillers: savedFillerRate(row.filler_counts, row.duration) };
 }
 
+/**
+ * One Progress row's three markers, read IN the page (Playwright serializes this function, so it uses only its argument). By marker
+ * id, never by a label's wording. null = marker absent; the caller turns a failed read into `undefined`.
+ */
+export function readSessionRowMarkersInPage(ids: Record<DeliveryKey, string>): Record<DeliveryKey, MarkerRead | null> {
+    return Object.fromEntries(Object.entries(ids).map(([key, id]) => {
+        const found = Array.from(document.querySelectorAll(`[data-testid="${id}"]`));
+        if (found.length === 0) return [key, null];
+        if (found.length > 1) return [key, { state: 'duplicated', value: null, reason: null, text: null }];
+        const el = found[0];
+        return [key, { state: el.getAttribute('data-state'), value: el.getAttribute('data-value'), reason: el.getAttribute('data-reason'), text: el.textContent }];
+    })) as Record<DeliveryKey, MarkerRead | null>;
+}
+
 const NUMBER = /-?\d+(?:\.\d+)?/;
 
 /**

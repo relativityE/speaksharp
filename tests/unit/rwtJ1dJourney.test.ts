@@ -7,6 +7,7 @@ import {
     j1dRunnerAdmission, j1dVerdicts, noRecordingOrSessionWriteVerdict, RECENT_SESSIONS_SHOWN, returnOwnerPreservedVerdict,
     readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
 } from '../live/helpers/rwtJ1dJourney';
+import { DELIVERY_KEYS, type DeliveryKey, type MarkerRead } from '../live/helpers/rwtDeliveryMarkers';
 import { SIGNOUT_MIN_OBSERVATION_MS, type SignOutObservation } from '../live/helpers/rwtSignOutRecorder';
 
 const plan = createRequire(import.meta.url)('../../tools/cloud-test/nightly/journey-plan.cjs') as {
@@ -32,12 +33,21 @@ const recorderPass = (): SignOutObservation => ({
 
 /** Nightly audit Dec 23: newest-only retention — take D (newest) keeps its transcript; A-C are expired. */
 const NEWEST_TEXT_DIGEST = digestOf('Good morning. Today I want to explain a change.');
-const expired = (pace: string, fillers: string, duration: string): SavedTakeFacts => ({ transcriptState: 'expired', transcriptDigest: null, pace, fillers, duration });
+const PAUSED = { silencePercentage: 10, transitionPauses: 3, extendedPauses: 1, longestPause: 1.2 };
+const expired = (wpm: number, duration: number, filler_counts: unknown): SavedTakeFacts => savedTakeFactsOf({ transcript_state: 'expired', wpm, duration, filler_counts, pause_metrics: PAUSED });
 const SAVED: Record<string, SavedTakeFacts> = {
-    [TAKE_A]: expired('169.4', '7', '0:50'), [TAKE_B]: expired('212', '7', '0:42'), [TAKE_C]: expired('141.2', '—', '0:51'),
-    [TAKE_D]: { transcriptState: 'available', transcriptDigest: NEWEST_TEXT_DIGEST, pace: '138', fillers: '—', duration: '0:07' },
+    [TAKE_A]: expired(169.4, 50, { um: 4, you_know: 3 }), [TAKE_B]: expired(212, 42, { ah: 7 }), [TAKE_C]: expired(141.2, 51, { um: 1, you_know: 1 }),
+    [TAKE_D]: { ...savedTakeFactsOf({ transcript_state: 'available', transcript: 'x', wpm: 138, duration: 7, filler_counts: {}, pause_metrics: null }), transcriptDigest: NEWEST_TEXT_DIGEST },
 };
-const rowOf = (f: SavedTakeFacts) => ({ pace: f.pace, fillers: f.fillers, duration: f.duration });
+/** The row the product shows for a saved take: a rate to one decimal, or the dash with its reason. */
+const rowOf = (f: SavedTakeFacts) => ({ duration: f.duration, markers: Object.fromEntries(DELIVERY_KEYS.map((k) => {
+    const s = f.signals[k];
+    const value = s.state === 'measured' ? String(k === 'pace' ? s.value : Number(s.value.toFixed(1))) : null;
+    return [k, value === null ? { state: 'unavailable', value: null, reason: 'not measured for this take', text: `${k}—` } : { state: 'measured', value, reason: null, text: `${k}${value}` }];
+})) as Record<DeliveryKey, MarkerRead | null | undefined> });
+const shows = (value: string): MarkerRead => ({ state: 'measured', value, reason: null, text: value });
+/** Take `t`'s passing row with one marker replaced. */
+const rowWith = (t: string, k: DeliveryKey, m: MarkerRead | null | undefined) => ({ ...rowOf(SAVED[t]), markers: { ...rowOf(SAVED[t]).markers, [k]: m } });
 
 /** A complete, passing J1.d observation. Each failing control below changes exactly one fact. */
 const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
@@ -137,14 +147,24 @@ describe('history-preserved: values shown after the return = saved before sign-o
         expect(historyPreservedVerdict(good({ shownTranscripts: { ...good().shownTranscripts, [TAKE_D]: { kind: 'expired', digest: null } } })).status).toBe('FAIL');
         expect(historyPreservedVerdict(good({ shownTranscripts: { ...good().shownTranscripts, [TAKE_A]: { kind: 'available', digest: NEWEST_TEXT_DIGEST } } })).status).toBe('FAIL');
         expect(historyPreservedVerdict(good({ shownTranscripts: { ...good().shownTranscripts, [TAKE_B]: { kind: 'several', digest: null } } })).status).toBe('FAIL');
-        // A Recent row's Pace, Fillers or duration drifted from the saved value.
-        for (const k of ['pace', 'fillers', 'duration'] as const) {
-            const rows = { ...good().recentRowValues, [TAKE_D]: { ...rowOf(SAVED[TAKE_D]), [k]: '9:99' } };
-            expect([k, historyPreservedVerdict(good({ recentRowValues: rows })).status]).toEqual([k, 'FAIL']);
+        // A Recent row's pace, pauses, fillers or duration drifted from the saved value, or its marker is gone.
+        for (const k of DELIVERY_KEYS) for (const m of [shows('99.9'), null]) {
+            const v = historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_C]: rowWith(TAKE_C, k, m) } }));
+            expect([k, v.status]).toEqual([k, 'FAIL']);
+            expect(v.detail).toContain(`${k}:`);
         }
+        const late = { ...good().recentRowValues, [TAKE_D]: { ...rowOf(SAVED[TAKE_D]), duration: '9:99' } };
+        expect(historyPreservedVerdict(good({ recentRowValues: late })).status).toBe('FAIL');
+    });
+    it('fillers are the shown per-minute rate over um, uh, ah and you know: the old raw um/uh/ah count FAILs, and nothing measured is never a 0', () => {
+        // Take C saved um 1 + you know 1 in 51 s = 2.4 a minute; the old rule expected "1".
+        expect(rowOf(SAVED[TAKE_C]).markers.fillers?.value).toBe('2.4');
+        expect(historyPreservedVerdict(good()).status).toBe('PASS');
+        expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_C]: rowWith(TAKE_C, 'fillers', shows('1')) } })).status).toBe('FAIL');
+        expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_D]: rowWith(TAKE_D, 'fillers', shows('0')) } })).status).toBe('FAIL');
     });
     it('only the two Recent rows are compared (older takes are not rows)', () => {
-        const rows = { ...good().recentRowValues, [TAKE_A]: { pace: '1', fillers: '1', duration: '0:01' } };
+        const rows = { ...good().recentRowValues, [TAKE_A]: { ...rowWith(TAKE_A, 'pace', shows('1')), duration: '0:01' } };
         expect(historyPreservedVerdict(good({ recentRowValues: rows })).status).toBe('PASS');
     });
     it('unread evidence → HOLD, never PASS', () => {
@@ -152,22 +172,24 @@ describe('history-preserved: values shown after the return = saved before sign-o
         expect(historyPreservedVerdict(good({ shownTranscripts: null })).status).toBe('HOLD');
         expect(historyPreservedVerdict(good({ recentRowValues: null })).status).toBe('HOLD');
         expect(historyPreservedVerdict(good({ shownTranscripts: { [TAKE_D]: { kind: 'available', digest: NEWEST_TEXT_DIGEST } } })).status).toBe('HOLD');
-        expect(historyPreservedVerdict(good({ recentRowValues: { [TAKE_D]: { pace: null, fillers: '—', duration: '0:07' } } })).status).toBe('HOLD');
+        expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_D]: rowWith(TAKE_D, 'pace', undefined) } })).status).toBe('HOLD');
         const noC = Object.fromEntries(Object.entries(SAVED).filter(([t]) => t !== TAKE_C));
         expect(historyPreservedVerdict(good({ savedTakes: noC })).status).toBe('HOLD');
         // A saved row the product itself cannot show (available with no text) cannot be compared.
         expect(savedValuesShownVerdict(good({ savedTakes: { ...SAVED, [TAKE_A]: { ...SAVED[TAKE_A], transcriptState: 'unavailable' } } }), [TAKE_D, TAKE_C]).status).toBe('HOLD');
     });
     it('savedTakeFactsOf follows the product\'s display rules', () => {
-        expect(savedTakeFactsOf({ transcript_state: 'available', transcript: '  hello there \n', wpm: 169.4, duration: 49.6, filler_counts: { um: 4, ah: 3, you_know: 1 } }))
-            .toEqual({ transcriptState: 'available', transcriptDigest: digestOf('hello there'), pace: '169.4', fillers: '7', duration: '0:50' });
-        // Expired suppresses text; a zero coachable count is '—' (never a 0); a missing wpm is '—'.
-        expect(savedTakeFactsOf({ transcript_state: 'expired', transcript: 'leftover', wpm: null, duration: 7, filler_counts: { you_know: 2 } }))
-            .toEqual({ transcriptState: 'expired', transcriptDigest: null, pace: '—', fillers: '—', duration: '0:07' });
+        expect(savedTakeFactsOf({ transcript_state: 'available', transcript: '  hello there \n', wpm: 169.4, duration: 48, filler_counts: { um: 4, ah: 3, you_know: 1 }, pause_metrics: PAUSED }))
+            .toMatchObject({ transcriptState: 'available', transcriptDigest: digestOf('hello there'), duration: '0:48',
+                signals: { pace: { state: 'measured', value: 169.4 }, pauses: { state: 'measured', value: 5 }, fillers: { state: 'measured', value: 10 } } });
+        // Expired suppresses text; no counted filler, no wpm and no pause data are unavailable (never a 0).
+        expect(savedTakeFactsOf({ transcript_state: 'expired', transcript: 'leftover', wpm: null, duration: 7, filler_counts: { so: 2 } }))
+            .toMatchObject({ transcriptState: 'expired', transcriptDigest: null, duration: '0:07',
+                signals: { pace: { state: 'unavailable' }, pauses: { state: 'unavailable' }, fillers: { state: 'unavailable' } } });
         expect(savedTakeFactsOf({ transcript_state: 'available', transcript: '   ', wpm: 140, duration: 60, filler_counts: null }))
-            .toMatchObject({ transcriptState: 'unavailable', fillers: '—', duration: '1:00' });
+            .toMatchObject({ transcriptState: 'unavailable', signals: { fillers: { state: 'unavailable' } }, duration: '1:00' });
         expect(savedTakeFactsOf({ transcript_state: null, filler_counts: { um: 'x' }, duration: undefined }))
-            .toMatchObject({ transcriptState: 'unavailable', fillers: '—', duration: null });
+            .toMatchObject({ transcriptState: 'unavailable', signals: { fillers: { state: 'unavailable' } }, duration: null });
     });
     it('readSavedTakeFacts: one owner-scoped read, every known take present, foreign or missing rows → null', async () => {
         const admin = (data: unknown, error: unknown = null) => ({ from: () => ({ select: () => ({ eq: (_c: string, uid: string) => ({ in: async () => ({ data: typeof data === 'function' ? (data as (u: string) => unknown)(uid) : data, error }) }) }) }) });

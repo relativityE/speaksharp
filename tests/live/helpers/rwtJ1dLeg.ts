@@ -15,6 +15,8 @@ import { waitForAppVisibleReady } from '../../e2e/helpers';
 import { liveMicTracks, micAcquisitions, signOutThroughProduct } from './rwtJourney';
 import { classifyJourneyWrite, digestOf, historyResponseIds, isOwnerHistoryRead, pollUntil, RECENT_SESSIONS_SHOWN, type J1dObservations,
     loadedReviewSessionId, type MicState, type RecentRowValues, type SavedTakeFacts, type ShownTranscript } from './rwtJ1dJourney';
+import { DELIVERY_KEYS, type DeliveryKey, readSessionRowMarkersInPage } from './rwtDeliveryMarkers';
+import { PR_A_MARKERS } from './rwtPrAReviewChecks';
 import { routeOf, SignOutRecorder } from './rwtSignOutRecorder';
 
 export interface J1dLegContext {
@@ -56,19 +58,17 @@ async function shownTranscript(page: Page, timeoutMs = 10_000): Promise<ShownTra
     return seen.kind === 'none' ? once() : seen;
 }
 
-/** Nightly audit Dec 23 (#8): the Recent sessions row's shown Pace (wpm), Fillers and duration (AnalyticsDashboard SessionHistoryItem). */
+/** Nightly audit Dec 23 (#8): the Recent sessions row's shown pace, pauses, fillers and duration (AnalyticsDashboard SessionHistoryItem). */
 async function recentRowValues(page: Page, takeId: string): Promise<RecentRowValues> {
-    return page.evaluate((id) => {
-        const row = document.querySelector<HTMLElement>(`[data-testid="session-history-item-${id}"]`);
-        if (!row) return { pace: null, fillers: null, duration: null };
-        const metric = (label: string) => {
-            const span = Array.from(row.querySelectorAll('span')).find((s) => s.firstElementChild?.tagName === 'SPAN'
-                && s.firstElementChild.textContent?.trim() === label && s.querySelector('strong'));
-            return span ? span.querySelector('strong')!.textContent?.trim() ?? null : null;
-        };
-        const durations = Array.from(row.querySelectorAll('span')).map((s) => s.textContent?.trim() ?? '').filter((t) => /^\d+:\d{2}$/.test(t));
-        return { pace: metric('Pace (wpm)'), fillers: metric('Fillers'), duration: durations.length === 1 ? durations[0] : null };
-    }, takeId).catch(() => ({ pace: null, fillers: null, duration: null }));
+    const ids = Object.fromEntries(DELIVERY_KEYS.map((k) => [k, PR_A_MARKERS.sessionRow(k, takeId)])) as Record<DeliveryKey, string>;
+    const unread = Object.fromEntries(DELIVERY_KEYS.map((k) => [k, undefined])) as Record<DeliveryKey, undefined>;
+    const markers = await page.evaluate(readSessionRowMarkersInPage, ids).catch(() => unread);
+    const duration = await page.evaluate((id) => {
+        const row = document.querySelector(`[data-testid="session-history-item-${id}"]`);
+        const shown = Array.from(row?.querySelectorAll('span') ?? []).map((s) => s.textContent?.trim() ?? '').filter((t) => /^\d+:\d{2}$/.test(t));
+        return shown.length === 1 ? shown[0] : null;
+    }, takeId).catch(() => null);
+    return { markers, duration };
 }
 
 /** Bound on waiting for the product's logout call to answer after the sign-out click. */

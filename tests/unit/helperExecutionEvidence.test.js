@@ -71,7 +71,7 @@ const AHT1811_HELPERS=[
   ['tests/billing/user-journey/retryBodyIdentity.ts','tests/unit/nightlySandboxStrengthen.test.ts',["sameJson","retryBodyIdentity"]],
   ['tests/live/helpers/paymentWallRead.ts','tests/unit/nightlySandboxStrengthen.test.ts',["readWall"]],
   ['tests/live/helpers/savedMetricsConsistency.ts','tests/unit/nightlySandboxStrengthen.test.ts',["countTranscriptWords","calculateWpm","savedMetricsConsistency"]],
-  ['tests/live/helpers/rwtDeliveryMarkers.ts','tests/unit/rwtDeliveryMarkers.test.ts',["savedFillerRate","savedDeliverySignals","deliveryMarkerVerdict","deliverySignalsVerdict","deliverySaveConfirmed","focusDeliveryAfterSaveVerdict"]],
+  ['tests/live/helpers/rwtDeliveryMarkers.ts','tests/unit/rwtDeliveryMarkers.test.ts',["savedFillerRate","savedDeliverySignals","deliveryMarkerVerdict","deliverySignalsVerdict","deliverySaveConfirmed","focusDeliveryAfterSaveVerdict","readSessionRowMarkersInPage"]],
   ['tests/live/helpers/rwtFillerBreakdown.ts','tests/unit/rwtFillerBreakdown1550.test.ts',["readFillerBreakdown","readReviewFillerMarks"]],
   ['tests/live/helpers/rwtFocusCoachingIntegrity.ts','tests/unit/rwtFocusCoachingIntegrity.test.ts',["focusCoachingIntegrityVerdict"]],
   ['tests/live/helpers/rwtFocusDecidedEvent.ts','tests/unit/rwtFocusDecidedEvent.test.ts',["savedResultOf","focusDecidedFieldsOf","savedVerdictsByPosition","focusDecidedEventVerdict","focusDecidedEvidence","focusDecidedDetail"]],

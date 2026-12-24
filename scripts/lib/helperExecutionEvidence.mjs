@@ -478,7 +478,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J3 #17 and J9.a #2/#24/#25/#26: delivery markers = shown = saved; the Focus read only after this take's confirmed save (A21).
   helperFile:'tests/live/helpers/rwtDeliveryMarkers.ts',testFile:'tests/unit/rwtDeliveryMarkers.test.ts',
-  callables:["savedFillerRate","savedDeliverySignals","deliveryMarkerVerdict","deliverySignalsVerdict","deliverySaveConfirmed","focusDeliveryAfterSaveVerdict"],
+  callables:["savedFillerRate","savedDeliverySignals","deliveryMarkerVerdict","deliverySignalsVerdict","deliverySaveConfirmed","focusDeliveryAfterSaveVerdict","readSessionRowMarkersInPage"],
 }, {
   // J1 #5/#8: the filler breakdown and the review's filler marks, read within their bound.
   helperFile:'tests/live/helpers/rwtFillerBreakdown.ts',testFile:'tests/unit/rwtFillerBreakdown1550.test.ts',

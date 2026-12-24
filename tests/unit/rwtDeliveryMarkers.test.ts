@@ -6,14 +6,28 @@
  * edges are smoke-tested here.
  */
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-    deliveryMarkerVerdict, deliverySaveConfirmed, deliverySignalsVerdict, focusDeliveryAfterSaveVerdict, savedDeliverySignals, savedFillerRate,
+    deliveryMarkerVerdict, deliverySaveConfirmed, deliverySignalsVerdict, focusDeliveryAfterSaveVerdict, readSessionRowMarkersInPage,
+    savedDeliverySignals, savedFillerRate,
     type MarkerRead,
 } from '../live/helpers/rwtDeliveryMarkers';
 
 const measured = (value: string, text = value): MarkerRead => ({ state: 'measured', value, reason: null, text });
 const unavailable = (reason: string | null, text = 'Not measured'): MarkerRead => ({ state: 'unavailable', value: null, reason, text });
+
+describe('readSessionRowMarkersInPage: by marker id (the real Progress row is rwtProgressRowReader.test.tsx)', () => {
+    it('reads one marker, reports an absent one as null and a doubled one as duplicated', () => {
+        const el = { getAttribute: (n: string) => (({ 'data-state': 'measured', 'data-value': '2.4' }) as Record<string, string>)[n] ?? null, textContent: 'Fillers (/min)2.4' };
+        const byId: Record<string, unknown[]> = { f: [el], p: [], d: [el, el] };
+        vi.stubGlobal('document', { querySelectorAll: (q: string) => byId[/"(.+)"/.exec(q)![1]] });
+        try {
+            expect(readSessionRowMarkersInPage({ fillers: 'f', pace: 'p', pauses: 'd' })).toEqual({
+                fillers: { state: 'measured', value: '2.4', reason: null, text: 'Fillers (/min)2.4' }, pace: null,
+                pauses: { state: 'duplicated', value: null, reason: null, text: null } });
+        } finally { vi.unstubAllGlobals(); }
+    });
+});
 
 describe('deliveryMarkerVerdict: marker = visible = saved', () => {
     it('good: a measured value equal to the visible number and the saved value (within the shown rounding)', () => {
