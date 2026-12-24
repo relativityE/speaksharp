@@ -25,7 +25,7 @@ const pair = { version: 'gemini_coaching_v1' as const, what_worked: 'You opened 
 const shownPair = { version: pair.version, what_worked: pair.what_worked, next_step: { kind: 'no_measured_step' as const }, view: 'saved' as const };
 const saved: SavedPromptInputs = {
     transcript: 'Um, I opened with a clear point and supported it with an example.',
-    metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
+    metrics: { wpm: 115, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null, duration: 60, pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 }, pace_action_words_verified: true },
     promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } },
 };
 // Take 2 is J1's Practice-again take, which plays its own pinned repeat recording (#2262).

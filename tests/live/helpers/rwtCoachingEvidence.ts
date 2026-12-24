@@ -396,6 +396,10 @@ function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: un
   return Number.isFinite(rate) ? rate : null;
 }
 
+/**
+ * 'aligned' is the released prompt: pace, pauses and counted filler rate together (#38; coaching version 236). 'legacy' omits pauses,
+ * and for Focus Points sends one chosen metric or none. It is only for reading historical runs, and must be asked for by name.
+ */
 type CoachingPromptFormat = 'legacy' | 'aligned';
 
 /** The independently pinned legacy template differs from the reviewed neutral format by exactly this output field.
@@ -470,7 +474,7 @@ function alignedDeliverySignals(metrics: Record<string, JsonValue>, originalTran
 /** Independently reconstruct the exact Edge prompt from a run-owned saved-row and saved-Focus readback. */
 export function recomputeCoachingPromptSha256(
   readback: RwtCoachingTakeEvidence['savedInputReadback'],
-  format: CoachingPromptFormat = 'legacy',
+  format: CoachingPromptFormat = 'aligned',
 ): string | null {
   const raw = readback as RwtCoachingTakeEvidence['savedInputReadback'] & Record<string, unknown>;
   if (!promptContextIsComplete(raw.promptContext)) return null;
@@ -534,14 +538,12 @@ export function recomputeCoachingPromptSha256(
 }
 
 export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, releaseSha: string,
-  requiredFormat: CoachingPromptFormat | 'either' = 'either') {
+  requiredFormat: CoachingPromptFormat = 'aligned') {
   const hold = (reason: string) => ({ verdict: 'HOLD' as const, reason });
   const proof = take.promptGenerationReceipt;
   if (!proof) return hold('authoritative_prompt_inputs_or_generation_receipt_unavailable');
-  const formats: CoachingPromptFormat[] = requiredFormat === 'either' ? ['legacy', 'aligned'] : [requiredFormat];
-  const computedHashes = formats.map(format => recomputeCoachingPromptSha256(take.savedInputReadback, format))
-    .filter((hash): hash is string => hash !== null);
-  if (computedHashes.length === 0) return hold('authoritative_prompt_inputs_or_generation_receipt_unavailable');
+  const computed = recomputeCoachingPromptSha256(take.savedInputReadback, requiredFormat);
+  if (computed === null) return hold('authoritative_prompt_inputs_or_generation_receipt_unavailable');
   let request: Record<string, unknown>;
   let response: Record<string, unknown>;
   try {
@@ -554,7 +556,6 @@ export function evaluateCoachingPromptBinding(take: RwtCoachingTakeEvidence, rel
   } catch {
     return hold('generation_receipt_shape_unavailable');
   }
-  const computed = computedHashes.find(hash => hash === response.prompt_sha256) ?? computedHashes[0];
   const expectedSessionBinding = coachingSessionBindingSha256(take.savedInputReadback.userId, take.savedInputReadback.sessionId);
   // A receipt that claims the Auto fallback must prove all of it; one that does not claim it keeps today's exact rules.
   // Edge sends fallback_mode:'auto' on every Auto request, so the claim is a move or a Claude answer for a Gemini

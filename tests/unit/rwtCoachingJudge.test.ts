@@ -462,8 +462,9 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
     const REQ = '0f8fad5b-d9cb-469f-a165-70867728950e';
     const ATT = '9b2f6c1e-4d3a-4b5c-8e7f-0a1b2c3d4e5f';
     const ATT2 = '1c3e5a7b-9d0f-4a2b-8c4d-6e8f0a1b2c3d';
+    const PAUSES = { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 };
     const row = { id: SID, user_id: UID, product: 'open_mic', transcript: 'We shipped the pilot on Friday.', transcript_state: 'available', total_words: 6,
-        wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null };
+        wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null, duration: 60, pause_metrics: PAUSES };
     const PAIR_SHA = canonicalPairSha256({ well: 'Orig well', next: 'Orig next' });
     const admin = (opts: { session?: Record<string, unknown> | null; rpc?: () => PromiseLike<{ data: unknown; error: unknown }>; text?: string } = {}) => ({
         from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: opts.session === undefined ? row : opts.session, error: null }) }) }) }) }),
@@ -473,9 +474,10 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
             return opts.rpc ? opts.rpc() : Promise.resolve({ data: [{ request_id: REQ, attempt_id: ATT, pre_guard: { what_worked: opts.text ?? 'Orig well', what_to_try_next: 'Orig next' }, pre_guard_sha256: PAIR_SHA }], error: null });
         },
     });
-    const digest = recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
-        metrics: { wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null },
-        promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never);
+    const digestAs = (format: 'aligned' | 'legacy') => recomputeCoachingPromptSha256({ sessionId: SID, userId: UID, product: 'open_mic', transcript: row.transcript,
+        metrics: { wpm: 140, filler_counts: { um: 1 }, filler_words: null, next_action_signal: null, duration: 60, pause_metrics: PAUSES, pace_action_words_verified: true },
+        promptContext: { transcriptState: 'available', focusContext: { kind: 'none' } } } as never, format);
+    const digest = digestAs('aligned');
     const prov = (over: Record<string, unknown> = {}) => ({ requestProduct: 'open_mic', httpStatus: 200, configuredModel: 'm', observedModel: 'm',
         promptSha256: digest, attempts: '1 none/200/1ms', answerSource: 'fresh' as const, provider: 'claude_double', requestId: REQ, attemptId: ATT,
         guardDecision: 'not_applicable' as const, preGuardSha256: PAIR_SHA, ...over });
@@ -513,6 +515,12 @@ describe('PR 2 review evidence: exact inputs only when the prompt digest matches
         const changed = await readReviewEvidence(admin({ session: { ...alignedRow, pause_metrics: { ...alignedRow.pause_metrics, silencePercentage: 24 } } }) as never, bound as never);
         expect(changed.promptInputsStatus).toBe('unverified');
         expect((await readReviewEvidence(admin({ session: alignedRow }) as never, take({ provenance: prov({ promptSha256: '0'.repeat(64) }) }) as never)).promptInputsStatus).toBe('unverified');
+    });
+    it('a legacy-shaped exact digest is unverified on the released contract (#38)', async () => {
+        const legacy = digestAs('legacy');
+        expect(legacy).toMatch(/^[0-9a-f]{64}$/);
+        const ev = await readReviewEvidence(admin() as never, take({ provenance: prov({ promptSha256: legacy }) }) as never);
+        expect(ev).toMatchObject({ promptInputsStatus: 'unverified', recomputedPromptSha256: digest });
     });
     it('controls: tampered inputs are unverified; expired inputs say so; another request, a wrong digest, no run, an error or a stall never yield text', async () => {
         expect((await readReviewEvidence(admin({ session: { ...row, transcript: 'Something else entirely.' } }) as never, take() as never)).promptInputsStatus).toBe('unverified');
