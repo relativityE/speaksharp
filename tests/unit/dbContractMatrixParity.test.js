@@ -117,7 +117,19 @@ describe('all seventeen disposable database suites in one workflow', () => {
         expect(steps[extension]).toEqual({
             name: 'Weekly-only goal sync through the same disposable PostgREST',
             env: { FEEDBACK_PGRST_URL: 'http://127.0.0.1:3999', GOAL_SYNC_DISPOSABLE_ONLY: '1' },
-            run: 'set -o pipefail\nnode scripts/goal-sync-postgrest-proof.mjs | tee -a feedback-pgrst-${{ matrix.pg }}.txt\n',
+            run: [
+                'set -o pipefail',
+                'node scripts/goal-sync-postgrest-proof.mjs --bootstrap | tee -a feedback-pgrst-${{ matrix.pg }}.txt',
+                '# The earlier feedback proof is complete; restart only the disposable service so the new table is in its startup cache.',
+                'docker restart pgrst >/dev/null',
+                'for attempt in $(seq 1 30); do',
+                '  if curl --fail --silent --max-time 2 http://127.0.0.1:3999/ >/dev/null; then break; fi',
+                '  sleep 1',
+                'done',
+                'curl --fail --silent --max-time 2 http://127.0.0.1:3999/ >/dev/null',
+                'node scripts/goal-sync-postgrest-proof.mjs | tee -a feedback-pgrst-${{ matrix.pg }}.txt',
+                '',
+            ].join('\n'),
         });
     });
 

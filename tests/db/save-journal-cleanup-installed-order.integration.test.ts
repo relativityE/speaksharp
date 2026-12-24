@@ -56,6 +56,7 @@ const LATER_J1E_RECOVERY = '20261219210000';
 const LATER_REFUSED_SAVE = '20261219235500';
 const LATER_NEVER_BILLED_DELETION = '20261222160000';
 const LATER_DELETION_ADMISSION = '20261223020000';
+const LATER_GOAL_SYNC = '20261224025117';
 const UNRELEASED_BEFORE_TARGET = ['20261119120000']; // #1827 repeat tip: merged, not yet in production
 const BOOT = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
 const TARGET_FILE = readdirSync(DIR).find(f => f.startsWith(`${TARGET}_`))!;
@@ -145,7 +146,8 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
   it('applies directly after the last migration production holds, with nothing between and the withheld migrations still absent', () => {
     assert.equal(ledgerBefore.at(-1), LAST_IN_PRODUCTION, 'the predecessor ledger ends where production does');
     const later = readdirSync(DIR).map(f => f.split('_')[0]).filter(v => /^\d{14}$/.test(v) && v > LAST_IN_PRODUCTION);
-    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION, LATER_CLOSED_TAB_CHECKPOINT, LATER_CANARY_READINESS_OBSERVER, LATER_APP_INSTANCE_RELOAD_HANDOFF, LATER_FEEDBACK_FENCE_OPEN_LOCK, LATER_RUN_OWNED_START_RECOVERY, LATER_RUN_OWNED_START_RECOVERY_REPIN, LATER_RUN_OWNED_START_RECOVERY_REPIN_TYPED, LATER_CANARY_REFRESH, LATER_J1E_RECOVERY, LATER_REFUSED_SAVE, LATER_NEVER_BILLED_DELETION, LATER_DELETION_ADMISSION], 'only the reviewed successors may follow the predecessor');
+    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION, LATER_CLOSED_TAB_CHECKPOINT, LATER_CANARY_READINESS_OBSERVER, LATER_APP_INSTANCE_RELOAD_HANDOFF, LATER_FEEDBACK_FENCE_OPEN_LOCK, LATER_RUN_OWNED_START_RECOVERY, LATER_RUN_OWNED_START_RECOVERY_REPIN, LATER_RUN_OWNED_START_RECOVERY_REPIN_TYPED, LATER_CANARY_REFRESH, LATER_J1E_RECOVERY, LATER_REFUSED_SAVE, LATER_NEVER_BILLED_DELETION, LATER_DELETION_ADMISSION, LATER_GOAL_SYNC], 'only the reviewed successors may follow the predecessor');
+    assert.ok(!ledgerAfter.includes(LATER_GOAL_SYNC), 'the independent goal grant is not part of this historical apply');
     assert.ok(!ledgerAfter.includes(LATER_REVIEW_EVIDENCE), 'the later review-evidence migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_CLAUDE_PROVIDER), 'the later Claude provider migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_TERMINAL_EMAIL), 'the later closure retention migration is not part of this apply');
