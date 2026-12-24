@@ -292,12 +292,12 @@ describe('domainServices', () => {
 
                 it('saves when the account is unchanged since, sending the weekly goal only', async () => {
                     const rows = account(row(3, V1));
-                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ weeklyGoal: 11, clarityGoal: 88 });
+                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ written: true, goals: { weeklyGoal: 11, clarityGoal: 88 } });
                     expect(rows.get('owner-a')?.weekly_goal).toBe(11);
                 });
                 it('creates the goal when the account has none', async () => {
                     const rows = account(null);
-                    await expect(goalsService.saveUnsaved('owner-a', 11)).resolves.toMatchObject({ weeklyGoal: 11 });
+                    await expect(goalsService.saveUnsaved('owner-a', 11)).resolves.toMatchObject({ written: true, goals: { weeklyGoal: 11 } });
                     expect(rows.get('owner-a')?.weekly_goal).toBe(11);
                 });
                 it.each([
@@ -305,18 +305,23 @@ describe('domainServices', () => {
                     ['another device creates the first goal between this load and the write', null, undefined],
                 ])('NEGATIVE, two devices interleaved: %s; the newer goal stays and is returned', async (_n, initial, version) => {
                     const rows = account(initial, (r) => { r.set('owner-a', row(5, V2)); });
-                    await expect(goalsService.saveUnsaved('owner-a', 11, version)).resolves.toMatchObject({ weeklyGoal: 5, version: V2 });
+                    await expect(goalsService.saveUnsaved('owner-a', 11, version)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 5, version: V2 } });
                     expect(rows.get('owner-a')).toEqual(row(5, V2));
                 });
                 it('NEGATIVE: with no known account version, an existing goal is never overwritten', async () => {
                     const rows = account(row(3, V1));
-                    await expect(goalsService.saveUnsaved('owner-a', 11)).resolves.toMatchObject({ weeklyGoal: 3 });
+                    await expect(goalsService.saveUnsaved('owner-a', 11)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 3 } });
                     expect(rows.get('owner-a')).toEqual(row(3, V1));
                 });
                 it('NEGATIVE: the same number saved again elsewhere is still newer account state', async () => {
                     const rows = account(row(3, V2));
-                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ weeklyGoal: 3 });
+                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 3 } });
                     expect(rows.get('owner-a')?.weekly_goal).toBe(3);
+                });
+                it('NEGATIVE: another device saving the very number being retried is not this retry\'s own write', async () => {
+                    const rows = account(row(3, V1), (r) => { r.set('owner-a', row(11, V2)); });
+                    await expect(goalsService.saveUnsaved('owner-a', 11, V1)).resolves.toMatchObject({ written: false, goals: { weeklyGoal: 11, version: V2 } });
+                    expect(rows.get('owner-a')).toEqual(row(11, V2));
                 });
             });
 

@@ -383,9 +383,10 @@ export const goalsService = {
      * Automatic retry of a weekly goal whose own save never reached the account (never used for an explicit Save).
      * One conditional write, so another device can't be overwritten even if it saves at the same moment: with `version`
      * the account row must still be exactly the one the user chose from; without it the goal is only created, never
-     * replaced. When the write doesn't land, the account's own goal is returned.
+     * replaced. `written` says whether this write landed; when it didn't, the account's own goal is returned, even if another device
+     * saved the same number.
      */
-    async saveUnsaved(userId: string, weeklyGoal: number, version?: string): Promise<UserGoals> {
+    async saveUnsaved(userId: string, weeklyGoal: number, version?: string): Promise<{ goals: UserGoals; written: boolean }> {
         const table = getClient().from('user_goals');
         const { data, error } = version === undefined
             ? await table.upsert({ user_id: userId, weekly_goal: weeklyGoal }, { onConflict: 'user_id', ignoreDuplicates: true }).select()
@@ -395,10 +396,10 @@ export const goalsService = {
             throw error;
         }
         const saved = (data as UserGoal[] | null)?.[0];
-        if (saved) return toUserGoals(saved);
+        if (saved) return { goals: toUserGoals(saved), written: true };
         const current = await goalsService.get(userId);
         if (!current) throw new Error('goal_retry_unresolved');
-        return current;
+        return { goals: current, written: false };
     },
 
     /**

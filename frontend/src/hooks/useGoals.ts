@@ -28,8 +28,11 @@ const readStoredGoals = (key: string): StoredGoals => {
 const storeGoals = (key: string, goals: UserGoals, pending: boolean) =>
     safeLocalStorageSet(key, JSON.stringify({ goals, pending }));
 
-/** An unsaved goal being saved again, per account key. A newer save waits for it, so the older value can never land last. */
-const recoveries = new Map<string, Promise<unknown>>();
+/**
+ * An unsaved goal being saved again, per account key. A newer save waits for it, so the older value can never land last. It gives the
+ * account version that retry wrote (undefined when it wrote nothing), which is then the state a newer goal is chosen from.
+ */
+const recoveries = new Map<string, Promise<string | undefined>>();
 /** Accounts whose unsaved goal was already retried in this page load: one automatic try each, never a loop. */
 const retried = new WeakMap<QueryClient, Set<string>>();
 
@@ -65,17 +68,20 @@ export function useGoals() {
                 if (tried.has(storageKey)) return unsaved;
                 retried.set(queryClient, tried.add(storageKey));
                 const recovery = goalsService.saveUnsaved(userId, local.goals.weeklyGoal, local.goals.version);
-                recoveries.set(storageKey, recovery);
+                const landed = recovery.then((retry) => retry.written ? retry.goals.version : undefined, () => undefined);
+                recoveries.set(storageKey, landed);
                 try {
-                    const remote = await recovery;
+                    const { goals: remote, written } = await recovery;
                     const now = readStoredGoals(storageKey);
                     if (now.pending && now.goals.weeklyGoal === local.goals.weeklyGoal) storeGoals(storageKey, remote, false);
+                    // A newer goal is waiting: it stays, on top of the version this retry just wrote.
+                    else if (now.pending && written) storeGoals(storageKey, { ...now.goals, version: remote.version }, true);
                     return { goals: remote, status: 'synced', syncError: false };
                 } catch (err) {
                     logger.info({ err }, '[useGoals] Unsaved goal still not accepted; keeping local goals');
                     return unsaved;
                 } finally {
-                    if (recoveries.get(storageKey) === recovery) recoveries.delete(storageKey);
+                    if (recoveries.get(storageKey) === landed) recoveries.delete(storageKey);
                 }
             }
 
@@ -106,7 +112,7 @@ export function useGoals() {
             storeGoals(key, merged, Boolean(ownerId));
 
             if (ownerId) {
-                await recoveries.get(key)?.catch(() => undefined);
+                merged.version = (await recoveries.get(key)) ?? merged.version;
                 try {
                     return { goals: await goalsService.upsert(ownerId, newGoals), status: 'synced', syncError: false };
                 } catch (err) {
