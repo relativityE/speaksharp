@@ -305,7 +305,9 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
   [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['admittedInstance','observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
-  [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','crossCheckCounts','fillerAnnotationsOf','hesitationTotals']},
+  // R2 (nightly audit Dec 23, journey author E-0003R): the product-vs-reference counter cross-check is a unit test
+  // (tests/unit/rwtFillerReference1258.test.ts), no longer a live row, so the J1 spec no longer imports crossCheckCounts.
+  [SOURCE_CONTRACTS[1]]:{module:'./helpers/rwtFillerReference',names:['corpusRows','fillerAnnotationsOf','hesitationTotals']},
   [BILLING_SPEC]:{module:'./contract',names:['BILLING_JOURNEYS','receipt','requireFact','assertSandboxConfiguration',
     'assertTestPrice','assertInvoice','isCorrelatedDelivery','safeFailureReason']},
 });
@@ -708,8 +710,6 @@ const wiring={
     'hesitationTotals(transcript, corpus)',
     'corpusRows(corpus, transcript, fillerAnnotationsOf(fixture.entry), fixture.entry.kind)',
     'row.verdict, row.detail,',
-    'Object.entries(crossCheckCounts(transcript, productFillerCount))',
-    'c.verdict,',
     "humanObservation(receipt, 'open_mic_uh_detected'",
     // #1548: "Back to Dashboard" lands on exactly the canonical /progress list.
     "page.waitForURL((url) => url.pathname === '/progress', { timeout: 30_000 })",

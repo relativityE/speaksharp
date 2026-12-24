@@ -395,7 +395,9 @@ export async function focusExternalDependentRows(
         ];
     };
     const answerRows = ['Focus coaching length', 'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching server receipt',
-        'Focus coaching within the character ceiling', 'Focus coaching refers to an open point']
+        'Focus coaching within the character ceiling', 'Focus coaching refers to an open point',
+        // Nightly audit Dec 23 (#16): judged from the same answer, so not exercised when the provider was unavailable.
+        'Focus coaching praises no undetected point']
         .map((step) => ({ step, ...notExercised }));
     if (saved === null) return [...answerRows, ...savedRows('HOLD', 'the saved coaching for this take could not be read, so its absence is unproven')];
     if (saved.state === 'pair') return [...answerRows, ...savedRows('FAIL', 'a coaching response was saved for a request whose provider was unavailable')];

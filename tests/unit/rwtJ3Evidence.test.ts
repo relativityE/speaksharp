@@ -7,11 +7,12 @@ import { spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import {
     J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_PRIVACY_ROW, J3_SAVED_TIMING_ROW, focusAcceptancePrivacyVerdict,
-    armJ3bFailureObserver, focusSavedTimingVerdict, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus,
+    armJ3bFailureObserver, averagePerPointVerdict, focusSavedTimingVerdict, fullyCoveredCountExpected, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus,
     readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type RepeatReopenObservation, type SavedTimingObservation,
+    PACE_UNAVAILABLE_REASON, paceAvailabilityVerdict, paceBasisOf, type PaceShown,
 } from '../live/helpers/rwtJ3Evidence';
 import { savedFocusIdentityVerdict, type SavedFocusIdentityObservation } from '../live/helpers/rwtSavedFocusIdentity';
-import { persistedVerdictMismatches } from '../live/helpers/rwtOracles';
+import { detectedCountExpected, persistedVerdictMismatches } from '../live/helpers/rwtOracles';
 import { loadedReviewSessionId } from '../live/helpers/rwtJ1dJourney';
 import { UNAVAILABLE_HEADLINES, takeExchangeEvidence } from '../live/helpers/coachingExternal';
 import { receiptAcceptance, requiredAutomatedRows, type ReceiptRow } from '../live/helpers/rwtAcceptance';
@@ -35,14 +36,19 @@ describe('focusAcceptancePrivacyVerdict — bound before Start', () => {
     });
 });
 
+// J3.b's first take as #2302 saves it (migration 20261127210000): two covered points, one partly made, one not detected.
 const partialEvidence = [
-    { verdict: 'detected', detected_at_seconds: 3 },
-    { verdict: 'detected', detected_at_seconds: 9 },
-    { verdict: 'detected', detected_at_seconds: 16 }, // the partial point: detected
-    { verdict: 'not_detected', detected_at_seconds: null },
+    { verdict: 'detected', detected_at_seconds: 3, coverage: 'covered' },
+    { verdict: 'detected', detected_at_seconds: 9, coverage: 'covered' },
+    { verdict: 'detected', detected_at_seconds: 16, coverage: 'partial' }, // the partial point: detected, not covered
+    { verdict: 'not_detected', detected_at_seconds: null, coverage: null },
 ];
+/** A02: meaning decided the take and verified a fully covered point, so the card shows a number and no unavailable reason. */
+const MEANING_PACE: PaceShown = { basis: 'meaning', dialText: '0:30 /point\npace per point', unavailableReason: null };
+// #2302 (CoveragePace.tsx:54-56): the pace is the duration ÷ the points FULLY covered, 59 ÷ 2.
 const timing = (over: Partial<SavedTimingObservation> = {}): SavedTimingObservation => ({
-    elapsedSec: 60, savedDurationSec: 59, shownAverageSec: 19.7, evidence: partialEvidence, detectedExpected: 3, ...over,
+    elapsedSec: 60, savedDurationSec: 59, shownAverageSec: 29.5, averageRead: 'read', evidence: partialEvidence, detectedExpected: 3, coveredExpected: 2,
+    pace: MEANING_PACE, ...over,
 });
 
 describe('focusSavedTimingVerdict — the exact saved take', () => {
@@ -52,18 +58,201 @@ describe('focusSavedTimingVerdict — the exact saved take', () => {
     it.each([
         ['saved state unread', { savedDurationSec: null }, 'HOLD', 'saved_unread'],
         ['evidence unread', { evidence: null }, 'HOLD', 'saved_unread'],
-        ['average unread', { shownAverageSec: null }, 'HOLD', 'average_unread'],
+        ['average read failed', { shownAverageSec: null, averageRead: 'unread' }, 'HOLD', 'average_unread'],
+        // M4 main half (nightly audit Dec 23): the old verdict HELD both of these (it had no way to tell absent from unread).
+        ['average missing on the saved take', { shownAverageSec: null, averageRead: 'absent' }, 'FAIL', 'average_missing'],
+        ['average shown but not a clock', { shownAverageSec: null, averageRead: 'read' }, 'FAIL', 'average_missing'],
         ['take not measured', { elapsedSec: 0 }, 'HOLD', 'take_unmeasured'],
         ['no saved duration', { savedDurationSec: 0 }, 'FAIL', 'no_saved_duration'],
         ['another take\'s duration (substituted take)', { savedDurationSec: 42 }, 'FAIL', 'duration_not_this_take'],
         ['missing speech: nothing detected', { evidence: partialEvidence.map(() => ({ verdict: 'not_detected', detected_at_seconds: null })) }, 'FAIL', 'detected_count'],
-        ['partial point not counted as detected', { evidence: [partialEvidence[0], partialEvidence[1], { verdict: 'not_detected', detected_at_seconds: null }, partialEvidence[3]] }, 'FAIL', 'detected_count'],
-        ['detection after the take ended', { evidence: [{ verdict: 'detected', detected_at_seconds: 75 }, ...partialEvidence.slice(1)] }, 'FAIL', 'detection_outside_take'],
-        ['detection without a time', { evidence: [{ verdict: 'detected', detected_at_seconds: null }, ...partialEvidence.slice(1)] }, 'FAIL', 'detection_outside_take'],
-        ['time on an undetected point', { evidence: [...partialEvidence.slice(0, 3), { verdict: 'not_detected', detected_at_seconds: 5 }] }, 'FAIL', 'time_on_undetected'],
+        ['partial point not counted as detected', { evidence: [partialEvidence[0], partialEvidence[1], { verdict: 'not_detected', detected_at_seconds: null, coverage: null }, partialEvidence[3]] }, 'FAIL', 'detected_count'],
+        // #2302: the pace divides by the fully covered points only. 19.7 s is 59 ÷ 3, the old divisor that counted the partial point.
+        ['shown pace counts the partial point as covered (59 ÷ 3)', { shownAverageSec: 19.7 }, 'FAIL', 'average_not_saved'],
+        ['partial point saved as covered', { evidence: [partialEvidence[0], partialEvidence[1], { ...partialEvidence[2], coverage: 'covered' }, partialEvidence[3]] }, 'FAIL', 'covered_count'],
+        ['a detection saved without its coverage', { evidence: [partialEvidence[0], partialEvidence[1], { ...partialEvidence[2], coverage: null }, partialEvidence[3]] }, 'HOLD', 'coverage_unread'],
+        ['detection after the take ended', { evidence: [{ verdict: 'detected', detected_at_seconds: 75, coverage: 'covered' }, ...partialEvidence.slice(1)] }, 'FAIL', 'detection_outside_take'],
+        ['detection without a time', { evidence: [{ verdict: 'detected', detected_at_seconds: null, coverage: 'covered' }, ...partialEvidence.slice(1)] }, 'FAIL', 'detection_outside_take'],
+        ['time on an undetected point', { evidence: [...partialEvidence.slice(0, 3), { verdict: 'not_detected', detected_at_seconds: 5, coverage: null }] }, 'FAIL', 'time_on_undetected'],
         ['shown average echoes the guide', { shownAverageSec: 60 }, 'FAIL', 'average_not_saved'],
     ] as const)('%s', (_name, over, status, reason) => {
         expect(focusSavedTimingVerdict(timing(over as Partial<SavedTimingObservation>))).toEqual({ status, reason });
+    });
+});
+
+// journey author (Dec 24): each J3 pace check gets a negative that fails on the old divisor (covered + partial), and the saved-timing
+// verdict is checked against being handed the count that includes the partial point.
+describe("J3.b pace rows: #2302 divides by the points FULLY covered, never by every detected point", () => {
+    const J3B = ['covered', 'covered', 'partial', 'missing'];
+    // The rule 'average per point' used before W19-2, restated: elapsed ÷ the shown covered count (= detected, covered + partial).
+    const oldAverageRow = (shown: number | null, elapsed: number, detected: number) =>
+        shown !== null && detected > 0 && Math.abs(shown - elapsed / detected) <= 4 && !(shown === 60 && Math.abs(elapsed / detected - 60) > 4) ? 'PASS' : 'FAIL';
+    const avg = (shownAverageSec: number | null, over: Partial<{ elapsedSec: number; coveredExpected: number }> = {}) =>
+        averagePerPointVerdict({ shownAverageSec, elapsedSec: 59, coveredExpected: fullyCoveredCountExpected(J3B), guideSec: 60, toleranceSec: 4, pace: MEANING_PACE, ...over });
+    it('the divisor is the fully covered count (2 on J3.b), not the detected count (3)', () => {
+        expect(fullyCoveredCountExpected(J3B)).toBe(2);
+        expect(detectedCountExpected(J3B)).toBe(3);
+        expect(fullyCoveredCountExpected(['covered', 'covered', 'covered', 'covered'])).toBe(4);
+        expect(fullyCoveredCountExpected(['partial', 'missing'])).toBe(0);
+    });
+    it("'average per point': the correct #2302 pace (59 ÷ 2) PASSes; the old rule FAILed it", () => {
+        expect(avg(29.5)).toEqual({ status: 'PASS', reason: 'elapsed_over_covered' });
+        expect(oldAverageRow(29.5, 59, 3)).toBe('FAIL');
+    });
+    it("NEGATIVE 'average per point': the old pace (59 ÷ 3, partial counted) FAILs now; the old rule PASSed it", () => {
+        expect(oldAverageRow(19.7, 59, 3)).toBe('PASS');
+        expect(avg(19.7)).toEqual({ status: 'FAIL', reason: 'not_elapsed_over_covered' });
+        // Handed the count that includes the partial point, the same correct pace would FAIL: the divisor is pinned below.
+        expect(avg(29.5, { coveredExpected: 3 }).status).toBe('FAIL');
+    });
+    it("NEGATIVE 'average per point': missing, guide echoed, no covered point expected", () => {
+        expect(avg(null)).toEqual({ status: 'FAIL', reason: 'average_missing' });
+        expect(avg(60)).toEqual({ status: 'FAIL', reason: 'echoes_guide' });
+        expect(avg(60, { elapsedSec: 120 })).toEqual({ status: 'PASS', reason: 'elapsed_over_covered' });
+        // A02: with no point verified fully covered the card owes "Unavailable", so a shown number now FAILs by that rule first.
+        expect(avg(29.5, { coveredExpected: 0 })).toEqual({ status: 'FAIL', reason: 'number_without_verified_covered' });
+        expect(avg(33.5)).toEqual({ status: 'PASS', reason: 'elapsed_over_covered' });
+        expect(avg(33.6).status).toBe('FAIL');
+    });
+    it("NEGATIVE 'saved timing matches the take': handed the count that includes the partial point, it does not PASS", () => {
+        // The saved-timing verdict before W19-2, restated: saved duration ÷ every saved detection.
+        const oldSavedPace = (shown: number, saved: number, detected: number) => Math.abs(shown - saved / detected) <= 4 ? 'PASS' : 'FAIL';
+        expect(oldSavedPace(19.7, 59, 3)).toBe('PASS');
+        expect(oldSavedPace(29.5, 59, 3)).toBe('FAIL');
+        expect(focusSavedTimingVerdict(timing())).toEqual({ status: 'PASS', reason: 'saved_timing' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: 19.7 }))).toEqual({ status: 'FAIL', reason: 'average_not_saved' });
+        // coveredExpected given as covered + partial (3): the saved rows' 2 fully covered points FAIL the count.
+        expect(focusSavedTimingVerdict(timing({ coveredExpected: 3 }))).toEqual({ status: 'FAIL', reason: 'covered_count' });
+        expect(focusSavedTimingVerdict(timing({ coveredExpected: 3, shownAverageSec: 19.7 }))).toEqual({ status: 'FAIL', reason: 'covered_count' });
+        // detectedExpected stays covered + partial (3): given only the fully covered count, the detected count FAILs.
+        expect(focusSavedTimingVerdict(timing({ detectedExpected: 2 }))).toEqual({ status: 'FAIL', reason: 'detected_count' });
+    });
+});
+
+/**
+ * A02 (PM, on patch 65): "J3.a/b require real meaning for their semantic assertions; a confirmed keyword fallback FAILs those
+ * rows. Pace is independent: verified covered >0 requires the saved average; zero verified covered must show unavailable with its
+ * real reason (wrong numeric or missing reason FAIL)." #2302 CoveragePace.tsx:111-127: a take meaning did not verify shows
+ * "Unavailable" / "Meaning unverified"; meaning with no fully covered point shows "Unavailable" / "No verified covered points".
+ */
+describe('A02: pace is judged by the engine that decided the take, not by whether the semantic setup worked', () => {
+    const J3B = ['covered', 'covered', 'partial', 'missing'];
+    const UNVERIFIED: PaceShown = { basis: 'unverified', dialText: 'Unavailable\npace per point\nMeaning unverified', unavailableReason: PACE_UNAVAILABLE_REASON.unverified };
+    const NONE_COVERED: PaceShown = { basis: 'meaning', dialText: 'Unavailable\npace per point\nNo verified covered points', unavailableReason: PACE_UNAVAILABLE_REASON.noVerifiedCovered };
+    // A keyword-fallback J3.b take: the keyword rules found points 1 and 2 (saved covered), not the paraphrased 3, nor 4.
+    const keywordEvidence = [partialEvidence[0], partialEvidence[1], { verdict: 'not_detected', detected_at_seconds: null, coverage: null }, partialEvidence[3]];
+    const avg = (shownAverageSec: number | null, pace: PaceShown, coveredExpected = fullyCoveredCountExpected(J3B)) =>
+        averagePerPointVerdict({ shownAverageSec, elapsedSec: 59, coveredExpected, guideSec: 60, toleranceSec: 4, pace });
+
+    it('the basis is the detection note engine verdict (#13): meaning, a confirmed non-meaning take, or unread', () => {
+        expect(paceBasisOf({ status: 'PASS', reason: 'meaning' }, J3B)).toBe('meaning');
+        for (const reason of ['keyword_fallback', 'keyword', 'meaning_unverified']) expect(paceBasisOf({ status: 'PASS', reason }, J3B)).toBe('unverified');
+        expect(paceBasisOf({ status: 'HOLD', reason: 'note_absent' }, J3B)).toBeNull();
+        expect(paceBasisOf({ status: 'FAIL', reason: 'keyword_labelled_meaning' }, J3B)).toBeNull();
+        expect(paceBasisOf(null, J3B)).toBeNull();
+    });
+
+    it('a part-verified take: one unverified point makes the whole pace "Unavailable" / "Meaning unverified"; a verified partial does not', () => {
+        const meaning = { status: 'PASS', reason: 'meaning' };
+        expect(paceBasisOf(meaning, ['covered', 'covered', 'unverified', 'missing'])).toBe('unverified');
+        expect(paceBasisOf(meaning, ['covered', 'covered', 'partial', 'missing'])).toBe('meaning');
+        for (const unread of [[], ['covered', null, 'partial', 'missing']]) expect(paceBasisOf(meaning, unread)).toBeNull();
+        expect(paceBasisOf({ status: 'PASS', reason: 'keyword_fallback' }, ['covered', 'covered'])).toBe('unverified');
+        const part: PaceShown = { ...UNVERIFIED, basis: paceBasisOf(meaning, ['covered', 'covered', 'unverified', 'missing']) };
+        expect(avg(null, part)).toEqual({ status: 'PASS', reason: 'unavailable_meaning_unverified' });
+        expect(avg(29.5, part)).toEqual({ status: 'FAIL', reason: 'number_without_verified_covered' });
+        expect(avg(null, { ...part, unavailableReason: PACE_UNAVAILABLE_REASON.noVerifiedCovered })).toEqual({ status: 'FAIL', reason: 'reason_wrong' });
+        expect(avg(null, { ...part, unavailableReason: null })).toEqual({ status: 'FAIL', reason: 'reason_missing' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: null, pace: part }))).toEqual({ status: 'PASS', reason: 'saved_timing_unavailable_meaning_unverified' });
+        // Every verdict verified (a partial included) with covered points: "Unavailable" is still wrong.
+        expect(avg(null, { ...part, basis: paceBasisOf(meaning, J3B) })).toEqual({ status: 'FAIL', reason: 'unavailable_while_verified_covered' });
+    });
+
+    it('FAIL-before: the patch-65 rules FAILed a correct keyword-fallback "Unavailable" pace (both rows); now both PASS', () => {
+        // The rules patch 65 / R14-0002 wrote, restated: no shown clock is 'average_missing' whatever the engine.
+        const oldAverageRow = (shown: number | null) => (shown === null ? 'FAIL' : 'PASS');
+        const oldSavedRow = (shown: number | null, read: string) => (shown === null ? (read === 'unread' ? 'HOLD' : 'FAIL') : 'PASS');
+        expect([oldAverageRow(null), oldSavedRow(null, 'read')]).toEqual(['FAIL', 'FAIL']);
+        expect(avg(null, UNVERIFIED)).toEqual({ status: 'PASS', reason: 'unavailable_meaning_unverified' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: null, pace: UNVERIFIED, evidence: keywordEvidence })))
+            .toEqual({ status: 'PASS', reason: 'saved_timing_unavailable_meaning_unverified' });
+    });
+
+    it('NEGATIVE zero verified covered: a number shown, the reason missing or wrong, or no "Unavailable" FAILs (both rows)', () => {
+        const cases: ReadonlyArray<readonly [string, number | null, PaceShown, string]> = [
+            ['keyword take shows a pace (number while zero verified covered)', 29.5, { ...UNVERIFIED, dialText: '0:30 /point', unavailableReason: null }, 'number_without_verified_covered'],
+            ['keyword take shows a pace beside the reason', 29.5, UNVERIFIED, 'number_without_verified_covered'],
+            ['keyword take: Unavailable with no reason', null, { ...UNVERIFIED, unavailableReason: null }, 'reason_missing'],
+            ['keyword take: Unavailable with an empty reason', null, { ...UNVERIFIED, unavailableReason: ' ' }, 'reason_missing'],
+            ['keyword take: the meaning-decided reason', null, { ...UNVERIFIED, unavailableReason: PACE_UNAVAILABLE_REASON.noVerifiedCovered }, 'reason_wrong'],
+            ['keyword take: "No elapsed time measured"', null, { ...UNVERIFIED, unavailableReason: 'No elapsed time measured' }, 'reason_wrong'],
+            ['keyword take: more than one reason', null, { ...UNVERIFIED, unavailableReason: '(more than one reason)' }, 'reason_wrong'],
+            ['keyword take: no dial (absent)', null, { ...UNVERIFIED, dialText: '' }, 'unavailable_not_shown'],
+            ['keyword take: a dial that is neither a clock nor Unavailable', null, { ...UNVERIFIED, dialText: '\u221e /point' }, 'unavailable_not_shown'],
+            ['meaning, none fully covered: a number shown', 20, { ...NONE_COVERED, dialText: '0:20 /point' }, 'number_without_verified_covered'],
+            ['meaning, none fully covered: the unverified reason', null, { ...NONE_COVERED, unavailableReason: PACE_UNAVAILABLE_REASON.unverified }, 'reason_wrong'],
+        ];
+        const fixtureCovered = (p: PaceShown) => (p.basis === 'meaning' ? 0 : fullyCoveredCountExpected(J3B));
+        expect(cases.map(([label, shown, pace]) => [label, avg(shown, pace, fixtureCovered(pace))])).toEqual(cases.map(([label, , , reason]) => [label, { status: 'FAIL', reason }]));
+        expect(cases.map(([label, shown, pace]) => [label, focusSavedTimingVerdict(timing({ shownAverageSec: shown, pace, coveredExpected: fixtureCovered(pace),
+            evidence: pace.basis === 'meaning' ? [partialEvidence[2], { ...partialEvidence[2], detected_at_seconds: 20 }, partialEvidence[3], partialEvidence[3]] : keywordEvidence,
+            detectedExpected: 2 }))])).toEqual(cases.map(([label, , , reason]) => [label, { status: 'FAIL', reason }]));
+    });
+
+    it('NEGATIVE verified covered > 0: "Unavailable" shown, or a wrong number, FAILs (both rows)', () => {
+        expect(avg(null, { ...MEANING_PACE, dialText: 'Unavailable\npace per point\nMeaning unverified', unavailableReason: 'Meaning unverified' }))
+            .toEqual({ status: 'FAIL', reason: 'unavailable_while_verified_covered' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: null, pace: { ...MEANING_PACE, dialText: 'Unavailable', unavailableReason: 'Meaning unverified' } })))
+            .toEqual({ status: 'FAIL', reason: 'unavailable_while_verified_covered' });
+        expect(avg(null, { ...MEANING_PACE, dialText: '' })).toEqual({ status: 'FAIL', reason: 'average_missing' });
+        expect(avg(40, MEANING_PACE)).toEqual({ status: 'FAIL', reason: 'not_elapsed_over_covered' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: 40 }))).toEqual({ status: 'FAIL', reason: 'average_not_saved' });
+        expect(avg(29.5, MEANING_PACE)).toEqual({ status: 'PASS', reason: 'elapsed_over_covered' });
+        expect(focusSavedTimingVerdict(timing())).toEqual({ status: 'PASS', reason: 'saved_timing' });
+    });
+
+    it('meaning decided and verified none fully covered: "Unavailable" / "No verified covered points" PASSes; the saved count must be 0 too', () => {
+        expect(avg(null, NONE_COVERED, 0)).toEqual({ status: 'PASS', reason: 'unavailable_no_verified_covered' });
+        const allPartial = [{ ...partialEvidence[2], detected_at_seconds: 4 }, partialEvidence[2], partialEvidence[3], partialEvidence[3]];
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: null, pace: NONE_COVERED, coveredExpected: 0, detectedExpected: 2, evidence: allPartial })))
+            .toEqual({ status: 'PASS', reason: 'saved_timing_unavailable_no_verified_covered' });
+        // A point saved fully covered under meaning contradicts "no verified covered point": the semantic count FAILs.
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: null, pace: NONE_COVERED, coveredExpected: 0, detectedExpected: 2, evidence: [partialEvidence[0], ...allPartial.slice(1)] })))
+            .toEqual({ status: 'FAIL', reason: 'covered_count' });
+    });
+
+    it('an unverified take keeps every non-semantic timing check: another take\'s duration, a detection outside the take, a time on an undetected point', () => {
+        const kw = (over: Partial<SavedTimingObservation>) => focusSavedTimingVerdict(timing({ shownAverageSec: null, pace: UNVERIFIED, evidence: keywordEvidence, ...over }));
+        expect(kw({ savedDurationSec: 42 })).toEqual({ status: 'FAIL', reason: 'duration_not_this_take' });
+        expect(kw({ savedDurationSec: 0 })).toEqual({ status: 'FAIL', reason: 'no_saved_duration' });
+        expect(kw({ evidence: [{ verdict: 'detected', detected_at_seconds: 75, coverage: 'covered' }, ...keywordEvidence.slice(1)] })).toEqual({ status: 'FAIL', reason: 'detection_outside_take' });
+        expect(kw({ evidence: [...keywordEvidence.slice(0, 3), { verdict: 'not_detected', detected_at_seconds: 5, coverage: null }] })).toEqual({ status: 'FAIL', reason: 'time_on_undetected' });
+        expect(kw({ elapsedSec: 0 })).toEqual({ status: 'HOLD', reason: 'take_unmeasured' });
+        expect(kw({ savedDurationSec: null })).toEqual({ status: 'HOLD', reason: 'saved_unread' });
+    });
+
+    it('HOLD: an unread dial or reason, or no engine read, even beside the right number; a number wrong under every engine still FAILs', () => {
+        expect(avg(null, { ...UNVERIFIED, dialText: undefined })).toEqual({ status: 'HOLD', reason: 'average_unread' });
+        expect(avg(null, { ...UNVERIFIED, unavailableReason: undefined })).toEqual({ status: 'HOLD', reason: 'reason_unread' });
+        expect(avg(null, { ...UNVERIFIED, basis: null })).toEqual({ status: 'HOLD', reason: 'pace_basis_unread' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: null, averageRead: 'unread', pace: UNVERIFIED }))).toEqual({ status: 'HOLD', reason: 'average_unread' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: null, pace: { ...UNVERIFIED, basis: null } }))).toEqual({ status: 'HOLD', reason: 'pace_basis_unread' });
+        expect(avg(29.5, { ...MEANING_PACE, basis: null })).toEqual({ status: 'HOLD', reason: 'pace_basis_unread' });
+        expect(focusSavedTimingVerdict(timing({ pace: { ...MEANING_PACE, basis: null } }))).toEqual({ status: 'HOLD', reason: 'pace_basis_unread' });
+        // The saved counts are semantic: with the engine unread they are not judged, so a keyword-shaped take HOLDs, never FAILs.
+        expect(focusSavedTimingVerdict(timing({ evidence: keywordEvidence, pace: { ...MEANING_PACE, basis: null } }))).toEqual({ status: 'HOLD', reason: 'pace_basis_unread' });
+        // No fully covered point is expected: a number is wrong whichever engine decided.
+        expect(focusSavedTimingVerdict(timing({ coveredExpected: 0, pace: { ...MEANING_PACE, basis: null } }))).toEqual({ status: 'FAIL', reason: 'average_not_saved' });
+        expect(avg(19.7, { ...MEANING_PACE, basis: null })).toEqual({ status: 'FAIL', reason: 'not_elapsed_over_covered' });
+        expect(focusSavedTimingVerdict(timing({ shownAverageSec: 19.7, pace: { ...MEANING_PACE, basis: null } }))).toEqual({ status: 'FAIL', reason: 'average_not_saved' });
+        expect(paceAvailabilityVerdict({ pace: MEANING_PACE, shownAverageSec: 29.5, coveredExpected: 2 })).toBeNull();
+    });
+
+    it('the product\'s reason strings are the ones CoveragePace.tsx renders', () => {
+        const source = readFileSync('frontend/src/components/session/CoveragePace.tsx', 'utf8');
+        expect(source).toContain(`{!verified ? '${PACE_UNAVAILABLE_REASON.unverified}' : paceCount === 0 ? '${PACE_UNAVAILABLE_REASON.noVerifiedCovered}' : 'No elapsed time measured'}`);
+        expect(source).toContain('data-testid="coverage-pace-unavailable-reason"');
+        expect(source).toContain("{pacePerPointSec != null ? fmtDuration(pacePerPointSec) : 'Unavailable'}");
     });
 });
 
@@ -319,8 +508,29 @@ describe('J3 rows are required and written by the journey', () => {
         expect(journey).toMatch(/if \(fixtureKey === 'focus_points_partial_tts'\) \{\n\s+await test\.step\('J3\.b/);
     });
     it('saved timing reads this take\'s own objective session and its detection times', () => {
-        expect(journey).toMatch(/select\('brief_point_id,verdict,detected_at_seconds'\)\s*\n\s*\.eq\('session_id', session\.id\)/);
+        // #14 (#2302): the same read also carries each point's saved coverage (covered / partial), which focus_points_decided must equal.
+        expect(journey).toMatch(/select\('brief_point_id,verdict,detected_at_seconds,coverage'\)\s*\n\s*\.eq\('session_id', session\.id\)/);
         expect(journey).toMatch(/focusSavedTimingVerdict\(\{ elapsedSec, savedDurationSec: savedDuration, shownAverageSec: average/);
+        // M4 main half: the average is read tri-state (a failed read is the only HOLD) and passed with its read state.
+        expect(journey).toContain('shownAverageSec: average, averageRead, detectedExpected, coveredExpected,');
+        // #2302: both the wall-clock row and the saved-timing row divide by the fixture's fully covered points.
+        expect(journey).toContain('const coveredExpected = fullyCoveredCountExpected(expectedFinal);');
+        expect(journey).toContain('const expectedAverage = coveredExpected > 0 ? elapsedSec / coveredExpected : null;');
+        // journey author (Dec 24): 'average per point' is written from its pure verdict with the fully covered divisor, and the saved-timing
+        // row is handed both counts, each from its own fixture helper.
+        expect(journey).toContain('const averageRow = averagePerPointVerdict({ shownAverageSec: average, elapsedSec, coveredExpected, guideSec: GUIDE_SECONDS, toleranceSec: AVERAGE_TOLERANCE_SECONDS, pace });');
+        // A02: both pace rows get the same pace read: the engine the detection note named after Stop, the dial and its reason.
+        expect(journey).toContain('const pace: PaceShown = { basis: paceBasisOf(engineRow, paceRail), dialText: perPointText, unavailableReason };');
+        expect(journey).toContain('const paceRail = (await readRail(page, points.length)).statuses;');
+        expect(journey).toContain("const reasonEl = page.getByTestId('coverage-pace-unavailable-reason');");
+        expect(journey.indexOf('const engineRow = focusDetectionEngineVerdict(')).toBeLessThan(journey.indexOf('const pace: PaceShown'));
+        expect(journey).toContain("receipt.row('average per point', averageRow.status,");
+        expect(journey).toContain('const detectedExpected = detectedCountExpected(expectedFinal);');
+        expect(journey).not.toMatch(/coveredExpected: detectedExpected|coveredExpected = detectedCountExpected/);
+        expect(journey).toContain('coverage: (r.coverage as string | null) ?? null })), pace }),');
+        expect(journey).toContain("const perPointCount = await perPointEl.count().catch(() => -1);");
+        expect(journey).toContain("const averageRead: 'read' | 'absent' | 'unread' = perPointText === undefined ? 'unread' : perPointCount === 0 ? 'absent' : 'read';");
+        expect(journey).not.toContain("parseClock(await page.getByTestId('coverage-pace-perpoint').innerText().catch(() => ''))");
     });
 });
 

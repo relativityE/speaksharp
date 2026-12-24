@@ -82,6 +82,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -90,6 +93,7 @@ jobs:
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
+          playwright-cache: 'restore'
       - name: Require this route's credentials to be non-empty (names only, never values)
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -165,6 +169,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -182,6 +189,7 @@ jobs:
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
+          playwright-cache: 'restore'
       - name: Require this route's credentials to be non-empty (names only, never values)
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}

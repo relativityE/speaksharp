@@ -134,3 +134,34 @@ describe('J1.d routing: one owner, no legacy executable fallback', () => {
         expect(j1d.needs).toEqual(['J1.a']);
     });
 });
+
+// Audit Dec 23 (PM: "Coaching No → zero expected product requests; any attempted request FAIL. Keep separate reservation for
+// intentional negative probes/worst-case provider calls ... Reconcile actual expected calls vs conservative reservations in
+// existing source contract"). The two numbers live in two files and nothing tied them: a Save: Yes, Coaching: No dispatch
+// expects 0 product requests (regression-sequence.cjs `coaching`, which its specs enforce as the budget row's maximum 0),
+// while its legs keep their plan reservation (journey-plan.cjs coachingRequests, pinned by the plan and cap digests). This
+// check reads both and changes neither: the expectation never exceeds the reservation, a Coaching: No dispatch expects none,
+// and its leg's reservation stays what the plan pins (a reservation is a cap, never an expectation).
+describe('expected coaching calls vs the plan\'s reservations (audit Dec 23)', () => {
+    const { DISPATCHES } = require('../regression-sequence.cjs');
+    const { ordinaryBrowserCommand } = require('../ordinary-browser-command.cjs');
+    const legsOf = (d) => [...new Set(Object.values(d.suites ?? {}).flat())];
+    it('every dispatch expects no more coaching requests than its legs reserve', () => {
+        for (const d of DISPATCHES) {
+            const reserved = legsOf(d).reduce((n, id) => n + legById(id).coachingReserve, 0);
+            expect([d.id, d.coaching <= reserved]).toEqual([d.id, true]);
+        }
+    });
+    it('a Save: Yes, Coaching: No dispatch expects zero coaching requests and runs on the zero-coaching ordinary path', () => {
+        const off = DISPATCHES.filter((d) => d.consent === 'save_on');
+        expect(off.map((d) => d.id).sort()).toEqual(['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+        for (const d of off) {
+            expect([d.id, d.coaching, d.claudeGrantFor ?? null]).toEqual([d.id, 0, null]);
+            expect([d.id, ordinaryBrowserCommand(d.id) !== null]).toEqual([d.id, true]);
+        }
+    });
+    it('their legs keep the plan\'s separate, pinned reservations (unchanged by the zero expectation)', () => {
+        const reserved = Object.fromEntries(DISPATCHES.filter((d) => d.consent === 'save_on').flatMap(legsOf).map((id) => [id, legById(id).coachingRequests]));
+        expect(reserved).toEqual({ 'J4.a': 2, 'J4.b': 2, 'J5.a': 1, 'J5.b': 2, 'J5.c': 2, J6: 2, 'J7.a': 1, 'J7.b': 1, 'J7.c': 1 });
+    });
+});

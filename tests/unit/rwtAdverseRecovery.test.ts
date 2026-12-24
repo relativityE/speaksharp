@@ -152,7 +152,8 @@ describe('rwtAdverseJourney.ts — the recovery presses, in source order', () =>
     });
     it('the recovery is judged on the full own-saved readback against the pre-press baseline', () => {
         const src = aj();
-        expect(fn(src, 'readNewTakeRows')).toContain(".select('id,status,idempotency_key,transcript_state,transcript,created_at')");
+        // the PM's review of set 2: user_id is selected so the immediate review binds the owner on the row itself.
+        expect(fn(src, 'readNewTakeRows')).toContain(".select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at')");
         expect(fn(src, 'saveRecoveredTake')).toContain('recoverySavedVerdict({ variant, preconditionEstablished, attempt, savedId, rows: read.rows })');
         const baseline = src.indexOf('baseline: await readSessionIds(owner.uid)');
         expect(baseline).toBeGreaterThan(src.indexOf('claimed = await prepareRunOwnedAccount('));

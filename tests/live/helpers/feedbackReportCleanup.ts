@@ -15,7 +15,7 @@
  *     naming the captured ids; never PASS without the reads.
  * Case-only helper: nothing AHT-01 loads imports it.
  */
-import { isNotFoundError } from './proofAuthority';
+import { authUserGoneVerdict } from './authDeletionRead';
 import type { RowSink, RowVerdict, Evidence, FeedbackAttempt } from './feedbackAttemptLedger';
 
 export const ZERO_RESIDUE_ROW = 'zero residue';
@@ -131,9 +131,9 @@ export async function readResidue(admin: ReportCleanupAdmin, uid: string, captur
     const profiles = await countOf(admin.from('user_profiles').select('id', { count: 'exact', head: true }).eq('id', uid)).catch(() => null);
     let authUser: ResidueRead['authUser'] = 'unknown';
     try {
-        const { data, error } = await admin.auth.admin.getUserById(uid);
-        if (error) authUser = isNotFoundError(error) ? 'gone' : 'unknown';
-        else authUser = data?.user ? 'present' : 'gone';
+        // A malformed "success" is not a deletion: only the recognized not-found answer or an explicit null user is.
+        const read = authUserGoneVerdict(await admin.auth.admin.getUserById(uid));
+        authUser = read.verdict === 'PROVEN' ? 'gone' : read.verdict === 'PRESENT' ? 'present' : 'unknown';
     } catch { authUser = 'unknown'; }
     return { reportIds, sessions, profiles, authUser };
 }

@@ -43,7 +43,8 @@ describe('conservative engineering source verification for a base-only refresh',
     } finally { f.clean(); }
   });
 
-  it.each(['frontend/src/App.tsx','backend/supabase/config.toml','tests/live/helpers/runOwnedCleanup.ts','unknown.generated'])(
+  it.each(['frontend/src/App.tsx','backend/supabase/config.toml','tests/live/helpers/runOwnedCleanup.ts',
+    'tests/live/helpers/saveJournalDenialVerdict.ts','tests/live/helpers/saveJournalSweepDenialVerdict.ts','tests/live/helpers/authDeletionRead.ts','unknown.generated'])(
     'identifies %s as an unproved smoke input', (path) => {
       const f = graph([path]);
       try {

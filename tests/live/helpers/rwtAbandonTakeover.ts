@@ -971,3 +971,106 @@ export function takeOverRowsVerdict(rows: readonly RowFacts[], displacedId: stri
     if (rows.find((r) => r.id === displacedId)?.status !== 'completed') return { status: 'FAIL', detail: 'the displaced take was not saved' };
     return { status: 'PASS', detail: 'both takes are saved and completed, and no take was left active' };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Nightly audit Dec 23 (#11, #8): J5.b's cold first press and left take, the return press, J5.c's close and the mid-take point.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** J5.b's own row for the cold first press (it was a throw recorded only as "scenario execution"). */
+export const COLD_FIRST_PRESS_ROW = 'cold first press keeps the mic disabled while the model loads';
+/** What the cold press's in-page probe returned first: recording, loading with the control disabled or enabled, or nothing. */
+export type ColdTransition = 'recording' | 'loading-disabled' | 'loading-enabled' | null;
+/**
+ * J5.b (#11): on a cold model the ONE Download & start press must leave the capture control disabled while the model loads.
+ * Enabled while loading FAILs. A warm first press (`mic-start`), a loading state too brief to sample (recording seen first) or
+ * no observation at all HOLDs: the #11 check was not exercised, which is never a pass.
+ */
+export function coldFirstPressVerdict(o: { pressed: string | null; transition: ColdTransition }): Verdict {
+    if (o.pressed !== 'mic-download') return { status: 'HOLD', detail: 'the first press was not a cold Download & start, so the loading state was not exercised' };
+    if (o.transition === 'loading-enabled') return { status: 'FAIL', detail: 'the mic control stayed enabled while the private model was loading' };
+    if (o.transition === 'loading-disabled') return { status: 'PASS', detail: 'while the private model loaded after the one cold press, the mic control was disabled' };
+    if (o.transition === 'recording') return { status: 'HOLD', detail: 'recording began before a loading state could be sampled, so the disabled control was not observed' };
+    return { status: 'HOLD', detail: 'neither loading nor recording was observed within the probe window' };
+}
+
+/** The Short Stop floor (product rule: a take under 5 s is discarded, so a saved take is at least 5 s). */
+export const SAVED_TAKE_MIN_SECONDS = 5;
+/**
+ * J5.b "leaving saved the left take" (#8): exactly one completed row, AND its saved duration lies within [5 s, first press → leave]
+ * (whole seconds, so the bound is the ceiling of that span) and it holds words. A 0-word or wrong-length completed row FAILs;
+ * an unmeasured press → leave span HOLDs.
+ */
+export function leftTakeValuesVerdict(o: { savedOnce: boolean; duration: unknown; totalWords: unknown; pressToLeaveMs: number | null }): Verdict {
+    if (!o.savedOnce) return leftTakeSavedVerdict(false);
+    if (o.pressToLeaveMs === null || !Number.isFinite(o.pressToLeaveMs) || o.pressToLeaveMs <= 0) {
+        return { status: 'HOLD', detail: 'the time from the first press to the leave was not measured, so the saved duration cannot be bounded' };
+    }
+    if (typeof o.duration !== 'number' || !Number.isFinite(o.duration)) return { status: 'FAIL', detail: 'the left take\'s completed row holds no duration' };
+    if (o.duration < SAVED_TAKE_MIN_SECONDS) return { status: 'FAIL', detail: `the left take saved ${o.duration} s, under the ${SAVED_TAKE_MIN_SECONDS} s floor` };
+    const ceiling = Math.ceil(o.pressToLeaveMs / 1000);
+    if (o.duration > ceiling) return { status: 'FAIL', detail: `the left take saved ${o.duration} s, longer than the ${ceiling} s from the first press to the leave` };
+    if (!Number.isSafeInteger(o.totalWords) || (o.totalWords as number) <= 0) return { status: 'FAIL', detail: 'the left take\'s completed row holds no words' };
+    return { status: 'PASS', detail: 'the take the person left holds one completed row on the server, with words and a duration within the time it recorded' };
+}
+
+/** What the return probe saw at the first moment a capture control was enabled (null: none became enabled in the bound). */
+export type ReturnControlProbe = { control: 'mic-start' | 'mic-download'; status: string | null } | null;
+/**
+ * J5.b/J5.c return press (#11), pressed WITHOUT waiting for the engine first: the first enabled capture control must not be
+ * enabled while `data-model-status` is `loading` (FAIL: a false ready). No control enabled within the bound FAILs (the person has
+ * nothing to press). Otherwise PASS; whether the press then records or says why is `returnStartVerdict`'s.
+ */
+export function returnControlProbeVerdict(p: ReturnControlProbe): Verdict {
+    if (p === null) return { status: 'FAIL', detail: 'no Start control became enabled on the return within the bound' };
+    if (p.status === 'loading') return { status: 'FAIL', detail: `${p.control} was enabled while the private model was still loading` };
+    return { status: 'PASS', detail: `the return offered ${p.control} only once the model status was ${p.status ?? 'unpublished'}` };
+}
+
+/** The worse of two verdicts (FAIL over HOLD over PASS); the first's detail wins a tie. */
+export function worseVerdict(a: Verdict, b: Verdict): Verdict {
+    const rank = { PASS: 0, HOLD: 1, FAIL: 2 } as const;
+    return rank[b.status] > rank[a.status] ? b : a;
+}
+
+/**
+ * J5.c "leaving mid-recording releases the microphone" on the close-tab path: the tab must close AND the product must have asked
+ * before leaving a live recording (App.tsx always prevents an unconfirmed `beforeunload` while recording). A close with no
+ * leave prompt FAILs (today's check passed on the close event alone).
+ */
+export function closeTabReleaseVerdict(o: { tabClosed: boolean; leavePrompt: boolean }): Verdict {
+    if (!o.leavePrompt) return { status: 'FAIL', detail: 'the product did not ask before the tab holding a live recording closed' };
+    if (!o.tabClosed) return { status: 'FAIL', detail: 'the tab did not close after the person chose Leave' };
+    return { status: 'PASS', detail: 'the product asked before leaving the live recording, and the tab closed, ending its document and every microphone track it held' };
+}
+
+/** The mid-take point: recording, a non-empty draft, and at least this long since the recording was seen to start. */
+export const MID_TAKE_MIN_MS = 5_500;
+export const MID_TAKE_CAP_MS = 30_000;
+/**
+ * Replaces J5.b/J5.c's fixed 8 s: the take is RECORDING, its draft transcript already shows a word, and at least 5.5 s have passed
+ * since recording was seen (past the 5 s Short Stop floor). Pure: the spec polls the page and its own clock until this holds or
+ * `MID_TAKE_CAP_MS` passes.
+ */
+export function midTakeReached(o: { runtimeState: string | null; draftHasWord: boolean; sinceRecordingMs: number }): boolean {
+    return o.runtimeState === 'RECORDING' && o.draftHasWord && o.sinceRecordingMs >= MID_TAKE_MIN_MS;
+}
+
+/** Runs IN THE PAGE (uses nothing outside itself): the published runtime state and whether the live draft shows a word yet. */
+export function liveDraftInPage(): { runtimeState: string | null; draftHasWord: boolean } {
+    const draft = document.querySelector('[data-testid="live-transcript"]')?.textContent ?? '';
+    return { runtimeState: document.documentElement.getAttribute('data-runtime-state'), draftHasWord: /[\p{L}\p{N}]/u.test(draft) };
+}
+
+/**
+ * Runs IN THE PAGE: the first capture control that is enabled right now, with the model status read in the same task, or false.
+ * Used as a `waitForFunction` predicate, so the first enabled moment is caught with the status it had then.
+ */
+export function enabledCaptureControlInPage(): { control: 'mic-start' | 'mic-download'; status: string | null } | false {
+    for (const id of ['mic-start', 'mic-download'] as const) {
+        const el = document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+        if (el && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.getClientRects().length > 0) {
+            return { control: id, status: document.documentElement.getAttribute('data-model-status') };
+        }
+    }
+    return false;
+}

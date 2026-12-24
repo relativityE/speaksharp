@@ -25,7 +25,16 @@ export const PRACTICE_PRIVACY_PROMPT = Object.freeze({
     /** Shown only while "Don't save" is chosen: AI coaching needs saving in v1, so both AI options are unavailable. */
     aiNeedsSave: 'privacy-ai-needs-save',
     continue: 'privacy-continue',
+    /** Shown beside Continue while it is off (#33): what is still needed. */
+    continueReason: 'privacy-continue-reason',
 });
+
+/** privacyCopy.ts `continueReason` on main (pinned by rwtPracticeConsent1882.test.ts against the copy file). */
+export const PRIVACY_CONTINUE_REASON = 'Choose both options to continue.';
+/**
+ * #33 with PR-A (#2300): Continue names the reason as its accessible description while it is off (aria-describedby).
+ */
+export const PROMPT_REASON_TIED_TO_CONTINUE = true;
 
 export type PrivacyBuild = 'includes_1835' | 'predates_1835' | 'unknown';
 export interface PracticeChoice { transcriptSave: boolean; aiCoaching: boolean }
@@ -89,6 +98,16 @@ export const ADVERSE_RECOVERY_CONSENT_MODE: ConsentMode = 'save_on';
 /** The J7 variant's fixed mode: every variant, J7.a included, saves its recovered take. */
 export function adverseConsentMode(variant: string): ConsentMode {
     return variant === 'mic-denied' ? MIC_DENIED_CONSENT_MODE : ADVERSE_RECOVERY_CONSENT_MODE;
+}
+
+/**
+ * Nightly audit Dec 23 (#B1): the coaching-request ceiling a run's FIXED consent mode allows. A mode with Coaching: No allows
+ * none, whatever the journey plan's per-take allowance says, so a coaching request sent with coaching off FAILs the budget row
+ * (`coachingRequestBudgetRow`, maximum 0). `whenCoachingOn` is used only by a mode that opted in to coaching. Additive: no
+ * existing helper reads it.
+ */
+export function coachingMaximumForConsent(mode: ConsentMode, whenCoachingOn: number): number {
+    return CONSENT_MODES[mode].aiCoaching ? whenCoachingOn : 0;
 }
 
 /** The run's consent mode from its environment; null when unset or not one of the three. */
@@ -161,6 +180,50 @@ export function aiControlsVerdict(choice: PracticeChoice, read: AiControlsRead, 
 
 type PromptLocator = ReturnType<Page['getByTestId']>;
 
+/** The prompt as it first shows, before any press (#33). `null` fields were read and absent; a failed read is `unreadable`. */
+export type PromptPreStateRead =
+    | { state: 'unreadable' }
+    | { state: 'read'; checked: readonly string[]; continueDisabled: boolean; continueDescribedBy: string | null;
+        reasonShown: boolean; reasonText: string | null };
+
+export type PromptPreStateReason = 'prompt_state_unreadable' | 'prompt_option_preselected' | 'prompt_continue_enabled_early'
+    | 'prompt_reason_missing' | 'prompt_reason_text_differs' | 'prompt_reason_not_tied_to_continue';
+
+/**
+ * Pure (#33, PO Dec 23: "Continue" unclear). Before the first press nothing is chosen, Continue is off, and the reason it is
+ * off is shown in the app's own words. With PR-A the reason is also Continue's accessible description.
+ */
+export function promptPreStateVerdict(read: PromptPreStateRead, opts: { requireReasonTiedToContinue?: boolean } = {}):
+    { ok: true } | { ok: false; reason: PromptPreStateReason } {
+    if (read.state !== 'read') return { ok: false, reason: 'prompt_state_unreadable' };
+    if (read.checked.length > 0) return { ok: false, reason: 'prompt_option_preselected' };
+    if (!read.continueDisabled) return { ok: false, reason: 'prompt_continue_enabled_early' };
+    if (!read.reasonShown) return { ok: false, reason: 'prompt_reason_missing' };
+    if ((read.reasonText ?? '').trim() !== PRIVACY_CONTINUE_REASON) return { ok: false, reason: 'prompt_reason_text_differs' };
+    if (opts.requireReasonTiedToContinue && read.continueDescribedBy !== PRACTICE_PRIVACY_PROMPT.continueReason) {
+        return { ok: false, reason: 'prompt_reason_not_tied_to_continue' };
+    }
+    return { ok: true };
+}
+
+/** One read of the shown prompt, no wait: the four options' aria-checked, Continue's state and the reason beside it. */
+async function readPromptPreState(prompt: PromptLocator): Promise<PromptPreStateRead> {
+    try {
+        const checked: string[] = [];
+        for (const id of [PRACTICE_PRIVACY_PROMPT.saveYes, PRACTICE_PRIVACY_PROMPT.saveNo, PRACTICE_PRIVACY_PROMPT.aiYes, PRACTICE_PRIVACY_PROMPT.aiNo]) {
+            if (await prompt.getByTestId(id).getAttribute('aria-checked') === 'true') checked.push(id);
+        }
+        const button = prompt.getByTestId(PRACTICE_PRIVACY_PROMPT.continue);
+        const reason = prompt.getByTestId(PRACTICE_PRIVACY_PROMPT.continueReason);
+        const reasonShown = await reason.isVisible();
+        return { state: 'read', checked, continueDisabled: (await button.getAttribute('disabled')) !== null,
+            continueDescribedBy: await button.getAttribute('aria-describedby'), reasonShown,
+            reasonText: reasonShown ? await reason.textContent() : null };
+    } catch {
+        return { state: 'unreadable' };
+    }
+}
+
 async function readAiControls(prompt: PromptLocator): Promise<AiControlsRead> {
     const option = async (testId: string): Promise<AiOptionRead> => {
         const control = prompt.getByTestId(testId);
@@ -190,12 +253,16 @@ async function awaitAiControls(prompt: PromptLocator, choice: PracticeChoice, st
  * unavailable and the prompt settles coaching off by itself, so they are checked, not pressed, and Continue is next. The
  * owner's recorded false/false row is then verified by the caller (`settlePracticeConsent`). A prompt that does not show
  * that contract stops with `HOLD practice consent: <reason>` before Continue.
+ * #33: so does a prompt that, before the first press, has an option chosen, Continue on, or no reason beside Continue.
  */
 export async function answerPracticePrivacyPrompt(page: Page, choice: PracticeChoice, timeoutMs = 30_000): Promise<boolean> {
     if (choice.aiCoaching && !choice.transcriptSave) throw new Error('INVALID_SETUP AI coaching requires transcript saving (#1835)');
     const prompt = page.getByTestId(PRACTICE_PRIVACY_PROMPT.root);
     const shown = await prompt.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => true, () => false);
     if (!shown) return false;
+    // #33: read the prompt once as it first shows, before any press; a preselected or unexplained prompt stops here.
+    const pre = promptPreStateVerdict(await readPromptPreState(prompt), { requireReasonTiedToContinue: PROMPT_REASON_TIED_TO_CONTINUE });
+    if (pre.ok === false) throw new Error(`HOLD practice consent: ${pre.reason}`);
     await prompt.getByTestId(choice.transcriptSave ? PRACTICE_PRIVACY_PROMPT.saveYes : PRACTICE_PRIVACY_PROMPT.saveNo).click({ timeout: timeoutMs });
     const afterSave = await awaitAiControls(prompt, choice, 'before_ai', timeoutMs);
     if (!afterSave.ok) throw new Error(`HOLD practice consent: ${afterSave.reason}`);
@@ -262,6 +329,15 @@ export interface ChoiceClient {
 }
 
 const MISSING_TABLE = new Set(['42P01', 'PGRST205']);
+
+/**
+ * Nightly audit Dec 23 (#34): a later read-back that the owner's server row still records the run's fixed choice. It goes through
+ * readPracticeChoice so the live specs keep reading consent only through this module; it gates nothing and starts no capture.
+ */
+export async function ownerChoiceStillRecorded(client: ChoiceClient, ownerId: string, mode: ConsentMode):
+    Promise<ReturnType<typeof privacyChoiceVerdict>> {
+    return privacyChoiceVerdict(await readPracticeChoice(client, ownerId), ownerId, CONSENT_MODES[mode]);
+}
 
 /** Reads the owner's own choice row through the service client; a missing table is `absent`, any other error `unreadable`. */
 export async function readPracticeChoice(client: ChoiceClient, ownerId: string): Promise<ChoiceRead> {

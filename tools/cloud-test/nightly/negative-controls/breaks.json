@@ -2201,6 +2201,86 @@
       "find": "if (!readJ4aStoppedWriters(stopped, { binding, runId, owner }))",
       "replace": "if (false)",
       "test": "tests/j4a-parent-teardown.test.cjs"
+    },
+    {
+      "id": "P33-sandbox-recorded-failure-held",
+      "guards": "a sandbox leg whose receipt recorded a product failure, with verified teardown, is reported FAIL, not HOLD",
+      "file": "hosted-nightly-report-cli.cjs",
+      "find": "cleanupVerified&&failed?'FAIL':'HOLD'",
+      "replace": "'HOLD'",
+      "test": "tests/hosted-nightly-report-cli.test.cjs"
+    },
+    {
+      "id": "P33-sandbox-failure-unconfirmed-fails",
+      "guards": "a recorded failure the scorer cannot confirm from the exact files stays HOLD",
+      "file": "hosted-nightly-report-cli.cjs",
+      "find": "            if(!bytes)return false;\n",
+      "replace": "            if(!bytes)return true;\n",
+      "test": "tests/hosted-nightly-report-cli.test.cjs"
+    },
+    {
+      "id": "P33-j8-duplicate-retried",
+      "guards": "a held J8 readback that observed a duplicate receipt is returned at once, never retried",
+      "file": "j8-live-adapters.cjs",
+      "find": "            if (observedDuplicate(last?.stdout, last?.status, { release, journeyId })) return last;\n",
+      "replace": "",
+      "test": "tests/j8-live-adapters.test.cjs"
+    },
+    {
+      "id": "P33-j8-duplicate-label-only",
+      "guards": "a duplicate label without a received count above one is not an observed duplicate, so it keeps its retries",
+      "file": "j8-live-adapters.cjs",
+      "find": "Number.isSafeInteger(counts[f]) && counts[f] > 1",
+      "replace": "true",
+      "test": "tests/j8-live-adapters.test.cjs"
+    },
+    {
+      "id": "P33-short-stop-coaching-ignored",
+      "guards": "a discarded short take that asked for coaching fails J1.c",
+      "file": "oracles/payment-wall.cjs",
+      "find": "if (r.coachingRequests > 0)",
+      "replace": "if (false)",
+      "test": "tests/oracles.test.cjs"
+    },
+    {
+      "id": "P33-short-stop-live-track-ignored",
+      "guards": "a microphone track still live after the short Stop fails J1.c",
+      "file": "oracles/payment-wall.cjs",
+      "find": "if (r.liveTracksAfterStop > 0)",
+      "replace": "if (false)",
+      "test": "tests/oracles.test.cjs"
+    },
+    {
+      "id": "P33-short-stop-false-session-saved",
+      "guards": "a session_saved sent for the discarded take (false success receipt) fails J1.c",
+      "file": "oracles/payment-wall.cjs",
+      "find": "if (r.sessionSavedSent > 0)",
+      "replace": "if (false)",
+      "test": "tests/oracles.test.cjs"
+    },
+    {
+      "id": "P33-short-stop-persisted-id-leak",
+      "guards": "a persisted session id bound after the short Stop (a save, or the previous take's review) fails J1.c",
+      "file": "oracles/payment-wall.cjs",
+      "find": "if (r.persistedIdAfter.id !== null && r.persistedIdAfter.id !== r.persistedIdBefore.id)",
+      "replace": "if (false)",
+      "test": "tests/oracles.test.cjs"
+    },
+    {
+      "id": "P33-short-stop-observations-unchecked",
+      "guards": "a missing coaching, microphone or telemetry observation holds J1.c, never passes",
+      "file": "oracles/payment-wall.cjs",
+      "find": "        ...notCounts(r, ['coachingRequests', 'liveTracksAfterStop', 'sessionSavedSent']),\n",
+      "replace": "",
+      "test": "tests/oracles.test.cjs"
+    },
+    {
+      "id": "P33-short-stop-persisted-id-unchecked",
+      "guards": "a missing persisted-id read holds J1.c, never passes",
+      "file": "oracles/payment-wall.cjs",
+      "find": "        ...['persistedIdBefore', 'persistedIdAfter'].filter((f) => !isIdRead(r[f])),\n",
+      "replace": "",
+      "test": "tests/oracles.test.cjs"
     }
   ]
 }

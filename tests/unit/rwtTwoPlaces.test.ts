@@ -232,7 +232,11 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
         expect(abandon).toContain("await openProductsItem(returned, 'open-mic');");
         expect(abandon.match(/settleRunConsent\(/g)).toHaveLength(1);
         // The return Start and the person's second press: each reads consent back inside the press, at its click.
-        expect(abandon.split(pressAtClick('returned', "'mic-start'")).length - 1).toBe(2);
+        // Nightly audit Dec 23 (J5.b): the return press carries its own enable wait (waitMs) instead of a separate readiness wait;
+        // the consent readback still runs inside the press, at its click.
+        const returnPress = "await pressCaptureControl(returned, ['mic-start'], { waitMs: 600_000, beforeClick: () => requireGate(consentGate).confirm() });";
+        expect(abandon.split(pressAtClick('returned', "'mic-start'")).length - 1 + abandon.split(returnPress).length - 1).toBe(2);
+        expect(abandon.split(returnPress).length - 1).toBe(1);
         expect(abandon.match(/pressCaptureControl\(/g)).toHaveLength(2);
         expect(abandon).not.toMatch(STANDALONE_CONFIRM);
         expect(abandon).not.toMatch(LOCATOR_CAPTURE_CLICK);
@@ -322,12 +326,16 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
                 if (id === P.continue) { state.open = false; onContinue(); }
             },
             getAttribute: async (name: string) => {
+                // #33: Continue stays off, with its reason beside it, until both answers are in (as the product renders it).
+                if (id === P.continue) { const off = !(state.save !== null && (state.save === false || state.ai !== null));
+                    return name === 'disabled' && off ? '' : name === 'aria-describedby' && off ? P.continueReason : null; }
                 if (name === 'aria-disabled') return null;
                 if (name !== 'aria-checked') return null;
                 if (id === P.aiYes || id === P.aiNo) return String(state.ai === (id === P.aiYes));
                 return String(state.save === (id === P.saveYes));
             },
-            isVisible: async () => id !== P.aiNeedsSave,
+            isVisible: async () => (id === P.continueReason ? !(state.save !== null && (state.save === false || state.ai !== null)) : id !== P.aiNeedsSave),
+            textContent: async () => (id === P.continueReason ? 'Choose both options to continue.' : null),
         });
         const root = { waitFor: async (o?: { state?: string }) => { if (o?.state === 'hidden' && state.open) throw new Error('Timeout'); }, getByTestId: control };
         return { page: { getByTestId: (id: string) => (id === P.root ? root : control(id)) } as unknown as Page, clicks };

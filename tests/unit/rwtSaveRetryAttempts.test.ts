@@ -197,7 +197,7 @@ describe('retrySaveReopenVerdict (J4.b, Sam Dec 15: the original Retry Save take
         expect(spec).toContain('nextTakeOriginVerdict(savedId, origin, nextTakeRetentionVerdict(rowsAfterNext, savedId, nextId))');
     });
     it('live run 50632588791: the Retry Save take is read and reopened BEFORE the next take, which clears its transcript', () => {
-        const read = spec.indexOf('const retryTranscript = savedId');
+        const read = spec.indexOf('const retryRow = savedId');
         const reopen = spec.indexOf('await reopenFromAnalytics(page, savedId)');
         const practise = spec.indexOf("page.getByTestId('saved-review-practice')");
         const nextStart = spec.indexOf('await startBenchmarkRecording(page, `save-retry-${variant}-2`');

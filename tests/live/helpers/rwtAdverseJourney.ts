@@ -15,7 +15,7 @@ import {
 } from './rwtJourney';
 import { type RunOwner, prepareRunOwnedAccount } from './rwtDisposableAccount';
 import {
-    adverseConsentMode, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
+    adverseConsentMode, captureConsentGate, coachingMaximumForConsent, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
 } from './rwtPracticeConsent';
 import { isRecording, observeCloudStt, persistedId, tabState } from './rwtPageState';
 import { bindReadbackJourneys } from './rwtOracles';
@@ -37,6 +37,8 @@ import {
     type RecoveryAcquisition, micRecoveryPlan, micRecoverySavedVerdict, recoveryAcquisition, samePageRecoveryState, sameDocument,
 } from './rwtMicRecovery';
 import type { SessionRowFacts } from './rwtSaveRetry';
+import { type SavedRow, type ShownTranscript, savedTranscriptForTake, shownReviewTranscriptInPage, shownTranscriptVerdict } from './rwtSaveRetryAttempts';
+import { type MicControlsRead, micControlsInPage } from './rwtPendingStartRecovery';
 import { APP_UNSETTLED_LEASE_RECORD_PREFIX, awaitParentTakeWitness, recoveryMayStart, requestLeaseId, startLeaseDigest } from './rwtParentWitness';
 import {
     type ModelBytesRead, type RecoveryAttempt, type RecoveryControl, type ReopenObservation, RECOVERY_CONTROLS, isRecoveryControl,
@@ -44,6 +46,7 @@ import {
     betweenFilesGate, faultUnprovenRecoveryVerdict, offlineNotExercisedVerdict, phaseAcrossPendingStart, runBetweenFilesFault, shownFailureVerdict, unprovenRestoreVerdict,
     worstVerdict, NOT_SUPPORTED_WORDING, pollShownFailure, shownToastTexts,
     recoverySavedVerdict, retrySetupOutcome, reopenProgressTake, reviewReopenVerdict, savedTranscriptDigest, waitForColdStartDebtZero, guardColdStartCleanup, coldStartDebtSettled,
+    falseReadyRead,
 } from './rwtAdverseRecovery';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -302,14 +305,31 @@ async function settleColdTake(page: Page, label: string, takes: string[], fromIn
  * Retry's setup outcome from the complete model-status history published after the Retry press (`retrySetupOutcome`), polled
  * until it is decided or the bound ends. `statusesBefore` is the history's length at the press (null: not observed).
  */
-async function waitForRetrySetup(page: Page, statusesBefore: number | null): Promise<RecoveryAttempt['retry']> {
+async function waitForRetrySetup(page: Page, statusesBefore: number | null, seen: { falseReady: boolean; reads: number }): Promise<RecoveryAttempt['retry']> {
     if (statusesBefore === null) return 'unobserved';
     const deadline = Date.now() + RETRY_READY_MS;
     for (;;) {
+        // Audit Dec 23 (#11): inside the same poll, one atomic page read of the model status and both capture controls; any read
+        // with Start or Download enabled while the status is not `ready` is a false ready (judged by recoverySavedVerdict).
+        const controls: MicControlsRead = await page.evaluate(micControlsInPage).catch(() => null);
+        if (controls) { seen.reads += 1; if (falseReadyRead(controls)) seen.falseReady = true; }
         const log = await modelStatuses(page);
         const outcome = retrySetupOutcome(log.observed ? log.statuses.slice(statusesBefore) : null);
         if (outcome !== 'pending' || Date.now() >= deadline) return outcome;
         await page.waitForTimeout(500);
+    }
+}
+
+/**
+ * Audit Dec 23 (#7): the review the person sees right after the recovered take saved, polled up to 15 s for a transcript surface.
+ * The text stays in memory and is compared as words with the saved row (`shownTranscriptVerdict`); it never reaches a receipt.
+ */
+async function readImmediateReview(page: Page): Promise<ShownTranscript> {
+    const until = Date.now() + 15_000;
+    for (;;) {
+        const read = await page.evaluate(shownReviewTranscriptInPage).catch(() => null);
+        if ((read && read.surface !== null) || Date.now() >= until) return read;
+        await page.waitForTimeout(250);
     }
 }
 
@@ -329,7 +349,9 @@ async function pressRecovery(page: Page, variant: AdverseVariant, gate: CaptureC
     if (attempt.offered !== 'mic-retry') return attempt;
     const before = await modelStatuses(page);
     await pressCaptureControl(page, ['mic-retry'], { beforeClick: () => gate.confirm().then(() => noteRetryAdmission?.()) });
-    attempt.retry = await waitForRetrySetup(page, before.observed ? before.statuses.length : null);
+    const seen = { falseReady: false, reads: 0 };
+    attempt.retry = await waitForRetrySetup(page, before.observed ? before.statuses.length : null, seen);
+    attempt.falseReady = seen.falseReady;
     if (attempt.retry !== 'ready') return attempt;
     const start = page.getByTestId('mic-start');
     attempt.startEnabled = await expect(start).toBeEnabled({ timeout: START_ENABLED_MS }).then(() => true, () => false);
@@ -357,12 +379,14 @@ async function readAccountSessions(uid: string): Promise<AccountSessionRead | nu
  * The account's rows written since the baseline, as content-free facts, and the saved transcript's trimmed SHA-256 per row. The
  * transcript text is read here and digested at once; only states, lengths and digests leave this function.
  */
-async function readNewTakeRows(uid: string, baseline: readonly string[]): Promise<{ rows: SessionRowFacts[]; digests: Map<string, string | null> }> {
+async function readNewTakeRows(uid: string, baseline: readonly string[]): Promise<{ rows: SessionRowFacts[]; digests: Map<string, string | null>; saved: readonly SavedRow[] }> {
     const { data, error } = await admin!.from('sessions')
-        .select('id,status,idempotency_key,transcript_state,transcript,created_at').eq('user_id', uid).order('created_at');
+        .select('id,user_id,status,idempotency_key,transcript_state,transcript,created_at').eq('user_id', uid).order('created_at');
     if (error || !Array.isArray(data)) throw new Error(`session row read failed (fail closed): ${error?.code ?? 'unreadable'}`);
     const fresh = data.filter((row) => !baseline.includes(String(row.id)));
     const digests = new Map(fresh.map((row) => [String(row.id), savedTranscriptDigest(row)] as const));
+    // Audit Dec 23 (#7): the saved rows, in memory only; the immediate review binds owner + take on the row (savedTranscriptForTake).
+    const saved: readonly SavedRow[] = fresh;
     const rows = fresh.map((row) => ({
         id: String(row.id),
         status: typeof row.status === 'string' ? row.status : null,
@@ -370,7 +394,7 @@ async function readNewTakeRows(uid: string, baseline: readonly string[]): Promis
         transcriptState: typeof row.transcript_state === 'string' ? row.transcript_state : null,
         transcriptLength: typeof row.transcript === 'string' ? row.transcript.length : 0,
     }));
-    return { rows, digests };
+    return { rows, digests, saved };
 }
 
 /**
@@ -381,21 +405,24 @@ async function saveRecoveredTake(page: Page, variant: AdverseVariant, preconditi
     owner: { uid: string; baseline: readonly string[] }, label: string, takes: string[], gate: CaptureConsentGate, noteRetryAdmission?: () => void) {
     const attempt = await pressRecovery(page, variant, gate, noteRetryAdmission);
     let savedId: string | null = null;
-    let read: Awaited<ReturnType<typeof readNewTakeRows>> = { rows: [], digests: new Map() };
+    let read: Awaited<ReturnType<typeof readNewTakeRows>> = { rows: [], digests: new Map(), saved: [] };
+    let shown: ShownTranscript = null;
     if (attempt.recorded) {
         await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
         await stopBenchmarkRecording(page, label, 180_000);
         await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
         savedId = await persistedId(page);
         if (savedId) takes.push(savedId);
+        shown = await readImmediateReview(page);
         read = await readNewTakeRows(owner.uid, owner.baseline);
     }
     const verdict = recoverySavedVerdict({ variant, preconditionEstablished, attempt, savedId, rows: read.rows });
     const evidence = {
         recoveryControl: attempt.offered, retrySetup: attempt.retry, startEnabled: attempt.startEnabled, recorded: attempt.recorded,
-        newSessionRows: read.rows.length,
+        newSessionRows: read.rows.length, falseReadyAfterRetry: attempt.falseReady ?? null,
     };
-    return { verdict, evidence, savedId, savedDigest: savedId ? read.digests.get(savedId) ?? null : null };
+    return { verdict, evidence, savedId, savedDigest: savedId ? read.digests.get(savedId) ?? null : null,
+        immediate: { shown, saved: savedTranscriptForTake(read.saved, owner.uid, savedId) } };
 }
 
 /**
@@ -429,7 +456,18 @@ export async function reopenSavedTake(page: Page, sessionId: string): Promise<Re
 }
 
 /** The review-reopen row for the recovery take; HOLD without navigating when there is no saved take or saved transcript. */
-async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: string | null; savedDigest: string | null }, useProgressAction = false): Promise<void> {
+/** Audit Dec 23 (#7): the immediate review of the recovered take, judged on its own row in every J7 variant. */
+export const IMMEDIATE_REVIEW_ROW = "the recovered take's review shows its saved transcript";
+type ImmediateReview = { shown: ShownTranscript; saved: { state: unknown; text: unknown } | null };
+
+async function reopenRow(receipt: RwtReceipt, page: Page,
+    recovered: { savedId: string | null; savedDigest: string | null; immediate?: ImmediateReview }, useProgressAction = false): Promise<void> {
+    // Audit Dec 23 (#7): written first, on every path (no saved take: HOLD), before the reopen navigates away from the review.
+    const immediate = recovered.immediate;
+    const review = immediate && recovered.savedId
+        ? shownTranscriptVerdict({ savedState: immediate.saved?.state, savedText: immediate.saved?.text, shown: immediate.shown, where: 'the review right after the recovered take saved' })
+        : { status: 'HOLD' as const, reason: 'no_saved_take', detail: 'no recovered take was saved, so its review was not judged' };
+    receipt.row(IMMEDIATE_REVIEW_ROW, review.status, review.detail, { reason: review.reason, surface: immediate?.shown?.surface ?? null });
     const seen = recovered.savedId && recovered.savedDigest
         ? await (useProgressAction ? reopenMicRecoveryTake : reopenSavedTake)(page, recovered.savedId)
         : { listed: false, detailShown: false, before: null, reloadShown: false, after: null };
@@ -447,17 +485,17 @@ async function reopenRow(receipt: RwtReceipt, page: Page, recovered: { savedId: 
  * the recovery (`pressRecovery`) then presses only its variant's designed control (`RECOVERY_CONTROLS`), never in a loop, and
  * presses nothing when the page offers anything else. Each press, by its line:
  *  AHT-12 mic denied (J7.a; same-page recovery PO 2026-12-05) — at most 2, on the same page:
- *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:611);
- *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:664). No
+ *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:652);
+ *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:707). No
  *   third press, reload or new tab; a recovery that is not attempted (`micRecoveryPlan`) presses nothing. `mic-retry`
  *   none. The app asks for the microphone before it downloads, so a cold page offers `mic-download` for both presses. The catalog's
  *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
- *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:720);
- *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:331);
- *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:337).
- *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:747), then the same `mic-retry` and
- *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:331, :337).
+ *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:769);
+ *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:351);
+ *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:359).
+ *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:799), then the same `mic-retry` and
+ *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:351, :359).
  * #1835 (Sam, Nov 20; #1916): every press above runs `gate.confirm()` inside the press, immediately before its click
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
  * nothing pressed unless it is exactly the variant's fixed choice (`adverseConsentMode`: J7.a Save No; J7.b/c Save Yes, Coaching No).
@@ -534,7 +572,10 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             receipt.row('no Cloud STT request', cloudVerdict.status, cloudVerdict.detail, { cloudRequests: cloud.requests });
         });
         await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
-        await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: variant === 'mic-denied' ? 0 : 1, oneRequestPerSession: takes }));
+        // Every J7 variant's consent is Coaching: No (adverseConsentMode), so no variant may send a coaching request: J7.b/c's
+        // former 1 let a request made with coaching off PASS (audit Dec 23 #B1). The ceiling follows the consent.
+        await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations,
+            { maximum: coachingMaximumForConsent(adverseConsentMode(variant), variant === 'mic-denied' ? 0 : 1), oneRequestPerSession: takes }));
         // Harness parity rows (catalog: no-cloud-stt, start-press-budget, owned-pages-closed), before the account is deleted. The
         // 'no Cloud STT request' row above counts only the journey's own pages; this one is the harness's context-wide definition.
         await steps.step('harness parity counts', (alive) => {
@@ -612,7 +653,12 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             gate.recordPass();
             // The model downloads first on a fresh account; the blocked microphone is met at the recording boundary.
             const blockedCopyShown = await page.getByText(MIC_BLOCKED_COPY).first().waitFor({ timeout: 900_000 }).then(() => true).catch(() => false);
-            await page.waitForTimeout(2_000);
+            // J7.a (PO and PM, 2026-11-19): no take is saved for THIS account. The account is read right after the blocked
+            // copy and again after NO_TAKE_SETTLE_MS, with the page left open, nothing pressed, and recording still forbidden.
+            // M7 (audit Dec 23, pending PM): the tab's state is read after that same settle (it was read after a separate 2 s
+            // sleep), so the denial row sees the page after a 10 s absence window instead of 2 s.
+            const reads = [await readAccountSessions(owner.uid)];
+            await page.waitForTimeout(NO_TAKE_SETTLE_MS);
             const state = await tabState(page);
             const deniedLog = await boundAcquisitionLog(page);
             const acquisitions = deniedLog.value ?? [];
@@ -621,10 +667,6 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             const denied = micDeniedVerdict({ deniedAtAcquisition, blockedCopyShown, tab: state, siteSetting: permissionQuery });
             receipt.row('blocked microphone is stated truthfully', denied.status, denied.detail,
                 { deniedAtAcquisition, acquisitionRejections: rejections.length, permissionQuery, blockedCopyShown, ...state, mode: await sttMode(page), setupError: blockError });
-            // J7.a (PO and Sam, 2026-11-19): no take is saved for THIS account. The account is read right after the blocked
-            // copy and again after NO_TAKE_SETTLE_MS, with the page left open, nothing pressed, and recording still forbidden.
-            const reads = [await readAccountSessions(owner.uid)];
-            await page.waitForTimeout(NO_TAKE_SETTLE_MS);
             reads.push(await readAccountSessions(owner.uid));
             const noTake = noTakeSavedAfterDenialVerdict({ deniedAtAcquisition, uid: owner.uid, baseline: accountRows.baseline, reads });
             receipt.row(NO_TAKE_SAVED_ROW, noTake.status, noTake.detail, {
@@ -655,7 +697,8 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             let liveTrack: Bound<number | null> | null = null;
             let recoveryRead: Bound<RecoveryAcquisition> | null = null;
             let savedId: string | null = null;
-            let fresh: Awaited<ReturnType<typeof readNewTakeRows>> = { rows: [], digests: new Map() };
+            let fresh: Awaited<ReturnType<typeof readNewTakeRows>> = { rows: [], digests: new Map(), saved: [] };
+            let immediateShown: ShownTranscript = null;
             if (plan.press) {
                 modeBefore = await sttMode(page);
                 // G3: the press's OWN acquisition is the first one invoked after this index.
@@ -674,6 +717,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                         await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
                         savedId = await persistedId(page);
                         if (savedId) takes.push(savedId);
+                        immediateShown = await readImmediateReview(page);
                     }
                     // G4 reads the account whether or not a take recorded: a row with no recording is still a second row.
                     fresh = await readNewTakeRows(owner.uid, accountRows.baseline);
@@ -691,7 +735,8 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                 modeBefore, modeAfter, recorded, liveTracks: liveTrack?.value ?? null, newSessionRows: fresh.rows.length,
             });
             // G6: the recovered take reopens from Analytics by its own saved id (HOLD without navigating when nothing saved).
-            await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null }, true);
+            await reopenRow(receipt, page, { savedId, savedDigest: savedId ? fresh.digests.get(savedId) ?? null : null,
+                immediate: { shown: immediateShown, saved: savedTranscriptForTake(fresh.saved, owner.uid, savedId) } }, true);
             // G7: EXERCISED (the press's own acquisition was granted after a verified allow) is recorded apart from PASS.
             receipt.meta.samePageRecovery = samePageRecoveryState({ pressed: plan.press, acquisition, boundAfterPress });
             if (receipt.meta.samePageRecovery === 'NOT_EXERCISED') receipt.meta.samePageRecoveryReason = recovery.detail;
@@ -707,7 +752,8 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             let gateFiles: BetweenFilesSnapshot | null = null;
             // J7.c option B only: what the person saw on the failed attempt, read on that attempt before the network returns.
             let shown: ShownFailure | null = null;
-            // AHT-14 only: the runtime-state log index read at the cold press (every phase of this attempt is read from it).
+            // The runtime-state log index read at the cold press (AHT-14: every phase of this attempt is read from it; AHT-13: the
+            // shown failure is bound to it, audit Dec 23).
             let pressIndex = 0;
             const startAcquires: Array<string | null> = [];
             if (variant === 'download-fails') {
@@ -716,10 +762,16 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                 watch.setFaultPhase(true); // the injected model fault is expected only until the cause is removed
                 fault.armFault();
                 injected = await context.route(MODEL_ASSETS, (route) => route.abort('failed')).then(() => true, () => false);
+                // Audit Dec 23: the runtime-state log index at this press, so the shown failure is bound to THIS attempt (as J7.c).
+                const coldLog = await page.evaluate(readRuntimeStateLog).catch(() => ({ token: null, states: [] as string[] }));
+                pressIndex = coldLog.states.length;
                 fault.startAttempt();
                 await pressCaptureControl(page, ['mic-download'], { beforeClick: () => gate.confirm() });
                 gate.recordPass();
                 await failedState(page, 300_000);
+                // Audit Dec 23: J7.b never read what the person sees. The same read as J7.c: exact setup-failed copy, an enabled
+                // Retry, nothing calling it "not supported", within the same 5 s window.
+                shown = await readShownFailure(page, pressIndex);
             } else {
                 // J7.c option B (PO, 2026-11-22; Sam, Chromium offline lets a streaming body finish): the network drops BETWEEN
                 // model files. Every model request of this attempt is tracked from the network; the first model file requested after
@@ -813,7 +865,7 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             const droppedBetweenFiles = betweenFilesGate(gateRead, gateFiles).inject;
             const failure = variant === 'offline-mid-download'
                 ? worstVerdict(betweenFilesFailureVerdict({ ...failureFacts, droppedBetweenFiles }), shownFailureVerdict(shown))
-                : downloadFailureVerdict(failureFacts);
+                : worstVerdict(downloadFailureVerdict(failureFacts), shownFailureVerdict(shown));
             const toastText = shown?.toastTexts?.join(' | ') ?? null;
             const midDownload: Record<string, string | number | boolean | null> = variant === 'offline-mid-download'
                 ? { droppedBetweenFiles, filesFinishedAtGate: gateFiles?.finished ?? null, heldAtGate: gateFiles?.held ?? null,
@@ -821,7 +873,8 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
                     shownOnSameAttempt: shown?.sameAttempt ?? null, retryEnabled: shown?.retryEnabled ?? null,
                     toastCount: shown?.toastTexts?.length ?? null, toastText: toastText === null ? null : toastText.slice(0, 200),
                     notSupportedShown: shown === null ? null : [shown.cardText ?? '', ...(shown.toastTexts ?? [])].some((t) => NOT_SUPPORTED_WORDING.test(t)) }
-                : {};
+                : { shownOnSameAttempt: shown?.sameAttempt ?? null, retryEnabled: shown?.retryEnabled ?? null, toastCount: shown?.toastTexts?.length ?? null,
+                    notSupportedShown: shown === null ? null : [shown.cardText ?? '', ...(shown.toastTexts ?? [])].some((t) => NOT_SUPPORTED_WORDING.test(t)) };
             receipt.row('model download failure is stated truthfully', failure.status, failure.detail,
                 { faultInjected: injected, modelWeightFailuresAfterFault: fault.failures, statusesObserved: history.observed, statusChanges: history.statuses.length,
                     finalStatus: await modelStatus(page), mode: await sttMode(page), ...midDownload, ...(await tabState(page)) });

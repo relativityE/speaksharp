@@ -181,9 +181,13 @@ test('the full timeout stack holds for every launchable ordinary leg, re-derived
     const m=measured();
     assert.deepEqual(m.legs.map(l=>l.id),['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
     assert.deepEqual(budgetGaps(m),[]);
-    // The values the PR description states.
-    assert.deepEqual(Object.fromEntries(m.legs.map(l=>[l.id,m.budget(l.id)])),{'J4.a':3_120_000,'J4.b':3_120_000,
-        'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,'J7.a':3_191_000,'J7.b':3_191_000,'J7.c':3_191_000});
+    // The values the PR description states (unchanged: M6 is OUT, so the 60 s 'no cloud row' steps stay).
+    const stated={'J4.a':3_120_000,'J4.b':3_120_000,'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,
+        'J7.a':3_191_000,'J7.b':3_191_000,'J7.c':3_191_000};
+    assert.deepEqual(Object.fromEntries(m.legs.map(l=>[l.id,m.budget(l.id)])),stated);
+    // Each stated value is exactly the stack re-derived from source (spec timeout + declared finalization + worker cleanup +
+    // start-up slack), the same measurement the drift check uses, so the pin and the source cannot disagree.
+    assert.deepEqual(Object.fromEntries(m.legs.map(l=>[l.id,l.specTimeoutMs+l.finalizerMs+m.workerCleanupMs+STARTUP_SLACK_MS])),stated);
     assert.equal(m.jobTimeoutMs,75*60_000);
 });
 

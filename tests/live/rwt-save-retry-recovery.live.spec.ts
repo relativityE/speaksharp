@@ -39,13 +39,14 @@ import {
 import {
     type CompletionAttempt, SAVED_ROW_COLUMNS, type SavedRow, attemptEvidence, completionAttemptsVerdict, exactRetrySaveVerdict,
     parseCompletionAttempt, awaitRetryReceipt, j4aRetrySaveTake, retryReceiptEnvelopeJourney, retryReceiptPathCounts, retryReceiptSighting, NOT_REOPENED, type ReopenRead, detailRouteSessionId, nextTakeOriginVerdict, retrySaveReopenVerdict, reviewReopenVerdict, routeBoundReopenVerdict, savedTranscriptDigest, transcriptDigest,
+    type ShownTranscript, type StatRead, savedRowForTake, savedStatCardsInPage, savedStatsShownVerdict, shownReviewTranscriptInPage, shownTranscriptVerdict,
 } from './helpers/rwtSaveRetryAttempts';
 import {
     J4A_COACHING_MAXIMUM, J4A_COACHING_ROUTE, J4A_START_PRESS_BUDGET, j4aCoachingBlockedRow, j4aCoachingGuard, j4aNoSecondTakeVerdict,
     j4aOneSaveForAccountVerdict, j4aPrivacyCleanupVerdict, j4aRequestNeverReachedVerdict,
 } from './helpers/rwtJ4aEvidence';
 import {
-    SAVE_RETRY_CONSENT_MODE, captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
+    SAVE_RETRY_CONSENT_MODE, captureConsentGate, coachingMaximumForConsent, settleFixedConsentOnPractice, type CaptureConsentGate, type ChoiceClient, type ConsentRowRecorder,
 } from './helpers/rwtPracticeConsent';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -114,7 +115,10 @@ async function readTakeRowsAnyAccount(sessionId: string, idempotencyKey: unknown
  * Harness `reopen` (browser-actions.cjs:155-158): open the saved take from Analytics, fingerprint the detail transcript
  * (sha256 of innerText.trim()), reload, fingerprint again. Digests only leave the page.
  */
-async function reopenFromAnalytics(page: Page, id: string): Promise<ReopenRead> {
+async function reopenFromAnalytics(page: Page, id: string): Promise<ReopenRead & { stats: { pace: StatRead; fillers: StatRead }[] }> {
+    // Audit Dec 23 (#8): the detail's pace and filler cards are read on the same opened page, before and after the reload.
+    const stats: { pace: StatRead; fillers: StatRead }[] = [];
+    const readStats = async () => { stats.push(await page.evaluate(savedStatCardsInPage).catch(() => ({ pace: null, fillers: null }))); };
     const fingerprint = async () => {
         const detail = page.getByTestId('session-detail-transcript');
         if (!(await detail.waitFor({ state: 'visible', timeout: 45_000 }).then(() => true).catch(() => false))) return null;
@@ -123,17 +127,32 @@ async function reopenFromAnalytics(page: Page, id: string): Promise<ReopenRead> 
     await page.goto('/analytics', { waitUntil: 'domcontentloaded', timeout: 45_000 });
     const open = page.getByTestId(`open-session-detail-${id}`).or(page.getByTestId(`open-session-detail-mobile-${id}`)).first();
     const opened = await open.click({ timeout: 45_000 }).then(() => true).catch(() => false);
-    if (!opened) return { ...NOT_REOPENED, opened };
+    if (!opened) return { ...NOT_REOPENED, opened, stats };
     // Sam, Dec 15: both takes speak the same fixture, so the transcript cannot tell them apart. The detail route's own session id
     // (read from the page URL after the transcript shows) must be the take opened, before and after the reload.
     const before = await fingerprint();
+    if (before !== null) await readStats();
     const routeBefore = detailRouteSessionId(page.url());
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 45_000 });
     const after = await fingerprint();
-    return { opened, before, after, routeBefore, routeAfter: detailRouteSessionId(page.url()) };
+    if (after !== null) await readStats();
+    return { opened, before, after, routeBefore, routeAfter: detailRouteSessionId(page.url()), stats };
 }
 
 const persistedId = (page: Page) => page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
+
+/**
+ * Audit Dec 23 (#36): the review the person sees after Retry Save, polled for up to 15 s until a transcript surface shows text
+ * (the review can still be settling when the banner detaches). Text stays in memory; only the verdict's digest comparison uses it.
+ */
+async function readShownReviewTranscript(page: Page): Promise<ShownTranscript> {
+    const until = Date.now() + 15_000;
+    for (;;) {
+        const read = await page.evaluate(shownReviewTranscriptInPage).catch(() => null);
+        if ((read && read.surface !== null) || Date.now() >= until) return read;
+        await page.waitForTimeout(250);
+    }
+}
 
 /**
  * Harness parity (catalog AHT-05 = `request-lost`, AHT-06 = `response-lost`: draft-adapters/save-fault-binding.cjs:66), from the
@@ -210,9 +229,10 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         // Sam, #1811 b319d42b RETURN: the completion route is the attempts observer, so it is never removed before the page
         // closes. It stays through coaching settle and the page close; a late attempt at any point before close is recorded.
         await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
-        // J4.b: two saved takes, at most one coaching request each. J4.a: coaching off, so none at all (Sam, Nov 19).
+        // J4.a: coaching off, so none at all (PM, Nov 19). J4.b: its consent is also Coaching: No (SAVE_RETRY_CONSENT_MODE), so a
+        // coaching request is a consent violation and FAILs: the ceiling follows the consent, not the plan's 2 (audit Dec 23 #B1).
         await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations,
-            { maximum: j4a ? J4A_COACHING_MAXIMUM : 2, oneRequestPerSession: takes }));
+            { maximum: j4a ? J4A_COACHING_MAXIMUM : coachingMaximumForConsent(SAVE_RETRY_CONSENT_MODE, 2), oneRequestPerSession: takes }));
         // Harness parity rows (catalog AHT-05/AHT-06: no-cloud-stt, start-press-budget, owned-pages-closed), before the account is
         // deleted. Bounded steps, rows only while each step is alive, and the page close in its own step, last before cleanup.
         await steps.step('harness parity counts', (alive) => {
@@ -395,6 +415,8 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
                 : !resolved ? 'the recovery banner stayed after Retry Save' : 'Discard is still offered after the save resolved',
             { resolved, discardAfter });
 
+        // Audit Dec 23 (#36): what the person reads right after Retry Save, before any other navigation (judged for J4.a below).
+        const shownAfterRetry = await readShownReviewTranscript(page);
         const rowsAfterRetry = await readSessionRows(owner.uid);
         const saved = savedTakeReadbackVerdict(rowsAfterRetry, savedId);
         receipt.row('Retry Save leaves one saved session', saved.status, saved.detail,
@@ -413,6 +435,14 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
             receipt.row('J4.a: Retry Save saved one take for this account only', oneSave.status, oneSave.detail,
                 { reason: oneSave.reason, ownerRows: ownerRows?.length ?? null, anyAccountById: anyAccount?.byId.length ?? null,
                     anyAccountByKey: anyAccount?.byKey.length ?? null, startKeyRead: typeof startIdempotencyKey === 'string' });
+            // Audit Dec 23 (#36): the transcript shown after Retry Save holds exactly the saved row's words (word digests; a
+            // dropped, rewritten or blank transcript FAILs). Text stays in memory; only the verdict and surface name are written.
+            // the PM's review of set 2: the saved row is this owner's row for this take, checked on the row (user_id and id).
+            const savedRow = savedRowForTake(ownerRows, owner.uid, savedId).row;
+            const shown = shownTranscriptVerdict({ savedState: savedRow?.transcript_state, savedText: savedRow?.transcript, shown: shownAfterRetry,
+                where: 'the review after Retry Save' });
+            receipt.row('J4.a: the review after Retry Save shows the saved transcript', shown.status, shown.detail,
+                { reason: shown.reason, surface: shownAfterRetry?.surface ?? null, savedRowRead: savedRow !== null });
             // Its independent readback needs the receipt this Retry Save sends (run 50626502970 never received one). The settle before
             // the page closes ends on ANY sent batch, and a close loses an event still queued. Watch, bounded, for the receipt that
             // names THIS take on the path its readback stage expects (`retry_full_save`, completenessGate). This sends nothing and
@@ -430,9 +460,10 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         // The next Start. First the ORIGINAL Retry Save take reopens, by its own saved id (Sam, Dec 15), while it is the newest
         // take: the app keeps only the newest take's transcript, so after the next take there is nothing left to compare.
         // It is judged on its own row below, once the next take's id is known.
-        const retryTranscript = savedId ? (await readSavedRows(owner.uid))?.find((r) => r.id === savedId)?.transcript : undefined;
+        const retryRow = savedId ? savedRowForTake(await readSavedRows(owner.uid), owner.uid, savedId).row : null;
+        const retryTranscript = retryRow?.transcript;
         const retryDigest = savedTranscriptDigest(retryTranscript);
-        const retryReopened = savedId && retryDigest ? await reopenFromAnalytics(page, savedId) : NOT_REOPENED;
+        const retryReopened = savedId && retryDigest ? await reopenFromAnalytics(page, savedId) : { ...NOT_REOPENED, stats: [] };
         // The next take starts as a person would from that saved take: its own Practice action, then the mic. J4.b's second
         // Start press reads consent back at its click too.
         if (!retryReopened.opened && savedId) await page.goto(`/progress/${savedId}`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
@@ -464,9 +495,9 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
 
         // Harness `review-reopen` (runner L370 → saveReopen): the next take reopened from Analytics shows its saved transcript.
         const nextRows = nextId ? await readSavedRows(owner.uid) : null;
-        const nextTranscript = nextRows?.find((r) => r.id === nextId)?.transcript;
+        const nextTranscript = savedRowForTake(nextRows, owner.uid, nextId).row?.transcript;
         const savedDigest = savedTranscriptDigest(nextTranscript);
-        const reopened = nextId && savedDigest ? await reopenFromAnalytics(page, nextId) : NOT_REOPENED;
+        const reopened = nextId && savedDigest ? await reopenFromAnalytics(page, nextId) : { ...NOT_REOPENED, stats: [] };
         const reopen = routeBoundReopenVerdict(nextId, reopened, reviewReopenVerdict(savedDigest, reopened.opened, reopened.before, reopened.after));
         receipt.row('review reopens the saved take', reopen.status, reopen.detail,
             { savedTranscriptRead: savedDigest !== null, opened: reopened.opened,
@@ -477,6 +508,15 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
             { savedTranscriptRead: retryDigest !== null, opened: retryReopened.opened,
                 beforeMatches: retryDigest !== null && retryReopened.before === retryDigest, afterMatches: retryDigest !== null && retryReopened.after === retryDigest,
                 routeMatches: savedId !== null && retryReopened.routeBefore === savedId && retryReopened.routeAfter === savedId });
+        // Audit Dec 23 (#8): both reopened details show the SAVED pace and um/uh/ah filler headline, on each read (before and
+        // after the reload), against the row read by id. Only the verdict, its reason and read counts are written.
+        const nextRow = savedRowForTake(nextRows, owner.uid, nextId).row;
+        const nextStats = savedStatsShownVerdict({ row: nextRow, reads: reopened.stats });
+        receipt.row('review reopens the saved take with its saved pace and fillers', nextStats.status, nextStats.detail,
+            { reason: nextStats.reason, reads: reopened.stats.length, savedRowRead: nextRow !== null });
+        const retryStats = savedStatsShownVerdict({ row: retryRow, reads: retryReopened.stats });
+        receipt.row('review reopens the Retry Save take with its saved pace and fillers', retryStats.status, retryStats.detail,
+            { reason: retryStats.reason, reads: retryReopened.stats.length, savedRowRead: retryRow !== null });
 
     } catch (error) {
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');

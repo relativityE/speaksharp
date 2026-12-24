@@ -34,6 +34,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -99,6 +102,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -165,6 +171,48 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  playwright-cache-warm:
+    # Cut (c). Starts only once the issuer has admitted the run (a refused or disabled run starts nothing). No environment, no
+    # secret, a read-only token; no leg, the report or the cleanup writer waits on it, so it is off the critical path and never
+    # an input to a verdict, next_safe or the cleanup record. On a runner image or lockfile the legs have not seen yet, it saves
+    # the Chromium download that the credentialed legs restore (restore-only there: setup-environment playwright-cache 'restore').
+    # A failure here only means the legs take today's network download.
+    # the PM's review of set 1: it starts beside the first legs, so on a new image or lockfile those legs restore before it has
+    # saved anything; no wall-clock saving is claimed from it for that night. It looks the exact key up first (lookup-only,
+    # downloads nothing) and on an exact hit stops after checkout + lookup (about a minute of runner time); only on a miss does
+    # it install and save (a few runner-minutes, bounded by timeout-minutes).
+    needs: [reviewed-browser-issuer]
+    if: ${{ needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Same identity step (and id) as setup-environment, so the lookup key below is byte-identical to the legs' restore key.
+      - name: Playwright cache identity (runner image, pinned playwright-core)
+        id: pw-img
+        shell: bash
+        run: bash scripts/ci/playwright-cache-identity.sh
+      - name: Look up the Chromium cache by its exact key (lookup-only; restores nothing)
+        id: pw-lookup
+        if: steps.pw-img.outputs.version != '' && steps.pw-img.outputs.playwright != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-img.outputs.version }}-pwcore${{ steps.pw-img.outputs.playwright }}-${{ hashFiles('pnpm-lock.yaml') }}
+          lookup-only: true
+      - name: Warm the Chromium cache (only when the exact key is missing)
+        if: steps.pw-lookup.outcome == 'success' && !(steps.pw-lookup.outputs.cache-hit == 'true' && steps.pw-lookup.outputs.cache-matched-key == steps.pw-lookup.outputs.cache-primary-key)
+        uses: ./.github/actions/setup-environment
+        with:
+          install-playwright: 'true'
+          playwright-cache: 'warm'
+
   coaching-j1:
     if: ${{ needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') }}
     needs: [reviewed-browser-issuer]
@@ -213,6 +261,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -226,6 +277,7 @@ jobs:
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
+          playwright-cache: 'restore'
       - name: Exercise trial expiry and clean up one owned account
         id: test
         env:
@@ -547,6 +599,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Cut (d): every commit and tree (merge-base --is-ancestor and diff-tree served..HEAD need them), HEAD's blobs
+          # only. Never depth 1: the ancestry checks would refuse every leg.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -560,6 +615,7 @@ jobs:
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
+          playwright-cache: 'restore'
       - name: Run J8 on one owned account using its existing parent and cleanup
         id: test
         timeout-minutes: 90

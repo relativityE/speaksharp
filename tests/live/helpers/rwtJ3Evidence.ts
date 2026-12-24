@@ -6,8 +6,9 @@
  *    Focus result to reach coaching, so acceptance needs the post-#1835 build with Save Yes / Coaching Yes. A pre-#1835
  *    build FAILS (the release under test is post-#1835); any other mode is a diagnostic run and HOLDS.
  *  - `focusSavedTimingVerdict` (step 3): the measured timing of the exact saved take, from saved state: the saved duration
- *    agrees with the take's own Start → Stop, the shown per-point average is that saved duration ÷ the detected points, and
- *    each saved detection time is inside the take.
+ *    agrees with the take's own Start → Stop, the shown per-point average is that saved duration ÷ the points saved fully
+ *    covered when meaning verified some (A02: otherwise "Unavailable" with its real reason), and each saved detection time is
+ *    inside the take.
  *  - `j3bRepeatReopenVerdict` (step 4): the one repeat take on the same set is its own save, its saved point results match
  *    the fixture (partial counts as detected), its reopened review shows exactly those results, and the first take's saved
  *    results are unchanged by it.
@@ -70,29 +71,162 @@ export interface SavedTimingObservation {
     elapsedSec: number;
     /** `objective_session.actual_duration_seconds` of THIS take's objective session; null when unread. */
     savedDurationSec: number | null;
-    /** The per-point average the page showed after Stop (seconds); null when unread. */
+    /** The per-point average the page showed after Stop (seconds); null when not shown as a clock, or unread. */
     shownAverageSec: number | null;
-    /** This take's saved evidence rows; null when unread. */
-    evidence: readonly { verdict: string; detected_at_seconds: number | null }[] | null;
+    /**
+     * M4 main half (nightly audit Dec 23, PM + journey author): how the average element was read after Stop. 'read': exactly one element,
+     * its text read (null `shownAverageSec` then means it is not a clock); 'absent': no element on the settled review; 'unread':
+     * the count or text read itself failed. Only 'unread' is missing evidence; an absent or unparseable average on a saved take
+     * is a product miss and FAILs.
+     */
+    averageRead: 'read' | 'absent' | 'unread';
+    /** This take's saved evidence rows (with their `coverage` column: covered | partial on a detection); null when unread. */
+    evidence: readonly { verdict: string; detected_at_seconds: number | null; coverage?: string | null }[] | null;
     /** How many points the fixture expects detected (covered + partial). */
     detectedExpected: number;
+    /**
+     * #2302: how many points the fixture expects FULLY covered. The pace per point divides by the points the meaning check
+     * found fully covered (CoveragePace.tsx:54-56 `paceCount`; focusCoverage.ts:67-73 `verifiedCovered`): a partly made point
+     * is detected, but it is not a covered point and does not count in the pace.
+     */
+    coveredExpected: number;
+    /** A02 (PM): what the pace card showed after Stop and which engine decided the take (`paceBasisOf`). */
+    pace: PaceShown;
+}
+
+/**
+ * A02 (PM, on patch 65): "J3.a/b require real meaning for their semantic assertions; a confirmed keyword fallback FAILs those
+ * rows. Pace is independent: verified covered >0 requires the saved average; zero verified covered must show unavailable with
+ * its real reason (wrong numeric or missing reason FAIL). Don't make correct unavailable pace itself FAIL merely because
+ * semantic setup failed."
+ *
+ * #2302 (CoveragePace.tsx:54-56, :120, :124-127; SessionOverhaulView.tsx:917): the pace divides by the points MEANING verified
+ * fully covered. When meaning did not verify the take (keyword fallback, or no engine), or verified none fully covered, the card
+ * shows "Unavailable" with one reason: "Meaning unverified" when the take is not meaning-verified, "No verified covered points"
+ * when meaning decided it and found none fully covered.
+ *
+ * The basis is the engine the detection note names after Stop (`focusDetectionEngineVerdict`, #13; the same attribute E03R's
+ * rail verdict reads): 'meaning' only on its PASS `meaning`; 'unverified' on its PASS keyword_fallback / keyword /
+ * meaning_unverified (a confirmed non-meaning take); null when the note was not read or contradicts itself (its own row FAILs).
+ */
+export type PaceBasis = 'meaning' | 'unverified' | null;
+export interface PaceShown {
+    basis: PaceBasis;
+    /** The pace dial's whole text (`coverage-pace-perpoint`, read once): '' when absent, undefined when the read failed. */
+    dialText: string | undefined;
+    /** `coverage-pace-unavailable-reason`'s text: null when absent, undefined when the read failed. */
+    unavailableReason: string | null | undefined;
+}
+/** The two reasons CoveragePace.tsx:126 can show beside "Unavailable" after Stop (the third needs no elapsed time). */
+export const PACE_UNAVAILABLE_REASON = Object.freeze({ unverified: 'Meaning unverified', noVerifiedCovered: 'No verified covered points' });
+
+/**
+ * Part-verified takes: the page divides by covered points only when EVERY point is meaning-verified (focusCoverage.ts:71,
+ * SessionOverhaulView.tsx:917). `railStatuses` are the settled rail rows: one unverified row makes the basis 'unverified'; a
+ * verified partial does not; a row that was not read leaves the basis unread.
+ */
+export function paceBasisOf(engine: { status: string; reason: string } | null, railStatuses: readonly (string | null)[]): PaceBasis {
+    if (!engine || engine.status !== 'PASS') return null;
+    if (engine.reason === 'meaning') {
+        if (railStatuses.length === 0 || railStatuses.some((s) => s === null)) return null;
+        return railStatuses.some((s) => s === 'unverified') ? 'unverified' : 'meaning';
+    }
+    return engine.reason === 'keyword_fallback' || engine.reason === 'keyword' || engine.reason === 'meaning_unverified' ? 'unverified' : null;
+}
+
+/**
+ * The part of both pace rows that does not depend on the semantic result. null: a number is owed and one is shown, so the
+ * caller's numeric check decides. Otherwise the verdict: verified covered > 0 with no number FAILs; a take owing no number (any
+ * point left unverified, or meaning with none fully covered) PASSes only on "Unavailable" with its real reason, and FAILs on
+ * a number, a missing reason or another reason. An unread dial or reason, or an unknown basis with no number, HOLDs. With an
+ * unknown basis and a number shown, the caller FAILs a number wrong under every basis and HOLDs a matching one, never PASS.
+ */
+export function paceAvailabilityVerdict(o: { pace: PaceShown; shownAverageSec: number | null; coveredExpected: number;
+    averageRead?: 'read' | 'absent' | 'unread' }): J3Verdict | null {
+    const { pace } = o;
+    if (o.averageRead === 'unread') return { status: 'HOLD', reason: 'average_unread' };
+    const verifiedCovered = pace.basis === 'meaning' ? o.coveredExpected : pace.basis === 'unverified' ? 0 : null;
+    if (verifiedCovered === null) {
+        // Whether a number or "Unavailable" is owed depends on the engine and rail, which were not read. A shown number still goes
+        // to the caller, because one that matches no basis is wrong whichever engine decided.
+        return o.shownAverageSec !== null ? null : { status: 'HOLD', reason: 'pace_basis_unread' };
+    }
+    const saysUnavailable = typeof pace.dialText === 'string' && /^\s*Unavailable\b/.test(pace.dialText);
+    if (verifiedCovered > 0) {
+        if (o.shownAverageSec !== null) return null;
+        return { status: 'FAIL', reason: saysUnavailable ? 'unavailable_while_verified_covered' : 'average_missing' };
+    }
+    if (o.shownAverageSec !== null) return { status: 'FAIL', reason: 'number_without_verified_covered' };
+    if (pace.dialText === undefined) return { status: 'HOLD', reason: 'average_unread' };
+    if (!saysUnavailable) return { status: 'FAIL', reason: 'unavailable_not_shown' };
+    if (pace.unavailableReason === undefined) return { status: 'HOLD', reason: 'reason_unread' };
+    if (pace.unavailableReason === null || pace.unavailableReason.trim() === '') return { status: 'FAIL', reason: 'reason_missing' };
+    const expected = pace.basis === 'meaning' ? PACE_UNAVAILABLE_REASON.noVerifiedCovered : PACE_UNAVAILABLE_REASON.unverified;
+    if (pace.unavailableReason.trim() !== expected) return { status: 'FAIL', reason: 'reason_wrong' };
+    return { status: 'PASS', reason: pace.basis === 'meaning' ? 'unavailable_no_verified_covered' : 'unavailable_meaning_unverified' };
+}
+
+/** #2302: the fixture's points that must end FULLY covered (the pace divisor); partial and missing points are not. */
+export const fullyCoveredCountExpected = (expectedFinal: readonly string[]): number => expectedFinal.filter((s) => s === 'covered').length;
+
+/**
+ * 'average per point' (wall clock; journey author, Dec 24: the row needs a negative that fails on the old divisor). The shown pace must be
+ * the take's Start→Stop ÷ the fixture's FULLY covered points (#2302 CoveragePace.tsx:54-56), within the row's tolerance, and must
+ * not be the guide echoed back when the measured pace is far from it. The old row divided by every detected point (covered +
+ * partial), which FAILs a correct #2302 J3.b review (59 s ÷ 2 shown) and PASSes the old pace (59 s ÷ 3).
+ */
+export function averagePerPointVerdict(o: { shownAverageSec: number | null; elapsedSec: number; coveredExpected: number; guideSec: number; toleranceSec: number;
+    /** A02: the pace card and the take's engine; only meaning with a fully covered point owes a number. */
+    pace: PaceShown }): J3Verdict {
+    const availability = paceAvailabilityVerdict({ pace: o.pace, shownAverageSec: o.shownAverageSec, coveredExpected: o.coveredExpected });
+    if (availability) return availability;
+    const expected = o.coveredExpected > 0 ? o.elapsedSec / o.coveredExpected : null;
+    if (expected === null) return { status: 'FAIL', reason: 'no_covered_point_expected' };
+    if (o.shownAverageSec === null) return { status: 'FAIL', reason: 'average_missing' };
+    if (o.shownAverageSec === o.guideSec && Math.abs(expected - o.guideSec) > o.toleranceSec) return { status: 'FAIL', reason: 'echoes_guide' };
+    if (Math.abs(o.shownAverageSec - expected) > o.toleranceSec) return { status: 'FAIL', reason: 'not_elapsed_over_covered' };
+    // The right number is only right if meaning verified the take, and that was not read.
+    if (o.pace.basis === null) return { status: 'HOLD', reason: 'pace_basis_unread' };
+    return { status: 'PASS', reason: 'elapsed_over_covered' };
 }
 
 export function focusSavedTimingVerdict(o: SavedTimingObservation): J3Verdict {
     if (o.savedDurationSec === null || o.evidence === null) return { status: 'HOLD', reason: 'saved_unread' };
-    if (o.shownAverageSec === null) return { status: 'HOLD', reason: 'average_unread' };
+    // A02: verified covered > 0 owes the saved average; zero verified covered owes "Unavailable" with its real reason.
+    const availability = paceAvailabilityVerdict({ pace: o.pace, shownAverageSec: o.shownAverageSec, coveredExpected: o.coveredExpected, averageRead: o.averageRead });
+    if (availability && availability.status !== 'PASS') return availability;
+    // M4 main half: on a saved take (its saved state read), a missing average FAILs; only a failed read HOLDs.
+    if (!availability && o.shownAverageSec === null) return o.averageRead === 'unread' ? { status: 'HOLD', reason: 'average_unread' } : { status: 'FAIL', reason: 'average_missing' };
     if (!Number.isFinite(o.elapsedSec) || o.elapsedSec <= 0) return { status: 'HOLD', reason: 'take_unmeasured' };
     if (!Number.isFinite(o.savedDurationSec) || o.savedDurationSec <= 0) return { status: 'FAIL', reason: 'no_saved_duration' };
     if (Math.abs(o.savedDurationSec - o.elapsedSec) > J3_DURATION_TOLERANCE_SECONDS) return { status: 'FAIL', reason: 'duration_not_this_take' };
     const detected = o.evidence.filter((r) => r.verdict === 'detected');
-    if (detected.length === 0 || detected.length !== o.detectedExpected) return { status: 'FAIL', reason: 'detected_count' };
+    // The saved counts are semantic: judged only when meaning decided the take (a confirmed keyword fallback FAILs J3's
+    // semantic rows instead: 'coverage count', 'final point verdicts'). The detection times are not, so they are always judged.
+    const meaning = o.pace.basis === 'meaning';
+    if (meaning && (detected.length === 0 || detected.length !== o.detectedExpected)) return { status: 'FAIL', reason: 'detected_count' };
     for (const r of o.evidence) {
         const t = r.detected_at_seconds;
         if (r.verdict === 'detected') {
             if (typeof t !== 'number' || !Number.isFinite(t) || t < 0 || t > o.savedDurationSec) return { status: 'FAIL', reason: 'detection_outside_take' };
         } else if (t !== null) return { status: 'FAIL', reason: 'time_on_undetected' };
     }
-    if (Math.abs(o.shownAverageSec - o.savedDurationSec / detected.length) > J3_AVERAGE_TOLERANCE_SECONDS) {
+    if (o.pace.basis === null) {
+        // Only a shown number reaches here. Wrong under every basis FAILs; a matching one is not proved without the basis.
+        const matches = o.shownAverageSec !== null && o.coveredExpected > 0
+            && Math.abs(o.shownAverageSec - o.savedDurationSec / o.coveredExpected) <= J3_AVERAGE_TOLERANCE_SECONDS;
+        return matches ? { status: 'HOLD', reason: 'pace_basis_unread' } : { status: 'FAIL', reason: 'average_not_saved' };
+    }
+    if (availability && !meaning) return { status: 'PASS', reason: `saved_timing_${availability.reason}` };
+    // #2302: the shown pace is the saved duration ÷ the points saved as fully covered (detected + coverage 'covered').
+    if (detected.some((r) => r.coverage !== 'covered' && r.coverage !== 'partial')) return { status: 'HOLD', reason: 'coverage_unread' };
+    const fullyCovered = detected.filter((r) => r.coverage === 'covered').length;
+    if ((!availability && fullyCovered === 0) || fullyCovered !== o.coveredExpected) return { status: 'FAIL', reason: 'covered_count' };
+    // Meaning decided and verified none fully covered: "Unavailable" / "No verified covered points" was owed, and shown.
+    if (availability) return { status: 'PASS', reason: `saved_timing_${availability.reason}` };
+    // Unreachable (no availability verdict means a number is shown); kept so the compare below never reads null.
+    if (o.shownAverageSec === null) return { status: 'FAIL', reason: 'average_missing' };
+    if (Math.abs(o.shownAverageSec - o.savedDurationSec / fullyCovered) > J3_AVERAGE_TOLERANCE_SECONDS) {
         return { status: 'FAIL', reason: 'average_not_saved' };
     }
     return { status: 'PASS', reason: 'saved_timing' };

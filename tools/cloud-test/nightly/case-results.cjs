@@ -32,9 +32,14 @@ function placeCaseRow(caseId, legs, a, put) {
     for (const home of CATALOG_ROW_HOMES) {
         if (home.caseId !== caseId || home.assertion !== id)
             continue;
+        placed = true;
+        // R5: a row retired alone (its behaviour proved on another leg, `mergedInto`) is not a requirement of its old leg. A
+        // harness that still reports it is not unplaced; but a FAIL is never hidden: it lands on the old legs, where legVerdict
+        // fails it as a row outside the plan.
+        if (home.retired === true && outcome !== 'FAIL')
+            continue;
         for (const leg of home.legs)
             put(leg, `${caseId}:${id}`, outcome);
-        placed = true;
     }
     if (LEG_INVARIANTS.includes(id)) {
         for (const leg of legs)

@@ -14,6 +14,12 @@
 import type { BrowserContext, Page, Request } from '@playwright/test';
 
 export const CLOUD_STT_URL = /assemblyai/i;
+/**
+ * The harness's context-wide no-Cloud-STT row (catalog `no-cloud-stt`). On J5.b-J7.c it stands beside the journey's own
+ * page-level row 'no Cloud STT request' (PM, Dec 24: M6 is OUT, both witnesses stay); it is not a replacement for it.
+ */
+export const NO_CLOUD_STT_ROW = 'no Cloud speech-to-text request';
+// The row calls below keep the literal: nightlyRowAllowlistDrift reads every literal row the shared harness writers record.
 /** The cloud-test harness's Start controls (draft-adapters/browser-actions.cjs START_CONTROLS), exactly. */
 export const START_CONTROLS = Object.freeze(['mic-start', 'mic-download', 'mic-retry', 'verdict-practice-again', 'focus-points-retry'] as const);
 export type StartControl = typeof START_CONTROLS[number];
@@ -131,11 +137,23 @@ export class HarnessParityTap {
         }, START_CONTROL);
     }
 
+    /**
+     * Missing evidence is HOLD, never PASS (audit Dec 23; kept from set 7 P24 without its removal): a Cloud request or socket
+     * FAILs whatever else is true; zero counts PASS only when the tap was attached to at least one context and observed at
+     * least one page. Otherwise nothing could have been seen, so it HOLDs (it PASSed on zero counts before).
+     */
     noCloudSttRow(receipt: RowSink): void {
-        const ok = this.cloudSttRequests === 0 && this.cloudSttSockets === 0;
-        receipt.row('no Cloud speech-to-text request', ok ? 'PASS' : 'FAIL',
-            ok ? 'no page of the journey requested or opened a socket to the Cloud STT provider' : 'a page contacted the Cloud STT provider',
-            { cloudSttRequests: this.cloudSttRequests, cloudSttSockets: this.cloudSttSockets });
+        const evidence = { cloudSttRequests: this.cloudSttRequests, cloudSttSockets: this.cloudSttSockets, contextsAttached: this.contexts.size, pagesObserved: this.pages.size };
+        if (this.cloudSttRequests > 0 || this.cloudSttSockets > 0) {
+            receipt.row('no Cloud speech-to-text request', 'FAIL', 'a page contacted the Cloud STT provider', evidence);
+            return;
+        }
+        if (this.contexts.size === 0 || this.pages.size === 0) {
+            receipt.row('no Cloud speech-to-text request', 'HOLD', this.contexts.size === 0 ? 'the Cloud STT observer was never attached to a browser context, so nothing was observed'
+                : 'the Cloud STT observer saw no page of the journey, so nothing was observed', evidence);
+            return;
+        }
+        receipt.row('no Cloud speech-to-text request', 'PASS', 'no page of the journey requested or opened a socket to the Cloud STT provider', evidence);
     }
 
     /**

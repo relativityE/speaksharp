@@ -211,3 +211,139 @@ export async function coldStartPress(io: ColdStartPressIo): Promise<ColdStartPre
     }
     return (await io.click().catch(() => false)) ? { kind: 'pressed' } : { kind: 'click-failed' };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Nightly audit Dec 23 (#11): the cold and loading states never offer a false Start or a false "ready".
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** One control's state in a single page read. */
+export type ControlState = 'absent' | 'disabled' | 'enabled';
+/**
+ * ONE atomic page read (`micControlsInPage`): the root `data-model-status`, the two capture controls and the mic card's status
+ * line. null: the read failed. `micStatus` is '' when the card shows no status line (no claim at all).
+ */
+export type MicControlsRead = { status: string | null; start: ControlState; download: ControlState; micStatus: string; sttReady?: string | null } | null;
+/** The status line's ready claim (MicCard.tsx: "Mic ready on this device"; no other state's line contains "ready"). */
+const READY_CLAIM = /ready/i;
+
+/**
+ * Runs IN THE PAGE (passed as is to `page.evaluate` / `waitForFunction`; it uses nothing outside itself): the model status, both
+ * capture controls and the status line, read in one task so a control is never paired with another moment's status.
+ */
+export function micControlsInPage(): { status: string | null; start: ControlState; download: ControlState; micStatus: string; sttReady: string | null } {
+    const state = (id: string): ControlState => {
+        const el = document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+        if (!el) return 'absent';
+        return el.disabled || el.getAttribute('aria-disabled') === 'true' ? 'disabled' : 'enabled';
+    };
+    return {
+        status: document.documentElement.getAttribute('data-model-status'),
+        start: state('mic-start'), download: state('mic-download'),
+        micStatus: (document.querySelector('[data-testid="mic-status"]')?.textContent ?? '').trim(),
+        sttReady: document.documentElement.getAttribute('data-stt-ready'),
+    };
+}
+
+/**
+ * J5.a "cold Start is pending" (was a hard-coded PASS): on the cold, model-not-on-device page the person's ONE action is the
+ * enabled `mic-download`; `mic-start` is absent or disabled; and the status line does not claim the mic is ready. Anything else
+ * FAILs (#11 false ready); an unreadable page HOLDs.
+ */
+export function coldPendingVerdict(r: MicControlsRead): Verdict {
+    if (r === null) return { status: 'HOLD', detail: 'the cold page could not be read, so its controls are unproven' };
+    if (r.status !== 'download-required') return { status: 'FAIL', detail: `the cold page's model status is ${r.status ?? 'unpublished'}, not download-required` };
+    if (r.start === 'enabled') return { status: 'FAIL', detail: 'Start is enabled before the model is on this device' };
+    if (r.download !== 'enabled') return { status: 'FAIL', detail: `the one-time download is ${r.download}, so the cold page offers the person no action` };
+    if (READY_CLAIM.test(r.micStatus)) return { status: 'FAIL', detail: 'the status line claims the mic is ready before the model is on this device' };
+    return { status: 'PASS', detail: 'the cold private model waits for the person\'s Download & start, Start is not offered, and nothing claims the mic is ready' };
+}
+
+/**
+ * J5.a "Start transition observed": at the moment `loading` is seen (read in the same page task), no capture control is enabled and
+ * the status line does not claim ready. An enabled control while loading or a ready claim FAILs; a loading state that was never
+ * observed HOLDs (cancellation unqualified, as before); an unreadable read HOLDs.
+ */
+export function loadingControlsVerdict(observed: boolean, r: MicControlsRead): Verdict {
+    if (!observed) return { status: 'HOLD', detail: 'the pending Start transition was too brief or could not be observed; cancellation is not qualified' };
+    if (r === null || r.status !== 'loading') return { status: 'HOLD', detail: 'the controls were not read in the loading state' };
+    if (r.start === 'enabled' || r.download === 'enabled') {
+        return { status: 'FAIL', detail: `${r.start === 'enabled' ? 'Start' : 'Download & start'} stayed enabled while the model was loading (a second press could start a take on an unready engine)` };
+    }
+    if (READY_CLAIM.test(r.micStatus)) return { status: 'FAIL', detail: 'the status line claimed the mic was ready while the model was loading' };
+    return { status: 'PASS', detail: 'the user-triggered Start left the cold waiting state before navigation; while loading, no capture control was enabled and nothing claimed ready' };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Nightly audit Dec 23, round 2 (PM: "J5.a 'ready' after leave is not cancellation proof: old intent/lease retired, no active
+// mic/recording or save; cache ready can be legitimate").
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** The runtime FSM states (SpeechRuntimeController RuntimeState, published as the root `data-runtime-state`) in which a Start is
+ * still pending, recording or finishing: the abandoned Start's intent is still alive. Every other published state is at rest. */
+const START_INTENT_ALIVE = new Set(['INITIATING', 'ENGINE_INITIALIZING', 'RECORDING', 'STOPPING']);
+const RUNTIME_AT_REST = new Set(['IDLE', 'DOWNLOAD_REQUIRED', 'READY', 'FAILED', 'FAILED_VISIBLE', 'TERMINATED']);
+
+/**
+ * Runs IN THE PAGE (passed as is to `page.evaluate`; it uses nothing outside itself): the root's runtime state and saved-take
+ * identity after the leave, in one task. No wait.
+ */
+export function leaveStateInPage(): { runtimeState: string | null; persistedId: string | null } {
+    const root = document.documentElement;
+    return { runtimeState: root.getAttribute('data-runtime-state'), persistedId: root.getAttribute('data-session-persisted-id') };
+}
+
+/**
+ * Everything the leg already read after the leave, taken together. Null fields are reads that failed or never happened.
+ * - `settledStatus`: the root model status the abandoned Start settled on (any value but `loading`; null = never settled);
+ * - `leave`: `leaveStateInPage` (null = unreadable); `persistedIdBefore`: the root saved-take identity read before the cold Start;
+ * - `recorderVisible`, `liveTracks`, `lateAcquisition`: the existing microphone evidence (`readMicEvidence`, recorder-stop count);
+ * - `sessionsUnchanged`: the account's session ids after the leave equal those before the cold Start (service-role read);
+ * - `leases`: the owner's recording-lease rows read once by the service role (`lease_id` only, in memory; null = unreadable);
+ *   `abandonedLeaseIds`: the lease ids the abandoned Start sent to `acquire_recording_lease` before the leave (HarnessParityTap).
+ */
+export interface CancellationEvidence {
+    settledStatus: string | null;
+    leave: { runtimeState: string | null; persistedId: string | null } | null;
+    persistedIdBefore: string | null;
+    recorderVisible: boolean;
+    liveTracks: number;
+    lateAcquisition: boolean;
+    sessionsUnchanged: boolean | null;
+    leases: ReadonlyArray<{ lease_id?: unknown }> | null;
+    abandonedLeaseIds: readonly string[];
+}
+
+/**
+ * J5.a "abandoned Start settles after leaving" (was: PASS on any status but `loading`, `ready` included). A settled status is no
+ * longer the proof; the abandoned attempt is cancelled only when ALL hold, each from a read the leg already makes:
+ *   1. its Start intent and lease are retired: the runtime is at rest (not pending, recording or finishing) and the owner holds
+ *      no recording lease (above all not the one the abandoned Start acquired);
+ *   2. no microphone track is live and none was acquired after the leave;
+ *   3. nothing records: no recorder control, runtime not RECORDING;
+ *   4. nothing was saved for it: the account's session ids are unchanged and the page bound no new saved-take identity (a
+ *      cleared identity, the start-of-take `removeAttribute`, is not a save).
+ * A `ready` model status after the leave is allowed (a cached model can legitimately finish loading) and proves nothing by itself.
+ * Any live intent, lease, track, recording or save FAILs; a read that failed or a status that never settled HOLDs.
+ */
+export function abandonedStartCancelledVerdict(e: CancellationEvidence): Verdict {
+    if (e.settledStatus === null) return { status: 'HOLD', detail: 'the operation did not reach a readable terminal state; delayed Start remains unproven' };
+    const abandoned = new Set(e.abandonedLeaseIds.map((id) => id.toLowerCase()));
+    const abandonedHeld = (e.leases ?? []).some((r) => typeof r?.lease_id === 'string' && abandoned.has(r.lease_id.toLowerCase()));
+    const runtime = e.leave?.runtimeState ?? null;
+    if (e.liveTracks > 0 || e.lateAcquisition) return { status: 'FAIL', detail: 'a microphone track stayed live or was acquired after leaving the pending Start' };
+    if (e.recorderVisible || runtime === 'RECORDING') return { status: 'FAIL', detail: 'the abandoned Start is recording after the leave' };
+    if (runtime !== null && START_INTENT_ALIVE.has(runtime)) return { status: 'FAIL', detail: `the abandoned Start's intent is still alive after the leave (runtime ${runtime})` };
+    if (e.sessionsUnchanged === false || (e.leave !== null && e.leave.persistedId !== null && e.leave.persistedId !== e.persistedIdBefore)) {
+        return { status: 'FAIL', detail: 'a session was saved or bound for the abandoned Start' };
+    }
+    if (e.leases !== null && (abandonedHeld || e.leases.length > 0)) {
+        return { status: 'FAIL', detail: abandonedHeld ? 'the abandoned Start\'s recording lease is still held after the leave'
+            : 'a recording lease is held after the leave with no Start pressed' };
+    }
+    if (e.leave === null || runtime === null || !RUNTIME_AT_REST.has(runtime)) {
+        return { status: 'HOLD', detail: 'the runtime state after the leave was unreadable or unknown, so the Start intent is unproven' };
+    }
+    if (e.leases === null) return { status: 'HOLD', detail: 'the owner\'s recording lease could not be read, so the abandoned Start\'s lease is unproven' };
+    if (e.sessionsUnchanged === null) return { status: 'HOLD', detail: 'the account\'s sessions could not be read after the leave' };
+    return { status: 'PASS', detail: `the abandoned Start is cancelled: runtime at rest, no lease held, no live track or recording, nothing saved (model status ${e.settledStatus}${e.settledStatus === 'ready' ? ', a cached model; not proof by itself' : ''})` };
+}

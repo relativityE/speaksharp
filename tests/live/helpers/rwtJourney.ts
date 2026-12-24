@@ -52,10 +52,11 @@ import { readFeedbackUiState, readPracticeActionState, type PracticeActionState 
 import { activeHumanReflexMs } from './rwtHumanReflex';
 import { resolveProductsTrigger } from './productsMenu';
 import { WATCHED_FIELDS } from './rwtWatchdog';
+import { FOCUS_DECIDED_CONTRACT, focusDecidedFieldsOf, type FocusDecidedFields } from './rwtFocusDecidedEvent';
 import { runBindingState, sameRunBinding } from './runBinding';
 import {
-    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, armShortStopProbe, awaitShortStopSettled, emptyShortStopObservation, readShortStopProbe, shownFacts, stopFacts,
-    type SessionRow, type ShortStopObservation,
+    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, armShortStopProbe, awaitShortStopSettled, emptyShortStopObservation, readPersistedId, readShortStopProbe,
+    sentFrom, sessionSavedSince, shownFacts, stopFacts, type SentEventsView, type SessionRow, type ShortStopObservation,
 } from './rwtShortStop';
 
 export const APPROVED_ORIGIN = 'https://speaksharp-public.vercel.app';
@@ -71,7 +72,10 @@ export const RWT_WRITES_ACK_VALUE = 'RWT-DISPOSABLE-ACCOUNT-WRITES';
 export { humanWorksheet, receiptAcceptance, type ReceiptRow, type Verdict };
 // #1258 (PM 6174134686): the closed coaching failure vocabulary lives with the EXTERNAL classifier, which publishes it.
 export { COACHING_FAILURE_REASONS, coachingFailureReason } from './coachingExternal';
-import { characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
+import { COACHING_CHARACTER_CEILING, characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
+import { FOCUS_COACHING_INTEGRITY_ROW, focusCoachingIntegrityVerdict, readCoachingClipInPage } from './rwtFocusCoachingIntegrity';
+import { FOCUS_UNDETECTED_PRAISE_ROW, undetectedPraiseVerdict } from './rwtJ3Strengthen';
+import { finalRailByEngineVerdict, legendBeforeVerdict } from './rwtRailByEngine';
 import { coachingFallbackRow } from './rwtCoachingFallback';
 import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedReopenedFocusWell, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
@@ -770,6 +774,8 @@ export interface SentEvent {
     toRoute?: string;
     /** `private_model_acquisition_success` timing only (integers and closed enums; v12 download-vs-setup row). */
     acquisition?: AcquisitionTiming;
+    /** #14 (#2302): `focus_points_decided` only — engine, reason, count and per-position results (closed enums). Memory only. */
+    focusDecided?: FocusDecidedFields;
     /** #1258: closed enum / integer fields of the outcome events (OUTCOME_FIELDS only) — never content. */
     fields?: Readonly<Record<string, string | number | boolean>>;
     /** #1593 fail-early: the watched lifecycle events' closed enums (`WATCHED_FIELDS`). Memory only, never in a receipt. */
@@ -1053,6 +1059,7 @@ export class AnalyticsTap {
                 toRoute: text('to_route'),
                 ...(OUTCOME_FIELDS[record.event] ? { fields: outcomeFields(record.event, props) } : {}),
                 ...(WATCHED_FIELDS[record.event] ? { watch: watchedFields(record.event, props) } : {}),
+                ...(record.event === FOCUS_DECIDED_CONTRACT.event ? { focusDecided: focusDecidedFieldsOf(props) } : {}),
                 ...(record.event === 'private_model_acquisition_success' ? { acquisition: {
                     cacheResult: text('cache_result'), completeness: text('measurement_completeness'),
                     downloadMs: typeof props.download_ms === 'number' ? props.download_ms : null,
@@ -1707,9 +1714,11 @@ export async function nextStartEvidence(page: Page, label: string, beforeCapture
  * the verdict is the nightly oracle's (`shortStopRow` in rwtShortStop.ts feeds `shortStopVerdict`). Anything it could not
  * observe stays null, which the oracle holds. Like the next Start, a take that will not stop gets the bounded teardown, and a
  * refused consent readback clicked nothing and stops the journey.
+ * Nightly audit Dec 23 (#8): it also reads the page's persisted session id at rest and after settling (same-page attribute reads),
+ * and, from the journey's own analytics tap (`telemetry`), the `session_saved` events sent after its Start. No new wait.
  */
 export async function shortStopEvidence(page: Page, label: string, readRows: () => Promise<SessionRow[] | null>,
-    beforeCapture?: () => Promise<void>): Promise<ShortStopObservation> {
+    beforeCapture?: () => Promise<void>, telemetry?: SentEventsView): Promise<ShortStopObservation> {
     const obs = emptyShortStopObservation();
     await page.goto('/session');
     try {
@@ -1724,7 +1733,9 @@ export async function shortStopEvidence(page: Page, label: string, readRows: () 
     try {
         await armShortStopProbe(page);
         obs.rowsBefore = await readRows();
+        obs.persistedIdBefore = await readPersistedId(page);
         const consent = consentAtClick(beforeCapture);
+        const sentWindow = telemetry ? sentFrom(telemetry, Date.now()) : null;
         try {
             await startBenchmarkRecording(page, label, undefined, consent);
             await expectBenchmarkRecordingStarted(page, label);
@@ -1749,7 +1760,9 @@ export async function shortStopEvidence(page: Page, label: string, readRows: () 
         });
         obs.settled = settled;
         obs.rowsAfter = await readRows();
+        obs.persistedIdAfter = await readPersistedId(page);
         const live = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page).catch(() => null));
+        obs.sessionSavedSent = telemetry ? sessionSavedSince(telemetry, sentWindow) : null;
         return { ...obs, ...stopFacts(probe), ...shownFacts(probe), ...counts(), liveTracksAfterStop: live };
     } finally {
         tap.detach();
@@ -3067,10 +3080,22 @@ export async function focusCoachingRows(
     const nextStep = expectedFocusNext(verdicts);
     const inTarget = (n: number) => n >= COACHING_PHRASE_TARGET_MIN_WORDS && n <= COACHING_PHRASE_TARGET_WORDS;
     const withinTarget = inTarget(countWords(well)) && inTarget(countWords(next));
-    receipt.row('Focus coaching length', 'PASS',
-        withinTarget ? `both phrases within the ${COACHING_PHRASE_TARGET_MIN_WORDS}-${COACHING_PHRASE_TARGET_WORDS}-word target`
-            : `served whole; a phrase is outside the ${COACHING_PHRASE_TARGET_MIN_WORDS}-${COACHING_PHRASE_TARGET_WORDS}-word band (${bandSide(countWords(well), countWords(next), COACHING_PHRASE_TARGET_MIN_WORDS, COACHING_PHRASE_TARGET_WORDS)}; a quality measure, not a failure)`,
-        { wellWords: countWords(well), nextWords: countWords(next), withinTarget });
+    // P1 (nightly audit Dec 23, PM): this row was always PASS. It is now coaching integrity: what What went well shows is the
+    // text this take requires, whole (no cut-short text, no clipped box), and the saved pair is within the server's hard
+    // character ceiling. #2302: on a Focus take that text is the coach's sentence only when every point was made, otherwise the
+    // take's own results line (liveWell, the same expectation 'Focus coaching visible = saved' uses). #2300 never shows the AI's
+    // own step, so only What went well is a coaching phrase on screen. The word band stays a SOFT target (PO 2026-10-02).
+    const clip = await card.first().evaluate(readCoachingClipInPage, undefined, { timeout: COACHING_PHRASE_READ_MS }).catch(() => null);
+    // The saved text untrimmed, so the ceiling is measured on exactly what the server served.
+    const integrity = focusCoachingIntegrityVerdict({ shownWell, shownNext: '', actionShown: false, expectedWell: liveWell, clip,
+        savedWell: typeof saved?.what_worked === 'string' ? saved.what_worked : '', savedNext: typeof saved?.what_to_try_next === 'string' ? saved.what_to_try_next : '',
+        ceiling: COACHING_CHARACTER_CEILING });
+    receipt.row(FOCUS_COACHING_INTEGRITY_ROW, integrity.status,
+        integrity.status === 'PASS' ? (withinTarget ? `served whole and within the server ceiling; both phrases within the ${COACHING_PHRASE_TARGET_MIN_WORDS}-${COACHING_PHRASE_TARGET_WORDS}-word target`
+            : `served whole and within the server ceiling; a phrase is outside the ${COACHING_PHRASE_TARGET_MIN_WORDS}-${COACHING_PHRASE_TARGET_WORDS}-word band (${bandSide(countWords(well), countWords(next), COACHING_PHRASE_TARGET_MIN_WORDS, COACHING_PHRASE_TARGET_WORDS)}; a quality measure, not a failure)`)
+            : integrity.status === 'HOLD' ? 'the take\'s results or whether the phrase box clips its text were not read'
+                : 'What went well is not the text this take requires, shown whole, or the saved coaching is over the server ceiling',
+        { reason: integrity.reason, wellWords: countWords(well), nextWords: countWords(next), withinTarget, clipWell: clip?.well ?? null });
     const distinct = normalisePhraseText(well) !== normalisePhraseText(next);
     receipt.row('Focus coaching distinct', distinct ? 'PASS' : 'FAIL', distinct ? 'two different suggestions' : 'both headings show the same phrase');
     // Live run 44941790511 failed the old word match and kept no phrase, so its cause is unknown; that match also failed harmless
@@ -3078,6 +3103,14 @@ export async function focusCoachingRows(
     // or implied omission of a chosen point from unrelated wording; the receipt keeps only its closed form token.
     const omission = omissionClaimVerdict({ well, next, labels: request.openPoints?.labels ?? null });
     receipt.row('Focus coaching makes no omission claim', omission.status, omission.detail, { form: omission.form });
+    // #16 (nightly audit Dec 23): the "What went well" the person SEES never praises a point this take saved as not detected
+    // (#2302 shows the coach's sentence only when every point was made; this is the independent check on the shown line). Same
+    // labels and final statuses the judge input gets; an unsettled or unverified rail is HOLD.
+    const praise = request.openPoints ? undetectedPraiseVerdict({ well: shownWell, labels: request.openPoints.labels, statuses: request.openPoints.statuses })
+        : { status: 'HOLD' as const, reason: 'rail_unread', praisedPoints: [] as number[] };
+    receipt.row(FOCUS_UNDETECTED_PRAISE_ROW, praise.status, praise.status === 'PASS' ? 'What went well praises no point this take saved as not detected'
+        : praise.status === 'FAIL' ? 'What went well praises a point this take saved as not detected' : 'the take\'s point verdicts or its What went well were not read',
+    { reason: praise.reason, praisedPoints: praise.praisedPoints.join(',') });
     // #1258 R4: the provider schema's own ceiling, and an evident reference to a point that is still open (never a FAIL on
     // wording: the human check decides when no open point is named).
     const ceiling = characterCeilingVerdict(well, next);
@@ -3159,29 +3192,34 @@ export async function railStateRows(page: Page, receipt: RwtReceipt, count: numb
             const row = document.querySelector(`[data-testid="focus-point-${i}"]`) as HTMLElement | null;
             if (!marker || !row) return null;
             const cs = getComputedStyle(marker);
-            return { kind: marker.getAttribute('data-marker'), bg: cs.backgroundColor, border: cs.borderTopColor, text: row.innerText };
+            return { kind: marker.getAttribute('data-marker'), status: row.getAttribute('data-status'), bg: cs.backgroundColor, border: cs.borderTopColor, text: row.innerText,
+                label: row.querySelector('p')?.textContent?.trim() ?? '' };
         });
         const legend = document.querySelector('[data-testid="focus-points-legend"]') as HTMLElement | null;
-        return { roles, rows, legend: legend ? legend.innerText : null };
+        // #18 (#2302): the detection note says which engine the rail's verdicts come from ('nli' exactly when they are meaning's).
+        const note = document.querySelector('[data-testid="focus-points-detection-note"]');
+        return { roles, rows, legend: legend ? legend.innerText : null, engine: note ? note.getAttribute('data-engine') : null,
+            action: document.querySelector('[data-testid="review-next-action-title"]')?.textContent ?? null };
     }, { n: count });
     const rows = observed.rows;
     if (phase === 'before') {
-        const legendOk = observed.legend !== null
-            && ['Not heard yet', 'Partly detected', 'Detected', 'Not detected'].every((w) => observed.legend!.includes(w));
-        receipt.row('rail legend', legendOk ? 'PASS' : 'FAIL', legendOk ? 'a visible legend explains every state' : 'the legend is missing or incomplete');
+        // #2302: before a take the key explains only the pending state; it names no verdict colour that cannot appear yet.
+        const legend = legendBeforeVerdict(observed.legend);
+        receipt.row('rail legend', legend.status, legend.status === 'PASS' ? 'a visible legend explains the pending state and names no verdict before Stop'
+            : 'the legend is missing, does not explain the pending state, or names a verdict before Stop', { reason: legend.reason });
         const pendingOk = rows.every((r) => r !== null && r.kind === 'pending' && /Not heard yet/.test(r.text));
         receipt.row('pending points labelled', pendingOk ? 'PASS' : 'FAIL', pendingOk ? 'each point starts pending with a visible "Not heard yet"' : 'a point lacks its visible pending label');
         return;
     }
-    const ok = rows.map((r) => {
-        if (!r) return false;
-        if (r.kind === 'covered') return r.bg === observed.roles.green && /Detected/.test(r.text);
-        if (r.kind === 'partial') return r.bg === observed.roles.yellow && /Partly detected/.test(r.text);
-        if (r.kind === 'missed') return r.border === observed.roles.red && /Not detected/.test(r.text);
-        return false; // a final row may not stay pending
+    // #18 (#2302): verdict colours and words only for meaning-verified rows; under keywords every row is neutral, never red.
+    const final = finalRailByEngineVerdict({
+        engine: observed.engine, legend: observed.legend, action: observed.action,
+        rows: rows.map((r) => r && ({ kind: r.kind, status: r.status, text: r.text, label: r.label,
+            green: r.bg === observed.roles.green, yellow: r.bg === observed.roles.yellow, red: r.border === observed.roles.red || r.bg === observed.roles.red })),
     });
-    receipt.row('final rail colours and words', ok.every(Boolean) ? 'PASS' : 'FAIL',
-        ok.every(Boolean) ? 'green Detected, yellow Partly detected, red Not detected — each with its visible word'
-            : 'a final row\'s rendered colour or visible word is wrong',
-        { rows: rows.map((r) => r?.kind ?? 'absent').join(','), matching: ok.filter(Boolean).length });
+    receipt.row('final rail colours and words', final.status,
+        final.status === 'PASS' ? (observed.engine === 'nli' ? 'each point checked by meaning shows its own colour and word, any other says "Meaning unverified", and the full key is shown'
+            : 'every point is neutral "Meaning unverified": no red, no verdict colour or word under keywords')
+            : 'a final row\'s rendered colour or visible word is wrong for the engine that decided it, or the key names a state it cannot show',
+        { rows: rows.map((r) => r?.kind ?? 'absent').join(','), engine: observed.engine ?? 'none', reason: final.reason });
 }

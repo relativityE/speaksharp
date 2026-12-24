@@ -294,6 +294,25 @@ test('the map is well formed: unique ids per suite, owners are the dispatch legs
     assert.deepEqual(rowDiagnostics([{ suite: 'open-mic-first-session', assertions: many }]), { byOwner: {}, unlisted: 0 });
 });
 
+// Nightly audit Dec 23, pending PM (R2, R3, M1, M2): J1's removed rows have no J1 id. A stale writer that still records one
+// is only counted (never named or credited to a J1 leg); each removed row's home keeps its fixed id.
+test('J1 removed rows (base_q4, coaching length, character ceiling, reference-vs-product counts) map to no J1 id; their homes do', () => {
+    const j1 = { dispatchSuites: DISPATCHES.find((d) => d.id === 'J1').suites };
+    const removed = ['base_q4 primary', 'coaching length', 'coaching within the character ceiling',
+        ...['um', 'uh', 'ah', 'you_know'].map((k) => `filler count reference vs product (${k})`)];
+    const map = ROW_ALLOWLIST.get('open-mic-first-session');
+    assert.deepEqual(removed.filter((s) => map.has(s)), []);
+    for (const verdict of ['FAIL', 'HOLD']) {
+        assert.deepEqual(rowDiagnostics([{ suite: 'open-mic-first-session', assertions: removed.map((assertion) => ({ assertion, verdict })) }], j1),
+            { byOwner: {}, unlisted: removed.length });
+    }
+    const homes = ['coaching visible = saved', 'model identity', 'filler display matches saved (all words)', 'coachable filler headline'];
+    const d = rowDiagnostics([{ suite: 'open-mic-first-session', assertions: homes.map((assertion) => ({ assertion, verdict: 'FAIL' })) }], j1);
+    assert.equal(d.unlisted, 0);
+    // 'model identity' is a shared row; the others are J1.a's.
+    assert.deepEqual(Object.values(d.byOwner).flatMap((b) => b.notPassing.map((r) => r.id)).sort(), homes.map((s) => map.get(s).id).sort());
+});
+
 // Drift guard (one direction): every mapped step is still authored by the live journeys, so the map holds no invented or
 // stale step. New steps the map does not list are surfaced at runtime as the `unlisted` count.
 const LIVE = path.resolve(__dirname, '../../../../tests/live');
@@ -306,7 +325,6 @@ function authoredForm(step) {
     if ((m = /^human: (.+)$/.exec(step))) return [`'${m[1]}'`];
     if ((m = /^filler "(um|uh|ah|you know)": transcript \/ display \/ saved$/.exec(step))) return ['": transcript / display / saved`'];
     if ((m = /^filler "(um|uh|ah|you know)" vs corpus$/.exec(step))) return ['" vs corpus`'];
-    if ((m = /^filler count reference vs product \((um|uh|ah|you_know)\)$/.exec(step))) return ['filler count reference vs product (${'];
     if ((m = /^J1\.d:(.+)$/.exec(step))) return [`'${m[1]}'`];
     return [step];
 }

@@ -30,6 +30,22 @@ function scoreBillingSandbox({ expected, run, steps, files } = {}) {
         String(run.attempt) !== String(attempt) || run.artifactName !== `${STEM}-${journey}-${id}`) {
         return hold('billing-run-identity-mismatch');
     }
+    return scoreSandboxFiles({ leg, journey, sha, stackRun: `${STEM}-${id}-${attempt}`, steps, files });
+}
+
+/**
+ * The receipt part of the score, once the run is known to be this leg's: the checksums, the trusted finaliser's rescore, the
+ * test-mode receipt binding and the per-step rows. The hosted nightly report calls it too (nightly audit Dec 23), so a recorded
+ * product failure with verified cleanup is FAIL in both places from this one rule.
+ */
+function scoreSandboxFiles({ leg, journey, sha, stackRun, steps, files } = {}) {
+    const known = Object.values(JOURNEY).includes(journey) || COMPANIONS.includes(journey);
+    const required = known ? REQUIRED_STEPS[journey] ?? [] : [];
+    const row = (step, outcome, reason) => ({ step, outcome, reason });
+    const wrap = (outcome, reason, assertions, cleanupVerified = false) => ({ leg: known ? leg ?? null : null, journey: known ? journey : null,
+        proofScope: SCOPE, countsAsDeployedExecution: false, outcome, reason, assertions, cleanupVerified });
+    const hold = reason => wrap('HOLD', reason, required.map(step => row(step, 'NOT RUN', reason)));
+    if (!known || !/^[a-f0-9]{40}$/.test(sha ?? '') || typeof stackRun !== 'string') return hold('billing-run-identity-mismatch');
     try {
         const get = suffix => {
             const bytes = files?.get(`${STEM}-${suffix}`);
@@ -40,7 +56,6 @@ function scoreBillingSandbox({ expected, run, steps, files } = {}) {
         if (!(files instanceof Map) || !checksum('receipt') || !checksum('combined')) return hold('billing-artifact-digest-mismatch');
         const read = tag => JSON.parse(get(`${tag}.json`).toString('utf8'));
         const raw = read('receipt');
-        const stackRun = `${STEM}-${id}-${attempt}`;
         const combined = finaliseLocalStackReceipt(raw, steps, { journey, release: sha, stackRun,
             receiptSha256: HASH(get('receipt.json')), destruction: read('destroyed'), identity: read('identity') });
         if (!isDeepStrictEqual(combined, read('combined'))) return hold('billing-combined-rescore-mismatch');
@@ -74,4 +89,4 @@ function scoreBillingSandbox({ expected, run, steps, files } = {}) {
         return hold('billing-artifact-unreadable');
     }
 }
-module.exports = { scoreBillingSandbox };
+module.exports = { scoreBillingSandbox, scoreSandboxFiles };

@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { ReceiptRow } from '../live/helpers/rwtAcceptance';
 import {
-    FOCUS_PRESENTATION_ROW, FOCUS_PRESENTATION_SOURCE_ROWS, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow,
+    FOCUS_PRESENTATION_ROW, FOCUS_PRESENTATION_SOURCE_ROWS, FOCUS_SIGN_IN_ROW, focusPresentationRow as groupFor, focusSignInRow,
 } from '../live/helpers/rwtFocusPresentation';
+
+/** J3.b (focus-points-partial) requires all ten rows; J3.a's nine-row list is covered in rwtJ3R5TrueMiss.test.ts. */
+const focusPresentationRow = (rows: readonly ReceiptRow[]) => groupFor(rows, 'focus-points-partial');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const journey = readFileSync(path.join(here, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
@@ -56,9 +59,12 @@ describe('focusPresentationRow (harness group over the ten Focus rows)', () => {
         ]);
         expect(controls.FOCUS_ROWS!.length).toBe(FOCUS_PRESENTATION_SOURCE_ROWS.length);
     });
-    it('each of the ten rows is written by the Focus journey or the shared journey it calls', () => {
+    it('each of the ten rows is written by the Focus journey, the shared journey it calls, or the case helper that names it', () => {
         const shared = readFileSync(path.join(here, '../live/helpers/rwtJourney.ts'), 'utf8');
-        const unwritten = FOCUS_PRESENTATION_SOURCE_ROWS.filter((name) => !journey.includes(`'${name}'`) && !shared.includes(`'${name}'`));
+        // M4: 'saved timing matches the take' is J3_SAVED_TIMING_ROW, named in rwtJ3Evidence.ts and written by the journey through it.
+        const evidence = readFileSync(path.join(here, '../live/helpers/rwtJ3Evidence.ts'), 'utf8');
+        expect(journey).toContain('receipt.row(J3_SAVED_TIMING_ROW, v.status,');
+        const unwritten = FOCUS_PRESENTATION_SOURCE_ROWS.filter((name) => !journey.includes(`'${name}'`) && !shared.includes(`'${name}'`) && !evidence.includes(`'${name}'`));
         expect(unwritten).toEqual([]);
     });
 });
@@ -86,7 +92,8 @@ describe('Focus journey wiring', () => {
         const group = journey.indexOf("test.step('Focus presentation contract'");
         expect(group).toBeGreaterThan(journey.indexOf("test.step('row 11 — Stop: verdicts, count and average'"));
         expect(group).toBeLessThan(journey.indexOf("test.step('row 11 — Focus Points coaching after Stop'"));
-        expect(journey.slice(group, group + 300)).toContain('focusPresentationRow(receipt.rows)');
+        // R5: grouped per suite (J3.a nine rows, J3.b ten); still from the receipt's own rows.
+        expect(journey.slice(group, group + 300)).toContain('focusPresentationRow(receipt.rows, suite)');
         expect(journey).toContain('receipt.row(FOCUS_PRESENTATION_ROW');
         expect(FOCUS_PRESENTATION_ROW).toBe('Focus presentation contract');
     });

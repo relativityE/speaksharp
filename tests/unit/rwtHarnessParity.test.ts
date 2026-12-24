@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { CLOUD_STT_URL, HarnessParityTap, LEASE_ACQUIRE_URL, SAVE_WRITE_URL, START_CONTROL, START_CONTROLS, numericComparisonRow, probeSaveIsolationRow } from '../live/helpers/rwtHarnessParity';
+import { CLOUD_STT_URL, HarnessParityTap, LEASE_ACQUIRE_URL, NO_CLOUD_STT_ROW, SAVE_WRITE_URL, START_CONTROL, START_CONTROLS, numericComparisonRow, probeSaveIsolationRow } from '../live/helpers/rwtHarnessParity';
 
 type Row = { step: string; verdict: string; detail: string; evidence?: Record<string, unknown> };
 const sink = () => { const rows: Row[] = []; return { rows, row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, evidence?: Record<string, unknown>) => rows.push({ step, verdict, detail, evidence }) }; };
@@ -70,6 +70,41 @@ describe('HarnessParityTap', () => {
         const r = sink();
         tap.noCloudSttRow(r);
         expect(r.rows[0]).toMatchObject({ verdict: 'FAIL', evidence: { cloudSttRequests: 0, cloudSttSockets: 2 } });
+    });
+    it('missing evidence is HOLD: no context attached, or no page observed, HOLDs (it PASSed with zero counts); a Cloud request still FAILs', async () => {
+        expect(NO_CLOUD_STT_ROW).toBe('no Cloud speech-to-text request');
+        // A minimal context with no page yet (plain functions, so this case needs no mock library).
+        const bare = () => {
+            const handlers: Record<string, Array<(x: unknown) => void>> = {};
+            const ctx = { pages: () => [], on: (ev: string, h: (x: unknown) => void) => { (handlers[ev] ??= []).push(h); },
+                exposeBinding: async () => undefined, addInitScript: async () => undefined };
+            return { ctx, emit: (ev: string, x: unknown) => (handlers[ev] ?? []).forEach((h) => h(x)) };
+        };
+        const page = () => ({ on: () => undefined, isClosed: () => false });
+        // never attached: nothing could be seen
+        const r0 = sink();
+        new HarnessParityTap().noCloudSttRow(r0);
+        expect(r0.rows[0]).toMatchObject({ step: NO_CLOUD_STT_ROW, verdict: 'HOLD', evidence: { cloudSttRequests: 0, cloudSttSockets: 0, contextsAttached: 0, pagesObserved: 0 } });
+        // attached to a context that never had a page: still nothing seen
+        const f = bare();
+        const empty = new HarnessParityTap();
+        await empty.attach(f.ctx as never);
+        const r1 = sink();
+        empty.noCloudSttRow(r1);
+        expect(r1.rows[0]).toMatchObject({ verdict: 'HOLD', evidence: { contextsAttached: 1, pagesObserved: 0 } });
+        // its first page arrives: observed, zero counts PASS
+        f.emit('page', page());
+        const r2 = sink();
+        empty.noCloudSttRow(r2);
+        expect(r2.rows[0]).toMatchObject({ verdict: 'PASS', evidence: { contextsAttached: 1, pagesObserved: 1 } });
+        // a Cloud request FAILs even before any page was seen (a FAIL is never hidden behind missing evidence)
+        const g = bare();
+        const early = new HarnessParityTap();
+        await early.attach(g.ctx as never);
+        g.emit('request', { url: () => 'https://api.assemblyai.com/v2/realtime/token', method: () => 'POST' });
+        const r3 = sink();
+        early.noCloudSttRow(r3);
+        expect(r3.rows[0]).toMatchObject({ verdict: 'FAIL', evidence: { cloudSttRequests: 1, pagesObserved: 0 } });
     });
     it('review RETURN: every harness Start control is counted directly (mixed controls); leases are a diagnostic, never presses', async () => {
         const f = fakeContext();

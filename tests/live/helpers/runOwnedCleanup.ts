@@ -23,11 +23,17 @@
 // because the product intentionally retains "Report issue" feedback after account deletion. That is a
 // feature, not residue, and scrubbing it would risk erasing real user feedback.
 import { appendFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { isNotFoundError, pollForRecoveryUid } from './proofAuthority';
 import { currentRunBinding, sameRunBinding, type RunBinding } from './runBinding';
 import { isNightlyRecoveryBinding, nightlyAttemptIsTerminal } from '../../../tools/cloud-test/nightly/nightly-recovery-readback.cjs';
+import {
+    canonicalRunKey, journalDenialSettledVerdict, SAVE_JOURNAL_SWEEP_DENIAL_CODE, type FreshJournalReadback, type JournalDenialScope,
+    type JournalOwnerResidueRead, type ProvenJournalOwnerDeletion,
+} from './saveJournalDenialVerdict';
+import { sweepDenialSettledVerdict, type SweptOwnerDeletion } from './saveJournalSweepDenialVerdict';
+import { authUserGoneVerdict } from './authDeletionRead';
 
 /**
  * Write a MACHINE-READABLE cleanup verdict for the workflow's final `if: always()` step.
@@ -206,6 +212,83 @@ export async function clearDeletedAccountSaveJournal(admin: Pick<AdminClient, 'r
     if (typeof admin.rpc !== 'function') throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): no rpc`);
     const { data: remaining, error } = await admin.rpc(SAVE_JOURNAL_DELETE_FN, { p_user_id: uid, p_token: secret });
     if (error) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): ${error.code ?? 'unknown'}`);
+    requireZeroResidue(remaining, SAVE_JOURNAL_TABLE);
+    await readbackSaveJournalZero(admin, uid);
+}
+
+/** The claim's identity: the SHA-256 the database keeps for the one-time secret (token_sha256). In memory only; never logged. */
+export function saveJournalClaimId(secret: string): string { return createHash('sha256').update(secret, 'utf8').digest('hex'); }
+
+/**
+ * CB (PM, on RF-0001): the claim id of the secret a delete is ABOUT to present, or null when it cannot be computed (not a
+ * non-empty string, or hashing threw). A wrapper that takes the secret separately from its proof binds the two with this before
+ * any delete call: the proof is only about the claim the secret actually names.
+ */
+function presentedSecretClaimId(secret: unknown): string | null {
+    if (typeof secret !== 'string' || secret.length === 0) return null;
+    try { return saveJournalClaimId(secret); } catch { return null; }
+}
+
+/** A monotonic clock (fractional ms), so "read after the denial" is decided by order, not by a wall clock that can repeat. */
+const proofClock = (): number => performance.timeOrigin + performance.now();
+
+/**
+ * The trusted independent readback (`count_account_save_journal_v1`, service_role, keyed by exactly one owner id, the same call
+ * `readbackSaveJournalZero` makes), stamped with when its answer came back. Never throws: a missing rpc, an error or a thrown
+ * call is `unreadable`. The run it is bound to is the run that reads it (the count function itself takes only the owner id).
+ */
+export async function readFreshSaveJournalCount(admin: Pick<AdminClient, 'rpc'>, uid: string, run: string,
+    clock: () => number = proofClock): Promise<FreshJournalReadback> {
+    if (typeof admin.rpc !== 'function') return { status: 'unreadable' };
+    try {
+        const { data, error } = await admin.rpc(SAVE_JOURNAL_COUNT_FN, { p_user_id: uid });
+        const readAt = clock();
+        if (error) return { status: 'unreadable' };
+        return { status: 'read', run, ownerId: uid, count: data, readAt };
+    } catch {
+        return { status: 'unreadable' };
+    }
+}
+
+/**
+ * THIS leg's own save-journal delete in the ordinary teardown (w7-time §1b; the PM's ruling, option 1, narrowly). Identical to
+ * `clearDeletedAccountSaveJournal` except for one answer: a 42501 from the delete. A sibling leg's run-wide sweep can re-key this
+ * claim between this leg's Auth deletion and this delete, finish the journal itself, and leave this leg's secret refused. That
+ * refusal is accepted ONLY when `journalDenialSettledVerdict` returns PASS: this exact run, leg, owner and claim's deletion
+ * proven, residue zero, and a fresh owner-bound readback taken after the denial is exactly zero. HOLD and FAIL throw the same
+ * `delete failed` step as before (so the cleanup, J6 and the report gate exactly as they do today), naming the verdict and its
+ * closed reason. Every other error code throws exactly as before. Reason codes only; never the uid, the secret or provider text.
+ * CB (PM): BEFORE any delete call, the secret supplied must be the claim the proof names: its SHA-256 equals the scope's and the
+ * deletion proof's claim id. A mismatch makes no delete call and throws `claim fail=wrong_claim`; a secret whose digest cannot be
+ * computed throws `claim hold=claim_digest_unknown` (same `save_journal_delete` step). Accepting a denial does not say which sweep
+ * finished the claim: the final exact-run inventory still decides whether any claim of the run is outstanding.
+ */
+export async function clearOwnDeletedAccountSaveJournal(admin: Pick<AdminClient, 'rpc'>, proof: {
+    scope: JournalDenialScope; deletion: ProvenJournalOwnerDeletion; residue: JournalOwnerResidueRead }, secret: string,
+    clock: () => number = proofClock): Promise<void> {
+    const uid = proof.scope.ownerId;
+    if (typeof admin.rpc !== 'function') throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): no rpc`);
+    // CB: bind the secret actually supplied to the claim this proof names, before the database sees it.
+    const presentedClaimId = presentedSecretClaimId(secret);
+    if (presentedClaimId === null) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): claim hold=claim_digest_unknown`);
+    if (presentedClaimId !== proof.scope.claimId || (proof.deletion && presentedClaimId !== proof.deletion.claimId)) {
+        throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): claim fail=wrong_claim`);
+    }
+    const { data: remaining, error } = await admin.rpc(SAVE_JOURNAL_DELETE_FN, { p_user_id: uid, p_token: secret });
+    if (error) {
+        const deniedAt = clock();
+        if (error.code !== SAVE_JOURNAL_SWEEP_DENIAL_CODE) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): ${error.code ?? 'unknown'}`);
+        const readback = await readFreshSaveJournalCount(admin, uid, proof.scope.run, clock);
+        const v = journalDenialSettledVerdict({ denial: { code: error.code, at: deniedAt }, expected: proof.scope, deletion: proof.deletion,
+            residue: proof.residue, readback, presentedClaimId });
+        if (v.verdict !== 'PASS') {
+            throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): ${SAVE_JOURNAL_SWEEP_DENIAL_CODE} ${v.verdict.toLowerCase()}=${v.reason}`);
+        }
+        // Not prefixed RUN_OWNED_CLEANUP (that is the verdict line). Counts-only, like the sweep and resume lines. It names no sweep:
+        // the denial is accepted on a proven scope and a zero readback; the final exact-run inventory decides what is outstanding.
+        console.log('RUN_SAVE_JOURNAL_DENIAL denial accepted: proven scope, zero readback');
+        return;
+    }
     requireZeroResidue(remaining, SAVE_JOURNAL_TABLE);
     await readbackSaveJournalZero(admin, uid);
 }
@@ -510,12 +593,22 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * Returns how many were finished. Fail-closed: a missing rpc, any error (including more than 100 claims for one run, refused by
  * the database before it re-keys anything), an answer that is malformed or does not prove it lists every re-keyed id (count,
  * distinct ids) or any non-zero residue throws, and an incomplete answer deletes nothing. Counts only in the log.
+ * SW (three legs; the PM's ruling, option A, narrowly): only the ordinary teardown passes `acceptProvenSweepDenial`, and only then may a
+ * 42501 on the delete of an id THIS answer returned be accepted, via `clearSweptDeletedAccountSaveJournal`. The interrupted-run
+ * recovery and the canary call this without it and answer a 42501 exactly as before. CB: the answer carries the claim id of the
+ * very secret presented to the resume call, so each per-id delete is bound to the re-key this answer reports.
  */
-export async function finishRunSaveJournalCleanups(admin: Pick<AdminClient, 'rpc' | 'from'>,
-    binding: RunBinding | Readonly<{ [key: string]: string }>): Promise<number> {
+export async function finishRunSaveJournalCleanups(admin: Pick<AdminClient, 'rpc' | 'from'> & Partial<Pick<AdminClient, 'auth'>>,
+    binding: RunBinding | Readonly<{ [key: string]: string }>,
+    /** Ordinary teardown only (SW, PM option A): a 42501 on an id this sweep's answer returned may be accepted by the sweep verdict. */
+    opts: { acceptProvenSweepDenial?: boolean; clock?: () => number } = {}): Promise<number> {
     if (typeof admin.rpc !== 'function') throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} sweep failed (fail closed): no rpc`);
+    const clock = opts.clock ?? proofClock;
     const secret = newSaveJournalSecret();
+    // CB: the claim every id of this answer is re-keyed to, from the exact secret presented below. In memory only; never logged.
+    const claimId = saveJournalClaimId(secret);
     const { data, error } = await admin.rpc(SAVE_JOURNAL_RUN_RESUME_FN, { p_run_binding: { ...binding }, p_token: secret });
+    const answeredAt = clock();
     if (error) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} sweep failed (fail closed): ${error.code ?? 'unknown'}`);
     const ids = runResumeIds(data);
     // Sam, #1906 review: an answer that does not prove it carries EVERY re-keyed id deletes nothing (the claims stay with this
@@ -523,10 +616,78 @@ export async function finishRunSaveJournalCleanups(admin: Pick<AdminClient, 'rpc
     if (!ids) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} sweep failed (fail closed): malformed`);
     for (const uid of ids) {
         await proveUidResidueZero(admin, uid);
-        await clearDeletedAccountSaveJournal(admin, uid, secret);
+        if (!opts.acceptProvenSweepDenial) {
+            await clearDeletedAccountSaveJournal(admin, uid, secret);
+            continue;
+        }
+        const residue = { ownerId: uid, count: 0, readAt: clock() };
+        await clearSweptDeletedAccountSaveJournal(admin, { authority: { binding, ids, answeredAt, claimId }, target: { binding, ownerId: uid }, residue },
+            secret, clock);
     }
     console.log(`RUN_SAVE_JOURNAL_SWEEP finished=${ids.length}`);
     return ids.length;
+}
+
+/**
+ * A PROVEN Auth re-read of exactly `uid` (`authUserGoneVerdict`: the recognized not-found error, or an explicit `data.user === null`),
+ * stamped when it came back. Anything else is null, so the sweep verdict HOLDs `deletion_unproven`: a user, another error, no auth,
+ * a thrown read, no answer, or a malformed "success" (`{data: undefined}`, `{data: {}}`, `{data: {user: undefined}}`), which
+ * `data?.user ?? null` used to read as not-found (PM, on set-claim-bind).
+ */
+async function readSweptOwnerDeletion(admin: Partial<Pick<AdminClient, 'auth'>>, uid: string, clock: () => number): Promise<SweptOwnerDeletion | null> {
+    const getUserById = admin.auth?.admin?.getUserById;
+    if (typeof getUserById !== 'function') return null;
+    let read: unknown;
+    try {
+        read = await getUserById.call(admin.auth?.admin, uid);
+    } catch {
+        return null;
+    }
+    const provenAt = clock();
+    return authUserGoneVerdict(read).verdict === 'PROVEN' ? { ownerId: uid, provenAt } : null;
+}
+
+/**
+ * The SWEEP's delete of one id its own resume answer returned (SW, three legs; the PM's ruling, option A, narrowly). Identical to
+ * `clearDeletedAccountSaveJournal` except for one answer: a 42501. Between this sweep's re-key and this delete, a sibling leg's
+ * sweep can re-key the same claim again and finish it, leaving this sweep's secret refused. That refusal is accepted ONLY when
+ * `sweepDenialSettledVerdict` returns PASS: the id appears exactly once in this sweep's own answer for this run and attempt, its Auth
+ * deletion is confirmed by a not-found re-read, its residue was a counted zero, and a fresh owner-bound journal readback after the
+ * denial is exactly zero. HOLD and FAIL throw the same `delete failed` step (so the sweep fails closed as before), naming the
+ * verdict and its closed reason. Every other code throws exactly as before. A PASS names no sweep and does not prove the claim
+ * row is gone (a sibling that re-keyed and crashed leaves one at zero rows): the final exact-run inventory still decides whether
+ * a claim is outstanding. CB (PM): BEFORE any delete call, the secret supplied must be the one this sweep presented to its
+ * resume call (its SHA-256 equals `authority.claimId`); a mismatch makes no delete call and throws `claim sweep_fail=wrong_claim`,
+ * and a secret whose digest cannot be computed throws `claim sweep_hold=claim_digest_unknown` (same `save_journal_delete` step).
+ */
+export async function clearSweptDeletedAccountSaveJournal(admin: Pick<AdminClient, 'rpc'> & Partial<Pick<AdminClient, 'auth'>>, proof: {
+    authority: { binding: object; ids: readonly string[]; answeredAt: number; claimId: string }; target: { binding: object; ownerId: string };
+    residue: { ownerId: string; count: unknown; readAt: number } }, secret: string, clock: () => number = proofClock): Promise<'deleted' | 'accepted'> {
+    const uid = proof.target.ownerId;
+    if (typeof admin.rpc !== 'function') throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): no rpc`);
+    // CB: bind the secret actually supplied to the claim this sweep's resume answer re-keyed, before the database sees it.
+    const presentedClaimId = presentedSecretClaimId(secret);
+    if (presentedClaimId === null) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): claim sweep_hold=claim_digest_unknown`);
+    if (presentedClaimId !== proof.authority.claimId) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): claim sweep_fail=wrong_claim`);
+    const { data: remaining, error } = await admin.rpc(SAVE_JOURNAL_DELETE_FN, { p_user_id: uid, p_token: secret });
+    if (!error) {
+        requireZeroResidue(remaining, SAVE_JOURNAL_TABLE);
+        await readbackSaveJournalZero(admin, uid);
+        return 'deleted';
+    }
+    const deniedAt = clock();
+    if (error.code !== SAVE_JOURNAL_SWEEP_DENIAL_CODE) throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): ${error.code ?? 'unknown'}`);
+    const deletion = await readSweptOwnerDeletion(admin, uid, clock);
+    const readback = await readFreshSaveJournalCount(admin, uid, canonicalRunKey(proof.authority.binding), clock);
+    const v = sweepDenialSettledVerdict({ denial: { code: error.code, at: deniedAt }, authority: { ...proof.authority, ids: [...proof.authority.ids] },
+        target: proof.target, deletion, residue: proof.residue, readback, presentedClaimId });
+    if (v.verdict !== 'PASS') {
+        throw new Error(`cleanup ${SAVE_JOURNAL_TABLE} delete failed (fail closed): ${SAVE_JOURNAL_SWEEP_DENIAL_CODE} sweep_${v.verdict.toLowerCase()}=${v.reason}`);
+    }
+    // Counts-only, like the sweep line; not prefixed RUN_OWNED_CLEANUP (that is the verdict line). It names no sweep: the denial is
+    // accepted on a proven scope and a zero readback; the final exact-run inventory decides whether a claim is outstanding.
+    console.log('RUN_SAVE_JOURNAL_SWEEP_DENIAL denial accepted: proven scope, zero readback');
+    return 'accepted';
 }
 
 /**
@@ -764,20 +925,31 @@ export async function cleanupRunOwnedAccount(params: {
         throw new Error(`cleanup deleteUser failed (fail closed): ${delErr.message}`);
     }
 
-    const { data: after, error: afterErr } = await admin.auth.admin.getUserById(capturedUid);
-    if (afterErr) {
-        if (!isNotFoundError(afterErr as { status?: number; code?: string; message?: string })) {
-            throw new Error(`post-delete verify returned a non-not-found error — deletion UNPROVEN (fail closed): ${afterErr.message}`);
-        }
-        // not-found → confirmed deleted
-    } else {
-        expect(after?.user ?? null, 'auth user must be gone after cleanup (returned a user)').toBeNull();
+    // Only the two documented forms prove the deletion (`authUserGoneVerdict`): the recognized not-found error, or an explicit
+    // `data.user === null`. A malformed or missing answer is not a not-found (PM, on set-claim-bind: `after?.user ?? null` read
+    // `{data: undefined, error: null}` as gone, and that unproven deletion fed the own wrapper's 42501 acceptance below).
+    const afterRead: unknown = await admin.auth.admin.getUserById(capturedUid);
+    const gone = authUserGoneVerdict(afterRead);
+    if (gone.verdict === 'UNPROVEN' && gone.reason === 'auth_error_not_not_found') {
+        const afterErr = (afterRead as { error: { message?: unknown } }).error;
+        throw new Error(`post-delete verify returned a non-not-found error — deletion UNPROVEN (fail closed): ${String(afterErr?.message ?? '')}`);
     }
+    if (gone.verdict === 'PRESENT') {
+        expect((afterRead as { data: { user: unknown } }).data.user, 'auth user must be gone after cleanup (returned a user)').toBeNull();
+    }
+    if (gone.verdict !== 'PROVEN') throw new Error(`post-delete verify answer was not a proven not-found (${gone.verdict === 'UNPROVEN' ? gone.reason : 'present'}) — deletion UNPROVEN (fail closed)`);
+
+    // w7-time §1b: what this cleanup itself has proven, for the one answer a sibling leg's run-wide sweep can cause (42501 on this
+    // leg's own journal delete). The run is this run's binding only for an account bound to it (never unbound, never recovery).
+    const journalScope: JournalDenialScope = { run: !params.recovery && ctRun !== undefined && mine ? canonicalRunKey(mine) : '',
+        leg: createdEmail.toLowerCase(), ownerId: capturedUid, claimId: saveJournalClaimId(saveJournalSecret) };
+    const journalDeletion: ProvenJournalOwnerDeletion = { ...journalScope, provenAt: proofClock() };
 
     await proveRelationalResidueZero(admin, capturedUid, createdEmail);
+    const journalResidue: JournalOwnerResidueRead = { run: journalScope.run, leg: journalScope.leg, ownerId: capturedUid, count: 0, readAt: proofClock() };
 
     // The deleted account's finished save-journal rows (no FK, so they outlive deleteUser): delete, then read back zero.
-    await clearDeletedAccountSaveJournal(admin, capturedUid, saveJournalSecret);
+    await clearOwnDeletedAccountSaveJournal(admin, { scope: journalScope, deletion: journalDeletion, residue: journalResidue }, saveJournalSecret);
 
     // Emitted ONLY here — after auth deletion is proven and every residue readback returned zero.
     writeCleanupVerdict('cleanup_verified', RESIDUE_CHECKS.length + 2);
@@ -786,7 +958,7 @@ export async function cleanupRunOwnedAccount(params: {
     // before clearing its save journal; its id died with it. This run's normal teardown finishes such leftovers by its own run
     // binding, after its own account is verified (so one stuck leftover never blocks this account's cleanup) and only for an
     // account bound to this run: never an unbound local run, never the recovery path (which finishes terminated runs itself).
-    if (!params.recovery && ctRun !== undefined && mine) await finishRunSaveJournalCleanups(admin, mine);
+    if (!params.recovery && ctRun !== undefined && mine) await finishRunSaveJournalCleanups(admin, mine, { acceptProvenSweepDenial: true });
 
     return capturedUid;
 }

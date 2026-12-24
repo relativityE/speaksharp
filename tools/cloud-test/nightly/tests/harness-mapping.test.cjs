@@ -247,3 +247,35 @@ describe('J1.d accepts only its native J1D receipt', () => {
         expect(Object.keys(rows)).toEqual(['unplaced:J1.d:J1.a:history-preserved']);
     });
 });
+
+// R5 (nightly audit Dec 23, PM: "ACCEPT J3.b true-miss/unknown negative"): AHT-02 focus-not-detected-explained is a retired
+// archival home. The catalog keeps it (additive-only), J3.a is not asked for it, J3.b keeps AHT-03's copy, and a FAIL is never hidden.
+describe('R5: the J3.a not-detected row is retired, J3.b keeps the true-miss row', () => {
+    const ROW = 'focus-not-detected-explained';
+    const passingLeg = (leg, results) => legVerdict(leg, { prior: new Map(), satisfiedGates: ALL_GATES, results });
+    it('keeps the row in the catalog for both cases, routes it to J3.b only', () => {
+        expect(catalog.cases['AHT-02'].requiredAssertions.includes(ROW)).toBe(true);
+        expect(catalog.cases['AHT-03'].requiredAssertions.includes(ROW)).toBe(true);
+        expect(rowsForLeg('J3.a').includes(`AHT-02:${ROW}`)).toBe(false);
+        expect(rowsForLeg('J3.b').includes(`AHT-03:${ROW}`)).toBe(true);
+        const home = CATALOG_ROW_HOMES.find((h) => h.caseId === 'AHT-02' && h.assertion === ROW);
+        expect([home.retired, home.change, home.mergedInto]).toEqual([true, 'merged', `AHT-03:${ROW}`]);
+    });
+    it('a full AHT-02 harness result that still reports the row PASSes J3.a, with the row nowhere', () => {
+        const split = splitCaseResult('AHT-02', caseResult('AHT-02'));
+        expect(split.get('J3.a')[`AHT-02:${ROW}`]).toBe(undefined);
+        expect(passingLeg('J3.a', split.get('J3.a')).outcome).toBe('PASS');
+    });
+    it('NEGATIVE: the retired row reported FAIL still fails J3.a (a FAIL is never hidden)', () => {
+        const res = caseResult('AHT-02');
+        res.assertions = res.assertions.map((a) => (a.id === ROW ? { ...a, result: 'FAIL' } : a));
+        expect(passingLeg('J3.a', splitCaseResult('AHT-02', res).get('J3.a')).outcome).toBe('FAIL');
+    });
+    it('NEGATIVE: J3.b without its row is NOT RUN, and with it FAIL fails J3.b', () => {
+        const res = caseResult('AHT-03');
+        const without = { ...res, assertions: res.assertions.filter((a) => a.id !== ROW) };
+        expect(passingLeg('J3.b', splitCaseResult('AHT-03', without).get('J3.b')).rows[`AHT-03:${ROW}`]).toBe('NOT RUN');
+        const failed = { ...res, assertions: res.assertions.map((a) => (a.id === ROW ? { ...a, result: 'FAIL' } : a)) };
+        expect(passingLeg('J3.b', splitCaseResult('AHT-03', failed).get('J3.b')).outcome).toBe('FAIL');
+    });
+});

@@ -6,6 +6,7 @@ import { test, expect, type Browser, type Page, type Request } from '@playwright
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
 import { requireFact, safeFailureReason } from './contract';
+import { retryBodyIdentity } from './retryBodyIdentity';
 import { localDbUrl } from './accountDeletionLocalStack.mjs';
 import { ENFORCE_SQL, chargeSql, keepBoundaryOf, keepBoundarySql, retentionReceipt, type KeepBoundary, type RetentionCase }
   from './closedTabRetention';
@@ -170,6 +171,16 @@ class Retention {
     const sent: Request = (await accepted).request();
     await page.getByTestId('session-unresolved-recovery').waitFor({ state: 'detached', timeout: 120_000 }).catch(() => undefined);
     const saved = await this.takes(who.uid);
+    // Nightly audit Dec 23 (#8, #36): the accepted retry is the lost save itself (same words, pace, duration, filler map and
+    // transcript), and the saved row keeps exactly that. An unread body or row stops the case (HOLD); a difference is a FAIL.
+    const metricsRow = await this.admin.from('sessions').select('total_words,wpm,duration,filler_counts,transcript').eq('id', take).eq('user_id', who.uid).maybeSingle();
+    let acceptedBody: Record<string, unknown> | null = null;
+    try { acceptedBody = sent.postDataJSON() as Record<string, unknown>; } catch { acceptedBody = null; }
+    const retryBody = retryBodyIdentity({ lost, accepted: acceptedBody, saved: metricsRow.error ? null : metricsRow.data });
+    requireFact(retryBody.result !== 'unread', 'retry_body_unread');
+    // Content-free: field names only. A difference fails `transcriptKept` below, the fact this receipt already carries for
+    // "the late Retry Save kept the take exactly" (its own fact needs RETENTION_FACTS in hosted-nightly-report-cli.cjs).
+    if (retryBody.result === 'differs') console.log(`CLOSED_TAB_RETRY_BODY ${JSON.stringify({ identical: false, fields: retryBody.fields })}`);
 
     this.stage = 'replay';
     // The same save again, as a page whose answer was lost would send it: same body, same page identity. Nothing is stored.
@@ -185,7 +196,7 @@ class Retention {
     const closedTabNoticeShown = await this.noticeOnReopen(page);
     return { enforcement: 'ON', checkpointKeptBeforeKeep: keep.keptBefore, checkpointGoneAfterKeep: keep.goneAt,
       rowOtherwiseUnchanged: keep.onlyCheckpointChanged, completedRows: saved.filter((t) => t.row.status === 'completed').length,
-      transcriptKept: mine?.transcript === spoken, recovered: mine?.row.interruptedKeys !== null,
+      transcriptKept: mine?.transcript === spoken && retryBody.result === 'identical', recovered: mine?.row.interruptedKeys !== null,
       historyInterruptedItems: await this.interruptedInHistory(page), closedTabNoticeShown,
       chargeUnchanged: charged === before, rowsAfterReplay: replayed.length };
   }

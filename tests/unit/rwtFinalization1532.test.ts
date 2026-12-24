@@ -237,9 +237,9 @@ describe('required automated-row inventory: a receipt that lost a gating row can
     it('the inventory is closed per suite; returning-user keeps its deliberate no-readback shape', () => {
         const always = ['telemetry decodable', 'signup-stage telemetry (user class)', 'signup-stage telemetry received', 'receipt content-free'];
         const readbackRows = ['journey telemetry (canary class)', 'journey telemetry received'];
-        for (const suite of ['open-mic-first-session', 'focus-points-session']) {
-            expect(requiredAutomatedRows(suite)).toMatchObject({ required: [...always, ...readbackRows], absent: [] });
-        }
+        expect(requiredAutomatedRows('open-mic-first-session')).toMatchObject({ required: [...always, ...readbackRows], absent: [] });
+        // R5 (nightly audit Dec 23): J3.a never writes the retired 'not-detected explained', so carrying it is refused.
+        expect(requiredAutomatedRows('focus-points-session')).toMatchObject({ required: [...always, ...readbackRows], absent: ['not-detected explained'] });
         // #1532 r4126745141: only the partial run carries its own cleanup row.
         expect(requiredAutomatedRows('focus-points-partial')).toMatchObject({ required: [...always, ...readbackRows, 'run-owned cleanup'], absent: [] });
         expect(requiredAutomatedRows('returning-user-navigation')).toMatchObject({ required: always, absent: readbackRows });
@@ -405,12 +405,20 @@ describe('product-row inventory: a receipt missing any product outcome can never
             'live/rwt-products-navigation.live.spec.ts', 'live/helpers/coachingFeedbackAdapter.ts', 'live/helpers/rwtCoachingCollector.ts',
             // AHT-02/03 (#1811): the Focus case rows are written by their own case-only helpers.
             'live/helpers/rwtFocusTakesDiffer.ts', 'live/helpers/rwtFocusEditCancel.ts', 'live/helpers/rwtFocusOpenMicIsolation.ts', 'live/helpers/rwtFocusSameTarget.ts', 'live/helpers/repeatMetricWording.ts',
+            // P1 (E01): rwtJourney.ts writes 'Focus coaching length' through FOCUS_COACHING_INTEGRITY_ROW, named in its own helper.
+            'live/helpers/rwtFocusCoachingIntegrity.ts',
             // J3.a/b (#1904): the privacy, saved-timing and repeat rows are named in their own case-only helper.
             'live/helpers/rwtJ3Evidence.ts',
+            // Nightly audit Dec 23 (#13): the detection-engine row is named in its own helper.
+            'live/helpers/rwtJ3Strengthen.ts',
+            // #14 (#2302): the focus_points_decided row is named in its own helper.
+            'live/helpers/rwtFocusDecidedEvent.ts',
             // J1.a (Sam on run 45014809858): the new account's 30-day trial row is named in its own helper.
             'live/helpers/rwtTrialGrant.ts',
             // J1.b D2 (PO 2026-12-20): the retention-succession row is named in its own helper.
-            'live/helpers/rwtRetentionSuccession.ts'].map(src).join('\n');
+            'live/helpers/rwtRetentionSuccession.ts',
+            // Nightly audit Dec 23: J1.a's script-retention and review-vs-saved rows are named in their own helpers.
+            'live/helpers/rwtScriptRetention.ts', 'live/helpers/rwtJ1aReviewChecks.ts'].map(src).join('\n');
         for (const s of SUITES) for (const step of requiredAutomatedRows(s.suite)!.product) {
             expect({ step, written: writers.includes(`'${step}'`) }).toEqual({ step, written: true });
         }

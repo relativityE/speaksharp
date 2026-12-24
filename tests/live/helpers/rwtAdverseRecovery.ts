@@ -63,6 +63,29 @@ export interface RecoveryAttempt {
     retry: RetrySetup;
     startEnabled: boolean | null;
     recorded: boolean;
+    /**
+     * Audit Dec 23 (#11): whether any read inside the Retry poll found `mic-start` enabled while the model status was not `ready`, or
+     * `mic-download` enabled while it was neither `download-required` nor `ready` (each read is one page task, `falseReadyRead`).
+     * Absent when no poll ran.
+     */
+    falseReady?: boolean;
+}
+
+/**
+ * Audit Dec 23 (#11): one atomic read of the Retry poll is a FALSE READY when it offers capture the model cannot back yet:
+ *  - `mic-start` enabled while the status is anything but `ready` (loading, idle, failed, download-required or unpublished): only
+ *    `ready` may offer Start;
+ *  - `mic-download` ("Download & start recording") enabled while the status is anything but `download-required` or `ready`: that
+ *    control is the designed cold action only when the model is not on the device (MicCard.tsx `isColdStart`); offered while
+ *    setup is loading or failed, or with no published status, it starts a take setup cannot back.
+ * Not a false ready (the PM's review of set 2): the cold page's enabled `mic-download` on `download-required` (Retry can land there), and
+ * the failed-setup `mic-retry`, which this read never counts (it re-runs setup and records nothing). `ready` offers Start by design.
+ * An unreadable read (null) is no evidence either way.
+ */
+export function falseReadyRead(r: { status: string | null; start: string; download: string } | null): boolean {
+    if (r === null || r.status === 'ready') return false;
+    if (r.start === 'enabled') return true;
+    return r.download === 'enabled' && r.status !== 'download-required';
 }
 
 /**
@@ -85,6 +108,7 @@ export function recoverySavedVerdict(o: {
         return { status: 'FAIL', detail: `the page offered ${offered}, not ${expected.join(' or ')}, for the recovery` };
     }
     if (a.offered === 'mic-retry') {
+        if (a.falseReady === true) return { status: 'FAIL', detail: 'after Retry, a Start control was enabled while the model was not ready (a false ready)' };
         if (a.retry === 'unobserved') return { status: 'HOLD', detail: 'the model status after Retry was not observed, so the recovery is not judged' };
         if (a.retry === 'failed-again') return { status: 'FAIL', detail: 'Retry setup failed again after the cause was removed' };
         if (a.retry !== 'ready') return { status: 'FAIL', detail: 'the model did not reach ready after Retry' };

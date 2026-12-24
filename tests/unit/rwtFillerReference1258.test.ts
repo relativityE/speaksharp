@@ -299,6 +299,23 @@ describe('APP-G1h counter independence: drift between product and reference is c
         }
     });
 
+    // R2 (nightly audit Dec 23): the live J1 "filler count reference vs product" rows ran these same two pure functions from the
+    // test checkout, so they move here. The input is the SCRIPTED fixture text only (the OPEN_MIC line of
+    // generate-rwt-tts-fixtures.sh), reshaped the way the manifest's localV2Baseline describes the recogniser (every
+    // sentence-initial "Uh," heard as "Ah,", no punctuation, lower case). No saved take or recorded transcript is used: the repo
+    // is public. Expected counts are literal (um 4, ah 3, uh 0, you know 1), an oracle independent of both counters.
+    it('R2: on the live-shaped J1 transcript the product counter and the reference agree on every counted key', () => {
+        const live = SCRIPT.replace(/\bUh,/g, 'Ah,').replace(/[.,]/g, '').toLowerCase();
+        const checked = crossCheckCounts(live, productFillerCount);
+        expect(Object.values(checked).every((c) => c.verdict === 'PASS')).toBe(true);
+        expect(checked.um).toMatchObject({ product: 4, reference: 4 });
+        expect(checked.ah).toMatchObject({ product: 3, reference: 3 });
+        expect(checked.uh).toMatchObject({ product: 0, reference: 0 });
+        expect(checked.you_know).toMatchObject({ product: 1, reference: 1 });
+        // The live spec no longer writes the per-key cross-check rows; this unit case is their home.
+        expect(readFileSync(path.join(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8')).not.toContain('crossCheckCounts(');
+    });
+
     it('h. MUTANT: a product counter that stops counting "uhm" FAILs the cross-check', () => {
         const mutant = (text: string, key: string) => productFillerCount(text.replace(/\buhm\b/gi, ''), key);
         expect(crossCheckCounts(variants, mutant).um).toMatchObject({ verdict: 'FAIL', reference: 4, product: 3 });

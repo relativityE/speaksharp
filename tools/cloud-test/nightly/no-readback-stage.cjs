@@ -26,22 +26,23 @@ const NO_READBACK_STAGE_LEGS=Object.freeze(configured.flatMap(d=>Object.values(d
 const LEAVE_ROWS=['take-is-recording-before-leaving','leaving-mid-recording-releases-the-microphone','return-does-not-resume-the-abandoned-take',
     'return-start-is-truthful','recovery-notice-is-truthful','next-take-saves-only-itself','no-cloud-stt-request'];
 const DOWNLOAD_ROWS=['model-download-failure-is-stated-truthfully','retry-downloads-the-model-and-a-take-saves',
-    'the-recovered-take-reopens-from-analytics','no-cloud-stt-request'];
+    'the-recovered-take-reopens-from-analytics','no-cloud-stt-request','recovered-take-review-shows-saved-transcript'];
 const NO_READBACK_CONTRACT=Object.freeze(Object.fromEntries(Object.entries({
     'J4.b':['completion-request-altered-once','recovery-banner-is-truthful','no-discard-after-the-save-resolves','retry-save-leaves-one-saved-session',
         'retry-save-saved-the-exact-payload-once','completion-attempts-are-the-fault-and-one-retry','next-take-saves-only-itself',
-        'review-reopens-the-saved-take','review-reopens-the-retry-save-take','cleanup-removed-privacy-choice','start-press-budget','no-cloud-stt','owned-pages-closed'],
+        'review-reopens-the-saved-take','review-reopens-the-retry-save-take','cleanup-removed-privacy-choice','start-press-budget','no-cloud-stt','owned-pages-closed',
+        'reopened-saved-take-shows-saved-numbers','reopened-retry-save-take-shows-saved-numbers'],
     'J5.a':['cold-start-is-pending','start-transition-observed','abandoned-start-settles-after-leaving','leaving-pending-start-releases-microphone',
         'leaving-pending-start-creates-no-session','return-to-open-mic-exposes-truthful-start-state','return-does-not-resume-abandoned-recording',
         'deliberate-recovery-take-saved'],
-    'J5.b':[...LEAVE_ROWS,'leave-prompt-answered-leave','leaving-saved-the-left-take'],
+    'J5.b':[...LEAVE_ROWS,'leave-prompt-answered-leave','leaving-saved-the-left-take','cold-first-press-mic-disabled-while-loading'],
     'J5.c':[...LEAVE_ROWS,'left-take-recovered-once-as-interrupted','exact-replacement-completed-history-once','late-retry-save-saves-once',
-        'never-return-take-keeps-nothing-past-its-keep'],
+        'never-return-take-keeps-nothing-past-its-keep','next-take-review-shows-saved-values','next-take-reopens-with-saved-values'],
     'J6':['enforcement-on-for-this-run','second-tab-refused','other-device-refused','try-again-still-refused','first-browser-take-saved-once',
         'first-browser-take-reopens','first-browser-login-revoked-only','other-device-enters-after-confirmed-close','other-device-survives-refresh',
-        'scenario-execution','no-cloud-stt-request'],
+        'scenario-execution','no-cloud-stt-request','first-browser-review-shows-saved-values','other-window-keeps-choice-and-take'],
     'J7.a':['blocked-microphone-is-stated-truthfully','no-take-is-saved-after-the-blocked-start','after-allowing-the-microphone-a-take-saves',
-        'the-recovered-take-reopens-from-analytics','no-cloud-stt-request'],
+        'the-recovered-take-reopens-from-analytics','no-cloud-stt-request','recovered-take-review-shows-saved-transcript'],
     'J7.b':DOWNLOAD_ROWS,
     'J7.c':DOWNLOAD_ROWS,
 }).map(([leg,rows])=>[leg,Object.freeze([...rows].sort())])));
@@ -102,20 +103,21 @@ const REGISTERED_ROWS=Object.freeze(Object.fromEntries(Object.entries({
         'take is recording before leaving', 'leaving mid-recording releases the microphone', 'return does not resume the abandoned take',
         'recovery notice is truthful', 'return Start is truthful', 'next take saves only itself', 'no Cloud STT request',
         'left take recovered once, as interrupted, after the tab closed', 'replacement take appears once as completed in History',
-        'late Retry Save after the keep saves its take once', 'never-return take keeps nothing past its keep'],
+        'late Retry Save after the keep saves its take once', 'never-return take keeps nothing past its keep',
+        'the review of the next take shows its saved words and pace', 'the next take reopens with its saved transcript, pace and fillers'],
     'abandon-and-two-tabs-navigate-away':[
         'take is recording before leaving', 'leaving mid-recording releases the microphone', 'return does not resume the abandoned take',
         'recovery notice is truthful', 'return Start is truthful', 'next take saves only itself', 'no Cloud STT request',
-        'leave prompt answered Leave', 'leaving saved the left take'],
+        'leave prompt answered Leave', 'leaving saved the left take', 'cold first press keeps the mic disabled while the model loads'],
     'adverse-mic-model-download-fails':[
         'model download failure is stated truthfully', 'Retry downloads the model and a take saves', 'no Cloud STT request',
-        'the recovered take reopens from Analytics'],
+        'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript"],
     'adverse-mic-model-mic-denied':[
         'blocked microphone is stated truthfully', 'no take is saved after the blocked Start', 'no Cloud STT request',
-        'after allowing the microphone a take saves', 'the recovered take reopens from Analytics'],
+        'after allowing the microphone a take saves', 'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript"],
     'adverse-mic-model-offline-mid-download':[
         'model download failure is stated truthfully', 'Retry downloads the model and a take saves', 'no Cloud STT request',
-        'the recovered take reopens from Analytics'],
+        'the recovered take reopens from Analytics', "the recovered take's review shows its saved transcript"],
     'pending-start-navigation':[
         'cold Start is pending', 'Start transition observed', 'abandoned Start settles after leaving',
         'leaving pending Start releases microphone', 'leaving pending Start creates no session',
@@ -125,7 +127,8 @@ const REGISTERED_ROWS=Object.freeze(Object.fromEntries(Object.entries({
         'completion request altered once', 'recovery banner is truthful', 'no Discard after the save resolves',
         'Retry Save leaves one saved session', 'next take saves only itself', 'Retry Save saved the exact payload once',
         'review reopens the saved take', 'completion attempts are the fault and one Retry', 'review reopens the Retry Save take',
-        'J4.b: cleanup removed the privacy choice'],
+        'J4.b: cleanup removed the privacy choice',
+        'review reopens the saved take with its saved pace and fillers', 'review reopens the Retry Save take with its saved pace and fillers'],
 }).map(([suite,rows])=>[suite,Object.freeze([...REGISTERED_COMMON,...rows])])));
 const REGISTERED_ABSENT=Object.freeze([
     'journey telemetry (canary class)', 'journey telemetry received', 'feedback diagnostic chain', 'coaching prompt binding']);

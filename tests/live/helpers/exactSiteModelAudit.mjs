@@ -29,9 +29,9 @@ export const EXACT_SITE_VIOLATIONS = Object.freeze([
 ]);
 
 /** Hosts that exist to serve models: any request to them during a Private take fails. */
-const MODEL_HOST = /(?:^|\.)(?:huggingface\.co|hf\.co)$/i;
+export const MODEL_HOST = /(?:^|\.)(?:huggingface\.co|hf\.co)$/i;
 /** Model material by file shape, on any host. */
-const MODEL_FILE = /\.(?:onnx|ort|onnx_data|ort_data|wasm|safetensors)$|\/(?:tokenizer|tokenizer_config|config|generation_config|preprocessor_config|special_tokens_map|added_tokens|normalizer|vocab)\.json$|\/merges\.txt$|\/resolve\//i;
+export const MODEL_FILE = /\.(?:onnx|ort|onnx_data|ort_data|wasm|safetensors)$|\/(?:tokenizer|tokenizer_config|config|generation_config|preprocessor_config|special_tokens_map|added_tokens|normalizer|vocab)\.json$|\/merges\.txt$|\/resolve\//i;
 /** On our origin, these prefixes are model material and must name a shipped file. */
 const SAME_SITE_MODEL_PREFIXES = ['/models/', '/assets/transformers-v2-ort/'];
 export const TRANSFORMERS_V2_ORT_FILES = Object.freeze(['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm']);

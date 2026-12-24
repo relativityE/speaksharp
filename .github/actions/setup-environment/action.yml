@@ -41,6 +41,10 @@ inputs:
     description: 'Name of the same-run artifact holding the prefetched .deb bundle.'
     required: false
     default: 'apt-deps-bundle'
+  playwright-cache:
+    description: "Nightly cut (c): 'restore' restores the Playwright apt bundle that ci.yml deps-prep caches and the Chromium download, uses each only on an exact key match (a prefix match is a clean miss), and writes nothing back; 'warm' (only for a job that holds no credential) also saves the Chromium download when the exact key is missing. A miss takes today's network path. 'false' (default) changes nothing."
+    required: false
+    default: 'false'
 runs:
   using: 'composite'
   steps:
@@ -74,11 +78,25 @@ runs:
 
     - name: Cache pnpm store
       id: pnpm-cache
+      # the PM's review of set 1: a job that asked for playwright-cache 'restore' (every credentialed nightly setup) writes no
+      # cache at all, so actions/cache (which saves in its post step) is not used there; the restore-only twin below is.
+      if: inputs.playwright-cache != 'restore'
       uses: actions/cache@v4
       with:
         path: ${{ steps.pnpm.outputs.store }}
         # Version IN the key: a store from one pnpm version can never restore into another
         # (that cross-version restore is a documented failure mode — see #1195).
+        key: ${{ runner.os }}-pnpm-${{ steps.pnpm.outputs.version }}-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-pnpm-${{ steps.pnpm.outputs.version }}-
+
+    - name: Restore pnpm store (restore-only; this job writes no cache)
+      id: pnpm-cache-restore
+      if: inputs.playwright-cache == 'restore'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.pnpm.outputs.store }}
+        # Same key as above; `pnpm install --frozen-lockfile` still checks every package against the lockfile's integrity.
         key: ${{ runner.os }}-pnpm-${{ steps.pnpm.outputs.version }}-${{ hashFiles('pnpm-lock.yaml') }}
         restore-keys: |
           ${{ runner.os }}-pnpm-${{ steps.pnpm.outputs.version }}-
@@ -128,10 +146,56 @@ runs:
       if: inputs.install-dependencies == 'true'
       shell: bash
       run: |
-        echo "[cache] pnpm-store cache-hit=${{ steps.pnpm-cache.outputs.cache-hit }}"
+        echo "[cache] pnpm-store cache-hit=${{ steps.pnpm-cache.outputs.cache-hit }}${{ steps.pnpm-cache-restore.outputs.cache-hit }}"
         echo "[phase] pnpm-install START $(date -u +%H:%M:%S)"
         pnpm install --frozen-lockfile --prefer-offline
         echo "[phase] pnpm-install END $(date -u +%H:%M:%S)"
+
+    # Nightly cut (c). Exact keys and no restore-keys. That alone does NOT stop a prefix match (actions/cache matches the key by
+    # prefix too), so each restored path is used only on an exact cache-hit: the apt bundle is installed only when cache-hit is
+    # 'true' and always leaves the workspace; the browser directory is kept only after the exact-key check below. A miss (a new
+    # runner image, lockfile, playwright-core pin or prefetch script) takes the network path below unchanged. The apt key is
+    # ci.yml deps-prep's (`apt-bundle-cache`), built from the same image identity as its `img` step; nothing here writes the
+    # apt bundle, and apt-install.sh still checksum-verifies and image-gates it.
+    - name: Capture runner image identity for the Playwright caches
+      id: pw-img
+      if: runner.os == 'Linux' && inputs.install-playwright == 'true' && inputs.apt-bundle != 'true' && (inputs.playwright-cache == 'restore' || inputs.playwright-cache == 'warm')
+      shell: bash
+      # version = runner image (the apt key needs only this); playwright = the ONE playwright-core version the lockfile pins,
+      # which fixes the Chromium build. An unknown part writes nothing, so no key is guessed and the network path runs.
+      run: bash scripts/ci/playwright-cache-identity.sh
+
+    - name: Restore the Playwright apt bundle (exact key, restore-only)
+      id: pw-apt-cache
+      if: steps.pw-img.outputs.version != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: apt-bundle
+        key: apt-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-img.outputs.version }}-noble-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('scripts/ci/apt-prefetch.sh') }}
+
+    - name: Restore the Chromium download (exact key, restore-only)
+      id: pw-browser-cache
+      if: steps.pw-img.outputs.version != '' && steps.pw-img.outputs.playwright != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/ms-playwright
+        # Provenance: OS, arch, runner image, the pinned playwright-core version (= the Chromium build) and the lockfile.
+        # The same string is the save key below and the warm job's lookup key (nightly-cache-provenance.test.cjs).
+        key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-img.outputs.version }}-pwcore${{ steps.pw-img.outputs.playwright }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+    # the PM's review of set 1: the restore above can land a PREFIX match in the browser directory (actions/cache matches the
+    # key by prefix too, even with no restore-keys), and `playwright install` would then use those binaries. Only an exact
+    # cache-hit is kept; any other restore removes that one disposable directory, so the install below fetches the pinned
+    # Chromium from the network exactly as on a miss.
+    - name: Keep the restored Chromium only on an exact key match
+      id: pw-browser-exact
+      if: steps.pw-browser-cache.outcome == 'success'
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.pw-browser-cache.outputs.cache-hit }}
+        PRIMARY_KEY: ${{ steps.pw-browser-cache.outputs.cache-primary-key }}
+        MATCHED_KEY: ${{ steps.pw-browser-cache.outputs.cache-matched-key }}
+      run: bash scripts/ci/playwright-cache-exact.sh "$HOME/.cache/ms-playwright"
 
     - name: Remove Problematic Package Repositories
       if: inputs.install-playwright == 'true'
@@ -144,8 +208,23 @@ runs:
 
     # #1311 step-1 split: `install --with-deps` is separated into its apt half (bounded, below) and its
     # CDN browser-binary half (plain, further below) so a future hang NAMES ITSELF (apt vs CDN).
+    # Cut (c) hit: the same image-gated dispatcher the e2e shards use (offline on an exact image match, else bounded
+    # compatibility), then the bundle leaves the workspace, because the nightly children refuse a checkout with untracked
+    # files (same-run-ordinary-child.cjs inspectTestSource: git status --porcelain --untracked-files=all).
+    - name: 'Install Playwright system deps from the restored bundle (image-gated)'
+      if: steps.pw-apt-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        echo "[phase] playwright-apt-bundle START $(date -u +%H:%M:%S)"
+        bash scripts/ci/apt-install.sh apt-bundle playwright
+        echo "[phase] playwright-apt-bundle END $(date -u +%H:%M:%S)"
+    - name: Remove the restored apt bundle from the workspace
+      if: always() && steps.pw-apt-cache.outcome != 'skipped'
+      shell: bash
+      run: rm -rf apt-bundle
+
     - name: Install Playwright system deps (apt)
-      if: runner.os == 'Linux' && inputs.install-playwright == 'true' && inputs.apt-bundle != 'true'
+      if: runner.os == 'Linux' && inputs.install-playwright == 'true' && inputs.apt-bundle != 'true' && steps.pw-apt-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         echo "[phase] playwright-install-deps START $(date -u +%H:%M:%S)"
@@ -166,9 +245,20 @@ runs:
       run: |
         # CDN binary download (not apt). Plain call — no retry/cache in this diagnostic head; the
         # job-level timeout-minutes is the outer backstop if the CDN itself stalls.
-        echo "[phase] playwright-browser START $(date -u +%H:%M:%S)"
+        # Cut (c): still runs on a cache hit, where it finds the lockfile's browser build already in place and downloads nothing.
+        # On anything but an exact hit the restored directory is already gone, so this installs the pinned Chromium.
+        echo "[phase] playwright-browser START cache-exact=${{ steps.pw-browser-exact.outputs.exact }} $(date -u +%H:%M:%S)"
         pnpm exec playwright install chromium
         echo "[phase] playwright-browser END $(date -u +%H:%M:%S)"
+
+    # Cut (c): only a job that holds no credential warms the browser cache (nightly-node.yml playwright-cache-warm); the
+    # credentialed legs restore it and never write.
+    - name: Save the Chromium download (warm job only, on a miss)
+      if: inputs.playwright-cache == 'warm' && steps.pw-browser-cache.outcome == 'success' && steps.pw-browser-exact.outputs.exact != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-img.outputs.version }}-pwcore${{ steps.pw-img.outputs.playwright }}-${{ hashFiles('pnpm-lock.yaml') }}
 
     - name: Setup Supabase CLI
       if: inputs.install-supabase-cli == 'true'

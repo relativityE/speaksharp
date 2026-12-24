@@ -10,6 +10,7 @@ const {DISPATCHES}=require('./regression-sequence.cjs');
 const {cleanupProven,cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
+const {scoreSandboxFiles}=require('./billing-sandbox-receipt.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -22,14 +23,14 @@ const RETENTION_FACTS=Object.freeze({
         recovered:false,transcript:false,completedRows:0,chargeUnchanged:true,laterNoticeShown:false,
         laterHistoryInterruptedItems:0,savingOffCheckpoints:0},
 });
-async function exactFile(root,artifact,file){
+async function exactFile(root,artifact,file,max=8192){
     const target=path.join(root,artifact);
     try{
         if(!(await fs.lstat(target)).isDirectory())return null;
         const f=await fs.open(path.join(target,file),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
         try{
             const st=await f.stat();
-            if(!st.isFile()||st.nlink!==1||st.size<1||st.size>8192)return null;
+            if(!st.isFile()||st.nlink!==1||st.size<1||st.size>max)return null;
             const bytes=await f.readFile();
             return bytes.length===st.size?bytes:null;
         }finally{await f.close();}
@@ -143,17 +144,34 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
                 ['PASSED','NOT_PROVEN'].includes(r.result)?r:null;
         }catch{return null;}
     };
-    const addSandbox=(id,r,verdict)=>{
+    const addSandbox=(id,r,verdict,failed=false)=>{
         const cleanupVerified=cleanupProven.sandbox(r);
-        const outcome=cleanupVerified&&verdict==='PASSED'?'PASS':'HOLD';
+        const outcome=cleanupVerified&&verdict==='PASSED'?'PASS':cleanupVerified&&failed?'FAIL':'HOLD';
         sandboxRows.push({id,outcome,cleanupVerified});
         rows.push({binding,id,scope:'stripe-test-mode-sandbox',executed:true,outcome,cleanupVerified,
-            reason:cleanupVerified?'isolated-test-mode-receipt':'isolated-test-mode-cleanup-unproven'});
+            reason:outcome==='FAIL'?'sandbox-product-step-failed':cleanupVerified?'isolated-test-mode-receipt':'isolated-test-mode-cleanup-unproven'});
+    };
+    // Nightly audit Dec 23: a receipt that recorded a product failure (`failure_recorded`), finalised with verified teardown, is the
+    // product failing, not missing evidence. It is FAIL only when billing-sandbox-receipt.cjs's own scorer, re-run here on the same
+    // artifact's exact files (checksums, the finaliser's rescore, the test-mode binding, the failed step NOT_PROVEN), says FAIL.
+    // The report has no GitHub step outcome, so the spec's recorded failure stands for the journey step's `failure`. Anything the
+    // scorer cannot read or bind stays HOLD.
+    const recordedFailure=async (artifact,journey,id,r)=>{
+        if(r.result!=='NOT_PROVEN'||!Array.isArray(r.defects)||!r.defects.includes('failure_recorded')||!cleanupProven.sandbox(r))return false;
+        const files=new Map();
+        for(const file of ['receipt.json','receipt.sha256','combined.json','combined.sha256','destroyed.json','identity.json']){
+            const bytes=await exactFile(root,artifact,'billing-local-stack-'+file,65536);
+            if(!bytes)return false;
+            files.set('billing-local-stack-'+file,bytes);
+        }
+        const scored=scoreSandboxFiles({leg:id,journey,sha:binding.orchestrationSha,stackRun:'billing-local-stack-'+suffix,files,
+            steps:{journeys:'failure',stackStopped:'success',stackDestroyed:'success',stripeClean:'success'}});
+        return scored.outcome==='FAIL'&&scored.cleanupVerified===true;
     };
     for(const [journey,id] of [['conversion','J2'],['paid_account_kept','J9.a']]){
-        const r=await readSandbox('billing-local-stack-'+journey+'-'+binding.runId,'billing-local-stack-combined.json',
-            'billing-local-stack-combined/v4');
-        if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??''))addSandbox(id,r,r.result);
+        const artifact='billing-local-stack-'+journey+'-'+binding.runId;
+        const r=await readSandbox(artifact,'billing-local-stack-combined.json','billing-local-stack-combined/v4');
+        if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??''))addSandbox(id,r,r.result,await recordedFailure(artifact,journey,id,r));
     }
     // J5.c's two isolated checks ran on J2's disposable stack. Judged here from the facts, not from the receipt's own word.
     const closedTabRetention=[];

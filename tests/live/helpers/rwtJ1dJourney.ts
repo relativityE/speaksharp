@@ -100,6 +100,116 @@ export interface J1dObservations {
     finalSignOut: { logoutCompleted: boolean | null; sessionAfter: boolean | null } | null;
     /** The sign-out recorder's observation for the first sign-out. */
     recorder: SignOutObservation | null;
+    /**
+     * Nightly audit Dec 23 (#7, #8): each known take's SAVED values, read before sign-out (digest of the take id → facts); null
+     * when the read failed. After the return, what each reopened detail shows of its transcript, and what each Recent sessions row
+     * shows for Pace, Fillers and duration (both keyed by take digest; null when not observed).
+     */
+    savedTakes: Readonly<Record<string, SavedTakeFacts>> | null;
+    shownTranscripts: Readonly<Record<string, ShownTranscript>> | null;
+    recentRowValues: Readonly<Record<string, RecentRowValues>> | null;
+}
+
+/** What a saved take's detail must show: its transcript state (and the trimmed text's digest when available) and its row values. */
+export interface SavedTakeFacts {
+    transcriptState: 'available' | 'expired' | 'not_captured' | 'unavailable';
+    transcriptDigest: string | null;
+    /** As the Recent sessions row renders them (AnalyticsDashboard SessionHistoryItem): wpm or '—', coachable fillers or '—', m:ss. */
+    pace: string | null; fillers: string | null; duration: string | null;
+}
+/** What a reopened detail showed: exactly one transcript kind (or none/several), and the shown text's digest when available. */
+export interface ShownTranscript { kind: 'available' | 'expired' | 'not_captured' | 'unavailable' | 'none' | 'several'; digest: string | null }
+export interface RecentRowValues { pace: string | null; fillers: string | null; duration: string | null }
+
+const COACHABLE_FILLER_KEYS = ['um', 'uh', 'ah'] as const;
+const mmss = (seconds: number): string => { const s = Math.max(0, Math.round(seconds)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+/**
+ * A saved row's facts, by the product's own rules: the transcript view (storage.ts resolveTranscriptView: expired/not_captured
+ * suppress text, available needs non-blank text, anything else is unavailable); Pace = the saved wpm, else '—'; Fillers = the
+ * saved um+uh+ah when that is an observed (> 0) count over a valid map, else '—' (fillerEvidence.ts: a zero or a malformed map is
+ * never shown as a number); duration = m:ss of the saved seconds. A value the row cannot determine is null.
+ */
+export function savedTakeFactsOf(row: { transcript_state?: unknown; transcript?: unknown; wpm?: unknown; duration?: unknown; filler_counts?: unknown }): SavedTakeFacts {
+    const text = typeof row.transcript === 'string' ? row.transcript.trim() : '';
+    const transcriptState = row.transcript_state === 'expired' ? 'expired' : row.transcript_state === 'not_captured' ? 'not_captured'
+        : row.transcript_state === 'available' && text !== '' ? 'available' : 'unavailable';
+    const counts = row.filler_counts;
+    const valid = counts !== null && typeof counts === 'object' && !Array.isArray(counts)
+        && Object.values(counts as Record<string, unknown>).every((v) => typeof v === 'number' && Number.isInteger(v) && v >= 0);
+    const coachable = valid ? COACHABLE_FILLER_KEYS.reduce((n, k) => n + (((counts as Record<string, number>)[k]) ?? 0), 0) : null;
+    return {
+        transcriptState,
+        transcriptDigest: transcriptState === 'available' ? digestOf(text) : null,
+        pace: typeof row.wpm === 'number' ? (Number.isFinite(row.wpm) ? String(row.wpm) : null) : '—',
+        fillers: coachable !== null && coachable > 0 ? String(coachable) : '—',
+        duration: typeof row.duration === 'number' && Number.isFinite(row.duration) ? mmss(row.duration) : null,
+    };
+}
+
+/** The structural slice of a Supabase client this read needs (stubbable). */
+export interface SavedTakesAdmin {
+    from(table: 'sessions'): { select(cols: string): { eq(col: string, v: string): { in(col: string, ids: readonly string[]): PromiseLike<{ data: unknown; error: unknown }> } } };
+}
+
+/**
+ * Before sign-out: each known take's saved values, from one owner-scoped service-role read (bounded). Digests and display strings
+ * only leave this function; the transcript text is hashed here. null on any error, timeout, missing or foreign row.
+ */
+export async function readSavedTakeFacts(admin: SavedTakesAdmin | null, ownerUid: string, takeIds: readonly string[], timeoutMs = 15_000):
+    Promise<Record<string, SavedTakeFacts> | null> {
+    if (!admin || !ownerUid || takeIds.length === 0) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const read = Promise.resolve(admin.from('sessions').select('id,user_id,transcript_state,transcript,wpm,duration,filler_counts')
+            .eq('user_id', ownerUid).in('id', takeIds));
+        const answer = await Promise.race([read, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })]);
+        if (!answer || answer.error || !Array.isArray(answer.data)) return null;
+        const out: Record<string, SavedTakeFacts> = {};
+        for (const r of answer.data as Array<Record<string, unknown>>) {
+            if (typeof r?.id !== 'string' || r.user_id !== ownerUid || !takeIds.includes(r.id)) return null;
+            out[r.id] = savedTakeFactsOf(r);
+        }
+        return takeIds.every((id) => out[id]) ? out : null;
+    } catch {
+        return null;
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+/**
+ * Nightly audit Dec 23 (#7, #8): after the return, the values shown equal the values saved before sign-out. Each reopened known
+ * take shows its saved transcript state, and an available transcript's digest equals the saved one; each Recent sessions row shows
+ * the saved Pace, Fillers and duration. Unread evidence is HOLD; a differing value FAILs.
+ */
+export function savedValuesShownVerdict(o: J1dObservations, recent: readonly string[]): Verdict {
+    if (!o.savedTakes) return { status: 'HOLD', detail: 'the known takes\' saved values were not read before sign-out' };
+    if (o.knownTakeDigests.some((t) => !o.savedTakes![t])) return { status: 'HOLD', detail: 'a known take\'s saved values were not read before sign-out' };
+    if (!o.shownTranscripts) return { status: 'HOLD', detail: 'the reopened takes\' transcripts were not read after the return' };
+    let differ = 0;
+    let unread = 0;
+    for (const t of o.knownTakeDigests) {
+        const saved = o.savedTakes[t];
+        const shown = o.shownTranscripts[t];
+        if (!shown || shown.kind === 'none' || saved.transcriptState === 'unavailable') { unread += 1; continue; }
+        if (shown.kind !== saved.transcriptState) { differ += 1; continue; }
+        if (saved.transcriptState === 'available' && (shown.digest === null || shown.digest !== saved.transcriptDigest)) differ += 1;
+    }
+    if (differ > 0) return { status: 'FAIL', detail: `${differ} reopened take(s) showed a transcript other than the one saved (text or retention state)` };
+    if (!o.recentRowValues) return { status: 'HOLD', detail: 'the Recent sessions rows\' values were not read after the return' };
+    let rowsDiffer = 0;
+    for (const t of recent) {
+        const saved = o.savedTakes[t];
+        const shown = o.recentRowValues[t];
+        if (!saved) { unread += 1; continue; }
+        if (!shown || shown.pace === null || shown.fillers === null || shown.duration === null
+            || saved.pace === null || saved.fillers === null || saved.duration === null) { unread += 1; continue; }
+        if (shown.pace !== saved.pace || shown.fillers !== saved.fillers || shown.duration !== saved.duration) rowsDiffer += 1;
+    }
+    if (rowsDiffer > 0) return { status: 'FAIL', detail: `${rowsDiffer} Recent sessions row(s) showed Pace, Fillers or duration other than the saved values` };
+    if (unread > 0) return { status: 'HOLD', detail: `${unread} shown or saved value(s) could not be read, so the return's values are unproven` };
+    return { status: 'PASS', detail: 'each reopened take shows its saved transcript (digest or retention state) and each Recent sessions row shows the saved Pace, Fillers and duration' };
 }
 
 const signedOutVerdict = (s: J1dObservations['signOut'], what: string): Verdict => {
@@ -177,8 +287,11 @@ export function historyPreservedVerdict(o: J1dObservations): Verdict {
     const unopened = o.knownTakeDigests.filter((t) => o.reopened![t] !== true);
     if (unopened.some((t) => o.reopened![t] === false)) return { status: 'FAIL', detail: 'a known take did not reopen to its own detail' };
     if (unopened.length > 0) return { status: 'HOLD', detail: 'not every known take was reopened' };
+    // Nightly audit Dec 23: ids alone are not enough; the values shown after the return must be the saved ones.
+    const values = savedValuesShownVerdict(o, recent);
+    if (values.status !== 'PASS') return values;
     return { status: 'PASS', detail: `all ${o.knownTakeDigests.length} known take(s) are in the owner's history, the ${recent.length} most recent `
-        + 'are shown as Recent sessions, and each reopens to its own detail after the return' };
+        + 'are shown as Recent sessions with their saved Pace, Fillers and duration, and each reopens to its own detail showing its saved transcript after the return' };
 }
 
 export function returnOwnerPreservedVerdict(o: J1dObservations): Verdict {
