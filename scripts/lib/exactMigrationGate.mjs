@@ -248,6 +248,13 @@ export const GOAL_SYNC_MIGRATION = Object.freeze({
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
+// #2079: independent missing-row recovery, never applies an unrelated migration.
+export const TRIAL_RETRY_SAVE_MIGRATION = Object.freeze({
+    version: '20261224154000', file: '20261224154000_trial_retry_save_same_admission_2079.sql',
+    sha256: '600eed6af17c8336860079a987c13de43f92c61b8cc39e6b4dc62682d0f1d725',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -596,6 +603,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     NEVER_BILLED_DELETION_MIGRATION,
     DELETION_ADMISSION_MIGRATION,
     GOAL_SYNC_MIGRATION,
+    TRIAL_RETRY_SAVE_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -691,6 +699,20 @@ export function resolveExactMigrationConfig(env = process.env) {
                 allowlisted: true,
             };
         }
+        if (target === TRIAL_RETRY_SAVE_MIGRATION) {
+            // Require the exact latest save-function predecessor and its paired history, but leave
+            // the independent closure/goal and billing migrations in their existing ledger state.
+            const predecessor = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: REFUSED_SAVE_MIGRATION.version });
+            const required = new Set([...predecessor.requiredAppliedVersions,
+                J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version, REFUSED_SAVE_MIGRATION.version]);
+            return {
+                targetVersion: target.version, targetFile: target.file, targetSha256: target.sha256,
+                classification: target.classification, requiresIncludeAll: false, allowlisted: true,
+                requiredAppliedVersions: [APPLIED_WEBHOOK_PREREQUISITE,
+                    ...EXACT_MIGRATION_ALLOWLIST.filter(m => required.has(m.version)).map(m => m.version)],
+                excludedMigrations: predecessor.excludedMigrations.filter(m => m.version !== target.version),
+            };
+        }
         const first = target.appliesAfterInSameDispatch;
         // A coaching-chain target requires exactly the chain members before it; every other target requires none of them.
         const isCanaryObserver = target === CANARY_READINESS_OBSERVER_MIGRATION;
@@ -759,7 +781,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== CANARY_READINESS_REFRESH_MIGRATION.version
                             && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version && version !== REFUSED_SAVE_MIGRATION.version
                             && version !== NEVER_BILLED_DELETION_MIGRATION.version && version !== DELETION_ADMISSION_MIGRATION.version
-                            && version !== GOAL_SYNC_MIGRATION.version)
+                            && version !== GOAL_SYNC_MIGRATION.version && version !== TRIAL_RETRY_SAVE_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -782,7 +804,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
                         RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
-                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
+                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -1217,6 +1239,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     // Deletion admission: the scope-carrying entry points and private helper exact, dropped signatures absent, dormant.
     Object.freeze({ id: 'postflight_20261223020000', targetFile: '20261223020000_account_closure_admission_requires_live_completion' }),
     Object.freeze({ id: 'postflight_20261224025117', targetFile: '20261224025117_goal_sync_weekly_column_grant_29' }),
+    Object.freeze({ id: 'postflight_20261224154000', targetFile: '20261224154000_trial_retry_save_same_admission_2079' }),
 ]);
 
 /**

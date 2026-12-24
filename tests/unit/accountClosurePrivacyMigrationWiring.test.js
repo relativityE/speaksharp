@@ -11,7 +11,7 @@ import { privacyRolloutCatalogQuery } from '../../scripts/account-closure-privac
 const config = target => resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
 const row = (version, applied = true) => `${version} | ${applied ? version : ''} | `;
 function history(installed, pending) {
-    return [...installed.map(v => row(v)), ...[...pending, '20261203180000', '20261208010000', '20261209023000', '20261215170000', '20261216190000', '20261217013000', '20261217140000', '20261217180000', '20261219020000', '20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117'].map(v => row(v, false))].sort().join('\n');
+    return [...installed.map(v => row(v)), ...[...pending, '20261203180000', '20261208010000', '20261209023000', '20261215170000', '20261216190000', '20261217013000', '20261217140000', '20261217180000', '20261219020000', '20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000'].map(v => row(v, false))].sort().join('\n');
 }
 const refund = '20261112130000';
 const activation = '20260812042000';

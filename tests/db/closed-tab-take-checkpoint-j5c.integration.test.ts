@@ -1604,9 +1604,12 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             expect(laterTriggers).toEqual(['account_completion_retired_coverage.account_completion_retired_coverage_immutable',
                 'account_completion_superseded_executions.account_completion_superseded_executions_immutable',
                 'account_completion_superseded_stages.account_completion_superseded_stages_immutable']);
-            // Never-billed deletion replaces exactly six account-completion functions; none of them is a recording or save function.
+            // #2079 replaces the shared expiry-admission helper after J5.c; the immediate post-J5.c snapshot
+            // still proves the original checkpoint migration did not change it.
+            // Never-billed deletion replaces exactly six account-completion functions; none is a recording or save function.
             expect(laterChangedFunctions).toEqual([
                 '_account_completion_lock_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text)',
+                '_ss_take_admitted_in_trial_1900(p_user_id uuid, p_session_id uuid)',
                 'acknowledge_account_completion_status_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text, p_token_hash text)',
                 'begin_account_checkout(p_user_id uuid)',
                 'begin_account_completion_stage_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text, p_key text)',

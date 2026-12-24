@@ -3,7 +3,7 @@ import { engineFailureCode, recordingFailureCode, withFailureCode } from './reco
 import { clearLocalMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
 import { acceptPracticeCue } from './progress/practiceCue';
 import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
-import { confirmTakeLease } from './recordingLease';
+import { confirmTakeLease, currentTakeLeaseId } from './recordingLease';
 import { analyticsBuffer } from './AnalyticsBuffer';
 import { captureRecordingSubject, sanitizeRecordingSubject, type RecordingSubject } from './telemetry/recordingSubject';
 import { noteSavedTake } from './telemetry/savedTakeTarget';
@@ -52,7 +52,7 @@ import {
 } from '@/services/transcription/privateTelemetry';
 import { ATTRIBUTION_STATUS, type AttributionStatus } from '@/constants/attributionStatus';
 import { useReadinessStore } from '@/stores/useReadinessStore';
-import { saveSession, completeSession, deleteUnsavedSession, heartbeatSession, checkpointSession, type CompleteSessionOptions } from '@/lib/storage';
+import { saveSession, completeSession, deleteUnsavedSession, heartbeatSession, checkpointSession, type CompleteSessionOptions, type SaveSessionResult } from '@/lib/storage';
 import { buildTakeCheckpoint, getMeasuringTake, setMeasuringTake, TAKE_CHECKPOINT_INTERVAL_MS } from '@/utils/takeCheckpoint';
 import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
@@ -1436,7 +1436,7 @@ export class SpeechRuntimeController {
         sessionId: string | null;
         /** #1033 (1): present when the placeholder row was never created. Retry must CREATE the row first,
          *  using this recording's idempotency identity so a retry can never produce a duplicate session. */
-        initialSave?: { userId: string; recordingId: string; mode: string; engineVersion?: string; modelName?: string; deviceType?: string };
+        initialSave?: { userId: string; recordingId: string; mode: string; admittedLeaseId?: string | null; engineVersion?: string; modelName?: string; deviceType?: string };
         // A live retry replays the exact completion payload. A rehydrated retry has no transcript.
         completeArgs: CompleteSessionOptions & { status: 'completed' };
         /** A6 — the take's owner and its acknowledged numbers, frozen with `completeArgs`. Absent on a rehydrated retry: none is published. */
@@ -1500,7 +1500,7 @@ export class SpeechRuntimeController {
     /** #1033 (1): owner + idempotency identity for the window between RECORDING and the initial save. Set
      *  once the authenticated owner is known (before speech), cleared once the row exists or at resolution.
      *  #1161 (finding 6): also carries the engine provenance so an initial-save retry recreates identical rows. */
-    private pendingInitialSaveContext: { userId: string; recordingId: string; mode: string; engineVersion?: string; modelName?: string; deviceType?: string } | null = null;
+    private pendingInitialSaveContext: { userId: string; recordingId: string; mode: string; admittedLeaseId?: string | null; engineVersion?: string; modelName?: string; deviceType?: string } | null = null;
 
     /** #1033 (5): a producer-affecting policy change (entitlement/profile sync) that arrived while the engine
      *  was locked. It is NOT applied to the live recording; it is queued and applied at the next recording's
@@ -1732,6 +1732,15 @@ export class SpeechRuntimeController {
         return this.joinRetrySettlement(() => this.settleRecordingSave());
     }
 
+    /** The expired payment wall may retry only the originally admitted initial-save slot. */
+    public retryExpiredTrialInitialSave(ownerId: string, attemptId: string): Promise<boolean> {
+        const slot = this.pendingFullSaveRetry;
+        if (!slot?.initialSave?.admittedLeaseId || slot.initialSave.userId !== ownerId
+            || currentOwnerId() !== ownerId || slot.authEpoch !== authEpoch()
+            || slot.subject?.subject_attempt_id !== attemptId) return Promise.resolve(false);
+        return this.retryRecordingSave();
+    }
+
     private async settleRecordingSave(): Promise<boolean> {
         // G5: an unsettled discard retries exactly what failed — the `failed` mark on the same row — and nothing else.
         const discard = this.pendingDiscardSettlement;
@@ -1770,6 +1779,16 @@ export class SpeechRuntimeController {
             const retryToken = { cancelled: false, version: retryAuthority.lifecycleVersion };
             const retryStillOwnsSharedState = () => this.stopStillOwnsSharedState(retryAuthority, retryToken);
             try {
+                // #2079: for a recovered admitted take, validate the actual session, not only the
+                // asynchronously updated owner store. Never write while auth is unavailable or changed.
+                const admission = fullSave.initialSave;
+                if (admission?.admittedLeaseId) {
+                    const { data: { session } } = await getSupabaseClient().auth.getSession()
+                        .catch(() => ({ data: { session: null } }));
+                    if (session?.user?.id !== admission.userId || currentOwnerId() !== admission.userId
+                        || fullSave.authEpoch !== authEpoch() || this.pendingFullSaveRetry !== fullSave
+                        || !retryStillOwnsSharedState()) return false;
+                }
                 // #1033 (1): INITIAL SAVE — the row never existed (failure landed between RECORDING and the
                 // placeholder save). Create it with THIS recording's idempotency key so a retry can never
                 // create a duplicate, then complete it and write the (unverified) attribution.
@@ -1777,7 +1796,7 @@ export class SpeechRuntimeController {
                     const ctx = fullSave.initialSave;
                     if (!ctx) return false; // no owner/identity → cannot safely persist; stay retryable
                     // #1476 PM RETURN on 039043877 (F2): this recording already happened. Ask the server for a SAVE-ONLY
-                    // row — it takes no lease and no recording slot (so another device recording now cannot block it),
+                    // row — it takes no active lease and no recording slot (so another device recording now cannot block it),
                     // can never record, and bills the recording's own duration once, under its own identity.
                     const created = await saveSession(
                         {
@@ -1787,12 +1806,13 @@ export class SpeechRuntimeController {
                             total_words: 0,
                             engine: ctx.mode,
                             save_only: true,
+                            ...(ctx.admittedLeaseId ? { lease_id: ctx.admittedLeaseId } : {}),
                             // #1258: the Retry Save carries the product captured at recording time, not a later value.
                             ...productMarkerFor(fullSave.progressContext ?? { mode: 'unknown' }),
                         },
                         { id: ctx.userId } as UserProfile,
                         ctx.mode as TranscriptionMode,
-                        ctx.recordingId, // idempotency identity — same recording, never a duplicate row
+                        ctx.admittedLeaseId ?? ctx.recordingId, // #2079: fixed save identity from this take, never the current lease
                         // #1161 (finding 6): carry the SAME engine provenance so the recovered row is not
                         // recreated with a blank engine identity.
                         { engineVersion: ctx.engineVersion, modelName: ctx.modelName, deviceType: ctx.deviceType },
@@ -5091,10 +5111,15 @@ export class SpeechRuntimeController {
             }
             const userId = authSession?.user?.id;
             this.capturedUserId = userId || null;
+            // #2079: the account lease was admitted before this capture. Its UUID is the save identity on
+            // all of this take's creates and attribution register/bind, independently of the UI intent id.
+            // Freeze it before engine preparation; a retry after release must never borrow another lease.
+            const admittedLeaseId = currentTakeLeaseId();
+            const saveIdentity = admittedLeaseId ?? recordingId;
             // Owner-bound recovery contract for the pre-session window (row does not exist yet). Carries this
             // recording's idempotency identity so a later initial-save retry can never create a duplicate row.
             this.pendingInitialSaveContext = userId
-                ? { userId, recordingId, mode: this.policy?.preferredMode ?? mode }
+                ? { userId, recordingId, admittedLeaseId, mode: this.policy?.preferredMode ?? mode }
                 : null;
 
             pushE2EEvent('SR_BEFORE_ENGINE_INIT');
@@ -5134,7 +5159,7 @@ export class SpeechRuntimeController {
                             headers: { 'X-SpeakSharp-Engine-Type': mode === 'private' ? 'private' : 'browser' },
                             body: {
                                 op: 'register',
-                                recordingKey: recordingId,
+                                recordingKey: saveIdentity,
                                 // Bind this take to the service already warmed and captured above. The
                                 // config default can differ from an internal comparison selection.
                                 // Missing metadata stays unattributed; never substitute the Whisper default.
@@ -5341,7 +5366,7 @@ export class SpeechRuntimeController {
                     // (past the not-recording throw + DOWNLOAD_REQUIRED early-return above) — so a start that never
                     // reaches recording creates no session. The negotiated/actual mode is now settled.
                     const negMode = service.getMode() || 'unknown';
-                    const idempotencyKey = recordingId;
+                    const idempotencyKey = saveIdentity;
                     // #1320: Private is the only customer engine — the metadata fallback reflects it (no Web-Speech).
                     const metadata = service.getMetadata?.() || unknownEngineSaveMetadata();
 
@@ -5362,7 +5387,7 @@ export class SpeechRuntimeController {
                     const serviceStartedAtMs = service.getStartTime();
                     const takeStartedAtIso = serviceStartedAtMs ? new Date(serviceStartedAtMs).toISOString() : null;
                     const saveResult = await saveSession(
-                        { user_id: userId, title: `Session ${new Date().toISOString()}`, duration: 0, total_words: 0, engine: negMode, ...productMarkerFor(this.recordingProgressMode) },
+                        { user_id: userId, title: `Session ${new Date().toISOString()}`, duration: 0, total_words: 0, engine: negMode, ...(admittedLeaseId ? { lease_id: admittedLeaseId } : {}), ...productMarkerFor(this.recordingProgressMode) },
                         { id: userId } as UserProfile, negMode, idempotencyKey, metadata);
                     pushNativeRuntimeTrace('controller_placeholder_save_done', { status: saveResult.status });
                     if (saveResult.status === 'usage_exceeded') {
@@ -5370,6 +5395,13 @@ export class SpeechRuntimeController {
                         throw new Error(`Usage limit exceeded${saveResult.error ? `: ${saveResult.error}` : ''}`);
                     }
                     if (saveResult.status === 'failed') {
+                        // #2079: the server already admitted this recording. An uncertain transport failure
+                        // creating its placeholder must not interrupt the microphone; retain its original
+                        // admission and finish normally at Stop. Explicit server refusals still fail closed.
+                        if (saveResult.reason === 'rpc_error' && saveResult.uncertain === true && admittedLeaseId && stillOurs()) {
+                            logger.warn('[controller] admitted take placeholder unconfirmed; retaining same-take save context');
+                            return;
+                        }
                         throw new Error(saveResult.reason === 'lease_not_held' ? LEASE_NOT_HELD_MESSAGE : 'Session save failed');
                     }
                     const dbSession = saveResult.session;
@@ -5397,7 +5429,7 @@ export class SpeechRuntimeController {
                         if (negMode === 'private') {
                             try {
                                 const bind = await getSupabaseClient().functions.invoke('attest-session-engine', {
-                                    body: { op: 'bind', sessionId: dbSession.id, recordingKey: recordingId },
+                                    body: { op: 'bind', sessionId: dbSession.id, recordingKey: saveIdentity },
                                 });
                                 if (bind?.error) logger.warn({ err: bind.error, sessionId: dbSession.id }, '[controller] attribution intent bind failed — session will be unattributed');
                             } catch (e) {
@@ -5993,6 +6025,11 @@ export class SpeechRuntimeController {
             // G5 (#1880): the take THIS accepted stop resolves; its outcome is recorded against it.
             const stopRecordingId = this.currentRecordingId;
             const stopOwnerId = this.capturedUserId;
+            // #2079: in the no-row Stop path, retain the same initial-save identity before any await.
+            const initialAtStop = this.pendingInitialSaveContext;
+            const stopLeaseId = initialAtStop && initialAtStop.recordingId === stopRecordingId && initialAtStop.userId === stopOwnerId
+                ? initialAtStop.admittedLeaseId ?? null : null;
+            const stopSaveIdentity = stopLeaseId ?? stopRecordingId;
             // The identity this take's save belongs to, for any Retry Save it leaves held.
             const stopAuthEpoch = authEpoch();
             const stopSnapshotStore = useSessionStore.getState();
@@ -6192,10 +6229,18 @@ export class SpeechRuntimeController {
 
                     // G5: a take below the minimum still gets its row here when it has none, so the lease's save
                     // obligation is settled when the row is marked failed below (as for the no-speech discard).
+                    let missingRowRetry = false;
                     if (result && !sessionId) {
                         const supabase = getSupabaseClient();
-                        const { data: { session } } = await supabase.auth.getSession();
+                        const { data: { session } } = await supabase.auth.getSession()
+                            .catch(error => { if (!stopLeaseId) throw error; return { data: { session: null } }; });
                         const userId = session?.user?.id || this.capturedUserId;
+                        // No session due to an offline refresh is not a new owner. A changed owner/epoch is.
+                        // Never issue an unauthenticated create: retain the original completion for retry instead.
+                        if (stopLeaseId && ((session?.user?.id && session.user.id !== stopOwnerId)
+                            || currentOwnerId() !== stopOwnerId || authEpoch() !== stopAuthEpoch)) {
+                            throw new Error('Original recording owner no longer signed in');
+                        }
 
                         if (userId) {
                             const mode = service.getMode() || stopEntryMode || 'unknown';
@@ -6216,36 +6261,52 @@ export class SpeechRuntimeController {
                                 transcript: fallbackTranscript,
                                 total_words: 0,
                                 engine: mode,
+                                ...(stopLeaseId ? { lease_id: stopLeaseId } : {}),
                                 ...stopProductMarker,
                             };
                             // #2087: the take's recording identity, as the placeholder save and the save-only Retry Save
                             // send it. Without it a repeated create (a resent request, or a Retry Save after the answer was
                             // lost) found nothing to replay and saved and counted the same take a second time.
-                            const saveResult = await saveSession(
+                            const saveResult: SaveSessionResult = !session && stopLeaseId
+                                ? { status: 'failed', reason: 'rpc_error', uncertain: true }
+                                : await saveSession(
                                 fallbackSessionData,
                                 { id: userId } as UserProfile,
                                 mode,
-                                stopRecordingId ?? undefined,
+                                stopSaveIdentity ?? undefined,
                                 metadata
                             );
 
-                            if (saveResult.status === 'usage_exceeded') {
-                                noteAccessRefused(userId, saveResult.error ?? 'usage_exceeded');
-                                throw new Error(`Usage limit exceeded${saveResult.error ? `: ${saveResult.error}` : ''}`);
+                            if (saveResult.status !== 'saved') {
+                                if (saveResult.status === 'usage_exceeded') {
+                                    noteAccessRefused(userId, saveResult.error ?? 'usage_exceeded');
+                                }
+                                // Only an owned, already-admitted take can retain a missing-row retry.
+                                // Do not infer admission from the current lease or an expired account.
+                                // Unlike Start, Stop already finalized the take; retain it after any RPC
+                                // error. Retry still must obtain the server's separate same-take permission.
+                                const mayRecover = initialAtStop && stopLeaseId && userId === stopOwnerId
+                                    && currentOwnerId() === stopOwnerId && authEpoch() === stopAuthEpoch
+                                    && this.stopStillOwnsSharedState(stopAuthority, token)
+                                    && (saveResult.status === 'failed' && (saveResult.reason === 'lease_not_held'
+                                        || saveResult.reason === 'rpc_error')
+                                        || saveResult.status === 'usage_exceeded' && saveResult.error === 'trial_expired');
+                                if (!mayRecover) {
+                                    if (saveResult.status === 'usage_exceeded') throw new Error(`Usage limit exceeded${saveResult.error ? `: ${saveResult.error}` : ''}`);
+                                    throw new Error(saveResult.reason === 'lease_not_held' ? LEASE_NOT_HELD_MESSAGE : 'Session save failed');
+                                }
+                                missingRowRetry = true;
+                            } else {
+                                sessionId = saveResult.session.id;
+                                // #1258: the late row still began at the original recording start.
+                                if (startTime) this.rememberTakeStart(sessionId, new Date(startTime).toISOString());
+                                this.publishIfStopOwner(stopAuthority, token, 'late_session_id', () => {
+                                    this.sessionId = sessionId;
+                                    this.applyPrivateTelemetryContext();
+                                });
+                                service.setSessionId?.(sessionId);
+                                logger.warn({ sessionId, mode }, '[DEBUG-STOP] Recovered missing sessionId with late session create');
                             }
-                            if (saveResult.status === 'failed') {
-                                throw new Error(saveResult.reason === 'lease_not_held' ? LEASE_NOT_HELD_MESSAGE : 'Session save failed');
-                            }
-                            sessionId = saveResult.session.id;
-                            // #1258 (Codex P1 r4273828969): a take saved only at Stop still began at its recording start.
-                            if (startTime) this.rememberTakeStart(sessionId, new Date(startTime).toISOString());
-                            // A's late session-create must not become B's controller session.
-                            this.publishIfStopOwner(stopAuthority, token, 'late_session_id', () => {
-                                this.sessionId = sessionId;
-                                this.applyPrivateTelemetryContext();
-                            });
-                            service.setSessionId?.(sessionId);
-                            logger.warn({ sessionId, mode }, '[DEBUG-STOP] Recovered missing sessionId with late session create');
                         }
                     }
 
@@ -6257,7 +6318,7 @@ export class SpeechRuntimeController {
                         reasonIfNot: !result ? 'missing_stop_result' : !sessionId ? 'missing_session_id' : null,
                     }, '[DEBUG-STOP] before result/session branch');
 
-                    if (result && sessionId) {
+                    if (result && (sessionId || missingRowRetry)) {
                         const duration = recordingDurationSeconds; // spoken recording length — excludes post-Stop finalize (see recordingStoppedAt above)
                         this.syncTranscriptLifecycleFromStore();
                         const store = useSessionStore.getState();
@@ -6431,6 +6492,7 @@ export class SpeechRuntimeController {
                         const takeBelowMinimum = belowMinimumDuration
                             || (stopRecordingId !== null && this.shortStopVerdictRecordingId === stopRecordingId);
                         if (meaningfulWordCount === 0 || takeBelowMinimum) {
+                            if (!sessionId) throw new Error('No completed recording to recover');
                             logger.warn({
                                 sessionId,
                                 transcriptLength: finalTranscript.length,
@@ -6623,7 +6685,8 @@ export class SpeechRuntimeController {
                             if (this.stopStillOwnsSharedState(stopAuthority, token)) markCompletionStage('final_transcript');
 
                             const supabase = getSupabaseClient();
-                            const { data: { session } } = await supabase.auth.getSession();
+                            const { data: { session } } = await supabase.auth.getSession()
+                                .catch(error => { if (!missingRowRetry) throw error; return { data: { session: null } }; });
                             const userId = session?.user?.id;
 
                             logger.info({
@@ -6678,7 +6741,7 @@ export class SpeechRuntimeController {
                             });
 
                             // CONTENT-FREE recovery draft: exact final metrics + the next action, NO transcript.
-                            saveSessionRecoveryDraft({
+                            if (sessionId) saveSessionRecoveryDraft({
                                 sessionId,
                                 userId,
                                 recoveryState: 'finalized_pending_save',
@@ -6752,6 +6815,35 @@ export class SpeechRuntimeController {
                                 clarity_score: clarityScore,
                                 next_action_signal: finalNextAction,
                             };
+                            // #2079: the clean Stop has selected the exact final transcript and metrics.
+                            // With no row, retain this completion in memory only; the normal Retry Save
+                            // path creates and completes precisely this admitted take. Never publish saved.
+                            if (!sessionId) {
+                                if (!missingRowRetry || !initialAtStop || !stopLeaseId || !savedTake
+                                    || this.pendingFullSaveRetry || currentOwnerId() !== stopOwnerId
+                                    || authEpoch() !== stopAuthEpoch || !this.stopStillOwnsSharedState(stopAuthority, token)) {
+                                    throw new Error('Session save failed');
+                                }
+                                this.pendingFullSaveRetry = {
+                                    sessionId: null,
+                                    initialSave: initialAtStop,
+                                    authEpoch: stopAuthEpoch,
+                                    completeArgs,
+                                    savedTake,
+                                    // Offline auth can be temporarily absent; the original owner and epoch above
+                                    // still bind this take, and retry rechecks authenticated identity before saving.
+                                    localReview: options?.onLocalTranscriptReview && stopRecordingId && stopOwnerId
+                                        && (userId == null || userId === stopOwnerId)
+                                        ? { recordingId: stopRecordingId, ownerId: stopOwnerId, receive: options.onLocalTranscriptReview }
+                                        : undefined,
+                                    attributionEvidence: attestationEvidence,
+                                    subject: takeSubject,
+                                    progressContext,
+                                    progressMetrics: { payload: richMetricsPayload, persisted: false },
+                                };
+                                this.publishLockState();
+                                throw new SaveConfirmationUncertainError(true);
+                            }
                             // Return during save (Sam, Dec 21): while a LEFT take's completion awaits its answer, Start waits
                             // for it (leftTakeSaveOutstanding). Published on both edges so the page shows and clears the notice.
                             const awaitingFor = stopRecordingId ?? null;
@@ -7348,7 +7440,7 @@ export class SpeechRuntimeController {
                     useSessionStore.getState().setSTTStatus({
                         type: 'warning',
                         message: 'We couldn’t confirm your session was saved.',
-                        detail: this.holdsRecoverableSave(this.sessionId)
+                        detail: (this.holdsRecoverableSave(this.sessionId) || this.pendingResolutionKind() === 'initial_save')
                             ? 'Use Retry Save to confirm this recording.'
                             : undefined,
                     });

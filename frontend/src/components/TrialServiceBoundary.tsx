@@ -58,6 +58,9 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
         recheckFrom: number | null; recheckError: number | null; requested: boolean;
     } | null>(null);
     const completedSessionId = useSessionStore(s => s.completedSessionId);
+    const pendingSave = useSessionStore(s => s.pendingResolutionKind);
+    const retryTrial = useRef<string | null>(null);
+    const [retryStatus, setRetryStatus] = useState<{ key: string; state: 'busy' | 'failed' } | null>(null);
     const [continuedPastNotice, setContinuedPastNotice] = useState<string | null>(null);
     // A take is live from RECORDING through STOPPING, so its stop and save outcome stays visible on the page.
     const takeLive = useSessionStore(s => s.runtimeState === 'RECORDING' || s.runtimeState === 'STOPPING');
@@ -123,6 +126,7 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
         takeHeldPastRefusal.current = false;
         heldTake.current = null;
         finishingTrial.current = null;
+        retryTrial.current = null;
     }
     if (freshPermit) confirmedFor.current = userId;
     const confirmed = confirmedFor.current !== null && confirmedFor.current === userId;
@@ -141,10 +145,14 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
     if (!takeLive && recentlySavedTrial) {
         const newlySaved = completedSessionId !== recentlySavedTrial.previousSessionId
             && savedTakeAttempt(completedSessionId) === recentlySavedTrial.attemptId;
-        if (!newlySaved || (!refused && recentlySavedTrial.recheckFrom !== null
+        const trialKey = `${recentlySavedTrial.ownerId}:${recentlySavedTrial.attemptId}`;
+        if (pendingSave === 'initial_save') retryTrial.current = trialKey;
+        const ownedInitialRetry = retryTrial.current === trialKey
+            && (pendingSave === 'initial_save' || pendingSave === 'full_save');
+        if ((!newlySaved && !ownedInitialRetry) || (newlySaved && !refused && recentlySavedTrial.recheckFrom !== null
             && (access.dataUpdatedAt !== recentlySavedTrial.recheckFrom || errorUpdatedAt !== recentlySavedTrial.recheckError))) {
             finishingTrial.current = recentlySavedTrial = null;
-        } else if (!refused && recentlySavedTrial.recheckFrom === null) {
+        } else if (newlySaved && !refused && recentlySavedTrial.recheckFrom === null) {
             recentlySavedTrial.recheckFrom = access.dataUpdatedAt;
             recentlySavedTrial.recheckError = errorUpdatedAt;
         }
@@ -169,6 +177,11 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
         const attemptId = held.attemptId;
         return <CoachingSubscriptionNotice onContinue={() => setContinuedPastNotice(attemptId)} />;
     }
+    const retryKey = recentlySavedTrial ? `${recentlySavedTrial.ownerId}:${recentlySavedTrial.attemptId}` : null;
+    const retryAllowed = expired && allowTakeToFinish && recentlySavedTrial?.ownerId === userId
+        && retryKey !== null && retryTrial.current === retryKey
+        && (pendingSave === 'initial_save' || pendingSave === 'full_save') && !heldTakeSaved;
+    const retryBusy = retryStatus?.key === retryKey && retryStatus?.state === 'busy';
     const checking = access.isPending || access.isFetching;
     if (!refused && checking) {
         return <AccessChecking />;
@@ -187,6 +200,25 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
                 <p className="mt-4" role="status" data-testid="trial-take-not-saved">
                     {expired ? 'The recording in progress when your free trial ended was not saved.' : 'The recording in progress was not saved.'}
                 </p>
+            )}
+            {retryAllowed && recentlySavedTrial && retryKey && (
+                <div className="mt-4">
+                    <p>Your recording finished. You can retry saving this recording without starting another session. Keep this page open.</p>
+                    <Button disabled={retryBusy} onClick={() => { void (async () => {
+                        const { ownerId, attemptId } = recentlySavedTrial;
+                        setRetryStatus({ key: retryKey, state: 'busy' });
+                        try {
+                            const { speechRuntimeController } = await import('@/services/SpeechRuntimeController');
+                            const saved = await speechRuntimeController.retryExpiredTrialInitialSave(ownerId, attemptId);
+                            setRetryStatus(saved ? null : { key: retryKey, state: 'failed' });
+                        } catch {
+                            setRetryStatus({ key: retryKey, state: 'failed' });
+                        }
+                    })(); }}>{retryBusy ? 'Saving…' : 'Retry Save'}</Button>
+                    {retryStatus?.key === retryKey && retryStatus.state === 'failed' && (
+                        <p role="status">Save not confirmed. Please retry.</p>
+                    )}
+                </div>
             )}
             {expired && !arePaymentsEnabled() && (
                 <p className="mt-4">Paid continuation is not open yet. Your account will remain inactive; no payment can be taken here.</p>

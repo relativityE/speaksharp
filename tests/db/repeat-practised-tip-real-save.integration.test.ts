@@ -73,6 +73,8 @@ const AFTER_D2 = [
     // Deletion admission: replaces the two pending-request entry points and adds one private helper; nothing in sessions, the
     // save or retention.
     '20261223020000_account_closure_admission_requires_live_completion.sql',
+    // Retry Save preserves the original admitted take; exercise the D2 behavior with that exact successor installed.
+    '20261224154000_trial_retry_save_same_admission_2079.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

@@ -4,6 +4,7 @@ import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import { getSessionHistory, getSessionById, saveSession, deleteSession, deleteUnsavedSession, exportData, completeSession, TRANSCRIPT_OUTCOMES, resolveTranscriptView } from '../storage';
 import { getSupabaseClient } from '../supabaseClient';
 import logger from '../logger';
+import * as recordingLease from '@/services/recordingLease';
 import { UserProfile } from '@/types/user';
 import { grantPracticePrivacy } from '../../../tests/test-utils/practicePrivacy';
 
@@ -159,6 +160,17 @@ describe('storage.ts', () => {
             expect(result).toEqual({ status: 'saved', session: mockNewSession });
         });
 
+        it('#2079: save-only retries carry only their frozen admission, not the current lease', async () => {
+            const original = 'cd156773-b5da-4f59-8c91-2ed2b5dc4af8';
+            const newer = '5ecb2baa-3b77-4230-b55d-14da64ae6f91';
+            vi.spyOn(recordingLease, 'currentTakeLeaseId').mockReturnValue(newer);
+            mockSupabase.rpc.mockResolvedValue({ data: { new_session: { id: 'old' }, usage_exceeded: false }, error: null });
+            await saveSession({ ...mockSessionData, save_only: true, lease_id: original } as Parameters<typeof saveSession>[0], mockProfile, 'private', original);
+            expect(mockSupabase.rpc).toHaveBeenLastCalledWith('create_session_and_update_usage', expect.objectContaining({ p_session_data: expect.objectContaining({ save_only: true, lease_id: original }), p_idempotency_key: original }));
+            await saveSession({ ...mockSessionData, save_only: true }, mockProfile, 'private', 'old-client-recording');
+            expect(mockSupabase.rpc.mock.calls[mockSupabase.rpc.mock.calls.length - 1]?.[1].p_session_data).not.toHaveProperty('lease_id');
+        });
+
         it('should pass correct engine_type to RPC', async () => {
             mockSupabase.rpc.mockResolvedValue({ data: { new_session: {}, usage_exceeded: false }, error: null });
 
@@ -219,6 +231,15 @@ describe('storage.ts', () => {
 
             expect(result).toEqual({ status: 'failed', reason: 'rpc_error' });
             expect(logger.error).toHaveBeenCalledWith({ error: mockError }, 'Error during atomic session save and usage update:');
+        });
+
+        it('#2079 distinguishes no-response transport failure from a definite RPC refusal', async () => {
+            mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'TypeError: Failed to fetch' }, status: 0 });
+            expect(await saveSession(mockSessionData, mockProfile)).toMatchObject({ status: 'failed', reason: 'rpc_error', uncertain: true });
+            mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'app_instance_not_admitted' }, status: 400 });
+            expect(await saveSession(mockSessionData, mockProfile)).toEqual({ status: 'failed', reason: 'rpc_error', rpcCode: 'P0001' });
+            mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'server returned error' }, status: 500 });
+            expect(await saveSession(mockSessionData, mockProfile)).toEqual({ status: 'failed', reason: 'rpc_error' });
         });
 
         it('distinguishes usage denial and a malformed success envelope', async () => {

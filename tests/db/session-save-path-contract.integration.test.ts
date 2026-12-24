@@ -814,7 +814,7 @@ describe('failures reach the caller and leave no partial completion', () => {
     vi.mocked(logger.error).mockClear();
     const result = await withFault(db, 'INSERT', '', () => saveSession({ user_id: user, title: 't', duration: 0, product: 'open_mic' } as never,
       PROFILE, 'private', undefined, { engineVersion: 'v2', modelName: 'base', deviceType: 'desktop' }));
-    expect(result).toEqual({ status: 'failed', reason: 'rpc_error' });
+    expect(result).toEqual({ status: 'failed', reason: 'rpc_error', rpcCode: 'SP846' });
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).toContain(FAULT_CODE);
     expect((await db.query('SELECT 1 FROM public.sessions WHERE user_id = $1', [user])).rows).toHaveLength(0);
   });

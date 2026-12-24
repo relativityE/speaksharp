@@ -138,7 +138,8 @@ const currentRepositoryPhysical = readdirSync(join(root, 'backend/supabase/migra
 // Preserve historical fixture counts exactly. The separate current-inventory test verifies the new unrelated grant
 // against every applicable profile, including an altered-byte refusal.
 const GOAL_SYNC=Object.freeze({name:'20261224025117_goal_sync_weekly_column_grant_29.sql',version:'20261224025117',sha256:'d26ec1a88663819b563188a098ce0d3b1ac5e5124f492357bf2acd1a7a90b290'});
-const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name);
+const TRIAL_RETRY_SAVE=Object.freeze({name:'20261224154000_trial_retry_save_same_admission_2079.sql',version:'20261224154000',sha256:'600eed6af17c8336860079a987c13de43f92c61b8cc39e6b4dc62682d0f1d725'});
+const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name);
 const START_ABANDONMENT=Object.freeze({name:'20261112133000_recording_start_abandonment_1643.sql',
   version:'20261112133000',sha256:'37bbfd561ef825cae92fa6787adc87f786a97a6c219fc1941572a6dd714e158e'});
 // #1829's refund follow-up table: outside the account-closure chain, pinned here independently of the planner.
@@ -1059,5 +1060,22 @@ test('weekly-only goal grant is pinned inventory, not historical closure replay 
     assert.equal(after.repositoryMigrations,before.repositoryMigrations+1,profile);
     assert.deepEqual(after.withheld,[...before.withheld,{...GOAL_SYNC,status:'NOT REPLAYED'}],profile);
     assert.throws(()=>buildMainU1ReplayPlan([...original,{...GOAL_SYNC,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
+  }
+});
+
+// The new Retry Save migration is tested on the current full chain, never as authority for a historical replay.
+test('trial Retry Save is pinned inventory and cannot enter any historical replay',()=>{
+  assert.deepEqual(currentRepositoryPhysical.find(row=>row.name===TRIAL_RETRY_SAVE.name),TRIAL_RETRY_SAVE);
+  const early=new Map([['main-120',main],['main-u1-121',receiving],['main-analytics-u1-122',analyticsReceiving],
+    ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);
+  for(const profile of MAIN_PROFILES) {
+    const original=early.get(profile) ?? repositoryPhysical;
+    const before=buildMainU1ReplayPlan([...original,GOAL_SYNC],profile);
+    const after=buildMainU1ReplayPlan([...original,GOAL_SYNC,TRIAL_RETRY_SAVE],profile);
+    assert.deepEqual(after.stages,before.stages,profile);
+    assert.deepEqual(after.replayFiles,before.replayFiles,profile);
+    assert.equal(after.repositoryMigrations,before.repositoryMigrations+1,profile);
+    assert.deepEqual(after.withheld,[...before.withheld,{...TRIAL_RETRY_SAVE,status:'NOT REPLAYED'}],profile);
+    assert.throws(()=>buildMainU1ReplayPlan([...original,GOAL_SYNC,{...TRIAL_RETRY_SAVE,sha256:'0'.repeat(64)}],profile),/withheld migration digest changed/);
   }
 });
