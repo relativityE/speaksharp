@@ -8,7 +8,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
 import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
-  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION } from './exactMigrationGate.mjs';
+  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -618,6 +618,8 @@ const OBSERVER_SUCCESSORS = [
     'function:public.begin_account_closure_pending(uuid, text, boolean, text)': '528b26b23d6816176d8e5f0ba36eba4e',
     'function:public._account_closure_admission_v1(uuid, text)': '92cb1bd24839a33a4ae1469d68e450ea',
   }],
+  // #29 changes only column ACLs on user_goals, outside the T2 inventory; its exact postflight proves those ACLs.
+  [GOAL_SYNC_MIGRATION, {}],
 ];
 
 export function t2ReleaseContract(root, installed, options = {}) {
@@ -653,12 +655,20 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedSuccessors = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
+  // The separately approved goal grant may install before deletion admission. Admit only that exact terminal row
+  // on the already admitted never-billed predecessor, not a general hole in the successor chain. The full original
+  // ledger is still compared in the snapshot, and the goal source pin is still checked below.
+  const goalBeforeAdmission = observedSuccessors.at(-1) === GOAL_SYNC_MIGRATION.version
+    && !observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version);
+  const admittedSuccessors = goalBeforeAdmission
+    ? OBSERVER_SUCCESSORS.filter(([migration]) => migration !== DELETION_ADMISSION_MIGRATION)
+    : OBSERVER_SUCCESSORS;
   if (canaryReadinessObserver && (observerIndex === 0
     || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
-    || observedSuccessors.some((version, index) => OBSERVER_SUCCESSORS[index]?.[0].version !== version))) {
+    || observedSuccessors.some((version, index) => admittedSuccessors[index]?.[0].version !== version))) {
     throw new Error(observerMessage);
   }
-  const successors = OBSERVER_SUCCESSORS.slice(0, observedSuccessors.length);
+  const successors = admittedSuccessors.slice(0, observedSuccessors.length);
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
   if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)
