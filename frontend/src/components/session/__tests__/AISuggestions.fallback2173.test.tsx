@@ -11,6 +11,7 @@ import React from 'react';
 import { cleanup, render, screen, waitFor } from '../../../../tests/support/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AISuggestions from '../AISuggestions';
+import { POINTS_NOT_CREDITED } from '@/services/review/focusMeaningReview';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { analyticsBuffer } from '@/services/AnalyticsBuffer';
 import { projectEventProps } from '@/services/telemetryAllowlist';
@@ -65,8 +66,9 @@ describe('R9 #2173: a Gemini failure answered from Claude on the same request', 
     it('the Claude answer renders for the take that asked, from ONE request, and its receipt records the move', async () => {
         invoke.mockResolvedValueOnce(answered(diagnostics(MOVED)));
         render(card('take-a'));
-        expect(await screen.findByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
-        expect(screen.getByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
+        // No finished meaning check here, so the review renders without the coach's sentence about the points (#16).
+        expect(await screen.findByText(POINTS_NOT_CREDITED)).toBeInTheDocument();
+        expect(screen.queryByText(CLAUDE_PAIR.what_worked)).not.toBeInTheDocument();
         expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'complete');
         expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-retry-scheduled', 'false');
         expect(screen.queryByTestId('ai-suggestions-retry')).not.toBeInTheDocument();
@@ -82,12 +84,12 @@ describe('R9 #2173: a Gemini failure answered from Claude on the same request', 
     it('reopening that take shows the same saved answer as a replay: no move, nothing credited as a fallback', async () => {
         invoke.mockResolvedValueOnce(answered(diagnostics(MOVED)));
         const first = render(card('take-a'));
-        expect(await screen.findByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
+        expect(await screen.findByText(POINTS_NOT_CREDITED)).toBeInTheDocument();
         first.unmount();
         events.length = 0;
         invoke.mockResolvedValueOnce(answered(diagnostics({ source: 'cache', provider_attempts: 0, provider_status: null })));
         render(card('take-a'));
-        expect(await screen.findByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
+        expect(await screen.findByText(POINTS_NOT_CREDITED)).toBeInTheDocument();
         expect((invoke.mock.calls[1][1] as { body: { sessionId: string } }).body.sessionId).toBe('take-a');
         const [terminal] = terminalDiagnostics();
         expect(terminal).toMatchObject({ outcome: 'success', source: 'cache', provider: 'anthropic_claude', observed_model: SONNET });

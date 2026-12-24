@@ -24,6 +24,7 @@ import { test, expect } from './fixtures';
 import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, simulateTranscription, startRecording, stopRecording } from './helpers';
 import { TEST_IDS } from '../constants';
 import { expectShownNextStep, nextStepLocator, persistedSessionId } from './helpers/shownNextStep';
+import { POINTS_NOT_CREDITED } from '../../frontend/src/services/review/focusMeaningReview';
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -572,6 +573,8 @@ async function gammaCase(page: Page, product: Product, state: GammaState) {
     const isolation = isolateFromExternalNetwork(page);
     const answers: Answer[] = state === 'terminal' ? [{ status: 429 }] : state === 'pending' ? ['held-pair'] : ['pair'];
     const pair = product === 'open_mic' ? (state === 'partial' ? PAIR : MAX_PAIR) : (state === 'partial' ? { ...PAIR, version: 'gemini_coaching_focus_v1' } : MAX_FOCUS_PAIR);
+    // This build has no meaning check, so a Focus take's "What went well" credits no point, whatever the coach wrote.
+    const shownWell = product === 'open_mic' ? pair.what_worked : POINTS_NOT_CREDITED;
     const requests = product === 'open_mic'
         ? await recordSavedTake(page, answers, pair)
         : await focusSavedTake(page, answers, pair);
@@ -580,7 +583,7 @@ async function gammaCase(page: Page, product: Product, state: GammaState) {
     // Sam 6240941568: what is measured must be the INTENDED content — the exact coaching (maximum length for `full`), the
     // truthful message, and the saved fixture evidence — or a shortened or wrong paragraph could flatter the layout.
     if (lifecycle === 'complete') {
-        await expect(page.getByTestId('review-what-went-well'), 'the exact saved "What went well" rendered').toHaveText(pair.what_worked, { timeout: 10_000 });
+        await expect(page.getByTestId('review-what-went-well'), 'the exact "What went well" this take allows rendered').toHaveText(shownWell, { timeout: 10_000 });
         await expectShownNextStep(page, page, pair.what_to_try_next, await persistedSessionId(page), 'the exact saved prescription rendered');
         const evidence = page.getByTestId('review-evidence');
         await expect(evidence, 'the saved "From this session" evidence rendered').toBeVisible({ timeout: 15_000 });
@@ -603,7 +606,7 @@ async function gammaCase(page: Page, product: Product, state: GammaState) {
                     results.push(result);
                     await expect(page.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', lifecycle);
                     if (lifecycle === 'complete') {
-                        await expect(page.getByTestId('review-what-went-well')).toHaveText(pair.what_worked);
+                        await expect(page.getByTestId('review-what-went-well')).toHaveText(shownWell);
                         await expectShownNextStep(page, page, pair.what_to_try_next, await persistedSessionId(page), `${vp.name}: the prescription`);
                     }
                     expect.soft(await requests(), `${vp.name}: resizing reuses the saved review without another request`).toBe(1);

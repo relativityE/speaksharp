@@ -99,7 +99,7 @@ type PrivateController = {
     state: string;
     service: unknown;
     sessionId: string | null;
-    startRecording: (policy: unknown, words: string[]) => Promise<unknown>;
+    startRecording: (policy: unknown, words: string[], resumed?: boolean, settlement?: undefined, practiceCue?: string) => Promise<unknown>;
 };
 
 const priv = () => SpeechRuntimeController.getInstance() as unknown as PrivateController;
@@ -233,13 +233,15 @@ describe('#1422 — a new take clears the previous take\'s completed-session ide
 
     describe('item 7: the practice cue follows the recording Practice again asked for', () => {
         const BRIEF = { projectId: 'proj', briefId: 'brief', points: ['Costs fell', 'Hiring plan'], topic: 'Costs', paceGuideSecPerPoint: 60 };
-        const pressPracticeAgain = () => {
+        const pressPracticeAgain = (): string => {
             setCurrentLogin('owner-1', 1);
             publishLocalMeaning({ startedAtGeneration: localMeaningGeneration(), sessionId: 'session-A', ownerId: 'owner-1', epoch: authEpoch(),
                 judged: 'We cut costs.', engine: 'nli', fallbackReason: undefined,
                 points: BRIEF.points.map((label, i) => ({ id: `p${i}`, label, status: i === 0 ? 'covered' : 'missing' })) });
             useSessionStore.getState().setActiveObjectiveBrief(BRIEF as never);
-            expect(armPracticeCue(localMeaningSnapshot(), BRIEF)).toBe(true);
+            const token = armPracticeCue(localMeaningSnapshot(), BRIEF);
+            if (token === null) throw new Error('the press armed no cue');
+            return token;
         };
         afterEach(() => { clearPracticeCue(); clearLocalMeaning(); setCurrentLogin(null, null); });
 
@@ -247,25 +249,34 @@ describe('#1422 — a new take clears the previous take\'s completed-session ide
             const c = newController();
             c.state = 'READY';
             c.service = recordingService() as never;
-            pressPracticeAgain();
-            await c.startRecording(POLICY as never, []);
+            const press = pressPracticeAgain();
+            await c.startRecording(POLICY as never, [], false, undefined, press);
             expect(c.acceptedAttempt).not.toBeNull();
             expect(practiceCueSnapshot()).toMatchObject({ instruction: 'Make this point next run: “Hiring plan”.', source: { sessionId: 'session-A' } });
             expect(practiceCueSnapshot()?.recordingId).toEqual(expect.any(String));
             expect(localMeaningSnapshot()).toBeNull();
         });
-        it('NC: a refused start never takes it', async () => {
+        it('NC: an unrelated start for the same person and points, accepted first, ends it instead of taking it', async () => {
+            const c = newController();
+            c.state = 'READY';
+            c.service = recordingService() as never;
             pressPracticeAgain();
-            await priv().startRecording(POLICY as never, []).catch(() => { /* the refusal IS the subject */ });
+            await c.startRecording(POLICY as never, []);
+            expect(c.acceptedAttempt).not.toBeNull();
+            expect(practiceCueSnapshot()).toBeNull();
+        });
+        it('NC: a refused start never takes it', async () => {
+            const press = pressPracticeAgain();
+            await priv().startRecording(POLICY as never, [], false, undefined, press).catch(() => { /* the refusal IS the subject */ });
             expect(practiceCueSnapshot()?.recordingId ?? null).toBeNull();
         });
         it('NC: an accepted Open Mic recording ends it', async () => {
             const c = newController();
             c.state = 'READY';
             c.service = recordingService() as never;
-            pressPracticeAgain();
+            const press = pressPracticeAgain();
             useSessionStore.getState().setActiveObjectiveBrief(null);
-            await c.startRecording(POLICY as never, []);
+            await c.startRecording(POLICY as never, [], false, undefined, press);
             expect(c.acceptedAttempt).not.toBeNull();
             expect(practiceCueSnapshot()).toBeNull();
         });

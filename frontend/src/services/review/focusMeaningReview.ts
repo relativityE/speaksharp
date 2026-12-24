@@ -21,7 +21,8 @@ export interface FocusMeaningReview {
     evidence: string[];
     /** "What went well", from the same statuses. */
     strength: string;
-    missedLabels: string[];
+    /** Every point was fully made. */
+    allMade: boolean;
 }
 
 const quote = (labels: readonly string[]): string => {
@@ -44,24 +45,21 @@ export function focusMeaningReview(evaluation: Pick<LocalMeaningEvaluation, 'poi
         }))),
         evidence: [`${LOCAL_MEANING_LABEL}.`],
         strength,
-        missedLabels: points.filter((p) => p.status === 'missing').map((p) => p.label),
+        allMade: made.length === points.length,
     };
 }
 
-const contentWords = (text: string): string[] => (text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).map((w) => w.slice(0, 5));
+/** "What went well" when no finished meaning check stands behind this take's points (keywords only, or a reopened take). */
+export const POINTS_NOT_CREDITED = 'You finished the take. Its points weren’t confirmed by meaning, so none are credited here.';
 
 /**
- * "What went well" for a take whose points were checked by meaning. The coach's sentence is kept only when it cannot be
- * crediting a point this check did not find: it shares no content word with a missed point and says nothing about the points
- * as a set. Otherwise the sentence comes from the results themselves, with no AI label. It errs towards the results.
+ * "What went well" on a Focus take. The coach's sentence can credit a point in any words, and no word rule can tell which, so
+ * it is shown only when the meaning check found every point fully made. Otherwise the sentence comes from the results, or, with
+ * no results, credits nothing. Neither carries the AI label. The coach's own answer stays as saved; only the display changes.
  */
-export function strengthFor(review: FocusMeaningReview, coachSentence: string): { text: string; source: 'ai' | undefined } {
-    if (review.missedLabels.length === 0) return { text: coachSentence, source: 'ai' };
-    const said = new Set(contentWords(coachSentence));
-    const aboutTheSet = /\b(points?|all|every(?:thing)?|each|both|topics?|goals?)\b/i.test(coachSentence);
-    const namesMissed = review.missedLabels.some((label) => contentWords(label).some((word) => said.has(word))
-        || contentWords(label).length === 0);
-    return aboutTheSet || namesMissed ? { text: review.strength, source: undefined } : { text: coachSentence, source: 'ai' };
+export function strengthFor(review: FocusMeaningReview | null, coachSentence: string): { text: string; source: 'ai' | undefined } {
+    if (review?.allMade) return { text: coachSentence, source: 'ai' };
+    return { text: review?.strength ?? POINTS_NOT_CREDITED, source: undefined };
 }
 
 /** Why a Focus take shows no next step; null when the reason isn't known, and the ordinary line stands. */

@@ -27,7 +27,12 @@ export interface LocalMeaningEvaluation {
 
 const STATUSES: ReadonlySet<string> = new Set(['covered', 'partial', 'missing']);
 
+/** This tab finished this take, for this person and login, with these points. Says nothing about which points were made. */
+export interface TakeWitness { readonly sessionId: string; readonly ownerId: string; readonly epoch: number; readonly pointsKey: string }
+const pointsKeyOf = (points: readonly { id: string; label: string }[]): string => JSON.stringify(points.map(({ id, label }) => [id, label]));
+
 let current: LocalMeaningEvaluation | null = null;
+let witness: TakeWitness | null = null;
 let generation = 0;
 const listeners = new Set<() => void>();
 const notify = (): void => { listeners.forEach((listener) => listener()); };
@@ -56,10 +61,34 @@ export function localMeaningGeneration(): number { return generation; }
 
 export function clearLocalMeaning(): void {
     generation += 1;
-    if (current === null) return;
+    if (current === null && witness === null) return;
     current = null;
+    witness = null;
     notify();
 }
+
+/**
+ * The take whose results this tab just finished, whatever decided them. Only this lets a late re-check run: a reopened,
+ * recovered or reloaded take has none, however well its saved row matches. Cleared with the result.
+ */
+export function witnessFinishedTake(input: {
+    startedAtGeneration: number; sessionId: string; ownerId: string | null; epoch: number; points: readonly { id: string; label: string }[];
+}): boolean {
+    if (input.startedAtGeneration !== generation || !input.sessionId || input.ownerId === null || input.ownerId !== currentOwnerId()
+        || input.epoch !== authEpoch() || input.points.length === 0) return false;
+    witness = Object.freeze({ sessionId: input.sessionId, ownerId: input.ownerId, epoch: input.epoch, pointsKey: pointsKeyOf(input.points) });
+    notify();
+    return true;
+}
+
+export function isWitnessedTake(taken: TakeWitness | null, view: {
+    sessionId: string | null; ownerId: string | null; points: readonly { id: string; label: string }[] | null;
+}): boolean {
+    return taken !== null && view.points !== null && taken.sessionId === view.sessionId && taken.ownerId === view.ownerId
+        && taken.ownerId === currentOwnerId() && taken.epoch === authEpoch() && taken.pointsKey === pointsKeyOf(view.points);
+}
+
+export function takeWitnessSnapshot(): TakeWitness | null { return witness; }
 
 export function publishLocalMeaning(input: {
     startedAtGeneration: number;

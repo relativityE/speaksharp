@@ -88,11 +88,13 @@ export function expectedLiveFocusNext(points: readonly LiveFocusPoint[] | null |
     const review = liveFocusReview(points);
     return review ? review.action ?? 'all_points_found' : 'unread';
 }
-/** "What went well" beside it: the coach's saved sentence, unless it could credit a point the check missed. Null = unread. */
+/** "What went well" beside it: the coach's saved sentence only when every point was fully made, else the results. Null = unread. */
 export function expectedLiveFocusWell(points: readonly LiveFocusPoint[] | null | undefined, savedWell: string): string | null {
     const review = liveFocusReview(points);
     return review && savedWell.trim() !== '' ? strengthFor(review, savedWell.trim()).text : null;
 }
+/** "What went well" on the same take REOPENED: nothing says what decided its points, so none is credited. Null = no saved sentence. */
+export const expectedReopenedFocusWell = (savedWell: string): string | null => savedWell.trim() !== '' ? strengthFor(null, savedWell.trim()).text : null;
 
 /** Exactly what one saved action must show: the AI's saved tip when it verifiably names the same target, else the rule's copy. */
 export function expectedShownAction(action: SavedNextAction, savedTip: string): { actionKind: string; source: 'ai' | 'app'; title: string; measure: string } {

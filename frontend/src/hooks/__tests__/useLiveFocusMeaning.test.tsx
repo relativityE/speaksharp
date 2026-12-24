@@ -38,12 +38,24 @@ afterEach(() => { resetMeaningMatcherForTests(null); });
 describe('useLiveFocusMeaning', () => {
     it('a paraphrase lights its point during the take; the point not made stays open', async () => {
         await matcher();
-        const { result, rerender } = start();
+        const { result, rerender } = start({ transcript: 'Hello everyone.' });
         await waitFor(() => expect(statuses(result)).toEqual(['missing', 'missing']));
+        await rested();
         rerender({ recording: true, points: POINTS, transcript: SAME_PRICE, elapsedSeconds: 12, detectionTexts: [] });
         await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
         expect(result.current![0]).toMatchObject({ meaningVerified: true, covered: true, quote: SAME_PRICE });
         expect(result.current![1]).toMatchObject({ meaningVerified: true, covered: false, quote: null });
+    });
+
+    // Sam's review of 3eb1fd52 (#12): the rules answer "missing" for no words without asking the model anything.
+    it.each([['no words yet', '', []], ['only spaces, on screen and in the second reading', '  ', ['  ']]])('NC: %s is not a check: nothing is asked and nothing is claimed', async (_label, transcript, detectionTexts) => {
+        await matcher();
+        const { result, rerender } = start({ transcript, detectionTexts });
+        await rested();
+        expect(questions()).toBe(0);
+        expect(result.current).toBeNull();
+        rerender({ recording: true, points: POINTS, transcript: SAME_PRICE, elapsedSeconds: 12, detectionTexts: [] });
+        await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
     });
 
     it('a covered point stays covered when the words on screen are rewritten, and is not asked about again', async () => {
@@ -112,6 +124,9 @@ describe('useLiveFocusMeaning', () => {
         rerender({ recording: false, points: POINTS, transcript: '', elapsedSeconds: 14, detectionTexts: [] });
         expect(result.current).toBeNull();
         rerender({ recording: true, points: POINTS, transcript: '', elapsedSeconds: 0, detectionTexts: [] });
+        await rested();
+        expect(result.current).toBeNull();
+        rerender({ recording: true, points: POINTS, transcript: 'Hello everyone.', elapsedSeconds: 2, detectionTexts: [] });
         await waitFor(() => expect(statuses(result)).toEqual(['missing', 'missing']));
     });
 

@@ -38,7 +38,7 @@ import { FocusPointsRail } from './FocusPointsRail';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import type { ObjectiveCoverageDetection } from '@/stores/useSessionStore';
 import { useFocusNudge } from '@/hooks/useFocusNudge';
-import { useLiveFocusMeaning } from '@/hooks/useLiveFocusMeaning';
+import { useLiveFocusMeaning, useMeaningReady } from '@/hooks/useLiveFocusMeaning';
 import { FocusDeliveryStrip } from './FocusDeliveryStrip';
 import { fillerCountClaimable, fillerEvidenceKind, type FillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { applyFinalizedCoverageAuthority, deriveFocusCoverage, latchDetectionCoverage, markCoveredTokens, mergeDetectionLatch, summarizeVerifiedFocus, type FocusCoverage, type FocusCoverageRow } from '@/utils/focusCoverage';
@@ -70,6 +70,8 @@ const WAVEFORM_SOURCE_LEVELS = 480;
 /** Meaning-based detection (on by default behind `config/focusMeaningMatcher.ts`): its own chunk, loaded only when shown. */
 /** #12: shown under the live points while keywords stand in for the meaning model. */
 const LIVE_KEYWORD_NOTE = 'Keyword-based for now: meaning-based detection isn’t ready.';
+/** The model is ready and has not judged any words yet, so no point has a result and none is keyword-based. */
+const LIVE_READY_NOTE = 'Points are checked by meaning as you speak.';
 
 const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
 
@@ -899,6 +901,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         recording: isObjective && sessionState === 'during', points: effObjectivePoints ?? [], transcript: transcriptContent,
         elapsedSeconds: elapsedTime, detectionTexts,
     });
+    const meaningReady = useMeaningReady(isObjective && sessionState === 'during');
     const liveByMeaning = sessionState === 'during' && coverage !== null && liveMeaning?.length === coverage.rows.length;
     if (liveByMeaning && coverage && liveMeaning) {
         const rows = liveMeaning;
@@ -1070,7 +1073,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         : undefined;
     const objectiveDuringSlotD = coverage
         ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="during" nextIndex={coverage.nextIndex}
-            detection={liveByMeaning ? { engine: 'nli' } : { engine: 'keyword', fallback: isFocusMeaningMatcherEnabled(), unavailableReason: LIVE_KEYWORD_NOTE }} />
+            detection={liveByMeaning ? { engine: 'nli' } : meaningReady ? { engine: 'nli', unavailableReason: LIVE_READY_NOTE } : { engine: 'keyword', fallback: isFocusMeaningMatcherEnabled(), unavailableReason: LIVE_KEYWORD_NOTE }} />
         : undefined;
     const objectiveAfterSlotD = coverage
         ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="after" onRetry={chooseRetryPoints} onNewSet={onNewSet ? chooseNewSet : undefined}

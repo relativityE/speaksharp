@@ -1,3 +1,4 @@
+import { POINTS_NOT_CREDITED } from '../../frontend/src/services/review/focusMeaningReview';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -152,9 +153,10 @@ describe('Focus Points: what the review must show right after the take, and when
   };
   it('right after the take: the missed point by name; reopened: no step', () => {
     expect(verdict(() => {})).toBe('PASS');
-    expect(verdict((v) => { v.renderedSuggestions = { ...v.renderedSuggestions, view: 'saved', next_step: { kind: 'no_measured_step' }, what_worked: v.authorityReceipt.ai_suggestions.what_worked }; })).toBe('PASS');
+    expect(verdict((v) => { v.renderedSuggestions = { ...v.renderedSuggestions, view: 'saved', next_step: { kind: 'no_measured_step' }, what_worked: POINTS_NOT_CREDITED }; })).toBe('PASS');
     const plain = 'You kept a steady pace.';
-    expect(verdict((v) => setWell(v, plain)), 'a sentence that credits no point stays the coach\'s').toBe('PASS');
+    expect(verdict((v) => setWell(v, plain)), 'with a point missed, no coach sentence is shown: any of them could paraphrase it').toBe('FAIL');
+    expect(verdict((v) => setWell(v, plain, 'You made “Customer impact”.'))).toBe('PASS');
   });
   it('a coach sentence that credits the missed point is replaced by the results', () => {
     const praise = 'You explained support capacity clearly.';
@@ -165,7 +167,8 @@ describe('Focus Points: what the review must show right after the take, and when
     ['no step right after the take', (v) => { v.renderedSuggestions.next_step = { kind: 'no_measured_step' }; }],
     ['only keywords were checked', (v) => { v.renderedSuggestions.next_step = { kind: 'keywords_only' }; }],
     ['every point claimed found', (v) => { v.renderedSuggestions.next_step = { kind: 'all_points_found' }; }],
-    ['a named step on the reopened take', (v) => { v.renderedSuggestions.view = 'saved'; v.renderedSuggestions.what_worked = v.authorityReceipt.ai_suggestions.what_worked; }],
+    ['a named step on the reopened take', (v) => { v.renderedSuggestions.view = 'saved'; v.renderedSuggestions.what_worked = POINTS_NOT_CREDITED; }],
+    ['the coach\'s sentence on the reopened take', (v) => { v.renderedSuggestions = { ...v.renderedSuggestions, view: 'saved', next_step: { kind: 'no_measured_step' }, what_worked: v.authorityReceipt.ai_suggestions.what_worked }; }],
     ['no view recorded', (v) => { delete (v.renderedSuggestions as Partial<RwtCoachingTakeEvidence['renderedSuggestions']>).view; }],
   ])('NC: %s', (_label, edit) => expect(verdict(edit)).toBe('FAIL'));
 });

@@ -3,14 +3,16 @@
  *
  * Usually the check finished at Stop and is simply read here. When it did not (the model wasn't ready, so only keywords were
  * checked), or it judged other text than the page shows, the same take is checked again once the model is ready, from the
- * words the person can still read on this page and nothing else. It never loads a model, never brings back words that expired or were not kept, never touches the
- * saved results, and is dropped the moment the take, the person or the page changes.
+ * words the person can still read on this page and nothing else. Only the take this tab finished qualifies, never a reopened or
+ * recovered one. It never loads a model, never brings back words that expired or were not kept, never touches the saved
+ * results, and is dropped the moment the take, the person or the page changes.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import { authEpoch } from '@/services/loginSessionLog';
 import {
-    localMeaningGeneration, localMeaningSnapshot, publishLocalMeaning, selectLocalMeaning, subscribeToLocalMeaning,
+    isWitnessedTake, localMeaningGeneration, localMeaningSnapshot, publishLocalMeaning, selectLocalMeaning, subscribeToLocalMeaning,
+    takeWitnessSnapshot,
     type LocalMeaningEvaluation,
 } from '@/services/objective/localMeaningEvaluation';
 import type { NliScores } from '@/services/objective/meaning/meaningCoverage';
@@ -38,10 +40,11 @@ export function useTakeMeaning(input: {
 }): TakeMeaning {
     const { sessionId, ownerId, transcript } = input;
     const stored = useSyncExternalStore(subscribeToLocalMeaning, localMeaningSnapshot, () => null);
+    const witness = useSyncExternalStore(subscribeToLocalMeaning, takeWitnessSnapshot, () => null);
     const evaluation = selectLocalMeaning(stored, input);
     const [recheckPending, setRecheckPending] = useState(false);
     const pointsKey = input.points ? JSON.stringify(input.points.map(({ id, label }) => ({ id, label }))) : null;
-    const needed = isFocusMeaningMatcherEnabled() && evaluation === null && Boolean(sessionId && ownerId && transcript?.trim())
+    const needed = isFocusMeaningMatcherEnabled() && evaluation === null && isWitnessedTake(witness, input) && Boolean(sessionId && ownerId && transcript?.trim())
         && pointsKey !== null && pointsKey !== '[]';
 
     useEffect(() => {

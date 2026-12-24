@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    AI_ACTION_LABEL, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell,
+    AI_ACTION_LABEL, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocusWell, expectedLiveFocusWell,
     expectedOpenMicNext, nextStepShownFor,
     renderedCoachingOf, shownNextAgrees, type ShownActionRaw, type ShownNext,
 } from '../live/helpers/rwtShownNext';
@@ -84,8 +84,11 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
             expect(expectedLiveFocusWell(points, 'Clear.')).toBeNull();
         }
     });
-    it('"What went well": the coach\'s sentence, unless it could credit a missed point', () => {
-        expect(expectedLiveFocusWell(POINTS, ' You kept a steady pace. ')).toBe('You kept a steady pace.');
+    it('"What went well": the coach\'s sentence only when every point was fully made; reopened, no point is credited', () => {
+        expect(expectedLiveFocusWell(POINTS.map((p) => ({ ...p, verdict: 'detected' })), ' You kept a steady pace. ')).toBe('You kept a steady pace.');
+        expect(expectedLiveFocusWell(POINTS, ' You kept a steady pace. '), 'a paraphrase could hide in any sentence').toBe('You made “Costs fell”.');
+        expect(expectedReopenedFocusWell('Your hiring update was clear.')).toMatch(/none are credited here/);
+        expect(expectedReopenedFocusWell(' '), 'no saved sentence').toBeNull();
         expect(expectedLiveFocusWell(POINTS, 'Your hiring update was clear.')).toBe('You made “Costs fell”.');
         expect(expectedLiveFocusWell(POINTS, ' '), 'no saved sentence').toBeNull();
     });

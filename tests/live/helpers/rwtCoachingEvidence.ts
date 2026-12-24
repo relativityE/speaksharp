@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedOpenMicNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
+import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedOpenMicNext, expectedReopenedFocusWell, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * The pinned active coaching contract, read at RUNTIME rather than imported: a TS module import would pull the Deno Edge
@@ -277,7 +277,7 @@ const exactRendered = (value: unknown): value is RenderedCoaching => {
 /**
  * What this take's authenticated saved inputs require on screen: "What went well" and the one next step. Focus Points right after
  * the take names the points its meaning check missed, and its "What went well" never credits one of them; reopened, there is no
- * step, because the saved results don't say what decided them. Null `well` = the results could not be read.
+ * step and no point is credited, because the saved results don't say what decided them. Null `well` = the results could not be read.
  */
 function requiredReview(take: RwtCoachingTakeEvidence, view: RenderedView): { well: string | null; next: ExpectedNext } {
   const saved = take.authorityReceipt.ai_suggestions.what_worked;
@@ -285,7 +285,7 @@ function requiredReview(take: RwtCoachingTakeEvidence, view: RenderedView): { we
   const focus = take.savedInputReadback.promptContext?.focusContext;
   if (focus?.kind !== 'focus') return { well: null, next: 'unread' };
   return view === 'live' ? { well: expectedLiveFocusWell(focus.points, saved), next: expectedLiveFocusNext(focus.points) }
-    : { well: saved, next: expectedFocusNext(focus.points.map((p) => p.verdict)) };
+    : { well: expectedReopenedFocusWell(saved), next: expectedFocusNext(focus.points.map((p) => p.verdict)) };
 }
 
 const exactPair = (value: unknown): value is CoachingPair => {

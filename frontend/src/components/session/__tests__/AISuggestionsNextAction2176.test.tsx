@@ -114,6 +114,17 @@ describe('PO 2026-12-23 (item 7): the Focus action, its evidence and "What went 
         await waitFor(() => expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent(/checked by keywords only[\s\S]*check this take again/));
         expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
         expect(screen.getByTestId('review-evidence')).toHaveTextContent('Meaning unverified for this take’s points.');
+        // Sam's review of 3eb1fd52 (#16): with no finished check, the coach's sentence may credit a point nobody confirmed.
+        expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('none are credited here');
+        expect(screen.queryByText(CREDITS_MISSED.what_worked)).toBeNull();
+        expect(screen.queryByTestId('review-what-went-well-source')).toBeNull();
+    });
+
+    it('NC (#16): praise that paraphrases the missed point, sharing no word with it, is never shown', async () => {
+        const paraphrase = 'You showed who joins the team and when.';
+        render(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={{ ...CREDITS_MISSED, what_worked: paraphrase }} takeMeaning={checked()} />);
+        await waitFor(() => expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('You made “Costs fell”.'));
+        expect(screen.queryByText(paraphrase)).toBeNull();
     });
 });
 

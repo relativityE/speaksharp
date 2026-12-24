@@ -54,7 +54,10 @@ describe('Focus Points during a take', () => {
     it('a point made in other words lights up before Stop, and only that point', async () => {
         await modelReady();
         const { rerender } = await startTake();
-        await waitFor(() => expect(marks()).toEqual(['pending', 'pending']));
+        // Nothing has been said, so nothing is checked yet, and the page must not say the ready model isn't ready.
+        await waitFor(() => expect(screen.getByTestId('focus-points-unavailable-reason')).toHaveTextContent('Points are checked by meaning as you speak.'));
+        expect(marks()).toEqual(['unverified', 'unverified']);
+        expect(covered()).toBe('—');
         rerender(during({ transcriptContent: SAME_PRICE, elapsedTime: 24 }));
         await waitFor(() => expect(marks()).toEqual(['covered', 'pending']));
         expect(screen.getByTestId('focus-point-1')).toHaveTextContent('Still to cover');
@@ -69,6 +72,15 @@ describe('Focus Points during a take', () => {
         expect(covered()).toBe('—');
         expect(screen.getByTestId('focus-points-unavailable-reason')).toHaveTextContent(/keyword-based/i);
         expect(highlighted()).toBe('');
+    });
+
+    it('a model that finishes loading mid-take stops the page calling the points keyword-based', async () => {
+        const made = answeringMatcher(entails);
+        resetMeaningMatcherForTests(made.matcher);
+        await startTake();
+        expect(screen.getByTestId('focus-points-unavailable-reason')).toHaveTextContent(/keyword-based/i);
+        await act(async () => { await made.finishLoading(); });
+        await waitFor(() => expect(screen.getByTestId('focus-points-unavailable-reason')).toHaveTextContent('Points are checked by meaning as you speak.'));
     });
 
     it('#1429: a lit point stays lit for the rest of its take', async () => {
@@ -89,7 +101,9 @@ describe('Focus Points during a take', () => {
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'after');
         rerender(during({ transcriptContent: '', elapsedTime: 0 }));
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'during');
-        expect(marks()).not.toContain('covered');
+        expect(marks()).toEqual(['unverified', 'unverified']);
+        expect(covered()).toBe('—');
+        rerender(during({ transcriptContent: 'Hello everyone.', elapsedTime: 3 }));
         await waitFor(() => expect(marks()).toEqual(['pending', 'pending']));
         expect(covered()).toBe('0');
     });

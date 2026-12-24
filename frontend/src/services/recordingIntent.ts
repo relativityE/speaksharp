@@ -69,6 +69,8 @@ export interface RecordingIntent {
     readonly resumed: boolean;
     /** Settles the caller that asked for this recording. Undefined for an intent nobody awaits. */
     readonly settlement?: IntentSettlement;
+    /** Item 7: the Practice again press behind this start (`practiceCue.ts`). Survives preparation with the wish it belongs to. */
+    readonly practiceCue?: string;
 }
 
 export interface RetiredIntent {
@@ -99,6 +101,7 @@ export function mintRecordingIntent(input: {
     userWords: readonly string[];
     resumed?: boolean;
     settlement?: IntentSettlement;
+    practiceCue?: string;
 }): RecordingIntent {
     // A replaced intent must settle its own caller — otherwise the first click's awaited promise
     // hangs forever when the user clicks again.
@@ -114,6 +117,7 @@ export function mintRecordingIntent(input: {
         mintedAt: Date.now(),
         resumed: input.resumed ?? false,
         settlement: input.settlement,
+        practiceCue: input.practiceCue,
     };
     return pending;
 }

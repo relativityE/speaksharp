@@ -1096,7 +1096,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   // `ready` or `error`, so anything else is `pending` (still coming) — or `blocked` when a stated reason means no review
   // can be requested for this take. `empty` is no longer published: no settled eligible outcome leaves the card empty.
   const shownStrength = !suggestions ? { text: '', source: undefined }
-    : focusReview ? strengthFor(focusReview, suggestions.what_worked) : { text: suggestions.what_worked, source: 'ai' as const };
+    : product === 'focus_points' ? strengthFor(focusReview, suggestions.what_worked) : { text: suggestions.what_worked, source: 'ai' as const };
   const reviewState = deriveReviewState({ isLoading, retrying, error: Boolean(error), hasSuggestions: Boolean(suggestions), reviewReady, blocked: Boolean(blockedReason) });
 
   /**

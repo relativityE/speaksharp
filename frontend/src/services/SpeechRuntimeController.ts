@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import { clearLocalMeaning, localMeaningGeneration, publishLocalMeaning } from './objective/localMeaningEvaluation';
+import { clearLocalMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
 import { acceptPracticeCue } from './progress/practiceCue';
 import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease } from './recordingLease';
@@ -3536,7 +3536,7 @@ export class SpeechRuntimeController {
                         this.releaseRefusedStartLock();
                         return;
                     }
-                    void this.startRecording(resumed.policy ?? undefined, [...resumed.userWords], true, resumed.settlement);
+                    void this.startRecording(resumed.policy ?? undefined, [...resumed.userWords], true, resumed.settlement, resumed.practiceCue);
                 })();
             }
         }
@@ -4563,6 +4563,8 @@ export class SpeechRuntimeController {
          * hangs forever while a recording runs perfectly well in front of them.
          */
         carriedSettlement?: IntentSettlement,
+        /** Item 7: set only when Practice again asked for this recording; no other start can take its cue. */
+        practiceCue?: string,
     ): Promise<void> {
         /**
          * #1431 P1 — THE CONTROLLER ENTRY FENCE. NO START OVER A LIVE FINALIZATION OWNER.
@@ -4787,7 +4789,7 @@ export class SpeechRuntimeController {
         };
         const intent = mintRecordingIntent({
             recordingId, policy: policy ?? null, userWords,
-            resumed: resumedFromPreparation, settlement,
+            resumed: resumedFromPreparation, settlement, practiceCue,
         });
         pushNativeRuntimeTrace('controller_start_requested', {
             recordingId,
@@ -5298,7 +5300,7 @@ export class SpeechRuntimeController {
                     store.setFinalizedAnalysis(null);
                     store.setObjectiveCoverageResult(null);
                     clearLocalMeaning(); // #16: a new take; nothing still checking the last one may publish.
-                    acceptPracticeCue(recordingId, store.activeObjectiveBrief); // Only the take Practice again asked for keeps its cue.
+                    acceptPracticeCue(recordingId, store.activeObjectiveBrief, intent.practiceCue); // Only the take Practice again asked for keeps its cue.
                 } else {
                     pushNativeRuntimeTrace('controller_prior_after_state_retirement_refused', {
                         hasAccepted: Boolean(acceptedHere),
@@ -7628,7 +7630,8 @@ export class SpeechRuntimeController {
                 // instead of a fresh 0/N.
                 if (canPublishShared()) {
                     // #18: only a completed meaning evaluation verifies a point. A keyword verdict, or a fallback to one, never does.
-                    const byMeaning = objResult.engine === 'nli' && objResult.engineFallback === undefined;
+                    // Nor does a take with no words to judge: the rules call every point missing without asking the model.
+                    const byMeaning = objResult.engine === 'nli' && objResult.engineFallback === undefined && transcriptIdentity(segments) !== null;
                     const rows = objResult.coverage.map((c) => ({
                         id: c.briefPointId, label: c.point, status: c.status, ...(byMeaning ? { meaningVerified: true } : {}),
                     }));
@@ -7642,6 +7645,7 @@ export class SpeechRuntimeController {
                         useSessionStore.getState().setObjectiveCoverageResult(rows);
                     }
                     // Item 7: the same result, in memory for this take's review only. The saved rows can't say what decided them.
+                    witnessFinishedTake({ ...meaning, sessionId, points: rows });
                     publishLocalMeaning({
                         ...meaning, sessionId, judged: segments,
                         engine: objResult.engine, fallbackReason: objResult.engineFallback, points: rows,

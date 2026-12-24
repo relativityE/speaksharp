@@ -22,7 +22,7 @@ import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { analyticsBuffer } from '../AnalyticsBuffer';
 import { setCurrentLogin } from '../loginSessionLog';
-import { clearLocalMeaning, localMeaningSnapshot, selectLocalMeaning } from '../objective/localMeaningEvaluation';
+import { clearLocalMeaning, isWitnessedTake, localMeaningSnapshot, selectLocalMeaning, takeWitnessSnapshot } from '../objective/localMeaningEvaluation';
 import { render, screen } from '../../../tests/support/test-utils';
 import { SessionOverhaulView } from '@/components/session/SessionOverhaulView';
 import type { SttStatus } from '@/types/transcription';
@@ -192,7 +192,7 @@ describe('#1265 SpeechRuntimeController — Focus Points Progress gating (direct
             ok: true, registered: true, objectiveSessionId: 'o1', evidenceCount: 1, ...provenance,
             coverage: [{ briefPointId: 'p1', point: 'pricing', status: 'covered' }, { briefPointId: 'p2', point: 'support', status: 'missing' }],
         });
-        await gate(BRIEF, 'sess-ok', [], 60, runProgressEval, () => true);
+        await gate(BRIEF, 'sess-ok', [{ text: 'our pricing is predictable', startSec: 0 }], 60, runProgressEval, () => true);
         const { objectiveCoverageResult, objectiveCoverageDetection } = useSessionStore.getState();
         useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'viewer', captureLive: false });
         render(React.createElement(SessionOverhaulView, {
@@ -593,8 +593,8 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
     const COVERAGE = [{ briefPointId: 'p1', point: 'Costs fell', status: 'covered' }, { briefPointId: 'p2', point: 'Hiring plan', status: 'missing' }];
     const view = { sessionId: 'take-1', ownerId: 'owner-1', points: [{ id: 'p1', label: 'Costs fell' }, { id: 'p2', label: 'Hiring plan' }], transcript: SAVED };
     const done = (over: Record<string, unknown> = {}) => ({ ok: true, registered: true, objectiveSessionId: 'o1', evidenceCount: 2, coverage: COVERAGE, engine: 'nli', ...over });
-    const stop = (canPublish = () => true) => (SpeechRuntimeController.getInstance() as unknown as { finalizeObjectiveAndGateProgress: Gate })
-        .finalizeObjectiveAndGateProgress(BRIEF, 'take-1', SEGMENTS, 12, vi.fn(), canPublish);
+    const stop = (canPublish = () => true, segments = SEGMENTS) => (SpeechRuntimeController.getInstance() as unknown as { finalizeObjectiveAndGateProgress: Gate })
+        .finalizeObjectiveAndGateProgress(BRIEF, 'take-1', segments, 12, vi.fn(), canPublish);
 
     beforeEach(() => {
         objectiveHarness.useRealFinalizer = false;
@@ -630,6 +630,23 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
     ])('NC: nothing is kept when %s', async (_label, during, canPublish) => {
         finalizeObjectiveSessionOnSave.mockImplementation(async () => { during(); return done(); });
         await stop(canPublish);
+        expect(localMeaningSnapshot()).toBeNull();
+        expect(takeWitnessSnapshot(), 'nor may it be re-checked later').toBeNull();
+    });
+
+    it('a take only keywords decided is recorded as finished here, so exactly it can be re-checked', async () => {
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done({ engine: 'keyword' }));
+        await stop();
+        expect(isWitnessedTake(takeWitnessSnapshot(), view)).toBe(true);
+        expect(isWitnessedTake(takeWitnessSnapshot(), { ...view, sessionId: 'take-0' })).toBe(false);
+        clearLocalMeaning();
+        expect(takeWitnessSnapshot(), 'gone with the next take').toBeNull();
+    });
+
+    it('NC: a take with no words is not meaning-verified: the rules answered without asking the model', async () => {
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done({ coverage: COVERAGE.map((c) => ({ ...c, status: 'missing' })) }));
+        await stop(() => true, [{ text: '  ', startSec: 0 }]);
+        expect(useSessionStore.getState().objectiveCoverageResult?.map((row) => (row as { meaningVerified?: boolean }).meaningVerified)).toEqual([undefined, undefined]);
         expect(localMeaningSnapshot()).toBeNull();
     });
 });

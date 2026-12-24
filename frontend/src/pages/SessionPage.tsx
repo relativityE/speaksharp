@@ -658,10 +658,9 @@ export const SessionPage: React.FC = () => {
     });
     const shownCoverage = React.useMemo(() => {
         if (takeMeaning.evaluation) return takeMeaning.evaluation.points.map((p) => ({ ...p, meaningVerified: true }));
-        // While the saved words are still loading there is nothing to compare with yet, so the result from Stop stands.
-        if (reviewStillSettling || !objectiveCoverageResult) return objectiveCoverageResult;
-        return objectiveCoverageResult.map(({ id, label, status }) => ({ id, label, status }));
-    }, [takeMeaning.evaluation, reviewStillSettling, objectiveCoverageResult]);
+        // Any other result is unverified, including while the saved words are still loading: nothing has matched it to them yet.
+        return objectiveCoverageResult && objectiveCoverageResult.map(({ id, label, status }) => ({ id, label, status }));
+    }, [takeMeaning.evaluation, objectiveCoverageResult]);
 
     if (!metrics) return <SessionPageSkeleton />;
 
@@ -1175,8 +1174,8 @@ export const SessionPage: React.FC = () => {
                         // Never start a take as one product while the choice of another is still pending.
                         if (completedObjectiveBrief && chooseFocusPoints(completedObjectiveBrief) === 'deferred') return;
                         // Item 7: this one recording repeats the sentence the review shows now; a start that never records drops it.
-                        armPracticeCue(takeMeaning.evaluation, completedObjectiveBrief);
-                        void Promise.resolve(handleStartStop()).finally(dropUnusedPracticeCue);
+                        const cue = armPracticeCue(takeMeaning.evaluation, completedObjectiveBrief);
+                        void Promise.resolve(cue ? handleStartStop({ practiceCue: cue }) : handleStartStop()).finally(() => dropUnusedPracticeCue(cue));
                     }}
                     // #1407 — neither of these starts recording and neither changes product. They open the
                     // EXISTING setup form; the user still presses Start when they are ready.

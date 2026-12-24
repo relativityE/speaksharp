@@ -73,7 +73,7 @@ export { humanWorksheet, receiptAcceptance, type ReceiptRow, type Verdict };
 export { COACHING_FAILURE_REASONS, coachingFailureReason } from './coachingExternal';
 import { characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
 import { coachingFallbackRow } from './rwtCoachingFallback';
-import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
+import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedReopenedFocusWell, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * #1258 (Codex r4188372882 / r4188372897) — read a failed coaching response's closed reason as a PROMISE the spec
@@ -2323,6 +2323,7 @@ export function nextStartRows(receipt: RwtReceipt, next: Awaited<ReturnType<type
 
 /** The saved coaching response (`sessions.ai_suggestions`), held in memory only. */
 export interface SavedCoaching {
+    /** What a reopened review shows as "What went well": the coach's sentence, or for Focus Points the line that credits no point. */
     well: string;
     /** The AI's saved tip, kept as evidence; shown only when it verifiably names the take's own saved target. */
     next: string;
@@ -3128,7 +3129,8 @@ export async function focusCoachingRows(
     if (aErr) throw new Error(`coaching receipt query failed (fail closed): ${aErr.code ?? 'unknown'}`);
     receipt.row('Focus coaching server receipt', authority?.provider_request_made ? 'PASS' : 'FAIL',
         authority ? 'the server recorded the provider request for this session' : 'no server receipt for this session');
-    return savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext, nextStep } : null;
+    const reopenedWell = expectedReopenedFocusWell(savedWell);
+    return reopenedWell !== null && savedNext !== '' ? { well: reopenedWell, next: savedNext, nextStep } : null;
 }
 
 /**

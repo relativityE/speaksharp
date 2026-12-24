@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LocalMeaningEvaluation, LocalMeaningStatus } from '@/services/objective/localMeaningEvaluation';
-import { focusMeaningReview, KEYWORDS_ONLY_NOTE, noFocusActionReason, RECHECK_PENDING_NOTE, strengthFor } from '../focusMeaningReview';
+import { focusMeaningReview, KEYWORDS_ONLY_NOTE, noFocusActionReason, POINTS_NOT_CREDITED, RECHECK_PENDING_NOTE, strengthFor } from '../focusMeaningReview';
 import { savedNextActionCopy } from '../savedNextAction';
 
 const LABELS = ['Costs fell ten percent', 'Hiring two engineers', 'Launch in March'];
@@ -46,16 +46,23 @@ describe('focusMeaningReview — one result behind the action, the evidence and 
         ['uses another form of its word', 'Great case for new engineering roles.'],
         ['credits the whole set', 'You covered every topic with confidence.'],
         ['credits points by number', 'Point 2 landed well.'],
+        ['paraphrases the missed point with none of its words', 'You explained who will join the team next.'],
+        ['seems to be about delivery only', 'You opened with a clear number.'],
     ])('NC: a coach sentence that %s is replaced by the results, without an AI label', (_label, sentence) => {
         const shown = strengthFor(focusMeaningReview(evaluation(['covered', 'missing', 'covered'])), sentence);
         expect(shown).toEqual({ text: 'You made “Costs fell ten percent” and “Launch in March”.', source: undefined });
     });
 
-    it('a coach sentence that cannot contradict the results is kept as AI coaching', () => {
-        const missedOne = focusMeaningReview(evaluation(['covered', 'missing', 'covered']));
-        expect(strengthFor(missedOne, 'You opened with a clear number.')).toEqual({ text: 'You opened with a clear number.', source: 'ai' });
-        const none = focusMeaningReview(evaluation(['covered', 'covered', 'covered']));
-        expect(strengthFor(none, 'You covered every topic.')).toEqual({ text: 'You covered every topic.', source: 'ai' });
+    it('the coach\'s sentence is shown, as AI coaching, only when every point was fully made', () => {
+        const all = focusMeaningReview(evaluation(['covered', 'covered', 'covered']));
+        expect(strengthFor(all, 'You covered every topic.')).toEqual({ text: 'You covered every topic.', source: 'ai' });
+        const partly = focusMeaningReview(evaluation(['covered', 'partial', 'covered']));
+        expect(strengthFor(partly, 'You explained who will join the team next.'))
+            .toEqual({ text: 'You made “Costs fell ten percent” and “Launch in March”.', source: undefined });
+    });
+
+    it('NC: with no finished meaning check, no sentence credits a point and none is called AI coaching', () => {
+        expect(strengthFor(null, 'You made the cost point well.')).toEqual({ text: POINTS_NOT_CREDITED, source: undefined });
     });
 
     it('never credits a point that was only partly made as made, or invents a strength', () => {

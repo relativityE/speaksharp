@@ -16,7 +16,7 @@ vi.mock('@/services/objective/meaning/MeaningMatcher', () => ({
 }));
 
 import { authEpoch, setCurrentLogin } from '@/services/loginSessionLog';
-import { clearLocalMeaning, localMeaningGeneration, localMeaningSnapshot, publishLocalMeaning } from '@/services/objective/localMeaningEvaluation';
+import { clearLocalMeaning, localMeaningGeneration, localMeaningSnapshot, publishLocalMeaning, witnessFinishedTake } from '@/services/objective/localMeaningEvaluation';
 import { RECHECK_LIMIT_MS, useTakeMeaning } from '../useTakeMeaning';
 
 const input = {
@@ -25,13 +25,40 @@ const input = {
     engine: 'keyword' as 'keyword' | 'nli' | null,
 };
 const found = [{ status: 'covered' }, { status: 'missing' }];
+/** This tab finished the take, as the controller records at Stop. */
+const finished = (over: Partial<{ sessionId: string; ownerId: string; epoch: number; points: typeof input.points }> = {}) => witnessFinishedTake({
+    startedAtGeneration: localMeaningGeneration(), sessionId: 's1', ownerId: 'owner-1', epoch: authEpoch(), points: input.points, ...over });
 
 describe('useTakeMeaning — the late re-check of a take that only keywords checked', () => {
     beforeEach(() => {
         model.setReady = (next) => { model.ready = next; [...model.listeners].forEach((l) => l()); };
         model.listeners.clear(); model.ready = false; model.exists = true;
         model.matchLive.mockReset().mockResolvedValue(found);
-        setCurrentLogin('owner-1', 1); clearLocalMeaning();
+        setCurrentLogin('owner-1', 1); clearLocalMeaning(); finished();
+    });
+
+    // Sam's review of 3eb1fd52 (#13): the same session, person and points can all come from a saved row.
+    it.each<[string, () => void]>([
+        ['reopened, reloaded or recovered: this tab never finished it', () => { clearLocalMeaning(); }],
+        ['finished here under an earlier login', () => { setCurrentLogin('owner-1', 2); }],
+        ['another take finished here', () => { finished({ sessionId: 's2' }); }],
+        ['a take with other points finished here', () => { finished({ points: [input.points[0], { id: 'p9', label: 'Launch date' }] }); }],
+        ['finished here, but its points are now in another order', () => { finished({ points: [...input.points].reverse() }); }],
+    ])('NC: no re-check for a take that is %s', async (_label, given) => {
+        given();
+        model.ready = true;
+        const { result } = renderHook(() => useTakeMeaning(input));
+        await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+        expect(model.matchLive).not.toHaveBeenCalled();
+        expect(result.current).toMatchObject({ evaluation: null, recheckPending: false });
+    });
+
+    it('NC: a finish by someone else, or from before the current take, proves nothing', () => {
+        const before = localMeaningGeneration();
+        clearLocalMeaning();
+        expect(witnessFinishedTake({ startedAtGeneration: before, sessionId: 's1', ownerId: 'owner-1', epoch: authEpoch(), points: input.points })).toBe(false);
+        expect(finished({ ownerId: 'owner-2' })).toBe(false);
+        expect(finished({ epoch: authEpoch() + 1 })).toBe(false);
     });
 
     it('waits for the model, then checks the words on this page once and uses the result', async () => {

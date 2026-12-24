@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import type { MeaningMatcher } from '@/services/objective/meaning/MeaningMatcher';
-import type { NliScores } from '@/services/objective/meaning/meaningCoverage';
+import { judgedClauses, type NliScores } from '@/services/objective/meaning/meaningCoverage';
 import type { CoverageStatus } from '@/services/rehearsal/outcomeScorecard';
 import { segmentTranscript, type FocusCoverageRow } from '@/utils/focusCoverage';
 
@@ -21,6 +21,26 @@ export const LIVE_MEANING_REST_MS = 400;
 export type LiveFocusMeaning = FocusCoverageRow[] | null;
 
 const RANK: Record<CoverageStatus, number> = { missing: 0, partial: 1, covered: 2 };
+
+/** Whether the meaning model can check a point right now. It never loads the model. */
+export function useMeaningReady(recording: boolean): boolean {
+    const [ready, setReady] = useState(false);
+    const active = recording && isFocusMeaningMatcherEnabled();
+    useEffect(() => {
+        if (!active) return;
+        let over = false;
+        let unsubscribe = () => {};
+        void import('@/services/objective/meaning/MeaningMatcher').then(({ peekMeaningMatcher }) => {
+            const matcher = over ? null : peekMeaningMatcher();
+            if (!matcher) return;
+            const read = () => setReady(matcher.isReady());
+            unsubscribe = matcher.subscribe(read);
+            read();
+        }).catch(() => { /* Not ready; the page keeps saying these are keyword-based. */ });
+        return () => { over = true; unsubscribe(); setReady(false); };
+    }, [active]);
+    return active && ready;
+}
 
 export function useLiveFocusMeaning(input: {
     recording: boolean;
@@ -57,13 +77,19 @@ export function useLiveFocusMeaning(input: {
             const ask = (segments: { text: string; startSec: number }[]) => matcher!.matchLive(
                 open.map((i) => points[i]), segments, { known, cancelled: () => over },
             );
-            const spoken = await ask(segmentTranscript(transcript, elapsedSeconds));
-            if (!spoken) return false;
-            const heard: FocusCoverageRow[][] = [open.map((i, k) => ({
-                label: points[i], status: spoken[k].status, meaningVerified: true, covered: spoken[k].status !== 'missing',
-                coveredAtSec: spoken[k].evidence?.timestampSec ?? null, quote: spoken[k].evidence?.quote ?? null,
-            }))];
+            const heard: FocusCoverageRow[][] = [];
+            // With nothing to judge the rules answer "missing" without asking the model; that is not a check.
+            const segments = segmentTranscript(transcript, elapsedSeconds);
+            if (judgedClauses(segments).length > 0) {
+                const spoken = await ask(segments);
+                if (!spoken) return false;
+                heard.push(open.map((i, k) => ({
+                    label: points[i], status: spoken[k].status, meaningVerified: true, covered: spoken[k].status !== 'missing',
+                    coveredAtSec: spoken[k].evidence?.timestampSec ?? null, quote: spoken[k].evidence?.quote ?? null,
+                })));
+            }
             for (const text of detectionTexts) {
+                if (judgedClauses([{ text, startSec: 0 }]).length === 0) continue;
                 const read = await ask([{ text, startSec: 0 }]);
                 if (!read) return false;
                 heard.push(open.map((i, k) => ({
@@ -71,7 +97,7 @@ export function useLiveFocusMeaning(input: {
                     coveredAtSec: null, quote: null,
                 })));
             }
-            if (over) return false;
+            if (over || heard.length === 0) return false;
             for (const read of heard) read.forEach((row, k) => {
                 const prior = best.get(open[k]);
                 if (!prior || RANK[row.status] > RANK[prior.status]) best.set(open[k], row);

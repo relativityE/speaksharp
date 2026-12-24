@@ -1673,9 +1673,11 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
             wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider>,
         });
         let startAction!: Promise<void>;
-        act(() => { startAction = result.current.handleStartStop(); });
+        act(() => { startAction = result.current.handleStartStop({ practiceCue: 'practice-again-4' }); });
 
         await waitFor(() => expect(speechRuntimeController.startRecording).toHaveBeenCalledTimes(1));
+        // Item 7: the start carries the exact Practice again press that asked for it.
+        expect(vi.mocked(speechRuntimeController.startRecording).mock.calls[0][4]).toBe('practice-again-4');
         expect(pushSpy.mock.calls.some(([event]) => event === 'session_start_latency_measured')).toBe(false);
 
         await act(async () => {
