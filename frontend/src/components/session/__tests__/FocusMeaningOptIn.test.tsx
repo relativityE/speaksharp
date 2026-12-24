@@ -52,6 +52,9 @@ describe('FocusMeaningOptIn', () => {
             expect(store.data.has(MEANING_CONSENT_STORAGE_KEY)).toBe(true);
             expect(screen.getByTestId('focus-meaning-about')).toHaveTextContent(MEANING_ABOUT_COPY);
             expect(MEANING_ABOUT_COPY).toContain(`about ${MEANING_MODEL_APPROX_MB} MB, downloaded once`);
+            // Points light up by meaning during the take, so the panel must not say the check waits for Stop.
+            expect(MEANING_ABOUT_COPY).toMatch(/by meaning as you speak, on this device/);
+            expect(MEANING_ABOUT_COPY).not.toMatch(/after you stop/i);
         });
 
         it('download → truthful progress → ready', async () => {
