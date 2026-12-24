@@ -39,6 +39,8 @@ export interface WhisperDecodeProfile {
     language?: string;
     task?: 'transcribe' | 'translate';
     generation?: Readonly<Record<string, number | boolean>>;
+    /** #1818: after Stop, decode the take once more with this text as the prompt, and add only the fillers both decodes agree on. */
+    fillerHint?: string;
 }
 
 export interface MoonshineDecodeProfile {
@@ -179,6 +181,10 @@ const PCM_16K = { input: 'float32-pcm', channels: 1, sampleRateHz: 16_000, featu
 const WHISPER_DECODE: WhisperDecodeProfile = {
     kind: 'whisper', windowSeconds: 30, strideSeconds: 5, returnTimestamps: true,
 };
+/** #1818: base.en leaves out most spoken "um", "uh" and "ah"; this prompt makes the second decode write them (fillerHintMerge.ts). */
+const WHISPER_FILLER_HINT_DECODE: WhisperDecodeProfile = {
+    ...WHISPER_DECODE, fillerHint: ' Um, uh, so, ah, I mean, uh, you know, um.',
+};
 const WHISPER_ANTI_LOOP_DECODE: WhisperDecodeProfile = {
     ...WHISPER_DECODE, generation: { condition_on_previous_text: false, no_repeat_ngram_size: 6 },
 };
@@ -253,7 +259,7 @@ const CANDIDATE_DEFINITIONS = deepFreeze({
         activationReady: true,
         comparisonReady: true,
         engine: 'transformers-js',
-        execution: { family: 'whisper', variant: null, implemented: true, liveResultKind: 'incremental', preprocessing: PCM_16K, decode: WHISPER_DECODE,
+        execution: { family: 'whisper', variant: null, implemented: true, liveResultKind: 'incremental', preprocessing: PCM_16K, decode: WHISPER_FILLER_HINT_DECODE,
             localModelId: 'whisper-base.en', expectedDownloadMb: 80, cacheFiles: LOCAL_WHISPER_CACHE_FILES, traceBrowserModelAssets: true },
         runtime: { package: '@xenova/transformers', version: '2.17.2' },
         model: {

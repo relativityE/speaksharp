@@ -1361,7 +1361,7 @@ export default class TranscriptionService {
   /**
    * Stop transcription and calculate stats.
    */
-  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats } | null> {
+  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; fillerPassTranscript?: string | null } | null> {
     logger.debug('[TRACE] STOP_TRANSCRIPTION');
     logger.info({
       sId: this.serviceId,
@@ -1404,10 +1404,12 @@ export default class TranscriptionService {
 
     try {
       let transcript = '';
+      let fillerPassTranscript: string | null = null; // #1818
       if (this.strategy) {
         await this.strategy.stop();
         this.detachMicFramePump();
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
+        fillerPassTranscript = (this.strategy as { getFillerPassTranscript?: () => string | null }).getFillerPassTranscript?.() ?? null;
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
         transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
@@ -1454,7 +1456,7 @@ export default class TranscriptionService {
         state.setModelLoadingProgress(null);
       }
 
-      return { success: true, transcript, stats };
+      return { success: true, transcript, stats, fillerPassTranscript };
     } catch (error: unknown) {
       logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] stopTranscription failed');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });

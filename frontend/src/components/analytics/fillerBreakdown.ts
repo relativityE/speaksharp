@@ -9,6 +9,7 @@
  */
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
 import { countedFillerMap } from '@/utils/fillerTiers';
+import { sameFillerMethod } from '@/contracts/fillerMethod';
 import logger from '@/lib/logger';
 import type { PracticeSession } from '@/types/session';
 
@@ -31,7 +32,7 @@ const human = (key: string): string | null => {
 
 interface MeasuredSession { id: string; createdAt: string; count: number; perWord: Record<string, number> }
 export interface FillerBreakdownRow { key: string; label: string; latest: number; previous: number }
-export interface FillerBreakdownModel { latest: MeasuredSession | null; previous: MeasuredSession | null; rows: FillerBreakdownRow[] }
+export interface FillerBreakdownModel { latest: MeasuredSession | null; previous: MeasuredSession | null; rows: FillerBreakdownRow[]; /** #1818 */ previousCountedDifferently?: true }
 
 /** `sessions` newest first. */
 export function fillerBreakdownModel(
@@ -39,10 +40,15 @@ export function fillerBreakdownModel(
     { includeDiscourseMarkers = false }: { includeDiscourseMarkers?: boolean } = {},
 ): FillerBreakdownModel {
     const measured: MeasuredSession[] = [];
+    let latestMeasurements: unknown;
+    let previousCountedDifferently = false;
     for (const session of sessions) {
         if (measured.length === 2) break;
         const metrics = getSessionAnalysisMetrics(session, { includeDiscourseMarkers });
         if (metrics.fillerCount === null || metrics.fillerData === null) continue;
+        // #1818: the take before is set beside the latest only when both were counted the same way.
+        if (measured.length === 0) latestMeasurements = session.pause_metrics;
+        else if (!sameFillerMethod(latestMeasurements, session.pause_metrics)) { previousCountedDifferently = true; break; }
         const counted = countedFillerMap(metrics.fillerData, { includeDiscourseMarkers }) ?? {};
         const perWord: Record<string, number> = {};
         for (const [key, value] of Object.entries(counted)) perWord[key] = (value as { count: number }).count;
@@ -58,7 +64,7 @@ export function fillerBreakdownModel(
         if (label !== null && (row.latest > 0 || row.previous > 0)) rows.push(row);
     }
     rows.sort((a, b) => b.latest - a.latest || b.previous - a.previous);
-    return { latest, previous, rows };
+    return { latest, previous, rows, ...(previousCountedDifferently ? { previousCountedDifferently: true as const } : {}) };
 }
 
 /** The collapsed Trends row's value. Empty when no session has measured fillers yet. */

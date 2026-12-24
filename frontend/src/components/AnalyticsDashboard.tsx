@@ -21,6 +21,7 @@ import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
 import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
+import { FILLERS_MIXED_METHODS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
 import { SavedFocusPointsCoverage } from './analytics/SavedFocusPointsCoverage';
 import { SavedPracticeLoopReview } from './analytics/SavedPracticeLoopReview';
 import { ProgressHeader } from './analytics/ProgressHeader';
@@ -159,12 +160,15 @@ type RecentWindow = {
     sessions: number; stats: OverallStats | null; fillersPerSession: number | null; fillersPerMin: number | null;
     /** How many of the window's sessions had their fillers measured (the only ones Clear delivery may use). */
     fillerMeasuredSessions?: number;
+    /** #1818: those sessions' fillers were not all counted the same way, so an average over them says so. */
+    fillerMethodsMixed?: boolean;
     /** How many of the window's sessions carry valid pause evidence (the only ones the pause rate may use). */
     pauseMeasuredSessions?: number;
     /** PO 2026-12-23: the newest session's comparison with its previous comparable take (undefined while it loads). */
     improvement?: SessionImprovement;
 };
 const RECENT_WINDOW_SESSIONS = 4;
+const mixedMethodsNote = (recent: RecentWindow): string => recent.fillerMethodsMixed ? ` \u00b7 ${FILLERS_MIXED_METHODS_COPY}` : '';
 /** #1472: the empty recent window used when the recent history itself failed to load. */
 const NO_RECENT: RecentWindow = { sessions: 0, stats: null, fillersPerSession: null, fillersPerMin: null };
 /** #1472: cards whose value is an ALL-TIME aggregate (they read `stats`, not the recent window). */
@@ -228,7 +232,7 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
         metric: 'fillers',
         getInterpretation: (_stats, recent) => decodeFillers(recent.fillersPerMin),
         getDetail: (_stats, recent) => recent.fillersPerMin === null ? null
-            : `${decodeFillers(recent.fillersPerMin).label} \u00b7 target under ${FILLER_NOTICEABLE_PER_MIN}`,
+            : `${decodeFillers(recent.fillersPerMin).label} \u00b7 target under ${FILLER_NOTICEABLE_PER_MIN}${mixedMethodsNote(recent)}`,
         getMissingReason: () => 'Fillers weren\u2019t measured in your newest sessions, so there is no rate yet.',
     },
     {
@@ -251,7 +255,7 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
         unit: '%',
         description: 'A limited legacy score from pace and detected fillers. Not a fluency assessment.',
         getInterpretation: (_stats, recent) => decodeClarity((recent.fillerMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgClarity ?? null) : null),
-        getDetail: () => 'Limited legacy score, not a fluency assessment.',
+        getDetail: (_stats, recent) => `Limited legacy score, not a fluency assessment.${mixedMethodsNote(recent)}`,
         getMissingReason: () => 'Fillers weren\u2019t measured in these sessions, so Clear delivery can\u2019t be scored.',
     },
     {
@@ -799,6 +803,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 wpm,
                 pauses_per_min: pausesPerMin === null ? null : Number(pausesPerMin),
                 fillers_per_min: fillersPerMin === null ? null : Number(fillersPerMin),
+                measurements: s!.pause_metrics,
                 duration_seconds: s!.duration,
             };
         }) as React.ComponentProps<typeof SessionComparisonDialog>['sessions'];
@@ -807,7 +812,12 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     const trendData = useMemo((): TrendDataPoint[] => {
         if (!sessionHistory || sessionHistory.length === 0) return [];
         let previousDay = '';
-        return sessionHistory.slice(0, 10).reverse().map((s, i) => {
+        const scorable = (s: PracticeSession, metrics: ReturnType<typeof getSessionAnalysisMetrics>) =>
+            metrics.isClarityScorable && typeof s.clarity_score === 'number' && metrics.fillerCount !== null;
+        const charted = sessionHistory.slice(0, 10);
+        // #1818: this score is built from the filler count, so it is drawn only for takes counted the way the newest scored one was.
+        const newestScored = charted.find((s) => scorable(s, getSessionAnalysisMetrics(s)));
+        return charted.reverse().map((s, i) => {
             const metrics = getSessionAnalysisMetrics(s);
             // #1047: gate EVERY transcript-derived trend point on transcript-state provenance, not numeric
             // presence — a not_captured/expired session's sentinel 0/{} must never chart as a real point.
@@ -815,7 +825,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             const wpmShowable = typeof s.wpm === 'number';
             const fillerShowable = metrics.fillerCount !== null;
             // PO 2026-12-23: the Clear delivery trend leaves out takes whose fillers weren't measured.
-            const clarityShowable = metrics.isClarityScorable && typeof s.clarity_score === 'number' && fillerShowable;
+            const clarityMeasured = scorable(s, metrics);
+            const clarityShowable = clarityMeasured && sameFillerMethod(newestScored?.pause_metrics, s.pause_metrics);
             // #1258 D8: one date label per calendar day (the first session of that day).
             const day = shortDate(s.created_at);
             const dayLabel = day !== previousDay ? day : '';
@@ -827,6 +838,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 product: s.product ?? null,
                 wpm: wpmShowable ? metrics.wpm : null,
                 clarity: clarityShowable ? metrics.clarityScore : null,
+                ...(clarityMeasured && !clarityShowable ? { clarityCountedDifferently: true as const } : {}),
                 fillers: fillerShowable ? metrics.fillerCount : null,
                 // #1258 D8: a session without valid pause evidence is LEFT OUT (null), never plotted as 0 — the
                 // cause of the flat 0/min line. Same validator the Pause rhythm aggregate uses.
@@ -844,8 +856,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         const windowed = (sessionHistory ?? []).slice(0, RECENT_WINDOW_SESSIONS);
         if (windowed.length === 0) return { sessions: 0, stats: null, fillersPerSession: null, fillersPerMin: null };
         const measured = windowed
-            .map((s) => ({ count: getSessionAnalysisMetrics(s).fillerCount, seconds: s.duration ?? 0 }))
-            .filter((m): m is { count: number; seconds: number } => m.count !== null);
+            .map((s) => ({ count: getSessionAnalysisMetrics(s).fillerCount, seconds: s.duration ?? 0, measurements: s.pause_metrics }))
+            .filter((m): m is typeof m & { count: number } => m.count !== null);
         const counts = measured.map((m) => m.count);
         // #1573 Codex P1 4230859591: the per-minute rate behind the filler judgment and the rule-card driver is pooled over
         // the same measured true-filler counts the card averages (same rate basis as calculateOverallStats).
@@ -856,6 +868,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             stats: calculateOverallStats(windowed) as OverallStats,
             fillersPerSession: counts.length > 0 ? counts.reduce((a, b) => a + b, 0) / counts.length : null,
             fillerMeasuredSessions: counts.length,
+            fillerMethodsMixed: measured.some((m) => !sameFillerMethod(measured[0].measurements, m.measurements)),
             pauseMeasuredSessions: windowed.filter((s) => hasValidPauseEvidence(s.pause_metrics)).length,
             fillersPerMin: fillerSeconds > 0 ? Number(calculateRatePerMinute(fillerTotal, fillerSeconds, 1)) : null,
         };

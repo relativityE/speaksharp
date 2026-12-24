@@ -7,6 +7,7 @@ import { abandonRecommendationAttempt } from '@/services/progress/recordProgress
 import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
 import { clearOpenAttemptIfMatches } from '@/services/progress/openAttempt';
 import type { ExclusionReason } from '@/services/progress/buildProgressEvaluation';
+import { FILLER_METHOD_DIFFERS_COPY } from '@/contracts/fillerMethod';
 import { COUNTED_FILLERS_LABEL, LEGACY_FILLER_TARGET_COPY } from './repeatOutcomeCopy';
 import type { RepeatResultView } from '@/services/progress/loadSessionProgress';
 import { SessionImprovement } from './SessionImprovement';
@@ -166,6 +167,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
 
     const outcome = view.latestAttempt?.outcome;
     const legacyConflict = view.repeatResult?.legacyConflict === true;
+    const conflictCopy = view.repeatResult?.status === 'unavailable' && view.repeatResult.fillerMethodDiffers ? FILLER_METHOD_DIFFERS_COPY : LEGACY_FILLER_TARGET_COPY;
     const pendingAttemptId = view.latestAttempt?.lifecycle === 'pending' ? view.latestAttempt.id : null;
     return shell(<>
         {!nextActionOwnedByReview && <div className="rounded-lg border border-primary/25 bg-background p-4" data-testid="progress-practice-next">
@@ -184,7 +186,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
             <div data-testid="progress-what-worked"><dt className="text-xs font-semibold uppercase tracking-wide text-foreground">Evidence-backed observation</dt><dd className="mt-0.5 text-sm text-foreground/80">{view.takeaways.whatWorked}</dd></div>
         </dl>
         {view.latestAttempt && nextActionOwnedByReview && <div className="space-y-1">
-            {legacyConflict && <p data-testid="progress-attempt-legacy-target" className="text-sm text-foreground/80">{LEGACY_FILLER_TARGET_COPY}</p>}
+            {legacyConflict && <p data-testid="progress-attempt-legacy-target" className="text-sm text-foreground/80">{conflictCopy}</p>}
             {!legacyConflict && <><p data-testid="progress-attempt-target" className="text-sm text-foreground/80">
                 Separate delivery comparison: {TARGET_METRIC_LABELS[view.takeaways.target.metric]} (saved target:{' '}
                 {TARGET_DIRECTION_LABELS[view.takeaways.target.direction]} {formatTargetValue(view.takeaways.target)} {view.takeaways.target.units}).
@@ -198,7 +200,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
             </p>
         </div>}
         {view.latestAttempt && !nextActionOwnedByReview && <div className="space-y-1">
-            {legacyConflict && <p data-testid="progress-attempt-legacy-target" className="text-sm text-foreground/80">{LEGACY_FILLER_TARGET_COPY}</p>}
+            {legacyConflict && <p data-testid="progress-attempt-legacy-target" className="text-sm text-foreground/80">{conflictCopy}</p>}
             {!legacyConflict && <><p data-testid="progress-attempt-target" className="text-sm text-foreground/80">
                 Measured repeat target: {TARGET_METRIC_LABELS[view.takeaways.target.metric]};{' '}
                 {TARGET_DIRECTION_LABELS[view.takeaways.target.direction]} {formatTargetValue(view.takeaways.target)} {view.takeaways.target.units}.

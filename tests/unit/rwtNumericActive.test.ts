@@ -209,7 +209,7 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
         const current = Object.fromEntries(NUMERIC_CONSUMER_PATHS.map((p) => [p, readFileSync(resolve(__dirname, '../..', p))]));
         const sealed = NUMERIC_SOURCE_SETS[NUMERIC_SOURCE_SETS.length - 1];
         const isSealed = NUMERIC_CONSUMER_PATHS.every((p, i) => sha256(current[p]) === sealed.sha256[i]);
-        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'neutral-comparison-1224' : null);
+        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'same-filler-method-1818' : null);
         for (const p of NUMERIC_CONSUMER_PATHS.slice(2)) {
             expect([p, matchingNumericSet(R, blobs({ ...current, [p]: HISTORICAL_BYTES[p] }))]).toEqual([p, null]);
         }
@@ -306,6 +306,27 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
                 expect(countedPercent(b, 100)).toBeNull();
             }
             expect(countedPercent({ um: 1 }, 0)).toBeNull();
+        });
+        it('#1818 CASUALTY: takes that counted fillers in different or unknown ways are never a PASS, whatever the page shows', async () => {
+            const shown = `${COUNTED_REPEAT_LABEL}: 5.0 → 2.0${TAIL}`;
+            const marked = (a: unknown, b: unknown, metric: Row = {}): Data => {
+                const d = saved(A, B, metric);
+                Object.assign(d.sessions[0], { pause_metrics: a }); Object.assign(d.sessions[1], { pause_metrics: b });
+                return d;
+            };
+            const NONE = 'The original and repeat values for this comparison are not available.';
+            for (const [a, b] of [[null, null], [{}, { silencePercentage: 4 }], [{ fillerPass: 1 }, { silencePercentage: 4, fillerPass: 1 }]]) {
+                expect([a, b, (await run(marked(a, b), shown)).result]).toEqual([a, b, 'PASS']);
+            }
+            for (const [a, b] of [[null, { fillerPass: 1 }], [{ fillerPass: 1 }, {}], [{ fillerPass: 2 }, { fillerPass: 2 }], [{ fillerPass: '1' }, { fillerPass: '1' }], [{ fillerPass: null }, null], [[], []]]) {
+                expect([a, b, (await run(marked(a, b), shown)).result]).toEqual([a, b, 'NOT RUN']);
+                expect([a, b, (await run(marked(a, b), NONE)).result]).toEqual([a, b, 'NOT RUN']);
+            }
+            // The older clarity score counts fillers too; pace does not, so pace is still compared.
+            const clarity = marked(null, { fillerPass: 1 }, { target_metric: 'clear_delivery' });
+            expect(await readExpectedActive(activeArgs(clarity, 'open_mic'), COUNTED)).toEqual({ value: { status: 'unavailable' } });
+            const pace = marked(null, { fillerPass: 1 }, { target_metric: 'pace', target_units: 'wpm' });
+            expect((await readExpectedActive(activeArgs(pace, 'open_mic'), COUNTED) as Answer).value?.status).toBe('available');
         });
         it('pace keeps the saved server values and its own label', async () => {
             const d = saved(null, null, { target_metric: 'pace', target_units: 'wpm' });

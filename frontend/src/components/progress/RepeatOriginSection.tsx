@@ -1,3 +1,4 @@
+import { FILLER_METHOD_DIFFERS_COPY } from '@/contracts/fillerMethod';
 import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -112,7 +113,7 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
             )}
             {view.lifecycle === 'completed' && !legacyTarget && result?.status !== 'available' && (
                 <p data-testid="repeat-origin-values" className="text-sm text-foreground/80">
-                    The original and repeat values for this comparison are not available.
+                    {result?.fillerMethodDiffers ? FILLER_METHOD_DIFFERS_COPY : 'The original and repeat values for this comparison are not available.'}
                 </p>
             )}
             {shownAbove && result?.status === 'available' && (() => {
@@ -149,7 +150,7 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
                             <dt className="inline font-medium">{COUNTED_FILLERS_LABEL}: </dt>
                             <dd className="inline">{view.comparisons.countedFillers
                                 ? `${view.comparisons.countedFillers.before.toFixed(1)} → ${view.comparisons.countedFillers.after.toFixed(1)} percent of words`
-                                : NOT_MEASURED_COPY}</dd>
+                                : view.comparisons.fillerMethodDiffers ? FILLER_METHOD_DIFFERS_COPY : NOT_MEASURED_COPY}</dd>
                         </div>
                     )}
                     <div data-testid="repeat-pause-comparison">

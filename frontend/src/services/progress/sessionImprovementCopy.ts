@@ -9,7 +9,9 @@ export const sessionImprovementReason = (improvement: SessionImprovement | undef
     switch (improvement.status) {
         case 'comparison': return null;
         case 'baseline': return 'Baseline established. Record another comparable take to see a change.';
-        case 'partial': return 'Not every signal was measured in these takes, so there is no overall comparison.';
+        case 'partial': return improvement.fillerMethodDiffers
+            ? 'Fillers were counted in a different way in some of these takes, so there is no overall comparison.'
+            : 'Not every signal was measured in these takes, so there is no overall comparison.';
         default: return 'Needs two comparable saved takes with pace, pauses and fillers measured.';
     }
 };

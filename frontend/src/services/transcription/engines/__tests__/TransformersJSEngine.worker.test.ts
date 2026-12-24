@@ -36,6 +36,9 @@ vi.mock('@/lib/logger', () => ({
 type FakeWorkerMode = 'ready' | 'silent' | 'transcribe-result' | 'transcribe-error';
 
 let fakeWorkerMode: FakeWorkerMode = 'ready';
+/** #1818: what the fake worker says to the filler pass; 'silent' never answers it. */
+let fakeFillers: { text: string; complete?: boolean } | 'error' | 'silent' = { text: '' };
+let fakeTranscript = 'worker transcript';
 const fakeWorkerInstances: FakeWorker[] = [];
 
 type FakeWorkerMessage = {
@@ -60,7 +63,7 @@ class FakeWorker {
                     data: {
                         id: message.id,
                         type: 'result',
-                        transcript: 'worker transcript',
+                        transcript: fakeTranscript,
                         latencyMs: 42,
                         audioLengthSeconds: 1,
                         resultShape: 'text',
@@ -68,6 +71,16 @@ class FakeWorker {
                             sha256: 'a'.repeat(64), samples: 16_000, bytes: 64_000,
                         } : undefined,
                     },
+                } as MessageEvent);
+                return;
+            }
+
+            if (message.type === 'fillers') {
+                if (fakeFillers === 'silent') return;
+                this.onmessage?.({
+                    data: fakeFillers === 'error'
+                        ? { id: message.id, type: 'error', errorName: 'Error', errorMessage: 'filler pass failed' }
+                        : { id: message.id, type: 'fillers', text: fakeFillers.text, complete: fakeFillers.complete ?? true, latencyMs: 5 },
                 } as MessageEvent);
                 return;
             }
@@ -108,6 +121,8 @@ describe('TransformersJSEngine worker message contract', () => {
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
         fakeWorkerMode = 'ready';
+        fakeFillers = { text: '' };
+        fakeTranscript = 'worker transcript';
         fakeWorkerInstances.length = 0;
         delete window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__;
         delete window.__PRIVATE_V2_WORKER_INPUT_EVIDENCE__;
@@ -257,6 +272,202 @@ describe('TransformersJSEngine worker message contract', () => {
         const sent = fakeWorkerInstances[0]?.postMessage.mock.calls.find(([request]) => request.type === 'transcribe')?.[0];
         expect(sent?.decodeOptions).not.toHaveProperty('unsafe_option');
         await engine.destroy();
+    });
+
+    describe('#1818: the filler pass after Stop', () => {
+        const spoken = 'We should start the project on Monday morning.';
+        const hinted = 'We should start um, the project on Monday morning.';
+        const ready = async () => {
+            fakeWorkerMode = 'transcribe-result';
+            fakeTranscript = spoken;
+            const { TransformersJSEngine } = await import('../TransformersJSEngine');
+            const engine = new TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });
+            await engine.init();
+            return engine;
+        };
+        const asked = () => fakeWorkerInstances[0]!.postMessage.mock.calls.filter(([m]) => m.type === 'fillers').length;
+
+        it('adds the filler both decodes agree on to the final transcript', async () => {
+            fakeFillers = { text: hinted };
+            const engine = await ready();
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: hinted, fillerPass: true });
+            expect(asked()).toBe(1);
+            await engine.destroy();
+        });
+
+        it('is never asked for while the person is still speaking', async () => {
+            fakeFillers = { text: hinted };
+            const engine = await ready();
+            expect(await engine.transcribe(new Float32Array(16_000))).toEqual({ isOk: true, data: spoken });
+            expect(asked()).toBe(0);
+            await engine.destroy();
+        });
+
+        it('is not asked for by a final decode of part of a take', async () => {
+            fakeFillers = { text: hinted };
+            const engine = await ready();
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true })).toEqual({ isOk: true, data: spoken });
+            expect(asked()).toBe(0);
+            await engine.destroy();
+        });
+
+        it('a complete pass that adds nothing is still the pass: its count can be compared with other passes', async () => {
+            fakeFillers = { text: spoken };
+            const engine = await ready();
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken, fillerPass: true });
+            await engine.destroy();
+        });
+
+        it('is not asked for when the take has no words', async () => {
+            const engine = await ready();
+            fakeTranscript = '  ';
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: '  ' });
+            expect(asked()).toBe(0);
+            await engine.destroy();
+        });
+
+        it('keeps the transcript when the pass fails', async () => {
+            fakeFillers = 'error';
+            const engine = await ready();
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken });
+            expect(asked()).toBe(1);
+            await engine.destroy();
+        });
+
+        it('keeps the transcript when the pass covered only part of the take', async () => {
+            fakeFillers = { text: hinted, complete: false };
+            const engine = await ready();
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken });
+            expect(asked()).toBe(1);
+            await engine.destroy();
+        });
+
+        it('stops an abandoned pass; its late answer changes neither that take nor the next one', async () => {
+            fakeFillers = 'silent';
+            const engine = await ready();
+            const { FILLER_PASS_GIVE_UP_MS } = await import('../TransformersJSEngine');
+            vi.useFakeTimers();
+            const first = engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
+            await vi.advanceTimersByTimeAsync(FILLER_PASS_GIVE_UP_MS);
+            expect(await first).toEqual({ isOk: true, data: spoken });
+            vi.useRealTimers();
+            const worker = fakeWorkerInstances[0]!;
+            const calls = () => worker.postMessage.mock.calls.map(([m]) => m);
+            expect(calls()[calls().length - 1]).toMatchObject({ type: 'stop-fillers' });
+            const late = calls().find((m) => m.type === 'fillers')!;
+            // Repeat at once, on the same worker, while the first pass still owes its answer.
+            fakeTranscript = 'The second take is about something else entirely.';
+            const second = engine.transcribe(new Float32Array(16_000));
+            worker.onmessage?.({ data: { id: late.id, type: 'fillers', text: hinted, complete: true, latencyMs: 1 } } as MessageEvent);
+            expect(await second).toEqual({ isOk: true, data: fakeTranscript });
+            expect(await engine.getTranscript()).toBe(fakeTranscript);
+            await engine.destroy();
+        });
+
+        const abandoned = async () => {
+            fakeFillers = 'silent';
+            const engine = await ready();
+            const { FILLER_PASS_GIVE_UP_MS, FILLER_PASS_RELEASE_MS } = await import('../TransformersJSEngine');
+            vi.useFakeTimers();
+            const first = engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
+            await vi.advanceTimersByTimeAsync(FILLER_PASS_GIVE_UP_MS);
+            expect(await first).toEqual({ isOk: true, data: spoken });
+            return { engine, releaseMs: FILLER_PASS_RELEASE_MS };
+        };
+
+        it('a pass that never lets go: its worker is ended within the bound, and the engine says it has no model instead of waiting', async () => {
+            const { engine, releaseMs } = await abandoned();
+            const stuck = fakeWorkerInstances[0]!;
+            (engine as unknown as { loadedModel: string }).loadedModel = 'whisper-base.en';
+            let settled = false;
+            const next = engine.transcribe(new Float32Array(16_000)).finally(() => { settled = true; });
+            await vi.advanceTimersByTimeAsync(releaseMs - 1);
+            expect(settled).toBe(false);
+            expect(stuck.terminate).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect((await next).isOk).toBe(false);
+            expect(stuck.terminate).toHaveBeenCalledTimes(1);
+            expect(stuck.postMessage.mock.calls.filter(([m]) => m.type === 'transcribe'), 'only the first take reached the stuck worker').toHaveLength(1);
+            expect(engine.getLoadedModel(), 'the finished take still says which model it ran on').toBe('whisper-base.en');
+            vi.useRealTimers();
+            await engine.destroy();
+        });
+
+        it('a pass that lets go in time keeps its worker', async () => {
+            const { engine, releaseMs } = await abandoned();
+            const worker = fakeWorkerInstances[0]!;
+            const pass = worker.postMessage.mock.calls.map(([m]) => m).find((m) => m.type === 'fillers')!;
+            worker.onmessage?.({ data: { id: pass.id, type: 'fillers', text: '', complete: false, latencyMs: 1 } } as MessageEvent);
+            await vi.advanceTimersByTimeAsync(releaseMs * 2);
+            expect(worker.terminate).not.toHaveBeenCalled();
+            expect(fakeWorkerInstances).toHaveLength(1);
+            vi.useRealTimers();
+            await engine.destroy();
+        });
+
+        it('leaving while a pass is stuck ends the worker at once and starts no new one', async () => {
+            const { engine, releaseMs } = await abandoned();
+            const stuck = fakeWorkerInstances[0]!;
+            await engine.destroy();
+            expect(stuck.terminate).toHaveBeenCalledTimes(1);
+            expect(stuck.postMessage.mock.calls.some(([m]) => m.type === 'destroy')).toBe(false);
+            await vi.advanceTimersByTimeAsync(releaseMs * 2);
+            expect(fakeWorkerInstances).toHaveLength(1);
+            vi.useRealTimers();
+        });
+
+        // The strategy the app starts a take with: PrivateWhisper → PrivateSTT → this engine.
+        const strategyFor = async (engine: unknown) => {
+            const { PrivateSTT } = await import('../PrivateSTT');
+            const { default: PrivateWhisper } = await vi.importActual<typeof import('../../modes/PrivateWhisper')>('../../modes/PrivateWhisper'); // setup.ts replaces it with a double
+            const facade = new PrivateSTT({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() }, engine as never);
+            const strategy = new PrivateWhisper({ onReady: vi.fn(), onTranscriptUpdate: vi.fn(), onModelLoadProgress: vi.fn() } as never, facade as never);
+            expect((await strategy.init()).isOk).toBe(true);
+            return strategy;
+        };
+        const mic = () => ({ onFrame: vi.fn(() => () => undefined), stop: vi.fn(), sampleRate: 16_000 });
+
+        it('Start on an engine whose worker had to be ended is refused before any audio is taken', async () => {
+            const { engine, releaseMs } = await abandoned();
+            const strategy = await strategyFor(engine);
+            const m = mic();
+            const start = strategy.start(m as never).then(() => 'started', (e: Error) => e.message);
+            await vi.advanceTimersByTimeAsync(releaseMs);
+            expect(await start).toMatch(/recording was not started/);
+            expect(m.onFrame, 'no microphone audio was taken').not.toHaveBeenCalled();
+            await strategy.terminate();
+            vi.useRealTimers();
+        });
+
+        it('Start waits for a pass that is letting go, then takes audio on the same worker', async () => {
+            const { engine } = await abandoned();
+            const strategy = await strategyFor(engine);
+            const m = mic();
+            const start = strategy.start(m as never);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(m.onFrame).not.toHaveBeenCalled();
+            const worker = fakeWorkerInstances[0]!;
+            const pass = worker.postMessage.mock.calls.map(([x]) => x).find((x) => x.type === 'fillers')!;
+            worker.onmessage?.({ data: { id: pass.id, type: 'fillers', text: '', complete: false, latencyMs: 1 } } as MessageEvent);
+            await vi.advanceTimersByTimeAsync(0);
+            await start;
+            expect(m.onFrame).toHaveBeenCalled();
+            expect(worker.terminate).not.toHaveBeenCalled();
+            await strategy.terminate();
+            vi.useRealTimers();
+        });
+
+        it('keeps the transcript when the pass never answers', async () => {
+            fakeFillers = 'silent';
+            const engine = await ready();
+            const { FILLER_PASS_GIVE_UP_MS } = await import('../TransformersJSEngine');
+            vi.useFakeTimers();
+            const result = engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
+            await vi.advanceTimersByTimeAsync(FILLER_PASS_GIVE_UP_MS);
+            expect(await result).toEqual({ isOk: true, data: spoken });
+            vi.useRealTimers();
+            await engine.destroy();
+        });
     });
 
     it('contract: transcribe returns an error when the worker reports failure', async () => {

@@ -491,6 +491,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         })}`);
         const fillerRead = (owner: string, takes: string, columns = 'id,filler_counts') => get(`${AT.supabase}/rest/v1/sessions?${new URLSearchParams({ select: columns, user_id: `eq.${owner}`, id: takes })}`);
         const historyRead = (owner: string, takes: string) => fillerRead(owner, `in.(${takes})`, 'id,user_id,created_at,status,product,pause_metrics,filler_counts');
+        const METHOD = 'id,filler_counts,pause_metrics';
         const countedReads: Array<[string, ObservedRequest, string]> = [
             ['one take\'s counted words, for this account', fillerRead(OWNER, `eq.${TAKE}`), 'ok: ok'],
             ['the newest take before this one (the Session page card)', fillerRead(OWNER, `eq.${EARLIER}`), 'ok: ok'],
@@ -512,6 +513,13 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['no owner named', get(`${AT.supabase}/rest/v1/sessions?${new URLSearchParams({ select: 'id,filler_counts', id: `eq.${TAKE}` })}`), 'unproven: address_field'],
             ['the transcript beside the counted words', fillerRead(OWNER, `eq.${TAKE}`, 'id,filler_counts,transcript'), 'unproven: address_field'],
             ['every column', fillerRead(OWNER, `eq.${TAKE}`, '*'), 'unproven: address_field'],
+            // #1818: the recorded repeat with how each take was counted: the same two takes only.
+            ['the recorded repeat with its measurements', fillerRead(OWNER, `in.(${EARLIER},${TAKE})`, METHOD), 'ok: ok'],
+            ['one take with its measurements', fillerRead(OWNER, `eq.${TAKE}`, METHOD), 'unproven: address_field'],
+            ['the recorded repeat with its measurements, turned round', fillerRead(OWNER, `in.(${TAKE},${EARLIER})`, METHOD), 'unproven: address_field'],
+            ['an OWNED but unrelated pair with its measurements', fillerRead(OWNER, `in.(${EARLIER},${UNRELATED})`, METHOD), 'unproven: address_field'],
+            ['another account\'s repeat with its measurements', fillerRead(OTHER, `in.(${EARLIER},${TAKE})`, METHOD), 'unproven: address_field'],
+            ['the transcript beside the measurements', fillerRead(OWNER, `in.(${EARLIER},${TAKE})`, `${METHOD},transcript`), 'unproven: address_field'],
             ['history counted words with a brief as a take', historyRead(OWNER, `${TAKE},${BRIEF}`), 'unproven: address_field'],
         ];
         const controls: Array<[string, ObservedRequest, string]> = [
@@ -520,6 +528,11 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['aligned history read with a different owner', alignedRead(OTHER, TAKE), 'unproven: address_field'],
             ['aligned history read with a different session', alignedRead(OWNER, OTHER), 'unproven: address_field'],
             ['aligned history read with an added transcript column', alignedRead(OWNER, TAKE, ',transcript'), 'unproven: address_field'],
+            // #1818: a finished save may carry the one constant; nothing else, and never in a checkpoint.
+            ...(complete ? [[1, verdictOf(complete)], [2, 'unproven: wrong_type'], ['1', 'unproven: wrong_type'], [true, 'unproven: wrong_type'], [null, 'unproven: wrong_type']] as const : [])
+                .map(([mark, verdict]): [string, ObservedRequest, string] => [`the filler-pass mark ${JSON.stringify(mark)} in a save`,
+                    altered(complete!, (b) => { b.p_pause_metrics = { totalPauses: 2, fillerPass: mark }; }), verdict]),
+            ...(complete ? [['an unlisted name beside the mark', altered(complete, (b) => { b.p_pause_metrics = { fillerPass: 1, fillerPassNote: 1 }; }), 'unproven: unknown_field'] as [string, ObservedRequest, string]] : []),
             ['words in another field', inData(`Session ${spoken}`), 'violation: spoken_words'],
             ['words as a field name', altered(create, (b) => { b[spoken] = 1; }), 'violation: spoken_words'],
             ['the transcript field name, elsewhere in a listed call', altered(create, (b) => { (b.p_session_data as Record<string, unknown>).p_final_transcript = spoken; }), 'violation: spoken_words'],

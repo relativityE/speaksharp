@@ -21,6 +21,16 @@ describe('FillerBreakdown (#1231 R2)', () => {
         expect(screen.getAllByTestId('filler-breakdown-count')[0]).toHaveTextContent('×5');
     });
 
+    it('#1818: says the "uh" and "ah" counts are estimates whenever either is listed, and never states a zero for the other', () => {
+        const { rerender } = render(<FillerBreakdown fillerData={fillers({ um: 2, uh: 4 })} evidence="observed" />);
+        expect(screen.getByTestId('filler-estimate-note')).toHaveTextContent('“Uh” and “ah” counts are estimates. One can be counted as the other.');
+        expect(screen.getAllByTestId('filler-breakdown-word').map((el) => el.getAttribute('data-word'))).toEqual(['uh', 'um']);
+        rerender(<FillerBreakdown fillerData={fillers({ ah: 1 })} evidence="observed" />);
+        expect(screen.getByTestId('filler-estimate-note')).toBeInTheDocument();
+        rerender(<FillerBreakdown fillerData={fillers({ um: 2, you_know: 1 })} evidence="observed" />);
+        expect(screen.queryByTestId('filler-estimate-note')).toBeNull();
+    });
+
     it('a saved "you_know" key reads as words, never as a storage key', () => {
         render(<FillerBreakdown fillerData={fillers({ um: 2, you_know: 1 })} evidence="observed" />);
         const words = screen.getAllByTestId('filler-breakdown-word');

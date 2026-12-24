@@ -1,4 +1,5 @@
-import { compareCountedFillers, countedFillerRepeat } from './countedFillers';
+import { FILLER_METHOD_DIFFERS, compareCountedFillers, countedFillerRepeat } from './countedFillers';
+import { sameFillerMethod } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 import { paceGoalForCue, type StructuredTarget } from './progressPresentation';
@@ -97,6 +98,8 @@ export interface RepeatDeliveryComparisons {
     pace: ComparisonValues | null;
     /** um, uh, ah and "you know" per 100 words. */
     countedFillers: ComparisonValues | null;
+    /** #1818: `countedFillers` is null because the two takes counted fillers in different ways. */
+    fillerMethodDiffers?: true;
     extendedPausesPerMinute: ComparisonValues | null;
 }
 
@@ -391,20 +394,24 @@ async function completedRepeatResult(
     if (!completeEvidence(next)) return unavailable;
     const after = metricValue(next, recommendation.target_metric);
     if (after === null) return unavailable;
-    const fillersOf = (id: string) => exactSession(sessionRows, userId, id)?.filler_counts;
-    const originalFillers = { fillerCounts: fillersOf(originalSessionId), words: source.word_count };
-    const repeatFillers = { fillerCounts: fillersOf(sessionId), words: next.word_count };
+    const originalRow = exactSession(sessionRows, userId, originalSessionId), repeatRow = exactSession(sessionRows, userId, sessionId);
+    const originalFillers = { fillerCounts: originalRow?.filler_counts, words: source.word_count, measurements: originalRow?.pause_metrics };
+    const repeatFillers = { fillerCounts: repeatRow?.filler_counts, words: next.word_count, measurements: repeatRow?.pause_metrics };
+    const methodDiffers = Boolean(originalRow && repeatRow) && !sameFillerMethod(originalFillers.measurements, repeatFillers.measurements);
     const paceBefore = metricValue(source, 'pace');
     const paceAfter = metricValue(next, 'pace');
     const comparisons: RepeatDeliveryComparisons = {
         pace: paceBefore !== null && paceAfter !== null && paceBefore > 0 && paceAfter > 0 ? { before: paceBefore, after: paceAfter } : null,
         countedFillers: compareCountedFillers(originalFillers, repeatFillers),
+        ...(methodDiffers ? { fillerMethodDiffers: true as const } : {}),
         extendedPausesPerMinute: compareExtendedPauseRates(sessionRows, userId, source, next),
     };
     return {
         repeatResult: recommendation.target_metric === 'filler_rate'
-            ? countedFillerRepeat(recommendation, { before, after }, originalFillers, repeatFillers)
-            : { status: 'available', metric: recommendation.target_metric,
+            ? (originalRow && repeatRow ? countedFillerRepeat(recommendation, { before, after }, originalFillers, repeatFillers) : { status: 'unavailable' as const, legacyConflict: true as const })
+            // The legacy clarity score counts fillers too.
+            : recommendation.target_metric === 'clear_delivery' && (methodDiffers || !originalRow || !repeatRow)
+                ? (methodDiffers ? FILLER_METHOD_DIFFERS : { status: 'unavailable' as const }) : { status: 'available', metric: recommendation.target_metric,
                 direction: recommendation.target_direction, units: recommendation.target_units, before, after },
         comparisons,
     };

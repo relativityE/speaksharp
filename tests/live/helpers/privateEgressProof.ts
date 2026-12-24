@@ -242,6 +242,8 @@ const each = (type: Type, names: string): Record<string, Type> => Object.fromEnt
 const counts = (names: string): Type => each('num?', names);
 const FILLERS = counts('actually ah basically i_mean kind_of like literally oh so sort_of uh um you_know er hmm');
 const PAUSES = counts('totalPauses averagePauseDuration longestPause pausesPerMinute silencePercentage transitionPauses extendedPauses');
+/** #1818: a finished save may also carry one constant saying a complete filler pass was used. Exactly 1, and never in a checkpoint. */
+const SAVED_PAUSES: Type = { ...(PAUSES as Record<string, Type>), 'fillerPass?': 'fillerPass' };
 const ID = { p_instance_id: 'pageId' } as const;
 const LEASE = { p_lease_id: 'leaseId' } as const;
 
@@ -254,7 +256,7 @@ const RPC: Readonly<Record<string, { stage: Stage; body: Type }>> = {
     complete_session_v2: { stage: 'complete', body: {
         p_session_id: 'takeId', p_status: 'status', p_final_duration: 'num?', p_reason: 'none', // a failed take's reason is free text
         p_next_action: 'next?', p_total_words: 'num?', p_clarity_score: 'num?', p_wpm: 'num?', p_filler_counts: 'fillers?',
-        p_pause_metrics: 'pauses?', p_final_transcript: 'transcript?' } },
+        p_pause_metrics: 'savedPauses?', p_final_transcript: 'transcript?' } },
     heartbeat_session: { stage: 'heartbeat', body: { p_session_id: 'takeId', p_incremental_seconds: 'num' } },
     checkpoint_session: { stage: 'checkpoint', body: { p_session_id: 'takeId', p_checkpoint: { duration_seconds: 'num', total_words: 'num',
         wpm: 'num', clarity_score: 'num', filler_counts: 'fillers', pause_metrics: 'pauses' } } },
@@ -416,6 +418,8 @@ function mismatch(value: unknown, type: Type, c: Ctx): Bad | null {
     if (kind === 'next') return mismatch(value, NEXT, c);
     if (kind === 'fillers') return mismatch(value, FILLERS, c);
     if (kind === 'pauses') return mismatch(value, PAUSES, c);
+    if (kind === 'savedPauses') return mismatch(value, SAVED_PAUSES, c);
+    if (kind === 'fillerPass') return value === 1 ? null : { code: 'wrong_type' };
     if (typeof value !== 'string') return { code: 'wrong_type' };
     if (kind === 'transcript' && value !== '' && !c.scope.saving) return { code: 'transcript_while_saving_off', violation: true };
     return TEXT[kind]!(value, c) ? null : { code: 'wrong_type' };
@@ -551,6 +555,7 @@ const SAVED = 'or=(status.is.null,status.eq.completed)', FORMULA = 'formula_vers
 const GRADES = 'session_id,eligible,exclusion_reasons,clarity_raw,filler_count,error_marker_count,wpm,word_count,cohort_key,baseline_session_id,previous_comparable_session_id';
 const TIP = 'target_metric,target_direction,target_value,target_units,shown_text,source_metric_value';
 const ATTEMPT = 'id,user_id,recommendation_id,lifecycle,outcome,practice_session_id,next_comparable_session_id';
+const PAIR_COLUMNS = 'id,filler_counts,pause_metrics';
 export const READS: Readonly<Record<string, readonly string[]>> = {
     sessions: [
         ...[ROW, OLDER(ROW)].flatMap((c) => [`select=${c}&user_id=eq.<id>&${SAVED}&order=created_at.desc&offset=0&limit=<size>`, `select=${c},transcript&id=eq.<id>`]),
@@ -566,6 +571,8 @@ export const READS: Readonly<Record<string, readonly string[]>> = {
         ...['', ',product'].map((more) => `select=id,ai_suggestions,transcript_state,next_action_signal,duration${more}&id=eq.<id>`),
         // #38 (PO 2026-12-23): one take's counted words, and the two takes of one repeat. Bound to this account by `boundToOwner`.
         'select=id,filler_counts&user_id=eq.<id>&id=eq.<id>', 'select=id,filler_counts&user_id=eq.<id>&id=in.(<pair>)',
+        // #1818: the same two takes with the measurements that say how each one's fillers were counted.
+        `select=${PAIR_COLUMNS}&user_id=eq.<id>&id=in.(<pair>)`,
     ],
     user_profiles: ['select=*&id=eq.<id>'],
     user_goals: ['select=*&user_id=eq.<id>'],
@@ -619,7 +626,8 @@ const boundToOwner = (table: string, url: URL, c: Ctx): boolean => {
     const ids = take.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi) ?? [];
     if (!owner.startsWith('eq.') || !ownsId(owner.slice(3), c.at) || ids.length === 0 || new Set(ids).size !== ids.length
         || !ids.every((id) => c.scope.owned.session.has(id))) return false;
-    if (select !== 'id,filler_counts') return true;
+    if (select === PAIR_COLUMNS && ids.length !== 2) return false;
+    if (select !== 'id,filler_counts' && select !== PAIR_COLUMNS) return true;
     return c.scope.owned.opened.has(ids[0]!) && (ids.length === 1 || c.scope.owned.repeats.has(ids.join(',')));
 };
 

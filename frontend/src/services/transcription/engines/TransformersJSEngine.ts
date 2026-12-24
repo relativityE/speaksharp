@@ -34,6 +34,7 @@ import { modelResponsePins } from '../candidateAssetRequests';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
 import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
+import { mergeHintedFillers } from '../fillerHintMerge';
 import {
     mintAcquisitionAttempt, receiptMatches,
     type AcquisitionAttempt, type AcquisitionReceipt,
@@ -61,6 +62,7 @@ type WorkerRequest =
         attempt?: AcquisitionAttempt;
       }
     | { type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean }
+    | { type: 'fillers'; audio: Float32Array; hint: string; windowSeconds: number; budgetMs: number }
     | { type: 'destroy' };
 type WorkerResponse =
     | { id: number; type: 'ready' }
@@ -89,6 +91,7 @@ type WorkerResponse =
         resultShape: string;
         inputEvidence?: { sha256: string; samples: number; bytes: number };
       }
+    | { id: number; type: 'fillers'; text: string; complete: boolean; latencyMs: number }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; errorName: string; errorMessage: string };
 
@@ -145,6 +148,11 @@ const isPrivateTranscriptTraceEnabled = () =>
 
 /** Non-setup worker requests (transcribe, destroy) keep one wall-clock budget. */
 export const TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS = 120_000;
+/** #1818: the filler pass stops itself after this long, and is no longer waited for if it has not even answered by then. */
+export const FILLER_PASS_BUDGET_MS = 30_000;
+export const FILLER_PASS_GIVE_UP_MS = 45_000;
+/** #1818: how long an abandoned pass may take to let go of the model before its worker is ended. */
+export const FILLER_PASS_RELEASE_MS = 5_000;
 /**
  * Model setup is judged by progress, not by one wall clock (J5.b 12-09: a single 120 s timer could not say whether the
  * download stalled or the model hung, and would also cut off a slow but healthy ~47 MB download).
@@ -253,6 +261,10 @@ export class TransformersJSEngine extends STTEngine {
     private activeLoadRequestId: number | null = null;
     private pendingWorkerRequests = new Map<number, PendingWorkerRequest>();
     private restorePackageFetch: (() => void) | null = null;
+    /** #1818: set while an abandoned filler pass may still hold the model. Settles once that worker is free or has been ended. */
+    private workerRelease: Promise<void> | null = null;
+    /** #1818: an abandoned pass's worker had to be ended, so this engine has no model. No take may start on it. */
+    private workerLost = false;
 
     private resolvedModel() {
         const candidate = (this.options as { resolvedCandidate?: Candidate }).resolvedCandidate
@@ -528,6 +540,9 @@ export class TransformersJSEngine extends STTEngine {
 
     protected async onStart(_mic?: MicStream, userWords: string[] = []): Promise<void> {
         logger.info({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, userWordsCount: userWords.length }, `[TransformersJS] Engine started at ${new Date().toISOString()}`);
+        // #1818: this runs before recording is allowed. Without a working model the take is refused, never recorded and then lost.
+        if (this.workerRelease) await this.workerRelease;
+        if (this.workerLost) throw new Error('[TransformersJS] The speech model stopped; recording was not started.');
     }
 
     protected async onStop(): Promise<void> {
@@ -586,8 +601,12 @@ export class TransformersJSEngine extends STTEngine {
                 try { await release(); } catch (failure) { this.recordReleaseFailure(failure as Error); }
             }
         }
+        // #1818: a worker that may be stuck in an abandoned pass is ended without waiting for its answer.
+        const mayBeStuck = this.workerRelease !== null;
+        this.workerRelease = null;
+        this.workerLost = false;
         if (this.worker) {
-            try {
+            if (!mayBeStuck) try {
                 await this.sendWorkerRequest({ type: 'destroy' });
             } catch (error) {
                 logger.warn({
@@ -607,7 +626,65 @@ export class TransformersJSEngine extends STTEngine {
         this.pendingWorkerRequests.clear();
     }
 
-    async transcribe(audio: Float32Array): Promise<Result<string, Error>> {
+    /** #1818: the finished transcript with the fillers a second, prompted decode agrees on. Any failure or delay keeps it as it is. */
+    private async addSpokenFillers(transcript: string, audio: Float32Array, hint: string, windowSeconds: number): Promise<{ text: string; used: boolean }> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const again = audio.slice(0);
+            const request = this.sendWorkerRequest({ type: 'fillers', audio: again, hint, windowSeconds, budgetMs: FILLER_PASS_BUDGET_MS }, [again.buffer]);
+            const response = await Promise.race([request, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), FILLER_PASS_GIVE_UP_MS); })]);
+            if (response === null) {
+                // Nobody will read its answer: have the worker let go of the model, so the next take does not wait for it.
+                this.worker?.postMessage({ id: 0, type: 'stop-fillers' });
+                const release: Promise<void> = this.freeWorker(request).finally(() => { if (this.workerRelease === release) this.workerRelease = null; });
+                this.workerRelease = release;
+            }
+            // A pass that covered only part of the take is not used: its fillers would count one part of the take and not the rest.
+            if (response?.type !== 'fillers' || !response.complete) return { text: transcript, used: false };
+            const merged = mergeHintedFillers(transcript, response.text);
+            logger.info({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, latency_ms: response.latencyMs, added: merged.added, complete: response.complete },
+                '[TransformersJS] Filler pass complete.');
+            return { text: merged.text, used: true };
+        } catch (error) {
+            logger.warn({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, errorClass: error instanceof Error ? error.name : 'Error' },
+                '[TransformersJS] Filler pass failed; the transcript is kept as decoded.');
+            return { text: transcript, used: false };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    /**
+     * #1818: a pass stops itself between tokens, so one stuck inside the runtime never does. Its worker is then ended, and this engine
+     * takes no more audio. The app builds a new engine for every take after the first, so none of them ever waits on the stuck one.
+     */
+    private async freeWorker(abandoned: Promise<unknown>): Promise<void> {
+        const stuck = this.worker;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const letGo = await Promise.race([
+            abandoned.then(() => true, () => true),
+            new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), FILLER_PASS_RELEASE_MS); }),
+        ]);
+        if (timer) clearTimeout(timer);
+        // A teardown already ended it, or it let go in time.
+        if (letGo || !stuck || this.worker !== stuck) return;
+        logger.warn({ sId: this.serviceId, rId: this.runId, eId: this.instanceId }, '[TransformersJS] The filler pass did not stop; ending its worker.');
+        stuck.terminate();
+        this.worker = null;
+        this.workerLost = true; // `loadedModel` stays: the finished take ran on it, and its save may read it now
+        this.rejectPendingRequests(new Error('TransformersJS worker ended.'));
+    }
+
+    private rejectPendingRequests(error: Error): void {
+        this.pendingWorkerRequests.forEach(({ reject, clearTimers }) => {
+            clearTimers();
+            reject(error);
+        });
+        this.pendingWorkerRequests.clear();
+    }
+
+    async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>> {
+        if (this.workerRelease) await this.workerRelease;
         if (!this.transcriber && !this.worker) {
             return { isOk: false, error: new Error('TransformersJS engine not initialized. Call init() first.') };
         }
@@ -673,7 +750,13 @@ export class TransformersJSEngine extends STTEngine {
 
                 this.currentTranscript = response.transcript;
                 this.updateHeartbeat();
-                return { isOk: true, data: response.transcript };
+                if (options?.final && options.spokenFillers && profile.fillerHint && response.transcript.trim()) {
+                    const pass = await this.addSpokenFillers(response.transcript, audio, profile.fillerHint, profile.windowSeconds);
+                    this.currentTranscript = pass.text;
+                    this.updateHeartbeat();
+                    if (pass.used) return { isOk: true, data: pass.text, fillerPass: true };
+                }
+                return { isOk: true, data: this.currentTranscript };
             }
 
             const start = performance.now();
@@ -682,8 +765,8 @@ export class TransformersJSEngine extends STTEngine {
                 ?? effectiveCandidate().candidate;
             const profile = candidate.execution.decode;
             if (profile.kind !== 'whisper') throw new Error('Whisper adapter requires a Whisper decode profile');
-            const options = buildWhisperDecodeOptions(profile, audioLengthSeconds, readPrivateDecodeOptionsOverride());
-            const result = await this.trackMainThreadRun((this.transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>)(audio, options));
+            const decodeOptions = buildWhisperDecodeOptions(profile, audioLengthSeconds, readPrivateDecodeOptionsOverride());
+            const result = await this.trackMainThreadRun((this.transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>)(audio, decodeOptions));
 
             const latency = performance.now() - start;
             logger.info({

@@ -49,15 +49,15 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         expect(calls.length).toBeGreaterThan(0);
         return calls[calls.length - 1][1] as Row;
     };
-    const engine = (trailing: string | null): ITranscriptionService => ({
+    const engine = (trailing: string | null, fillerPassTranscript?: string | null, wholeTake = false): ITranscriptionService => ({
         getMode: vi.fn().mockReturnValue('private'),
         getStartTime: vi.fn().mockReturnValue(Date.now() - 30_000),
         stopTranscription: vi.fn(async () => {
             if (trailing !== null) {
                 (controller as unknown as { handleTranscriptUpdate: (u: unknown) => void })
-                    .handleTranscriptUpdate({ transcript: { final: trailing, partial: '' } });
+                    .handleTranscriptUpdate({ transcript: { final: trailing, partial: '', ...(wholeTake ? { replacesRollingTranscript: true } : {}) } });
             }
-            return { transcript: '', stats: { accuracy: 0.95, total_words: 20, filler_words: {} } };
+            return { transcript: '', stats: { accuracy: 0.95, total_words: 20, filler_words: {} }, fillerPassTranscript };
         }),
         destroy: vi.fn().mockResolvedValue(undefined),
         isServiceDestroyed: () => false,
@@ -109,6 +109,34 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         expect(snap?.metrics.fillerCount, 'the headline the user sees: 3 um').toBe(3);
         expect(snap?.metrics.fillerCounts, 'the per-word map the row was sent').toEqual(row.metrics?.fillerCounts);
         expect(Object.isFrozen(snap?.metrics.fillerCounts)).toBe(true);
+    });
+
+    describe('#1818: the save says when its fillers came from a complete filler pass', () => {
+        const saved = async (fillerPassTranscript?: string | null, wholeTake = true) => {
+            (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING, fillerPassTranscript, wholeTake);
+            await controller.stopRecording();
+            return lastRow().metrics?.pauseMetrics;
+        };
+        it('marks the take whose saved text the pass produced', async () => {
+            expect(await saved(DECODED_DURING_FINALIZING)).toMatchObject({ fillerPass: 1 });
+        });
+        it.each([['a plain decode', null], ['an engine without the pass', undefined], ['a pass whose text is not the one saved', 'um some other decode']])('no mark for %s', async (_name, text) => {
+            expect(await saved(text)).not.toHaveProperty('fillerPass');
+        });
+        it('no mark when the saved text is longer live text that only contains what the pass produced', async () => {
+            expect(await saved(DECODED_DURING_FINALIZING, false)).not.toHaveProperty('fillerPass');
+        });
+        it('a failed save keeps the mark through Retry Save', async () => {
+            vi.mocked(completeSession).mockResolvedValueOnce({ success: false, completionNotSent: true } as never);
+            (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING, DECODED_DURING_FINALIZING, true);
+            await controller.stopRecording().catch(() => undefined);
+            const c = controller as unknown as { retryRecordingSave: () => Promise<boolean>; attestSessionEngine: unknown; completeProgressForRecording: unknown };
+            c.attestSessionEngine = vi.fn(async () => ({ attributed: true }));
+            c.completeProgressForRecording = vi.fn(async () => {});
+            vi.mocked(completeSession).mockResolvedValueOnce({ success: true } as never);
+            expect(await c.retryRecordingSave()).toBe(true);
+            expect(lastRow().metrics?.pauseMetrics).toMatchObject({ fillerPass: 1 });
+        });
     });
 
     it('keeps the person\'s own tracked words for this review only: in the snapshot, never in the saved row', async () => {

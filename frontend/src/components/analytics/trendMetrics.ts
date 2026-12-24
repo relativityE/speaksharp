@@ -24,6 +24,8 @@ export interface TrendDataPoint {
      * `connectNulls` at its default `false`, so a null renders as a GAP rather than a point.
      */
     clarity: number | null;
+    /** #1818: this take's score is left out because its fillers were counted another way than the newest scored take's. */
+    clarityCountedDifferently?: true;
     fillers: number | null;
     /** #1258 D8: `null` = no valid pause evidence (`hasValidPauseEvidence`). Left out, never plotted as 0. */
     pauses: number | null;

@@ -76,6 +76,20 @@ describe('#1258 D6 Filler words: counts for the two newest measured sessions', (
         expect(model.previous?.id).toBe(older.id);
     });
 
+    it('#1818: the session before is not set beside the latest when its fillers were counted in a different way', () => {
+        const latest = { ...session(7, { um: 12 }), pause_metrics: { fillerPass: 1 } };
+        const plain = session(5, { um: 4 });
+        const model = fillerBreakdownModel([latest, plain, { ...session(3, { um: 6 }), pause_metrics: { fillerPass: 1 } }]);
+        expect(model.latest?.count, 'its own count is kept').toBe(12);
+        expect(model.previous, 'and no older take stands in for it').toBeNull();
+        expect(model.previousCountedDifferently).toBe(true);
+        render(<FillerWordsBreakdown model={model} />);
+        expect(screen.getByTestId('filler-method-differs')).toHaveTextContent('so they aren’t compared');
+        const same = fillerBreakdownModel([latest, { ...plain, pause_metrics: { fillerPass: 1 } }]);
+        expect(same.previous?.count, 'control: counted the same way').toBe(4);
+        expect(same.previousCountedDifferently).toBeUndefined();
+    });
+
     it('the headline is the session page count, and the rows add up to it (true fillers by default; you know counts — PO 2026-12-23)', () => {
         const latest = session(7, { um: 2, uh: 1, so: 3, you_know: 1 });
         const previous = session(1, { um: 1 });
@@ -161,6 +175,15 @@ describe('#1258 D7 TrendsCard', () => {
         fireEvent.click(screen.getByTestId('trend-row-filler_words'));
         expect(screen.getByText('Times each word was said')).toBeInTheDocument();
         expect(screen.getByTestId('filler-breakdown-row-um').textContent).toBe('Um2 times1 time');
+    });
+
+    it('#1818: the filler table says the "uh" and "ah" counts are estimates only when it lists one of them', () => {
+        const row = (key: string) => ({ key, label: key, latest: 1, previous: 0 });
+        const latest = { id: 'a', createdAt: '2026-12-24T00:00:00.000Z', count: 1, perWord: {} };
+        const { rerender } = render(<FillerWordsBreakdown model={{ latest, previous: null, rows: [row('um')] }} />);
+        expect(screen.queryByTestId('filler-estimate-note')).toBeNull();
+        rerender(<FillerWordsBreakdown model={{ latest, previous: null, rows: [row('um'), row('uh')] }} />);
+        expect(screen.getByTestId('filler-estimate-note')).toHaveTextContent('counts are estimates');
     });
 
     it('weekly activity summarises this week\'s sessions', () => {

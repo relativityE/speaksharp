@@ -633,6 +633,27 @@ describe('ordinary successful save', () => {
     expect(transport.unsupported).toEqual([]);
   });
 
+  it('#1818: the filler-pass mark survives a failed save and its retry, reads back exactly, and cannot be changed by a replay', async () => {
+    bindClient(transport, await newUser(db));
+    const id = await startTake();
+    const asked = completion({ metrics: { ...METRICS, pauseMetrics: { ...METRICS.pauseMetrics, fillerPass: 1 } } });
+    expect(await withFault(db, 'UPDATE', metricsWrite(id), () => completeSession(id, asked))).toEqual({ success: false });
+    expect(await completeSession(id, asked)).toMatchObject({ success: true, idempotent: false });
+    const read = await getSessionById(id);
+    expect(read?.pause_metrics).toEqual({ ...METRICS.pauseMetrics, fillerPass: 1 });
+    expect(await completeSession(id, asked)).toMatchObject({ success: true, idempotent: true });
+    // The same take, now claiming a plain decode: a conflict, and the saved mark stays.
+    expect(await completeSession(id, completion())).toEqual({ success: false });
+    expect((await getSessionById(id))?.pause_metrics).toEqual({ ...METRICS.pauseMetrics, fillerPass: 1 });
+  });
+
+  it('#1818: a take without pauses keeps the mark alone', async () => {
+    bindClient(transport, await newUser(db));
+    const id = await startTake();
+    expect((await completeSession(id, completion({ metrics: { ...METRICS, pauseMetrics: { fillerPass: 1 } } }))).success).toBe(true);
+    expect((await getSessionById(id))?.pause_metrics).toEqual({ fillerPass: 1 });
+  });
+
   it('a measured zero ({}) is kept as zero, never read back as "not measured"', async () => {
     bindClient(transport, await newUser(db));
     const id = await startTake();

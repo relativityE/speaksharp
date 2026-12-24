@@ -65,7 +65,21 @@ describe('#38 one counted-filler rule', () => {
 
 describe('#38 a filler repeat is re-measured on both sides or not at all', () => {
     const rec = { target_direction: 'decrease' as const, target_units: '% of words' };
-    const take = (fillerCounts: unknown, words = 100) => ({ fillerCounts, words });
+    const take = (fillerCounts: unknown, words = 100, measurements: unknown = null) => ({ fillerCounts, words, measurements });
+
+    it.each([
+        ['the plain decode, then the filler pass', null, { fillerPass: 1 }], ['the filler pass, then its plain fallback', { fillerPass: 1 }, { totalPauses: 2 }],
+        ['an unknown mark on both', { fillerPass: 2 }, { fillerPass: 2 }],
+    ])('#1818: one recording counted two ways is not eight more fillers (%s)', (_name, first, second) => {
+        // The same minute of speech: 4 fillers heard by the plain decode, 12 with the filler pass.
+        expect(countedFillerRepeat(rec, { before: 4, after: 12 }, take({ um: 4 }, 100, first), take({ um: 12 }, 100, second)))
+            .toEqual({ status: 'unavailable', legacyConflict: true, fillerMethodDiffers: true });
+    });
+
+    it('#1818 control: two takes that both used the filler pass are compared', () => {
+        expect(countedFillerRepeat(rec, { before: 4, after: 2 }, take({ um: 4 }, 100, { fillerPass: 1 }), take({ uh: 2 }, 100, { fillerPass: 1 })))
+            .toMatchObject({ status: 'available', before: 4, after: 2 });
+    });
 
     it('matching figures keep the saved outcome', () => {
         expect(countedFillerRepeat(rec, { before: 4, after: 2 }, take({ um: 4 }), take({ uh: 2 })))

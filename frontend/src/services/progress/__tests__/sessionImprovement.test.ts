@@ -64,6 +64,29 @@ describe('Session improvement, v1', () => {
             expect(await readSessionImprovement(id(3), 'owner', { evaluation: invalid, sessions })).toEqual({ status: 'unavailable' });
         }
     });
+    describe('#1818: takes whose fillers were counted in different ways', () => {
+        const rows = new Map([1, 2, 3].map(n => [id(n), evalFor(n, n === 1 ? null : n - 1)]));
+        const evaluation = async (key: string) => rows.get(key) ?? null;
+        const measured = (n: number, extra: object, um: number): ImprovementSession => {
+            const s = sessionFor(n);
+            return { ...s, filler_counts: { um }, pause_metrics: { ...(s.pause_metrics as object), ...extra } };
+        };
+        const read = (marks: object[], um = [4, 4, 12]) => readSessionImprovement(id(3), 'owner', { evaluation, sessions: async () => marks.map((mark, i) => measured(i + 1, mark, um[i])) });
+        const pass = { fillerPass: 1 };
+
+        it.each([['only the newest used the filler pass', [{}, {}, pass]], ['only the newest fell back to the plain decode', [pass, pass, {}]],
+            ['one in the middle fell back', [pass, {}, pass]], ['a mark is unknown', [pass, { fillerPass: 2 }, pass]]])('%s: pace and pauses only, and it says why', async (_name, marks) => {
+            const result = await read(marks);
+            expect(result).toMatchObject({ status: 'partial', fillerMethodDiffers: true });
+            if (result.status !== 'partial') throw new Error('expected partial');
+            expect(result.trends.map(t => t.metric)).toEqual(['pace', 'pause']);
+        });
+
+        it('control: takes counted the same way keep the full comparison', async () => {
+            expect((await read([{}, {}, {}])).status).toBe('comparison');
+            expect((await read([pass, pass, pass])).status).toBe('comparison');
+        });
+    });
     it('uses the saved predecessor, never a future, wrong-owner or different-mode session', async () => {
         const rows = new Map([1, 2, 3].map(n => [id(n), evalFor(n, n === 1 ? null : n - 1)]));
         const evaluation = vi.fn(async (key: string) => rows.get(key) ?? null);

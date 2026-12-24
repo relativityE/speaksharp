@@ -59,7 +59,7 @@ export const NUMERIC_CONSUMER_PATHS: readonly string[] = Object.freeze(harness.C
  * blob 52eec0141fa42e046a88f05d46af1bc3e5d21afd at c921a3506da0008feb523f7059e775bf774944f8 (also served at bc634c5e); the other
  * three are byte-identical to the historical set there.
  */
-export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; sha256: readonly string[]; fillers?: 'counted' }> = Object.freeze([
+export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; sha256: readonly string[]; fillers?: 'counted'; method?: 'same-only' }> = Object.freeze([
     Object.freeze({ id: 'historical-5a7bf6a1', sealedAt: harness.SOURCE_SHA, sha256: Object.freeze(harness.CONSUMERS.map((c) => c.snapshotSha256)) }),
     Object.freeze({
         id: 'registered-repeat-c921a350', sealedAt: 'c921a3506da0008feb523f7059e775bf774944f8', sha256: Object.freeze([
@@ -99,6 +99,16 @@ export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; 
             '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
         ]),
     }),
+    // #1818: takes whose fillers were counted in different ways are not compared, so the loader and the panel changed. `method: 'same-only'`
+    // makes the expected filler-based comparison unavailable unless both saved takes carry the same known counting mark.
+    Object.freeze({
+        id: 'same-filler-method-1818', sealedAt: 'the change that marks how a take counted its fillers', fillers: 'counted' as const, method: 'same-only' as const, sha256: Object.freeze([
+            'f562c249f25daaf52fc1cc5aec2b740b985a8b4200298cbc906b5053db8ceaad',
+            '9cc6646485f400c0ed2c20b44e57fa33135c8d0bb3989d8b072b200b79527cae',
+            'ea820d7fa9e2830140e518491c987c2d399d2b0650bf8a11ae93f20124399910',
+            '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
+        ]),
+    }),
 ]);
 
 /** What the panel calls the counted measurement; the page's own copy is pinned to this in the unit test. */
@@ -113,6 +123,14 @@ export function countedPercent(fillerCounts: unknown, words: unknown): number | 
     if (entries.some(([key, n]) => !SAVED_FILLER_KEYS.includes(key) || !Number.isInteger(n) || (n as number) < 0)) return null;
     const total = entries.reduce((sum, [key, n]) => sum + (COUNTED_KEYS.includes(key) ? n as number : 0), 0);
     return total > 0 && Number.isInteger(words) && (words as number) > 0 ? (total / (words as number)) * 100 : null;
+}
+
+/** How a saved take counted its fillers, from its saved measurements alone: no mark = 'plain'; exactly 1 = the filler pass; else null, unknown. */
+export function savedFillerMethod(measurements: unknown): 'plain' | 'filler-pass' | null {
+    if (measurements === null || measurements === undefined) return 'plain';
+    if (typeof measurements !== 'object' || Array.isArray(measurements)) return null;
+    if (!Object.prototype.hasOwnProperty.call(measurements, 'fillerPass')) return 'plain';
+    return (measurements as Row).fillerPass === 1 ? 'filler-pass' : null;
 }
 
 export type ReadBlob = (sha: string, file: string) => Buffer;
@@ -224,7 +242,20 @@ export async function readExpectedActive(args: NumericActiveArgs, options: { rea
         if (row.product !== args.product) return answer('FAIL', 'saved-session-product-mismatch');
     }
     const expected = await readPersistedNumeric(args);
-    const counted = NUMERIC_SOURCE_SETS.find((s) => s.id === set)?.fillers === 'counted';
+    const sealed = NUMERIC_SOURCE_SETS.find((s) => s.id === set);
+    const counted = sealed?.fillers === 'counted';
+    // Only pace says nothing about fillers. Different or unknown counting on either side means the panel shows no values.
+    if (sealed?.method === 'same-only' && !expected.result && expected.value.status === 'available' && expected.value.metric !== 'pace') {
+        const methods: Array<ReturnType<typeof savedFillerMethod>> = [];
+        for (const id of [sourceSessionId, repeatSessionId]) {
+            const take = await db.from('sessions').select('id,user_id,pause_metrics').eq('id', id).maybeSingle();
+            if (take?.error || !take) notRun('G03 filler counting method unavailable');
+            const row = take.data as Row | null;
+            if (row?.id !== id || row.user_id !== c.account.id) return answer('FAIL', 'counted-filler-identity-mismatch');
+            methods.push(savedFillerMethod(row.pause_metrics));
+        }
+        if (methods[0] === null || methods[0] !== methods[1]) return { value: { status: 'unavailable' } };
+    }
     if (expected.result || !counted || expected.value.metric !== 'filler_rate' || expected.value.status !== 'available') return expected;
     // Both takes are re-measured from their own saved rows, never from the page; either side uncountable means the panel shows no values.
     const percents: Array<number | null> = [];

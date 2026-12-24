@@ -449,6 +449,31 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         vi.useRealTimers();
     });
 
+    it('#1818: the take keeps which text a complete filler pass produced, until the next take starts', async () => {
+        vi.useFakeTimers();
+        let used = true;
+        mocks.transcribe.mockImplementation(async (_audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }) => (
+            options?.spokenFillers && used ? { isOk: true, data: 'I um, think so', fillerPass: true } : Result.ok('I think so')
+        ));
+        await privateWhisper.init();
+        const take = async () => {
+            let frameCallback: ((frame: Float32Array) => void) | undefined;
+            await privateWhisper.start({ state: 'ready', sampleRate: PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream(),
+                onFrame: vi.fn((cb: (frame: Float32Array) => void) => { frameCallback = cb; return () => { }; }) } as MicStream);
+            const atStart = privateWhisper.getFillerPassTranscript();
+            frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5));
+            await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            await privateWhisper.stop();
+            return atStart;
+        };
+        expect(await take()).toBeNull();
+        expect(privateWhisper.getFillerPassTranscript()).toContain('um, think so');
+        used = false;
+        expect(await take(), 'an earlier take never vouches for this one').toBeNull();
+        expect(privateWhisper.getFillerPassTranscript(), 'a plain decode').toBeNull();
+        vi.useRealTimers();
+    });
+
     it('PauseDetector per-frame tracking gates transcription on silence', async () => {
         vi.useFakeTimers();
         await privateWhisper.init();

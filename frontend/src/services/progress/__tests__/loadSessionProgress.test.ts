@@ -17,6 +17,7 @@ let evaluationByIdError: unknown = null;
 let evaluationReads: string[] = [];
 // #38: the saved per-word map of each take, served only to a read that asks for it.
 let fillerCountsById: Record<string, unknown> = {};
+let measurementsById: Record<string, unknown> = {};
 
 const rec = (id: string, over: Record<string, unknown> = {}) => ({
     id,
@@ -56,7 +57,7 @@ function query(table: string) {
         return { data: attempt, error: null };
     };
     chain.then = (resolve: (value: unknown) => void) => resolve(state.fillers
-        ? { data: state.ids.filter((id) => state.owner === 'owner-1' && id in fillerCountsById).map((id) => ({ id, filler_counts: fillerCountsById[id] })), error: null }
+        ? { data: state.ids.filter((id) => state.owner === 'owner-1' && id in fillerCountsById).map((id) => ({ id, filler_counts: fillerCountsById[id], pause_metrics: measurementsById[id] ?? null })), error: null }
         : table === 'sessions'
         ? { data: state.inMode ? chronologyRows : priorSessions, error: priorError }
         : { data: state.inMode ? references : null, error: null });
@@ -385,6 +386,7 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
         recommendation = rec('rec-1548', { source_metric_value: 4.5 });
         attempt = completed();
         fillerCountsById = { s2: { um: 9 }, r1: { uh: 8 } };
+        measurementsById = {};
         evaluationsById = {
             r1: ev('r1', { filler_count: 8, word_count: 250, wpm: 151, clarity_raw: 93 }),
             s9: ev('s9', { filler_count: 0, word_count: 400, wpm: 120, clarity_raw: 99 }),
@@ -419,6 +421,28 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
         expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({
             repeatResult: { status: 'available', before: 2, after: 2, measurement: 'counted_fillers', legacyConflict: true },
         });
+    });
+
+    it.each([['filler_rate', 'percent of words', 4.5], ['clear_delivery', 'points', 88]] as const)('#1818: a %s repeat whose fillers were counted another way states no movement', async (target_metric, target_units, before) => {
+        measurementsById = { r1: { fillerPass: 1 } };
+        recommendation = rec('rec-1548', { target_metric, target_units, source_metric_value: before });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ repeatResult: { status: 'unavailable', legacyConflict: true, fillerMethodDiffers: true } });
+        measurementsById = { s2: { fillerPass: 1 }, r1: { fillerPass: 1 } };
+        expect(await loadSessionProgress('s2', 'owner-1'), 'control: both used the filler pass').toMatchObject({ repeatResult: { status: 'available' } });
+    });
+
+    it('#1818: pace never depends on how fillers were counted', async () => {
+        measurementsById = { r1: { fillerPass: 1 } };
+        recommendation = rec('rec-1548', { target_metric: 'pace', target_units: 'words per minute', target_direction: 'increase', source_metric_value: 160 });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ repeatResult: { status: 'available', metric: 'pace' } });
+    });
+
+    it('#1818: a take that could not be read is not said to be counted another way', async () => {
+        fillerCountsById = { s2: { um: 9 } };
+        measurementsById = { s2: { fillerPass: 1 } };
+        const view = await loadSessionProgress('s2', 'owner-1');
+        if (view.status !== 'eligible') throw new Error('expected eligible');
+        expect(view.repeatResult).toEqual({ status: 'unavailable', legacyConflict: true });
     });
 
     it('#38: a stored value counted on other words is not mixed with a counted repeat', async () => {

@@ -84,6 +84,14 @@ describe('SessionComparisonDialog', () => {
         expect(fillers).toHaveClass('text-status');
     });
 
+    it('#1818: fillers counted in different ways keep both values and show no change between them', () => {
+        const mixed: React.ComponentProps<typeof SessionComparisonDialog>['sessions'] = [{ ...mockSessions[0], measurements: null }, { ...mockSessions[1], measurements: { fillerPass: 1 } }];
+        render(<SessionComparisonDialog open={true} onOpenChange={() => { }} sessions={mixed} />);
+        expect(screen.getAllByText(/^Fillers \(\/min\):/), 'one value per session, no change row').toHaveLength(2);
+        expect(screen.getByTestId('filler-method-differs')).toHaveTextContent('so they aren’t compared');
+        expect(screen.getAllByTestId('improvement-indicator'), 'pace and pauses still change').toHaveLength(2);
+    });
+
     it('#1047: an unmeasured (null) transcript-derived metric renders "Not measured", never a sentinel 0', () => {
         const withNulls: [SessionMetrics, SessionMetrics] = [
             { ...mockSessions[0], wpm: null, pauses_per_min: null, fillers_per_min: null },

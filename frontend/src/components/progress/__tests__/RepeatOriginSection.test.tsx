@@ -57,6 +57,18 @@ describe('outcome 4 RepeatOriginSection', () => {
     });
 
     const MEASURED = { pace: { before:128.4, after:140.6 }, countedFillers: { before:1.6, after:0.8 }, extendedPausesPerMinute: { before:2, after:1 } };
+    it('#1818: fillers counted in different ways: says so, keeps pace and pauses, and names no filler change', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({ repeatResult: { status: 'unavailable', legacyConflict: true, fillerMethodDiffers: true },
+            comparisons: { ...MEASURED, countedFillers: null, fillerMethodDiffers: true } }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-origin-values')).toHaveTextContent('Fillers were counted in a different way in these two sessions, so they aren’t compared.');
+        expect(screen.getByTestId('repeat-filler-comparison')).toHaveTextContent('Fillers were counted in a different way');
+        expect(screen.getByTestId('repeat-pace-comparison')).toHaveTextContent('128 → 141');
+        expect(screen.getByTestId('repeat-pause-comparison')).toHaveTextContent('2.0 → 1.0');
+        expect(screen.queryByTestId('repeat-origin-outcome')).toBeNull();
+        expect(screen.queryByTestId('repeat-origin-target')).toBeNull();
+    });
+
     // PO/Sam 2026-12-24: the saved practice target, then pace, pauses and fillers. No clarity, and "like" is no filler.
     it('CASUALTY: shows the saved practice target and the measured pace and pauses, never clarity or "like"', async () => {
         loadRepeatOrigin.mockResolvedValue(repeat({ comparisons: MEASURED }));
