@@ -564,6 +564,9 @@ const strictAppInstanceNames = (kind) => Object.keys(STRICT_APP_INSTANCE_CATALOG
   .filter(key => key.startsWith(kind + ':public.'))
   .map(key => kind === 'trigger' ? key.split('.').at(-1) : key.split(':public.')[1].split('(')[0]);
 
+// The C1 functions 20261222160000 replaces, sorted. The source checker follows exactly these two.
+const NEVER_BILLED_C1 = ['public.claim_account_pending_completion_v1(uuid,uuid,text)',
+  'public.read_account_completion_status_v1(uuid,text,text)'];
 // Pinned logical catalog changes from replaying each reviewed successor SQL.
 const OBSERVER_SUCCESSORS = [
   [APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, {
@@ -958,6 +961,18 @@ export function t2ReleaseContract(root, installed, options = {}) {
       .filter(fn => fn.signature === saveSignature);
     if (refusedSave.length !== 1 || !c1.functions.some(fn => fn.signature === saveSignature)) throw new Error(refusedMessage);
     c1.functions = c1.functions.map(fn => fn.signature === saveSignature ? { signature: fn.signature, expected: refusedSave[0] } : fn);
+  }
+  // Never-billed deletion replaces two C1 functions (the claim and the status read, after qualification and replay retention):
+  // once it is installed, the source checker expects those exact definitions. It defines no other C1 function, and the
+  // deletion admission migration after it defines none.
+  if (successors.some(([migration]) => migration === NEVER_BILLED_DELETION_MIGRATION)) {
+    const neverBilledMessage = `T2 observer successor source mismatch: ${NEVER_BILLED_DELETION_MIGRATION.version}`;
+    const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', NEVER_BILLED_DELETION_MIGRATION.file), 'utf8'));
+    const replaced = defined.filter(fn => c1.functions.some(({ signature }) => signature === fn.signature));
+    if (JSON.stringify(replaced.map(fn => fn.signature).sort()) !== JSON.stringify(NEVER_BILLED_C1)) throw new Error(neverBilledMessage);
+    const replacements = new Map(replaced.map(fn => [fn.signature, fn]));
+    c1.functions = c1.functions.map(fn => replacements.has(fn.signature)
+      ? { signature: fn.signature, expected: replacements.get(fn.signature) } : fn);
   }
   const futureFile = join(root, 'backend/supabase/migrations', NEXT_RELEASE_SOURCE.file);
   if (!lstatSync(futureFile).isFile() || realpathSync(futureFile) !== futureFile) throw new Error('T2 release source alias');
