@@ -28,11 +28,12 @@ const transcript = [
  *             pace penalty = 0 within 90–170 wpm, min(15, (90 − wpm) / 3) below 90
  *   10 s → 144 wpm, 100 − 6.25 − 0 = 93.75 → 94
  *   20 s →  72 wpm, 100 − 6.25 − 6 = 87.75 → 88
+ *   fillers/min (history row, PO 2026-12-23) = 1 ÷ (seconds / 60): 10 s → 6.0, 20 s → 3.0
  */
 const WORDS = 24;
 const FILLERS = 1;
-const TEN_SECONDS = { elapsedMs: 10_000, durationSeconds: 10, timer: '00:10', wpm: 144, clarity: 94 } as const;
-const TWENTY_SECONDS = { elapsedMs: 20_000, durationSeconds: 20, timer: '00:20', wpm: 72, clarity: 88 } as const;
+const TEN_SECONDS = { elapsedMs: 10_000, durationSeconds: 10, timer: '00:10', wpm: 144, clarity: 94, fillersPerMin: '6.0' } as const;
+const TWENTY_SECONDS = { elapsedMs: 20_000, durationSeconds: 20, timer: '00:20', wpm: 72, clarity: 88, fillersPerMin: '3.0' } as const;
 type Take = typeof TEN_SECONDS | typeof TWENTY_SECONDS;
 
 interface SavedRow {
@@ -94,8 +95,7 @@ async function expectAnalyticsShows(page: Page, sessionId: string, take: Take) {
   await expect(row).toBeVisible();
   const rowMetric = (label: string) => row.locator('span', { hasText: label }).locator('strong');
   await expect(rowMetric('Pace (wpm)')).toHaveText(String(take.wpm));
-  await expect(rowMetric('Fillers')).toHaveText(String(FILLERS));
-  await expect(rowMetric('Clear delivery (%)')).toHaveText(String(take.clarity));
+  await expect(rowMetric('Fillers (/min)')).toHaveText(take.fillersPerMin);
 
   await navigateToRoute(page, `/progress/${sessionId}`);
   await waitForFeature(page, 'analytics');

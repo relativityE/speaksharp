@@ -39,7 +39,7 @@ export function useLinkedRepeat(sessionId: string, options: { refreshOnEntry?: b
     const [retryBlocked, setRetryBlocked] = useState(false);
     const query = useQuery({
         queryKey: ['sessionProgress', sessionId, userId],
-        queryFn: () => loadSessionProgress(sessionId),
+        queryFn: () => loadSessionProgress(sessionId, userId),
         enabled: !!sessionId,
         staleTime: 60 * 1000,
         refetchOnMount: options.refreshOnEntry ? 'always' : true,

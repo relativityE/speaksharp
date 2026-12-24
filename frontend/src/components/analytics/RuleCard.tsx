@@ -28,7 +28,8 @@ export const RuleCard: React.FC<RuleCardProps> = ({ sessionsUsed, ...signals }) 
                 </p>
                 {metric && (
                     <span className="rounded-full border border-signature-border bg-signature-ground px-[9px] py-[3px] text-[12px] font-extrabold text-signature-text" data-testid="rule-card-chip">
-                        Focus: {metric}
+                        {/* PO 2026-12-23 (#27): this is the app's recommendation, distinct from the focus the person chose. */}
+                        Recommended focus: {metric}
                     </span>
                 )}
             </div>

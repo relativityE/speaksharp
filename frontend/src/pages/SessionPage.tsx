@@ -5,6 +5,7 @@ import { ENGINE_RETIRE_UNCONFIRMED_MESSAGE, useSessionLifecycle } from '@/hooks/
 import { cancelStartupAndRetry } from '@/services/startupRetry';
 import { clearRetryCancelled, currentStartAttempt, markRetryCancelled } from '@/services/startAttemptRegistry';
 import { useUnresolvedRecovery } from '@/hooks/useUnresolvedRecovery';
+import { resolveReviewPace, resolveReviewPauses, resolveReviewTotals, selectSavedTakeMetrics } from '@/services/review/savedTakeMetrics';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { closedTabSavedNotice } from '@/lib/closedTabSavedNotice';
@@ -336,6 +337,9 @@ export const SessionPage: React.FC = () => {
     // keeps existing behaviour wherever it exists; falling back to the persisted id is what makes an
     // optional extra unable to take the user's transcript away.
     const reviewSessionId = finalizedAnalysis?.sessionId ?? completedSessionId ?? null;
+    // PO 2026-12-23 (#8, A6): the controller-published saved-take numbers, used only for THIS take and THIS owner.
+    const savedTakeSnapshot = useSessionStore(state => state.savedTakeSnapshot);
+    const savedTakeMetrics = selectSavedTakeMetrics(savedTakeSnapshot, reviewSessionId, authUserId);
     const queryClient = useQueryClient();
     // J5.c: a take recovered, as interrupted, on return shows in History at once (History's list is otherwise cached).
     React.useEffect(() => {
@@ -347,6 +351,15 @@ export const SessionPage: React.FC = () => {
         // see the bound below.
         failureCount: reviewFailureCount,
     } = useSession(reviewSessionId ?? undefined);
+    // 2026-12-23: a confirmed save (completedSessionId is this take) never shows a timer pace; it shows the owned
+    // snapshot, else the same-take/owner persisted row, else unavailable.
+    const savedTakeInput = {
+        snapshotMetrics: savedTakeMetrics, savedRow: savedSession ?? null, reviewSessionId, authUserId,
+        saveConfirmed: completedSessionId !== null && completedSessionId === reviewSessionId,
+    };
+    const reviewPace = resolveReviewPace(savedTakeInput);
+    const reviewTotals = resolveReviewTotals(savedTakeInput);
+    const reviewPauses = resolveReviewPauses(savedTakeInput);
     // Server state decides. `isFinalizing` only separates "still settling" from "we could not load
     // it" — two readings of `unavailable` that need different sentences and that a saved-row resolver
     // cannot tell apart, because finalization is a client lifecycle.
@@ -1007,6 +1020,9 @@ export const SessionPage: React.FC = () => {
                 <SessionOverhaulView
                     practiceTarget={practiceTarget}
                     authUserId={authUserId}
+                    reviewPace={reviewPace}
+                    reviewTotals={reviewTotals}
+                    reviewPauses={reviewPauses}
                     isListening={isListening}
                     sttStatus={sttStatus}
                     elapsedTime={elapsedTime}
@@ -1022,6 +1038,7 @@ export const SessionPage: React.FC = () => {
                     onPracticeAgain={() => { if (chooseOpenMic() === 'deferred') return; void handleStartStop(); }}
                     history={practiceHistory ?? []}
                     privateModelStatus={privateModelStatus}
+                    reviewEngine={finalizedAnalysis?.mode ?? null}
                     modelLoadingProgress={visibleModelLoadingProgress}
                     onDownloadModel={() => {
                         void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private'));

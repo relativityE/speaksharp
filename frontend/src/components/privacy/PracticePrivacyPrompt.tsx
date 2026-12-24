@@ -138,23 +138,26 @@ export const PracticePrivacyPrompt: React.FC<PracticePrivacyPromptProps> = ({ re
           )}
         </fieldset>
 
-        <div className="flex flex-col gap-3 border-t border-neutral-border-soft pt-5 sm:flex-row sm:items-start sm:justify-between">
+        {/* PO 2026-12-23 (#33): what is still needed and the action itself are the most visible things here. Nothing is
+            preselected and Continue stays off until both questions are answered. */}
+        <div className="flex flex-col gap-4 border-t border-neutral-border-soft pt-5">
           <p className="text-[13px] text-neutral-secondary">
             {returning ? PRIVACY_PROMPT_COPY.returningFooter : PRIVACY_PROMPT_COPY.newFooter}
           </p>
-          <div className="flex flex-col items-start sm:items-end">
+          <div className="flex flex-col items-stretch gap-3 sm:flex-row-reverse sm:items-center sm:justify-end">
             <button
               type="button"
               onClick={() => { void submit(); }}
               disabled={!ready || saving}
               aria-busy={saving || undefined}
+              aria-describedby={ready ? undefined : 'privacy-continue-reason'}
               data-testid="privacy-continue"
-              className="min-h-[46px] rounded-[10px] bg-ink px-[26px] text-[16px] font-extrabold text-ink-text disabled:bg-neutral-border-soft disabled:text-neutral-secondary"
+              className="min-h-[52px] w-full rounded-[10px] bg-ink px-8 text-[17px] font-extrabold text-ink-text shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:bg-neutral-border-soft disabled:text-neutral-secondary disabled:shadow-none sm:w-auto sm:min-w-[200px]"
             >
               Continue
             </button>
             {!ready && (
-              <p className="mt-1.5 text-[12px] font-semibold text-neutral-secondary" data-testid="privacy-continue-reason">
+              <p id="privacy-continue-reason" className="rounded-lg border-2 border-signature-text bg-signature-ground px-3.5 py-3 text-[15px] font-extrabold text-neutral-heading" data-testid="privacy-continue-reason">
                 {PRIVACY_PROMPT_COPY.continueReason}
               </p>
             )}

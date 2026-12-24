@@ -15,6 +15,8 @@ let priorOrFilters: string[] = [];
 let evaluationsById: Record<string, Record<string, unknown> | null> = {};
 let evaluationByIdError: unknown = null;
 let evaluationReads: string[] = [];
+// #38: the saved per-word map of each take, served only to a read that asks for it.
+let fillerCountsById: Record<string, unknown> = {};
 
 const rec = (id: string, over: Record<string, unknown> = {}) => ({
     id,
@@ -27,17 +29,19 @@ const rec = (id: string, over: Record<string, unknown> = {}) => ({
 });
 
 function query(table: string) {
-    const state: { inMode: boolean; sessionId: string | null } = { inMode: false, sessionId: null };
+    const state: { inMode: boolean; sessionId: string | null; ids: string[]; id: string | null; owner: string | null; fillers: boolean } = { inMode: false, sessionId: null, ids: [], id: null, owner: null, fillers: false };
     const chain: Record<string, unknown> = {};
-    chain.select = () => chain;
+    chain.select = (fields?: string) => { state.fillers = table === 'sessions' && !!fields?.includes('filler_counts'); return chain; };
     chain.eq = (column: string, value: unknown) => {
         if (column === 'session_id' && typeof value === 'string') state.sessionId = value;
+        if (column === 'id' && typeof value === 'string') state.id = value;
+        if (column === 'user_id' && typeof value === 'string') state.owner = value;
         return chain;
     };
     chain.neq = () => chain;
     chain.lt = () => chain;
     chain.or = (filter: string) => { priorOrFilters.push(filter); return chain; };
-    chain.in = () => { state.inMode = true; return chain; };
+    chain.in = (_column: string, ids: string[]) => { state.inMode = true; state.ids = ids; return chain; };
     chain.order = () => chain;
     chain.limit = () => chain;
     chain.maybeSingle = async () => {
@@ -47,10 +51,13 @@ function query(table: string) {
         }
         if (table === 'session_progress_evaluations') return { data: current, error: currentError };
         if (table === 'progress_recommendations') return { data: recommendation, error: recommendationError };
+        if (state.fillers) return { data: state.owner === 'owner-1' && state.id && state.id in fillerCountsById ? { id: state.id, filler_counts: fillerCountsById[state.id] } : null, error: null };
         if (table === 'sessions') return { data: currentSession, error: priorError };
         return { data: attempt, error: null };
     };
-    chain.then = (resolve: (value: unknown) => void) => resolve(table === 'sessions'
+    chain.then = (resolve: (value: unknown) => void) => resolve(state.fillers
+        ? { data: state.ids.filter((id) => state.owner === 'owner-1' && id in fillerCountsById).map((id) => ({ id, filler_counts: fillerCountsById[id] })), error: null }
+        : table === 'sessions'
         ? { data: state.inMode ? chronologyRows : priorSessions, error: priorError }
         : { data: state.inMode ? references : null, error: null });
     return chain;
@@ -85,11 +92,11 @@ beforeEach(() => {
 
 describe('#1047 U2 loadSessionProgress', () => {
     it('distinguishes missing evaluation, ineligible evidence, and query failure', async () => {
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'insufficient' });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'insufficient' });
         current = ev('s2', { eligible: false, exclusion_reasons: ['too_few_words'] });
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'ineligible', reasons: ['too_few_words'] });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'ineligible', reasons: ['too_few_words'] });
         currentError = { message: 'offline' };
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'error' });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'error' });
     });
 
     it.each([
@@ -98,7 +105,7 @@ describe('#1047 U2 loadSessionProgress', () => {
         ['fractional', 1.5],
     ])('refuses an eligible-marked row with %s filler evidence before producing coaching', async (_label, filler_count) => {
         current = ev('s2', { filler_count });
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({
             status: 'unavailable',
             message: 'Progress evidence is incomplete for this session.',
@@ -112,7 +119,7 @@ describe('#1047 U2 loadSessionProgress', () => {
         ['fractional', 1.5],
     ])('refuses an eligible-marked row with %s error-marker evidence before producing coaching', async (_label, error_marker_count) => {
         current = ev('s2', { error_marker_count });
-        expect(await loadSessionProgress('s2')).toMatchObject({
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({
             status: 'unavailable',
             message: 'Progress evidence is incomplete for this session.',
         });
@@ -122,7 +129,7 @@ describe('#1047 U2 loadSessionProgress', () => {
     it('refuses movement when a persisted comparison row has incomplete evidence', async () => {
         current = ev('s2', { baseline_session_id: 's1', previous_comparable_session_id: 's1' });
         references = [ev('s1', { clarity_raw: 84, error_marker_count: null })];
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'restarted' });
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.direction.deltaPoints).toBeNull();
@@ -133,7 +140,7 @@ describe('#1047 U2 loadSessionProgress', () => {
         current = ev('s2', { clarity_raw: 90, baseline_session_id: 's0', previous_comparable_session_id: 's1' });
         references = [ev('s1', { clarity_raw: 84 }), ev('s0', { clarity_raw: 80 })];
         recommendation = rec('rec-2');
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view.status).toBe('eligible');
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.direction.direction).toBe('improved');
@@ -167,7 +174,7 @@ describe('#1047 U2 loadSessionProgress', () => {
         // The ineligible s1 evaluation is present (newer, and a worse 60) — the loader must still use the persisted s0.
         references = [ev('s1', { eligible: false, exclusion_reasons: ['too_few_words'], clarity_raw: 60 }), ev('s0', { clarity_raw: 80 })];
         recommendation = rec('rec-1254');
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view.status).toBe('eligible');
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.disclosure).toMatchObject({ referenceSessionId: 's0', referenceRole: 'previous comparable session' });
@@ -179,7 +186,7 @@ describe('#1047 U2 loadSessionProgress', () => {
     it('uses the sole prior evaluation as both baseline and previous on the first comparison', async () => {
         current = ev('s2', { clarity_raw: 90, baseline_session_id: 's1', previous_comparable_session_id: 's1' });
         references = [ev('s1', { clarity_raw: 84 })];
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'previous' });
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.direction).toMatchObject({ direction: 'improved', deltaPoints: 6 });
@@ -192,7 +199,7 @@ describe('#1047 U2 loadSessionProgress', () => {
         current = ev('s2', { baseline_session_id: referenceId, previous_comparable_session_id: referenceId });
         references = [ev(referenceId, { clarity_raw: 10 })];
         chronologyRows = [{ id: referenceId, created_at }, { id: 's2', created_at: '2026-08-03T12:00:00Z' }];
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'restarted' });
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.direction.deltaPoints).toBeNull();
@@ -204,18 +211,18 @@ describe('#1047 U2 loadSessionProgress', () => {
         current = ev('c', { cohort_key: 'private|v2|base|clarity_v1|objective', baseline_session_id: 'a', previous_comparable_session_id: 'a' });
         references = [ev('a', { cohort_key: current.cohort_key, clarity_raw: 80 })];
         chronologyRows = [{ id: 'a', created_at: timestamp }, { id: 'c', created_at: timestamp }];
-        expect(await loadSessionProgress('c')).toMatchObject({ status: 'eligible', comparison: 'previous' });
+        expect(await loadSessionProgress('c', 'owner-1')).toMatchObject({ status: 'eligible', comparison: 'previous' });
 
         current = ev('d', { cohort_key: 'private|v2|base|clarity_v1|freeform', baseline_session_id: 'b', previous_comparable_session_id: 'b' });
         references = [ev('b', { cohort_key: current.cohort_key, clarity_raw: 82 })];
         chronologyRows = [{ id: 'b', created_at: timestamp }, { id: 'd', created_at: timestamp }];
-        expect(await loadSessionProgress('d')).toMatchObject({ status: 'eligible', comparison: 'previous' });
+        expect(await loadSessionProgress('d', 'owner-1')).toMatchObject({ status: 'eligible', comparison: 'previous' });
 
         current = ev('a', { cohort_key: 'private|v2|base|clarity_v1|objective' });
         references = [];
         currentSession = { id: 'a', created_at: timestamp };
         priorSessions = [];
-        expect(await loadSessionProgress('a')).toMatchObject({ status: 'eligible', comparison: 'baseline' });
+        expect(await loadSessionProgress('a', 'owner-1')).toMatchObject({ status: 'eligible', comparison: 'baseline' });
         expect(priorOrFilters[priorOrFilters.length - 1]).toBe(`created_at.lt.${timestamp},and(created_at.eq.${timestamp},id.lt.a)`);
     });
 
@@ -227,7 +234,7 @@ describe('#1047 U2 loadSessionProgress', () => {
             { id: 's1', created_at: '2026-08-03T13:00:00Z' },
             { id: 's2', created_at: '2026-08-03T12:00:00Z' },
         ];
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'restarted' });
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.direction.deltaPoints).toBeNull();
@@ -236,7 +243,7 @@ describe('#1047 U2 loadSessionProgress', () => {
     it('does not fabricate baseline or movement when retention removed baseline but previous survives', async () => {
         current = ev('s2', { baseline_session_id: 's0', previous_comparable_session_id: 's1' });
         references = [ev('s1', { clarity_raw: 10 })];
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'restarted' });
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.direction).toMatchObject({ direction: 'baseline', deltaPoints: null });
@@ -247,7 +254,7 @@ describe('#1047 U2 loadSessionProgress', () => {
     it('renders an explicit restart when a stored baseline exists but no previous comparable session does', async () => {
         current = ev('s2', { baseline_session_id: 's0', previous_comparable_session_id: null });
         references = [ev('s0', { cohort_key: 'older-cohort' })];
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'restarted' });
         const eligible = view as Extract<typeof view, { status: 'eligible' }>;
         expect(eligible.direction.text).toMatch(/restarted/i);
@@ -256,7 +263,7 @@ describe('#1047 U2 loadSessionProgress', () => {
     it('never compares an incompatible cohort even when a malformed stored reference names it', async () => {
         current = ev('s2', { baseline_session_id: 's0', previous_comparable_session_id: 's1' });
         references = [ev('s0', { clarity_raw: 10, cohort_key: 'other' }), ev('s1', { clarity_raw: 20, cohort_key: 'other' })];
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'restarted' });
         const eligible = view as Extract<typeof view, { status: 'eligible' }>;
         expect(eligible.direction.deltaPoints).toBeNull();
@@ -273,7 +280,7 @@ describe('#1047 U2 loadSessionProgress', () => {
             previous_comparable_session_id: _label === 'ambiguous' ? 's0' : 's1',
         });
         references = rows;
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', comparison: 'restarted' });
         const eligible = view as Extract<typeof view, { status: 'eligible' }>;
         expect(eligible.direction.deltaPoints).toBeNull();
@@ -282,15 +289,15 @@ describe('#1047 U2 loadSessionProgress', () => {
     it('distinguishes first-ever baseline from a persisted prior different-cohort session', async () => {
         current = ev('s2');
         priorSessions = [];
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'eligible', comparison: 'baseline' });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'eligible', comparison: 'baseline' });
         priorSessions = [{ id: 's-earlier' }];
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'eligible', comparison: 'restarted' });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'eligible', comparison: 'restarted' });
     });
 
     it('fails closed when server chronology cannot be verified', async () => {
         current = ev('s2');
         priorError = { message: 'offline' };
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'error', message: expect.stringMatching(/history/) });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'error', message: expect.stringMatching(/history/) });
     });
 
     it('does not synthesize coaching when the server recommendation is missing', async () => {
@@ -298,9 +305,9 @@ describe('#1047 U2 loadSessionProgress', () => {
         references = [ev('s0'), ev('s1')];
         recommendation = null;
         rpc.mockResolvedValue({ data: null, error: { message: 'offline' } });
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'unavailable' });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'unavailable' });
         recommendationError = { message: 'offline' };
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'error' });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'error' });
     });
 
     it('recovers a missing recommendation by authoritative readback without duplicating on retry', async () => {
@@ -312,10 +319,10 @@ describe('#1047 U2 loadSessionProgress', () => {
             recommendation = rec('rec-after-lost-success');
             return { data: null, error: { message: 'connection reset after commit' } };
         });
-        expect(await loadSessionProgress('s2')).toMatchObject({
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({
             status: 'eligible', recommendationId: 'rec-after-lost-success',
         });
-        expect(await loadSessionProgress('s2')).toMatchObject({
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({
             status: 'eligible', recommendationId: 'rec-after-lost-success',
         });
         expect(rpc.mock.calls.filter(([name]) => name === 'record_progress_recommendation')).toHaveLength(1);
@@ -332,8 +339,8 @@ describe('#1047 U2 loadSessionProgress', () => {
             shown_text: 'Pause before each decision',
         });
 
-        const firstRead = await loadSessionProgress('s2');
-        const reloadRead = await loadSessionProgress('s2');
+        const firstRead = await loadSessionProgress('s2', 'owner-1');
+        const reloadRead = await loadSessionProgress('s2', 'owner-1');
         for (const view of [firstRead, reloadRead]) {
             expect(view).toMatchObject({
                 status: 'eligible',
@@ -355,14 +362,14 @@ describe('#1047 U2 loadSessionProgress', () => {
     ])('fails closed for a malformed stored recommendation: %s', async (_label, malformed) => {
         current = ev('s2');
         recommendation = rec('rec-malformed', malformed);
-        expect(await loadSessionProgress('s2')).toMatchObject({ status: 'unavailable' });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ status: 'unavailable' });
     });
 
     it('exposes the latest stored attempt outcome', async () => {
         current = ev('s2');
         recommendation = rec('rec-2');
         attempt = { id: 'att-2', lifecycle: 'completed', outcome: 'moved' };
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', latestAttempt: { id: 'att-2', lifecycle: 'completed', outcome: 'moved' } });
     });
 });
@@ -378,6 +385,7 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
         current = ev('s2', { filler_count: 9, word_count: 200 });
         recommendation = rec('rec-1548', { source_metric_value: 4.5 });
         attempt = completed();
+        fillerCountsById = { s2: { um: 9 }, r1: { uh: 8 } };
         evaluationsById = {
             r1: ev('r1', { filler_count: 8, word_count: 250, wpm: 151, clarity_raw: 93 }),
             s9: ev('s9', { filler_count: 0, word_count: 400, wpm: 120, clarity_raw: 99 }),
@@ -385,7 +393,7 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
     });
 
     it('returns the stored before value and the server-derived after value in the stored units', async () => {
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({
             status: 'eligible',
             latestAttempt: { id: 'att-done', lifecycle: 'completed', outcome: 'moved' },
@@ -402,14 +410,30 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
         ['clear_delivery', 'points', 88, 93],
     ] as const)('derives %s exactly as the server does', async (target_metric, target_units, before, after) => {
         recommendation = rec('rec-1548', { target_metric, target_units, target_direction: 'increase', source_metric_value: before });
-        expect(await loadSessionProgress('s2')).toMatchObject({
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({
             repeatResult: { status: 'available', metric: target_metric, direction: 'increase', units: target_units, before, after },
         });
     });
 
-    it('uses the stored before value, not a recomputation from the source evaluation', async () => {
+    it('#38: both sides count only um, uh, ah and "you know"; dropping "so" is not an improvement', async () => {
+        fillerCountsById = { s2: { um: 4, so: 5 }, r1: { uh: 5, like: 3 } }; // the server counted 9 and 8
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({
+            repeatResult: { status: 'available', before: 2, after: 2, measurement: 'counted_fillers', legacyConflict: true },
+        });
+    });
+
+    it('#38: a stored value counted on other words is not mixed with a counted repeat', async () => {
         recommendation = rec('rec-1548', { source_metric_value: 5.25 });
-        expect(await loadSessionProgress('s2')).toMatchObject({ repeatResult: { status: 'available', before: 5.25, after: 3.2 } });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ repeatResult: { status: 'available', before: 4.5, after: 3.2, legacyConflict: true } });
+    });
+
+    it.each([['another account', 'owner-2'], ['nobody signed in', null]])('#38 CASUALTY: %s reads no filler map, so the comparison is unavailable', async (_who, owner) => {
+        expect(await loadSessionProgress('s2', owner)).toMatchObject({ repeatResult: { status: 'unavailable', legacyConflict: true } });
+    });
+
+    it.each([['original', { r1: { uh: 8 } }], ['repeat', { s2: { um: 9 } }]])('#38: no saved map for the %s is unavailable on both sides', async (_side, maps) => {
+        fillerCountsById = maps;
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ repeatResult: { status: 'unavailable', legacyConflict: true } });
     });
 
     it.each([
@@ -428,7 +452,7 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
         ['non-finite filler count', () => { evaluationsById.r1 = ev('r1', { filler_count: Number.NaN }); }],
     ])('is unavailable — never zero — for %s', async (_label, arrange) => {
         arrange();
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         expect(view).toMatchObject({ status: 'eligible', repeatResult: { status: 'unavailable' } });
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.repeatResult).toEqual({ status: 'unavailable' });
@@ -441,7 +465,7 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
     ] as const)('is unavailable when the next evaluation lacks the %s value', async (target_metric, missing) => {
         recommendation = rec('rec-1548', { target_metric, source_metric_value: 100 });
         evaluationsById.r1 = ev('r1', missing);
-        expect(await loadSessionProgress('s2')).toMatchObject({ repeatResult: { status: 'unavailable' } });
+        expect(await loadSessionProgress('s2', 'owner-1')).toMatchObject({ repeatResult: { status: 'unavailable' } });
     });
 
     // Sam 1793055247.293479 / 1793055263.986119: completeness parity with opening the linked session itself. The
@@ -452,14 +476,14 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
     ] as const)('parity: %s is unavailable here AND incomplete in the normal loader', async (_label, target_metric, target_units, incomplete) => {
         recommendation = rec('rec-1548', { target_metric, target_units, source_metric_value: 4.5 });
         evaluationsById.r1 = ev('r1', { filler_count: 8, word_count: 250, ...incomplete });
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.repeatResult).toEqual({ status: 'unavailable' });
 
         // The same row, opened as its own session by the unchanged normal loader, is "evidence is incomplete".
         evaluationsById = {};
         current = ev('r1', { filler_count: 8, word_count: 250, ...incomplete });
-        expect(await loadSessionProgress('r1')).toMatchObject({
+        expect(await loadSessionProgress('r1', 'owner-1')).toMatchObject({
             status: 'unavailable', message: 'Progress evidence is incomplete for this session.',
         });
     });
@@ -470,7 +494,7 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
         ['abandoned', 'not_completed'],
     ])('reads no values for a %s attempt', async (lifecycle, outcome) => {
         attempt = completed({ lifecycle, outcome, next_comparable_session_id: lifecycle === 'not_comparable' ? 'r1' : null });
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.repeatResult).toBeNull();
         expect(evaluationReads).toEqual([]);
@@ -478,7 +502,7 @@ describe('#1548 the linked repeat result reads the persisted same-target pair', 
 
     it('reads no values when there is no attempt yet', async () => {
         attempt = null;
-        const view = await loadSessionProgress('s2');
+        const view = await loadSessionProgress('s2', 'owner-1');
         if (view.status !== 'eligible') throw new Error('expected eligible');
         expect(view.repeatResult).toBeNull();
         expect(evaluationReads).toEqual([]);

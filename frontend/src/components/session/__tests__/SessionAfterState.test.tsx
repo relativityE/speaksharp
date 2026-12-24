@@ -1,5 +1,10 @@
 import { render, screen, fireEvent } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi, onTestFinished } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { SessionAfterState } from '../SessionAfterState';
 import { SessionBeforeState } from '../SessionBeforeState';
 import { SessionDuringState } from '../SessionDuringState';
@@ -97,6 +102,14 @@ describe('SessionAfterState — the shared slot map', () => {
         fireEvent.click(screen.getByTestId('read-full-transcript'));
         expect(screen.getByTestId('transcript-content')).toHaveAttribute('data-transcript-capped', 'false');
         expect(screen.queryByTestId('read-full-transcript')).toBeNull();
+    });
+
+    it('keeps a short saved transcript compact and removes the live caret', () => {
+        render(<SessionAfterState {...afterProps} />);
+        const body = screen.getByTestId('review-transcript');
+        expect(body).toHaveStyle({ minHeight: '0px' });
+        expect(screen.queryByTestId('live-caret')).toBeNull();
+        expect(body).toHaveTextContent('today');
     });
 
     it('CASUALTY S-13: the cap never removes words from the DOM', () => {

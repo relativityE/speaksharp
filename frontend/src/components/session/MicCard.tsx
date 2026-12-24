@@ -1,5 +1,6 @@
 import React from 'react';
 import { emitJourneyStep } from '@/services/telemetry/journeyStep';
+import { pageModelLoadSource, type PageModelLoadSource } from '@/services/transcription/pageModelStatus';
 
 /**
  * #1222 slot A (before) — the mic card. Sizes to content (~150px). STT is **Private only** (#1184/#1229):
@@ -40,6 +41,12 @@ export interface MicCardProps {
      * 0–100 (`useSessionStore.normalizeModelLoadingProgress`), or null when there is none to show.
      */
     modelLoadingProgress?: number | null;
+    /**
+     * #11 — where a `loading` model comes from. Only `download` (the availability probe found the model missing) may be
+     * labelled "Downloading"; a load from this device, or one whose source is unknown, reads "Preparing". Defaults to the
+     * page's published source, which is set before `loading` is published, so the label is decided with the status.
+     */
+    modelLoadSource?: PageModelLoadSource | null;
     /** Begin the one-time model download (when download-required). */
     onDownloadModel?: () => void;
     /** Disable the primary control (busy: initialising / downloading / stopping). */
@@ -71,7 +78,8 @@ const MicGlyph: React.FC = () => (
 
 export const MicCard: React.FC<MicCardProps> = ({
     onStart, devices, selectedDeviceId, onSelectDevice, error,
-    privateModelStatus = 'ready', modelLoadingProgress, onDownloadModel, disabled, blockedReason, starting = false,
+    privateModelStatus = 'ready', modelLoadingProgress, modelLoadSource = pageModelLoadSource(), onDownloadModel, disabled,
+    blockedReason, starting = false,
 }) => {
     const deviceList = devices ?? [];
     const hasPicker = deviceList.length > 0;
@@ -83,6 +91,9 @@ export const MicCard: React.FC<MicCardProps> = ({
     const availabilityUnknown = privateModelStatus === 'availability-unknown';
     const downloadRequired = privateModelStatus === 'download-required' || availabilityUnknown;
     const loading = privateModelStatus === 'loading';
+    // #11 (PO, Dec 23): a cache warm-up must not say "Downloading". The mic stays disabled for every `loading`.
+    const downloading = loading && modelLoadSource === 'download';
+    const loadingLabel = downloading ? 'Downloading private transcription…' : 'Preparing private transcription…';
     const modelError = privateModelStatus === 'init-failed' || privateModelStatus === 'error';
     // #1491 6238566653 — the prop is already a PERCENT. Reading it as a 0..1 fraction made every value from 1 upwards
     // render as 100%, so a cold Private download claimed to be complete from its first percent.
@@ -113,7 +124,7 @@ export const MicCard: React.FC<MicCardProps> = ({
         : downloadRequired
         ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: 'One-time download needed' }
         : loading
-            ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: pct != null ? `Downloading private transcription… ${pct}%` : 'Downloading private transcription…' }
+            ? { dot: 'var(--brand-signature)', text: 'var(--brand-signature-text)', label: pct != null ? `${loadingLabel} ${pct}%` : loadingLabel }
             : modelError
                 ? { dot: 'var(--brand-error)', text: 'var(--brand-error)', label: 'Private transcription needs another try' }
                 : { dot: 'var(--brand-progress-bar)', text: 'var(--brand-neutral-secondary)', label: 'Mic ready on this device' };
@@ -180,7 +191,7 @@ export const MicCard: React.FC<MicCardProps> = ({
         : isColdStart
         ? 'Download & start recording'
         : modelError ? 'Retry Private setup'
-        : loading ? 'Downloading…' : 'Start recording';
+        : loading ? (downloading ? 'Downloading…' : 'Preparing…') : 'Start recording';
     const primarySub = isBlockedFromStart
         ? blockedReason
         : checking ? 'Checking whether the private model is already on this device'
@@ -192,7 +203,8 @@ export const MicCard: React.FC<MicCardProps> = ({
         // recording follows automatically — so no part of what the press does is a surprise.
         ? 'One-time model download to this device, then recording starts automatically'
         : modelError ? 'Setup didn’t finish — retry. Your audio stays on your machine.'
-        : loading ? (pct != null ? `${pct}% downloaded — the mic unlocks when it’s ready` : 'the mic unlocks when it’s ready') : 'Space bar works too';
+        : loading ? (pct != null && downloading ? `${pct}% downloaded — the mic unlocks when it’s ready` : 'the mic unlocks when it’s ready')
+        : 'Space bar works too';
 
     return (
         <div className="rounded-xl border border-neutral-border bg-white p-4" data-testid="mic-card" data-model-status={privateModelStatus}>

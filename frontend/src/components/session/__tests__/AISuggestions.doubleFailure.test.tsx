@@ -12,6 +12,11 @@ import React from 'react';
 import { act, cleanup, render, screen, waitFor } from '../../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import AISuggestions from '../AISuggestions';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { analyticsBuffer } from '@/services/AnalyticsBuffer';
@@ -70,7 +75,7 @@ describe('both coaching providers fail after a take saves', () => {
     it('take A was coached, Practice again, take B saves and both providers fail: B says saved, shows none of A, one request for B', async () => {
         invoke.mockResolvedValueOnce(answered(ADVICE_A));
         const view = render(card('take-a'));
-        expect(await screen.findByText(ADVICE_A.what_to_try_next)).toBeInTheDocument();
+        expect(await screen.findByText(ADVICE_A.what_worked)).toBeInTheDocument();
 
         invoke.mockResolvedValue(bothProvidersFailed());
         view.rerender(card('take-b'));

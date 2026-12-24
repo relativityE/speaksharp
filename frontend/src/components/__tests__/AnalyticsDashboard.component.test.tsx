@@ -2,6 +2,11 @@ import { fireEvent, render, screen, within } from '../../../tests/support/test-u
 import { setCurrentLogin } from '@/services/loginSessionLog';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import React from 'react';
 import type { UserProfile } from '@/types/user';
 import { TEST_IDS } from '@/constants/testIds';
@@ -43,6 +48,9 @@ vi.mock('recharts', () => ({
 }));
 
 // Define strict Mock Data matching Interfaces
+// PO 2026-12-23 (A7): the saved focus is per account (key + ':' + owner id).
+const FOCUS_KEY_TEST_USER = 'speaksharp_analytics_tool_group_v1:test-user';
+
 const mockProfile: UserProfile = {
     id: 'test-user',
     email: 'test@example.com',
@@ -102,6 +110,97 @@ describe('AnalyticsDashboard', () => {
         const props = { ...defaultProps, ...propsOverride };
         return render(<AnalyticsDashboard {...props} />);
     };
+    const dashboardElement = (propsOverride = {}) => <AnalyticsDashboard {...{ ...defaultProps, ...propsOverride }} />;
+
+    describe('PO 2026-12-23: Pauses per minute reads the newest measured sessions on every history size', () => {
+        const take = (i: number, pauses: boolean) => ({
+            id: `long-${i}`, user_id: 'test-user', created_at: new Date(Date.UTC(2026, 11, 23) - i * 86_400_000).toISOString(),
+            duration: 300, total_words: 600, filler_counts: { um: 1 }, status: 'completed',
+            ...(pauses ? { pause_metrics: { silencePercentage: 10, transitionPauses: 8, extendedPauses: 2, longestPause: 2 } } : {}),
+        });
+        // A >20-session account: the all-time aggregate comes from the RPC, which has no pause rhythm (null).
+        const rpcAllTime = { status: 'complete' as const, stats: { ...mockStats, totalSessions: 85, avgPausesPerMin: null } };
+
+        it('>20 sessions: the card shows the newest measured takes\' rate, not the RPC\'s blank', () => {
+            // Newest 4: three measured (10 pauses / 5 min each) and one unmeasured. 30 pauses / 15 measured min = 2.0/min.
+            const history = Array.from({ length: 25 }, (_, i) => take(i, i !== 1));
+            renderComponent({ sessionHistory: history, allTime: rpcAllTime });
+            const card = screen.getByTestId('stat-card-pause_rhythm');
+            expect(card).toHaveTextContent('Pauses per minute · last 4 sessions · 3 with measured pauses');
+            expect(card).toHaveTextContent('2.0/min');
+        });
+
+        it('NEGATIVE CONTROL: newest 4 all unmeasured shows "—" with the reason, never 0 or an older take\'s rate', () => {
+            const history = Array.from({ length: 25 }, (_, i) => take(i, i >= 4));
+            renderComponent({ sessionHistory: history, allTime: rpcAllTime });
+            const card = screen.getByTestId('stat-card-pause_rhythm');
+            expect(card).toHaveTextContent('—');
+            expect(card).toHaveTextContent('Pauses weren’t measured in your newest sessions, so there is no rate yet.');
+            expect(card.textContent).not.toMatch(/\d\.\d\/min/);
+        });
+    });
+
+    it('A7: account B\'s default preset never inherits account A\'s shared-browser Custom picks', () => {
+        // A's Custom picks live on the existing shared-browser keys (unchanged, by design); B has no saved focus.
+        localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['total_sessions', 'clarity_score']));
+        localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+        renderComponent({ sessionHistory: mockSessionHistory, profile: { ...mockProfile, id: 'second-user' } });
+        expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Speak Clearly');
+        const shown = screen.getAllByTestId(/^stat-card-[a-z_]+$/).map(el => el.getAttribute('data-testid'));
+        expect(shown).not.toContain('stat-card-clarity_score');
+        expect(shown).toContain('stat-card-pause_rhythm');
+    });
+
+    describe('PO 2026-12-23 (A7): the focus control names the choice, is kept per account, and resets', () => {
+        const pick = (name: RegExp) => {
+            fireEvent.pointerDown(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER), { button: 0, ctrlKey: false });
+            fireEvent.click(screen.getByRole('menuitemradio', { name }));
+        };
+
+        it('defaults to "Focus: Speak Clearly" with the goals hint, and a choice is saved for this account only', () => {
+            renderComponent({ sessionHistory: mockSessionHistory });
+            const trigger = screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER);
+            expect(trigger).toHaveTextContent('Focus: Speak Clearly');
+            expect(trigger).toHaveAccessibleDescription("Focus changes which cards and trends you see. It doesn't change your goals.");
+            pick(/track progress/i);
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Track Progress');
+            expect(localStorage.getItem(FOCUS_KEY_TEST_USER)).toBe('track_progress');
+            // NEGATIVE CONTROL: nothing is written to the legacy unowned key.
+            expect(localStorage.getItem('speaksharp_analytics_tool_group_v1')).toBeNull();
+        });
+
+        it('A → B → A in the same browser: B never inherits A\'s choice, and A gets its own back', () => {
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'track_progress');
+            const { rerender } = renderComponent({ sessionHistory: mockSessionHistory });
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Track Progress');
+            rerender(dashboardElement({ sessionHistory: mockSessionHistory, profile: { ...mockProfile, id: 'second-user' } }));
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Speak Clearly');
+            rerender(dashboardElement({ sessionHistory: mockSessionHistory, profile: mockProfile }));
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Track Progress');
+            // Switching accounts wrote nothing for the second account.
+            expect(localStorage.getItem('speaksharp_analytics_tool_group_v1:second-user')).toBeNull();
+        });
+
+        it('NEGATIVE CONTROL: a legacy unowned saved focus is ignored; an invalid saved value falls back to the default', () => {
+            localStorage.setItem('speaksharp_analytics_tool_group_v1', 'track_progress');
+            const { unmount } = renderComponent({ sessionHistory: mockSessionHistory });
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Speak Clearly');
+            unmount();
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'not_a_focus');
+            renderComponent({ sessionHistory: mockSessionHistory });
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Speak Clearly');
+        });
+
+        it('an intentionally saved Custom is kept, and "Reset to default" returns to Speak Clearly', () => {
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+            renderComponent({ sessionHistory: mockSessionHistory });
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Custom');
+            fireEvent.pointerDown(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER), { button: 0, ctrlKey: false });
+            fireEvent.click(screen.getByTestId('analytics-focus-reset'));
+            expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Speak Clearly');
+            expect(localStorage.getItem(FOCUS_KEY_TEST_USER)).toBe('speak_clearly');
+        });
+    });
 
     describe('#1472: the overview never presents a partial page as all-time', () => {
         it('unavailable all-time: no "You\'ve done" count, an explicit notice, empty all-time cards, recent history kept', () => {
@@ -155,7 +254,15 @@ describe('AnalyticsDashboard', () => {
         const row = screen.getByTestId(`${TEST_IDS.SESSION_HISTORY_ITEM}-session-1`);
         const text = row.textContent ?? '';
         // Units live in the labels; the values are bare and uncoloured.
-        for (const label of ['Pace (wpm)', 'Fillers', 'Clear delivery (%)']) expect(text).toContain(label);
+        // PO 2026-12-23: the row shows pace, pauses/min and fillers/min; Clear delivery is no longer on the row.
+        for (const label of ['Pace (wpm)', 'Pauses (/min)', 'Fillers (/min)']) expect(text).toContain(label);
+        expect(text).not.toContain('Clear delivery');
+        // session-1: 5 measured fillers over 10 min = 0.5/min; no pause snapshot, so pauses are "—" with the reason.
+        expect(within(row).getByText('Fillers (/min)').nextElementSibling).toHaveTextContent('0.5');
+        const notMeasured = within(row).getAllByTestId('row-metric-not-measured');
+        expect(notMeasured.map((el) => el.getAttribute('aria-label'))).toContain('Pauses weren’t measured for this take');
+        // the reason is also VISIBLE on the row (hover alone fails on touch).
+        expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('Pauses weren’t measured for this take.');
         expect(row.querySelectorAll('.text-success, .text-signature-text')).toHaveLength(0);
         // Removed: the WPM unit, the old labels, the clock/duration line, the timestamp title and the bullet.
         expect(text).not.toMatch(/WPM|Detected filler words|Speaking Pace|duration|•|Practice Session/);
@@ -172,6 +279,43 @@ describe('AnalyticsDashboard', () => {
         expect(screen.queryByTestId('download-pdf-btn-mobile-session-1')).toBeNull();
     });
 
+    it('Recent sessions row: a zero among measured pauses shows 0.0; a take with no recorded length says so, not "not measured"', () => {
+        const [base] = mockSessionHistory;
+        const zero = { ...base, id: 'zero', filler_counts: { um: 0 }, pause_metrics: { silencePercentage: 1, transitionPauses: 0, extendedPauses: 0, longestPause: 0.5 } };
+        const noLength = { ...base, id: 'no-length', duration: 0 };
+        renderComponent({ sessionHistory: [zero, noLength] });
+        const zeroRow = screen.getByTestId(`${TEST_IDS.SESSION_HISTORY_ITEM}-zero`);
+        expect(within(zeroRow).getByText('Pauses (/min)').nextElementSibling).toHaveTextContent('0.0');
+        // NEGATIVE CONTROL: a measured zero is not shown as missing.
+        expect(within(zeroRow).queryByText('Pauses (/min)')?.nextElementSibling?.textContent).not.toBe('—');
+        expect(screen.getByTestId('session-row-missing-no-length')).toHaveTextContent('No recorded length for this take, so no filler rate');
+    });
+
+    it('Recent sessions row: each measure carries the shown value, or its reason, on the element', () => {
+        const [base] = mockSessionHistory;
+        renderComponent({ sessionHistory: [{ ...base, id: 'marked', duration: 60, filler_counts: { um: 2, so: 5 }, pause_metrics: {} }] });
+        const fillers = screen.getByTestId('session-row-fillers-marked');
+        expect(fillers).toHaveAttribute('data-state', 'measured');
+        expect(fillers).toHaveAttribute('data-value', '2.0');
+        expect(fillers).toHaveTextContent('2.0');
+        const pauses = screen.getByTestId('session-row-pauses-marked');
+        expect(pauses).toHaveAttribute('data-state', 'unavailable');
+        expect(pauses).not.toHaveAttribute('data-value');
+        expect(pauses).toHaveAttribute('data-reason', 'Pauses weren’t measured for this take');
+        expect(pauses).toHaveTextContent('—');
+        expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveAttribute('data-selected');
+    });
+
+    it('Recent sessions row: a take saved with all-zero pauses shows "—" and why, never 0.0 a minute', () => {
+        const [base] = mockSessionHistory;
+        // A6: exactly what is saved when no audio reached the pause detector.
+        const allZero = { ...base, id: 'all-zero', pause_metrics: { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 } };
+        renderComponent({ sessionHistory: [allZero] });
+        const allZeroRow = screen.getByTestId(`${TEST_IDS.SESSION_HISTORY_ITEM}-all-zero`);
+        expect(within(allZeroRow).getByText('Pauses (/min)').nextElementSibling).toHaveTextContent('—');
+        expect(screen.getByTestId('session-row-missing-all-zero')).toHaveTextContent('No pauses were saved for this take, so its pause rate isn’t known');
+    });
+
     it('#1258 D7: Trends lists every selected tool as a collapsed row; a chart mounts only when its row opens', () => {
         renderComponent({ sessionHistory: mockSessionHistory });
         // The carousel stays retired: no swipe arrows, no indicator dots.
@@ -179,13 +323,15 @@ describe('AnalyticsDashboard', () => {
         expect(screen.queryByRole('button', { name: /Go to slide/i })).not.toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Trends' })).toBeInTheDocument();
         expect(screen.queryByText(/Sound Confident Tools|Each chart answers part of the same coaching question/)).toBeNull();
-        // Default focus (Sound Confident): pace, pause, fillers, clarity — all collapsed, no chart mounted.
-        for (const id of ['pace_trend', 'pause_trend', 'filler_words', 'clarity_trend']) {
+        // PO 2026-12-23: default focus Speak Clearly — pace, pauses, fillers — all collapsed, no chart mounted.
+        for (const id of ['pace_trend', 'pause_trend', 'filler_words']) {
             expect(screen.getByTestId(`trend-row-${id}`)).toHaveAttribute('aria-expanded', 'false');
         }
+        // NEGATIVE CONTROL: the legacy Clear delivery trend lives only under Custom.
+        expect(screen.queryByTestId('trend-row-clarity_trend')).toBeNull();
         expect(screen.queryAllByTestId('trend-chart')).toHaveLength(0);
-        fireEvent.click(screen.getByTestId('trend-row-clarity_trend'));
-        expect(screen.getByTestId('trend-chart')).toHaveAttribute('data-metric', 'clarity');
+        fireEvent.click(screen.getByTestId('trend-row-pause_trend'));
+        expect(screen.getByTestId('trend-chart')).toHaveAttribute('data-metric', 'pauses');
     });
 
     it('#1258 D8 CASUALTY (flat 0/min pause line): sessions without pause evidence are left out, never averaged as 0', () => {
@@ -230,7 +376,8 @@ describe('AnalyticsDashboard', () => {
         // #1258 D5: the ink header leads — "Your progress" owns the h1 and names the focus in its latest line.
         expect(screen.getByTestId('progress-header')).toBeInTheDocument();
         expect(screen.getByRole('heading', { level: 1, name: 'Your progress' })).toHaveAttribute('data-testid', 'dashboard-heading');
-        expect(screen.getByTestId('progress-header-latest')).toHaveTextContent('Working on Sound Confident');
+        // PO 2026-12-23: the first visit opens on Speak Clearly.
+        expect(screen.getByTestId('progress-header-latest')).toHaveTextContent('Working on Speak Clearly');
         // The white WORKING ON card and the "What that's based on / Across your last 6 sessions" heading are retired.
         expect(screen.queryByText('Working on', { exact: true })).not.toBeInTheDocument();
         expect(screen.queryByText(/SpeakSharp Score/i)).not.toBeInTheDocument();
@@ -240,7 +387,9 @@ describe('AnalyticsDashboard', () => {
         expect(screen.queryByText(/These cards are selected together/i)).not.toBeInTheDocument();
         expect(screen.queryByText(/that.s based on/i)).not.toBeInTheDocument();
         expect(screen.queryByText('Across your last 6 sessions')).not.toBeInTheDocument(); // the heading (exact text)
-        expect(screen.getByTestId('stat-card-clarity_score')).toBeInTheDocument();
+        expect(screen.getByTestId('stat-card-session_improvement')).toBeInTheDocument();
+        // NEGATIVE CONTROL (PO 2026-12-23): Clear delivery is not a default card.
+        expect(screen.queryByTestId('stat-card-clarity_score')).toBeNull();
         expect(screen.queryByText('Delivery Control')).not.toBeInTheDocument();
         expect(screen.queryByText('Message Clarity')).not.toBeInTheDocument();
         expect(screen.queryByText('Habit Progress')).not.toBeInTheDocument();
@@ -252,36 +401,35 @@ describe('AnalyticsDashboard', () => {
         expect(sessionItems.length).toBeGreaterThan(0);
     });
 
+    // PO 2026-12-23: three focus options — Speak Clearly (default), Track Progress, Custom. Each preset shows exactly
+    // its measured cards, and none shows the legacy Clear delivery score.
     it.each([
         {
             id: 'speak_clearly',
             label: 'Speak Clearly',
-            outcome: /sharper point and less repetition/i,
-            statCards: ['stat-card-clarity_score', 'stat-card-avg_session_length', 'stat-card-filler_words_per_min', 'stat-card-total_sessions'],
-        },
-        {
-            id: 'sound_confident',
-            label: 'Sound Confident',
-            outcome: /steadier, calmer, and more confident/i,
-            // Sound Confident must surface Pause Rhythm so the cards match its "pace, pauses, fillers,
-            // delivery" promise (regression guard against pauses being claimed but not shown).
-            statCards: ['stat-card-speaking_pace', 'stat-card-pause_rhythm', 'stat-card-filler_words_per_min', 'stat-card-clarity_score'],
+            statCards: ['stat-card-speaking_pace', 'stat-card-pause_rhythm', 'stat-card-filler_words_per_min', 'stat-card-session_improvement'],
         },
         {
             id: 'track_progress',
             label: 'Track Progress',
-            outcome: /proof of what changed/i,
-            statCards: ['stat-card-total_sessions', 'stat-card-total_practice_time', 'stat-card-avg_session_length', 'stat-card-clarity_score'],
+            statCards: ['stat-card-total_sessions', 'stat-card-total_practice_time', 'stat-card-avg_session_length', 'stat-card-session_improvement'],
         },
     ])('renders the $label analytics focus as a coherent user story', ({ id, label, statCards }) => {
-        localStorage.setItem('speaksharp_analytics_tool_group_v1', id);
+        localStorage.setItem(FOCUS_KEY_TEST_USER, id);
 
         renderComponent({ sessionHistory: mockSessionHistory });
 
         // #1258 D5: the focus is named on the ink header's latest line.
         expect(screen.getByTestId('progress-header-latest')).toHaveTextContent(`Working on ${label}`);
+        const shown = screen.getAllByTestId(/^stat-card-[a-z_]+$/).map(el => el.getAttribute('data-testid'));
+        expect([...shown].sort()).toEqual([...statCards].sort());
+        // NEGATIVE CONTROL: no preset carries Clear delivery.
+        expect(screen.queryByTestId('stat-card-clarity_score')).toBeNull();
+        // No preset shows an empty card: every card has a value or the reason it has none.
         for (const testId of statCards) {
-            expect(screen.getByTestId(testId)).toBeInTheDocument();
+            const card = screen.getByTestId(testId);
+            const detail = card.querySelector(`[data-testid="${testId}-detail"]`)?.textContent ?? card.textContent ?? '';
+            expect(detail.trim().length).toBeGreaterThan(0);
         }
         // #1306: the customer STT-accuracy / by-engine comparison surface no longer exists anywhere.
         expect(screen.queryByTestId('accuracy-comparison')).not.toBeInTheDocument();
@@ -299,12 +447,13 @@ describe('AnalyticsDashboard', () => {
         const history = [row(5, 100, { um: 2 }), row(4, 100, { um: 1 }), row(3, 100, {}), row(2, 100, null), row(1, 900, { um: 50 })];
 
         it('CASUALTY (window): the rule card states the newest-4 pace with its real count and one Practise action', () => {
-            localStorage.setItem('speaksharp_analytics_tool_group_v1', 'sound_confident');
             renderComponent({ sessionHistory: history });
             const card = screen.getByTestId('try-this-next');
             expect(within(card).getByTestId('rule-card-window')).toHaveTextContent('From your last 4 sessions');
             expect(screen.getByTestId('try-this-next-action')).toHaveTextContent('Your pace averaged 100 words a minute, under the 130–150 target.');
-            expect(within(card).getByTestId('rule-card-chip')).toHaveTextContent('Focus: pace');
+            // PO 2026-12-23 (#27): the recommendation is labelled as one; NEGATIVE CONTROL: it never reads like the chosen focus.
+            expect(within(card).getByTestId('rule-card-chip').textContent).toBe('Recommended focus: pace');
+            expect(within(card).getByTestId('rule-card-chip').textContent).not.toMatch(/^Focus:/);
             expect(within(card).getByRole('link', { name: 'Practise pace' })).toHaveAttribute('href', '/session');
             expect(within(card).getByText('How we worked this out')).toBeInTheDocument();
             // Retired: the ◎ "Do this next" eyebrow, the imperative headline, the WHAT TO TRY list and the yellow button.
@@ -312,10 +461,9 @@ describe('AnalyticsDashboard', () => {
             expect(card.querySelector('.bg-signature')).toBeNull();
         });
 
-        it('stat cards: no chips, uncoloured numbers, a metric dot, pace target in the sentence, filler count per session', () => {
-            localStorage.setItem('speaksharp_analytics_tool_group_v1', 'sound_confident');
+        it('stat cards: no chips, uncoloured numbers, a metric dot, pace target in the sentence, fillers per minute', () => {
             renderComponent({ sessionHistory: history });
-            for (const id of ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'clarity_score']) {
+            for (const id of ['speaking_pace', 'pause_rhythm', 'filler_words_per_min']) {
                 expect(screen.queryByTestId(`stat-card-${id}-chip`)).toBeNull();
                 expect(screen.getByTestId(`stat-card-${id}-interpretation`)).toHaveClass('text-neutral-heading');
                 expect(screen.getByTestId(`stat-card-${id}-dot`)).toBeInTheDocument();
@@ -323,12 +471,12 @@ describe('AnalyticsDashboard', () => {
             expect(screen.queryByText(/FIX THIS|ON TRACK|NEED 2 MORE|leave this alone/)).toBeNull();
             // mockStats (all sessions): 120 wpm → Slow.
             expect(screen.getByTestId('stat-card-speaking_pace-detail')).toHaveTextContent('Slow · target 130–150');
-            // Filler card: newest 4 only; observed counts in, the unobservable `{}` (#1472) and the unmeasured (null)
-            // session out → (2 + 1) / 2.
+            // PO 2026-12-23: a true per-minute rate. Newest 4 only; the measured counts (2 + 1) over their measured 20 minutes.
+            // The unobservable `{}` (#1472) and the unmeasured (null) takes are left out, never counted as zero.
             const filler = screen.getByTestId('stat-card-filler_words_per_min');
-            expect(filler).toHaveTextContent('Average fillers per session · last 4 sessions');
-            expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^1\.5$/);
-            expect(screen.getByTestId('stat-card-clarity_score')).toHaveTextContent('Clear delivery');
+            expect(filler).toHaveTextContent('Fillers per minute · last 4 sessions');
+            expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^0\.\d\/min$/);
+            expect(filler.textContent).not.toMatch(/per session/);
         });
 
         // #1573 Codex P1 4230859591: the card shows the TRUE-filler count per session, so its judgment and the rule card's
@@ -337,7 +485,6 @@ describe('AnalyticsDashboard', () => {
         // #1472 (Browser PM 6102458581): discourse markers the true-filler tier excludes are not a true-filler zero either —
         // the card withholds the number and the grade (no "0.0", no "Low"), as the session review withholds that zero.
         it('CASUALTY: discourse markers only → no true-filler number or grade (never High, never a clean "0.0 … Low"), never the rule card\'s focus', () => {
-            localStorage.setItem('speaksharp_analytics_tool_group_v1', 'sound_confident');
             const markersOnly = [5, 4, 3, 2].map((n) => row(n, 140, { so: 40, like: 40 }));   // legacy rate 8/min → "High"
             renderComponent({ sessionHistory: markersOnly });
             expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^—$/);
@@ -349,7 +496,6 @@ describe('AnalyticsDashboard', () => {
         });
 
         it('CONTROL: real true fillers still read High and can drive the rule card', () => {
-            localStorage.setItem('speaksharp_analytics_tool_group_v1', 'sound_confident');
             const fillerHeavy = [5, 4, 3, 2].map((n) => row(n, 140, { um: 40, uh: 40 }));     // 80 per 10 min = 8/min
             renderComponent({ sessionHistory: fillerHeavy });
             expect(screen.getByTestId('stat-card-filler_words_per_min-detail')).toHaveTextContent(/High/);
@@ -359,24 +505,44 @@ describe('AnalyticsDashboard', () => {
         // #1573 Codex P1 4232318053 + PO 2026-10-09: the headline is the per-session count; the grade states the per-minute
         // rate it judges, so short and long takes are graded fairly and the grade never judges a number the user can't see.
         it('CASUALTY: short takes — "7.0" per session is graded on its rate: "High · about 7 a minute, target under 3"', () => {
-            localStorage.setItem('speaksharp_analytics_tool_group_v1', 'sound_confident');
             const shortTakes = [5, 4, 3, 2].map((n) => row(n, 140, { um: 7 }, 60));      // 7 fillers in 1 minute each
             renderComponent({ sessionHistory: shortTakes });
-            expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^7\.0$/);
-            expect(screen.getByTestId('stat-card-filler_words_per_min-detail')).toHaveTextContent(/^High · about 7 a minute, target under 3$/);
+            expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^7\.0\/min$/);
+            expect(screen.getByTestId('stat-card-filler_words_per_min-detail')).toHaveTextContent(/^High · target under 3$/);
             expect(within(screen.getByTestId('try-this-next')).getByTestId('try-this-next-action'))
                 .toHaveTextContent(/^You averaged 7\.0 filler words per session, about 7 a minute\.$/);
         });
 
         it('CONTROL: long takes — a higher count at a low rate reads "Low · under 1 a minute" and is never the focus', () => {
-            localStorage.setItem('speaksharp_analytics_tool_group_v1', 'sound_confident');
             const longTakes = [5, 4, 3, 2].map((n) => row(n, 140, { um: 5 }, 600));     // 5 fillers in 10 minutes each
             renderComponent({ sessionHistory: longTakes });
-            expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^5\.0$/);
-            expect(screen.getByTestId('stat-card-filler_words_per_min-detail')).toHaveTextContent(/^Low · under 1 a minute, target under 3$/);
+            // 5 fillers in 10 minutes = 0.5 a minute, read on the rate itself.
+            expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^0\.5\/min$/);
+            expect(screen.getByTestId('stat-card-filler_words_per_min-detail')).toHaveTextContent(/^Low · target under 3$/);
             const card = screen.queryByTestId('try-this-next');
             const chip = card ? (within(card).queryByTestId('rule-card-chip')?.textContent ?? '') : '';
             expect(chip).not.toMatch(/filler/i);
+        });
+
+        it('PO 2026-12-23: Clear delivery (Custom) scores only the newest sessions with measured fillers and says how many', () => {
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+            localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['clarity_score']));
+            renderComponent({ sessionHistory: history });
+            const card = screen.getByTestId('stat-card-clarity_score');
+            // Newest 4: two measured ({um:2}, {um:1}); the `{}` and null takes are left out.
+            expect(card).toHaveTextContent('Clear delivery (legacy) · last 4 sessions · 2 with measured fillers');
+            expect(screen.getByTestId('stat-card-clarity_score-interpretation')).not.toHaveTextContent('—');
+            expect(screen.getByTestId('stat-card-clarity_score-detail')).toHaveTextContent('Limited legacy score, not a fluency assessment.');
+        });
+
+        it('NEGATIVE CONTROL: no measured-filler session → Clear delivery shows "—" with the reason, never the inflated score', () => {
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+            localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['clarity_score']));
+            const unmeasured = [5, 4, 3, 2].map((n) => row(n, 140, {}));    // clarity_score 95 each, fillers never counted
+            renderComponent({ sessionHistory: unmeasured });
+            expect(screen.getByTestId('stat-card-clarity_score-interpretation')).toHaveTextContent(/^—$/);
+            expect(screen.getByTestId('stat-card-clarity_score-detail')).toHaveTextContent('Fillers weren’t measured in these sessions, so Clear delivery can’t be scored.');
+            expect(screen.getByTestId('stat-card-clarity_score')).not.toHaveTextContent('95');
         });
 
         it('fewer than two sessions: no rule card', () => {
@@ -409,21 +575,25 @@ describe('AnalyticsDashboard', () => {
             renderComponent({ sessionHistory: steady });
             const card = screen.getByTestId('try-this-next');
             expect(within(card).getByTestId('rule-card-window')).toHaveTextContent('From your last 3 sessions');
-            expect(screen.getByTestId('try-this-next-action')).toHaveTextContent('Pace, fillers and clarity are all on target.');
+            expect(screen.getByTestId('try-this-next-action')).toHaveTextContent('Pace and fillers are on target.');
+            // PO 2026-12-23: Clear delivery is not a recommendation signal, so the sentence never names it.
+            expect(screen.getByTestId('try-this-next-action')).not.toHaveTextContent(/clarity|clear delivery/i);
             expect(within(card).queryByTestId('rule-card-chip')).toBeNull();
             expect(within(card).queryByRole('link', { name: /Practise/ })).toBeNull();
         });
     });
 
     it.each([
-        ['delivery_control', 'Sound Confident'],
+        ['delivery_control', 'Speak Clearly'],
+        // PO 2026-12-23: the retired Sound Confident choice resolves to Speak Clearly.
+        ['sound_confident', 'Speak Clearly'],
         ['message_clarity', 'Speak Clearly'],
         ['habit_progress', 'Track Progress'],
         ['session_proof', 'Track Progress'],
         ['transcript_quality', 'Speak Clearly'],
         ['custom_toolkit', 'Custom'],
     ])('maps legacy analytics focus %s to %s without showing old primary labels', (legacyFocus, expectedLabel) => {
-        localStorage.setItem('speaksharp_analytics_tool_group_v1', legacyFocus);
+        localStorage.setItem(FOCUS_KEY_TEST_USER, legacyFocus);
 
         renderComponent({ sessionHistory: mockSessionHistory });
 
@@ -436,7 +606,7 @@ describe('AnalyticsDashboard', () => {
     });
 
     it('supports custom measurement when users want specific tools outside predefined groups', () => {
-        localStorage.setItem('speaksharp_analytics_tool_group_v1', 'custom');
+        localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
         localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['total_sessions', 'clarity_score']));
         localStorage.setItem('speaksharp_custom_analysis_slides_v1', JSON.stringify(['clarity_trend', 'filler_words']));
 
@@ -446,6 +616,12 @@ describe('AnalyticsDashboard', () => {
         // #G4: the focus explanation boxes + "interpreted independently" subtitle are deleted.
         expect(screen.getByRole('button', { name: /choose stat cards/i })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /choose analysis tools/i })).toBeInTheDocument();
+        // PO 2026-12-23 (#41): both choosers are raised outline buttons in one style; NEGATIVE CONTROL: not the old ghost style.
+        for (const id of ['choose-stat-cards-button', 'choose-analysis-tools-button']) {
+            expect(screen.getByTestId(id).className).toMatch(/shadow-md/);
+            expect(screen.getByTestId(id).className).not.toMatch(/hover:bg-primary\/10/);
+        }
+        expect(screen.getByTestId('choose-analysis-tools-button')).toHaveAccessibleName('Choose Analysis Tools');
         expect(screen.getByTestId('stat-card-total_sessions')).toBeInTheDocument();
         expect(screen.getByTestId('stat-card-clarity_score')).toBeInTheDocument();
         expect(screen.queryByTestId('stat-card-speaking_pace')).not.toBeInTheDocument();

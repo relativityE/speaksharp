@@ -1,5 +1,6 @@
 import { useRef, useEffect, useState } from 'react';
 import { PauseDetector, PauseMetrics } from '@/services/audio/pauseDetector';
+import { useSessionStore } from '@/stores/useSessionStore';
 
 export const useVocalAnalysis = () => {
     const [isActive, setIsActive] = useState(false);
@@ -15,6 +16,9 @@ export const useVocalAnalysis = () => {
         transitionPauses: 0,
         extendedPauses: 0,
     });
+    // A6 pause witness: the take these numbers were measured in, or null when no usable audio reached the detector.
+    const [pauseMeasuredTake, setPauseMeasuredTake] = useState<number | null>(null);
+    const detectorTakeRef = useRef<number | null>(null);
     const [micWarning, setMicWarning] = useState<string | null>(null);
 
     const clippingFramesRef = useRef(0);
@@ -31,6 +35,7 @@ export const useVocalAnalysis = () => {
     useEffect(() => {
         if (isActive && !pauseDetectorRef.current) {
             pauseDetectorRef.current = new PauseDetector();
+            detectorTakeRef.current = useSessionStore.getState().pauseTake;
             lowVolumeStartRef.current = Date.now();
         }
 
@@ -38,6 +43,7 @@ export const useVocalAnalysis = () => {
             // Get final metrics before resetting
             const finalMetrics = pauseDetectorRef.current.getMetrics();
             setPauseMetrics(finalMetrics);
+            setPauseMeasuredTake(pauseDetectorRef.current.hasMeasuredAudio() ? detectorTakeRef.current : null);
             pauseDetectorRef.current = null;
             resetWarnings();
             setMicLevel(0);
@@ -56,6 +62,7 @@ export const useVocalAnalysis = () => {
         const interval = setInterval(() => {
             if (pauseDetectorRef.current) {
                 setPauseMetrics(pauseDetectorRef.current.getMetrics());
+                setPauseMeasuredTake(pauseDetectorRef.current.hasMeasuredAudio() ? detectorTakeRef.current : null);
             }
         }, 1000);
 
@@ -139,6 +146,7 @@ export const useVocalAnalysis = () => {
 
     const reset = () => {
         pauseDetectorRef.current?.reset();
+        setPauseMeasuredTake(null);
         setPauseMetrics({
             totalPauses: 0,
             averagePauseDuration: 0,
@@ -159,6 +167,7 @@ export const useVocalAnalysis = () => {
 
     return {
         pauseMetrics,
+        pauseMeasuredTake,
         micWarning,
         micLevel,
         hasSpeechActivity,

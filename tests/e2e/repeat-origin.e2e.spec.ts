@@ -79,7 +79,7 @@ test.describe('outcome 4: the repeat shows what it repeated', () => {
       await expect(link).toHaveText(/^Repeat of your \d{1,2} Jan, \d{2}:\d{2} session$/);
       await expect(link).toHaveAttribute('href', `/progress/${ORIGINAL_ID}`);
       await expect(page.getByTestId('repeat-origin-values'))
-        .toHaveText('Filler rate: 1.6 → 0.8 percent of words (original session → this repeat).');
+        .toHaveText('Fillers counted now (um, uh, ah, you know): 1.6 → 0.8 percent of words (original session → this repeat).');
       await expect(page.getByTestId('repeat-clarity-comparison')).toContainText('Progress clarity: 88% → 92%');
       await expect(page.getByTestId('repeat-clarity-comparison')).toContainText('Your session score may count fillers differently.');
       await expect(page.getByTestId('repeat-pause-comparison')).toHaveText('Long pauses: 2.0 → 1.0 per minute');
@@ -98,7 +98,7 @@ test.describe('outcome 4: the repeat shows what it repeated', () => {
     await expect(page).toHaveURL(new RegExp(`/progress/${ORIGINAL_ID}$`));
     await settled(page);
     await expect(page.getByTestId('progress-attempt-values'))
-      .toHaveText('Filler rate: 1.6 → 0.8 percent of words (original session → linked repeat).');
+      .toHaveText('Fillers counted now (um, uh, ah, you know): 1.6 → 0.8 percent of words (original session → linked repeat).');
     // Same target on both pages: the original's saved target is the metric the repeat was measured on.
     await expect(page.getByTestId('progress-attempt-target')).toContainText('Filler rate');
     await expect(page.getByTestId('progress-attempt-outcome'))
@@ -111,7 +111,7 @@ test.describe('outcome 4: the repeat shows what it repeated', () => {
     await expect(page).toHaveURL(new RegExp(`/progress/${REPEAT_ID}$`));
     await expect(page.getByTestId('repeat-origin-link')).toHaveAttribute('href', `/progress/${ORIGINAL_ID}`);
     await expect(page.getByTestId('repeat-origin-values'))
-      .toHaveText('Filler rate: 1.6 → 0.8 percent of words (original session → this repeat).');
+      .toHaveText('Fillers counted now (um, uh, ah, you know): 1.6 → 0.8 percent of words (original session → this repeat).');
     await expect(page.getByTestId('repeat-origin-outcome'))
       .toHaveText('Filler rate was lower on the repeat than in the original session.');
 

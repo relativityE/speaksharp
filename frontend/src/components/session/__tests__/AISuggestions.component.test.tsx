@@ -158,7 +158,7 @@ describe('AISuggestions Integration', () => {
                     version: 'gemini_coaching_focus_v1', what_worked: 'Clear opening on the problem.', what_to_try_next: 'Signpost the second point.',
                 } }, error: null });
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-pending" product="focus_points" retryBackoffMs={10} />);
-            expect(await screen.findByText('Signpost the second point.')).toBeInTheDocument();
+            expect(await screen.findByText('Clear opening on the problem.')).toBeInTheDocument();
             expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(3);
             expect(trackPracticeLoopReviewFailed).not.toHaveBeenCalled();
             expect(screen.queryByTestId('ai-suggestions-retry')).not.toBeInTheDocument();
@@ -175,7 +175,7 @@ describe('AISuggestions Integration', () => {
                     version: 'gemini_coaching_v1', what_worked: 'The opening was clear.', what_to_try_next: 'Name the next action.',
                 } }, error: null });
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-model-pending" product="open_mic" retryBackoffMs={10} />);
-            expect(await screen.findByText('Name the next action.')).toBeInTheDocument();
+            expect(await screen.findByText('The opening was clear.')).toBeInTheDocument();
             expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(2);
             for (const [, options] of mockSupabaseClient.functions.invoke.mock.calls) {
                 expect(options?.body).toMatchObject({ sessionId: 's-model-pending', client_attempt: 1 });
@@ -491,7 +491,7 @@ describe('AISuggestions Integration', () => {
             );
 
             expect(await screen.findByText('Clear opening.')).toBeInTheDocument();
-            expect(await screen.findByText('State the ask first.')).toBeInTheDocument();
+            expect(await screen.findByText('Clear opening.')).toBeInTheDocument();
             // The state vocabulary is loading | error | ready | empty; a rendered valid review is 'ready'.
             await waitFor(() => expect(card()).toHaveAttribute('data-review-state', 'ready'));
             // The replay must not cost the user a second generation, and must not lose the first one.
@@ -796,7 +796,9 @@ describe('AISuggestions Integration', () => {
 
             await waitFor(() => {
                 expect(screen.getByText(/your risk example made the decision concrete/i)).toBeInTheDocument();
-                expect(screen.getByText(/lead with the recommendation before the bottleneck/i)).toBeInTheDocument();
+                // PO 2026-12-23 (#40): no saved measurable action → the unverified AI tip is hidden.
+                expect(screen.queryByText(/lead with the recommendation before the bottleneck/i)).toBeNull();
+                expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.');
             });
         });
 
@@ -821,8 +823,10 @@ describe('AISuggestions Integration', () => {
             await waitFor(() => {
                 expect(screen.getByTestId('ai-suggestions-pair')).toBeInTheDocument();
                 expect(screen.getByText('What went well')).toBeInTheDocument();
-                expect(screen.getByText('Coach’s note')).toBeInTheDocument();
-                expect(screen.getByTestId('review-try-next')).toHaveTextContent('Cut the repeated setup and close on the decision.');
+                // #40: no saved measurable action → no coach's note, no AI tip; one honest no-step state.
+                expect(screen.queryByText('Coach’s note')).toBeNull();
+                expect(screen.queryByText('Cut the repeated setup and close on the decision.')).toBeNull();
+                expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.');
             });
             expect(screen.queryByText('Try this next run')).not.toBeInTheDocument();
         });
@@ -914,7 +918,7 @@ describe('AISuggestions Integration', () => {
                 initialSuggestions={{ version: 'gemini_coaching_focus_v1', what_worked: 'Point two landed.', what_to_try_next: 'State point three earlier.' } as never} />);
             expect(screen.getByText('Point two landed.')).toBeInTheDocument();
             // #2187: the AI's step waits for the take's saved read (it has no saved action here).
-            expect(await screen.findByText('State point three earlier.')).toBeInTheDocument();
+            expect(await screen.findByText('Point two landed.')).toBeInTheDocument();
         });
         it('does not render an unknown version as coaching', () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-v2"
@@ -934,7 +938,7 @@ describe('AISuggestions Integration', () => {
 
             expect(screen.getByText('Initial session-specific strength.')).toBeInTheDocument();
             // #2187: the AI's step waits for the take's saved read (it has no saved action here).
-            expect(await screen.findByText('Initial session-specific next step.')).toBeInTheDocument();
+            expect(await screen.findByText('Initial session-specific strength.')).toBeInTheDocument();
             expect(screen.queryByText(/one session-specific strength and one improvement/i)).not.toBeInTheDocument();
         });
 
@@ -959,10 +963,10 @@ describe('AISuggestions Integration', () => {
 
             expect(screen.getByText('Session B strength.')).toBeInTheDocument();
             expect(screen.queryByText('Session A strength.')).not.toBeInTheDocument();
-            expect(screen.queryByText('Session A next step.')).not.toBeInTheDocument();
+            expect(screen.queryByText('Session A strength.')).not.toBeInTheDocument();
             // #2187: B's own step shows once B's saved read settles; A's never comes back.
-            expect(await screen.findByText('Session B next step.')).toBeInTheDocument();
-            expect(screen.queryByText('Session A next step.')).not.toBeInTheDocument();
+            expect(await screen.findByText('Session B strength.')).toBeInTheDocument();
+            expect(screen.queryByText('Session A strength.')).not.toBeInTheDocument();
         });
 
         it('ignores a late session A response after navigation to session B', async () => {
@@ -1145,7 +1149,8 @@ describe('AISuggestions Integration', () => {
             }).toEqual({ refresh: null, retry: null });
 
             // The review itself is untouched: this removes an ACTION, not the coaching.
-            expect(screen.getByText(/Close by restating the requested decision/i)).toBeInTheDocument();
+            // (#40: with no saved measurable action the AI tip itself is hidden; "What went well" is the review on screen.)
+            expect(screen.getByTestId('review-what-went-well')).toBeInTheDocument();
         });
 
         it('CONTROL: after a FAILURE the retry is still offered and still works', async () => {

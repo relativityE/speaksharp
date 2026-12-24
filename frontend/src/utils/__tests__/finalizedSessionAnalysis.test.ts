@@ -93,7 +93,7 @@ describe('reconcileFinalizedFillers — observation vs explicit source selection
 
     // ---- Counter/highlighter coverage limitations for common filler VARIANTS ----
 
-    it('LIMITATION: counter/highlighter variant behavior diverges, and smart apostrophes are missed by both', () => {
+    it('counter and highlighter share one variant table (#37); smart apostrophes are still missed by both', () => {
         // Documents ACTUAL behavior (not a guess). The COUNTER lists variants explicitly, so it CATCHES
         // umm / uhh / ya know / kinda / sorta:
         expect(c(countFillerWords('umm'), 'um')).toBeGreaterThan(0);
@@ -105,9 +105,11 @@ describe('reconcileFinalizedFillers — observation vs explicit source selection
         // per key. Using `.total` as a proxy conflated coverage with the headline tier.
         expect(c(countFillerWords('kinda'), 'Kind Of')).toBeGreaterThan(0);
         expect(c(countFillerWords('sorta'), 'Sort Of')).toBeGreaterThan(0);
-        // ...but the HIGHLIGHTER keys only on the canonical strings, so it MISSES the same variants —
-        // a real counter-vs-highlighter divergence the finalized analysis does not resolve.
-        expect(parseTranscriptForHighlighting('umm').filter((t) => t.type === 'filler').length).toBe(0);
+        // PO 2026-12-23 (#37) FIXED: the highlighter now reads the same variant table, so it CATCHES the same
+        // variants the counter counts (it used to key only on canonical strings and miss them).
+        for (const v of ['umm', 'uhh', 'er', 'ya know', 'kinda', 'sorta']) {
+            expect(parseTranscriptForHighlighting(v).filter((t) => t.type === 'filler').length).toBe(1);
+        }
         // Smart / curly-apostrophe "y’know" is a blind spot for BOTH (only the straight apostrophe is listed):
         expect(c(countFillerWords("y'know"), 'You Know')).toBeGreaterThan(0); // straight '
         expect(c(countFillerWords('y’know'), 'You Know')).toBe(0);       // curly ’ — not matched

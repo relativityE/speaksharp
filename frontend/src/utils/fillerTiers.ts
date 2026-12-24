@@ -1,5 +1,6 @@
 import { TRUE_FILLER_WORDS, DISCOURSE_MARKER_WORDS } from '../config';
 import type { FillerCounts } from './fillerWordUtils';
+import { builtInFillerKeyFor } from './fillerVariants';
 
 /**
  * #1231 filler slice 2 — the DEFAULT filler headline is the TRUE-filler tier (um/uh/ah) plus the user's
@@ -162,9 +163,11 @@ export const countedFillerTotal = (
  * opted in, and any other token the tokenizer flagged (a custom word) always.
  */
 export const isCountedFillerText = (text: string, { includeDiscourseMarkers = false, userWords = [] }: FillerTierOptions = {}): boolean => {
-    const key = fillerTierKey(text.replace(/[^\p{L}\p{N}\s'_-]/gu, ''));
-    if (!key) return false;
-    if (userWords.some((w) => fillerTierKey(w) === key)) return true;
+    const raw = fillerTierKey(text.replace(/[^\p{L}\p{N}\s'_-]/gu, ''));
+    if (!raw) return false;
+    // #37: a spelling variant is judged by its built-in key ("er" → uh, "kinda" → kind of), as the counter does.
+    const key = fillerTierKey(builtInFillerKeyFor(raw) ?? raw);
+    if (userWords.some((w) => fillerTierKey(w) === raw || fillerTierKey(w) === key)) return true;
     if (TRUE_FILLER_SET.has(key)) return true;
     if (DISCOURSE_SET.has(key)) return includeDiscourseMarkers;
     return true;

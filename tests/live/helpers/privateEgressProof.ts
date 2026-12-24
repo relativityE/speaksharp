@@ -39,7 +39,12 @@ export interface TakeScope {
 }
 const OWNED = ['take', 'lease', 'saveKey', 'session', 'focusTake', 'project', 'brief', 'point', 'recommendation', 'attempt'] as const;
 /** `take`, `lease`, `saveKey` and `focusTake` are this take's alone; the rest are every record of the account. */
-export type OwnedIds = Readonly<Record<(typeof OWNED)[number], ReadonlySet<string>>>;
+export type OwnedIds = Readonly<Record<(typeof OWNED)[number], ReadonlySet<string>>> & {
+    /** The takes whose progress the page may open while this take is judged: this take, and the newest one saved before it. */
+    readonly opened: ReadonlySet<string>;
+    /** Every repeat the server recorded for this account, as `source,repeat`. */
+    readonly repeats: ReadonlySet<string>;
+};
 type Rows = PromiseLike<{ data: unknown; error: unknown }>;
 /**
  * The records the server holds for this account, and which of them are the take whose row is `takeId`. That row keeps the lease
@@ -53,14 +58,23 @@ export async function ownedIdsOf(admin: { from(table: string): { select(columns:
         return data as Array<Record<string, unknown>>;
     };
     const idsIn = (rows: Array<Record<string, unknown>>, column = 'id') => new Set(rows.map((row) => row[column]).filter((v): v is string => typeof v === 'string'));
-    const sessions = await read('sessions', 'id,lease_id,idempotency_key'), take = sessions.filter((row) => row.id === takeId);
+    const sessions = await read('sessions', 'id,lease_id,idempotency_key,created_at,status'), take = sessions.filter((row) => row.id === takeId);
     if (take.length !== 1) throw new Error("this run's records: the take's own row was not found (fail closed)");
     const briefs = await read('objective_brief', 'id,project_id');
+    const recommendations = await read('progress_recommendations', 'id,source_session_id');
+    const attempts = await read('progress_recommendation_attempts', 'id,recommendation_id,next_comparable_session_id');
+    // The Session page shows the progress of the newest saved take (`getSessionHistory`: completed or no status) until this one is saved.
+    const at = (row: Record<string, unknown>) => Date.parse(String(row.created_at));
+    const before = sessions.filter((row) => (row.status === null || row.status === 'completed') && at(row) < at(take[0]!)).sort((a, b) => at(b) - at(a)).slice(0, 1);
+    const sourceOf = new Map(recommendations.map((row) => [row.id, row.source_session_id]));
     return {
         take: idsIn(take), lease: idsIn(take, 'lease_id'), saveKey: idsIn(take, 'idempotency_key'), session: idsIn(sessions),
         focusTake: idsIn((await read('objective_session', 'id,source_session_id')).filter((row) => row.source_session_id === takeId)),
         project: idsIn(briefs, 'project_id'), brief: idsIn(briefs), point: idsIn(await read('objective_brief_point', 'id')),
-        recommendation: idsIn(await read('progress_recommendations', 'id')), attempt: idsIn(await read('progress_recommendation_attempts', 'id')),
+        recommendation: idsIn(recommendations), attempt: idsIn(attempts),
+        opened: idsIn([...take, ...before]),
+        repeats: new Set(attempts.filter((row) => typeof sourceOf.get(row.recommendation_id) === 'string' && typeof row.next_comparable_session_id === 'string')
+            .map((row) => `${sourceOf.get(row.recommendation_id) as string},${row.next_comparable_session_id as string}`)),
     };
 }
 /** The exact places the served build may talk to, and the browser's own user agent. */
@@ -527,7 +541,7 @@ function judgeReport(lines: readonly unknown[], c: Ctx): Judgement {
  * app's own source.
  */
 const SLOT: Readonly<Record<string, string>> = {
-    id: UUID.source.slice(1, -1), time: TIME.source.slice(1, -1), size: '(?:20|50)',
+    id: UUID.source.slice(1, -1), pair: `${UUID.source.slice(1, -1)},${UUID.source.slice(1, -1)}`, time: TIME.source.slice(1, -1), size: '(?:20|50)',
     // The comparison group the server gives a take: engine, its version, its model, the formula and the mode. All but the mode are fixed.
     group: `private\\|private_v2:${MODEL.execution.localModelId}\\|${MODEL.execution.localModelId}\\|clarity_v1\\|(?:freeform|objective)`,
 };
@@ -547,9 +561,11 @@ export const READS: Readonly<Record<string, readonly string[]>> = {
         `select=id,created_at,duration,status,ai_suggestions&user_id=eq.<id>&${SAVED}&order=created_at.desc&limit=1`,
         'select=id,session_progress_evaluations!session_id!inner(cohort_key)&or=(created_at.lt.<time>,and(created_at.eq.<time>,id.lt.<id>))'
             + `&session_progress_evaluations.${FORMULA}&session_progress_evaluations.eligible=eq.true&session_progress_evaluations.cohort_key=neq.<group>&limit=1`,
-        'select=product,next_action_signal&id=eq.<id>&user_id=eq.<id>', 'select=id,user_id,created_at,status,product,pause_metrics&user_id=eq.<id>&id=in.(<ids>)',
-        'select=id,created_at,user_id,status,product,pause_metrics,next_action_signal&user_id=eq.<id>&id=in.(<ids>)', 'select=id,user_id,product&user_id=eq.<id>&id=in.(<ids>)',
+        'select=product,next_action_signal&id=eq.<id>&user_id=eq.<id>', 'select=id,user_id,created_at,status,product,pause_metrics,filler_counts&user_id=eq.<id>&id=in.(<ids>)',
+        'select=id,created_at,user_id,status,product,pause_metrics,filler_counts,next_action_signal&user_id=eq.<id>&id=in.(<ids>)', 'select=id,user_id,product&user_id=eq.<id>&id=in.(<ids>)',
         ...['', ',product'].map((more) => `select=id,ai_suggestions,transcript_state,next_action_signal,duration${more}&id=eq.<id>`),
+        // #38 (PO 2026-12-23): one take's counted words, and the two takes of one repeat. Bound to this account by `boundToOwner`.
+        'select=id,filler_counts&user_id=eq.<id>&id=eq.<id>', 'select=id,filler_counts&user_id=eq.<id>&id=in.(<pair>)',
     ],
     user_profiles: ['select=*&id=eq.<id>'],
     user_goals: ['select=*&user_id=eq.<id>'],
@@ -589,6 +605,24 @@ const readOk = (table: string, url: URL): boolean => {
     return READ_SHAPES.get(table)!.some((shape) => shape.test(asked)) && url.search === `?${new URLSearchParams([...url.searchParams]).toString()}`;
 };
 
+/**
+ * 2026-12-23: a read of an account's counted words names THIS run's account as its owner, and only takes meant for that read:
+ *  - one take: the take being judged, or the newest one saved before it (the Session page's own card);
+ *  - two takes: exactly one repeat the server recorded, its source first, and that source one of the takes above;
+ *  - the visible history: takes the server holds for the account, each once.
+ * A known id of another kind (a lease, a brief, the account itself), an owned but unrelated take, or a take's id in the owner's
+ * place is refused, though every id is one this run knows.
+ */
+const boundToOwner = (table: string, url: URL, c: Ctx): boolean => {
+    const owner = url.searchParams.get('user_id'), take = url.searchParams.get('id'), select = url.searchParams.get('select') ?? '';
+    if (table !== 'sessions' || owner === null || take === null || !select.split(',').includes('filler_counts')) return true;
+    const ids = take.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi) ?? [];
+    if (!owner.startsWith('eq.') || !ownsId(owner.slice(3), c.at) || ids.length === 0 || new Set(ids).size !== ids.length
+        || !ids.every((id) => c.scope.owned.session.has(id))) return false;
+    if (select !== 'id,filler_counts') return true;
+    return c.scope.owned.opened.has(ids[0]!) && (ids.length === 1 || c.scope.owned.repeats.has(ids.join(',')));
+};
+
 /** A listed place for one method: its stage, whether it carries a body, and that body's shape (`type`) or own rule (`rule`). */
 interface Route { stage: Stage; body: 'never' | 'always' | 'either'; type?: Type; rule?: (parsed: unknown, c: Ctx) => Judgement }
 const placeOf = (url: URL, at: Boundary): Place => (url.origin === at.app ? 'app' : url.origin === at.supabase ? 'server' : url.origin === at.analytics ? 'analytics'
@@ -626,7 +660,7 @@ function routeOf(method: string, url: URL, c: Ctx): Route | 'address' | 'address
     if (rpc) return has(RPC, rpc) ? listed(post, {}, { stage: RPC[rpc]!.stage, body: 'always', type: RPC[rpc]!.body }) : 'address';
     const table = /^\/rest\/v1\/([a-z0-9_]+)$/.exec(path)?.[1];
     // Tables the signed-in pages only READ. A write to any of them is not recognized.
-    if (table) return !READ_SHAPES.has(table) ? 'address' : !read ? 'method_or_body' : !readOk(table, url) || !addressKnown(url, c) ? 'address_field' : { stage: 'reads', body: 'never' };
+    if (table) return !READ_SHAPES.has(table) ? 'address' : !read ? 'method_or_body' : !readOk(table, url) || !addressKnown(url, c) || !boundToOwner(table, url, c) ? 'address_field' : { stage: 'reads', body: 'never' };
     const edge = /^\/functions\/v1\/([a-z0-9-]+)$/.exec(path)?.[1];
     if (edge === 'get-ai-suggestions') return listed(post, {}, { stage: 'coaching', body: 'always', rule: (parsed) => {
         const atStart = record(parsed) && parsed.operation === 'mic_start_readiness';

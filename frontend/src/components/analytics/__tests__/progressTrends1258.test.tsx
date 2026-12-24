@@ -4,6 +4,11 @@
  */
 import { render, screen, fireEvent, within } from '../../../../tests/support/test-utils';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import type { PracticeSession } from '@/types/session';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
 import type { TrendDataPoint } from '../trendMetrics';
@@ -71,15 +76,15 @@ describe('#1258 D6 Filler words: counts for the two newest measured sessions', (
         expect(model.previous?.id).toBe(older.id);
     });
 
-    it('the headline is the session page count, and the rows add up to it (true fillers by default)', () => {
+    it('the headline is the session page count, and the rows add up to it (true fillers by default; you know counts — PO 2026-12-23)', () => {
         const latest = session(7, { um: 2, uh: 1, so: 3, you_know: 1 });
         const previous = session(1, { um: 1 });
         const model = fillerBreakdownModel([latest, previous]);
         expect(model.latest?.count).toBe(getSessionAnalysisMetrics(latest).fillerCount);
-        expect(model.latest?.count).toBe(3);
-        expect(model.rows.map((r) => [r.label, r.latest, r.previous])).toEqual([['Um', 2, 1], ['Uh', 1, 0]]);
+        expect(model.latest?.count).toBe(4);
+        expect(model.rows.map((r) => [r.label, r.latest, r.previous])).toEqual([['Um', 2, 1], ['Uh', 1, 0], ['You know', 1, 0]]);
         expect(model.rows.reduce((sum, r) => sum + r.latest, 0)).toBe(model.latest?.count);
-        expect(fillerSummary(model)).toBe('3 in your latest session');
+        expect(fillerSummary(model)).toBe('4 in your latest session');
     });
 
     it('with discourse markers opted in, the guide example renders: So 2 times / 1 time, You know 1 time / —', () => {

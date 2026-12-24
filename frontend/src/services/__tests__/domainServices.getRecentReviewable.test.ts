@@ -44,13 +44,25 @@ const from = vi.fn((table: string) => {
 
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ from }) }));
 
+// The review's own resolver: Home must show the action the review shows, so it reads the same one.
+let savedReview: { loadedSessionId?: string; nextAction?: SavedNextAction } = {};
+const loadSavedSessionReview = vi.fn((_id: string) => Promise.resolve(savedReview));
+vi.mock('@/services/review/savedSessionReview', () => ({ loadSavedSessionReview: (id: string) => loadSavedSessionReview(id) }));
+
 import { sessionService } from '../domainServices';
+import { openMicNextAction, savedNextActionCopy, type SavedNextAction } from '@/services/review/savedNextAction';
+
+const paceAction = (value: number) => openMicNextAction({
+    reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value, comparator: 'above_target', templateVersion: 'rec_v1',
+}) as SavedNextAction;
 
 describe('sessionService.getRecentReviewable (#1042 PR4 — narrow Practice Home read)', () => {
     beforeEach(() => {
         (Object.keys(calls) as Array<keyof typeof calls>).forEach((k) => delete calls[k]);
         verdictRow = { data: { eligible: true, exclusion_reasons: [] }, error: null };
         from.mockClear();
+        loadSavedSessionReview.mockClear();
+        savedReview = { loadedSessionId: 's1', nextAction: paceAction(190) };
     });
 
     /** Point the single-row read at a specific row for one assertion, then restore the shared stub. */
@@ -108,10 +120,29 @@ describe('sessionService.getRecentReviewable (#1042 PR4 — narrow Practice Home
 
     it('CONTROL: an eligible verdict qualifies the session, read for THAT session', async () => {
         const rows = await withRow({ ai_suggestions: COACHING });
-        expect(rows[0].fix).toBe('Pause instead of filling the gap.');
+        // The AI's tip is about pauses; the take's saved measurable action is pace. Home names the saved one, as the review does.
+        expect(rows[0].fix).toBe(savedNextActionCopy(paceAction(190)).title);
+        expect(rows[0].fix).not.toMatch(/pause/i);
+        expect(loadSavedSessionReview).toHaveBeenCalledWith('s1');
         expect(calls.tables).toContain('session_progress_evaluations');
         expect(calls.verdictSelect).toBe('eligible, exclusion_reasons');
         expect(calls.verdictEq).toEqual(['session_id', 's1']);
+    });
+
+    it('RED (#40): no saved measurable action, or a review not proven to be this take, lends no lesson — never the AI tip', async () => {
+        for (const review of [{ loadedSessionId: 's1' }, {}]) {
+            savedReview = review;
+            const rows = await withRow({ ai_suggestions: COACHING });
+            expect(rows[0].fix).toBeNull();
+        }
+        loadSavedSessionReview.mockRejectedValueOnce(new Error('offline'));
+        const rows = await withRow({ ai_suggestions: COACHING });
+        expect(rows[0]).toMatchObject({ id: 's1', fix: null });
+    });
+
+    it('CONTROL (#40): an AI tip that IS the saved action keeps its own words, as the review shows it', async () => {
+        const rows = await withRow({ ai_suggestions: { ...COACHING, what_to_try_next: 'Slow down a little on your next run' } });
+        expect(rows[0].fix).toBe('Slow down a little on your next run.');
     });
 
     it('CASUALTY: with no cached coaching, the verdict is never even queried', async () => {

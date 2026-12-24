@@ -295,15 +295,19 @@ const observed = (request: Sent): ObservedRequest => ({ method: request.method, 
 /** What posthog-js 1.298.1 adds to an event, as captured from the library itself. */
 const TAKE = '00000001-0000-4000-8000-000000000000', PROJECT = '9f0c1a2b-0000-4000-8000-0000000000a1', BRIEF = '9f0c1a2b-0000-4000-8000-0000000000b1';
 const FOCUS_TAKE = '0b1ec71e-0000-4000-8000-000000000001', OTHER = '9f0c1a2b-0000-4000-8000-0000000000d2';
-/** Another take of the same account, and an id this page made for something else. */
-const EARLIER = '00000009-0000-4000-8000-000000000000', PAGE_MADE = crypto.randomUUID();
+const RECOMMENDATION = '0b1ec71e-0000-4000-8000-0000000000e1', ATTEMPT = '0b1ec71e-0000-4000-8000-0000000000e2';
+/** Two other takes of the same account, and an id this page made for something else. */
+const EARLIER = '00000009-0000-4000-8000-000000000000', UNRELATED = '00000008-0000-4000-8000-000000000000', PAGE_MADE = crypto.randomUUID();
 /** The server's rows for the account, read by the live proof's own reader. `unreadable` names a table that answers with an error. */
 const recordsOf = (takeId: string, unreadable = '') => ownedIdsOf({ from: (table) => ({ select: () => ({ eq: async (column, owner) => ({
     error: table === unreadable ? { code: 'x' } : null,
-    data: column !== 'user_id' || owner !== OWNER ? [] : ({ sessions: [...server.sessions, { id: EARLIER, lease_id: OTHER, idempotency_key: OTHER }], objective_brief: [{ id: BRIEF, project_id: PROJECT }],
+    data: column !== 'user_id' || owner !== OWNER ? [] : ({ sessions: [...server.sessions.map((row) => ({ status: 'completed', created_at: '1970-01-01T00:00:00Z', ...row })), { id: EARLIER, lease_id: OTHER, idempotency_key: OTHER, status: 'completed', created_at: '1969-12-31T00:00:02Z' },
+        { id: UNRELATED, lease_id: OTHER, idempotency_key: OTHER, status: 'completed', created_at: '1969-12-31T00:00:01Z' }], objective_brief: [{ id: BRIEF, project_id: PROJECT }],
         objective_session: [{ id: FOCUS_TAKE, source_session_id: TAKE }], objective_brief_point: FOCUS_POINTS.map((_, i) => ({ id: `9f0c1a2b-0000-4000-8000-00000000c00${i}` })),
+        progress_recommendations: [{ id: RECOMMENDATION, source_session_id: EARLIER }],
+        progress_recommendation_attempts: [{ id: ATTEMPT, recommendation_id: RECOMMENDATION, next_comparable_session_id: TAKE }],
     } as Record<string, unknown>)[table] ?? [] }) }) }) }, OWNER, takeId);
-const NONE = Object.fromEntries('take lease saveKey session focusTake project brief point recommendation attempt'.split(' ').map((kind) => [kind, new Set<string>()])) as unknown as OwnedIds;
+const NONE = Object.fromEntries('take lease saveKey session focusTake project brief point recommendation attempt opened repeats'.split(' ').map((kind) => [kind, new Set<string>()])) as unknown as OwnedIds;
 const SDK_ADDS = { token: 'phc_test', distinct_id: OWNER, $current_url: `${SERVED.app}/session?review=${TAKE}`, $pathname: '/session', $host: new URL(SERVED.app).host,
     $browser: 'Chrome', $os: 'Linux', $os_version: '', $raw_user_agent: AT.agent, $referrer: '$direct', $lib: 'web', $lib_version: '1.298.1', $time: 1797696658.801,
     $timezone: 'America/New_York', $active_feature_flags: ['private_stt_v4_enabled'], '$feature/private_stt_v4_enabled': true, $feature_flag_payloads: {} };
@@ -485,7 +489,33 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             select: 'session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id' + extraColumn,
             user_id: `eq.${owner}`, session_id: `eq.${session}`, formula_version: 'eq.clarity_v1',
         })}`);
+        const fillerRead = (owner: string, takes: string, columns = 'id,filler_counts') => get(`${AT.supabase}/rest/v1/sessions?${new URLSearchParams({ select: columns, user_id: `eq.${owner}`, id: takes })}`);
+        const historyRead = (owner: string, takes: string) => fillerRead(owner, `in.(${takes})`, 'id,user_id,created_at,status,product,pause_metrics,filler_counts');
+        const countedReads: Array<[string, ObservedRequest, string]> = [
+            ['one take\'s counted words, for this account', fillerRead(OWNER, `eq.${TAKE}`), 'ok: ok'],
+            ['the newest take before this one (the Session page card)', fillerRead(OWNER, `eq.${EARLIER}`), 'ok: ok'],
+            ['the two takes of the recorded repeat, for this account', fillerRead(OWNER, `in.(${EARLIER},${TAKE})`), 'ok: ok'],
+            ['an OWNED but unrelated take by itself', fillerRead(OWNER, `eq.${UNRELATED}`), 'unproven: address_field'],
+            ['this take paired with an OWNED but unrelated take', fillerRead(OWNER, `in.(${TAKE},${UNRELATED})`), 'unproven: address_field'],
+            ['the earlier take paired with an OWNED but unrelated take', fillerRead(OWNER, `in.(${EARLIER},${UNRELATED})`), 'unproven: address_field'],
+            ['the recorded repeat, turned round', fillerRead(OWNER, `in.(${TAKE},${EARLIER})`), 'unproven: address_field'],
+            ['counted words of the visible history, for this account', historyRead(OWNER, `${EARLIER},${TAKE}`), 'ok: ok'],
+            ['another account as the owner', fillerRead(OTHER, `eq.${TAKE}`), 'unproven: address_field'],
+            ['a KNOWN id of this account that is not its owner id, as the owner', fillerRead(EARLIER, `eq.${TAKE}`), 'unproven: address_field'],
+            ['a KNOWN record of another kind (a brief) as the take', fillerRead(OWNER, `eq.${BRIEF}`), 'unproven: address_field'],
+            ['a KNOWN record of another kind (a brief) in the pair', fillerRead(OWNER, `in.(${TAKE},${BRIEF})`), 'unproven: address_field'],
+            ['the account id itself as the take', fillerRead(OWNER, `eq.${OWNER}`), 'unproven: address_field'],
+            ['an unknown take in the pair', fillerRead(OWNER, `in.(${TAKE},${crypto.randomUUID()})`), 'unproven: address_field'],
+            ['the same take twice', fillerRead(OWNER, `in.(${TAKE},${TAKE})`), 'unproven: address_field'],
+            ['one take in the pair read', fillerRead(OWNER, `in.(${TAKE})`), 'unproven: address_field'],
+            ['three takes in the pair read', fillerRead(OWNER, `in.(${TAKE},${EARLIER},${TAKE})`), 'unproven: address_field'],
+            ['no owner named', get(`${AT.supabase}/rest/v1/sessions?${new URLSearchParams({ select: 'id,filler_counts', id: `eq.${TAKE}` })}`), 'unproven: address_field'],
+            ['the transcript beside the counted words', fillerRead(OWNER, `eq.${TAKE}`, 'id,filler_counts,transcript'), 'unproven: address_field'],
+            ['every column', fillerRead(OWNER, `eq.${TAKE}`, '*'), 'unproven: address_field'],
+            ['history counted words with a brief as a take', historyRead(OWNER, `${TAKE},${BRIEF}`), 'unproven: address_field'],
+        ];
         const controls: Array<[string, ObservedRequest, string]> = [
+            ...countedReads,
             ['the aligned delivery history read for this owner', alignedRead(OWNER, TAKE), 'ok: ok'],
             ['aligned history read with a different owner', alignedRead(OTHER, TAKE), 'unproven: address_field'],
             ['aligned history read with a different session', alignedRead(OWNER, OTHER), 'unproven: address_field'],

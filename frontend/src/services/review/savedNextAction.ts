@@ -10,8 +10,8 @@
  *  - Anything else (no valid saved value, no saved results, every point detected): no action, never an invented one.
  * Pure and content-free: codes, counts and point numbers only.
  */
-import { validateNextActionSignal } from '@/contracts/nextActionSignal';
-import { PACE_PRACTICE } from '@/contracts/pacePractice';
+import { validateNextActionSignal } from '../../contracts/nextActionSignal';
+import { PACE_PRACTICE } from '../../contracts/pacePractice';
 import type { SavedFocusPoint } from '@/services/objective/savedFocusPointsCoverage';
 
 export type SavedNextAction =

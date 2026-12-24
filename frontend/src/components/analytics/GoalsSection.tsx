@@ -1,11 +1,13 @@
 import React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Target, Trophy, Calendar } from 'lucide-react';
+import { Target, TrendingUp, Calendar } from 'lucide-react';
 
 import { useAnalytics } from '@/hooks/useAnalytics';
 import { useGoals } from '@/hooks/useGoals';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EditGoalsDialog } from './EditGoalsDialog';
+import type { SessionImprovement } from '@/services/progress/sessionImprovement';
+import { SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementPercentLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
 /**
  * #G4 chunk 3: goal bars rebuilt as **actual-fill + goal-tick**. The old bar filled to
@@ -37,8 +39,14 @@ const ActualFillBar: React.FC<{ actual: number; goal: number; max: number }> = (
     );
 };
 
-export const GoalsSection: React.FC = () => {
-    const { weekly, allTime, loading, error } = useAnalytics();
+/**
+ * PO 2026-12-23 (Progress): the goals card shows the weekly session goal and a Session improvement read-out (the newest
+ * take against its previous comparable take, the same comparison as the stat card). There is no Clear delivery goal: it
+ * is a limited legacy score, so it is not a target, and no copy praises it. A stored clarity_goal is left untouched.
+ * `improvement` undefined = still loading.
+ */
+export const GoalsSection: React.FC<{ improvement?: SessionImprovement }> = ({ improvement }) => {
+    const { weekly, loading, error } = useAnalytics();
     const { goals, setGoals, syncError, ownerId } = useGoals();
 
     if (loading) {
@@ -53,8 +61,8 @@ export const GoalsSection: React.FC = () => {
         );
     }
 
-    // #1472: a failed recent-history read must not hide goals that the (complete) aggregates can still answer.
-    if (error && weekly.status !== 'complete' && allTime.status !== 'complete') {
+    // #1472: a failed recent-history read must not hide a weekly goal the (complete) weekly aggregate can still answer.
+    if (error && weekly.status !== 'complete') {
         return (
             <Card>
                 <CardHeader><CardTitle className="flex items-center gap-2"><Target className="h-5 w-5 text-signature-text" />Current Goals</CardTitle></CardHeader>
@@ -65,37 +73,20 @@ export const GoalsSection: React.FC = () => {
         );
     }
 
-    // #1472: this week's count and the all-time clarity average only when they are actually known (never a partial
-    // page or a failed summary presented as the real number).
+    // #1472: this week's count only when it is actually known (never a partial page presented as the real number).
     const weeklySessions = weekly.status === 'complete' ? weekly.count : null;
+    const { weeklyGoal } = goals;
+    const improvementPercent = sessionImprovementPercentLabel(improvement);
+    const improvementReason = sessionImprovementReason(improvement);
 
-    // Use customizable goals from localStorage
-    const { weeklyGoal, clarityGoal } = goals;
-
-    const overallStats = allTime.status === 'complete' ? allTime.stats : null;
-    // An unknown average (no contributing evidence) stays unknown — never 0%.
-    const rawClarity = overallStats === null ? null
-        : typeof overallStats.avgClarity === 'string' ? parseFloat(overallStats.avgClarity) : overallStats.avgClarity;
-    const avgClarityScore = typeof rawClarity === 'number' && Number.isFinite(rawClarity) ? rawClarity : null;
-
-    // Determine encouragement message
     const getEncouragementMessage = () => {
-        if (weeklySessions === null || avgClarityScore === null) {
-            return "Your goal progress can't load right now.";
+        if (weeklySessions === null) return "Your weekly progress can't load right now.";
+        if (weeklySessions >= weeklyGoal) return "You've reached your weekly goal. Nice work.";
+        if (weeklySessions > 0) {
+            const left = weeklyGoal - weeklySessions;
+            return `${left} more ${left === 1 ? 'session' : 'sessions'} to reach your weekly goal.`;
         }
-        if (weeklySessions >= weeklyGoal && avgClarityScore >= clarityGoal) {
-            return "Excellent work — you've cleared both goals this week.";
-        }
-        if (weeklySessions >= weeklyGoal) {
-            return "Great job on your session frequency! Keep working on clarity.";
-        }
-        if (avgClarityScore >= clarityGoal) {
-            return "Your clarity is outstanding! Try to practice more frequently.";
-        }
-        if (weeklySessions > 0 || avgClarityScore > 0) {
-            return "Keep it up! You're making progress toward your weekly targets.";
-        }
-        return "Start your first session to begin tracking your progress!";
+        return 'Start a session this week to work toward your goal.';
     };
 
     return (
@@ -131,15 +122,19 @@ export const GoalsSection: React.FC = () => {
                     {weeklySessions !== null && <ActualFillBar actual={weeklySessions} goal={weeklyGoal} max={Math.max(weeklyGoal * 1.5, weeklySessions, 1)} />}
                 </div>
 
-                <div className="space-y-3">
+                <div className="space-y-1.5" data-testid="goals-improvement">
                     <div className="flex justify-between text-sm">
                         <span className="font-medium flex items-center gap-2 text-foreground">
-                            <Trophy className="h-4 w-4 text-muted-foreground" />
-                            Clear Delivery Avg
+                            <TrendingUp className="h-4 w-4 text-muted-foreground" />
+                            Session improvement
                         </span>
-                        <span className="font-bold text-foreground" data-testid="clarity-avg-value">{avgClarityScore === null ? '—' : `${avgClarityScore.toFixed(0)}%`} <span className="text-muted-foreground font-normal">/ {clarityGoal}%</span></span>
+                        <span className="font-bold text-foreground" data-testid="goals-improvement-value">{improvementPercent ?? '—'}</span>
                     </div>
-                    {avgClarityScore !== null && <ActualFillBar actual={avgClarityScore} goal={clarityGoal} max={100} />}
+                    <p className="text-xs text-muted-foreground" data-testid="goals-improvement-detail">
+                        {improvementPercent !== null
+                            ? `${SESSION_IMPROVEMENT_COMPARISON_LABEL}. ${sessionImprovementWindowDetail(improvement)}`
+                            : improvementReason}
+                    </p>
                 </div>
 
                 <div className="pt-4 mt-2 border-t border-border/50">

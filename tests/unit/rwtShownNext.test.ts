@@ -1,66 +1,111 @@
 // @vitest-environment jsdom
 /**
- * #2187 (Sam's call on review P2: "Keep What went well; omit the independent AI action when a saved action exists").
- * The shown next step is classified once, so every live check tells the AI's step and the take's saved action apart and
- * never waves either through.
+ * PO 2026-12-23 (#40): ONE next step per take. The live checks derive the step from the take's SAVED row and compare the
+ * visible words with it, so a page whose own markers agree with each other but not with the row still fails.
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    classifyShownNext, collectShownNextInPage, renderedCoachingOf, savedActionShownFor, shownAiStep, shownNextAgrees,
+    AI_ACTION_LABEL, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedOpenMicNext, nextStepShownFor,
+    renderedCoachingOf, shownNextAgrees, type ShownActionRaw, type ShownNext,
 } from '../live/helpers/rwtShownNext';
+import { NO_MEASURED_STEP } from '../e2e/helpers/shownNextStep';
 
 const ID = '00000000-0000-4000-8000-0000000000a2';
 const OTHER = '00000000-0000-4000-8000-0000000000b3';
-const norm = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase();
-const action = (sessionId: string | null = ID, title = 'Lift pace toward 130 words per minute.') => ({ sessionId, title });
+const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+const TITLE = 'Slow toward 150 words per minute.', MEASURE = 'This take: 172 words per minute.';
+const raw = (over: Partial<ShownActionRaw> = {}): ShownActionRaw => ({ sessionId: ID, kind: 'pace', source: 'app', label: '', title: TITLE, measure: MEASURE, ...over });
+const page = (over: Partial<Parameters<typeof classifyShownNext>[0]> = {}) => ({ aiSteps: [], actions: [], noStep: [], ...over });
+const shown = (over: Partial<Extract<ShownNext, { kind: 'saved_action' }>> = {}): ShownNext =>
+    ({ kind: 'saved_action', sessionId: ID, actionKind: 'pace', source: 'app', title: TITLE, measure: MEASURE, ...over });
+const NONE: ShownNext = { kind: 'no_measured_step' };
+const pace = expectedOpenMicNext({ next_action_signal: FAST });
 
 describe('classifyShownNext', () => {
-    it('the AI step alone → ai; nothing → none; the bound action alone → saved_action', () => {
-        expect(classifyShownNext({ aiSteps: ['  Pause before the close. '], actions: [] })).toEqual({ kind: 'ai', text: 'Pause before the close.' });
-        expect(classifyShownNext({ aiSteps: [], actions: [] })).toEqual({ kind: 'none' });
-        expect(classifyShownNext({ aiSteps: [], actions: [action()] }))
-            .toEqual({ kind: 'saved_action', sessionId: ID, title: 'Lift pace toward 130 words per minute.' });
+    it('one bound action, the exact sentence, or nothing', () => {
+        expect(classifyShownNext(page({ actions: [raw()] }))).toEqual(shown());
+        expect(classifyShownNext(page({ actions: [raw({ source: 'ai', label: AI_ACTION_LABEL, title: 'Slow down a little.' })] }))).toEqual(shown({ source: 'ai', title: 'Slow down a little.' }));
+        expect(classifyShownNext(page({ noStep: [`  ${NO_MEASURED_STEP_TEXT} `] }))).toEqual(NONE);
+        expect(classifyShownNext(page())).toEqual({ kind: 'none' });
     });
     it.each([
-        ['both the AI step and the action', { aiSteps: ['Pause.'], actions: [action()] }],
-        ['two actions', { aiSteps: [], actions: [action(), action(OTHER)] }],
-        ['an unbound action', { aiSteps: [], actions: [action(null)] }],
-        ['an action with an empty title', { aiSteps: [], actions: [action(ID, '   ')] }],
-        ['two AI steps', { aiSteps: ['One.', 'Two.'], actions: [] }],
-        ['an empty AI step', { aiSteps: ['  '], actions: [] }],
-    ])('control: %s → conflict', (_label, raw) => {
-        expect(classifyShownNext(raw)).toEqual({ kind: 'conflict' });
+        ['the AI step by itself', { aiSteps: ['Pause.'] }],
+        ['the AI step beside the action', { aiSteps: ['Pause.'], actions: [raw()] }],
+        ['two actions', { actions: [raw(), raw({ sessionId: OTHER })] }],
+        ['an action beside the "none" sentence', { actions: [raw()], noStep: [NO_MEASURED_STEP_TEXT] }],
+        ['the "none" sentence twice', { noStep: [NO_MEASURED_STEP_TEXT, NO_MEASURED_STEP_TEXT] }],
+        ['other words where the "none" sentence goes', { noStep: ['Drop the um.'] }],
+        ['an unbound action', { actions: [raw({ sessionId: null })] }],
+        ['an action with no kind', { actions: [raw({ kind: null })] }],
+        ['an empty title', { actions: [raw({ title: '   ' })] }],
+        ['no measurement', { actions: [raw({ measure: '' })] }],
+        ['an AI title with no label', { actions: [raw({ source: 'ai' })] }],
+        ['a rule title labelled as AI', { actions: [raw({ label: AI_ACTION_LABEL })] }],
+        ['no source', { actions: [raw({ source: null })] }],
+    ])('control: %s → conflict', (_label, over) => expect(classifyShownNext(page(over))).toEqual({ kind: 'conflict' }));
+});
+
+describe('shownNextAgrees: the saved row decides, not the page', () => {
+    it('Open Mic with a saved pace action shows exactly that action', () => {
+        expect(shownNextAgrees(shown(), ID, 'Pause before key points.', pace)).toBe(true);
+    });
+    it('the AI tip is the title only when it names the same saved target', () => {
+        const ai = shown({ source: 'ai', title: 'Slow down a little.' });
+        expect(shownNextAgrees(ai, ID, 'Slow down a little.', pace)).toBe(true);
+        expect(shownNextAgrees(shown(), ID, 'Slow down a little.', pace), 'the permitted tip must be the one shown').toBe(false);
+        expect(shownNextAgrees(ai, ID, 'Pause before key points.', pace), 'not the saved tip').toBe(false);
+        expect(shownNextAgrees(shown({ source: 'ai', title: 'Pause before key points.' }), ID, 'Pause before key points.', pace), 'an unsupported tip').toBe(false);
+        expect(shownNextAgrees(shown({ source: 'ai', title: 'Speak faster.' }), ID, 'Speak faster.', pace), 'the opposite target').toBe(false);
+    });
+    it('Focus names the points the saved results missed, and never the AI tip', () => {
+        const focus = expectedFocusNext(['detected', 'not_detected', 'partial', null]);
+        const step = shown({ actionKind: 'focus_coverage', title: 'Cover point 2 next run.', measure: 'This take: 2 of 4 points detected.' });
+        expect(shownNextAgrees(step, ID, 'Slow down.', focus)).toBe(true);
+        expect(shownNextAgrees(shown({ actionKind: 'focus_coverage', title: 'Cover point 1 next run.', measure: 'This take: 2 of 4 points detected.' }), ID, 'x', focus)).toBe(false);
+        expect(shownNextAgrees(shown(), ID, 'x', focus), 'a pace action on a Focus take').toBe(false);
+    });
+    it.each([
+        ['on target', expectedOpenMicNext({ next_action_signal: null })],
+        ['every point covered', expectedFocusNext(['detected', 'detected'])],
+        ['no usable point result', expectedFocusNext(['unavailable', null])],
+    ])('no saved action (%s): only the sentence agrees', (_label, expected) => {
+        expect(expected).toBeNull();
+        expect(shownNextAgrees(NONE, ID, 'Pause.', expected)).toBe(true);
+        expect(shownNextAgrees(shown(), ID, 'Pause.', expected), 'an action the row does not give').toBe(false);
+    });
+    it.each([
+        ['a missing eligible action', NONE, ID, pace],
+        ['another take\'s action', shown({ sessionId: OTHER }), ID, pace],
+        ['an unknown take', shown(), null, pace],
+        ['a wrong measurement', shown({ measure: 'This take: 150 words per minute.' }), ID, pace],
+        ['a wrong kind', shown({ actionKind: 'focus_coverage' }), ID, pace],
+        ['nothing shown', { kind: 'none' } as ShownNext, ID, pace],
+        ['a contradiction', { kind: 'conflict' } as ShownNext, ID, null],
+        ['an unread row, action shown', shown(), ID, 'unread' as const],
+        ['an unread row, sentence shown', NONE, ID, 'unread' as const],
+    ])('control: %s never agrees', (_label, step, id, expected) => expect(shownNextAgrees(step, id, 'Pause.', expected)).toBe(false));
+    it('a row or a result set that was not read is unread, never "no action"', () => {
+        for (const row of [null, undefined, {}]) expect(expectedOpenMicNext(row)).toBe('unread');
+        for (const verdicts of [null, undefined, [], ['something_else']]) expect(expectedFocusNext(verdicts)).toBe('unread');
     });
 });
 
-describe('shownNextAgrees / renderedCoachingOf', () => {
-    it('the AI step agrees only with the saved step, word for word after normalising', () => {
-        expect(shownNextAgrees({ kind: 'ai', text: 'Pause  before the close.' }, ID, 'pause before the close.', norm)).toBe(true);
-        expect(shownNextAgrees({ kind: 'ai', text: 'Something else.' }, ID, 'Pause before the close.', norm)).toBe(false);
-        expect(shownNextAgrees({ kind: 'ai', text: 'Pause.' }, ID, '', norm)).toBe(false);
+describe('renderedCoachingOf', () => {
+    it('keeps What went well with the one step shown for this take; anything else is null', () => {
+        expect(renderedCoachingOf('gemini_coaching_v1', ' Clear opening. ', shown(), ID)).toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', next_step: shown() });
+        expect(renderedCoachingOf('gemini_coaching_v1', 'Clear opening.', NONE, ID)).toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', next_step: NONE });
+        for (const [well, step] of [['', shown()], ['Clear.', shown({ sessionId: OTHER })], ['Clear.', { kind: 'none' }], ['Clear.', { kind: 'conflict' }]] as const) {
+            expect(renderedCoachingOf('gemini_coaching_v1', well, step, ID)).toBeNull();
+        }
+        expect(nextStepShownFor(NONE, null)).toBe(false);
     });
-    it('the saved action agrees only when bound to this take', () => {
-        const shown = { kind: 'saved_action', sessionId: ID, title: 'Lift pace.' } as const;
-        expect(shownNextAgrees(shown, ID, 'Pause.', norm)).toBe(true);
-        expect(shownNextAgrees(shown, OTHER, 'Pause.', norm)).toBe(false);
-        expect(shownNextAgrees(shown, null, 'Pause.', norm)).toBe(false);
-        expect(savedActionShownFor(shown, ID)).toBe(true);
-        expect(savedActionShownFor(shown, OTHER)).toBe(false);
-        expect(shownAiStep(shown)).toBe('');
-    });
-    it('none and conflict never agree', () => {
-        expect(shownNextAgrees({ kind: 'none' }, ID, 'Pause.', norm)).toBe(false);
-        expect(shownNextAgrees({ kind: 'conflict' }, ID, 'Pause.', norm)).toBe(false);
-    });
-    it('the rendered record is the AI pair, or "What went well" bound to the take; anything else is null', () => {
-        expect(renderedCoachingOf('gemini_coaching_v1', ' Clear opening. ', { kind: 'ai', text: 'Pause.' }, ID))
-            .toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: 'Pause.' });
-        expect(renderedCoachingOf('gemini_coaching_v1', 'Clear opening.', { kind: 'saved_action', sessionId: ID, title: 'Lift.' }, ID))
-            .toEqual({ version: 'gemini_coaching_v1', what_worked: 'Clear opening.', next_action_session_id: ID });
-        expect(renderedCoachingOf('gemini_coaching_v1', 'Clear opening.', { kind: 'saved_action', sessionId: OTHER, title: 'Lift.' }, ID)).toBeNull();
-        expect(renderedCoachingOf('gemini_coaching_v1', '', { kind: 'ai', text: 'Pause.' }, ID)).toBeNull();
-        expect(renderedCoachingOf('gemini_coaching_v1', 'Clear opening.', { kind: 'none' }, ID)).toBeNull();
-        expect(renderedCoachingOf('gemini_coaching_v1', 'Clear opening.', { kind: 'conflict' }, ID)).toBeNull();
+    it('nextStepShownFor: this take\'s own action or the sentence counts; another take\'s action, a conflict or nothing never does', () => {
+        expect(nextStepShownFor(shown(), ID)).toBe(true);
+        expect(nextStepShownFor(NONE, ID)).toBe(true);
+        for (const step of [shown({ sessionId: OTHER }), { kind: 'conflict' }, { kind: 'none' }] as ShownNext[]) expect(nextStepShownFor(step, ID)).toBe(false);
+        expect(nextStepShownFor(shown(), null)).toBe(false);
     });
 });
 
@@ -75,14 +120,22 @@ describe('collectShownNextInPage (visible nodes only)', () => {
         }
         return document.getElementById('root')!;
     };
-    it('reads the bound action and its title, and the AI step, from visible nodes', () => {
-        const root = mount(`<div data-testid="review-next-action" data-next-action-session="${ID}">
-            <p data-testid="review-next-action-title">Lift pace.</p></div><p data-testid="review-try-next">Pause.</p>`);
-        expect(collectShownNextInPage(root)).toEqual({ aiSteps: ['Pause.'], actions: [{ sessionId: ID, title: 'Lift pace.' }] });
+    const block = (inner = '') => `<div data-testid="review-next-action" data-next-action-session="${ID}" data-next-action-kind="pace" data-next-action-source="app">
+        <p data-testid="review-next-action-title">${TITLE}</p><p data-testid="review-next-action-measure">${MEASURE}</p>${inner}</div>`;
+    it('reads the action whole, the AI step and the sentence', () => {
+        expect(collectShownNextInPage(mount(`${block()}<p data-testid="review-try-next">Pause.</p><p data-testid="review-no-measured-step">x</p>`)))
+            .toEqual({ aiSteps: ['Pause.'], actions: [raw()], noStep: ['x'] });
     });
-    it('a hidden AI step is not shown, so the bound action alone classifies as the saved action', () => {
-        const root = mount(`<div data-testid="review-next-action" data-next-action-session="${ID}">
-            <p data-testid="review-next-action-title">Lift pace.</p></div><p data-testid="review-try-next">Pause.</p>`, ['review-try-next']);
-        expect(classifyShownNext(collectShownNextInPage(root))).toEqual({ kind: 'saved_action', sessionId: ID, title: 'Lift pace.' });
+    it('a hidden AI step is not shown; a second title inside the action is', () => {
+        expect(classifyShownNext(collectShownNextInPage(mount(`${block()}<p data-testid="review-try-next">Pause.</p>`, ['review-try-next'])))).toEqual(shown());
+        const doubled = classifyShownNext(collectShownNextInPage(mount(block('<p data-testid="review-next-action-title">Pause.</p>'))));
+        expect(shownNextAgrees(doubled, ID, 'Pause.', pace)).toBe(false);
     });
+});
+
+it('the sentence and the label are the component\'s own', () => {
+    const src = readFileSync(path.join(__dirname, '../../frontend/src/components/review/PracticeLoopReviewPair.tsx'), 'utf8');
+    expect(src).toContain(`NO_MEASURED_STEP_COPY = '${NO_MEASURED_STEP_TEXT}'`);
+    expect(NO_MEASURED_STEP).toBe(NO_MEASURED_STEP_TEXT);
+    expect(src).toContain(`data-testid="review-next-action-source">${AI_ACTION_LABEL}<`);
 });

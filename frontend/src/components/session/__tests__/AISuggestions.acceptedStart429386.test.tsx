@@ -1,6 +1,11 @@
 import React from 'react';
 import { act, cleanup, render, screen, waitFor } from '../../../../tests/support/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import AISuggestions from '../AISuggestions';
 import { SessionOverhaulView, type SessionOverhaulViewProps } from '../SessionOverhaulView';
 import { getSupabaseClient } from '@/lib/supabaseClient';
@@ -85,7 +90,7 @@ describe('run42938644148 accepted-start preparation gap', () => {
     const b = beginRecordingAttempt();
     act(() => { useSessionStore.setState({ engineSelectionLocked: true, startupWaitStartedAt: Date.now() }); });
     await act(async () => { finish({ data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'Delayed A worked.', what_to_try_next: 'Delayed A next.' } }, error: null }); });
-    expect(await screen.findByText('Delayed A next.')).toBeInTheDocument();
+    expect(await screen.findByText('Delayed A worked.')).toBeInTheDocument();
     expect(screen.getByText('Session A · Open Mic')).toBeInTheDocument();
     const shown = screen.getByTestId('ai-suggestions-card');
     act(() => revealCard?.([{ target: shown, isIntersecting: true, intersectionRatio: 1 } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
@@ -100,7 +105,7 @@ describe('run42938644148 accepted-start preparation gap', () => {
 
     act(() => { useSessionStore.setState({ captureLive: true, runtimeState: 'RECORDING' }); });
     view.rerender(<SessionOverhaulView {...base} isListening showAnalyticsPrompt={false} practiceLoopReview={card} />);
-    expect(screen.queryByText('Delayed A next.')).toBeNull();
+    expect(screen.queryByText('Delayed A worked.')).toBeNull();
     expect(screen.queryByTestId('ai-suggestions-card')).toBeNull();
     expect(invoke).toHaveBeenCalledTimes(1);
   });
@@ -110,7 +115,7 @@ describe('run42938644148 accepted-start preparation gap', () => {
     invoke.mockResolvedValueOnce({ data: { suggestions: { version: 'gemini_coaching_v1', what_worked: 'A worked.', what_to_try_next: 'A next.' } }, error: null });
     render(<SessionOverhaulView {...base} practiceLoopReview={card} />);
     const shown = await screen.findByTestId('ai-suggestions-card');
-    await screen.findByText('A next.');
+    await screen.findByText('A worked.');
     act(() => revealCard?.([{ target: shown, isIntersecting: true, intersectionRatio: 1 } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
     return events.find(e => e.event === 'ai_coaching_lifecycle' && e.properties.stage === 'rendered')!;
   };

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { expectedFocusNext, expectedOpenMicNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * The pinned active coaching contract, read at RUNTIME rather than imported: a TS module import would pull the Deno Edge
@@ -77,17 +78,18 @@ export interface CoachingPair {
 }
 
 /**
- * #2187 (Sam's call on review P2: "Keep What went well; omit the independent AI action when a saved action exists").
- * What a review RENDERED. With no saved next action it is the AI's pair, word for word. When the take's own saved next
- * action is shown, the AI's step is not shown at all, so the record is "What went well" plus the take that action is bound
- * to: the server's step is never passed off as rendered.
+ * PO 2026-12-23 (#40): what a review RENDERED — "What went well" with the ONE next step shown beside it: the take's own
+ * saved action (as worded on screen), or the "no measured next step" sentence. The AI's own step is never rendered by itself, so
+ * it is never recorded as rendered; the server's exact pair stays in the authority receipt.
  */
-export interface RenderedWithSavedAction {
+export type RenderedNextStep =
+  | { kind: 'saved_action'; sessionId: string; actionKind: string; source: 'ai' | 'app'; title: string; measure: string }
+  | { kind: 'no_measured_step' };
+export interface RenderedCoaching {
   version: CoachingPair['version'];
   what_worked: string;
-  next_action_session_id: string;
+  next_step: RenderedNextStep;
 }
-export type RenderedCoaching = CoachingPair | RenderedWithSavedAction;
 
 export interface CoachingAuthorityReceipt {
   session_id: string;
@@ -255,14 +257,25 @@ export function canonicalSuggestionSha256(value: unknown): string {
   return createHash('sha256').update(jsonbText(value), 'utf8').digest('hex');
 }
 
-const exactRenderedAction = (value: unknown): value is RenderedWithSavedAction => {
+const exactRendered = (value: unknown): value is RenderedCoaching => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
-  return JSON.stringify(Object.keys(item).sort()) === JSON.stringify(['next_action_session_id', 'version', 'what_worked'])
-    && (item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
-    && typeof item.what_worked === 'string' && item.what_worked.trim().length > 0
-    && typeof item.next_action_session_id === 'string' && item.next_action_session_id.length > 0;
+  const step = item.next_step as Record<string, unknown> | null;
+  if (JSON.stringify(Object.keys(item).sort()) !== JSON.stringify(['next_step', 'version', 'what_worked'])
+    || !(item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
+    || typeof item.what_worked !== 'string' || item.what_worked.trim() === '' || !step || typeof step !== 'object') return false;
+  if (step.kind === 'no_measured_step') return Object.keys(step).length === 1;
+  return step.kind === 'saved_action'
+    && JSON.stringify(Object.keys(step).sort()) === JSON.stringify(['actionKind', 'kind', 'measure', 'sessionId', 'source', 'title'])
+    && ['actionKind', 'measure', 'sessionId', 'source', 'title'].every((k) => typeof step[k] === 'string' && step[k] !== '');
 };
+
+/** The action this take's authenticated saved inputs give: the saved pace cue, or the saved per-point results. */
+function savedNextOf(take: RwtCoachingTakeEvidence): ExpectedNext {
+  if (take.product === 'open_mic') return expectedOpenMicNext(take.savedInputReadback.metrics);
+  const focus = take.savedInputReadback.promptContext?.focusContext;
+  return focus?.kind === 'focus' ? expectedFocusNext(focus.points.map((p) => p.verdict)) : 'unread';
+}
 
 const exactPair = (value: unknown): value is CoachingPair => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -331,6 +344,8 @@ function promptClockText(seconds: number): string {
 }
 
 const FILLER_KEYS = new Set(['um', 'uh', 'ah', 'like', 'you_know', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
+// #38: the primary rate uses the four persisted counted keys, not discourse or local-only custom words.
+const COUNTED_FILLER_KEYS = new Set(['um', 'uh', 'ah', 'you_know']);
 const metricIn = (value: unknown, low: number, high: number): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high;
 const integerMetricIn = (value: unknown, low: number, high: number): value is number =>
@@ -343,33 +358,30 @@ function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: un
   const entries = asMetricRecord(counts === null ? legacy : counts);
   if (!entries) return null;
   const intMax = 2_147_483_647;
-  let total = 0;
-  if (counts !== null) {
-    // Even an empty or malformed current map takes precedence over legacy evidence.
-    for (const [key, count] of Object.entries(entries)) {
-      if (!FILLER_KEYS.has(key) || !integerMetricIn(count, 0, 1_000_000)) return null;
-      total += count;
-    }
-  } else {
-    // Match record_progress_evaluation: a numeric legacy total is authoritative.
-    // Otherwise every non-total sibling must be a well-formed count; no partial sum.
-    const aggregate = asMetricRecord(entries.total);
-    if (aggregate && Object.prototype.hasOwnProperty.call(aggregate, 'count') && typeof aggregate.count === 'number') {
-      total = aggregate.count;
-    } else {
-      for (const [key, value] of Object.entries(entries)) {
-        if (key === 'total') continue;
-        const entry = asMetricRecord(value);
-        if (!entry || !Object.prototype.hasOwnProperty.call(entry, 'count') ||
-          !integerMetricIn(entry.count, 0, intMax)) return null;
-        total += entry.count;
-        if (total > intMax) return null;
-      }
-    }
+  let comprehensiveTotal = 0;
+  let countedTotal = 0;
+  const seen = new Set<string>();
+  for (const [rawKey, rawValue] of Object.entries(entries)) {
+    // A current flat map is authoritative, even if empty or malformed. Legacy only carries per-key evidence
+    // in nested counts; normalize its names to the same canonical saved key set, never infer a counted tier
+    // from the old aggregate alone.
+    if (counts === null && rawKey === 'total') continue;
+    const key = counts === null ? rawKey.trim().toLowerCase().replace(/\s+/g, '_') : rawKey;
+    const value = counts === null ? asMetricRecord(rawValue)?.count : rawValue;
+    if (!FILLER_KEYS.has(key) || seen.has(key) || !integerMetricIn(value, 0, counts === null ? intMax : 1_000_000)) return null;
+    seen.add(key);
+    comprehensiveTotal += value;
+    if (comprehensiveTotal > intMax) return null;
+    if (COUNTED_FILLER_KEYS.has(key)) countedTotal += value;
   }
-  // No claim of a measured zero without completeness, on either path.
-  if (!integerMetricIn(total, 1, intMax)) return null;
-  const rate = 60 * total / duration;
+  // A legacy total must corroborate the per-key breakdown when present. It is never evidence of tier membership.
+  if (counts === null && Object.prototype.hasOwnProperty.call(entries, 'total')) {
+    const aggregate = asMetricRecord(entries.total);
+    if (!aggregate || !integerMetricIn(aggregate.count, 0, intMax) || aggregate.count !== comprehensiveTotal) return null;
+  }
+  // No claim of measured zero without completeness, on either path; excluded discourse alone establishes none.
+  if (!integerMetricIn(countedTotal, 1, intMax)) return null;
+  const rate = 60 * countedTotal / duration;
   return Number.isFinite(rate) ? rate : null;
 }
 
@@ -691,12 +703,10 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
     throw new Error(`${label}: cache replay must not claim a provider attempt or provider latency`);
   }
   const rendered = take.renderedSuggestions;
-  const renderedAgrees = exactPair(rendered)
-    ? rendered.version === receipt.ai_suggestions.version && rendered.what_worked === receipt.ai_suggestions.what_worked
-      && rendered.what_to_try_next === receipt.ai_suggestions.what_to_try_next
-    // #2187: the AI's step was withheld for this take's own saved action; "What went well" must still be the saved one.
-    : exactRenderedAction(rendered) && rendered.version === receipt.ai_suggestions.version
-      && rendered.what_worked === receipt.ai_suggestions.what_worked && rendered.next_action_session_id === take.sessionId;
+  // "What went well" is the saved sentence, and the next step is the one this take's own saved inputs require.
+  const renderedAgrees = exactRendered(rendered) && rendered.version === receipt.ai_suggestions.version
+    && rendered.what_worked === receipt.ai_suggestions.what_worked
+    && shownNextAgrees(rendered.next_step, take.sessionId, receipt.ai_suggestions.what_to_try_next, savedNextOf(take));
   if (!renderedAgrees) {
     throw new Error(`${label}: rendered suggestions differ from the server-authorized saved pair`);
   }

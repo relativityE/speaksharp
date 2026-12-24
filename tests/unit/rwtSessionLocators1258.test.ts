@@ -16,7 +16,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { TRUE_FILLER_WORDS } from '../../frontend/src/config';
+import { COUNTED_FILLER_KEYS } from '../../frontend/src/contracts/fillerCounts';
 
 const ROOT = path.resolve(__dirname, '../..');
 const SRC = path.join(ROOT, 'frontend/src');
@@ -112,10 +112,10 @@ describe('#1550 Codex P1 r4161436378: the per-word display check covers exactly 
     it("the spec's COACHABLE_KEYS are the product's coachable true fillers (FillerBreakdown renders only these)", () => {
         const declared = /const COACHABLE_KEYS = \[([^\]]+)\]/.exec(spec)?.[1] ?? '';
         const keys = [...declared.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
-        expect(keys).toEqual([...TRUE_FILLER_WORDS].sort());
+        expect(keys).toEqual([...COUNTED_FILLER_KEYS].sort());
     });
 
-    it('display equality is gated on a rendered (coachable) key, so a discourse marker like "you know" cannot FAIL a correct run', () => {
+    it('display equality is gated on a rendered (coachable) key, so a discourse marker the review never shows cannot FAIL a correct run', () => {
         expect(spec).toMatch(/const rendered = \(COACHABLE_KEYS as readonly string\[\]\)\.includes\(key\);/);
         expect(spec).toMatch(/const consistent = \(!rendered \|\| shown === saved\) && saved === inTranscript;/);
         expect(spec).not.toMatch(/const shown = liveDisplay\[key\] \?\? 0;\n\s+const marked/);

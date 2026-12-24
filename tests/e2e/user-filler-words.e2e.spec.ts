@@ -91,5 +91,8 @@ test.describe('User Filler Words UI & Detection (Local)', () => {
         const customWord = userPage.locator('[data-testid="filler-breakdown-word"][data-word="detectiontest"]');
         await expect(customWord).toBeVisible({ timeout: 15000 });
         await expect(customWord.getByTestId('filler-breakdown-count')).not.toHaveText('×0');
+        // Once the take is saved the word stays, listed apart from the fillers: the saved count never includes it.
+        await expect(userPage.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 15000 });
+        await expect(userPage.getByTestId('filler-breakdown-own-words')).toContainText('detectiontest×1', { timeout: 15000 });
     });
 });

@@ -125,13 +125,13 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
 
         // A's lifecycle ends AT ONCE on the session change — not when its late answer arrives.
         await waitFor(() => expect(stagesOf(idA)).toContain('ended:superseded_session'));
-        await screen.findByText('Take B next.');
+        await screen.findByText('Take B worked.');
         reveal();
 
         // A answers late (the server did succeed). It is reported as received, under A's origin, and never rendered.
         await act(async () => { answerA.resolve({ data: { suggestions: VALID_A }, error: null }); await Promise.resolve(); });
         await waitFor(() => expect(stagesOf(idA)).toContain('response_received'));
-        expect(screen.queryByText('Take A next.')).toBeNull();
+        expect(screen.queryByText('Take A worked.')).toBeNull();
 
         expect(stagesOf(idA)).not.toContain('ready');
         expect(stagesOf(idA)).not.toContain('rendered');
@@ -200,7 +200,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         invoke.mockResolvedValueOnce({ data: { suggestions: VALID_A }, error: null });
         const afterReset = sameLimitedTake();
         await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
-        await screen.findByText('Take A next.');
+        await screen.findByText('Take A worked.');
         afterReset.unmount();
 
         // The replacement card mounts before the old response. Both before and after the deadline it must be able
@@ -274,7 +274,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         const [oldId] = requestIds();
         invoke.mockResolvedValueOnce({ data: { suggestions: VALID_B }, error: null });
         view.rerender(<AISuggestions transcript="next" canReview sessionId="s-new" retryBackoffMs={60_000} />);
-        await screen.findByText('Take B next.');
+        await screen.findByText('Take B worked.');
         expect(stagesOf(oldId).filter((s) => s.startsWith('ended:'))).toEqual(['ended:superseded_session']);
     });
 
@@ -345,11 +345,11 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         await waitFor(() => expect(signalA).toBeDefined());
         invoke.mockResolvedValueOnce({ data: { suggestions: VALID_B }, error: null });
         view.rerender(<AISuggestions transcript="take b" canReview sessionId="take-b" />);
-        await screen.findByText('Take B next.');
+        await screen.findByText('Take B worked.');
         await new Promise((r) => setTimeout(r, 10));
         expect(signalA!.aborted).toBe(false);
         await act(async () => { answerA.resolve({ data: { suggestions: VALID_A }, error: null }); await Promise.resolve(); });
-        expect(screen.queryByText('Take A next.')).toBeNull();
+        expect(screen.queryByText('Take A worked.')).toBeNull();
     });
 
     it('STRICTMODE replay never aborts the automatic request', async () => {
@@ -359,7 +359,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
             return Promise.resolve({ data: { suggestions: VALID_A }, error: null });
         });
         render(<React.StrictMode><AISuggestions transcript="hello" canReview sessionId="s-strict-abort" /></React.StrictMode>);
-        await screen.findByText('Take A next.');
+        await screen.findByText('Take A worked.');
         await new Promise((r) => setTimeout(r, 10));
         expect(signal?.aborted).toBe(false);
         expect(lifecycle().some((e) => e.end_reason === 'unmounted')).toBe(false);
@@ -384,7 +384,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         const view = renderTake();
         await act(async () => { await vi.advanceTimersByTimeAsync(0); fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
         expect(savedRead).toHaveBeenCalledWith('s-lost-reply', expect.any(AbortSignal));
-        expect(screen.queryByText(VALID_B.what_to_try_next)).not.toBeInTheDocument();
+        expect(screen.queryByText(VALID_B.what_worked)).not.toBeInTheDocument();
         expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'terminal');
         expect(invoke).toHaveBeenCalledTimes(1);
 
@@ -394,8 +394,8 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
         view.rerender(<AISuggestions transcript="Other take" canReview sessionId="s-other" initialSuggestions={VALID_B} />);
         await act(async () => { lateRead.resolve({ data: { id: 's-lost-reply', ai_suggestions: VALID_A }, error: null }); });
-        expect(screen.getByText(VALID_B.what_to_try_next)).toBeInTheDocument();
-        expect(screen.queryByText(VALID_A.what_to_try_next)).not.toBeInTheDocument();
+        expect(screen.getByText(VALID_B.what_worked)).toBeInTheDocument();
+        expect(screen.queryByText(VALID_A.what_worked)).not.toBeInTheDocument();
         expect(invoke).toHaveBeenCalledTimes(1);
 
         view.unmount();
@@ -406,7 +406,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         act(() => { usePracticePrivacyStore.setState({ ownerId: 'replacement-owner' }); });
         await act(async () => { oldOwnerRead.resolve({ data: { id: 's-lost-reply', ai_suggestions: VALID_A }, error: null }); });
         expect(screen.queryByTestId('ai-suggestions-coaching-off')).not.toBeInTheDocument();
-        expect(screen.queryByText(VALID_A.what_to_try_next)).not.toBeInTheDocument();
+        expect(screen.queryByText(VALID_A.what_worked)).not.toBeInTheDocument();
         expect(invoke).toHaveBeenCalledTimes(1);
         previousOwner.unmount();
         grantPracticePrivacy();
@@ -414,7 +414,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         savedRead.mockResolvedValueOnce({ data: { id: 's-lost-reply', ai_suggestions: VALID_A }, error: null });
         renderTake();
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
-        expect(screen.getByText(VALID_A.what_to_try_next)).toBeInTheDocument();
+        expect(screen.getByText(VALID_A.what_worked)).toBeInTheDocument();
         expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'complete');
         expect(invoke).toHaveBeenCalledTimes(1);
 
@@ -468,7 +468,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
     it('BELOW THE FOLD: ready is reported when the review is available; rendered only when the card is seen', async () => {
         invoke.mockResolvedValue({ data: { suggestions: VALID_A }, error: null });
         render(<AISuggestions transcript="hello" canReview sessionId="s-fold" />);
-        await screen.findByText('Take A next.');
+        await screen.findByText('Take A worked.');
         const [id] = requestIds();
         await waitFor(() => expect(stagesOf(id)).toContain('ready'));
         expect(stagesOf(id)).not.toContain('rendered');
@@ -481,7 +481,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
     it('STRICTMODE replay (setup → cleanup → setup) reports no false end; the chain completes once', async () => {
         invoke.mockResolvedValue({ data: { suggestions: VALID_A }, error: null });
         render(<React.StrictMode><AISuggestions transcript="hello" canReview sessionId="s-strict" /></React.StrictMode>);
-        await screen.findByText('Take A next.');
+        await screen.findByText('Take A worked.');
         reveal();
         await waitFor(() => expect(lifecycle().some((e) => e.end_reason === 'completed')).toBe(true));
         const ends = lifecycle().filter((e) => e.stage === 'ended');
@@ -491,7 +491,7 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
     it('every lifecycle event survives the governed allowlist intact and carries no session id or coaching text', async () => {
         invoke.mockResolvedValue({ data: { suggestions: VALID_A }, error: null });
         render(<AISuggestions transcript="secret transcript words" canReview sessionId="11111111-1111-4111-8111-111111111111" />);
-        await screen.findByText('Take A next.');
+        await screen.findByText('Take A worked.');
         reveal();
         await waitFor(() => expect(lifecycle().some((e) => e.end_reason === 'completed')).toBe(true));
         for (const event of lifecycle()) {
@@ -534,13 +534,13 @@ describe('render target comes from the current visible card, not a queued old ob
         beginRecordingAttempt();
         invoke.mockResolvedValueOnce({ data: { suggestions: VALID_A }, error: null });
         const view = render(<AISuggestions canReview sessionId="take-a" />);
-        await screen.findByText('Take A next.');
+        await screen.findByText('Take A worked.');
         const oldCard = screen.getByTestId('ai-suggestions-card');
         const queued = intersectionCallback;
         const [requestA] = requestIds();
         beginRecordingAttempt();
         view.rerender(<AISuggestions canReview={false} sessionId="take-b" initialSuggestions={VALID_B} />);
-        await screen.findByText('Take B next.');
+        await screen.findByText('Take B worked.');
         act(() => queued?.([{ target: oldCard, isIntersecting: true, intersectionRatio: 1 } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
         expect(stagesOf(requestA)).not.toContain('rendered');
         expect(pushSpy.mock.calls.filter(c => c[0] === 'practice_loop_review_rendered')).toHaveLength(0);
@@ -548,12 +548,12 @@ describe('render target comes from the current visible card, not a queued old ob
     it('a callback queued for a previous value cannot claim visibility after that same-session value is removed', async () => {
         invoke.mockResolvedValueOnce({ data: { suggestions: VALID_A }, error: null });
         const view = render(<AISuggestions canReview sessionId="take-a" />);
-        await screen.findByText('Take A next.');
+        await screen.findByText('Take A worked.');
         const oldCard = screen.getByTestId('ai-suggestions-card');
         const queued = intersectionCallback;
         const [requestA] = requestIds();
         view.rerender(<AISuggestions canReview={false} sessionId="take-a" product="focus_points" />);
-        await waitFor(() => expect(screen.queryByText('Take A next.')).toBeNull());
+        await waitFor(() => expect(screen.queryByText('Take A worked.')).toBeNull());
         act(() => queued?.([{ target: oldCard, isIntersecting: true, intersectionRatio: 1 } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
         expect(stagesOf(requestA)).not.toContain('rendered');
         expect(pushSpy.mock.calls.filter(c => c[0] === 'practice_loop_review_rendered')).toHaveLength(0);

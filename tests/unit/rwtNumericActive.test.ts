@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    NUMERIC_CONSUMER_PATHS, NUMERIC_SOURCE_SETS, matchingNumericSet, observeActive, preflightActive, readExpectedActive,
+    COUNTED_REPEAT_LABEL, countedPercent, NUMERIC_CONSUMER_PATHS, NUMERIC_SOURCE_SETS, matchingNumericSet, observeActive, preflightActive, readExpectedActive,
     readPersistedNumeric, type NumericActiveArgs, type ReadBlob,
 } from '../live/helpers/rwtNumericActive';
 
@@ -205,11 +205,11 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
             : { isRegisteredBlob: false, hashMatchesSet: false, set: null });
     });
 
-    it('the saved-cue set: today\'s four files qualify only as one whole sealed set, and either changed file alone is refused', () => {
+    it('the newest set: today\'s four files qualify only as one whole sealed set, and either changed file alone is refused', () => {
         const current = Object.fromEntries(NUMERIC_CONSUMER_PATHS.map((p) => [p, readFileSync(resolve(__dirname, '../..', p))]));
-        const sealed = NUMERIC_SOURCE_SETS[2];
+        const sealed = NUMERIC_SOURCE_SETS[NUMERIC_SOURCE_SETS.length - 1];
         const isSealed = NUMERIC_CONSUMER_PATHS.every((p, i) => sha256(current[p]) === sealed.sha256[i]);
-        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'saved-cue-a812691c' : null);
+        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'counted-fillers-38' : null);
         for (const p of NUMERIC_CONSUMER_PATHS.slice(2)) {
             expect([p, matchingNumericSet(R, blobs({ ...current, [p]: HISTORICAL_BYTES[p] }))]).toEqual([p, null]);
         }
@@ -271,6 +271,48 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
             }
         });
     }
+
+    describe('#38: a filler repeat re-measured from both takes\' saved words', () => {
+        const NEWEST = NUMERIC_SOURCE_SETS[NUMERIC_SOURCE_SETS.length - 1];
+        const current = Object.fromEntries(NUMERIC_CONSUMER_PATHS.map((p) => [p, readFileSync(resolve(__dirname, '../..', p))]));
+        // The check runs on today's files when they are the sealed ones; a later change to them must reseal first.
+        const COUNTED = { readBlob: blobs(current) };
+        const saved = (a: unknown, b: unknown, metric: Row = {}): Data => {
+            const d: Data = { ...fixture(), sessions: [{ ...sessions('open_mic')[0], filler_counts: a }, { ...sessions('open_mic')[1], filler_counts: b }] };
+            Object.assign(d.progress_recommendations[0], metric);
+            d.session_progress_evaluations[0].word_count = 100; d.session_progress_evaluations[1].word_count = 200;
+            return d;
+        };
+        const run = (d: Data, text: string) => observeActive({ ...activeArgs(d, 'open_mic'), page: panel(text) }, COUNTED);
+        const TAIL = ' % of words (original session → linked repeat).';
+        const A = { um: 4, you_know: 1, so: 9 }, B = { uh: 2, ah: 2, like: 7 };
+
+        it('today\'s files are the newest sealed set, and the label is the page\'s own', () => {
+            expect(NUMERIC_CONSUMER_PATHS.map((p) => sha256(current[p]))).toEqual([...NEWEST.sha256]);
+            expect(readFileSync(resolve(__dirname, '../../frontend/src/components/progress/repeatOutcomeCopy.ts'), 'utf8')).toContain(`COUNTED_FILLERS_LABEL = '${COUNTED_REPEAT_LABEL}'`);
+        });
+        it('counts um, uh, ah and "you know" on both sides: 5 of 100 words to 4 of 200', async () => {
+            expect((await run(saved(A, B), `${COUNTED_REPEAT_LABEL}: 5.0 → 2.0${TAIL}`)).result).toBe('PASS');
+        });
+        it('CASUALTY: other words counted, one side stale, sides swapped, the old label, or the server\'s figure → FAIL', async () => {
+            for (const text of [`${COUNTED_REPEAT_LABEL}: 14.0 → 5.5${TAIL}`, `${COUNTED_REPEAT_LABEL}: 14.0 → 2.0${TAIL}`, `${COUNTED_REPEAT_LABEL}: 2.0 → 5.0${TAIL}`,
+                `Filler rate: 5.0 → 2.0${TAIL}`, `Filler rate: 3.0 → 2.0${TAIL}`, `${COUNTED_REPEAT_LABEL}: 5.0 → 2.0 per minute (original session → linked repeat).`]) {
+                expect([text, (await run(saved(A, B), text)).result]).toEqual([text, 'FAIL']);
+            }
+        });
+        it('a side with no counted filler, or a malformed or unknown map, is NOT RUN: never a measured zero', async () => {
+            for (const b of [{}, { so: 3 }, null, [], { um: '1' }, { um: -1 }, { um: 1, hmm: 2 }]) {
+                expect([b, (await run(saved(A, b), 'The original and repeat values for this comparison are not available.')).result]).toEqual([b, 'NOT RUN']);
+                expect(countedPercent(b, 100)).toBeNull();
+            }
+            expect(countedPercent({ um: 1 }, 0)).toBeNull();
+        });
+        it('pace keeps the saved server values and its own label', async () => {
+            const d = saved(null, null, { target_metric: 'pace', target_units: 'wpm' });
+            const e = await readExpectedActive(activeArgs(d, 'open_mic'), COUNTED);
+            expect((await run(d, harness.expectedText((e as Answer).value))).result).toBe('PASS');
+        });
+    });
 
     it('the sealed packet is untouched: the harness adapter still exports only its historical route', () => {
         const src = readFileSync(resolve(ADAPTERS, 'progress-numeric.cjs'), 'utf8');

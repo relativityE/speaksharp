@@ -1,5 +1,10 @@
 import { render, screen, fireEvent } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { SessionOverhaulView, type SessionOverhaulViewProps } from '../SessionOverhaulView';
 import type { SttStatus } from '@/types/transcription';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
@@ -59,7 +64,8 @@ const focusAfter = (overrides: Partial<SessionOverhaulViewProps>) => render(
     />,
 );
 
-const NOT_VERIFIED = /(could ?n[o']?t|can ?n[o']?t|unable to|not able to) (be )?verif/i;
+// A4 (PO 2026-12-23): the unmeasured-filler reason reads "couldn't be confirmed"; either wording states non-verification.
+const NOT_VERIFIED = /(could ?n[o'\u2019]?t|can ?n[o'\u2019]?t|unable to|not able to) (be )?(verif|confirm)/i;
 
 describe('#1472 — unverifiable filler evidence is never shown as a clean result', () => {
     it('U1 CASUALTY: Open Mic — a substantive fluent transcript with a zero snapshot does not claim "no filler words detected"', () => {

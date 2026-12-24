@@ -54,7 +54,11 @@ import { buildTakeCheckpoint, getMeasuringTake, setMeasuringTake, TAKE_CHECKPOIN
 import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
 import { PRIV_STT } from './transcription/sttConstants';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { useSessionStore, type FinalTakeMetrics, type SavedTakeSnapshot } from '@/stores/useSessionStore';
+import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
+import { countedFillerTotal } from '@/utils/fillerTiers';
+import { fillerEvidenceKind } from '@/contracts/fillerEvidence';
+import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import type { UserProfile } from '@/types/user';
 import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transcription';
@@ -72,7 +76,7 @@ import type { TranscriptionServiceOptions } from '@/services/transcription/Trans
 import { pushE2EEvent } from '@/lib/e2eProbe';
 import { DistributedLock } from '@/lib/DistributedLock';
 import { validateEngine, STTEngine } from '@/contracts/STTEngine';
-import { FillerCounts, countFillerWords } from '@/utils/fillerWordUtils';
+import { FillerCounts, countFillerWords, ownWordCounts } from '@/utils/fillerWordUtils';
 import { calculateCoreSessionMetrics, getFillerTotal, isUsableFillerCounts } from '@/utils/sessionAnalysis';
 import { detectRepetitionRisk } from '@/utils/repetitionRisk';
 import { updateSession } from '@/lib/storage';
@@ -421,6 +425,12 @@ export interface StopRecordingOptions {
     belowMinimumDuration?: boolean;
     /** A one-shot handoff to the mounted caller, never stored in the controller or session store. */
     onLocalTranscriptReview?: (review: LocalTranscriptReview) => void;
+    /**
+     * #8: called at the save acknowledgment with the exact take THIS stop saved: its id, owner and frozen numbers. Not called
+     * when the save did not land, the stop no longer owns the page, or the recorder is no longer signed in. A caller that
+     * reports on the take uses this, never the controller's active session id, which a newer take may already have replaced.
+     */
+    onTakeSaved?: (saved: SavedTakeSnapshot) => void;
     /** G5: called with the session id when THIS stop arms Try again for its unsettled discard. */
     onUnsettledDiscard?: (sessionId: string) => void;
     /**
@@ -766,6 +776,15 @@ export class SpeechRuntimeController {
         if (authority.serviceGeneration !== this.serviceGeneration) return false;
         if (this.service !== null && authority.service !== null && this.service !== authority.service) return false;
         return true;
+    }
+
+    /** A6: a saved take's numbers, only within the login that recorded it: another account, a sign-out or a new sign-in gets none. */
+    private savedTakeSnapshotFor(
+        sessionId: string | null | undefined,
+        savedTake: Readonly<{ ownerId: string; epoch: number; metrics: Readonly<FinalTakeMetrics> }> | null | undefined,
+    ): SavedTakeSnapshot | null {
+        if (!sessionId || !savedTake || currentOwnerId() !== savedTake.ownerId || authEpoch() !== savedTake.epoch) return null;
+        return Object.freeze({ sessionId, ownerId: savedTake.ownerId, metrics: savedTake.metrics });
     }
 
     /**
@@ -1386,6 +1405,8 @@ export class SpeechRuntimeController {
         initialSave?: { userId: string; recordingId: string; mode: string; engineVersion?: string; modelName?: string; deviceType?: string };
         // A live retry replays the exact completion payload. A rehydrated retry has no transcript.
         completeArgs: CompleteSessionOptions & { status: 'completed' };
+        /** A6 — the take's owner and its acknowledged numbers, frozen with `completeArgs`. Absent on a rehydrated retry: none is published. */
+        savedTake?: Readonly<{ ownerId: string; epoch: number; metrics: Readonly<FinalTakeMetrics> }>;
         /** A draft from before drafts named their product (#1541) may name a row older than the #1476 write fence. */
         mayPredateWriteFence?: true;
         /** The identity (`authEpoch`) this retry was armed under. It is retired when that identity is no longer current. */
@@ -1868,6 +1889,8 @@ export class SpeechRuntimeController {
                             }
                         }
                         useSessionStore.getState().setCompletedSessionId(targetSessionId);
+                        // A6 — the recovered take's own frozen numbers; a retry without them publishes none (unavailable).
+                        useSessionStore.getState().setSavedTakeSnapshot(this.savedTakeSnapshotFor(targetSessionId, fullSave.savedTake));
                         /**
                          * #1258 RWT round 2 C — AND THE PAGE ENTERS THAT REVIEW. Only a successful Stop enters the
                          * saved-take review, so a recovered save left the page on its failed Stop: no review, no
@@ -4040,15 +4063,7 @@ export class SpeechRuntimeController {
         store.setFinalizedFillerData(null);
         store.setFinalizedFillerCount(null);
         store.setChunks([]);
-        store.setPauseMetrics({
-            totalPauses: 0,
-            averagePauseDuration: 0,
-            longestPause: 0,
-            pausesPerMinute: 0,
-            silencePercentage: 0,
-            transitionPauses: 0,
-            extendedPauses: 0,
-        });
+        store.beginPauseTake();
         store.setElapsedTime(0);
         store.setSessionSaved(false);
     }
@@ -5235,6 +5250,7 @@ export class SpeechRuntimeController {
                     && acceptedHere.serviceGeneration === this.serviceGeneration) {
                     const store = useSessionStore.getState();
                     store.setCompletedSessionId(null);
+                    store.setSavedTakeSnapshot(null);
                     store.setRecoveredSaveSessionId(null);
                     this.recoverableSaveFailureStatus = null;
                     store.setFinalizedAnalysis(null);
@@ -6604,11 +6620,14 @@ export class SpeechRuntimeController {
                                 fillerCounts: finalFillerCounts,
                                 pauseMetrics: finalPauseMetrics,
                             };
+                            // #38: what the saved row counts (um, uh, ah, "you know"). `headlineFillerCount` also counts the person's
+                            // own tracked words, which are never saved, so the take's saved numbers can't be built from it.
+                            const savedFillerCount = countedFillerTotal(finalFillerCounts) ?? 0;
                             const finalNextAction = deriveNextActionSignal({
                                 durationSeconds: Math.round(duration),
                                 wordCount,
                                 wpm,
-                                countedFillerTotal: headlineFillerCount,
+                                countedFillerTotal: savedFillerCount,
                                 clarityScore,
                             });
 
@@ -6631,6 +6650,40 @@ export class SpeechRuntimeController {
                             // transcript (which the server would reject as a conflict rather than partially write).
                             // This value lives only in recording-owned memory — it is deliberately NOT written to
                             // the recovery draft below, diagnostics, telemetry, or logs.
+                            // A6 (#2/#8/#17) — the numbers this save sends, frozen once, so the review, the receipt and a Retry
+                            // Save can only ever show what the row holds: never the live counters, never a later take's.
+                            // The filler claim uses the review's rule (`fillerEvidenceKind`) on the headline tier; the count is a
+                            // number only for observed evidence. `wpm` is the canonical value sent to the server, never recomputed.
+                            const savedFillerMap = readPersistedFillerCounts(finalFillerCounts);
+                            const savedFillerKind = fillerEvidenceKind({
+                                available: savedFillerMap !== null,
+                                total: savedFillerCount,
+                                words: wordCount,
+                            });
+                            const finite = (n: number) => (Number.isFinite(n) ? n : null);
+                            // The account this take was recorded by and the one saving it must agree where both are known.
+                            const savedTakeOwner = stopOwnerId && userId && stopOwnerId !== userId ? null : stopOwnerId ?? userId ?? null;
+                            const savedTake: Readonly<{ ownerId: string; epoch: number; metrics: Readonly<FinalTakeMetrics> }> | null = savedTakeOwner
+                                ? Object.freeze({
+                                    ownerId: savedTakeOwner,
+                                    epoch: stopAuthEpoch,
+                                    metrics: Object.freeze({
+                                        durationSeconds: Math.round(duration),
+                                        wordCount,
+                                        wpm: finite(wpm),
+                                        fillerCount: savedFillerKind === 'observed' ? savedFillerCount : null,
+                                        fillerCounts: savedFillerMap === null ? null : Object.freeze({ ...savedFillerMap }) as Readonly<Record<string, number>>,
+                                        ownWordCounts: Object.freeze(ownWordCounts(fillerWords, this.userWords)),
+                                        fillerEvidenceKind: savedFillerKind,
+                                        clarityScore: finite(clarityScore),
+                                        // Only the pause measures that were measured; {} = absent, never zero-filled.
+                                        pauseMetrics: Object.freeze({ ...finalPauseMetrics }),
+                                        // The row can't say whether its zeros were measured; this take's detector can.
+                                        pauseEvidence: hasValidPauseEvidence(finalPauseMetrics, store.pauseMeasuredTake !== null && store.pauseMeasuredTake === store.pauseTake)
+                                            ? 'measured' : 'unavailable',
+                                    }),
+                                })
+                                : null;
                             const completeArgs: CompleteSessionOptions & { status: 'completed' } = {
                                 status: 'completed',
                                 duration: Math.round(duration),
@@ -6682,6 +6735,7 @@ export class SpeechRuntimeController {
                                         sessionId,
                                         authEpoch: stopAuthEpoch,
                                         completeArgs,
+                                        ...(savedTake ? { savedTake } : {}),
                                         localReview: options?.onLocalTranscriptReview && stopRecordingId && stopOwnerId
                                             && userId === stopOwnerId
                                             ? { recordingId: stopRecordingId, ownerId: stopOwnerId, receive: options.onLocalTranscriptReview }
@@ -6780,6 +6834,16 @@ export class SpeechRuntimeController {
                                     }
                                 }
                                 useSessionStore.getState().setCompletedSessionId(sessionId ?? null);
+                                // A6 — published with the identity, before any optional reconciliation or formatter gate.
+                                const savedSnapshot = this.savedTakeSnapshotFor(sessionId, savedTake);
+                                useSessionStore.getState().setSavedTakeSnapshot(savedSnapshot);
+                                if (savedSnapshot) {
+                                    try {
+                                        options?.onTakeSaved?.(savedSnapshot);
+                                    } catch {
+                                        // The caller's report must not change the outcome of a successful save.
+                                    }
+                                }
                             });
 
                             // Track 1 finalized reconciliation (disclosure-only). Computed against the

@@ -11,7 +11,7 @@ import {INFRA_PROBE_FILE,validatePlaywrightExecution} from './playwrightExecutio
 import {validateSmokeExecution} from '../j1d-smoke/ciEvidence.mjs';
 import {SMOKE_CONFIG,SMOKE_FILE,SMOKE_HELPERS,smokeAffected} from '../j1d-smoke/smokeEvidence.mjs';
 import {COACHING_EDGE_TEST,COACHING_QUALITY_TEST,nativeTestRoute,nativeHelper,validateNativeReceipt,SQL_CONTRACTS,sqlContract,sqlSourceBinding,validateSqlWitness,
-  NATIVE_BATCH_SIZE,NATIVE_MAX_BATCHES,reconcileExecutionBatches} from './nativeTestExecutionEvidence.mjs';
+  NATIVE_BATCH_SIZE,reconcileExecutionBatches} from './nativeTestExecutionEvidence.mjs';
 import {pythonTestRoute,validatePythonReceipt} from './pythonTestExecutionEvidence.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -142,6 +142,7 @@ const retentionPinsFixture = Object.freeze({
 // Only this exact additional reader maintains the historical fixture contract while recognizing the new prompt.
 const deployedCoachingAlignedReaderSha256 = Object.freeze([
   '33185cd0c8bd287bd9ac165faf8388c9b062c3ee55a256986108c06748de8190', // exact reviewed neutral-format derivation; historical deployed reader remains pinned below
+  'd905822a1ef8865887886b12ebf3b8a5c53f05b4ac3571590935dfbe93640457', // #38 + #40: counted filler rate and one shown next step; the earlier reviewed reader stays listed
 ]);
 const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
@@ -156,7 +157,7 @@ const rwtRepeatAudioFixture = Object.freeze({
   key:'focus_points_partial_repeat_tts',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'db886f51ddf44f5ed9f2d6a495fb86779332e8fedfa16008b393df6205bf50e9',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'d20c4fa60b483027b9b5e68b618fe7e5eeb82bf4bddd0426f33cebe30ad7e26a'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'dfc4db3637789cedc524e85d5e2505f5850f9708424817cdb9f5f298de1c3cb0'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'6489864a049a6986ec49047da7845b4f3c7cf60b04aa65bf4ea5dcbeab3960a3'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'dfc4db3637789cedc524e85d5e2505f5850f9708424817cdb9f5f298de1c3cb0'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
 });
 // J1.b D2 (PO 2026-12-20 condition 2): the Open Mic review-repeat recording, same protocol; its readers are the
 // checksum-verified loader and the repeat mic source that serves it beneath the acquisition counter.
@@ -165,7 +166,7 @@ const openMicRepeatAudioFixture = Object.freeze({
   key:'open_mic_repeat_tts',
   assertion:'open-mic repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'3e83b18e7c3d4b1d1fc3963fcb3580665cf9f3de60d5a9bb71033dff0825c396', consumerSha256:'1289f262bc63255adf0fb4eff24f7c257e37b697e8c4cb287530bf36f2f706e4',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'d20c4fa60b483027b9b5e68b618fe7e5eeb82bf4bddd0426f33cebe30ad7e26a'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'6489864a049a6986ec49047da7845b4f3c7cf60b04aa65bf4ea5dcbeab3960a3'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
 });
 // J1.b pace proof (PO 2026-12-22): the save take B's fast baseline recording, same protocol and readers as the repeat.
 const openMicSaveFastAudioFixture = Object.freeze({
@@ -173,7 +174,7 @@ const openMicSaveFastAudioFixture = Object.freeze({
   key:'open_mic_save_fast_tts',
   assertion:'open-mic fast baseline recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'1ddce6f1dadd3023e1df2d895a0dd76018a02df1ee9f36b432d02b8efa562b06', consumerSha256:'56f286cbd3710f0ff5a02a5e92fc19ebfb04df0a1b7c96291bceb87f7b51ab4d',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'d20c4fa60b483027b9b5e68b618fe7e5eeb82bf4bddd0426f33cebe30ad7e26a'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'6489864a049a6986ec49047da7845b4f3c7cf60b04aa65bf4ea5dcbeab3960a3'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
 });
 // J1.b pace proof (PO 2026-12-22): the repeat take C's slower in-band recording, same protocol and readers.
 const openMicRepeatSlowAudioFixture = Object.freeze({
@@ -181,7 +182,7 @@ const openMicRepeatSlowAudioFixture = Object.freeze({
   key:'open_mic_repeat_slow_tts',
   assertion:'open-mic slower repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'8afe873b071e9e7077a837229224ccb65a757c4ec445b14e903f70f9972d1502', consumerSha256:'b4a4b0058db071f1872b18fae2fb01834dc1f107181f34ba99075e58df4f71fd',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'d20c4fa60b483027b9b5e68b618fe7e5eeb82bf4bddd0426f33cebe30ad7e26a'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'6489864a049a6986ec49047da7845b4f3c7cf60b04aa65bf4ea5dcbeab3960a3'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
 });
 export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
   : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture
@@ -426,6 +427,10 @@ const VITEST_EXECUTION_TIMEOUT_OVERRIDES = Object.freeze({
 });
 export const vitestExecutionTimeoutMs = testFile => VITEST_EXECUTION_TIMEOUT_OVERRIDES[testFile] ?? 60_000;
 
+// Vitest only: an increment that changes many test files needs more than native's eight batches. Still finite, still eight
+// files a batch and still refused, never trimmed, beyond it. The native and Python ceilings are unchanged.
+export const VITEST_MAX_BATCHES=12;
+
 export function selectExecutionContracts(root,evidenceFiles,{helpersOnly=false}={}) {
   const selected=(helpersOnly?[]:evidenceFiles
     .filter(file=>['vitest','vitest-fixture'].includes(executionRoute(file,root)?.runner) && !TEST_EFFICACY_CONTRACTS.some(c=>c.testFile===file))
@@ -450,9 +455,9 @@ export function selectExecutionContracts(root,evidenceFiles,{helpersOnly=false}=
     const ordinary=selected.findIndex(item=>item!==contract && item.testFile===contract.testFile && !item.helper && !item.fixtureFile && !item.sourceFiles);
     if(ordinary>=0) {selected.splice(ordinary,1);contract.consumerExecution=true;}
   }
-  // Same bound as native execution: batches keep the eight-file budget; the fixed ceiling refuses, never trims.
-  if(selected.length>NATIVE_BATCH_SIZE*NATIVE_MAX_BATCHES)
-    throw new Error(`NOT RUN: changed Vitest execution exceeds ${NATIVE_MAX_BATCHES} batches of ${NATIVE_BATCH_SIZE} files`);
+  // Batches keep the eight-file budget; the fixed ceiling refuses, never trims.
+  if(selected.length>NATIVE_BATCH_SIZE*VITEST_MAX_BATCHES)
+    throw new Error(`NOT RUN: changed Vitest execution exceeds ${VITEST_MAX_BATCHES} batches of ${NATIVE_BATCH_SIZE} files`);
   return selected.map((contract,n)=>({...contract,batch:Math.floor(n/NATIVE_BATCH_SIZE)}));
 }
 // Shared conservative policy; the consumer supplies the actual Git diff, not receipt claims.

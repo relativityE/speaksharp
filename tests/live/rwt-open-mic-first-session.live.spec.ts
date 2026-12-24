@@ -109,8 +109,7 @@ import {
     backFromProgressRestoresSession,
     backFromProgressRows,
     firstTakeSavedExactlyOnce,
-    observeCoachingPhrase,
-    visibleCoachingAbsence,
+    coachingWordsAbsent,
     openMicCoachingRenderedRow,
     JOURNEY_STOPPED_ROW,
     RwtJourneyStopped,
@@ -133,7 +132,7 @@ import { RETENTION_ROW, observeCompletions, observeRetention, paceChangeVerdict,
 import { J1_REPEAT_HOLD_MAX_MS, REPEAT_HOLD_MAX_MS } from './helpers/rwtSaveHold';
 import { coachingTakeContractVerdict } from './helpers/rwtCoachingEvidence';
 import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
-import { readShownNext, renderedCoachingOf, savedActionShownFor, shownAiStep, shownNextAgrees, type ShownNext } from './helpers/rwtShownNext';
+import { expectedOpenMicNext, nextStepShownFor, readShownNext, renderedCoachingOf, shownNextAgrees, type ExpectedNext, type ShownNext } from './helpers/rwtShownNext';
 import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
 import { coachingSaveTiming, combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
 import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './helpers/rwtOnePageReview';
@@ -180,9 +179,8 @@ const COACHING_WORD_TARGET = 10;
 /** #1258 (Codex r4188372867): ABOUT 8-10 words — a shorter phrase is not within the target. */
 const COACHING_WORD_TARGET_MIN = 8;
 /**
- * The strength's heading. #2187: the next step is read by test id (`readShownNext`), not by heading: it is the AI's own step
- * (under "Coach’s note", or "Try this next run" / "What to try next" on a build served before R3), or this take's saved
- * action under "Try this next run" in its place.
+ * The strength's heading. The next step is read by test id (`readShownNext`), not by heading: it is this take's saved action
+ * under "Try this next run", or the "no measured next step" sentence.
  */
 const WELL_HEADINGS = ['What went well'] as const;
 /** Same phrase, ignoring case, spacing and trailing punctuation. */
@@ -192,9 +190,9 @@ const samePhrase = (a: string, b: string): boolean =>
 const FILLER_KEY: Record<string, string> = { um: 'um', uh: 'uh', ah: 'ah', 'you know': 'you_know' };
 /**
  * The coachable headline counts the TRUE filler tier only (fillerWordUtils.isCoachableFillerKey: um/uh/ah for an
- * account with no custom words). "you know" is tracked per key but excluded from the headline (PM ruling 2026-09-24).
+ * account with no custom words). "you know" counts in the headline too (PO 2026-12-23).
  */
-const COACHABLE_KEYS = ['um', 'uh', 'ah'] as const;
+const COACHABLE_KEYS = ['um', 'uh', 'ah', 'you_know'] as const;
 const normaliseKey = (word: string): string => word.trim().toLowerCase().replace(/\s+/g, '_');
 /** WebGPU runs need a GPU-capable runner; GitHub's hosted Linux runners have none. Declared, never inferred. */
 const WEBGPU = process.env.RWT_WEBGPU === '1';
@@ -378,13 +376,14 @@ test.describe('RWT — Open Mic first session @live', () => {
         let claimed = false;
         // Coaching text, in memory only for the visible/saved/after-reload comparisons; never written anywhere.
         let shownWell = '';
-        let shownNext = '';
         let shownNextState: ShownNext = { kind: 'none' };
         // J1.b evaluation packet (synthetic fixture only; advisory; to the 1-day review artifact, never the receipt).
         const openMicReviewRubric = openMicReviewRubricFor(OPEN_MIC_FIXTURE_KEY);
         let openMicReview: OpenMicReview | null = null;
         let savedWell = '';
         let savedNext = '';
+        /** The one next step this take's saved row gives; 'unread' until the row is read. */
+        let savedNextStep: ExpectedNext = 'unread';
         // The Practice-again pass's saved take: the coaching evidence's repeat take.
         let repeatSessionId: string | null = null;
         // J1.b D2: the review's repeat take C (B is `repeatSessionId`, the save take, kept for its existing rows).
@@ -570,7 +569,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             if (fence) await steps.step('feedback fence cleanup', async (alive) => { await fence.cleanRow(aliveReceipt(receipt, alive)); }, FEEDBACK_FENCE_STEP_MS);
             // Last, so it covers every row above, including cleanup.
             await steps.step('receipt content check', () => {
-                const leaks = receiptContentLeaks(receipt, [createdEmail, SERVICE_ROLE, shownWell, shownNext, savedWell, savedNext].filter(Boolean));
+                const leaks = receiptContentLeaks(receipt, [createdEmail, SERVICE_ROLE, shownWell, savedWell, savedNext].filter(Boolean));
                 receipt.row('receipt content-free', leaks.length === 0 ? 'PASS' : 'FAIL', leaks.length === 0 ? 'no credential, email or coaching text in the receipt' : 'the receipt carried a forbidden value');
             });
             steps.report(receipt);
@@ -796,27 +795,24 @@ test.describe('RWT — Open Mic first session @live', () => {
                     return '';
                 };
                 shownWell = await phrase(WELL_HEADINGS);
-                // #2187 (Sam's call on review P2): the next step shown is the AI's own, or this take's saved pace action in
-                // its place (never both). Read by test id, so a build served before R3 (AI step under "Try this next run")
-                // reads the same way.
+                // PO 2026-12-23 (#40): ONE next step is shown: this take's own saved action, or the "no measured next step"
+                // sentence. Judged against the saved row below, never by its own markers.
                 shownNextState = await readShownNext(card);
-                const actionShown = savedActionShownFor(shownNextState, persistedId);
-                shownNext = shownAiStep(shownNextState);
-                receipt.forbid(shownWell, shownNext);
-                // The model's own next step: the one shown, or, when the saved action stands in its place, the saved one (read
-                // here, fail closed), so the quality rows below judge what the model wrote at full strength.
-                let modelNext = shownNext;
-                if (actionShown) {
+                receipt.forbid(shownWell, shownNextState.kind === 'saved_action' && shownNextState.source === 'ai' ? shownNextState.title : '');
+                // The model's own next step, from the saved row (fail closed): the quality rows below judge what the model
+                // wrote at full strength, whether or not it is on screen.
+                let modelNext = '';
+                if (nextStepShownFor(shownNextState, persistedId)) {
                     const { data: early, error: earlyErr } = await admin!.from('sessions').select('ai_suggestions')
                         .eq('id', persistedId).eq('user_id', capturedUid).single();
                     if (earlyErr) throw new Error(`saved coaching read failed (fail closed): ${earlyErr.code ?? 'unknown'}`);
                     const step = (early?.ai_suggestions as { what_to_try_next?: unknown } | null)?.what_to_try_next;
                     modelNext = typeof step === 'string' ? step.trim() : '';
-                    receipt.forbid(modelNext);
+                    if (modelNext) receipt.forbid(modelNext);
                 }
                 const well = shownWell ? countWords(shownWell) : null;
                 const next = modelNext ? countWords(modelNext) : null;
-                const twoPhrases = state === 'ready' && well !== null && (shownNext !== '' || (actionShown && next !== null));
+                const twoPhrases = state === 'ready' && well !== null && nextStepShownFor(shownNextState, persistedId) && next !== null;
                 const inTarget = (n: number) => n >= COACHING_WORD_TARGET_MIN && n <= COACHING_WORD_TARGET;
                 const withinTarget = twoPhrases && inTarget(well!) && inTarget(next!);
                 // The reason is read before its row is written; a read still pending at the bound is UNKNOWN, never `null`.
@@ -880,9 +876,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                 receipt.row('coaching within the character ceiling', ceilingRow.verdict, ceilingRow.detail,
                     { wellChars: (shownWell ?? '').length, nextChars: (modelNext ?? '').length });
 
-                // The visible text must BE the saved coaching response, field for field (compared in Node only). #2187: with
-                // this take's saved action shown in its place, the AI's step must not be shown at all.
-                const { data: savedRow, error: savedAiErr } = await admin!.from('sessions').select('ai_suggestions')
+                // The visible text must BE the saved coaching response, field for field (compared in Node only), and the ONE next
+                // step must be the one this take's saved pace cue gives; the AI's own step is never shown by itself.
+                const { data: savedRow, error: savedAiErr } = await admin!.from('sessions').select('ai_suggestions,next_action_signal')
                     .eq('id', persistedId).eq('user_id', capturedUid).single();
                 if (savedAiErr) throw new Error(`saved coaching read failed (fail closed): ${savedAiErr.code ?? 'unknown'}`);
                 const savedAi = (savedRow?.ai_suggestions ?? null) as { what_worked?: unknown; what_to_try_next?: unknown } | null;
@@ -890,7 +886,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                 savedNext = typeof savedAi?.what_to_try_next === 'string' ? savedAi.what_to_try_next.trim() : '';
                 receipt.forbid(savedWell, savedNext);
                 const wellMatches = savedWell !== '' && samePhrase(shownWell, savedWell);
-                const nextMatches = savedNext !== '' && shownNextAgrees(shownNextState, persistedId, savedNext, normalisePhraseText);
+                savedNextStep = expectedOpenMicNext(savedRow as { next_action_signal?: unknown } | null);
+                const nextMatches = savedNext !== '' && shownNextAgrees(shownNextState, persistedId, savedNext, savedNextStep);
                 // Under EXTERNAL a saved coaching response must still be ABSENT: a pair saved for a failed request is ours, not
                 // the provider's, so it is never waived (successDependentRow only replaces a row with no answer to compare).
                 // Codex P1 r4276817126: only a NULL column is a confirmed absence; a malformed value is present (an app defect).
@@ -898,7 +895,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // Codex P1 r4277621600 (PM 6182054477): under EXTERNAL, nothing may be SHOWN either — read as a bounded tri-state
                 // from the shared review-pair nodes; an unreadable read is never a confirmed absence.
                 const visibleCoachingAbsent = coachingParent.verdict === 'EXTERNAL'
-                    ? visibleCoachingAbsence(await observeCoachingPhrase(card, 'review-what-went-well'), await observeCoachingPhrase(card, 'review-try-next'))
+                    ? await coachingWordsAbsent(card)
                     : null;
                 const visibleRow = coachingParent.verdict === 'EXTERNAL' && savedPresent
                     ? { verdict: 'FAIL' as const, detail: 'a coaching response was saved for a request whose provider was unavailable' }
@@ -908,9 +905,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                             ? { verdict: 'HOLD' as const, detail: 'whether a coaching phrase is visible could not be read, so its absence is unproven' }
                             : successDependentRow(coachingParent, {
                         verdict: wellMatches && nextMatches ? 'PASS' : twoPhrases ? 'FAIL' : 'HOLD',
-                        detail: wellMatches && nextMatches ? 'both visible phrases equal the saved coaching response'
+                        detail: wellMatches && nextMatches ? `What went well equals the saved coaching response, and the one next step is ${savedNextStep === null ? 'the "no measured next step" sentence, as this take saved no measured action' : 'this take\'s own saved action'}`
                             : savedWell === '' || savedNext === '' ? 'the session row holds no complete saved coaching response'
-                                : 'a visible phrase differs from the saved coaching response',
+                                : 'What went well differs from the saved response, or the next step shown is not the one this take\'s saved row gives',
                     });
                 receipt.row('coaching visible = saved', visibleRow.verdict, visibleRow.detail,
                     { wellMatchesSaved: wellMatches, nextMatchesSaved: nextMatches, savedResponsePresent: savedWell !== '' && savedNext !== '',
@@ -949,7 +946,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     const marked = liveMarks[key] ?? 0;
                     const saved = counts[key] ?? 0;
                     // #1550 Codex P1 r4161436378: the review (FillerBreakdown) renders only COACHABLE keys. A discourse
-                    // marker such as "you know" is counted and saved per key but never displayed there by design, so its
+                    // marker outside that set is counted and saved per key but never displayed there by design, so its
                     // display is not compared; transcript vs saved still is.
                     const rendered = (COACHABLE_KEYS as readonly string[]).includes(key);
                     const shown = rendered ? liveDisplay[key] ?? 0 : null;
@@ -968,13 +965,13 @@ test.describe('RWT — Open Mic first session @live', () => {
                     shownOnly.length === 0 ? 'every displayed word count equals its saved count' : 'a displayed word count differs from its saved count',
                     { mismatchedWords: shownOnly.length });
 
-                // The coachable headline: um + uh + ah only; "you know" tracked but excluded.
+                // The headline is every counted word: um + uh + ah + "you know" (PO 2026-12-23).
                 const coachable = COACHABLE_KEYS.reduce((sum, k) => sum + (counts[k] ?? 0), 0);
                 const headlineOk = visibleFillers === coachable;
-                const includesYouKnow = (counts.you_know ?? 0) > 0 && visibleFillers === coachable + (counts.you_know ?? 0);
+                const omitsYouKnow = (counts.you_know ?? 0) > 0 && visibleFillers === coachable - (counts.you_know ?? 0);
                 receipt.row('coachable filler headline', headlineOk ? 'PASS' : 'FAIL',
-                    headlineOk ? 'the headline equals the saved um+uh+ah (you know excluded)'
-                        : includesYouKnow ? 'the headline counts "you know", which is not coachable' : 'the headline differs from the saved coachable count',
+                    headlineOk ? 'the headline equals the saved um+uh+ah+you know'
+                        : omitsYouKnow ? 'the headline leaves out "you know", which is counted' : 'the headline differs from the saved coachable count',
                     { headline: visibleFillers, coachable, youKnowTracked: counts.you_know ?? 0 });
                 // #1258 R4: the advice never contradicts the saved count — no "cut your fillers" for a take with none.
                 const fillerAdvice = fillerAdviceVerdict({ next: savedNext, savedFillerTotal: coachable });
@@ -1020,7 +1017,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── #1258 D1 (PO 2026-10-09) — Progress → browser Back restores THIS saved session, with its review ─────────────
             await test.step('Back from Progress restores the saved session', async () => {
                 if (!persistedId) { receipt.row('Back from Progress restores the session', 'HOLD', 'no saved session'); return; }
-                const savedCoaching = savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext } : undefined;
+                const savedCoaching = savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext, nextStep: savedNextStep } : undefined;
                 const before = coaching.requests;
                 const back = await backFromProgressRestoresSession(page, persistedId, savedCoaching);
                 backFromProgressRows(receipt, back, savedCoaching !== undefined, before, coaching.requests);
@@ -1030,7 +1027,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             await test.step('row 6 — Analytics action, PDF, session detail and reload', async () => {
                 if (!persistedId) { receipt.row('analytics', 'HOLD', 'no saved session'); return; }
                 // With a complete saved response, the detail must also show both suggestions before and after its reload.
-                const savedCoaching = savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext } : undefined;
+                const savedCoaching = savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext, nextStep: savedNextStep } : undefined;
                 // #1258 (PM 6175763509 §2): under a proved EXTERNAL outage `analyticsRows` writes every coaching-dependent row as
                 // not exercised; otherwise a missing saved pair is the existing HOLD.
                 const externalCoaching = coachingParentOutcome?.verdict === 'EXTERNAL';
@@ -1392,7 +1389,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 }
                 // J1.b: only the page's own shown pair may witness B; the in-window API read never populates it.
                 if (visible.shownPair && coachingCapture && interruptedId) {
-                    await coachingCapture.sample(interruptedId, { version: 'gemini_coaching_v1', ...visible.shownPair }).catch(() => undefined);
+                    await coachingCapture.sample(interruptedId, visible.shownPair).catch(() => undefined);
                 }
                 lateCoaching.sink.row(LATE_COACHING_ROW, both.verdict,
                     both.verdict === 'PASS' ? (visible.claim.reason === 'expired-after-saved-pair'

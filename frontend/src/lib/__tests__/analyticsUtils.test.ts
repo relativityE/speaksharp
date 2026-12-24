@@ -36,7 +36,8 @@ describe('analyticsUtils', () => {
             expect(stats.totalSessions).toBe(2);
             expect(stats.totalPracticeTime).toBe(15);
             expect(stats.averageWPM).toBe(100);
-            expect(stats.avgFillerWordsPerMin).toBe('1.5');
+            // #38: (5 um + 3 uh) + 10 um over 15 minutes = 1.2; the 5 "like" are a discourse marker (1.5 with them).
+            expect(stats.avgFillerWordsPerMin).toBe('1.2');
             expect(stats.avgClarity).toBe('92.5');
             // Pause Rhythm: (8+2) + (15+5) = 30 pauses over 15 speaking minutes = 2.0/min.
             expect(stats.avgPausesPerMin).toBe('2.0');
@@ -56,6 +57,17 @@ describe('analyticsUtils', () => {
             ] as PracticeSession[]).avgPausesPerMin).toBeNull();
         });
 
+        it('PO 2026-12-23: the pause rate divides by the time of takes whose pauses were measured only', () => {
+            const stats = calculateOverallStats([
+                mockSessionHistory[0], // 10 pauses over 5 measured minutes
+                { id: 'unmeasured', created_at: '2023-10-25T10:00:00.000Z', user_id: 'user-1', duration: 900, total_words: 1500, filler_counts: { um: 1 } },
+            ] as PracticeSession[]);
+            // 10 pauses / 5 min = 2.0/min. The old all-takes denominator (20 min) gave a false 0.5/min.
+            expect(stats.avgPausesPerMin).toBe('2.0');
+            // NEGATIVE CONTROL: total practice time still counts every take.
+            expect(stats.totalPracticeTime).toBe(20);
+        });
+
         it('aggregates Clear Delivery (clarity) from clarity_score and ignores the unrelated STT accuracy field', () => {
             // Regression for the aggregate-Clarity-0% bug: a session can have accuracy=0 (or absent)
             // while clarity_score is high. The aggregate must reflect clarity_score, not STT accuracy.
@@ -66,13 +78,32 @@ describe('analyticsUtils', () => {
                     user_id: 'user-1',
                     duration: 120,
                     total_words: 200,
-                    filler_counts: {},
+                    // PO 2026-12-23: Clear delivery counts only takes whose fillers were measured (observed evidence).
+                    filler_counts: { um: 2 },
                     clarity_score: 85,
                     title: 'Accuracy 0, Clarity 85',
                 },
             ] as PracticeSession[]);
 
             expect(stats.avgClarity).toBe('85.0');
+        });
+
+        it('PO 2026-12-23: a take whose fillers were not measured is left out of Clear delivery and its trend', () => {
+            const base = { user_id: 'user-1', duration: 120, total_words: 200, title: 't' };
+            const stats = calculateOverallStats([
+                { ...base, id: 'measured', created_at: '2026-01-02T00:00:00.000Z', filler_counts: { um: 2 }, clarity_score: 70 },
+                // Unobservable: zero fillers over real words. Its 99 is built on fillers that were never counted.
+                { ...base, id: 'unmeasured', created_at: '2026-01-01T00:00:00.000Z', filler_counts: {}, clarity_score: 99 },
+            ] as PracticeSession[]);
+            expect(stats.avgClarity).toBe('70.0');
+            expect(stats.chartData.map(point => point.clarity)).toEqual([null, 70]);
+        });
+
+        it('NEGATIVE CONTROL: with no measured-filler take, Clear delivery is unavailable, never the inflated score', () => {
+            const stats = calculateOverallStats([
+                { id: 'u', created_at: '2026-01-01T00:00:00.000Z', user_id: 'user-1', duration: 120, total_words: 200, filler_counts: {}, clarity_score: 97, title: 't' },
+            ] as PracticeSession[]);
+            expect(stats.avgClarity).toBeNull();
         });
 
         it('uses aggregate words over aggregate time so short sessions do not distort average WPM', () => {

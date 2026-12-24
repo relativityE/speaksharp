@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 import type { CoachingExchange, CoachingSentRequest, CoachingSuggestionPair } from './coachingGenerationTap';
 import { AUTO_FALLBACK_RESPONSE_KEYS, EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
-import { classifyShownNext, readShownNext, renderedCoachingOf } from './rwtShownNext';
+import { classifyShownNext, readShownNext, renderedCoachingOf, type ShownNextRaw } from './rwtShownNext';
 import { takesDifferVerdict } from './rwtCoachingConsistency';
 
 type Verdict = 'PASS' | 'FAIL' | 'HOLD';
@@ -319,7 +319,7 @@ export function capturedTakesDifferVerdict(first: CapturedCoachingTake, second: 
 
 /**
  * Read identity and visible content in ONE browser turn. A B/C transition cannot splice two different DOM states.
- * #2187: the next step is the AI's own, or this take's saved action in its place (never both); see `renderedCoachingOf`.
+ * The ONE next step shown is this take's saved action or the "no measured next step" sentence; see `renderedCoachingOf`.
  */
 export async function readLiveCoachingPair(page: Pick<Page, 'evaluate'>, product: Product): Promise<{ sessionId: string; pair: RenderedCoaching } | null> {
     const raw = await page.evaluate(() => {
@@ -331,12 +331,18 @@ export async function readLiveCoachingPair(page: Pick<Page, 'evaluate'>, product
         const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
         const el = block.querySelector<HTMLElement>('[data-testid="review-what-went-well"]');
         const well = el && shown(el) ? el.innerText.trim() : '';
-        const aiSteps = [...block.querySelectorAll<HTMLElement>('[data-testid="review-try-next"]')].filter(shown).map((n) => n.innerText);
-        const actions = [...block.querySelectorAll<HTMLElement>('[data-testid="review-next-action"]')].filter(shown).map((n) => ({
-            sessionId: n.getAttribute('data-next-action-session'),
-            title: n.querySelector<HTMLElement>('[data-testid="review-next-action-title"]')?.innerText ?? '',
-        }));
-        return { sessionId, well, aiSteps, actions };
+        // Serialised into the page, so it repeats `collectShownNextInPage` inline.
+        const all = (from: Element, id: string) => [...from.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
+        const text = (from: Element, id: string) => all(from, id).map((n) => n.innerText.trim()).join('\n');
+        return {
+            sessionId, well, aiSteps: all(block, 'review-try-next').map((n) => n.innerText),
+            actions: all(block, 'review-next-action').map((n) => ({
+                sessionId: n.getAttribute('data-next-action-session'), kind: n.getAttribute('data-next-action-kind'),
+                source: n.getAttribute('data-next-action-source'), label: text(n, 'review-next-action-source'),
+                title: text(n, 'review-next-action-title'), measure: text(n, 'review-next-action-measure'),
+            })),
+            noStep: all(block, 'review-no-measured-step').map((n) => n.innerText),
+        };
     });
     if (!raw) return null;
     const pair = renderedCoachingOf(product === 'focus_points' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1', raw.well,
@@ -582,17 +588,18 @@ export async function readSavedReviewPair(page: Page, sessionId: string, version
     await expect.poll(async () => block.getAttribute('data-review-state'), { timeout: 30_000 }).not.toBe('loading').catch(() => undefined);
     const text = async (id: string) => (await block.getByTestId(id).innerText({ timeout: 10_000 }).catch(() => '')).trim();
     const well = await text('review-what-went-well');
-    // #2187: the AI's step, or this take's saved action in its place (never both).
     return renderedCoachingOf(version, well, await readShownNext(block), sessionId);
 }
 
 
+/** What the exact saved Focus review shows, raw; judged in Node by `boundFocusReviewPair`. */
+export interface BoundFocusReviewRaw extends ShownNextRaw { well: string }
+
 /**
- * One DOM snapshot from the exact saved review. Never fall back to live C or the server's copy. #2187: the next step is the
- * AI's own, or this take's saved action in its place; both, neither, or another take's action reads as nothing.
- * Serialised into the page, so it repeats `renderedCoachingOf` inline.
+ * One DOM snapshot from the exact saved review. Never fall back to live C or the server's copy. Serialised into the page, so it
+ * repeats `collectShownNextInPage` inline.
  */
-export function readBoundFocusReviewPairInPage(sessionId: string): RenderedCoaching | null {
+export function readBoundFocusReviewPairInPage(sessionId: string): BoundFocusReviewRaw | null {
     if (location.pathname !== '/progress/' + sessionId) return null;
     const shown = (el: HTMLElement): boolean => {
         const style = getComputedStyle(el);
@@ -604,23 +611,24 @@ export function readBoundFocusReviewPairInPage(sessionId: string): RenderedCoach
         || cards[0].getAttribute('data-product') !== 'focus_points') return null;
     const pairs = [...cards[0].querySelectorAll<HTMLElement>('[data-testid="saved-review-pair"]')];
     if (pairs.length !== 1 || !shown(pairs[0])) return null;
-    const phrase = (id: string): string => {
-        const matches = [...pairs[0].querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)];
-        return matches.length === 1 && shown(matches[0]) ? matches[0].innerText.trim() : '';
+    const all = (from: Element, id: string) => [...from.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].filter(shown);
+    const text = (from: Element, id: string) => all(from, id).map((n) => n.innerText.trim()).join('\n');
+    const worked = [...pairs[0].querySelectorAll<HTMLElement>('[data-testid="review-what-went-well"]')];
+    return {
+        well: worked.length === 1 && shown(worked[0]) ? worked[0].innerText.trim() : '',
+        aiSteps: all(pairs[0], 'review-try-next').map((n) => n.innerText),
+        actions: all(pairs[0], 'review-next-action').map((n) => ({
+            sessionId: n.getAttribute('data-next-action-session'), kind: n.getAttribute('data-next-action-kind'),
+            source: n.getAttribute('data-next-action-source'), label: text(n, 'review-next-action-source'),
+            title: text(n, 'review-next-action-title'), measure: text(n, 'review-next-action-measure'),
+        })),
+        noStep: all(pairs[0], 'review-no-measured-step').map((n) => n.innerText),
     };
-    const worked = phrase('review-what-went-well');
-    const aiSteps = [...pairs[0].querySelectorAll<HTMLElement>('[data-testid="review-try-next"]')].filter(shown);
-    const actions = [...pairs[0].querySelectorAll<HTMLElement>('[data-testid="review-next-action"]')].filter(shown);
-    if (!worked) return null;
-    if (actions.length === 0) {
-        const next = aiSteps.length === 1 ? aiSteps[0].innerText.trim() : '';
-        return next ? { version: 'gemini_coaching_focus_v1', what_worked: worked, what_to_try_next: next } : null;
-    }
-    const title = actions.length === 1 ? actions[0].querySelector<HTMLElement>('[data-testid="review-next-action-title"]') : null;
-    return aiSteps.length === 0 && actions.length === 1 && actions[0].getAttribute('data-next-action-session') === sessionId
-        && title !== null && shown(title) && title.innerText.trim() !== ''
-        ? { version: 'gemini_coaching_focus_v1', what_worked: worked, next_action_session_id: sessionId } : null;
 }
+
+/** The rendered record of that snapshot; an extra, missing or foreign next step reads as nothing. */
+export const boundFocusReviewPair = (raw: BoundFocusReviewRaw | null, sessionId: string): RenderedCoaching | null =>
+    raw ? renderedCoachingOf('gemini_coaching_focus_v1', raw.well, classifyShownNext(raw), sessionId) : null;
 
 /** Bounded visual witness for an interrupted repeat whose settled saved review can still be reopened. */
 export async function reopenBoundFocusReviewPair(page: Page, sessionId: string): Promise<RenderedCoaching | null> {
@@ -629,7 +637,7 @@ export async function reopenBoundFocusReviewPair(page: Page, sessionId: string):
     try {
         await page.goto('/progress/' + sessionId, { timeout: 15_000 });
         await expect.poll(async () => {
-            pair = await page.evaluate(readBoundFocusReviewPairInPage, sessionId);
+            pair = boundFocusReviewPair(await page.evaluate(readBoundFocusReviewPairInPage, sessionId), sessionId);
             return pair !== null;
         }, { timeout: 15_000 }).toBe(true);
     } catch {

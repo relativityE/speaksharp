@@ -158,6 +158,10 @@ All colors MUST be HSL.
     --brand-surface-session: #aeb9cd;
     --brand-surface-session-text: #232c3a;
     --brand-metric-clarity: #6d28d9;
+    /* PO 2026-12-23 (A9): the AI-coaching "What went well" card. Blue, never green (green means a point was detected).
+       White on the ground is 10.4:1; the heading blue on the ground is 7.3:1 (WCAG AA for small text). */
+    --brand-coach-ground: #1e3a8a;
+    --brand-coach-heading: #bfdbfe;
     /* A data mark that is no longer live: the chart's baseline/past-run columns and the finished run's
        waveform. Same VALUE as neutral-border-strong, deliberately a different NAME — a border token
        retuned app-wide must not move a data mark, and the palette only stays coherent if the name

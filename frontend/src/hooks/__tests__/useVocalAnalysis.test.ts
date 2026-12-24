@@ -15,6 +15,7 @@ const mockPauseDetectorInstance = {
         extendedPauses: 0,
     })),
     reset: vi.fn(),
+    hasMeasuredAudio: vi.fn(() => true),
     isMeaningfullySilent: vi.fn().mockReturnValue(false),
 };
 

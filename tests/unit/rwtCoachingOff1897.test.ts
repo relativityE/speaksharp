@@ -132,6 +132,10 @@ describe('#1897 review 4 — after Stop: no review requested, shown or saved', (
         expect(coachingOffVerdict('saving_off', { ...good('saving_off'), savedSuggestions: 'read_failed' })).toMatchObject({ verdict: 'HOLD', reason: 'saved_unreadable' });
     });
 
+    it.each(['review-next-action-source', 'review-try-next'])('a coaching phrase shown only as %s is still seen', async (id) => {
+        document.body.innerHTML = `<div data-testid="ai-suggestions-card" data-review-state="ready"><p data-testid="${id}">AI coaching</p></div>`;
+        expect((await readCoachingOffAfterStop(fakePage({}, { path: '/session' }), 1_000)).reviewPhrasesShown).toBe(true);
+    });
     it('reads the band, the card state and the phrases at the end of the settle window', async () => {
         document.body.innerHTML = `<div data-testid="ai-suggestions-card" data-review-state="pending"><div data-testid="ai-suggestions-coaching-off" data-coaching-off="ai_off"><p>off</p></div></div>`;
         const page = fakePage({}, { path: '/session' });

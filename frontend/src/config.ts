@@ -22,10 +22,13 @@ export const FILLER_WORD_KEYS = {
 // (like/so/actually/…) that are legitimate in most speech; flagging every occurrence produced false
 // coaching (e.g. reading "…who is actually in the arena…"). Coaching is gated to true fillers + the
 // user's own words unless a discourse marker is genuinely overused (see the coaching guard in
-// liveCoaching). 3 true + 10 discourse = the 13 tracked patterns.
-export const TRUE_FILLER_WORDS: readonly string[] = [FILLER_WORD_KEYS.UM, FILLER_WORD_KEYS.UH, FILLER_WORD_KEYS.AH];
+// liveCoaching). PO 2026-12-23 (first real human rehearsal take): "you know" counts as a coachable filler, so it
+// joins the true tier — counted, highlighted and coached like um/uh/ah. 4 true + 9 discourse = the 13 tracked patterns.
+export const TRUE_FILLER_WORDS: readonly string[] = [
+  FILLER_WORD_KEYS.UM, FILLER_WORD_KEYS.UH, FILLER_WORD_KEYS.AH, FILLER_WORD_KEYS.YOU_KNOW,
+];
 export const DISCOURSE_MARKER_WORDS: readonly string[] = [
-  FILLER_WORD_KEYS.LIKE, FILLER_WORD_KEYS.YOU_KNOW, FILLER_WORD_KEYS.SO, FILLER_WORD_KEYS.ACTUALLY,
+  FILLER_WORD_KEYS.LIKE, FILLER_WORD_KEYS.SO, FILLER_WORD_KEYS.ACTUALLY,
   FILLER_WORD_KEYS.OH, FILLER_WORD_KEYS.I_MEAN, FILLER_WORD_KEYS.BASICALLY, FILLER_WORD_KEYS.LITERALLY,
   FILLER_WORD_KEYS.KIND_OF, FILLER_WORD_KEYS.SORT_OF,
 ];

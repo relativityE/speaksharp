@@ -257,10 +257,11 @@ describe('F-07 completed-session Practice Loop review', () => {
         expect(first.diagnostic_attempt_id, 'the attempt id identifies the invocation, not the lifecycle').not.toBe(first.diagnostic_request_id);
         expect(await screen.findAllByText('What went well')).toHaveLength(1);
         // The fix sits in the signature block (S-12b). Still exactly one of each: the 1+1 contract is unchanged.
-        // R3 #2176: this take has no saved measurable action, so the AI sentence is the coach's note and no
-        // "Try this next run" action is shown.
-        expect(screen.getAllByText('Coach’s note')).toHaveLength(1);
-        expect(screen.getByText('Put the supporting example before the implementation detail.')).toBeInTheDocument();
+        // #40 (PO 2026-12-23): this take has no saved measurable action, so the unverified AI sentence is hidden,
+        // one honest no-step state shows and no "Try this next run" action is shown.
+        expect(screen.queryByText('Coach’s note')).toBeNull();
+        expect(screen.getAllByTestId('review-no-measured-step')).toHaveLength(1);
+        expect(screen.getByText('Your opening stated the decision clearly.')).toBeInTheDocument();
         expect(screen.queryByText('Try this next run')).not.toBeInTheDocument();
         expect(screen.getByText('Your opening stated the decision clearly.')).toBeInTheDocument();
         expect(screen.queryByText(/Session saved — nice work/i)).not.toBeInTheDocument();
@@ -1106,7 +1107,7 @@ describe('PO Dec 13 — both coaching providers fail after take B saves', () => 
         invoke.mockResolvedValue({ data: { suggestions: ADVICE_A }, error: null });
 
         render(<SessionPage />);
-        expect(await screen.findByText(ADVICE_A.what_to_try_next)).toBeInTheDocument();
+        expect(await screen.findByText(ADVICE_A.what_worked)).toBeInTheDocument();
 
         // Practice again: B starts (A's completed identity is superseded), then B stops and SAVES.
         await act(async () => {
@@ -1135,7 +1136,7 @@ describe('PO Dec 13 — both coaching providers fail after take B saves', () => 
         expect((document.body.textContent ?? '').replace(/\s+/g, ' '), 'take B\'s saved words are still on the page').toContain('take B transcript');
         // No stale advice: nothing of A's review is anywhere on B's page.
         expect(screen.queryByText(ADVICE_A.what_worked)).not.toBeInTheDocument();
-        expect(screen.queryByText(ADVICE_A.what_to_try_next)).not.toBeInTheDocument();
+        expect(screen.queryByText(ADVICE_A.what_worked)).not.toBeInTheDocument();
         expect(screen.queryByTestId('ai-suggestions-pair')).not.toBeInTheDocument();
         // No duplicate request: B is asked exactly once, and A is never asked again.
         expect(invoke.mock.calls.map((call) => (call[1] as { body: CoachingBody }).body.sessionId)).toEqual(['session-take-B']);

@@ -59,3 +59,7 @@ export function formatOriginalSessionLabel(createdAt: string | null): string | n
     if (Number.isNaN(created.getTime())) return null;
     return created.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
+
+/** #38 (PO 2026-12-23): a filler repeat re-measured on the review's words, and why an older target is not shown beside it. */
+export const COUNTED_FILLERS_LABEL = 'Fillers counted now (um, uh, ah, you know)';
+export const LEGACY_FILLER_TARGET_COPY = 'The saved filler target counted other words too, so it isn’t compared here.';

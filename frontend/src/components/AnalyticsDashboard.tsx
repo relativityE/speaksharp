@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ProgressPanel } from '@/components/progress/ProgressPanel';
 import { RepeatOriginSection } from '@/components/progress/RepeatOriginSection';
 import { Checkbox } from '@/components/ui/checkbox';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ErrorDisplay } from './ErrorDisplay';
 import { generateSessionPdf } from '../lib/pdfGenerator';
 import { authEpoch, currentOwnerId } from '@/services/loginSessionLog';
@@ -29,14 +29,13 @@ import { trackSessionPdfDownloaded, type PdfSurface } from '@/services/reviewSur
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics, calculateRatePerMinute, ANALYTICS_THRESHOLDS } from '@/utils/sessionAnalysis';
 import { calculateOverallStats, getSessionPauseCount } from '@/lib/analyticsUtils';
-import { hasValidPauseEvidence } from '@/utils/metricValidity';
+import { hasCompletePauseSnapshot, hasValidPauseEvidence } from '@/utils/metricValidity';
 import { PRODUCT_LABEL, mmss, plural, shortDate, shortTime } from '@/lib/displayFormat';
 import {
     decodePace,
     decodePauseRhythm,
     decodeFillers,
     decodeClarity,
-    fillerRatePhrase,
     FILLER_NOTICEABLE_PER_MIN,
     getNarrativeSummary,
     type CoachingMetric,
@@ -50,6 +49,9 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { TEST_IDS } from '@/constants/testIds';
 import { isPro as checkIsPro } from '@/constants/subscriptionTiers';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
+import { useQuery } from '@tanstack/react-query';
+import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
+import { SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
 // --- Prop Interfaces ---
 
@@ -125,6 +127,8 @@ interface StatCardProps {
     interpretation?: CoachingMetric;
     /** Overrides the card's one sentence (see StatCardConfig.getDetail). */
     detail?: string | null;
+    /** PO 2026-12-23: when the value is missing, the reason it is missing ("—" is never shown without one). */
+    missingReason?: string | null;
     /** #1258 D5 (Rev 2 §5.6): the metric's colour dot (from TrendChart's palette) and, for pace, the target. */
     metric?: TrendMetric;
     className?: string;
@@ -150,12 +154,21 @@ interface SessionHistoryItemProps {
  * #1258 D5 (PO 2026-10-07): the newest-sessions window some cards read — the newest 4 sessions, valid measurements
  * only. `stats` is that window's `calculateOverallStats`, `fillersPerSession` the mean measured filler count in it.
  */
-type RecentWindow = { sessions: number; stats: OverallStats | null; fillersPerSession: number | null; fillersPerMin: number | null };
+type RecentWindow = {
+    sessions: number; stats: OverallStats | null; fillersPerSession: number | null; fillersPerMin: number | null;
+    /** How many of the window's sessions had their fillers measured (the only ones Clear delivery may use). */
+    fillerMeasuredSessions?: number;
+    /** How many of the window's sessions carry valid pause evidence (the only ones the pause rate may use). */
+    pauseMeasuredSessions?: number;
+    /** PO 2026-12-23: the newest session's comparison with its previous comparable take (undefined while it loads). */
+    improvement?: SessionImprovement;
+};
 const RECENT_WINDOW_SESSIONS = 4;
 /** #1472: the empty recent window used when the recent history itself failed to load. */
 const NO_RECENT: RecentWindow = { sessions: 0, stats: null, fillersPerSession: null, fillersPerMin: null };
 /** #1472: cards whose value is an ALL-TIME aggregate (they read `stats`, not the recent window). */
-const ALL_TIME_CARD_IDS = new Set(['total_sessions', 'speaking_pace', 'total_practice_time', 'clarity_score', 'pause_rhythm', 'avg_session_length']);
+// PO 2026-12-23: Clear delivery reads the newest sessions with measured fillers, never the all-time server average.
+const ALL_TIME_CARD_IDS = new Set(['total_sessions', 'speaking_pace', 'total_practice_time', 'avg_session_length']);
 /** OverallStats averages are `string | number | null` (rates arrive via `toFixed`); a non-finite or absent value is null. */
 const numberOrNull = (v: unknown): number | null => {
     const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
@@ -178,7 +191,10 @@ type StatCardConfig = {
     getInterpretation?: (stats: OverallStats | null, recent: RecentWindow) => CoachingMetric;
     /** The card's one sentence when the grade must name the value it judged (fillers: the per-minute rate). */
     getDetail?: (stats: OverallStats | null, recent: RecentWindow) => string | null;
+    /** The reason shown beside "—" when this card has no value. */
+    getMissingReason?: (stats: OverallStats | null, recent: RecentWindow) => string | null;
 };
+
 
 const STAT_CARD_OPTIONS: StatCardConfig[] = [
     {
@@ -200,21 +216,19 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
     },
     {
         id: 'filler_words_per_min',
-        // #1258 D5 (PO 2026-10-07): a COUNT per session over the newest 4 sessions (measured zeroes in, missing out),
-        // replacing the all-session per-minute rate. Decimals are fine for an average.
-        label: 'Average fillers per session',
-        getLabel: (recent) => `Average fillers per session · last ${plural(recent.sessions, 'session', 'sessions')}`,
+        // PO 2026-12-23: a true per-minute rate over the newest sessions, pooled over the measured duration of takes whose
+        // fillers were measured. An unmeasured take is left out, never counted as zero (supersedes the #1258 D5 per-session count).
+        label: 'Fillers per minute',
+        getLabel: (recent) => `Fillers per minute \u00b7 last ${plural(recent.sessions, 'session', 'sessions')}`,
         icon: <TrendingUp size={24} className="text-foreground/70" />,
-        getValue: (_stats, recent) => recent.fillersPerSession === null ? null : recent.fillersPerSession.toFixed(1),
-        description: 'Filler words counted per session, averaged over your newest sessions',
+        getValue: (_stats, recent) => recent.fillersPerMin === null ? null : recent.fillersPerMin.toFixed(1),
+        unit: '/min',
+        description: 'Detected filler words per minute, over your newest sessions where fillers were measured',
         metric: 'fillers',
-        // #1573 Codex P1 4230859591: judged on the SAME true-filler basis and window as the count shown, never the legacy
-        // all-keys rate (which still counts default-excluded discourse markers such as "so" and "like").
         getInterpretation: (_stats, recent) => decodeFillers(recent.fillersPerMin),
-        // #1573 Codex P1 4232318053 + PO 2026-10-09: the count stays the headline; the grade states the rate it judges, so a
-        // short and a long take are graded fairly and the grade never judges a number the user can't see.
         getDetail: (_stats, recent) => recent.fillersPerMin === null ? null
-            : `${decodeFillers(recent.fillersPerMin).label} · ${fillerRatePhrase(recent.fillersPerMin)}, target under ${FILLER_NOTICEABLE_PER_MIN}`,
+            : `${decodeFillers(recent.fillersPerMin).label} \u00b7 target under ${FILLER_NOTICEABLE_PER_MIN}`,
+        getMissingReason: () => 'Fillers weren\u2019t measured in your newest sessions, so there is no rate yet.',
     },
     {
         id: 'total_practice_time',
@@ -226,23 +240,33 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
     },
     {
         id: 'clarity_score',
-        label: 'Clear delivery',
+        // PO 2026-12-23 (option a, no migration): a limited legacy score over the newest sessions whose fillers were
+        // measured. A take with unmeasured fillers scores as if it had none, so it is left out; with none left, "—" and why.
+        label: 'Clear delivery (legacy)',
+        getLabel: (recent) => `Clear delivery (legacy) \u00b7 last ${plural(recent.sessions, 'session', 'sessions')} \u00b7 ${recent.fillerMeasuredSessions ?? 0} with measured fillers`,
         icon: <Target size={24} className="text-foreground/70" />,
         metric: 'clarity',
-        getValue: (stats) => stats?.avgClarity ?? null,
+        getValue: (_stats, recent) => (recent.fillerMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgClarity ?? null) : null,
         unit: '%',
-        description: 'Based on pace, fillers, and structure — not transcription accuracy.',
-        getInterpretation: (stats) => decodeClarity(stats?.avgClarity ?? null),
+        description: 'A limited legacy score from pace and detected fillers. Not a fluency assessment.',
+        getInterpretation: (_stats, recent) => decodeClarity((recent.fillerMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgClarity ?? null) : null),
+        getDetail: () => 'Limited legacy score, not a fluency assessment.',
+        getMissingReason: () => 'Fillers weren\u2019t measured in these sessions, so Clear delivery can\u2019t be scored.',
     },
     {
         id: 'pause_rhythm',
-        label: 'Pause Rhythm',
+        // PO 2026-12-23: the newest-sessions window on EVERY history size. The all-time RPC (>20 sessions) has no
+        // pause rhythm and returned a blank card on long histories; the window pools only takes whose pauses were
+        // measured, over their own measured time (calculateOverallStats). None measured: "—" with the reason.
+        label: 'Pauses per minute',
+        getLabel: (recent) => `Pauses per minute \u00b7 last ${plural(recent.sessions, 'session', 'sessions')} \u00b7 ${recent.pauseMeasuredSessions ?? 0} with measured pauses`,
         icon: <AudioLines size={24} className="text-foreground/70" />,
-        getValue: (stats) => stats?.avgPausesPerMin ?? null,
+        getValue: (_stats, recent) => (recent.pauseMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgPausesPerMin ?? null) : null,
         unit: '/min',
-        description: 'Pauses per minute. Healthy pauses make key ideas easier to follow.',
+        description: 'Pauses per minute over your newest sessions where pauses were measured. Healthy pauses make key ideas easier to follow.',
         metric: 'pauses',
-        getInterpretation: (stats) => decodePauseRhythm(stats?.avgPausesPerMin ?? null),
+        getInterpretation: (_stats, recent) => decodePauseRhythm((recent.pauseMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgPausesPerMin ?? null) : null),
+        getMissingReason: () => 'Pauses weren\u2019t measured in your newest sessions, so there is no rate yet.',
     },
     // Future stat cards can be added here
     {
@@ -252,6 +276,23 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
         // #1045: Math.round turned every sub-30s average into the flatly false "0 mins".
         getValue: (stats) => (stats ? formatDurationMinutes(stats.averageSessionLengthSeconds) : null),
         description: 'Average duration per session'
+    },
+    {
+        // PO 2026-12-23: the newest session against its previous comparable take, on the existing three-signal
+        // comparison (pace, pauses, detected fillers). Without a full comparison the card says why instead of a number.
+        id: 'session_improvement',
+        label: 'Session improvement',
+        icon: <TrendingUp size={24} className="text-foreground/70" />,
+        getValue: (_stats, recent) => recent.improvement?.status === 'comparison'
+            ? `${recent.improvement.percent > 0 ? '+' : ''}${recent.improvement.percent.toFixed(1)}`
+            : null,
+        unit: '%',
+        description: 'Your newest session compared with your previous comparable take',
+        getInterpretation: (_stats, recent) => recent.improvement?.status === 'comparison'
+            ? { label: SESSION_IMPROVEMENT_COMPARISON_LABEL, tone: recent.improvement.percent >= 0 ? 'good' : 'watch' }
+            : { label: NOT_ENOUGH_DATA, tone: 'watch', isEvidenceMissing: true },
+        getDetail: (_stats, recent) => sessionImprovementWindowDetail(recent.improvement),
+        getMissingReason: (_stats, recent) => sessionImprovementReason(recent.improvement),
     },
 ];
 
@@ -299,7 +340,7 @@ const ANALYSIS_SLIDE_OPTIONS: AnalysisSlideConfig[] = [
     // compare. Engine/model/version provenance is retained for operations + #1304 benchmarking only.
 ];
 
-type AnalyticsToolGroupId = 'speak_clearly' | 'sound_confident' | 'track_progress';
+type AnalyticsToolGroupId = 'speak_clearly' | 'track_progress';
 type AnalyticsFocusId = AnalyticsToolGroupId | 'custom';
 
 type AnalyticsToolGroup = {
@@ -313,46 +354,40 @@ type AnalyticsToolGroup = {
 
 const ANALYTICS_TOOL_GROUPS: AnalyticsToolGroup[] = [
     {
+        // PO 2026-12-23: the default focus, measured delivery only. Each description states only what the focus shows.
         id: 'speak_clearly',
         label: 'Speak Clearly',
-        purpose: 'Helps you see whether your message is clear, concise, and supported by a trustworthy transcript.',
-        outcome: 'Use it when you want the next take to land with a sharper point and less repetition.',
-        statCardIds: ['clarity_score', 'avg_session_length', 'filler_words_per_min', 'total_sessions'],
-        analysisSlideIds: ['clarity_trend', 'filler_words', 'weekly_activity'],
-    },
-    {
-        id: 'sound_confident',
-        label: 'Sound Confident',
-        purpose: 'Shows whether your pace, pauses, fillers, and delivery habits make you easy to follow.',
-        outcome: 'Use it when you want your next session to sound steadier, calmer, and more confident.',
-        // Default focus: the delivery toolkit. Pause Rhythm is first-class here so the cards match the
-        // promise ("pace, pauses, fillers, and delivery") — it takes the slots the progress-oriented
-        // total_practice_time / weekly_activity held, which belong to the Track Progress focus.
-        statCardIds: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'clarity_score'],
-        analysisSlideIds: ['pace_trend', 'pause_trend', 'filler_words', 'clarity_trend'],
+        purpose: 'Shows your speaking pace, pauses per minute, fillers per minute and session improvement.',
+        outcome: 'Trends: pace, pauses and fillers over your sessions.',
+        statCardIds: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'],
+        analysisSlideIds: ['pace_trend', 'pause_trend', 'filler_words'],
     },
     {
         id: 'track_progress',
         label: 'Track Progress',
-        purpose: 'Turns saved sessions, goals, comparisons, and reports into evidence that your practice is improving.',
-        outcome: 'Use it when you want proof of what changed and what to try again next.',
-        statCardIds: ['total_sessions', 'total_practice_time', 'avg_session_length', 'clarity_score'],
-        analysisSlideIds: ['weekly_activity', 'clarity_trend', 'pace_trend', 'filler_words'],
+        purpose: 'Shows how much you practise: total sessions, total practice time, average session length and session improvement.',
+        outcome: 'Trends: weekly activity, pace and fillers over your sessions.',
+        statCardIds: ['total_sessions', 'total_practice_time', 'avg_session_length', 'session_improvement'],
+        analysisSlideIds: ['weekly_activity', 'pace_trend', 'filler_words'],
     },
 ];
 
-// Default to Sound Confident (successor of the prior default Delivery Control), so the default
-// dashboard keeps its existing stat cards + charts — only the theme label changes. Unknown/corrupt
-// stored values resolve here too. Speak Clearly stays a primary theme but is not the release default.
-const DEFAULT_ANALYTICS_TOOL_GROUP: AnalyticsToolGroupId = 'sound_confident';
+// PO 2026-12-23: Speak Clearly is the default; Sound Confident is retired (it showed the same measured cards) and a
+// saved Sound Confident choice resolves to Speak Clearly. Unknown/corrupt stored values resolve here too.
+const DEFAULT_ANALYTICS_TOOL_GROUP: AnalyticsToolGroupId = 'speak_clearly';
 const TOOL_GROUP_STORAGE_KEY = 'speaksharp_analytics_tool_group_v1';
+// PO 2026-12-23: ONLY the focus choice is per account (below). Custom card/slide picks deliberately stay on these
+// shared-browser keys so nobody's existing Custom picks are erased or reassigned; they apply only when that browser's
+// signed-in account has itself chosen Custom, so another account's default preset never shows them. Moving them per
+// account is a separate product decision.
 const CUSTOM_STAT_STORAGE_KEY = 'speaksharp_custom_stat_cards_v1';
 const CUSTOM_ANALYSIS_STORAGE_KEY = 'speaksharp_custom_analysis_slides_v1';
 const DEFAULT_CUSTOM_STAT_CARDS = ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'clarity_score'];
 const DEFAULT_CUSTOM_ANALYSIS_SLIDES = ['pace_trend', 'pause_trend', 'clarity_trend', 'filler_words'];
 
 const LEGACY_ANALYTICS_FOCUS_MAP: Record<string, AnalyticsFocusId> = {
-    delivery_control: 'sound_confident',
+    delivery_control: 'speak_clearly',
+    sound_confident: 'speak_clearly',
     message_clarity: 'speak_clearly',
     habit_progress: 'track_progress',
     session_proof: 'track_progress',
@@ -369,6 +404,21 @@ const normalizeAnalyticsFocusId = (saved: string | null): AnalyticsFocusId | nul
     return LEGACY_ANALYTICS_FOCUS_MAP[saved] ?? null;
 };
 
+const FOCUS_CONTROL_HINT = "Focus changes which cards and trends you see. It doesn't change your goals.";
+
+const analyticsFocusStorageKey = (ownerId: string): string => `${TOOL_GROUP_STORAGE_KEY}:${ownerId}`;
+
+/** The account's saved focus, or the default: no owner, nothing saved, or an invalid saved value all fall back. */
+const readSavedAnalyticsFocus = (ownerId: string | null): AnalyticsFocusId => {
+    if (!ownerId) return DEFAULT_ANALYTICS_TOOL_GROUP;
+    try {
+        return normalizeAnalyticsFocusId(localStorage.getItem(analyticsFocusStorageKey(ownerId))) ?? DEFAULT_ANALYTICS_TOOL_GROUP;
+    } catch (e) {
+        logger.warn('Failed to load saved analytics focus preference');
+        return DEFAULT_ANALYTICS_TOOL_GROUP;
+    }
+};
+
 const normalizeStatCardIds = (ids: string[]): string[] => {
     const validIds = new Set(STAT_CARD_OPTIONS.map(option => option.id));
     const normalized = ids.filter(id => validIds.has(id));
@@ -383,7 +433,7 @@ const normalizeAnalysisSlideIds = (ids: string[]): string[] => {
 
 // --- Sub-components ---
 
-const StatCard: React.FC<StatCardProps> = ({ icon, label, value, unit, description, interpretation, detail, metric, className = '', testId }) => {
+const StatCard: React.FC<StatCardProps> = ({ icon, label, value, unit, description, interpretation, detail, missingReason, metric, className = '', testId }) => {
     const resolvedTestId = testId || `stat-card-${label.toLowerCase().replace(/\s+/g, '-')}`;
 
     // #1045: a card may only show a number, a unit, or a judgment when the evidence supports it.
@@ -404,7 +454,7 @@ const StatCard: React.FC<StatCardProps> = ({ icon, label, value, unit, descripti
         // read ("Slow · target 130–150" for pace, the label alone otherwise), and a dot carries the metric's colour.
         const unitText = displayUnit ? (displayUnit === 'WPM' ? ' wpm' : displayUnit) : '';
         const sentence = evidenceMissing
-            ? 'A couple more sessions and we can read this.'
+            ? (missingReason ?? 'A couple more sessions and we can read this.')
             : detail
                 ?? (metric === 'wpm'
                     ? `${interpretation.label} · target ${ANALYTICS_THRESHOLDS.TARGET_WPM_MIN}–${ANALYTICS_THRESHOLDS.TARGET_WPM_MAX}`
@@ -467,18 +517,50 @@ const ProductTag: React.FC<{ product: SessionProduct }> = ({ product }) => (
 );
 
 /** Label left, value right in one fixed column so the same metric lines up row to row (Rev 2 §0.2b/§0.2c). */
-const RowMetric: React.FC<{ k: string; v: React.ReactNode }> = ({ k, v }) => (
-    <span className="flex justify-between gap-2.5 whitespace-nowrap">
+/** One take's measure. The value, or why there is none, is also on the element, so a check reads what the person sees. */
+const RowMetric: React.FC<{ k: string; id: string; value: number | string | null; reason: string }> = ({ k, id, value, reason }) => (
+    <span
+        className="flex justify-between gap-2.5 whitespace-nowrap"
+        data-testid={id}
+        data-state={value === null ? 'unavailable' : 'measured'}
+        data-value={value ?? undefined}
+        data-reason={value === null ? reason : undefined}
+    >
         <span>{k}</span>
-        <strong className="text-right font-extrabold text-neutral-heading">{v}</strong>
+        <strong className="text-right font-extrabold text-neutral-heading">{value ?? <NotMeasured reason={reason} />}</strong>
     </span>
+);
+
+/** A row value that was not measured for this take: the dash, with its reason in the accessible name (and hover). The row
+ *  also states the reason in visible text below (hover alone fails on touch). A MEASURED zero shows "0.0", never "—". */
+const NotMeasured: React.FC<{ reason: string }> = ({ reason }) => (
+    <span title={reason} aria-label={reason} data-testid="row-metric-not-measured">—</span>
 );
 
 const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessionHistory, isPro: _isPro, isSelected, onToggleSelect, profileName }) => {
     const metrics = getSessionAnalysisMetrics(session);
     // #1306 metrics-only: a metric shows iff its value is persisted (metric-presence provenance).
     const wpm = typeof session.wpm === 'number' ? metrics.wpm : null;
-    const clarity = typeof session.clarity_score === 'number' ? metrics.clarityScore : null;
+    // PO 2026-12-23 (Progress): each row shows the take's rates — pace, pauses/min and fillers/min — each only from that
+    // measure's own evidence for this take (valid pause snapshot; observed true-filler count). Otherwise "—" with why.
+    const seconds = session.duration ?? 0;
+    const hasLength = seconds > 0;
+    const pausesPerMin = hasLength && hasValidPauseEvidence(session.pause_metrics)
+        ? calculateRatePerMinute(getSessionPauseCount(session), seconds, 1) : null;
+    const fillersPerMin = hasLength && metrics.fillerCount !== null
+        ? calculateRatePerMinute(metrics.fillerCount, seconds, 1) : null;
+    // Why a value is missing: no recorded length (no rate is possible) is a different reason from an unmeasured signal.
+    const missingReason = (what: string, verb: 'was' | 'were') => hasLength
+        ? `${what} ${verb === 'was' ? 'wasn\u2019t' : 'weren\u2019t'} measured for this take`
+        : `No recorded length for this take, so no ${({ Pace: "pace", Pauses: "pause", Fillers: "filler" } as Record<string, string>)[what]} rate`;
+    // A6: saved zeros can't tell "no pauses" from "not measured", so neither is claimed.
+    const pauseReason = hasLength && hasCompletePauseSnapshot(session.pause_metrics)
+        ? 'No pauses were saved for this take, so its pause rate isn\u2019t known' : missingReason('Pauses', 'were');
+    const missing = [
+        wpm === null ? missingReason('Pace', 'was') : null,
+        pausesPerMin === null ? pauseReason : null,
+        fillersPerMin === null ? missingReason('Fillers', 'were') : null,
+    ].filter((r): r is string => r !== null);
     const product = session.product ?? null;
     const when = `${shortDate(session.created_at)}, ${shortTime(session.created_at)}`;
 
@@ -527,10 +609,15 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
                 </div>
             </div>
             <div className="grid grid-cols-1 gap-x-7 text-[14px] font-semibold tabular-nums text-neutral-secondary min-[480px]:grid-cols-[repeat(3,minmax(0,190px))]">
-                <RowMetric k="Pace (wpm)" v={wpm ?? '—'} />
-                <RowMetric k="Fillers" v={metrics.fillerCount ?? '—'} />
-                <RowMetric k="Clear delivery (%)" v={clarity === null ? '—' : clarity.toFixed(0)} />
+                <RowMetric k="Pace (wpm)" id={`session-row-pace-${session.id}`} value={wpm} reason={missingReason('Pace', 'was')} />
+                <RowMetric k="Pauses (/min)" id={`session-row-pauses-${session.id}`} value={pausesPerMin} reason={pauseReason} />
+                <RowMetric k="Fillers (/min)" id={`session-row-fillers-${session.id}`} value={fillersPerMin} reason={missingReason('Fillers', 'were')} />
             </div>
+            {missing.length > 0 && (
+                <p className="text-[13px] font-semibold text-neutral-secondary" data-testid={`session-row-missing-${session.id}`} aria-hidden="true">
+                    {missing.join('. ')}.
+                </p>
+            )}
         </div>
     );
 };
@@ -573,16 +660,28 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     const selectedSessionIds = useMemo(() => new Set(selectedSessions), [selectedSessions]);
     const [showComparison, setShowComparison] = useState(false);
 
-    const [selectedFocusId, setSelectedFocusId] = useState<AnalyticsFocusId>(() => {
+    // PO 2026-12-23 (A7): the saved focus is kept PER ACCOUNT. The key carries the signed-in owner, so a second account in
+    // the same browser never inherits the first one's choice; the legacy unowned key cannot be attributed to an account and
+    // is ignored. A saved choice is read when the owner is known and written only when that person changes it.
+    const focusOwnerId = profile?.id ?? null;
+    const [focusState, setFocusState] = useState<{ ownerId: string | null; id: AnalyticsFocusId }>(() => ({
+        ownerId: focusOwnerId,
+        id: readSavedAnalyticsFocus(focusOwnerId),
+    }));
+    if (focusState.ownerId !== focusOwnerId) {
+        // React's derived-state pattern: on an account change the next render shows THIS account's saved focus.
+        setFocusState({ ownerId: focusOwnerId, id: readSavedAnalyticsFocus(focusOwnerId) });
+    }
+    const selectedFocusId = focusState.ownerId === focusOwnerId ? focusState.id : readSavedAnalyticsFocus(focusOwnerId);
+    const chooseFocus = useCallback((id: AnalyticsFocusId) => {
+        setFocusState({ ownerId: focusOwnerId, id });
+        if (!focusOwnerId) return;
         try {
-            const saved = localStorage.getItem(TOOL_GROUP_STORAGE_KEY);
-            const normalized = normalizeAnalyticsFocusId(saved);
-            if (normalized) return normalized;
+            localStorage.setItem(analyticsFocusStorageKey(focusOwnerId), id);
         } catch (e) {
-            logger.warn('Failed to load saved analytics focus preference');
+            logger.warn('Failed to save analytics focus preference');
         }
-        return DEFAULT_ANALYTICS_TOOL_GROUP;
-    });
+    }, [focusOwnerId]);
 
     const isProUser = effectiveIsProUser ?? checkIsPro(profile?.subscription_status);
     const [customStatCards, setCustomStatCards] = useState<string[]>(() => {
@@ -608,14 +707,6 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         [selectedFocusId]
     );
     const isCustomFocus = selectedFocusId === 'custom';
-
-    useEffect(() => {
-        try {
-            localStorage.setItem(TOOL_GROUP_STORAGE_KEY, selectedFocusId);
-        } catch (e) {
-            logger.warn('Failed to save analytics focus preference');
-        }
-    }, [selectedFocusId]);
 
     useEffect(() => {
         try {
@@ -715,7 +806,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             // null = omitted point (Recharts renders a gap).
             const wpmShowable = typeof s.wpm === 'number';
             const fillerShowable = metrics.fillerCount !== null;
-            const clarityShowable = metrics.isClarityScorable && typeof s.clarity_score === 'number';
+            // PO 2026-12-23: the Clear delivery trend leaves out takes whose fillers weren't measured.
+            const clarityShowable = metrics.isClarityScorable && typeof s.clarity_score === 'number' && fillerShowable;
             // #1258 D8: one date label per calendar day (the first session of that day).
             const day = shortDate(s.created_at);
             const dayLabel = day !== previousDay ? day : '';
@@ -755,9 +847,26 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             sessions: windowed.length,
             stats: calculateOverallStats(windowed) as OverallStats,
             fillersPerSession: counts.length > 0 ? counts.reduce((a, b) => a + b, 0) / counts.length : null,
+            fillerMeasuredSessions: counts.length,
+            pauseMeasuredSessions: windowed.filter((s) => hasValidPauseEvidence(s.pause_metrics)).length,
             fillersPerMin: fillerSeconds > 0 ? Number(calculateRatePerMinute(fillerTotal, fillerSeconds, 1)) : null,
         };
     }, [sessionHistory]);
+    // PO 2026-12-23: the Session improvement card reads the newest session's existing comparable-take comparison.
+    const newestSessionId = sessionHistory?.[0]?.id ?? null;
+    const improvementOwnerId = profile?.id ?? null;
+    const improvementQuery = useQuery({
+        queryKey: ['sessionImprovementV3', improvementOwnerId, newestSessionId],
+        queryFn: () => loadSessionImprovement(newestSessionId ?? '', improvementOwnerId ?? ''),
+        enabled: Boolean(improvementOwnerId && newestSessionId),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const cardWindow = useMemo((): RecentWindow => ({
+        ...recent,
+        // A failed read reads as unavailable with its reason, never as an endless "Checking".
+        improvement: !improvementOwnerId || !newestSessionId || improvementQuery.isError ? { status: 'unavailable' } : improvementQuery.data,
+    }), [recent, improvementOwnerId, newestSessionId, improvementQuery.isError, improvementQuery.data]);
     const recentSummary = useMemo(() => recent.stats ? getNarrativeSummary({
         avgWpm: recent.stats.averageWPM,
         avgPausesPerMin: recent.stats.avgPausesPerMin,
@@ -793,17 +902,22 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         return Number.isNaN(created.getTime()) ? null : created.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     }, [targetSession]);
 
-    // #1258 D5 (Rev 2 §5.2): the existing focus menu, unchanged inside, restyled as an outline control on the ink header.
+    // PO 2026-12-23 (A7): a raised, filled control that names the current focus, with a plain hint and "Reset to default".
+    const selectedFocusLabel = isCustomFocus ? 'Custom' : selectedToolGroup.label;
     const focusControl = (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
                 <button
                     type="button"
-                    className="inline-flex h-10 items-center gap-2 self-start rounded-lg border border-ink-muted px-3.5 text-[14px] font-bold text-white hover:bg-ink-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signature"
+                    title={FOCUS_CONTROL_HINT}
+                    aria-describedby="analytics-focus-hint"
+                    className="inline-flex h-10 items-center gap-2 self-start rounded-lg bg-white px-3.5 text-[14px] font-bold text-ink shadow-md hover:bg-white/90 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signature focus-visible:ring-offset-2"
                     data-testid={TEST_IDS.ANALYTICS_FOCUS_TRIGGER}
+                    data-selected={selectedFocusId}
                 >
-                    Choose focus
+                    Focus: {selectedFocusLabel}
                     <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                    <span id="analytics-focus-hint" className="sr-only">{FOCUS_CONTROL_HINT}</span>
                 </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-72">
@@ -811,7 +925,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 <DropdownMenuSeparator />
                 <DropdownMenuRadioGroup
                     value={selectedFocusId}
-                    onValueChange={(value) => setSelectedFocusId(value as AnalyticsFocusId)}
+                    onValueChange={(value) => chooseFocus(value as AnalyticsFocusId)}
                 >
                     {ANALYTICS_TOOL_GROUPS.map(group => (
                         <DropdownMenuRadioItem key={group.id} value={group.id} className="items-start">
@@ -829,6 +943,14 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         </span>
                     </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                    onSelect={() => chooseFocus(DEFAULT_ANALYTICS_TOOL_GROUP)}
+                    disabled={selectedFocusId === DEFAULT_ANALYTICS_TOOL_GROUP}
+                    data-testid="analytics-focus-reset"
+                >
+                    Reset to default
+                </DropdownMenuItem>
             </DropdownMenuContent>
         </DropdownMenu>
     );
@@ -1065,7 +1187,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         {isCustomFocus && (
                             <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="sm" className="gap-2 hover:bg-primary/10 hover:text-signature-text">
+                                    {/* PO 2026-12-23 (A8): a raised, labelled control so the picker is not missed. */}
+                                    <Button variant="outline" size="sm" className="gap-2 shadow-md" data-testid="choose-stat-cards-button">
                                         <Settings className="h-4 w-4" />
                                         Choose Stat Cards
                                     </Button>
@@ -1112,11 +1235,12 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             <StatCard
                                 key={option.id}
                                 icon={option.icon}
-                                label={option.getLabel?.(recent) ?? option.label}
-                                value={option.getValue(overallStats, recent)}
+                                label={option.getLabel?.(cardWindow) ?? option.label}
+                                value={option.getValue(overallStats, cardWindow)}
                                 unit={option.unit}
-                                interpretation={option.getInterpretation?.(overallStats, recent)}
-                                detail={option.getDetail?.(overallStats, recent)}
+                                interpretation={option.getInterpretation?.(overallStats, cardWindow)}
+                                detail={option.getDetail?.(overallStats, cardWindow)}
+                                missingReason={option.getMissingReason?.(overallStats, cardWindow)}
                                 metric={option.metric}
                                 testId={`stat-card-${option.id}`}
                             />
@@ -1133,8 +1257,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             headerAction={isCustomFocus ? (
                                 <DropdownMenu>
                                     <DropdownMenuTrigger asChild>
-                                        <Button variant="ghost" size="sm" className="gap-2 hover:bg-primary/10 hover:text-signature-text">
-                                            <Settings className="h-4 w-4" />
+                                        {/* PO 2026-12-23 (#41): raised and labelled, the same style as "Choose Stat Cards". */}
+                                        <Button variant="outline" size="sm" className="gap-2 shadow-md" data-testid="choose-analysis-tools-button">
+                                            <Settings className="h-4 w-4" aria-hidden="true" />
                                             Choose Analysis Tools
                                         </Button>
                                     </DropdownMenuTrigger>
@@ -1200,7 +1325,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         </div>
 
                         {/* #1258 D5 (Rev 2 §5.3): goals follow Recent sessions, unchanged. */}
-                        <GoalsSection />
+                        <GoalsSection improvement={cardWindow.improvement} />
                     </div>
 
                     {

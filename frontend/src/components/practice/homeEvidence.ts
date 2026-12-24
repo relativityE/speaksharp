@@ -29,9 +29,9 @@ import type { PracticeSession } from '@/types/session';
  */
 export type RecentSession = Pick<PracticeSession, 'id' | 'created_at' | 'duration' | 'status'> & {
     /**
-     * Brief H-4 — the fix sentence from this session's cached review, verbatim, or `null` when there is no
-     * contract-valid review to quote. `readLastSessionFix` derives it in the service, so Home never handles
-     * the raw payload and nothing persists it.
+     * Brief H-4, narrowed by PO 2026-12-23 (#40) — this session's one saved, measurable next action, worded as its review
+     * words it, or `null` when it has none. The service resolves it, so Home never handles the raw payload and nothing
+     * persists it.
      */
     fix?: string | null;
 };

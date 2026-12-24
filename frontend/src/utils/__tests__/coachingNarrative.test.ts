@@ -64,9 +64,10 @@ describe('coachingNarrative getTryThisNext', () => {
     });
 
     it('prefers an off metric over a watch metric', () => {
-        // fillers Noticeable (watch) but clarity Needs focus (off) → clarity (off) surfaces.
-        const result = getTryThisNext({ avgWpm: 140, avgPausesPerMin: 6, avgFillerWordsPerMin: 4, avgClarity: 40 });
-        expect(result.driver).toBe('clear delivery');
+        // fillers Noticeable (watch) but pauses Choppy (off) → pauses (off) surfaces. PO 2026-12-23: Clear delivery is no
+        // longer a candidate, so the off-over-watch rule is proven on pauses (a low clarity here changes nothing).
+        const result = getTryThisNext({ avgWpm: 140, avgPausesPerMin: 15, avgFillerWordsPerMin: 4, avgClarity: 40 });
+        expect(result.driver).toBe('pause rhythm');
     });
 });
 
@@ -96,5 +97,21 @@ describe('coachingNarrative getNarrativeSummary', () => {
         const s = getNarrativeSummary({ avgWpm: 180, avgPausesPerMin: 15, avgFillerWordsPerMin: 8, avgClarity: 90 });
         expect(s.driverDisplay).toBe('Speaking Pace — Fast');
         expect(s.why).toBe('Your clear delivery is steady; pace is the main adjustment.');
+    });
+});
+
+describe('PO 2026-12-23: Clear delivery never drives a recommendation', () => {
+    it.each([20, 99])('a Clear delivery value alone (%s%%) yields no recommendation', (avgClarity) => {
+        const next = getTryThisNext({ avgWpm: null, avgPausesPerMin: null, avgFillerWordsPerMin: null, avgClarity } as never);
+        expect(next.driver).toBeNull();
+    });
+
+    it('a low Clear delivery with on-target pace, fillers and pauses yields no clarity driver', () => {
+        const next = getTryThisNext({ avgWpm: 140, avgPausesPerMin: 4, avgFillerWordsPerMin: 0.2, avgClarity: 20 } as never);
+        expect(next.driver).not.toBe('clear delivery');
+    });
+
+    it('control: a measured pace problem still drives the recommendation, whatever Clear delivery is', () => {
+        expect(getTryThisNext({ avgWpm: 200, avgPausesPerMin: 4, avgFillerWordsPerMin: 0.2, avgClarity: 20 } as never).driver).toBe('pace');
     });
 });

@@ -17,6 +17,15 @@ let generation = 0;
  */
 const AVAILABILITY_ANSWERS = new Set(['ready', 'download-required', 'init-failed', 'error']);
 let lastAvailabilityAnswer: string | null = null;
+/**
+ * #11 (PO, Dec 23) — WHERE A `loading` MODEL COMES FROM. `loading` covers a load from this device's cache, a mic
+ * activation and a real download alike, and the mic card labelled all three "Downloading". Only the publisher knows which:
+ * `download` when the availability probe found the model missing before this load, otherwise unknown (`null`). A
+ * presentation may say "Downloading" only for `download`; anything else is "Preparing". Cleared by every non-`loading`
+ * publication, so it never outlives the load it describes.
+ */
+export type PageModelLoadSource = 'download';
+let loadSource: PageModelLoadSource | null = null;
 
 /** The page's current model status (null before anything was published). */
 export const pageModelStatus = (): string | null => status;
@@ -24,12 +33,16 @@ export const pageModelStatus = (): string | null => status;
 /** The last published status that answered Private availability (null before any did). */
 export const lastPageModelAvailabilityAnswer = (): string | null => lastAvailabilityAnswer;
 
+/** Where the current `loading` model comes from: `download` only for a real download, otherwise null (see above). */
+export const pageModelLoadSource = (): PageModelLoadSource | null => loadSource;
+
 /** Increments on every publication, by any writer: a snapshot of it tells whether anything was published since. */
 export const pageModelStatusGeneration = (): number => generation;
 
 /** Record the page's model status and project it to the `data-model-status` signal. */
-export function publishPageModelStatus(next: string): void {
+export function publishPageModelStatus(next: string, source: PageModelLoadSource | null = null): void {
     status = next;
+    loadSource = next === 'loading' ? source : null;
     generation += 1;
     if (AVAILABILITY_ANSWERS.has(next)) lastAvailabilityAnswer = next;
     if (typeof document !== 'undefined') document.documentElement.setAttribute('data-model-status', next);
@@ -40,4 +53,5 @@ export function resetPageModelStatusForTests(): void {
     status = null;
     generation = 0;
     lastAvailabilityAnswer = null;
+    loadSource = null;
 }

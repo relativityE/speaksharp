@@ -133,7 +133,9 @@ describe('wiring — write() publishes only the guard\'s outputs, and every suit
         const openMic = readFileSync(resolve(ROOT, 'tests/live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
         expect(openMic).toMatch(/new RwtReceipt\(SUITE\);\s+receipt\.forbid\(SERVICE_ROLE\);/);
         expect(openMic).toMatch(/createdEmail = newDisposableEmail\('open-mic'\);\s+receipt\.forbid\(createdEmail\);/);
-        expect(openMic).toContain('receipt.forbid(shownWell, shownNext);');
+        // The strength, and the AI's words when they title the action (an app title is the product's own fixed copy).
+        expect(openMic).toContain("receipt.forbid(shownWell, shownNextState.kind === 'saved_action' && shownNextState.source === 'ai' ? shownNextState.title : '');");
+        expect(openMic).toContain('if (modelNext) receipt.forbid(modelNext);');
         expect(openMic).toContain('receipt.forbid(savedWell, savedNext);');
         const focus = readFileSync(resolve(ROOT, 'tests/live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
         expect(focus).toMatch(/new RwtReceipt\(suite\);\s+receipt\.forbid\(SERVICE_ROLE, topic, \.\.\.points\);/);

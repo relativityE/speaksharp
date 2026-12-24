@@ -17,15 +17,16 @@ const MIN = ANALYTICS_THRESHOLDS.TARGET_WPM_MIN;
 const MAX = ANALYTICS_THRESHOLDS.TARGET_WPM_MAX;
 
 /** The sentence and chip for a driver, or null when the window can't support a true statement. */
-export function ruleStatement({ driver, wpm, fillersPerSession, fillersPerMin, clarity, pausesPerMin }: RuleSignals):
+export function ruleStatement({ driver, wpm, fillersPerSession, fillersPerMin, pausesPerMin }: RuleSignals):
     { sentence: string; metric: string | null } | null {
     switch (driver) {
         case null:
             // `getTryThisNext` returns driver null BOTH when every signal is on target AND when none was measurable
-            // (CLI PM 6048239789). The sentence names pace, fillers and clarity, so it is said only when all three were
-            // measured in the window; otherwise there is no true statement and the card is withheld.
-            if (wpm === null || fillersPerSession === null || clarity === null) return null;
-            return { sentence: 'Pace, fillers and clarity are all on target.', metric: null };
+            // (CLI PM 6048239789). The sentence names pace and fillers, so it is said only when both were measured in the
+            // window; otherwise there is no true statement and the card is withheld. PO 2026-12-23: Clear delivery is not a
+            // recommendation signal, so it is neither named nor required here.
+            if (wpm === null || fillersPerSession === null) return null;
+            return { sentence: 'Pace and fillers are on target.', metric: null };
         case 'pace': {
             if (wpm === null) return null;
             const n = Math.round(wpm);
@@ -37,8 +38,6 @@ export function ruleStatement({ driver, wpm, fillersPerSession, fillersPerMin, c
             // PO 2026-10-09: the count the user relates to, then the per-minute rate the focus was chosen on.
             return fillersPerSession === null || fillersPerMin === null ? null
                 : { sentence: `You averaged ${fillersPerSession.toFixed(1)} filler words per session, ${fillerRatePhrase(fillersPerMin)}.`, metric: 'fillers' };
-        case 'clear delivery':
-            return clarity === null ? null : { sentence: `Your clear delivery averaged ${Math.round(clarity)}%.`, metric: 'clear delivery' };
         case 'pause rhythm':
             return pausesPerMin === null ? null : { sentence: `You averaged ${pausesPerMin.toFixed(1)} pauses a minute.`, metric: 'pauses' };
         default:

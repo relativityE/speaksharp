@@ -65,7 +65,7 @@ describe('R9 #2173: a Gemini failure answered from Claude on the same request', 
     it('the Claude answer renders for the take that asked, from ONE request, and its receipt records the move', async () => {
         invoke.mockResolvedValueOnce(answered(diagnostics(MOVED)));
         render(card('take-a'));
-        expect(await screen.findByText(CLAUDE_PAIR.what_to_try_next)).toBeInTheDocument();
+        expect(await screen.findByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
         expect(screen.getByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
         expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-lifecycle', 'complete');
         expect(screen.getByTestId('ai-suggestions-card')).toHaveAttribute('data-retry-scheduled', 'false');
@@ -82,12 +82,12 @@ describe('R9 #2173: a Gemini failure answered from Claude on the same request', 
     it('reopening that take shows the same saved answer as a replay: no move, nothing credited as a fallback', async () => {
         invoke.mockResolvedValueOnce(answered(diagnostics(MOVED)));
         const first = render(card('take-a'));
-        expect(await screen.findByText(CLAUDE_PAIR.what_to_try_next)).toBeInTheDocument();
+        expect(await screen.findByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
         first.unmount();
         events.length = 0;
         invoke.mockResolvedValueOnce(answered(diagnostics({ source: 'cache', provider_attempts: 0, provider_status: null })));
         render(card('take-a'));
-        expect(await screen.findByText(CLAUDE_PAIR.what_to_try_next)).toBeInTheDocument();
+        expect(await screen.findByText(CLAUDE_PAIR.what_worked)).toBeInTheDocument();
         expect((invoke.mock.calls[1][1] as { body: { sessionId: string } }).body.sessionId).toBe('take-a');
         const [terminal] = terminalDiagnostics();
         expect(terminal).toMatchObject({ outcome: 'success', source: 'cache', provider: 'anthropic_claude', observed_model: SONNET });

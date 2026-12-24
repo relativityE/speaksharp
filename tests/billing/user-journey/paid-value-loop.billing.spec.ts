@@ -6,6 +6,7 @@ import localStackTarget from './sandbox-target.local.json' with { type: 'json' }
 import { requireFact, assertSandboxConfiguration, assertTestPrice, assertInvoice, isCorrelatedDelivery,
   safeFailureReason, localStackStatus, testClockCreateFields, type BillingEvent, hostedFieldUnavailable, hostedEmailDecision, checkoutSessionFromUrl, assertCheckoutIdentity, type HostedField } from './contract';
 import { runnerPreflight } from './runnerPreflight.mjs';
+import { readShownNext, type ShownNext } from '../../live/helpers/rwtShownNext';
 import { paidValueLoopReceipt, assertSavedTake, assertEligibleEvaluation, savedCoaching, coachingShownAsSaved,
   assertRecommendation, comparisonExpectation, assertComparisonShown } from './paidValueLoop';
 import { PROGRESS_FORMULA, LEGACY_PHRASE, type PanelObservation, type ServerAttempt, type ServerEvidence }
@@ -53,19 +54,10 @@ const id = (value: unknown): string => typeof value === 'string' ? value
 /** Progress eligibility needs at least 30 s and 75 words; the fixture is 65.8 s of unique speech, so 45 s never wraps. */
 const ELIGIBLE_TAKE_MS = 45_000;
 const UUID = /^[0-9a-f-]{36}$/i;
-/**
- * #2187 (Sam's call on review P2): what a saved review shows — "What went well" and ONE next step, the AI's own or the take's
- * saved action in its place (with the take it is bound to). Waits for the next step first.
- */
-async function shownCoaching(review: Locator): Promise<{ well: string | null; next: string | null; nextActionSession: string | null }> {
-  const ai = review.getByTestId('review-try-next');
-  const action = review.getByTestId('review-next-action');
-  await expect(ai.or(action).first()).toBeVisible({ timeout: 60_000 });
-  return {
-    well: await review.getByTestId('review-what-went-well').textContent(),
-    next: (await ai.count()) > 0 ? await ai.textContent() : null,
-    nextActionSession: (await action.count()) > 0 ? await action.getAttribute('data-next-action-session') : null,
-  };
+/** What a saved review shows: "What went well" and its ONE next step. Waits for the next step first. */
+async function shownCoaching(review: Locator): Promise<{ well: string | null; next: ShownNext }> {
+  await expect(review.getByTestId('review-next-action').or(review.getByTestId('review-no-measured-step')).first()).toBeVisible({ timeout: 60_000 });
+  return { well: await review.getByTestId('review-what-went-well').textContent(), next: await readShownNext(review) };
 }
 
 class PaidValueLoop {
@@ -343,15 +335,15 @@ class PaidValueLoop {
     this.stage = 'coaching';
     // Coaching is requested automatically after the save; the stored pair is the authority for what must render.
     const stored = await this.poll(async () => {
-      const read = await this.admin.from('sessions').select('ai_suggestions').eq('id', this.firstTake).eq('user_id', this.uid).maybeSingle();
+      const read = await this.admin.from('sessions').select('ai_suggestions,next_action_signal').eq('id', this.firstTake).eq('user_id', this.uid).maybeSingle();
       requireFact(!read.error, 'coaching_read_failed');
-      return read.data?.ai_suggestions ?? null;
-    }, raw => raw !== null, 'coaching_not_saved', 180_000);
-    const saved = savedCoaching(stored);
+      return read.data?.ai_suggestions ? read.data : null;
+    }, row => row !== null, 'coaching_not_saved', 180_000);
+    const saved = savedCoaching(stored?.ai_suggestions);
     this.steps.add('coaching_saved');
     await this.page.goto(`${this.targets.app}/analytics/${this.firstTake}`);
     const review = this.page.getByTestId('saved-review');
-    requireFact(coachingShownAsSaved(saved, await shownCoaching(review), this.firstTake), 'coaching_rendered_differs');
+    requireFact(coachingShownAsSaved(saved, await shownCoaching(review), this.firstTake, stored), 'coaching_rendered_differs');
     this.steps.add('coaching_rendered');
 
     this.stage = 'recommendation';
@@ -454,10 +446,10 @@ class PaidValueLoop {
       await other.goto(`${this.targets.app}/account`);
       await expect(other.getByTestId('membership-status')).toContainText('Pro · Active');
       assertComparisonShown(expected, await this.observeComparison(other));
-      const stored = await this.admin.from('sessions').select('ai_suggestions').eq('id', this.firstTake).maybeSingle();
+      const stored = await this.admin.from('sessions').select('ai_suggestions,next_action_signal').eq('id', this.firstTake).maybeSingle();
       requireFact(!stored.error, 'coaching_read_failed');
       const review = other.getByTestId('saved-review');
-      requireFact(coachingShownAsSaved(savedCoaching(stored.data?.ai_suggestions), await shownCoaching(review), this.firstTake),
+      requireFact(coachingShownAsSaved(savedCoaching(stored.data?.ai_suggestions), await shownCoaching(review), this.firstTake, stored.data),
         'readback_coaching_differs');
       await other.goto(`${this.targets.app}/analytics/${this.repeatTake}`);
       await expect(other.getByTestId('session-detail-transcript')).toBeVisible({ timeout: 60_000 });

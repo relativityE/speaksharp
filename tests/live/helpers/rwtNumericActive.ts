@@ -59,7 +59,7 @@ export const NUMERIC_CONSUMER_PATHS: readonly string[] = Object.freeze(harness.C
  * blob 52eec0141fa42e046a88f05d46af1bc3e5d21afd at c921a3506da0008feb523f7059e775bf774944f8 (also served at bc634c5e); the other
  * three are byte-identical to the historical set there.
  */
-export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; sha256: readonly string[] }> = Object.freeze([
+export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; sha256: readonly string[]; fillers?: 'counted' }> = Object.freeze([
     Object.freeze({ id: 'historical-5a7bf6a1', sealedAt: harness.SOURCE_SHA, sha256: Object.freeze(harness.CONSUMERS.map((c) => c.snapshotSha256)) }),
     Object.freeze({
         id: 'registered-repeat-c921a350', sealedAt: 'c921a3506da0008feb523f7059e775bf774944f8', sha256: Object.freeze([
@@ -79,7 +79,31 @@ export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; 
             '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
         ]),
     }),
+    // #38 (PO 2026-12-23): the loader re-measures a filler repeat from both takes' saved maps (um, uh, ah, you know) and the panel
+    // names that measurement. `fillers: 'counted'` makes the expected filler values the ones recomputed below, never the server's.
+    Object.freeze({
+        id: 'counted-fillers-38', sealedAt: 'the change that introduced the counted-filler repeat', fillers: 'counted' as const, sha256: Object.freeze([
+            'f562c249f25daaf52fc1cc5aec2b740b985a8b4200298cbc906b5053db8ceaad',
+            '187327def86e9200ed8ebf1c312aac77400b89de5f0ce33c8b8d3bf3763398e3',
+            '81cec1d68127f5b40f3d1127c5b8ac349c7a4985bb215f9176d8505ee9ef1100',
+            '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
+        ]),
+    }),
 ]);
+
+/** What the panel calls the counted measurement; the page's own copy is pinned to this in the unit test. */
+export const COUNTED_REPEAT_LABEL = 'Fillers counted now (um, uh, ah, you know)';
+const SAVED_FILLER_KEYS: readonly string[] = Object.freeze(['um', 'uh', 'ah', 'like', 'you_know', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
+const COUNTED_KEYS: readonly string[] = Object.freeze(['um', 'uh', 'ah', 'you_know']);
+
+/** One take's counted fillers as a percent of its words, from the saved map alone. Null when the map is malformed or names none. */
+export function countedPercent(fillerCounts: unknown, words: unknown): number | null {
+    if (!fillerCounts || typeof fillerCounts !== 'object' || Array.isArray(fillerCounts)) return null;
+    const entries = Object.entries(fillerCounts as Row);
+    if (entries.some(([key, n]) => !SAVED_FILLER_KEYS.includes(key) || !Number.isInteger(n) || (n as number) < 0)) return null;
+    const total = entries.reduce((sum, [key, n]) => sum + (COUNTED_KEYS.includes(key) ? n as number : 0), 0);
+    return total > 0 && Number.isInteger(words) && (words as number) > 0 ? (total / (words as number)) * 100 : null;
+}
 
 export type ReadBlob = (sha: string, file: string) => Buffer;
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -175,7 +199,7 @@ export async function readPersistedNumeric(args: NumericActiveArgs): Promise<Exp
  */
 export async function readExpectedActive(args: NumericActiveArgs, options: { readBlob?: ReadBlob } = {}): Promise<Expected> {
     const c = args?.caseConfig;
-    preflightActive(c, options);
+    const { set } = preflightActive(c, options);
     if (!PRODUCTS.includes(args.product as string)) notRun('G03 active numeric check needs the journey product');
     if (typeof args.expectedAttemptId !== 'string' || !args.expectedAttemptId) notRun('G03 active numeric check needs the attempt bound to this repeat');
     const { sourceSessionId, repeatSessionId } = args;
@@ -189,7 +213,34 @@ export async function readExpectedActive(args: NumericActiveArgs, options: { rea
         if (row.id !== id || row.user_id !== c.account.id) return answer('FAIL', 'saved-session-owner-mismatch');
         if (row.product !== args.product) return answer('FAIL', 'saved-session-product-mismatch');
     }
-    return readPersistedNumeric(args);
+    const expected = await readPersistedNumeric(args);
+    const counted = NUMERIC_SOURCE_SETS.find((s) => s.id === set)?.fillers === 'counted';
+    if (expected.result || !counted || expected.value.metric !== 'filler_rate' || expected.value.status !== 'available') return expected;
+    // Both takes are re-measured from their own saved rows, never from the page; either side uncountable means the panel shows no values.
+    const percents: Array<number | null> = [];
+    for (const id of [sourceSessionId, repeatSessionId]) {
+        const take = await db.from('sessions').select('id,user_id,filler_counts').eq('id', id).maybeSingle();
+        const evaluation = await db.from('session_progress_evaluations').select(harness.SELECT.evaluation).eq('session_id', id)
+            .eq('formula_version', pure.PROGRESS_FORMULA_VERSION).maybeSingle();
+        if (take?.error || !take || evaluation?.error || !evaluation) notRun('G03 counted filler evidence unavailable');
+        const row = take.data as Row | null, words = evaluation.data as Row | null;
+        if (row?.id !== id || row.user_id !== c.account.id || words?.session_id !== id || words.user_id !== c.account.id) return answer('FAIL', 'counted-filler-identity-mismatch');
+        percents.push(countedPercent(row.filler_counts, words.word_count));
+    }
+    const [before, after] = percents;
+    if (before === null || after === null) return { value: { status: 'unavailable' } };
+    return { value: { ...expected.value, before, after, measurement: 'counted_fillers' } };
+}
+
+/**
+ * The counted measurement's page text, restated under the harness's own metric label so the verdict stays the harness's `verify`.
+ * Any other label, the old "Filler rate" included, can never match.
+ */
+function countedObservation(observation: unknown): unknown {
+    const o = observation as { text?: unknown } | null;
+    if (!o || typeof o.text !== 'string') return observation;
+    const text = o.text.trim(), label = `${COUNTED_REPEAT_LABEL}:`;
+    return { ...o, text: text.startsWith(label) ? `${pure.TARGET_METRIC_LABELS.filler_rate}:${text.slice(label.length)}` : 'unexpected measurement label' };
 }
 
 /** The active check end to end: the expected values, then the panel the journey opened (a mirror of the harness observation). */
@@ -200,5 +251,5 @@ export async function observeActive(args: NumericActiveArgs, options: { readBlob
     try { await page.waitForFunction((route) => location.pathname === route && !!document.querySelector('[data-testid="progress-panel"] [data-testid="progress-direction"]') && !document.querySelector('[data-testid="progress-panel"] [data-testid="progress-loading"]'), '/progress/' + sourceSessionId, { timeout: 45000 }); } catch { return answer('NOT RUN', 'numeric-panel-not-settled'); }
     let observation: unknown;
     try { observation = await page.evaluate((route) => { const panel = document.querySelector('[data-testid="progress-panel"]'), nodes = panel ? Array.from(panel.querySelectorAll('[data-testid="progress-attempt-values"]')) : [], node = nodes[0], style = node ? getComputedStyle(node) : null; return { readable: true, pathMatches: location.pathname === route, settled: !!panel?.querySelector('[data-testid="progress-direction"]') && !panel?.querySelector('[data-testid="progress-loading"]'), count: nodes.length, visible: !!node && style?.visibility !== 'hidden' && style?.display !== 'none' && node.getClientRects().length > 0, text: node?.textContent ?? null }; }, '/progress/' + sourceSessionId); } catch { return answer('NOT RUN', 'numeric-ui-observation-unavailable'); }
-    return harness.verify(expected, observation);
+    return harness.verify(expected, (expected as { value: Record<string, unknown> }).value.measurement === 'counted_fillers' ? countedObservation(observation) : observation);
 }

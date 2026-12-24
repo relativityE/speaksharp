@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readBoundFocusReviewPairInPage } from '../live/helpers/rwtCoachingCollector';
+import { boundFocusReviewPair, readBoundFocusReviewPairInPage } from '../live/helpers/rwtCoachingCollector';
 
 const a = '00000000-0000-4000-8000-000000000001';
 const b = '00000000-0000-4000-8000-000000000002';
 const c = '00000000-0000-4000-8000-000000000003';
+const TITLE = 'Cover point 2 next run.', MEASURE = 'This take: 3 of 4 points detected.';
+const block = (id: string, title = TITLE) => `<div data-testid="review-next-action" data-next-action-session="${id}" data-next-action-kind="focus_coverage" data-next-action-source="app"><h4>Try this next run</h4>
+        <p data-testid="review-next-action-title">${title}</p><p data-testid="review-next-action-measure">${MEASURE}</p></div>`;
+const stepOf = (id: string) => ({ kind: 'saved_action', sessionId: id, actionKind: 'focus_coverage', source: 'app', title: TITLE, measure: MEASURE });
 const card = (id: string, phrase: string, attrs = '') =>
     `<section data-testid="saved-review" data-session-id="${id}" data-review-state="review" data-product="focus_points" ${attrs}>
         <div data-testid="saved-review-pair"><p data-testid="review-what-went-well">${phrase}</p>
-        <p data-testid="review-try-next">Next: ${phrase}</p></div></section>`;
+        ${block(id)}</div></section>`;
 function mount(path: string, html: string) {
     window.location.pathname = path;
     document.body.innerHTML = html;
@@ -21,21 +25,27 @@ function mount(path: string, html: string) {
 }
 afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); window.location.pathname = '/'; });
 
-/** #2187: the take's saved action in place of the AI's step (`aiStep` adds the AI's step beside it, a contradiction). */
+/** The take's one saved action (`aiStep` adds the AI's own step beside it, a contradiction). */
 const actionCard = (id: string, phrase: string, actionFor: string, o: { aiStep?: boolean; title?: string; two?: boolean } = {}) => {
-    const block = `<div data-testid="review-next-action" data-next-action-session="${actionFor}"><h4>Try this next run</h4>
-        <p data-testid="review-next-action-title">${o.title ?? 'Cover point 2 next run.'}</p></div>`;
+    const action = block(actionFor, o.title);
     return `<section data-testid="saved-review" data-session-id="${id}" data-review-state="review" data-product="focus_points">
-        <div data-testid="saved-review-pair">${block}${o.two ? block : ''}<p data-testid="review-what-went-well">${phrase}</p>
+        <div data-testid="saved-review-pair">${action}${o.two ? action : ''}<p data-testid="review-what-went-well">${phrase}</p>
         ${o.aiStep ? `<p data-testid="review-try-next">Next: ${phrase}</p>` : ''}</div></section>`;
 };
 
-describe('#2187: the take\'s saved action stands in place of the AI\'s step', () => {
+describe('PO 2026-12-23 (#40): one next step, bound to the take', () => {
     it('reads What went well and the take its saved action is bound to, never the AI\'s step', () => {
         mount('/progress/' + b, actionCard(b, 'B', b));
-        expect(readBoundFocusReviewPairInPage(b)).toEqual({
-            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_action_session_id: b,
+        expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toEqual({
+            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_step: stepOf(b),
         });
+    });
+    it('a take with no measured action reads its exact sentence, and the AI step by itself is refused', () => {
+        const plain = (inner: string) => actionCard(b, 'B', b).replace(block(b), inner);
+        mount('/progress/' + b, plain('<p data-testid="review-no-measured-step">No measured next step for this take.</p>'));
+        expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toMatchObject({ what_worked: 'B', next_step: { kind: 'no_measured_step' } });
+        mount('/progress/' + b, plain('<p data-testid="review-try-next">Next: B</p>'));
+        expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toBeNull();
     });
     it.each([
         ['another take\'s action', actionCard(b, 'B', a)],
@@ -44,15 +54,15 @@ describe('#2187: the take\'s saved action stands in place of the AI\'s step', ()
         ['an action with no step', actionCard(b, 'B', b, { title: '' })],
     ])('refuses %s', (_name, html) => {
         mount('/progress/' + b, html);
-        expect(readBoundFocusReviewPairInPage(b)).toBeNull();
+        expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toBeNull();
     });
 });
 
 describe('J3.b: read only the repeat’s own canonical saved review', () => {
     it('reads B on its canonical route even with A and C present', () => {
         mount('/progress/' + b, card(a, 'A') + card(b, 'B') + card(c, 'C'));
-        expect(readBoundFocusReviewPairInPage(b)).toEqual({
-            version: 'gemini_coaching_focus_v1', what_worked: 'B', what_to_try_next: 'Next: B',
+        expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toEqual({
+            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_step: stepOf(b),
         });
     });
     it.each([
@@ -65,6 +75,6 @@ describe('J3.b: read only the repeat’s own canonical saved review', () => {
         ['loading B', '/progress/' + b, card(b, 'B').replace('data-review-state="review"', 'data-review-state="loading"')],
     ])('refuses %s', (_name, path, html) => {
         mount(path, html);
-        expect(readBoundFocusReviewPairInPage(b)).toBeNull();
+        expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toBeNull();
     });
 });

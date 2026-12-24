@@ -75,18 +75,21 @@ export function useGoals() {
 
     // 2. Mutation for updating goals
     const mutation = useMutation({
-        mutationFn: async ({ newGoals, ownerId, key }: { newGoals: UserGoals; ownerId: string | undefined; key: string }): Promise<GoalSaveResult> => {
-            storeGoals(key, newGoals, Boolean(ownerId));
+        mutationFn: async ({ newGoals, ownerId, key }: { newGoals: Partial<UserGoals>; ownerId: string | undefined; key: string }): Promise<GoalSaveResult> => {
+            // PO 2026-12-23: a partial edit (the weekly target) is merged locally but only the edited fields are sent
+            // remotely, so an unknown stored legacy value (clarity_goal) is never overwritten by a local default.
+            const merged: UserGoals = { ...readStoredGoals(key).goals, ...newGoals };
+            storeGoals(key, merged, Boolean(ownerId));
 
             if (ownerId) {
                 try {
                     return { goals: await goalsService.upsert(ownerId, newGoals), status: 'synced', syncError: false };
                 } catch (err) {
                     logger.info({ err }, '[useGoals] Remote goal sync failed; keeping local goals');
-                    return { goals: newGoals, status: 'local-only', syncError: true };
+                    return { goals: merged, status: 'local-only', syncError: true };
                 }
             }
-            return { goals: newGoals, status: 'local-only', syncError: false };
+            return { goals: merged, status: 'local-only', syncError: false };
         },
         onSuccess: (settled, variables) => {
             const ownerId = variables.ownerId;
@@ -104,7 +107,7 @@ export function useGoals() {
         }
     });
 
-    const setGoals = useCallback(async (newGoals: UserGoals) => {
+    const setGoals = useCallback(async (newGoals: Partial<UserGoals>) => {
         await queryClient.cancelQueries({ queryKey: ['userGoals', userId], exact: true });
         const settled = await mutation.mutateAsync({ newGoals, ownerId: userId, key: storageKey });
         return settled;

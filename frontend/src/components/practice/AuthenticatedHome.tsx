@@ -30,10 +30,9 @@
  * - **H-5 yellow budget.** Yellow means "act", so it is one fill per view plus the logo. The two card CTAs
  *   count as one use because the cards are peers; the resume CTA is the other.
  *
- * WHAT SLOT B SAYS. First choice is the spec's: **the fix, verbatim from that session's review**, so the
- * lesson is recognisable rather than restated. `getRecentReviewable` reads the review `get-ai-suggestions`
- * already cached on the session row and `readLastSessionFix` reduces it to that one sentence — a read, not
- * new persistence, and #1306's client-persistence rule is untouched (see `lastSessionFix.ts`).
+ * WHAT SLOT B SAYS. First choice is the spec's: **the action that session's review shows**, so the lesson is
+ * recognisable rather than restated. Since PO 2026-12-23 (#40) that is the take's one saved, measurable action,
+ * resolved by the review's own reader; the AI's unverified tip is never quoted here either.
  *
  * When there is no contract-valid review to quote — it failed, is still being made, or the row is a partial
  * write — the band still renders, on the run's own earned facts, with the same enabled CTA. That is the

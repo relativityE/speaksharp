@@ -1,5 +1,10 @@
 import { render, screen, fireEvent } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { MicCard } from '../MicCard';
 
 // #1222 slot A — mic card: start control, Private-only (input-device picker not an engine selector), error in place.
@@ -98,7 +103,7 @@ describe('MicCard (#1222 slot A)', () => {
 
     it('downloading: shows "Downloading… N%" and greys/disables the mic until ready', () => {
         // The store's real shape: an integer percent (#1491 6238566653), never a raw fraction.
-        render(<MicCard onStart={vi.fn()} privateModelStatus="loading" modelLoadingProgress={42} />);
+        render(<MicCard onStart={vi.fn()} privateModelStatus="loading" modelLoadSource="download" modelLoadingProgress={42} />);
         expect(screen.getByTestId('mic-progress')).toHaveTextContent('42%');
         expect(screen.getByTestId('mic-status')).toHaveTextContent(/Downloading private transcription… 42%/i);
         expect(screen.getByTestId('mic-start')).toBeDisabled();

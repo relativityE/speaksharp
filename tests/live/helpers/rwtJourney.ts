@@ -73,7 +73,7 @@ export { humanWorksheet, receiptAcceptance, type ReceiptRow, type Verdict };
 export { COACHING_FAILURE_REASONS, coachingFailureReason } from './coachingExternal';
 import { characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
 import { coachingFallbackRow } from './rwtCoachingFallback';
-import { readShownNext, savedActionShownFor, shownAiStep, shownNextAgrees } from './rwtShownNext';
+import { expectedFocusNext, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * #1258 (Codex r4188372882 / r4188372897) — read a failed coaching response's closed reason as a PROMISE the spec
@@ -2319,7 +2319,13 @@ export function nextStartRows(receipt: RwtReceipt, next: Awaited<ReturnType<type
 }
 
 /** The saved coaching response (`sessions.ai_suggestions`), held in memory only. */
-export interface SavedCoaching { well: string; next: string }
+export interface SavedCoaching {
+    well: string;
+    /** The AI's saved tip, kept as evidence; shown only when it verifiably names the take's own saved target. */
+    next: string;
+    /** The one next step the take's saved row gives; every review of this take must show exactly it. */
+    nextStep: ExpectedNext;
+}
 export interface CoachingShown {
     /**
      * Each saved phrase is the text inside the saved review block, word for word (G20). #2187: `next` is also true when the
@@ -2367,7 +2373,7 @@ async function coachingShownOnPage(page: Page, saved: SavedCoaching, sessionId: 
     const competing = (await page.getByTestId('progress-accept').count()) + (await page.getByTestId('progress-practice-next').count());
     return {
         well: same(await text('review-what-went-well'), saved.well),
-        next: shownNextAgrees(await readShownNext(block), sessionId, saved.next, normalisePhraseText),
+        next: shownNextAgrees(await readShownNext(block), sessionId, saved.next, saved.nextStep),
         first,
         evidenceShown: /From this session/i.test(evidence),
         evidenceMatches: evidencePattern ? evidencePattern.test(evidence) : evidence !== '',
@@ -2833,7 +2839,7 @@ export function modelIdentityRow(receipt: RwtReceipt, run: RunTarget, identity: 
  */
 /** #1258 R3b: one coaching phrase by its test id, inside the card, bounded; '' when it is not there. */
 export const COACHING_PHRASE_READ_MS = 5_000;
-export async function readCoachingPhrase(card: Locator, testId: 'review-what-went-well' | 'review-try-next'): Promise<string> {
+export async function readCoachingPhrase(card: Locator, testId: CoachingPhraseId): Promise<string> {
     const node = card.getByTestId(testId).first();
     if ((await node.count().catch(() => 0)) === 0) return '';
     return (await node.innerText({ timeout: COACHING_PHRASE_READ_MS }).catch(() => '')).trim();
@@ -2846,8 +2852,10 @@ export async function readCoachingPhrase(card: Locator, testId: 'review-what-wen
  * `readCoachingPhrase`, an error is never collapsed into '' — so it can never be taken for a confirmed absence. The text
  * itself is not returned (nothing visible is written to a receipt).
  */
+/** Where coaching words can show: the strength, a free-standing AI step (never correct), or the label on an AI-worded action. */
+export type CoachingPhraseId = 'review-what-went-well' | 'review-try-next' | 'review-next-action-source';
 export type PhraseObservation = 'absent' | 'present' | 'unreadable';
-export async function observeCoachingPhrase(card: Locator, testId: 'review-what-went-well' | 'review-try-next'): Promise<PhraseObservation> {
+export async function observeCoachingPhrase(card: Locator, testId: CoachingPhraseId): Promise<PhraseObservation> {
     const nodes = card.getByTestId(testId);
     const count = await Promise.race([
         nodes.count(),
@@ -2858,10 +2866,15 @@ export async function observeCoachingPhrase(card: Locator, testId: 'review-what-
     return nodes.first().innerText({ timeout: COACHING_PHRASE_READ_MS }).then(() => 'present' as const).catch(() => 'unreadable' as const);
 }
 
-/** Confirmed VISIBLE absence of both phrases: true only when both are proved absent; false if either is shown; else unknown. */
-export function visibleCoachingAbsence(well: PhraseObservation, next: PhraseObservation): boolean | null {
-    if (well === 'present' || next === 'present') return false;
-    return well === 'absent' && next === 'absent' ? true : null;
+/** Confirmed VISIBLE absence of every coaching phrase: true only when all are proved absent; false if any is shown; else unknown. */
+export function visibleCoachingAbsence(...phrases: [PhraseObservation, ...PhraseObservation[]]): boolean | null {
+    if (phrases.includes('present')) return false;
+    return phrases.every((phrase) => phrase === 'absent') ? true : null;
+}
+/** Every place coaching words can show on this card, read once. */
+export async function coachingWordsAbsent(card: Locator): Promise<boolean | null> {
+    return visibleCoachingAbsence(await observeCoachingPhrase(card, 'review-what-went-well'), await observeCoachingPhrase(card, 'review-try-next'),
+        await observeCoachingPhrase(card, 'review-next-action-source'));
 }
 
 /**
@@ -2933,6 +2946,8 @@ export async function focusCoachingRows(
         generations?: CoachingGenerationTap;
         /** #1258 R4: the set's labels and the rail's final statuses, so the advice can be checked against an open point. */
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
+        /** The take's saved per-point results in set order, read from its own rows; null when unread. */
+        savedVerdicts?: () => Promise<readonly (string | null)[] | null>;
         /**
          * J3.b (PO 2026-11-29): a fixture with a versioned coaching rubric is judged by the bot, not a named human. The pair
          * is handed over in memory and the judged rows are written after the timing-sensitive steps.
@@ -2960,14 +2975,11 @@ export async function focusCoachingRows(
     // #1258 R3b (run 38308997906 hung 24 min here): read each phrase from the review pair's own test id, bounded. The old
     // heading → div → <p> walk waited without limit when its structure did not resolve. A phrase that is absent reads as
     // '' and the row below FAILs; the rendered-vs-saved check is unchanged.
-    const phrase = (testId: 'review-what-went-well' | 'review-try-next') => readCoachingPhrase(card, testId);
-    const well = await phrase('review-what-went-well');
-    // #2187 (Sam's call on review P2): the next step shown is the AI's own, or this take's saved action in its place, never
-    // both. The coaching has rendered when "What went well" and exactly one of them are shown.
+    const well = await readCoachingPhrase(card, 'review-what-went-well');
+    // PO 2026-12-23 (#40): the coaching has rendered when "What went well" and ONE next step are shown: this take's own saved
+    // action, or the "no measured next step" sentence. Whether it is the right one is judged against the saved rows below.
     const shownNext = await readShownNext(card);
-    const actionShown = savedActionShownFor(shownNext, sessionId);
-    const shownStep = shownAiStep(shownNext);
-    const two = terminal && state === 'ready' && well !== '' && (shownStep !== '' || actionShown);
+    const two = terminal && state === 'ready' && well !== '' && nextStepShownFor(shownNext, sessionId);
     // #1258 (PO 2026-10-14, PM 6171519534): a PROVED provider outage that the app handled gracefully is EXTERNAL, never PASS.
     // Codex P1 r4277023741: exactly one completed save on the fresh run-owned account, and it is this take's row.
     const firstSave = two ? null : await firstTakeSavedExactlyOnce(admin, uid, sessionId);
@@ -2980,8 +2992,7 @@ export async function focusCoachingRows(
         graceful: { savedTakeProven, reviewState: state, ...ui, requestBoundToSession: take.unique },
     });
     receipt.row('Focus coaching rendered', parent.verdict,
-        two ? (actionShown ? 'What went well and this take\'s saved next action rendered after Stop without any click'
-            : 'two coaching phrases rendered after Stop without any click') : parent.detail,
+        two ? 'What went well and one next step rendered after Stop without any click' : parent.detail,
         { reviewState: state, httpStatus: take.unique ? take.evidence.httpStatus : request.status, failureReason: take.unique ? take.evidence.reason : request.reason ?? null,
             providerStatus: take.evidence.providerStatus, ...coachingAttemptsEvidence(take.evidence), externalOutcome: parent.external, savedTakeProven: two ? null : savedTakeProven,
             accountCompletedSessions: firstSave?.accountCompletedSessions ?? null, thisTakeCompleted: firstSave?.thisTakeCompleted ?? null,
@@ -3020,7 +3031,7 @@ export async function focusCoachingRows(
                 if (savedErr) return { ok: false as const };
                 return { ok: true as const, raw: (data as { ai_suggestions?: unknown } | null)?.ai_suggestions ?? null };
             }, // Codex P1 r4277621600: a bounded tri-state read of the shared review-pair nodes — unreadable is never absence.
-            visibleCoachingAbsence(await observeCoachingPhrase(card, 'review-what-went-well'), await observeCoachingPhrase(card, 'review-try-next')));
+            await coachingWordsAbsent(card));
             for (const r of rows) receipt.row(r.step, r.verdict, r.detail, r.evidence);
             if (request.coachingJudge) {
                 // No answer exists to judge: the judged row is "not exercised" under its proved EXTERNAL parent.
@@ -3039,9 +3050,10 @@ export async function focusCoachingRows(
     const saved = (row?.ai_suggestions ?? null) as { version?: unknown; what_worked?: unknown; what_to_try_next?: unknown } | null;
     const savedWell = typeof saved?.what_worked === 'string' ? saved.what_worked.trim() : '';
     const savedNext = typeof saved?.what_to_try_next === 'string' ? saved.what_to_try_next.trim() : '';
-    // #2187: the model's own next step. When the take's saved action is shown in its place, the quality rows below still judge
-    // what the model wrote (the saved pair), at full strength; "visible = saved" then proves the step is NOT shown.
-    const next = actionShown ? savedNext : shownStep;
+    // The model's own next step, from the saved pair: it is judged below at full strength whether or not it is on screen.
+    const next = savedNext;
+    // The one next step this take's own saved per-point results give, read here (unread never agrees).
+    const nextStep = expectedFocusNext(await request.savedVerdicts?.().catch(() => null));
     const inTarget = (n: number) => n >= COACHING_PHRASE_TARGET_MIN_WORDS && n <= COACHING_PHRASE_TARGET_WORDS;
     const withinTarget = inTarget(countWords(well)) && inTarget(countWords(next));
     receipt.row('Focus coaching length', 'PASS',
@@ -3096,17 +3108,16 @@ export async function focusCoachingRows(
     receipt.row('Focus coaching provenance', provenance.verdict, provenance.detail,
         { savedVersion: typeof saved?.version === 'string' ? saved.version : null });
     const matches = savedWell !== '' && savedNext !== '' && normalisePhraseText(well) === normalisePhraseText(savedWell)
-        && shownNextAgrees(shownNext, sessionId, savedNext, normalisePhraseText);
+        && shownNextAgrees(shownNext, sessionId, savedNext, nextStep);
     receipt.row('Focus coaching visible = saved', matches ? 'PASS' : 'FAIL',
-        !matches ? 'a visible phrase differs from, or is missing in, the saved response'
-            : actionShown ? 'What went well equals the saved coaching response; this take\'s saved next action is shown in place of the AI\'s own step'
-                : 'both visible phrases equal the saved coaching response');
+        !matches ? 'What went well differs from the saved response, or the next step shown is not the one this take\'s saved results give'
+            : `What went well equals the saved coaching response, and the one next step is ${nextStep === null ? 'the "no measured next step" sentence, as this take saved no measured action' : 'this take\'s own saved action'}`);
     const { data: authority, error: aErr } = await admin.from('ai_suggestion_authority_receipts')
         .select('session_id,provider_request_made').eq('session_id', sessionId).eq('user_id', uid).maybeSingle();
     if (aErr) throw new Error(`coaching receipt query failed (fail closed): ${aErr.code ?? 'unknown'}`);
     receipt.row('Focus coaching server receipt', authority?.provider_request_made ? 'PASS' : 'FAIL',
         authority ? 'the server recorded the provider request for this session' : 'no server receipt for this session');
-    return savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext } : null;
+    return savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext, nextStep } : null;
 }
 
 /**

@@ -113,13 +113,28 @@ describe('#1306 get_analytics_summary — client↔RPC parity on flat filler_cou
     for (const r of seedRows) await insertRow(db, r);
   });
 
-  it('1. overall filler-rate statistics agree between the RPC and calculateOverallStats', async () => {
+  // #38 (PO 2026-12-23): the app's rate counts um, uh, ah and "you know"; the RPC still sums every tracked key. The two
+  // differ by exactly the uncounted words, which is why `useAnalytics` never shows the RPC's average.
+  it('1. filler rate: the client counts only the review words, the RPC every tracked word, and they differ by exactly the rest', async () => {
     const rpc = await summaryFor(db, U);
     const client = calculateOverallStats(seedRows.map(r => clientSession(r)));
-    // 10 fillers over 2.0 min → 5.0/min — one number, two independent implementations.
+    // All 10 fillers over 2.0 min → 5.0/min; without the 4 "like" → 6 over 2.0 min → 3.0/min.
     expect(rpc.overallStats.avgFillerWordsPerMin).toBe('5.0');
-    expect(client.avgFillerWordsPerMin).toBe('5.0');
+    expect(client.avgFillerWordsPerMin).toBe('3.0');
     expect(rpc.overallStats.fillerRateContributorCount).toBe(2);
+  });
+
+  it('1b. with only the review words saved, the RPC and the client still agree', async () => {
+    const counted = await freshDb();
+    const rows = [
+      { duration: 60, total_words: 120, filler_counts: { um: 3, uh: 1 } },
+      { duration: 60, total_words: 120, filler_counts: { ah: 1, you_know: 3 } },
+    ];
+    for (const r of rows) await insertRow(counted, r);
+    const rpc = await summaryFor(counted, U);
+    // 8 fillers over 2.0 min → 4.0/min on both sides.
+    expect(rpc.overallStats.avgFillerWordsPerMin).toBe('4.0');
+    expect(calculateOverallStats(rows.map(r => clientSession(r))).avgFillerWordsPerMin).toBe('4.0');
   });
 
   it('2. top filler words + trend parity (>=2 eligible → a trend), between the RPC and the client', async () => {

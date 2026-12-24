@@ -34,11 +34,11 @@ describe('Phase 5.3 — FillerProcessor (shadow, parity with countFillerWords)',
     const p = new FillerProcessor();
     p.onEvent(fin(text, 0, 0));
     const d = p.getSnapshot().delivery!;
-    // #1231: the shadow snapshot re-tiers to true fillers (um) — 'so'/'like'/'you know'/'basically' are
+    // #1231: the shadow snapshot re-tiers to true fillers (um, and 'you know' per PO 2026-12-23) — 'so'/'like'/'basically' are
     // discourse markers, excluded by default — matching the legacy metrics path so #1052 parity holds.
     const expected = countedFillerTotal(countFillerWords(text))!;
     expect(d.fillerCount).toBe(expected);
-    expect(d.fillerCount).toBe(1); // um only
+    expect(d.fillerCount).toBe(2); // um + you know
     const words = text.split(/\s+/).filter(Boolean).length;
     expect(d.fillerRate).toBeCloseTo((expected / words) * 100, 6);
   });

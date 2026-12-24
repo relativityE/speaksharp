@@ -24,6 +24,10 @@ const phrase = {
   what_worked: 'You opened with a clear point and supported it with a concrete example.',
   what_to_try_next: 'Pause after your headline so listeners can absorb the main idea.',
 };
+/** This fixture's take saved no pace cue, so its one next step is the "no measured next step" sentence. */
+const shownPhrase = () => ({ version: phrase.version, what_worked: phrase.what_worked, next_step: { kind: 'no_measured_step' as const } });
+const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+const fastStep = (sessionId: string) => ({ kind: 'saved_action' as const, sessionId, actionKind: 'pace', source: 'app' as const, title: 'Slow toward 150 words per minute.', measure: 'This take: 172 words per minute.' });
 const attachPromptGenerationReceipt = (value: RwtCoachingTakeEvidence): RwtCoachingTakeEvidence => {
   const requestId = `50000000-0000-4000-8000-${value.sessionId.slice(-12)}`;
   const attemptId = `60000000-0000-4000-8000-${value.sessionId.slice(-12)}`;
@@ -85,7 +89,7 @@ const take = (suffix: string, source: 'fresh' | 'cache' = 'fresh'): RwtCoachingT
       provider_request_made: true, receipt_suggestion_sha256: canonicalSuggestionSha256(phrase), current_suggestion_sha256: canonicalSuggestionSha256(phrase),
       ai_suggestions: { ...phrase }, ...(source === 'cache' ? { cache_read_count: 1 } : { cache_read_count: 0 }),
     },
-    renderedSuggestions: { ...phrase },
+    renderedSuggestions: shownPhrase(),
   });
 };
 /** J1's Practice-again take plays its own pinned Open Mic repeat recording (#2262; the ~0.85x slower copy since PO 2026-12-22). */
@@ -127,6 +131,9 @@ const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_t
   value.authorityReceipt.receipt_suggestion_sha256 = digest;
   value.authorityReceipt.current_suggestion_sha256 = digest;
   value.renderedSuggestions.version = 'gemini_coaching_focus_v1';
+  // Its saved points: the first detected, the second not.
+  value.renderedSuggestions.next_step = { kind: 'saved_action', sessionId: value.sessionId, actionKind: 'focus_coverage', source: 'app',
+    title: 'Cover point 2 next run.', measure: 'This take: 1 of 2 points detected.' };
   return attachPromptGenerationReceipt(value);
 };
 
@@ -188,7 +195,7 @@ describe('RWT restricted synthetic coaching evidence', () => {
       pause_metrics: { silencePercentage: 11, transitionPauses: 2, extendedPauses: 1, longestPause: 2.2 } };
     const digest = (metrics: typeof initial) =>
       recomputeCoachingPromptSha256({ ...captured.savedInputReadback, metrics }, 'aligned');
-    const legacy = { total: { count: 3 }, um: { count: 9 } };
+    const legacy = { total: { count: 3 }, um: { count: 3 } };
     const observed = digest({ ...initial, filler_counts: null, filler_words: legacy });
     expect(observed).toMatch(/^[a-f0-9]{64}$/);
     expect(observed).toBe(digest({ ...initial, filler_counts: { um: 3 }, filler_words: null }));
@@ -200,6 +207,11 @@ describe('RWT restricted synthetic coaching evidence', () => {
     expect(unavailable).toBe(digest({ ...initial, filler_counts: { um: '2' }, filler_words: legacy }));
     expect(unavailable).toBe(digest({ ...initial, filler_counts: null,
       filler_words: { total: { count: 0 }, um: { count: 3 } } }));
+    // Control: a saved total that disagrees with its own per-word counts, in either direction, is no measurement.
+    for (const total of [2, 4]) {
+      expect(unavailable).toBe(digest({ ...initial, filler_counts: null,
+        filler_words: { total: { count: total }, um: { count: 3 } } }));
+    }
     expect(unavailable).toBe(digest({ ...initial, filler_counts: null,
       filler_words: { um: { count: 3 }, uh: { count: '1' } } }));
   });
@@ -214,7 +226,7 @@ describe('RWT restricted synthetic coaching evidence', () => {
       repeatTake: { source: 'cache' },
     });
     expect(artifact.firstTake.authorityReceipt.model).not.toBe(artifact.firstTake.configuredModel);
-    expect(artifact.firstTake.renderedSuggestions).toEqual(artifact.firstTake.authorityReceipt.ai_suggestions);
+    expect(artifact.firstTake.renderedSuggestions).toEqual(shownPhrase());
     expect(JSON.stringify(artifact)).toContain(phrase.what_worked);
   });
 
@@ -315,22 +327,39 @@ describe('RWT restricted synthetic coaching evidence', () => {
       .toThrow(/authority receipt/);
   });
 
-  it('#2187 (Sam): accepts "What went well" with the take\'s own saved action in place of the AI step', () => {
-    const withAction = take('1');
-    withAction.renderedSuggestions = { version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: withAction.sessionId };
-    const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: withAction, repeatTake: repeat('2') });
-    expect(artifact.firstTake.renderedSuggestions).toEqual({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: withAction.sessionId });
+  /** A take whose saved pace cue gives a next step, shown as that step. */
+  const fastTake = () => {
+    const value = take('1');
+    value.metrics = { ...value.metrics, wpm: 172, next_action_signal: FAST };
+    value.savedInputReadback = { ...value.savedInputReadback, metrics: value.metrics };
+    value.renderedSuggestions = { ...shownPhrase(), next_step: fastStep(value.sessionId) };
+    return attachPromptGenerationReceipt(value);
+  };
+  it('PO 2026-12-23 (#40): accepts "What went well" with the one next step the take\'s own saved inputs give', () => {
+    const artifact = buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: fastTake(), repeatTake: repeat('2') });
+    expect(artifact.firstTake.renderedSuggestions.next_step).toEqual(fastStep(artifact.firstTake.sessionId));
+    expect(artifact.repeatTake.renderedSuggestions.next_step).toEqual({ kind: 'no_measured_step' });
   });
 
   it.each([
-    ['another take\'s action', () => ({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: '40000000-0000-4000-8000-0000000000ff' })],
-    ['a different "What went well"', (t: RwtCoachingTakeEvidence) => ({ version: phrase.version, what_worked: 'Different text.', next_action_session_id: t.sessionId })],
-    ['the wrong version', (t: RwtCoachingTakeEvidence) => ({ version: 'gemini_coaching_focus_v1' as const, what_worked: phrase.what_worked, next_action_session_id: t.sessionId })],
-    ['the AI step beside the action', (t: RwtCoachingTakeEvidence) => ({ ...phrase, next_action_session_id: t.sessionId })],
-    ['an empty bound take', () => ({ version: phrase.version, what_worked: phrase.what_worked, next_action_session_id: '' })],
-  ])('#2187 control: %s is refused', (_label, rendered) => {
-    const value = take('1');
+    ['another take\'s action', () => ({ ...shownPhrase(), next_step: fastStep('40000000-0000-4000-8000-0000000000ff') })],
+    ['a different "What went well"', (t: RwtCoachingTakeEvidence) => ({ ...shownPhrase(), what_worked: 'Different text.', next_step: fastStep(t.sessionId) })],
+    ['the wrong version', (t: RwtCoachingTakeEvidence) => ({ ...shownPhrase(), version: 'gemini_coaching_focus_v1' as const, next_step: fastStep(t.sessionId) })],
+    ['the old AI step', () => ({ ...phrase })],
+    ['the AI step beside the action', (t: RwtCoachingTakeEvidence) => ({ ...phrase, next_step: fastStep(t.sessionId) })],
+    ['no step though the take saved one', () => shownPhrase()],
+    ['an AI title that names no saved target', (t: RwtCoachingTakeEvidence) => ({ ...shownPhrase(), next_step: { ...fastStep(t.sessionId), source: 'ai' as const, title: phrase.what_to_try_next } })],
+    ['an extra field in the step', (t: RwtCoachingTakeEvidence) => ({ ...shownPhrase(), next_step: { ...fastStep(t.sessionId), note: 'x' } })],
+    ['an empty bound take', () => ({ ...shownPhrase(), next_step: fastStep('') })],
+  ])('control: %s is refused', (_label, rendered) => {
+    const value = fastTake();
     value.renderedSuggestions = rendered(value) as RwtCoachingTakeEvidence['renderedSuggestions'];
+    expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: value, repeatTake: repeat('2') }))
+      .toThrow(/rendered suggestions differ/);
+  });
+  it('control: an action on a take that saved none is refused', () => {
+    const value = take('1');
+    value.renderedSuggestions = { ...shownPhrase(), next_step: fastStep(value.sessionId) };
     expect(() => buildRwtCoachingEvidenceArtifact({ releaseSha: 'a'.repeat(40), firstTake: value, repeatTake: repeat('2') }))
       .toThrow(/rendered suggestions differ/);
   });

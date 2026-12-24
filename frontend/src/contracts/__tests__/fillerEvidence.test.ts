@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fillerEvidenceKind, measuredFillerTotal, persistedFillerEvidence, validWordCount } from '../fillerEvidence';
+import { countedFillerEvidence, fillerEvidenceKind, measuredFillerTotal, validWordCount } from '../fillerEvidence';
 
 // #1472 — one filler-evidence rule for the live review and every persisted surface (Browser PM 6102096434).
 
@@ -31,27 +31,27 @@ describe('validWordCount', () => {
     });
 });
 
-describe('persistedFillerEvidence — saved sessions (filler_counts + total_words)', () => {
+describe('countedFillerEvidence — saved sessions (filler_counts + total_words)', () => {
     it('observed counts keep their total and map', () => {
-        expect(persistedFillerEvidence({ filler_counts: { um: 2, uh: 1 }, total_words: 140 })).toEqual({ kind: 'observed', total: 3, counts: { um: 2, uh: 1 } });
-        expect(persistedFillerEvidence({ filler_counts: { um: 1 }, total_words: 0 })).toMatchObject({ kind: 'observed', total: 1 });
+        expect(countedFillerEvidence({ filler_counts: { um: 2, uh: 1 }, total_words: 140 })).toEqual({ kind: 'observed', total: 3, counts: { um: 2, uh: 1 } });
+        expect(countedFillerEvidence({ filler_counts: { um: 1 }, total_words: 0 })).toMatchObject({ kind: 'observed', total: 1 });
     });
     it('CASUALTY: an empty map over saved words is unobservable — never a clean or scorable zero', () => {
-        const e = persistedFillerEvidence({ filler_counts: {}, total_words: 140 });
+        const e = countedFillerEvidence({ filler_counts: {}, total_words: 140 });
         expect(e).toEqual({ kind: 'unobservable' });
         expect(measuredFillerTotal(e)).toBeNull();
     });
     it('an empty map with zero words is no_speech, distinct from unobservable', () => {
-        expect(persistedFillerEvidence({ filler_counts: {}, total_words: 0 })).toEqual({ kind: 'no_speech' });
+        expect(countedFillerEvidence({ filler_counts: {}, total_words: 0 })).toEqual({ kind: 'no_speech' });
     });
     it('CASUALTY: an empty map with a missing or invalid word count is unavailable (legacy rows withheld, never zero)', () => {
         for (const total_words of [undefined, null, '140', -3, 1.2]) {
-            expect({ total_words, e: persistedFillerEvidence({ filler_counts: {}, total_words }) }).toEqual({ total_words, e: { kind: 'unavailable' } });
+            expect({ total_words, e: countedFillerEvidence({ filler_counts: {}, total_words }) }).toEqual({ total_words, e: { kind: 'unavailable' } });
         }
     });
     it('CASUALTY: an absent or invalid filler map is unavailable', () => {
         for (const filler_counts of [undefined, null, [], 'um', { um: 'x' }, { notAFiller: 2 }]) {
-            expect(persistedFillerEvidence({ filler_counts, total_words: 140 }).kind).toBe('unavailable');
+            expect(countedFillerEvidence({ filler_counts, total_words: 140 }).kind).toBe('unavailable');
         }
     });
 });
@@ -62,7 +62,7 @@ describe('parity and no invented zero', () => {
     it('the persisted reader and the in-memory rule agree for every map × word-count input', () => {
         for (const [filler_counts, available, total] of maps) {
             for (const w of words) {
-                const persisted = persistedFillerEvidence({ filler_counts, total_words: w }).kind;
+                const persisted = countedFillerEvidence({ filler_counts, total_words: w }).kind;
                 const inMemory = fillerEvidenceKind({ available, total, words: validWordCount(w) });
                 expect({ filler_counts, w, persisted }).toEqual({ filler_counts, w, persisted: inMemory });
             }
@@ -71,7 +71,7 @@ describe('parity and no invented zero', () => {
     it('nothing produces verified_zero, and only observed evidence yields a metric total', () => {
         for (const [filler_counts] of maps) {
             for (const w of words) {
-                const e = persistedFillerEvidence({ filler_counts, total_words: w });
+                const e = countedFillerEvidence({ filler_counts, total_words: w });
                 expect(e.kind).not.toBe('verified_zero');
                 expect(measuredFillerTotal(e) === null).toBe(e.kind !== 'observed');
             }

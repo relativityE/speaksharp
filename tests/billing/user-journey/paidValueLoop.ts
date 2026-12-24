@@ -15,6 +15,7 @@
  * This is test-mode, sandbox-qualified evidence only. It is not Production paid acceptance, does not cover Focus Points
  * or the paid Open Mic limits, and does not replace the human coaching review (COACH-01) or value observations (VALUE-01).
  */
+import { expectedOpenMicNext, shownNextAgrees, type ShownNext } from '../../live/helpers/rwtShownNext';
 import { REQUIRED_STEPS, receipt, requireFact } from './contract';
 import { readSavedReview, type SavedReview } from '../../../frontend/src/components/practice/lastSessionFix';
 import {
@@ -69,19 +70,14 @@ export function savedCoaching(raw: unknown): SavedReview {
 
 const normalize = (text: string | null) => (text ?? '').replace(/\s+/g, ' ').trim();
 
-/** The rendered pair must be exactly the saved pair, not merely present. */
 /**
- * The saved review shows the saved coaching. #2187 (Sam's call on review P2): when the take's saved next action is shown
- * (`nextActionSession`), the AI's own step must NOT be shown and the action must be this take's (`sessionId`); otherwise the
- * AI's step must equal the saved one.
+ * The saved review shows the saved coaching (PO 2026-12-23, #40): "What went well" is the saved sentence, and the ONE next step
+ * is the one this take's saved pace cue gives — its own action, or the "no measured next step" sentence when it saved none.
  */
-export function coachingShownAsSaved(saved: SavedReview,
-  shown: { well: string | null; next: string | null; nextActionSession?: string | null }, sessionId?: string): boolean {
-  const wellShown = normalize(shown.well).length > 0 && normalize(shown.well) === normalize(saved.whatWorked);
-  if (shown.nextActionSession !== undefined && shown.nextActionSession !== null) {
-    return wellShown && shown.next === null && sessionId !== undefined && shown.nextActionSession === sessionId;
-  }
-  return wellShown && normalize(shown.next) === normalize(saved.whatToTryNext) && normalize(shown.next).length > 0;
+export function coachingShownAsSaved(saved: SavedReview, shown: { well: string | null; next: ShownNext },
+  sessionId: string | undefined, row: { next_action_signal?: unknown } | null): boolean {
+  return normalize(shown.well).length > 0 && normalize(shown.well) === normalize(saved.whatWorked)
+    && shownNextAgrees(shown.next, sessionId ?? null, saved.whatToTryNext, expectedOpenMicNext(row));
 }
 
 export interface RecommendationRecord {

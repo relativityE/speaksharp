@@ -793,7 +793,8 @@ describe('#1258 C10 — start-attempt identity through the real hook', () => {
         const live = mountWith({ runtimeState: 'RECORDING', isListening: true, elapsedTime: 4, startTime: Date.now() - 5_300 });
         await act(async () => { await live.result.current.handleStartStop(); });
         expect(String(live.store.getState().sttStatus.message ?? ''), 'a 5.3 s live take is not refused as too short').not.toMatch(/too short/i);
-        expect(speechRuntimeController.stopRecording, 'a take that met the minimum is stopped to be saved').toHaveBeenLastCalledWith();
+        expect(speechRuntimeController.stopRecording, 'a take that met the minimum is stopped to be saved, not discarded')
+            .toHaveBeenLastCalledWith({ onTakeSaved: expect.any(Function) });
         live.unmount();
 
         const short = mountWith({ runtimeState: 'RECORDING', isListening: true, elapsedTime: 4, startTime: Date.now() - 3_000 });

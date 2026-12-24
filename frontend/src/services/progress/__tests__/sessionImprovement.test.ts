@@ -5,12 +5,13 @@ const vector = (filler: number, pace: number, pause: number) => ({ filler, pace,
 const id = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
 const evalFor = (n: number, prev: number | null): ImprovementEvaluation => ({
     session_id: id(n), user_id: 'owner', eligible: true, cohort_key: 'private|v2|base.en|clarity_v1|freeform',
-    duration_seconds: 60, word_count: 140, filler_count: n, wpm: 140,
+    duration_seconds: 60, word_count: 140, wpm: 140,
     previous_comparable_session_id: prev === null ? null : id(prev), baseline_session_id: prev === null ? null : id(1),
 });
 const sessionFor = (n: number): ImprovementSession => ({
     id: id(n), user_id: 'owner', created_at: `2026-12-0${n}T00:00:00Z`, status: 'completed', product: 'open_mic',
     pause_metrics: { transitionPauses: 2, extendedPauses: 1, longestPause: 2, silencePercentage: 10 },
+    filler_counts: { um: n },
 });
 
 describe('Session improvement, v1', () => {
@@ -19,11 +20,12 @@ describe('Session improvement, v1', () => {
     });
     it('combines smoothed inputs before calculating a signed relative change', () => {
         const result = calculateSessionImprovement([vector(20, 80, 80), vector(60, 80, 80)]);
-        expect(result).toMatchObject({ status: 'comparison', before: 60, after: 200 / 3, percent: 11.1 });
+        expect(result).toMatchObject({ status: 'comparison', before: 60, after: 200 / 3, percent: 11.1, latestTakes: 2, priorTakes: 1 });
     });
     it('uses trailing windows of four with a one-take shift and ignores older takes', () => {
         const result = calculateSessionImprovement([0, 80, 80, 80, 80, 64].map(v => vector(v,v,v)));
-        expect(result).toMatchObject({ status: 'comparison', before: 80, after: 76, percent: -5 });
+        // 2026-12-23: the window sizes reported are the ones averaged (latest 4; the 4 ending one take earlier).
+        expect(result).toMatchObject({ status: 'comparison', before: 80, after: 76, percent: -5, latestTakes: 4, priorTakes: 4 });
     });
     it('does not report a percentage against zero or treat missing pause data as perfect', () => {
         expect(calculateSessionImprovement([vector(0, 0, 0), vector(100, 100, 100)])).toEqual({ status: 'unavailable' });
@@ -32,11 +34,11 @@ describe('Session improvement, v1', () => {
     it('does not average fast and slow pace into a perfect result or include clarity', () => {
         const s = sessionFor(1);
         const a = assessDelivery({ ...evalFor(1, null), wpm: 170 }, s)!;
-        const b = assessDelivery({ ...evalFor(1, null), filler_count: 5, wpm: 110 }, s)!;
+        const b = assessDelivery({ ...evalFor(1, null), wpm: 110 }, { ...s, filler_counts: { um: 5 } })!;
         expect(a.pace).toBeCloseTo(66.7, 1);
         expect(b.pace).toBeCloseTo(a.pace, 8);
         expect(Object.keys(a)).toEqual(['filler', 'pace', 'pause']);
-        expect(assessDelivery({ ...evalFor(1, null), filler_count: 0 }, s)).toBeNull();
+        expect(assessDelivery(evalFor(1, null), { ...s, filler_counts: {} })).toBeNull();
         expect(b.filler).toBeLessThan(a.filler);
     });
     it('reports individual comparable pace and pause trends without fabricating a zero-filler assessment', () => {
@@ -48,9 +50,9 @@ describe('Session improvement, v1', () => {
     });
     it('keeps the persisted comparable chain and does not skip a missing measurement', async () => {
         const rows = new Map([1, 2, 3].map(n => [id(n), { ...evalFor(n, n === 1 ? null : n - 1),
-            filler_count: n === 2 ? 0 : n, wpm: n === 1 ? 170 : 140 }]));
+            wpm: n === 1 ? 170 : 140 }]));
         const evaluation = async (key: string) => rows.get(key) ?? null;
-        const sessions = async () => [sessionFor(1), sessionFor(2), sessionFor(3)];
+        const sessions = async () => [sessionFor(1), { ...sessionFor(2), filler_counts: { so: 4 } }, sessionFor(3)];
         const result = await readSessionImprovement(id(3), 'owner', { evaluation, sessions });
         expect(result.status).toBe('partial');
         if (result.status !== 'partial') throw new Error('Expected separate comparable trends');

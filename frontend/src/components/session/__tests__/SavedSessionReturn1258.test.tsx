@@ -26,12 +26,38 @@ vi.mock('@/components/analytics/SavedFocusPointsCoverage', () => ({
 }));
 
 const { SavedSessionReturn } = await import('../SavedSessionReturn');
+const { calculateWpm, getSessionAnalysisMetrics } = await import('@/utils/sessionAnalysis');
+const { deriveNextActionSignal } = await import('@/utils/nextAction');
+const { openMicNextAction, savedNextActionCopy } = await import('@/services/review/savedNextAction');
+const { resolveReviewPace } = await import('@/services/review/savedTakeMetrics');
 
 const row = (over: Partial<PracticeSession>): PracticeSession => ({
     id: 'a1b2c3d4-0000-4000-8000-000000000001', user_id: 'u', created_at: '2026-10-07T18:12:00Z', duration: 95,
     total_words: 190, wpm: 120, filler_counts: { um: 2, uh: 1 }, transcript_state: 'available', transcript: 'The saved words.',
     ...over,
 } as PracticeSession);
+
+// PO real-voice take 2026-12-23 (#8): 60 words in 54.4 s is canonically 66 wpm; the saved duration rounds to 54 s, from
+// which the same words recompute to 67. Every surface must carry the canonical value and none may recompute it.
+describe('one take, one pace (#8)', () => {
+    const CANONICAL = calculateWpm(60, 54.4);
+    const saved = row({ total_words: 60, duration: 54, wpm: CANONICAL });
+
+    it('PRECONDITION: recomputing from the rounded saved duration would disagree', () => {
+        expect(CANONICAL).toBe(66);
+        expect(calculateWpm(60, 54)).toBe(67);
+    });
+    it('the immediate review, measured action, saved metrics and reopened take all say 66', () => {
+        const review = resolveReviewPace({ snapshotMetrics: null, savedRow: saved, reviewSessionId: saved.id, authUserId: saved.user_id, saveConfirmed: true });
+        expect(review).toEqual({ kind: 'saved', wpm: 66 });
+        const action = openMicNextAction(deriveNextActionSignal({ durationSeconds: 54, wordCount: 60, wpm: CANONICAL, countedFillerTotal: 0 }));
+        expect(action).toMatchObject({ kind: 'pace', measuredWpm: 66 });
+        expect(savedNextActionCopy(action!).measure).toBe('This take: 66 words per minute.');
+        expect(getSessionAnalysisMetrics(saved).wpm).toBe(66);
+        render(<SavedSessionReturn session={saved} onSeeAllSessions={vi.fn()} />);
+        expect(screen.getByTestId('this-run-card-pace')).toHaveTextContent('66');
+    });
+});
 
 describe('SavedSessionReturn', () => {
     it('CASUALTY #1472 (saved/reloaded review): an empty filler map over saved words shows no "0" Fillers row', () => {

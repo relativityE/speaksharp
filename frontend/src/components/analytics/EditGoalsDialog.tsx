@@ -11,19 +11,18 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Settings2 } from 'lucide-react';
 import { type UserGoals } from '@/types/goals';
 import type { GoalSaveResult } from '@/hooks/useGoals';
 
 interface EditGoalsDialogProps {
     goals: UserGoals;
-    onSave: (goals: UserGoals) => Promise<GoalSaveResult>;
+    /** Only the weekly target is editable (PO 2026-12-23); the legacy clarity goal is never sent, so its stored value is untouched. */
+    onSave: (goals: Pick<UserGoals, 'weeklyGoal'>) => Promise<GoalSaveResult>;
 }
 
 export const EditGoalsDialog: React.FC<EditGoalsDialogProps> = ({ goals, onSave }) => {
     const [open, setOpen] = useState(false);
     const [weeklyGoal, setWeeklyGoal] = useState(goals.weeklyGoal);
-    const [clarityGoal, setClarityGoal] = useState(goals.clarityGoal);
 
     const [isSaving, setIsSaving] = useState(false);
     const [showSuccess, setShowSuccess] = useState(false);
@@ -32,13 +31,12 @@ export const EditGoalsDialog: React.FC<EditGoalsDialogProps> = ({ goals, onSave 
     const handleSave = async () => {
         // Validate and clamp values
         const validWeekly = Math.min(Math.max(1, weeklyGoal), 20);
-        const validClarity = Math.min(Math.max(50, clarityGoal), 100);
 
         setIsSaving(true);
         setShowSuccess(false);
         setSaveMessage(null);
         try {
-            const result = await onSave({ weeklyGoal: validWeekly, clarityGoal: validClarity });
+            const result = await onSave({ weeklyGoal: validWeekly });
             if (result.status !== 'synced') {
                 setSaveMessage(result.syncError
                     ? 'Saved on this device only. Account sync is unavailable.'
@@ -67,7 +65,6 @@ export const EditGoalsDialog: React.FC<EditGoalsDialogProps> = ({ goals, onSave 
             setSaveMessage(null);
             // Reset to current goals when opening
             setWeeklyGoal(goals.weeklyGoal);
-            setClarityGoal(goals.clarityGoal);
         }
     };
 
@@ -75,20 +72,19 @@ export const EditGoalsDialog: React.FC<EditGoalsDialogProps> = ({ goals, onSave 
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogTrigger asChild>
                 <Button
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
-                    className="h-8 w-8 p-0"
+                    className="shadow-md"
                     data-testid="edit-goals-button"
                 >
-                    <Settings2 className="h-4 w-4" />
-                    <span className="sr-only">Edit Goals</span>
+                    Set goals
                 </Button>
             </DialogTrigger>
             <DialogContent className="sm:max-w-[425px]" data-testid="edit-goals-dialog">
                 <DialogHeader>
-                    <DialogTitle>Edit Your Goals</DialogTitle>
+                    <DialogTitle>Set your goals</DialogTitle>
                     <DialogDescription>
-                        Set personalized targets for your weekly practice sessions and Clear Delivery.
+                        Choose how many practice sessions you aim for each week.
                     </DialogDescription>
                 </DialogHeader>
                 <div className="grid gap-4 py-4">
@@ -105,21 +101,6 @@ export const EditGoalsDialog: React.FC<EditGoalsDialogProps> = ({ goals, onSave 
                             onChange={(e) => setWeeklyGoal(parseInt(e.target.value) || 1)}
                             className="col-span-3"
                             data-testid="weekly-goal-input"
-                        />
-                    </div>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                        <Label htmlFor="clarity-goal" className="text-right">
-                            Clarity Goal (%)
-                        </Label>
-                        <Input
-                            id="clarity-goal"
-                            type="number"
-                            min={50}
-                            max={100}
-                            value={clarityGoal}
-                            onChange={(e) => setClarityGoal(parseInt(e.target.value) || 50)}
-                            className="col-span-3"
-                            data-testid="clarity-goal-input"
                         />
                     </div>
                 </div>

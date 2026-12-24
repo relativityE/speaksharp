@@ -48,7 +48,7 @@ export function useClarityMove(history: readonly PracticeSession[] | undefined):
 
     const query = useQuery({
         queryKey: ['sessionProgress', latest?.id, userId],
-        queryFn: () => loadSessionProgress(latest!.id),
+        queryFn: () => loadSessionProgress(latest!.id, userId),
         enabled: !!latest?.id,
         staleTime: 60 * 1000,
     });

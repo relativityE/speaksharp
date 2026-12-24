@@ -25,7 +25,7 @@ test.describe('Analytics Suite & Data Matrix', () => {
     await expect(mainHeading).toBeVisible();
     await expect(mainHeading).toHaveText('Your progress');
     await expect(page.getByText('Your Analytics')).toHaveCount(0);
-    await expect(page.getByTestId('progress-header-latest')).toContainText('Working on Sound Confident');
+    await expect(page.getByTestId('progress-header-latest')).toContainText('Working on Speak Clearly');
     // "since {date}" comes from the oldest-session read (not the newest page row); a short date, never ISO.
     await expect(page.getByTestId('progress-header-line')).toHaveText(/^You've done \d+ sessions since \d{1,2} [A-Z][a-z]{2,3}( \d{4})?\.$/);
     // CASUALTY: the mock history spans several days, so "since" must be the OLDEST session's day, not the newest row's.
@@ -37,12 +37,14 @@ test.describe('Analytics Suite & Data Matrix', () => {
     await expect(page.getByText(/that.s based on/i)).toHaveCount(0);
     await expect(page.getByTestId('stat-card-speaking_pace')).toBeVisible();
     await expect(page.getByTestId('stat-card-filler_words_per_min')).toBeVisible();
-    await expect(page.getByTestId('stat-card-clarity_score')).toBeVisible();
-    // Pause Rhythm is now first-class in the default (Sound Confident) focus.
+    // PO 2026-12-23: the default focus (Speak Clearly) shows measured delivery and session improvement; Clear delivery is
+    // offered only under Custom.
     await expect(page.getByTestId('stat-card-pause_rhythm')).toBeVisible();
-    // #1258 D5 (Rev 2 §5.5–5.6, PO window): no status chips; the filler card is a per-session count over the newest sessions.
+    await expect(page.getByTestId('stat-card-session_improvement')).toBeVisible();
+    await expect(page.getByTestId('stat-card-clarity_score')).toHaveCount(0);
+    // #1258 D5 (Rev 2 §5.5–5.6, PO window): no status chips; the filler card is a rate per minute over the newest sessions (PO 2026-12-23).
     await expect(page.getByText(/FIX THIS|ON TRACK|NEED 2 MORE|Do this next/)).toHaveCount(0);
-    await expect(page.getByTestId('stat-card-filler_words_per_min')).toContainText(/Average fillers per session · last \d+ sessions?/i);
+    await expect(page.getByTestId('stat-card-filler_words_per_min')).toContainText(/Fillers per minute · last \d+ sessions?/i);
     await page.screenshot({ path: testInfo.outputPath('progress-top-1280.png'), fullPage: false });
     await page.setViewportSize({ width: 375, height: 812 });
     await page.screenshot({ path: testInfo.outputPath('progress-top-375.png'), fullPage: false });
@@ -55,8 +57,9 @@ test.describe('Analytics Suite & Data Matrix', () => {
 
     const trends = page.getByTestId('trends-card');
     await expect(trends.getByRole('heading', { name: 'Trends' })).toBeVisible();
-    const rows = trends.getByRole('button', { expanded: false });
-    expect(await rows.count()).toBeGreaterThanOrEqual(4);
+    // PO 2026-12-23: the default focus shows exactly three measured trends; Clear delivery is offered only under Custom.
+    await expect(trends.getByRole('button', { expanded: false })).toHaveCount(3);
+    for (const id of ['pace_trend', 'pause_trend', 'filler_words']) await expect(page.getByTestId(`trend-row-${id}`)).toBeVisible();
     await expect(trends.locator('.recharts-wrapper')).toHaveCount(0);
 
     await trends.scrollIntoViewIfNeeded();
@@ -82,7 +85,8 @@ test.describe('Analytics Suite & Data Matrix', () => {
     const row = page.getByTestId(/session-history-item-/).first();
     await expect(row).toBeVisible();
     await expect(row.getByText('Pace (wpm)')).toBeVisible();
-    await expect(row.getByText('Clear delivery (%)')).toBeVisible();
+    await expect(row.getByText('Pauses (/min)')).toBeVisible();
+    await expect(row.getByText('Fillers (/min)')).toBeVisible();
     await expect(row.getByTestId(/open-session-detail-/)).toHaveClass(/\bbg-ink\b/);
     await expect(row.getByTestId(/download-pdf-btn-/)).toHaveClass(/\bbg-signature\b/);
     const text = (await row.innerText()).replace(/\s+/g, ' ');

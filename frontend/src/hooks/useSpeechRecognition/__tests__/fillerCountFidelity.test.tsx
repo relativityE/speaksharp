@@ -1,5 +1,10 @@
 import { renderHook, act } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { useFillerWords } from '../useFillerWords';
 import { Chunk } from '../types';
 import { countFillerWords } from '../../../utils/fillerWordUtils';
@@ -292,7 +297,7 @@ describe('#1324 finding 3 — `total` sums discourse markers against the true-fi
     });
 
     it('a discourse-marker-only utterance has a zero coachable total', () => {
-        const counts = countFillerWords('So like you know', NO_USER_WORDS);
+        const counts = countFillerWords('So like I mean', NO_USER_WORDS);
         const trueTierSum = TRUE_FILLER_WORDS.reduce(
             (sum: number, key: string) => sum + (counts[key]?.count ?? 0), 0,
         );

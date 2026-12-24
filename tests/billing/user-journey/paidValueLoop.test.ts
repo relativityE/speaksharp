@@ -78,21 +78,26 @@ describe('saved take and eligibility', () => {
 
 describe('coaching', () => {
   const stored = { version: 'gemini_coaching_v1', what_worked: 'You kept an even pace.', what_to_try_next: 'Pause before key points.' };
-  it('reads a contract-valid stored pair and matches it to what rendered', () => {
+  const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
+  const step = (sessionId = 'take-1', title = 'Slow toward 150 words per minute.') =>
+    ({ kind: 'saved_action', sessionId, actionKind: 'pace', source: 'app', title, measure: 'This take: 172 words per minute.' }) as const;
+  const well = 'You kept an even pace.', none = { kind: 'no_measured_step' } as const;
+  it('matches the saved strength and the one step this take\'s saved pace gives', () => {
     const saved = savedCoaching(stored);
-    expect(coachingShownAsSaved(saved, { well: ' You kept an even pace. ', next: 'Pause before key points.' })).toBe(true);
+    expect(coachingShownAsSaved(saved, { well: ' You kept an even pace. ', next: step() }, 'take-1', { next_action_signal: FAST })).toBe(true);
+    expect(coachingShownAsSaved(saved, { well, next: none }, 'take-1', { next_action_signal: null })).toBe(true);
   });
-  it('refuses a rendered pair that differs from the stored one, or is missing', () => {
-    const saved = savedCoaching(stored);
-    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: 'Slow down.' })).toBe(false);
-    expect(coachingShownAsSaved(saved, { well: null, next: null })).toBe(false);
-    // #2187: the take's saved action stands in place of the AI's step, which must then be absent; the action must be this take's.
-    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null, nextActionSession: 'take-1' }, 'take-1')).toBe(true);
-    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: 'Pause before key points.', nextActionSession: 'take-1' }, 'take-1')).toBe(false);
-    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null, nextActionSession: 'take-2' }, 'take-1')).toBe(false);
-    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null, nextActionSession: 'take-1' })).toBe(false);
-    expect(coachingShownAsSaved(saved, { well: 'Different.', next: null, nextActionSession: 'take-1' }, 'take-1')).toBe(false);
-    expect(coachingShownAsSaved(saved, { well: 'You kept an even pace.', next: null })).toBe(false);
+  it('refuses a different strength, a missing, foreign or wrong step, and an unread row', () => {
+    const saved = savedCoaching(stored), row = { next_action_signal: FAST };
+    expect(coachingShownAsSaved(saved, { well: 'Different.', next: step() }, 'take-1', row)).toBe(false);
+    expect(coachingShownAsSaved(saved, { well: null, next: step() }, 'take-1', row)).toBe(false);
+    expect(coachingShownAsSaved(saved, { well, next: none }, 'take-1', row)).toBe(false);
+    expect(coachingShownAsSaved(saved, { well, next: step() }, 'take-1', { next_action_signal: null })).toBe(false);
+    expect(coachingShownAsSaved(saved, { well, next: step('take-2') }, 'take-1', row)).toBe(false);
+    expect(coachingShownAsSaved(saved, { well, next: step('take-1', 'Pause before key points.') }, 'take-1', row)).toBe(false);
+    expect(coachingShownAsSaved(saved, { well, next: { kind: 'conflict' } }, 'take-1', row)).toBe(false);
+    expect(coachingShownAsSaved(saved, { well, next: step() }, undefined, row)).toBe(false);
+    expect(coachingShownAsSaved(saved, { well, next: step() }, 'take-1', null)).toBe(false);
   });
   it.each([
     ['nothing stored', null],

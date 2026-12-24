@@ -294,6 +294,8 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                 <PracticeLoopReviewPair
                     testId="saved-review-pair"
                     whatWorked={coaching.review.whatWorked}
+                    // A saved coaching review is the model's retained response for this take.
+                    whatWorkedSource="ai"
                     whatToTryNext={coaching.review.whatToTryNext}
                     evidence={review?.evidence}
                     action={action}

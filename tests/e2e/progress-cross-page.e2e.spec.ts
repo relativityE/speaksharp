@@ -5,6 +5,7 @@ import { setupE2EMocks } from './mock-routes';
 import { goToApp, navigateToRoute, programmaticLoginWithRoutes, waitForFeature } from './helpers';
 // #1427 — shared with a unit test that runs the production completeness predicate over this fixture.
 import { eligibleProgressTruth } from './helpers/progressFixtures';
+import { NO_MEASURED_STEP } from './helpers/shownNextStep';
 
 const SHOTS = 'test-results/1047-u3-cross-page';
 const SESSION_ID = 'session-4';
@@ -147,7 +148,12 @@ test.describe('#1047 U3 canonical cross-page truth', () => {
     await navigateToRoute(page, `/analytics/${SESSION_ID}`);
     for (const reopening of [false, true]) {
       if (reopening) await page.reload();
-      await expect(page.getByTestId('saved-review')).toContainText('Name the price first.');
+      // PO 2026-12-23 (#40): this take saved no measured action, so the review says exactly that. The AI's own step is not
+      // shown, while its "What went well" still is.
+      await expect(page.getByTestId('review-no-measured-step')).toHaveText(NO_MEASURED_STEP);
+      await expect(page.getByTestId('review-what-went-well')).toHaveText('Clear opening.');
+      await expect(page.getByTestId('review-next-action')).toHaveCount(0);
+      await expect(page.getByText('Name the price first.')).toHaveCount(0);
       // #1548 A2: the saved review owns the action, so the stored metric reads as separate delivery evidence, never as a
       // verdict on the practised AI tip.
       await expect(page.getByTestId('progress-attempt-target')).toHaveText(`Separate delivery comparison: ${target.label}.`);
@@ -196,7 +202,7 @@ test.describe('#1047 U3 canonical cross-page truth', () => {
     for (const reopening of [false, true]) {
       if (reopening) await page.reload();
       const values = page.getByTestId('progress-attempt-values');
-      await expect(values).toHaveText('Filler rate: 1.6 → 0.8 percent of words (original session → linked repeat).');
+      await expect(values).toHaveText('Fillers counted now (um, uh, ah, you know): 1.6 → 0.8 percent of words (original session → linked repeat).');
       await expect(values).toHaveCount(1);
       await expect(values).not.toContainText('0.0');
       await expect(values).not.toContainText(/reached|met the|improv/i);

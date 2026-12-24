@@ -1,4 +1,4 @@
-import { FILLER_WORD_KEYS } from '../config';
+import { STATIC_FILLER_VARIANTS } from './fillerVariants';
 
 export interface HighlightToken {
     transcript: string;
@@ -92,8 +92,9 @@ export const parseTranscriptForHighlighting = (text: string, userWords: string[]
         allFillers = cached.fillers;
         fillerMap = cached.fillerMap;
     } else {
-        // Combine standard filler keys and user words
-        const standardFillers = Object.values(FILLER_WORD_KEYS);
+        // #37: every spelling the counter counts (the shared variant table), plus user words — so "er"/"umm" highlight
+        // exactly when they are counted.
+        const standardFillers = Object.values(STATIC_FILLER_VARIANTS).flat();
         // Sort by length descending to match longest phrases first (e.g. "you know" before "you")
         allFillers = [...standardFillers, ...userWords]
             .filter(w => w && w.trim().length > 0)
@@ -111,7 +112,9 @@ export const parseTranscriptForHighlighting = (text: string, userWords: string[]
 
         // Build a Map<lowercase, original> once so per-token classification is O(1)
         // instead of O(N) allFillers.find() which scans every filler on every token.
-        fillerMap = new Map(allFillers.map(f => [f.toLowerCase(), f]));
+        // A variant maps to its built-in key ("umm" → um) so it shares that key's colour; a user word maps to itself.
+        const variantKey = new Map(Object.entries(STATIC_FILLER_VARIANTS).flatMap(([key, vs]) => vs.map((v) => [v, key] as const)));
+        fillerMap = new Map(allFillers.map(f => [f.toLowerCase(), variantKey.get(f.toLowerCase()) ?? f]));
 
         // Maintain cache size
         if (REGEX_CACHE.size >= MAX_CACHE_SIZE) {

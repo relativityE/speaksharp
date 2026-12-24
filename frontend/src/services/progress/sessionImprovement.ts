@@ -1,3 +1,4 @@
+import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
@@ -12,16 +13,19 @@ type SeparateTrend = { metric: 'pace' | 'pause'; before: number; after: number }
 export type SessionImprovement =
     | { status: 'unavailable' | 'baseline' }
     | { status: 'partial'; trends: SeparateTrend[] }
-    | { status: 'comparison'; before: number; after: number; percent: number; reference: DeliveryEvidence; current: DeliveryEvidence };
+    | { status: 'comparison'; before: number; after: number; percent: number; reference: DeliveryEvidence; current: DeliveryEvidence;
+        /** PO 2026-12-23: how many comparable takes each rolling window averaged (reporting only; no formula change). */
+        latestTakes: number; priorTakes: number };
 
 export type ImprovementEvaluation = {
     session_id: string; user_id: string; eligible: boolean; cohort_key: string | null;
     duration_seconds: number; word_count: number;
-    filler_count: number | null; wpm: number | null;
+    wpm: number | null;
     previous_comparable_session_id: string | null; baseline_session_id: string | null;
 };
 export type ImprovementSession = {
     id: string; user_id: string; status: string | null; created_at: string | null; product: string | null; pause_metrics: unknown;
+    filler_counts: unknown;
 };
 
 const unavailable = { status: 'unavailable' } as const;
@@ -47,9 +51,11 @@ function assessAvailableDelivery(row: ImprovementEvaluation, session: Improvemen
             pause = inBand(silencePercentage, SILENCE_IDEAL, SILENCE_TOLERANCE);
         }
     }
+    // #38 (PO 2026-12-23): the review's counted words from the take's own saved map, not the evaluation's all-word total.
+    const fillers = measuredFillerTotal(countedFillerEvidence({ filler_counts: session.filler_counts, total_words: row.word_count }));
     return {
-        filler: integerIn(row.filler_count, 1, Number.MAX_SAFE_INTEGER)
-            ? clamp(100 * (1 - (60 * row.filler_count / row.duration_seconds) / FILLER_RATE_ZERO_QUALITY)) : null,
+        filler: integerIn(fillers, 1, Number.MAX_SAFE_INTEGER)
+            ? clamp(100 * (1 - (60 * fillers / row.duration_seconds) / FILLER_RATE_ZERO_QUALITY)) : null,
         pace: finiteIn(row.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER) ? inBand(row.wpm, PACE_IDEAL, PACE_TOLERANCE) : null,
         pause,
     };
@@ -94,7 +100,7 @@ export function calculateSessionImprovement(oldestFirst: readonly AvailableDeliv
     const after = mean(Object.values(current));
     // The denominator shown in the breakdown must not round to zero.
     if (round1(before) <= 0) return unavailable;
-    return { status: 'comparison', before, after, percent: round1(100 * (after - before) / before), reference, current };
+    return { status: 'comparison', before, after, percent: round1(100 * (after - before) / before), reference, current, latestTakes: latest.length, priorTakes: prior.length };
 }
 
 type Ports = {
@@ -147,7 +153,7 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
         },
         async sessions(ids) {
             const { data, error } = await supabase.from('sessions')
-                .select('id,user_id,created_at,status,product,pause_metrics').eq('user_id', ownerId).in('id', ids);
+                .select('id,user_id,created_at,status,product,pause_metrics,filler_counts').eq('user_id', ownerId).in('id', ids);
             return error ? null : data as ImprovementSession[] | null;
         },
     });

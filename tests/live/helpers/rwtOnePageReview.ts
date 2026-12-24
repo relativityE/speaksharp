@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import type { RenderedCoaching } from './rwtCoachingEvidence';
-import { readBoundFocusReviewPairInPage } from './rwtCoachingCollector';
+import { boundFocusReviewPair, readBoundFocusReviewPairInPage } from './rwtCoachingCollector';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 
 /**
@@ -146,7 +146,7 @@ export async function readBoundReviewPairOnPage(page: Page, sessionId: string, t
     const doc = token;
     if (!(await unchangedDocument(page, doc))) return null;
     const read = async (): Promise<RenderedCoaching | null> => {
-        const pair = await page.evaluate(readBoundFocusReviewPairInPage, sessionId).catch(() => null);
+        const pair = boundFocusReviewPair(await page.evaluate(readBoundFocusReviewPairInPage, sessionId).catch(() => null), sessionId);
         return pair && await unchangedDocument(page, doc) ? pair : null;
     };
     if (pathOf(page) === route) {

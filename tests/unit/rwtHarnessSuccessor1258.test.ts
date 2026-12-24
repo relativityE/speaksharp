@@ -72,10 +72,12 @@ describe('R3b — a coaching phrase is read by its test id, bounded', () => {
         expect(await readCoachingPhrase(fake(1, async () => { throw new Error('Timeout 5000ms exceeded'); }), 'review-try-next')).toBe('');
         expect(await readCoachingPhrase(fake(1, async () => '  Slow down at the close.  '), 'review-try-next')).toBe('Slow down at the close.');
     });
-    it('the shared review pair owns both ids, and the Focus reader no longer walks headings', () => {
+    it('the shared review pair owns the strength and the one next step (never a free-standing AI step), and the Focus reader no longer walks headings', () => {
         const pair = read('frontend/src/components/review/PracticeLoopReviewPair.tsx');
         expect(pair).toContain('data-testid="review-what-went-well"');
-        expect(pair).toContain('data-testid="review-try-next"');
+        expect(pair).toContain('data-testid="review-next-action"');
+        expect(pair).toContain('data-testid="review-no-measured-step"');
+        expect(pair).not.toContain('review-try-next');
         const journey = read('tests/live/helpers/rwtJourney.ts');
         expect(journey).toMatch(/node\.innerText\(\{ timeout: COACHING_PHRASE_READ_MS \}\)/);
         expect(journey).not.toMatch(/card\.locator\('div', \{ has: title \}\)/);

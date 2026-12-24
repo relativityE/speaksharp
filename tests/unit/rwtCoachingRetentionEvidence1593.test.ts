@@ -10,12 +10,14 @@ import {
     COACHING_CAPTURE_READ_TIMEOUT_MS, SHOWN_WITNESS_RETRY_MS, captureCoachingTake, capturedTakesDifferVerdict, coachingEvidenceOutcome, createCoachingTakeCapture,
     readSavedPromptObservation, witnessShownTake, type AuthorityReadback, type SavedPromptInputs, type TakeIdentity,
 } from '../live/helpers/rwtCoachingCollector';
-import { canonicalSuggestionSha256, coachingContract, coachingSessionBindingSha256, recomputeCoachingPromptSha256 } from '../live/helpers/rwtCoachingEvidence';
+import { canonicalSuggestionSha256, coachingContract, coachingSessionBindingSha256, recomputeCoachingPromptSha256, type RenderedCoaching } from '../live/helpers/rwtCoachingEvidence';
 import { switchIsolationVerdict, type SwitchIsolationObservation } from '../live/helpers/rwtOracles';
 
 const RELEASE = 'c'.repeat(40);
 const USER = '20000000-0000-4000-8000-000000000001';
 const pair = (n = 1): CoachingSuggestionPair => ({ version: 'gemini_coaching_v1', what_worked: `Synthetic opening ${n} was clear.`, what_to_try_next: `Pause before synthetic example ${n}.` });
+/** What the review shows for that saved pair: this fixture's take saved no pace cue, so no measured next step. */
+const shownPair = (p: CoachingSuggestionPair): RenderedCoaching => ({ version: p.version, what_worked: p.what_worked, next_step: { kind: 'no_measured_step' } });
 // Take 2 is J1's Practice-again take, which plays its own pinned repeat recording (#2262).
 const fixtureKeyFor = (n: number) => (n === 2 ? 'open_mic_repeat_slow_tts' : 'open_mic_tts');
 const identity = (n: number): TakeIdentity => ({ runId: 'retention-run', suiteId: 'open-mic-first-session', product: 'open_mic',
@@ -42,7 +44,7 @@ const fixture = (n: number, words = 100, p = pair(n)) => {
         receipt_suggestion_sha256: canonicalSuggestionSha256(p), current_suggestion_sha256: canonicalSuggestionSha256(p) };
     const row: Record<string, unknown> = { id: id.sessionId, user_id: USER, product: 'open_mic', transcript: inputs.transcript,
         transcript_state: 'available', total_words: words, ...inputs.metrics };
-    return { id, inputs, exchange, authority, row, rendered: p, words };
+    return { id, inputs, exchange, authority, row, rendered: shownPair(p), words };
 };
 type Fixture = ReturnType<typeof fixture>;
 const capture = (f: Fixture, totalWords: number | null = f.words) => captureCoachingTake({ identity: f.id, exchanges: [f.exchange],
@@ -60,7 +62,7 @@ function database(fixtures: Fixture[]) {
     }, rpc: vi.fn(async (_fn: string, args: { p_session_ids: string[] }) => ({ data: args.p_session_ids.flatMap((id) => authorities.get(id) ?? []), error: null })) };
     return { rows, authorities, read, admin };
 }
-const observer = (db: ReturnType<typeof database>, fixtures: Fixture[], readRendered = vi.fn(async () => null as { sessionId: string; pair: CoachingSuggestionPair } | null),
+const observer = (db: ReturnType<typeof database>, fixtures: Fixture[], readRendered = vi.fn(async () => null as { sessionId: string; pair: RenderedCoaching } | null),
     repeat?: { first: Fixture; repeat: Fixture }) => createCoachingTakeCapture({
     page: {} as never, admin: db.admin as never, tap: { exchanges: fixtures.map((f) => f.exchange), inFlight: () => [] },
     fixture: { key: 'open_mic_tts', kind: 'synthetic', sha256: manifest.fixtures.open_mic_tts.sha256 }, suiteId: 'open-mic-first-session',
@@ -193,7 +195,7 @@ describe('passive coaching capture has bounded, non-overlapping reads', () => {
     });
     it('a stalled DOM observation shares the same overall deadline instead of extending the bound', async () => {
         vi.useFakeTimers(); const a = fixture(1); const db = database([a]);
-        const rendered = vi.fn(() => new Promise<{ sessionId: string; pair: CoachingSuggestionPair } | null>(() => undefined));
+        const rendered = vi.fn(() => new Promise<{ sessionId: string; pair: RenderedCoaching } | null>(() => undefined));
         const c = observer(db, [a], rendered); const sampling = c.sample(a.id.sessionId);
         await vi.advanceTimersByTimeAsync(COACHING_CAPTURE_READ_TIMEOUT_MS); await sampling; await c.stop();
         expect(rendered).toHaveBeenCalledTimes(1); expect(c.get(a.id.sessionId)).toEqual({ hold: 'saved_evidence_read_timeout' });
@@ -208,10 +210,10 @@ describe('Focus Points uses the same retention-safe capture and binding validato
             f.id.product = 'focus_points'; f.id.suiteId = 'focus-points-session'; f.id.fixtureName = 'focus_points_tts';
             f.id.fixtureSha256 = manifest.fixtures.focus_points_tts.sha256;
             f.inputs.promptContext.focusContext = { kind: 'focus', topic: 'Synthetic topic', points: [{ label: 'State the price', verdict: 'detected', detectedAtSeconds: 2 }] };
-            f.row.product = 'focus_points'; f.rendered.version = 'gemini_coaching_focus_v1'; f.exchange.sent.product = 'focus_points';
+            f.row.product = 'focus_points'; f.rendered.version = 'gemini_coaching_focus_v1'; (f.authority.ai_suggestions as CoachingSuggestionPair).version = 'gemini_coaching_focus_v1'; f.exchange.sent.product = 'focus_points';
             f.exchange.diagnostics!.product = 'focus_points';
             f.exchange.diagnostics!.prompt_sha256 = recomputeCoachingPromptSha256({ sessionId: f.id.sessionId, userId: USER, product: 'focus_points', ...f.inputs } as never);
-            f.authority.receipt_suggestion_sha256 = canonicalSuggestionSha256(f.rendered);
+            f.authority.receipt_suggestion_sha256 = canonicalSuggestionSha256(f.authority.ai_suggestions as CoachingSuggestionPair);
             f.authority.current_suggestion_sha256 = f.authority.receipt_suggestion_sha256;
         }
         const db = database(fixtures);
@@ -470,7 +472,7 @@ describe('saved coaching witnesses survive lawful retention, never absence', () 
         expect(capturedTakesDifferVerdict(capture(a), capture(b), RELEASE).status).toBe('FAIL');
     });
     it('saved identity mismatch FAILs, and a mismatching visible pair FAILs rather than becoming a witness PASS', () => {
-        const a = fixture(1); const b = fixture(2, 30); b.rendered = pair(9);
+        const a = fixture(1); const b = fixture(2, 30); b.rendered = shownPair(pair(9));
         expect(capturedTakesDifferVerdict(capture(a), capture(b), RELEASE).status).toBe('FAIL');
         const bad = captureCoachingTake({ identity: b.id, exchanges: [b.exchange], observed: { state: 'identity_mismatch' }, authority: b.authority, rendered: b.rendered });
         expect(capturedTakesDifferVerdict(capture(a), bad, RELEASE).status).toBe('FAIL');
@@ -513,7 +515,7 @@ describe('saved coaching witnesses survive lawful retention, never absence', () 
         const dir = mkdtempSync(path.join(realpathSync(tmpdir()), 'rwt-retention-evidence-')); dirs.push(dir);
         const out = coachingEvidenceOutcome({ releaseSha: RELEASE, destination: { dir }, firstTake: first, repeatTake: second });
         expect(out.verdict).toBe('PASS');
-        for (const raw of [a.inputs.transcript, a.rendered.what_worked, b.rendered.what_to_try_next, USER, a.id.sessionId, b.id.sessionId]) {
+        for (const raw of [a.inputs.transcript, a.rendered.what_worked, pair(2).what_to_try_next, USER, a.id.sessionId, b.id.sessionId]) {
             expect(JSON.stringify(out)).not.toContain(raw);
         }
     });
