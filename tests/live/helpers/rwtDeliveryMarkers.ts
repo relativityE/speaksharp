@@ -38,6 +38,9 @@ export const COUNTED_FILLER_KEYS = Object.freeze(['um', 'uh', 'ah', 'you_know'] 
 const DISCOURSE_KEYS = new Set(['like', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
+/** A saved rate exactly as the product shows it: one decimal (sessionAnalysis.ts calculateRatePerMinute). 2 in 51 s is 2.4, never 2. */
+const shownRate = (count: number, seconds: number): number => Number((count / (seconds / 60)).toFixed(1));
+
 /** #38 filler rate from the saved per-word map (the same rule as #2300's countedFillerEvidence; it is not importable here). */
 export function savedFillerRate(fillerCounts: unknown, durationSec: unknown): SavedSignal {
     if (fillerCounts === null || fillerCounts === undefined) return { state: 'unavailable', reason: 'no_filler_map' };
@@ -51,7 +54,7 @@ export function savedFillerRate(fillerCounts: unknown, durationSec: unknown): Sa
     const counted = COUNTED_FILLER_KEYS.reduce((n, k) => n + (((fillerCounts as Record<string, number>)[k]) ?? 0), 0);
     if (counted === 0) return { state: 'unavailable', reason: 'no_counted_filler' };
     if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) return { state: 'unavailable', reason: 'no_duration' };
-    return { state: 'measured', value: counted / (durationSec / 60) };
+    return { state: 'measured', value: shownRate(counted, durationSec) };
 }
 
 const PAUSE_FIELDS = ['silencePercentage', 'transitionPauses', 'extendedPauses', 'longestPause'] as const;
@@ -59,13 +62,14 @@ const PAUSE_FIELDS = ['silencePercentage', 'transitionPauses', 'extendedPauses',
 /**
  * The three saved signals of one row. `row` null = the saved row was not read (HOLD), never a guess. `allZeroPauses`:
  * 'unavailable' for a reopened row (Progress), 'either' right after the save (Focus review), where a complete all-zero
- * snapshot may be shown as a measured 0.0 or as unavailable with a reason.
+ * snapshot may be shown as a measured 0.0 or as unavailable with a reason. `pace`: Progress shows the stored wpm; the Focus
+ * review shows it 'rounded'. Every measured value here is the exact number the page must show.
  */
 export function savedDeliverySignals(row: { wpm?: unknown; duration?: unknown; filler_counts?: unknown; pause_metrics?: unknown } | null,
-    opts: { allZeroPauses?: 'unavailable' | 'either' } = {}): Record<DeliveryKey, SavedSignal> {
+    opts: { allZeroPauses?: 'unavailable' | 'either'; pace?: 'stored' | 'rounded' } = {}): Record<DeliveryKey, SavedSignal> {
     if (row === null) return { pace: { state: 'unread' }, pauses: { state: 'unread' }, fillers: { state: 'unread' } };
     const wpm = row.wpm;
-    const pace: SavedSignal = typeof wpm === 'number' && Number.isFinite(wpm) && wpm > 0 ? { state: 'measured', value: wpm } : { state: 'unavailable', reason: 'no_pace' };
+    const pace: SavedSignal = typeof wpm === 'number' && Number.isFinite(wpm) && wpm > 0 ? { state: 'measured', value: opts.pace === 'rounded' ? Math.round(wpm) : wpm } : { state: 'unavailable', reason: 'no_pace' };
     const pm = row.pause_metrics;
     const duration = row.duration;
     const hasLength = typeof duration === 'number' && Number.isFinite(duration) && duration > 0;
@@ -78,7 +82,7 @@ export function savedDeliverySignals(row: { wpm?: unknown; duration?: unknown; f
         // PM/journey author pause-witness ruling: an untouched all-zero saved object is unavailable on a reopened row, never a measured 0.
         else if (PAUSE_FIELDS.every((f) => r[f] === 0)) {
             pauses = opts.allZeroPauses === 'either' ? { state: 'either_zero', reason: 'all_zero_pause_metrics' } : { state: 'unavailable', reason: 'all_zero_pause_metrics' };
-        } else pauses = { state: 'measured', value: ((r.transitionPauses as number) + (r.extendedPauses as number)) / ((duration as number) / 60) };
+        } else pauses = { state: 'measured', value: shownRate((r.transitionPauses as number) + (r.extendedPauses as number), duration as number) };
     }
     return { pace, pauses, fillers: savedFillerRate(row.filler_counts, row.duration) };
 }
@@ -103,7 +107,7 @@ const NUMBER = /-?\d+(?:\.\d+)?/;
  * One marker against what the page shows and what was saved.
  *  FAIL: marker absent; unknown state; a measured value where the saved row has none (an invented number, a "0" included);
  *        unavailable where the saved row has a value; a measured value that is not a number, differs from the visible number, or
- *        differs from the saved value beyond the shown rounding; unavailable without a reason, or showing a number.
+ *        differs at all from the saved value as the product rounds it; unavailable without a reason, or showing a number.
  *  A complete all-zero pause snapshot right after the save (`either_zero`) accepts exactly a measured 0 or unavailable with a reason.
  *  HOLD: the marker read or the saved read failed.
  */
@@ -123,8 +127,7 @@ export function deliveryMarkerVerdict(marker: MarkerRead | null | undefined, sav
         if (!/^-?\d+(?:\.\d+)?$/.test(raw)) return { status: 'FAIL', reason: 'value_not_number' };
         const shown = text.match(NUMBER);
         if (!shown || Number(shown[0]) !== Number(raw)) return { status: 'FAIL', reason: 'visible_differs' };
-        const decimals = raw.includes('.') ? raw.split('.')[1].length : 0;
-        if (Math.abs(Number(raw) - saved.value) > 0.5 * 10 ** -decimals + 1e-9) return { status: 'FAIL', reason: 'not_saved' };
+        if (Number(raw) !== saved.value) return { status: 'FAIL', reason: 'not_saved' };
         return { status: 'PASS', reason: 'measured_equals_saved' };
     }
     if (marker.state === 'unavailable') {

@@ -157,10 +157,10 @@ describe('history-preserved: values shown after the return = saved before sign-o
         expect(historyPreservedVerdict(good({ recentRowValues: late })).status).toBe('FAIL');
     });
     it('fillers are the shown per-minute rate over um, uh, ah and you know: the old raw um/uh/ah count FAILs, and nothing measured is never a 0', () => {
-        // Take C saved um 1 + you know 1 in 51 s = 2.4 a minute; the old rule expected "1".
+        // Take C saved um 1 + you know 1 in 51 s = 2.4 a minute; the old rule expected "1", and the raw count of all four is "2".
         expect(rowOf(SAVED[TAKE_C]).markers.fillers?.value).toBe('2.4');
         expect(historyPreservedVerdict(good()).status).toBe('PASS');
-        expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_C]: rowWith(TAKE_C, 'fillers', shows('1')) } })).status).toBe('FAIL');
+        for (const raw of ['1', '2']) expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_C]: rowWith(TAKE_C, 'fillers', shows(raw)) } })).status).toBe('FAIL');
         expect(historyPreservedVerdict(good({ recentRowValues: { ...good().recentRowValues, [TAKE_D]: rowWith(TAKE_D, 'fillers', shows('0')) } })).status).toBe('FAIL');
     });
     it('only the two Recent rows are compared (older takes are not rows)', () => {

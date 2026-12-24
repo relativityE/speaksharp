@@ -30,10 +30,25 @@ describe('readSessionRowMarkersInPage: by marker id (the real Progress row is rw
 });
 
 describe('deliveryMarkerVerdict: marker = visible = saved', () => {
-    it('good: a measured value equal to the visible number and the saved value (within the shown rounding)', () => {
+    it('good: a measured value equal to the visible number and the saved value as the product rounds it', () => {
         expect(deliveryMarkerVerdict(measured('84', '84 wpm'), { state: 'measured', value: 84 })).toEqual({ status: 'PASS', reason: 'measured_equals_saved' });
         expect(deliveryMarkerVerdict(measured('2.00', '2.00/min'), { state: 'measured', value: 2 })).toMatchObject({ status: 'PASS' });
-        expect(deliveryMarkerVerdict(measured('4.3', '4.3 per min'), { state: 'measured', value: 4.26 })).toMatchObject({ status: 'PASS' });
+    });
+    it('a rate must be the exact one-decimal number: 2 counted in 51 s shows 2.4, and the raw count 2 FAILs (fillers and pauses)', () => {
+        const saved = savedDeliverySignals({ wpm: 141.2, duration: 51, filler_counts: { um: 1, you_know: 1 }, pause_metrics: { silencePercentage: 10, transitionPauses: 1, extendedPauses: 1, longestPause: 1.2 } });
+        for (const k of ['fillers', 'pauses'] as const) {
+            expect(deliveryMarkerVerdict(measured('2.4'), saved[k]).status).toBe('PASS');
+            for (const wrong of ['2', '2.0', '2.3', '2.35', '2.5', '1']) expect([k, wrong, deliveryMarkerVerdict(measured(wrong), saved[k]).reason]).toEqual([k, wrong, 'not_saved']);
+        }
+        // A whole-number rate may be written either way.
+        for (const same of ['2', '2.0']) expect(deliveryMarkerVerdict(measured(same), savedFillerRate({ um: 2 }, 60)).status).toBe('PASS');
+    });
+    it('pace follows each page: Progress shows the stored value, the Focus review the rounded one', () => {
+        const row = { wpm: 141.6, duration: 60 };
+        expect(deliveryMarkerVerdict(measured('141.6'), savedDeliverySignals(row).pace).status).toBe('PASS');
+        expect(deliveryMarkerVerdict(measured('142'), savedDeliverySignals(row).pace).status).toBe('FAIL');
+        expect(deliveryMarkerVerdict(measured('142'), savedDeliverySignals(row, { pace: 'rounded' }).pace).status).toBe('PASS');
+        expect(deliveryMarkerVerdict(measured('141'), savedDeliverySignals(row, { pace: 'rounded' }).pace).status).toBe('FAIL');
     });
     it('good: unavailable with a reason and no number, where nothing was saved', () => {
         expect(deliveryMarkerVerdict(unavailable('no_filler_map'), { state: 'unavailable', reason: 'no_filler_map' })).toEqual({ status: 'PASS', reason: 'unavailable_with_reason' });
@@ -45,7 +60,7 @@ describe('deliveryMarkerVerdict: marker = visible = saved', () => {
         ['unavailable that still shows a number', unavailable('no map', '0 per min'), { state: 'unavailable', reason: 'x' }, 'unavailable_shows_number'],
         ['marker value differs from the visible number', measured('84', '81 wpm'), { state: 'measured', value: 84 }, 'visible_differs'],
         ['marker and visible agree but differ from the saved row (#8 live/saved drift)', measured('81', '81 wpm'), { state: 'measured', value: 92 }, 'not_saved'],
-        ['rounding beyond the shown digits', measured('4.4', '4.4'), { state: 'measured', value: 4.26 }, 'not_saved'],
+        ['one tenth off', measured('4.4', '4.4'), { state: 'measured', value: 4.3 }, 'not_saved'],
         ['a value that is not a number', measured('fast', 'fast'), { state: 'measured', value: 3 }, 'value_not_number'],
         ['the marker is absent', null, { state: 'measured', value: 3 }, 'marker_missing'],
         ['an unknown or duplicated state', { state: 'duplicated', value: null, reason: null, text: null }, { state: 'measured', value: 3 }, 'unknown_state'],
@@ -184,7 +199,7 @@ describe('wiring: the J3 row and the J9.a reads use #2300\'s marker names, and t
         expect(step.match(/waitFor\(/g)).toHaveLength(1);
         expect(step).toContain("getByTestId('focus-delivery-signals').first().waitFor({ state: 'attached', timeout: 5_000 })");
         expect(step).not.toMatch(/waitForTimeout|setTimeout|textContent\(\{ timeout/);
-        expect(FPJ).toContain("{ allZeroPauses: 'either' }");
+        expect(FPJ).toContain("{ allZeroPauses: 'either', pace: 'rounded' }");
         expect(FPJ).toContain("receipt.row('Focus delivery signals shown = saved', v.status,");
         expect(ACC).toContain("'Focus delivery signals shown = saved'");
         expect(ALLOW).toContain("['Focus delivery signals shown = saved', 'focus-delivery-signals-shown-saved']");

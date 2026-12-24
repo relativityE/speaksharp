@@ -1086,7 +1086,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const saved = persistedId && admin ? await admin.from('sessions').select('id,wpm,duration,filler_counts,pause_metrics')
                 .eq('id', persistedId).eq('user_id', owner.uid).maybeSingle() : null;
             const v = focusDeliveryAfterSaveVerdict({ confirmation, persistedId, markers,
-                saved: savedDeliverySignals(!saved || saved.error || !saved.data ? null : saved.data, { allZeroPauses: 'either' }) });
+                saved: savedDeliverySignals(!saved || saved.error || !saved.data ? null : saved.data, { allZeroPauses: 'either', pace: 'rounded' }) });
             receipt.row('Focus delivery signals shown = saved', v.status, v.status === 'PASS'
                 ? 'the review shows this take\'s saved pace, pauses and filler rate, or a reason for each unavailable one'
                 : v.status === 'HOLD' ? (v.reason === 'save_unconfirmed' ? 'the page did not confirm this take\'s save, so its delivery signals were not judged'
