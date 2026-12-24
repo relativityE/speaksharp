@@ -94,6 +94,9 @@ describe('all seventeen disposable database suites in one workflow', () => {
             expect(Object.keys(original.jobs)).toEqual(Object.keys(jobMap[id]));
             for (const [jobId, source] of Object.entries(original.jobs)) {
                 const { if: guard, needs, ...job } = consolidated.jobs[jobMap[id][jobId]];
+                if (id === 'feedback_postgrest') {
+                    job.steps = job.steps.filter(step => step.name !== 'Weekly-only goal sync through the same disposable PostgREST');
+                }
                 expect(job).toEqual(source.name === undefined ? { name: jobId, ...source } : source);
                 expect(needs).toBe('scope');
                 const pr = "(github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs." + id + " != 'false'))";
@@ -103,6 +106,33 @@ describe('all seventeen disposable database suites in one workflow', () => {
         }
     });
 
+    it('adds exactly one bounded goal-sync proof directly after the existing feedback proof', () => {
+        const original = read('product_release/evidence/retained/workflow-contracts/feedback-postgrest-proof.yml').jobs.proof;
+        const steps = consolidated.jobs.feedback_postgrest.steps;
+        const extension = steps.findIndex(step => step.name === 'Weekly-only goal sync through the same disposable PostgREST');
+        expect(steps.length).toBe(original.steps.length+1);
+        expect(extension).toBeGreaterThan(0);
+        expect(steps[extension - 1]).toEqual(original.steps[extension - 1]);
+        expect(steps[extension + 1].name).toBe('PostgREST logs on failure');
+        expect(steps[extension]).toEqual({
+            name: 'Weekly-only goal sync through the same disposable PostgREST',
+            env: { FEEDBACK_PGRST_URL: 'http://127.0.0.1:3999', GOAL_SYNC_DISPOSABLE_ONLY: '1' },
+            run: [
+                'set -o pipefail',
+                'node scripts/goal-sync-postgrest-proof.mjs --bootstrap | tee -a feedback-pgrst-${{ matrix.pg }}.txt',
+                '# The earlier feedback proof is complete; restart only the disposable service so the new table is in its startup cache.',
+                'docker restart pgrst >/dev/null',
+                'for attempt in $(seq 1 30); do',
+                '  if curl --fail --silent --max-time 2 http://127.0.0.1:3999/ >/dev/null; then break; fi',
+                '  sleep 1',
+                'done',
+                'curl --fail --silent --max-time 2 http://127.0.0.1:3999/ >/dev/null',
+                'node scripts/goal-sync-postgrest-proof.mjs | tee -a feedback-pgrst-${{ matrix.pg }}.txt',
+                '',
+            ].join('\n'),
+        });
+    });
+
     it('preserves the path union and allows only suites formerly available for manual runs', () => {
         expect(Object.keys(consolidated.on)).toEqual(['pull_request', 'workflow_dispatch']);
         expect(consolidated.on.workflow_dispatch.inputs.suite.required).toBe(true);
@@ -110,7 +140,17 @@ describe('all seventeen disposable database suites in one workflow', () => {
         for (const [id, name] of Object.entries(names)) {
             const path = name + '.yml';
             const original = read('product_release/evidence/retained/workflow-contracts/' + path);
-            expect(SUITE_PATHS[id]).toEqual(original.on.pull_request.paths.filter((value) => value !== '.github/workflows/' + path));
+            const originalPaths = original.on.pull_request.paths.filter((value) => value !== '.github/workflows/' + path);
+            if (id === 'feedback_postgrest') {
+                originalPaths.splice(originalPaths.indexOf('tests/http/**'), 0,
+                    'scripts/goal-sync-postgrest-bootstrap.py',
+                    'scripts/goal-sync-postgrest-proof.mjs',
+                    'scripts/goal-sync-db-preflight.sql',
+                    'scripts/goal-sync-db-postflight.sql',
+                    'backend/supabase/migrations/*goal_sync_weekly_column_grant_29.sql',
+                    'backend/supabase/rollbacks/*goal_sync_weekly_column_grant_29.rollback.sql');
+            }
+            expect(SUITE_PATHS[id]).toEqual(originalPaths);
             if (Object.hasOwn(original.on, 'workflow_dispatch')) dispatch.push(id);
         }
         expect(consolidated.on.workflow_dispatch.inputs.suite.options).toEqual(dispatch);
@@ -120,6 +160,8 @@ describe('all seventeen disposable database suites in one workflow', () => {
     it('matches original path patterns and runs all on a shared edit or unverified diff', () => {
         expect(active(selectSuites(['frontend/src/services/issueReportService.ts']))).toEqual(['feedback_postgrest']);
         expect(active(selectSuites(['tests/http/share-feedback-postgrest.http.ts']))).toEqual(['feedback_postgrest']);
+        expect(active(selectSuites(['scripts/goal-sync-postgrest-proof.mjs']))).toEqual(['feedback_postgrest']);
+        expect(active(selectSuites(['backend/supabase/migrations/20261224025117_goal_sync_weekly_column_grant_29.sql']))).toContain('feedback_postgrest');
         expect(active(selectSuites(['backend/supabase/migrations/20260819120000_complete_session_v2_atomic_retention_1314.sql'])))
             .toEqual(['contention', 'account_closure', 'partial_apply', 'postgrest', 'retention_current', 'session_acl']);
         expect(active(selectSuites(SHARED_PATHS))).toEqual(ids);

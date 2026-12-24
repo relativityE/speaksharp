@@ -19,6 +19,12 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
+  // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
+  // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
+  Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',
+    files:Object.freeze(['backend/supabase/migrations/20261224025117_goal_sync_weekly_column_grant_29.sql',
+      'backend/supabase/rollbacks/20261224025117_goal_sync_weekly_column_grant_29.rollback.sql',
+      'scripts/goal-sync-db-preflight.sql','scripts/goal-sync-db-postflight.sql'])}),
   // J6: execute the exact migration and the read-only catalog postflight in PGlite, not a live database.
   Object.freeze({consumer:'tests/unit/appInstanceReloadGraceMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261215170000_app_instance_reload_grace_j6.sql',
