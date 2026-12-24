@@ -42,7 +42,7 @@ describe('save-take duration is behavioural: default, fallback and time budget',
         const partial = Number(sizing![1].replaceAll('_', ''));
         const full = Number(sizing![2].replaceAll('_', ''));
         expect([partial, full]).toEqual([60_000, 42_000]);
-        const saveCall = /again = await practiceAgainEvidence\([\s\S]*?\n\s*\{ saveTakeMs, openDetail: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\), beforeCapture: async \(\) => \{([\s\S]*?)\},\s*\.\.\.\(cueAligned \? \{ onSaveTakeRecording: async \(\) => \{([\s\S]*?)\} \} : \{\}\) \}\);/.exec(callers[0]);
+        const saveCall = /again = await practiceAgainEvidence\([\s\S]*?\n\s*\{ saveTakeMs, openDetail: \(route\) => routeInJourneyDocument\(page, route, journeyDoc\), beforeCapture: async \(\) => \{([\s\S]*?)\}, beforeRepeatPress: async \(\) => \{[\s\S]*?\}, onRepeatRecording: async \(\) => \{[\s\S]*?\},\s*\.\.\.\(cueAligned \? \{ onSaveTakeRecording: async \(\) => \{([\s\S]*?)\} \} : \{\}\) \}\);/.exec(callers[0]);
         expect(saveCall).not.toBeNull();
         // J3.b: the Practice-again take plays its own repeat recording, swapped in after the reset and before the readback.
         expect(saveCall![1].trim()).toMatch(/^if \(cueAligned\) await resetFixtureAudioToStart\(page\);\s+if \(repeatFixture\) await swapFixtureAudio\(page, repeatFixture\.path\);\s+await captureGate\(\)\.confirm\(\);\s+(?:\/\/[^\n]*\n\s*)*await pressFence\('a Practice-again press'\);$/);
@@ -51,7 +51,10 @@ describe('save-take duration is behavioural: default, fallback and time budget',
         expect(arm).toBeGreaterThanOrEqual(0);
         expect(beforeCue.indexOf('await playAfterCue();')).toBeGreaterThan(arm);
         expect(beforeCue).not.toMatch(/settle\(|waitForResponse|get-ai-suggestions/);
-        expect(callers[0]).toContain('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs)');
+        // PO 2026-12-23 (item 7): a Focus repeat has no saved target, so only Open Mic reads a numeric comparison.
+        expect(callers[0]).not.toContain('numericComparisonRow(');
+        expect(callers[0]).toContain("await test.step('no repeat comparison is shown or stored without a target'");
+        expect(callers[1]).toContain('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs)');
         expect(callers[0]).toContain("const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round((fixture.entry.speechSeconds + 4) * 1000);");
         const frozen = callers[0].indexOf('await freezeMarkerObserver(page, armed.token)');
         const extended = callers[0].indexOf('await page.waitForTimeout(Math.max(0, startedAt + sourceTakeMs - Date.now()))');

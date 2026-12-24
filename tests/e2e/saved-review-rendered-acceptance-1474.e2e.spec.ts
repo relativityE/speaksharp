@@ -585,7 +585,7 @@ async function gammaCase(page: Page, product: Product, state: GammaState) {
         const evidence = page.getByTestId('review-evidence');
         await expect(evidence, 'the saved "From this session" evidence rendered').toBeVisible({ timeout: 15_000 });
         await expect(evidence, 'the evidence is this product\'s real saved evidence').toContainText(
-            product === 'open_mic' ? /(filler words|words) a minute/ : /Detected: point 1 at \d+:\d{2}, point 2 at[\s\S]*Not detected: point 6, point 7\.[\s\S]*Recorded for \d+:\d{2}\./);
+            product === 'open_mic' ? /(filler words|words) a minute/ : /Meaning unverified for this take’s points\.[\s\S]*Recorded for \d+:\d{2}\./);
     } else if (lifecycle === 'pending') {
         await expect(page.getByTestId('ai-suggestions-headline'), 'the truthful pending message').toHaveText('Your review is on its way.');
     } else {

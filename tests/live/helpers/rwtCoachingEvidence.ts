@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expectedFocusNext, expectedOpenMicNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
+import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedOpenMicNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * The pinned active coaching contract, read at RUNTIME rather than imported: a TS module import would pull the Deno Edge
@@ -84,11 +84,14 @@ export interface CoachingPair {
  */
 export type RenderedNextStep =
   | { kind: 'saved_action'; sessionId: string; actionKind: string; source: 'ai' | 'app'; title: string; measure: string }
-  | { kind: 'no_measured_step' };
+  | { kind: 'no_measured_step' | 'all_points_found' | 'keywords_only' };
+/** Where it was rendered: the review shown right after the take, or the same take reopened. Focus Points shows a step only in the first. */
+export type RenderedView = 'live' | 'saved';
 export interface RenderedCoaching {
   version: CoachingPair['version'];
   what_worked: string;
   next_step: RenderedNextStep;
+  view: RenderedView;
 }
 
 export interface CoachingAuthorityReceipt {
@@ -261,20 +264,28 @@ const exactRendered = (value: unknown): value is RenderedCoaching => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   const step = item.next_step as Record<string, unknown> | null;
-  if (JSON.stringify(Object.keys(item).sort()) !== JSON.stringify(['next_step', 'version', 'what_worked'])
+  if (JSON.stringify(Object.keys(item).sort()) !== JSON.stringify(['next_step', 'version', 'view', 'what_worked'])
+    || !(item.view === 'live' || item.view === 'saved')
     || !(item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
     || typeof item.what_worked !== 'string' || item.what_worked.trim() === '' || !step || typeof step !== 'object') return false;
-  if (step.kind === 'no_measured_step') return Object.keys(step).length === 1;
+  if (step.kind === 'no_measured_step' || step.kind === 'all_points_found' || step.kind === 'keywords_only') return Object.keys(step).length === 1;
   return step.kind === 'saved_action'
     && JSON.stringify(Object.keys(step).sort()) === JSON.stringify(['actionKind', 'kind', 'measure', 'sessionId', 'source', 'title'])
     && ['actionKind', 'measure', 'sessionId', 'source', 'title'].every((k) => typeof step[k] === 'string' && step[k] !== '');
 };
 
-/** The action this take's authenticated saved inputs give: the saved pace cue, or the saved per-point results. */
-function savedNextOf(take: RwtCoachingTakeEvidence): ExpectedNext {
-  if (take.product === 'open_mic') return expectedOpenMicNext(take.savedInputReadback.metrics);
+/**
+ * What this take's authenticated saved inputs require on screen: "What went well" and the one next step. Focus Points right after
+ * the take names the points its meaning check missed, and its "What went well" never credits one of them; reopened, there is no
+ * step, because the saved results don't say what decided them. Null `well` = the results could not be read.
+ */
+function requiredReview(take: RwtCoachingTakeEvidence, view: RenderedView): { well: string | null; next: ExpectedNext } {
+  const saved = take.authorityReceipt.ai_suggestions.what_worked;
+  if (take.product === 'open_mic') return { well: saved, next: expectedOpenMicNext(take.savedInputReadback.metrics) };
   const focus = take.savedInputReadback.promptContext?.focusContext;
-  return focus?.kind === 'focus' ? expectedFocusNext(focus.points.map((p) => p.verdict)) : 'unread';
+  if (focus?.kind !== 'focus') return { well: null, next: 'unread' };
+  return view === 'live' ? { well: expectedLiveFocusWell(focus.points, saved), next: expectedLiveFocusNext(focus.points) }
+    : { well: saved, next: expectedFocusNext(focus.points.map((p) => p.verdict)) };
 }
 
 const exactPair = (value: unknown): value is CoachingPair => {
@@ -703,10 +714,11 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
     throw new Error(`${label}: cache replay must not claim a provider attempt or provider latency`);
   }
   const rendered = take.renderedSuggestions;
-  // "What went well" is the saved sentence, and the next step is the one this take's own saved inputs require.
-  const renderedAgrees = exactRendered(rendered) && rendered.version === receipt.ai_suggestions.version
-    && rendered.what_worked === receipt.ai_suggestions.what_worked
-    && shownNextAgrees(rendered.next_step, take.sessionId, receipt.ai_suggestions.what_to_try_next, savedNextOf(take));
+  // "What went well" and the next step are the ones this take's own saved inputs require in that view.
+  const required = exactRendered(rendered) ? requiredReview(take, rendered.view) : null;
+  const renderedAgrees = required !== null && rendered.version === receipt.ai_suggestions.version
+    && rendered.what_worked === required.well
+    && shownNextAgrees(rendered.next_step, take.sessionId, receipt.ai_suggestions.what_to_try_next, required.next);
   if (!renderedAgrees) {
     throw new Error(`${label}: rendered suggestions differ from the server-authorized saved pair`);
   }

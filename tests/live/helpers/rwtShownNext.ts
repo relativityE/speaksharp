@@ -1,7 +1,10 @@
 import type { Locator } from '@playwright/test';
 import { focusNextAction, openMicNextAction, savedNextActionCopy, type SavedNextAction } from '../../../frontend/src/services/review/savedNextAction';
+import {
+    ALL_POINTS_FOUND_NOTE, KEYWORDS_ONLY_NOTE, RECHECK_PENDING_NOTE, focusMeaningReview, strengthFor,
+} from '../../../frontend/src/services/review/focusMeaningReview';
 import { verifiedAiActionTitle } from '../../../frontend/src/services/review/verifiedAiAction';
-import type { CoachingPair, RenderedCoaching, RenderedNextStep } from './rwtCoachingEvidence';
+import type { CoachingPair, RenderedCoaching, RenderedNextStep, RenderedView } from './rwtCoachingEvidence';
 
 /**
  * PO 2026-12-23 (#40): a review shows ONE next step.
@@ -9,6 +12,8 @@ import type { CoachingPair, RenderedCoaching, RenderedNextStep } from './rwtCoac
  *  - The take has a saved measurable action: exactly one "Try this next run" block (`review-next-action`) for THIS take. Its
  *    title is the rule's own copy, or the AI's saved tip only when that tip verifiably names the same saved target.
  *  - It has none: exactly the "no measured next step" sentence.
+ *  - A Focus take just recorded (item 7): its action names the points its own meaning check missed; with none missed, the "all
+ *    found" sentence. The same take reopened later has no action, because saved results don't say what decided them.
  *
  * The AI's own free-standing step (`review-try-next`) is never shown; seeing it is a contradiction. The page's own markers are
  * not proof: what is visible is compared with the action derived HERE from the take's saved row and with the saved AI tip. The
@@ -17,6 +22,10 @@ import type { CoachingPair, RenderedCoaching, RenderedNextStep } from './rwtCoac
 export type ShownNext =
     | { kind: 'saved_action'; sessionId: string; actionKind: string; source: 'ai' | 'app'; title: string; measure: string }
     | { kind: 'no_measured_step' }
+    /** Focus, just recorded: the meaning check found every point. */
+    | { kind: 'all_points_found' }
+    /** Focus: only keywords were checked, so there is no step to suggest. Honest, but never the result a verified take needs. */
+    | { kind: 'keywords_only' }
     | { kind: 'none' }
     /** An AI step on its own, several steps, an unbound or empty action, or a label that contradicts its marker: never a pass. */
     | { kind: 'conflict' };
@@ -40,7 +49,11 @@ export function classifyShownNext(raw: ShownNextRaw): ShownNext {
     if (raw.aiSteps.length > 0) return { kind: 'conflict' };
     if (raw.actions.length === 0) {
         if (raw.noStep.length === 0) return { kind: 'none' };
-        return raw.noStep.length === 1 && raw.noStep[0].trim() === NO_MEASURED_STEP_TEXT ? { kind: 'no_measured_step' } : { kind: 'conflict' };
+        const sentence = raw.noStep.length === 1 ? raw.noStep[0].trim() : '';
+        if (sentence === NO_MEASURED_STEP_TEXT) return { kind: 'no_measured_step' };
+        if (sentence === ALL_POINTS_FOUND_NOTE) return { kind: 'all_points_found' };
+        if (sentence === KEYWORDS_ONLY_NOTE || sentence === `${KEYWORDS_ONLY_NOTE} ${RECHECK_PENDING_NOTE}`) return { kind: 'keywords_only' };
+        return { kind: 'conflict' };
     }
     const [a] = raw.actions;
     const [title, measure, label] = [a.title.trim(), a.measure.trim(), a.label.trim()];
@@ -50,18 +63,35 @@ export function classifyShownNext(raw: ShownNextRaw): ShownNext {
     return { kind: 'saved_action', sessionId: a.sessionId, actionKind: a.kind, source: a.source as 'ai' | 'app', title, measure };
 }
 
-/** The action the take's SAVED ROW gives: the action, null when it has none, or 'unread' when the row could not be read. */
-export type ExpectedNext = SavedNextAction | null | 'unread';
+/** What this take must show: its action, null when it has none, or 'unread' when its results could not be read. */
+export type ExpectedNext = SavedNextAction | null | 'all_points_found' | 'unread';
 
 export const expectedOpenMicNext = (row: { next_action_signal?: unknown } | null | undefined): ExpectedNext =>
     row && 'next_action_signal' in row ? openMicNextAction(row.next_action_signal) : 'unread';
 
-/** From the saved per-point results in brief order; a point with no saved result is 'unavailable', never "not detected". */
+const SAVED_RESULTS: ReadonlySet<string> = new Set(['detected', 'partial', 'not_detected', 'unavailable']);
+/** A REOPENED Focus take: readable saved results, and no action from them. A point with no saved result is 'unavailable'. */
 export function expectedFocusNext(verdicts: readonly (string | null)[] | null | undefined): ExpectedNext {
-    if (!verdicts || verdicts.length === 0) return 'unread';
-    const statuses = verdicts.map((v) => (v === null ? 'unavailable' : v === 'partial' ? 'detected' : v));
-    if (statuses.some((s) => !['detected', 'not_detected', 'unavailable'].includes(s))) return 'unread';
-    return focusNextAction(statuses.map((status) => ({ label: '', status, detectedAtSeconds: null })) as unknown as Parameters<typeof focusNextAction>[0]);
+    if (!verdicts || verdicts.length === 0 || verdicts.some((v) => v !== null && !SAVED_RESULTS.has(v))) return 'unread';
+    return focusNextAction(verdicts.map((v) => ({ label: '', status: v === null ? 'unavailable' as const : v === 'not_detected' ? v : 'detected' as const, meaningVerified: false })));
+}
+
+export interface LiveFocusPoint { label: string; verdict: string | null }
+/** The review of one Focus take from its own per-point results, or null when any point has no usable result. */
+function liveFocusReview(points: readonly LiveFocusPoint[] | null | undefined) {
+    const status = { detected: 'covered', partial: 'partial', not_detected: 'missing' } as const;
+    if (!points || points.length === 0 || points.some((p) => p.label.trim() === '' || p.verdict === null || !Object.prototype.hasOwnProperty.call(status, p.verdict))) return null;
+    return focusMeaningReview({ points: points.map((p, i) => ({ id: String(i), label: p.label, status: status[p.verdict as keyof typeof status] })) });
+}
+/** A Focus take JUST RECORDED with meaning: the points its check missed, by name, or 'all_points_found'. */
+export function expectedLiveFocusNext(points: readonly LiveFocusPoint[] | null | undefined): ExpectedNext {
+    const review = liveFocusReview(points);
+    return review ? review.action ?? 'all_points_found' : 'unread';
+}
+/** "What went well" beside it: the coach's saved sentence, unless it could credit a point the check missed. Null = unread. */
+export function expectedLiveFocusWell(points: readonly LiveFocusPoint[] | null | undefined, savedWell: string): string | null {
+    const review = liveFocusReview(points);
+    return review && savedWell.trim() !== '' ? strengthFor(review, savedWell.trim()).text : null;
 }
 
 /** Exactly what one saved action must show: the AI's saved tip when it verifiably names the same target, else the rule's copy. */
@@ -78,24 +108,26 @@ export function expectedShownAction(action: SavedNextAction, savedTip: string): 
 export function shownNextAgrees(shown: ShownNext, sessionId: string | null, savedTip: string, expected: ExpectedNext): boolean {
     if (expected === 'unread' || sessionId === null) return false;
     if (expected === null) return shown.kind === 'no_measured_step';
+    if (expected === 'all_points_found') return shown.kind === 'all_points_found';
     if (shown.kind !== 'saved_action' || shown.sessionId !== sessionId) return false;
     const want = expectedShownAction(expected, savedTip);
     return shown.actionKind === want.actionKind && shown.source === want.source && shown.title === want.title && shown.measure === want.measure;
 }
 
-/** One honest next step is on screen for this take (its own action, or the "no measured next step" sentence). */
+/** One honest next step is on screen for this take (its own action, or one of the exact "no step" sentences). */
 export const nextStepShownFor = (shown: ShownNext, sessionId: string | null): boolean =>
-    sessionId !== null && (shown.kind === 'no_measured_step' || (shown.kind === 'saved_action' && shown.sessionId === sessionId));
+    sessionId !== null && (shown.kind === 'saved_action' ? shown.sessionId === sessionId
+        : shown.kind === 'no_measured_step' || shown.kind === 'all_points_found' || shown.kind === 'keywords_only');
 
 /**
  * The rendered coaching record of one take: "What went well" with the one next step shown for it. Null when "What went well" is
  * missing, no single next step is shown, or the action belongs to another take. Whether it is the RIGHT step is judged against
  * the saved row (`shownNextAgrees`), never here.
  */
-export function renderedCoachingOf(version: CoachingPair['version'], well: string, shown: ShownNext, sessionId: string): RenderedCoaching | null {
+export function renderedCoachingOf(version: CoachingPair['version'], well: string, shown: ShownNext, sessionId: string, view: RenderedView): RenderedCoaching | null {
     const worked = well.trim();
     if (worked === '' || !nextStepShownFor(shown, sessionId)) return null;
-    return { version, what_worked: worked, next_step: shown as RenderedNextStep };
+    return { version, what_worked: worked, next_step: shown as RenderedNextStep, view };
 }
 
 /** In-page collector (serialisable: no imports). Visible nodes only, scoped to `root`. */

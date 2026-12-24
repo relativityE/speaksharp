@@ -37,7 +37,7 @@ describe('PO 2026-12-23 (#40): one next step, bound to the take', () => {
     it('reads What went well and the take its saved action is bound to, never the AI\'s step', () => {
         mount('/progress/' + b, actionCard(b, 'B', b));
         expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toEqual({
-            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_step: stepOf(b),
+            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_step: stepOf(b), view: 'saved',
         });
     });
     it('a take with no measured action reads its exact sentence, and the AI step by itself is refused', () => {
@@ -62,7 +62,7 @@ describe('J3.b: read only the repeat’s own canonical saved review', () => {
     it('reads B on its canonical route even with A and C present', () => {
         mount('/progress/' + b, card(a, 'A') + card(b, 'B') + card(c, 'C'));
         expect(boundFocusReviewPair(readBoundFocusReviewPairInPage(b), b)).toEqual({
-            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_step: stepOf(b),
+            version: 'gemini_coaching_focus_v1', what_worked: 'B', next_step: stepOf(b), view: 'saved',
         });
     });
     it.each([

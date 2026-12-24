@@ -205,9 +205,9 @@ export function repeatMetricWordingVerdict(expected: ExpectedLines, page: PanelO
 }
 
 /**
- * J3.a only: its fixture speaks every point, so the designed repeat has no target and nothing to compare. This row replaces
- * the two comparison rows there and proves the positive outcome: no attempt is stored and no comparison is shown. It is
- * never credit for a comparison. J1.b and J3.b keep both comparison rows unchanged.
+ * Both Focus legs (J3.a, J3.b): a saved Focus take names no point (PO 2026-12-23, item 7), so its repeat has no target and nothing to
+ * compare. This row proves that outcome: no attempt is stored and no comparison is shown. It is never credit for a comparison.
+ * J1.b keeps both comparison rows unchanged.
  */
 export const NO_COMPARISON_ROW = 'no repeat comparison is shown or stored without a target';
 export interface NoComparisonInput {

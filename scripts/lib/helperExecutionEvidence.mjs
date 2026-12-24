@@ -352,7 +352,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["expectShownNextStep","nextStepLocator","persistedSessionId"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusSameTarget.ts',testFile:'tests/unit/rwtFocusSameTarget.test.ts',
-  callables:["instructionHash","focusSetHash","pointHash","decidingRead","displayedTargetMatches","focusSameTargetVerdict","readTargetInPage"],
+  callables:["pointHash","focusSameTargetVerdict","readTargetInPage","readReviewStepInPage","readCueInPage"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusSaveIsolation.ts',testFile:'tests/unit/rwtFocusSaveIsolation.test.ts',
   callables:["focusDesignedSaves","focusCapturedTakes"],

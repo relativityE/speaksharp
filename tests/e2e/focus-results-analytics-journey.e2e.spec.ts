@@ -6,6 +6,7 @@ import {
   simulateTranscription,
   startRecording,
   stopRecording,
+  storedPointVerdicts,
   waitForFeature,
 } from './helpers';
 
@@ -13,9 +14,9 @@ import {
  * RWT item 3 (#1258) — a returning person opens a saved Focus Points take in Analytics.
  *
  * Runbook action through the rendered detail: finish a Focus take (two of three points spoken) → open that session in
- * Analytics → the SAVED point results are there, in the same words and colours as the live rail (2/3 detected; the
- * unspoken point red "Not detected") → reload: unchanged → the ONE practice action ("Practice this again") opens the
- * SAME set on the session page, ready for a new take.
+ * Analytics → the SAVED points are there, each "Meaning unverified" because a saved row does not record what judged it (PO
+ * 2026-12-23, item 7) → reload: unchanged → the ONE practice action ("Practice this again") opens the SAME set on the
+ * session page, ready for a new take. The stored results themselves are read separately.
  *
  * The E2E double stores Focus results with the server's verdict rule (a signal with a time is `detected`, else
  * `not_detected`) and keeps them across a reload. Synthetic speech proves wiring; matcher quality on real speech and the
@@ -44,16 +45,13 @@ async function savedProduct(page: Page, id: string): Promise<unknown> {
 async function assertSavedResults(page: Page, when: string) {
   const saved = page.getByTestId('saved-focus-points');
   await expect(saved, `saved Focus results ${when}`).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId('saved-coverage-total')).toHaveText('2/3 points detected');
-  for (const i of [0, 1]) {
+  await expect(page.getByTestId('saved-coverage-total')).toHaveText('Meaning unverified');
+  for (let i = 0; i < POINTS.length; i++) {
     await expect(saved.getByTestId(`focus-point-${i}`)).toContainText(POINTS[i]);
-    await expect(saved.getByTestId(`focus-point-${i}`), `point ${i} ${when}`).toHaveAttribute('data-status', 'covered');
-    await expect(saved.getByTestId(`focus-point-${i}-verdict`)).toContainText(/^Detected/);
+    await expect(saved.getByTestId(`focus-point-${i}`), `point ${i} ${when}`).toHaveAttribute('data-status', 'unverified');
+    await expect(saved.getByTestId(`focus-point-${i}-verdict`)).toHaveText('Meaning unverified');
   }
-  await expect(saved.getByTestId('focus-point-2')).toContainText(POINTS[2]);
-  await expect(saved.getByTestId('focus-point-2'), `unspoken point ${when}`).toHaveAttribute('data-status', 'missing');
-  await expect(saved.getByTestId('focus-point-2-verdict')).toHaveText('Not detected');
-  await expect(saved.getByTestId('focus-point-2-not-detected')).toHaveText('We couldn’t detect this point in the transcript.');
+  await expect(saved.locator('ol').getByText(/detected/i), `no saved point is presented as a finding ${when}`).toHaveCount(0);
   // G20: one limitation note below the saved list; no row repeats the caveat.
   await expect(saved.getByTestId('saved-focus-points-note'), `one note ${when}`).toHaveCount(1);
   await expect(saved.locator('ol').getByText(/different words|covered it differently/i), `no row repeats the caveat ${when}`).toHaveCount(0);
@@ -63,7 +61,7 @@ async function assertSavedResults(page: Page, when: string) {
 }
 
 test.describe('RWT item 3 — saved Focus Points results in Analytics', () => {
-  test('saved take: 2/3 detected with a red Not detected; survives reload; Practice again reopens the same set', async ({ page }) => {
+  test('saved take: every point present and unverified; survives reload; Practice again reopens the same set', async ({ page }) => {
     test.setTimeout(120_000);
     await programmaticLoginWithRoutes(page, { userType: 'pro' });
     await navigateToRoute(page, '/practice');
@@ -80,9 +78,10 @@ test.describe('RWT item 3 — saved Focus Points results in Analytics', () => {
     await stopRecording(page);
     await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 20_000 });
     await expect(page.locator('[data-testid="session-shell"][data-session-state="after"]')).toBeVisible({ timeout: 15_000 });
-    // The live verdict has published (so the results were written) before we leave the review.
-    await expect(page.getByTestId('focus-point-2')).toHaveAttribute('data-status', 'missing', { timeout: 15_000 });
+    // The results were written before we leave the review.
     const sessionId = await newestSessionId(page);
+    await expect.poll(() => storedPointVerdicts(page, sessionId), { message: 'the stored result of this take', timeout: 15_000 })
+      .toEqual(POINTS.map((label, i) => ({ label, verdict: i === 2 ? 'not_detected' : 'detected' })));
     expect(await savedProduct(page, sessionId), 'the take was saved with its product marker').toBe('focus_points');
 
     // ── Analytics detail for this saved take ──

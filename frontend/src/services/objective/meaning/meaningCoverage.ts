@@ -82,6 +82,13 @@ function toClauses(segments: TranscriptSegment[]): Window[] {
         .map((text) => ({ text, startSec: s.startSec, sources: [index] })));
 }
 
+const usableSegments = (segments: TranscriptSegment[]): TranscriptSegment[] => segments
+    .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0 && Number.isFinite(s.startSec))
+    .sort((a, b) => a.startSec - b.startSec);
+
+/** Exactly what a check of these segments reads, in order. Two texts with the same list get the same questions. */
+export const judgedClauses = (segments: TranscriptSegment[]): string[] => toClauses(usableSegments(segments)).map((c) => c.text);
+
 const IMPERATIVE = new Set(['keep', 'launch', 'hire', 'cut', 'reduce', 'grow', 'move', 'train', 'measure', 'pilot', 'raise', 'add',
     'build', 'ship', 'answer', 'review', 'increase', 'decrease', 'improve', 'start', 'stop', 'test', 'use', 'make', 'create', 'deliver',
     'invite', 'share', 'focus', 'hold', 'run', 'track', 'set', 'cap', 'limit', 'expand', 'fix', 'replace', 'remove', 'switch']);
@@ -275,10 +282,7 @@ export async function computeMeaningCoverage(
     segments: TranscriptSegment[],
     nli: NliFn,
 ): Promise<TalkingPointCoverage[]> {
-    const segs = segments
-        .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0 && Number.isFinite(s.startSec))
-        .slice()
-        .sort((a, b) => a.startSec - b.startSec);
+    const segs = usableSegments(segments);
     const wins = toClauses(segs);
     const cache = new Map<string, Promise<NliScores>>();
     const memo: NliFn = (premise, hypothesis) => {

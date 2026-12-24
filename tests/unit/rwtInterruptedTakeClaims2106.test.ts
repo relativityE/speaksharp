@@ -23,7 +23,7 @@ const PAIR = { what_worked: 'Clear opening.', what_to_try_next: 'Pause before th
 /** The take's saved pace cue: the app turns it into this take's one next step. */
 const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
 const STEP = { kind: 'saved_action', sessionId: ID, actionKind: 'pace', source: 'app', title: 'Slow toward 150 words per minute.', measure: 'This take: 172 words per minute.' };
-const SHOWN = { version: 'gemini_coaching_v1', what_worked: PAIR.what_worked, next_step: STEP };
+const SHOWN = { version: 'gemini_coaching_v1', what_worked: PAIR.what_worked, next_step: STEP, view: 'saved' };
 
 const row = (o: { signal?: unknown; id?: string; uid?: string; state?: 'available' | 'expired'; coaching?: unknown } = {}): SavedRead => ({
     ok: true,

@@ -36,12 +36,25 @@ function clock(seconds: number): string {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** Shown for a saved Focus take: whether its points were made in meaning is not something the saved results can say. */
+export const FOCUS_MEANING_UNVERIFIED = 'Meaning unverified for this take’s points.';
+
+function withDuration(lines: string[], durationSeconds: number | null): string[] {
+    return lines.length > 0 && typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+        ? [...lines, `Recorded for ${clock(durationSeconds)}.`] : lines;
+}
+
 /**
  * Focus Points: which points the matcher detected (and when), which it did not, and the recorded length.
  * "Not detected" states what the matcher found — never that the point was not said.
  */
 export function focusPointsEvidence(points: readonly SavedFocusPoint[], durationSeconds: number | null): string[] {
     const lines: string[] = [];
+    // PO 2026-12-23 (item 7): a saved row does not say what decided it, so its verdicts and times are not shown as findings.
+    if (points.length > 0 && !points.every((p) => p.meaningVerified === true || p.status === 'unavailable')) {
+        lines.push(FOCUS_MEANING_UNVERIFIED);
+        return withDuration(lines, durationSeconds);
+    }
     const detected = points.flatMap((p, i) => (p.status === 'detected'
         ? [p.detectedAtSeconds !== null ? `point ${i + 1} at ${clock(p.detectedAtSeconds)}` : `point ${i + 1}`]
         : []));
@@ -50,8 +63,5 @@ export function focusPointsEvidence(points: readonly SavedFocusPoint[], duration
     if (detected.length > 0) lines.push(`Detected: ${detected.join(', ')}.`);
     if (notDetected.length > 0) lines.push(`Not detected: ${notDetected.join(', ')}.`);
     if (notChecked.length > 0) lines.push(`Not checked: ${notChecked.join(', ')}.`);
-    if (lines.length > 0 && typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0) {
-        lines.push(`Recorded for ${clock(durationSeconds)}.`);
-    }
-    return lines;
+    return withDuration(lines, durationSeconds);
 }

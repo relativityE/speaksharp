@@ -60,6 +60,34 @@ afterEach(() => {
 });
 
 describe('take-bound marker observer (#1593 case 3)', () => {
+    it('PO 2026-12-23: "Meaning unverified" is no mark. A take that opens unverified has a clean baseline, and its first detected mark is judged', async () => {
+        rail(['unverified', 'unverified']);
+        expect(arm()).toEqual({ ok: true });
+        now = at(1);
+        row(0).setAttribute('data-status', 'pending');
+        row(1).setAttribute('data-status', 'pending');
+        await flush();
+        await heartbeat(8.5);
+        now = at(8.9);
+        row(0).setAttribute('data-status', 'covered');
+        await flush();
+        now = at(11.4);
+        const sealed = freezeMarkerObserverInPage('mo-1')!;
+        expect(sealed.initialAllPending).toBe(true);
+        expect(verdict(sealed.observations)).toEqual(['ok@8.500..8.900', 'ok-no-change']);
+    });
+
+    it('a point that only ever shows "Meaning unverified" was never marked live', async () => {
+        rail(['pending', 'pending']);
+        arm();
+        now = at(3);
+        row(0).setAttribute('data-status', 'unverified');
+        await flush();
+        const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
+        expect(v[0]).toBe('no-live-change');
+        expect(markerTimingStatus(v)).toBe('FAIL');
+    });
+
     it('a timely transition is bounded inside the window, where 500 ms polling stamped it after the deadline', async () => {
         rail(['pending', 'pending']);
         expect(arm()).toEqual({ ok: true });

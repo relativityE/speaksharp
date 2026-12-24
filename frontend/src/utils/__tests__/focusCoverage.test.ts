@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyFinalizedCoverageAuthority, deriveFocusCoverage, markCoveredTokens, segmentTranscript } from '@/utils/focusCoverage';
+import { applyFinalizedCoverageAuthority, deriveFocusCoverage, markCoveredTokens, segmentTranscript, summarizeVerifiedFocus, mergeDetectionLatch, type FocusCoverageRow } from '@/utils/focusCoverage';
 
 const POINTS = ['Name the price', 'State the guarantee'];
 
@@ -196,4 +196,35 @@ describe('focusCoverage — every entered point is preserved and detected (#1429
         expect(coverage.total).not.toBe(4);
     });
 
+});
+
+
+describe('#18 verified semantic summary and keyword latch', () => {
+    const miss: FocusCoverageRow = { label: 'a', status: 'missing', covered: false, coveredAtSec: null, quote: null, meaningVerified: true };
+    const covered: FocusCoverageRow = { label: 'b', status: 'covered', covered: true, coveredAtSec: 5, quote: null, meaningVerified: true };
+    it('CASUALTY: keyword match and status-only terminal authority cannot claim verified detection, pace or transcript highlighting', () => {
+        const raw = deriveFocusCoverage(POINTS, 'I will name the price now.', 20);
+        expect(raw.coveredCount).toBe(1);
+        expect(raw.verifiedDetected).toBeNull();
+        expect(raw.verifiedCovered).toBeNull();
+        expect(raw.coveredQuotes).toEqual([]);
+        const terminal = applyFinalizedCoverageAuthority(raw, POINTS, [
+            {id:'p1',label:POINTS[0],status:'covered'}, {id:'p2',label:POINTS[1],status:'missing'},
+        ]);
+        expect(terminal?.rows.every(row=>row.meaningVerified===false)).toBe(true);
+        expect(terminal?.verifiedDetected).toBeNull();
+        expect(terminal?.verifiedCovered).toBeNull();
+    });
+    it('CONTROL: exact verified absence is zero detected, not unknown; fully covered point is the only pace denominator', () => {
+        expect(summarizeVerifiedFocus([miss])).toEqual({verifiedDetected:0,verifiedCovered:null});
+        expect(summarizeVerifiedFocus([miss,covered])).toEqual({verifiedDetected:1,verifiedCovered:1});
+        expect(summarizeVerifiedFocus([miss,{...covered,status:'partial'}])).toEqual({verifiedDetected:1,verifiedCovered:null});
+        expect(summarizeVerifiedFocus([miss,{...covered,meaningVerified:false}])).toEqual({verifiedDetected:null,verifiedCovered:null});
+        expect(summarizeVerifiedFocus([{...covered,status:'missing'}])).toEqual({verifiedDetected:null,verifiedCovered:null});
+    });
+    it('a keyword latch cannot upgrade a verified semantic miss or replace actual verified provenance', () => {
+        const keyword = {...covered,label:miss.label,meaningVerified:false};
+        expect(mergeDetectionLatch(new Map([[0,miss]]),new Map([[0,keyword]])).get(0)).toBe(miss);
+        expect(mergeDetectionLatch(new Map([[0,keyword]]),new Map([[0,miss]])).get(0)).toBe(miss);
+    });
 });

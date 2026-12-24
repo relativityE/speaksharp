@@ -1,0 +1,112 @@
+/**
+ * #13/#15/#16 (PO 2026-12-23, item 7) — the meaning check of THIS take, on THIS device, in memory only.
+ *
+ * The saved rows record a verdict but not which engine decided it, so a saved read can never say "verified". This holds the
+ * one thing that can: the result of a meaning model that actually finished on this exact take. It is never saved or sent,
+ * never merged into the saved rows, and shown under its own label (`LOCAL_MEANING_LABEL`, focusMeaningReview.ts).
+ *
+ * It is bound to the saved session, the person, their login, the ordered point set and the exact final words. A reader
+ * that differs in any of these gets null. A new take, an identity change, expiry (no readable words) and a reload clear it.
+ * A late re-check must present the generation it started from, so work that finishes after a clear can never publish.
+ */
+import { authEpoch, currentOwnerId, subscribeToIdentityChange } from '@/services/loginSessionLog';
+import { judgedClauses } from './meaning/meaningCoverage';
+import type { CoverageEngine, MeaningFallbackReason, TranscriptSegment } from './objectiveCoverage';
+
+export type LocalMeaningStatus = 'covered' | 'partial' | 'missing';
+export interface LocalMeaningPoint { readonly id: string; readonly label: string; readonly status: LocalMeaningStatus }
+
+export interface LocalMeaningEvaluation {
+    readonly sessionId: string;
+    readonly ownerId: string;
+    readonly epoch: number;
+    readonly points: readonly LocalMeaningPoint[];
+    /** Identity of the final words, not the words: nothing here can recreate an expired transcript. */
+    readonly transcriptKey: string;
+}
+
+const STATUSES: ReadonlySet<string> = new Set(['covered', 'partial', 'missing']);
+
+let current: LocalMeaningEvaluation | null = null;
+let generation = 0;
+const listeners = new Set<() => void>();
+const notify = (): void => { listeners.forEach((listener) => listener()); };
+
+/**
+ * What the meaning check actually judged: its own list of clauses, by its own splitting rules and nothing looser, since
+ * punctuation, apostrophes and hyphens can change the meaning. When the text on screen would be read differently, the
+ * result is not used for it and the take gets a fresh check of that text (`useTakeMeaning`).
+ */
+export function transcriptIdentity(text: string | readonly TranscriptSegment[] | null | undefined): string | null {
+    const clauses = judgedClauses(typeof text === 'string' ? [{ text, startSec: 0 }] : [...(text ?? [])]);
+    if (clauses.length === 0) return null;
+    const words = JSON.stringify(clauses);
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (let i = 0; i < words.length; i += 1) {
+        const code = words.charCodeAt(i);
+        a = Math.imul(a ^ code, 2654435761);
+        b = Math.imul(b ^ code, 1597334677);
+    }
+    return `${words.length}:${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`;
+}
+
+/** Take this BEFORE starting a check and hand it to `publishLocalMeaning`. */
+export function localMeaningGeneration(): number { return generation; }
+
+export function clearLocalMeaning(): void {
+    generation += 1;
+    if (current === null) return;
+    current = null;
+    notify();
+}
+
+export function publishLocalMeaning(input: {
+    startedAtGeneration: number;
+    sessionId: string;
+    ownerId: string | null;
+    epoch: number;
+    /** The exact input the check was given. */
+    judged: string | readonly TranscriptSegment[];
+    engine: CoverageEngine | undefined;
+    fallbackReason: MeaningFallbackReason | undefined;
+    points: readonly { id: string; label: string; status: string }[];
+}): boolean {
+    const transcriptKey = transcriptIdentity(input.judged);
+    const owned = input.ownerId !== null && input.ownerId === currentOwnerId() && input.epoch === authEpoch();
+    if (input.startedAtGeneration !== generation || !owned || !input.sessionId || transcriptKey === null
+        || input.engine !== 'nli' || input.fallbackReason !== undefined
+        || input.points.length === 0 || !input.points.every((p) => STATUSES.has(p.status))) return false;
+    current = Object.freeze({
+        sessionId: input.sessionId, ownerId: input.ownerId as string, epoch: input.epoch, transcriptKey,
+        points: Object.freeze(input.points.map(({ id, label, status }) => Object.freeze({ id, label, status: status as LocalMeaningStatus }))),
+    });
+    notify();
+    return true;
+}
+
+/** The evaluation, only when every part of its identity still matches what is on screen; otherwise null. */
+export function selectLocalMeaning(evaluation: LocalMeaningEvaluation | null, view: {
+    sessionId: string | null | undefined;
+    ownerId: string | null | undefined;
+    /** The point set the review shows, in order. */
+    points: readonly { id: string; label: string }[] | null | undefined;
+    /** The words this person may read right now; null once they expired, were not kept, or could not be loaded. */
+    transcript: string | null | undefined;
+}): LocalMeaningEvaluation | null {
+    if (!evaluation || !view.sessionId || !view.ownerId || !view.points) return null;
+    const samePoints = view.points.length === evaluation.points.length
+        && view.points.every((p, i) => p.id === evaluation.points[i].id && p.label === evaluation.points[i].label);
+    return evaluation.sessionId === view.sessionId && evaluation.ownerId === view.ownerId
+        && evaluation.ownerId === currentOwnerId() && evaluation.epoch === authEpoch()
+        && samePoints && transcriptIdentity(view.transcript) === evaluation.transcriptKey ? evaluation : null;
+}
+
+export function localMeaningSnapshot(): LocalMeaningEvaluation | null { return current; }
+
+export function subscribeToLocalMeaning(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+}
+
+subscribeToIdentityChange(clearLocalMeaning);

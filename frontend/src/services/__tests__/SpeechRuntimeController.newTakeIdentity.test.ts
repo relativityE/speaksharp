@@ -29,6 +29,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { __resetRecordingIntentForTests } from '../recordingIntent';
 import { useSessionStore } from '@/stores/useSessionStore';
+import { authEpoch, setCurrentLogin } from '../loginSessionLog';
+import { clearLocalMeaning, localMeaningGeneration, localMeaningSnapshot, publishLocalMeaning } from '../objective/localMeaningEvaluation';
+import { armPracticeCue, clearPracticeCue, practiceCueSnapshot } from '../progress/practiceCue';
 
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
@@ -221,6 +224,46 @@ describe('#1422 — a new take clears the previous take\'s completed-session ide
         expect(after.completedSessionId, "A's identity is retired").toBeNull();
         expect(after.finalizedAnalysis, "A's review is retired").toBeNull();
         expect(after.objectiveCoverageResult, "A's coverage is retired").toBeNull();
+    });
+
+    describe('item 7: the practice cue follows the recording Practice again asked for', () => {
+        const BRIEF = { projectId: 'proj', briefId: 'brief', points: ['Costs fell', 'Hiring plan'], topic: 'Costs', paceGuideSecPerPoint: 60 };
+        const pressPracticeAgain = () => {
+            setCurrentLogin('owner-1', 1);
+            publishLocalMeaning({ startedAtGeneration: localMeaningGeneration(), sessionId: 'session-A', ownerId: 'owner-1', epoch: authEpoch(),
+                judged: 'We cut costs.', engine: 'nli', fallbackReason: undefined,
+                points: BRIEF.points.map((label, i) => ({ id: `p${i}`, label, status: i === 0 ? 'covered' : 'missing' })) });
+            useSessionStore.getState().setActiveObjectiveBrief(BRIEF as never);
+            expect(armPracticeCue(localMeaningSnapshot(), BRIEF)).toBe(true);
+        };
+        afterEach(() => { clearPracticeCue(); clearLocalMeaning(); setCurrentLogin(null, null); });
+
+        it('the accepted recording takes it, and the reviewed take\'s own result is retired', async () => {
+            const c = newController();
+            c.state = 'READY';
+            c.service = recordingService() as never;
+            pressPracticeAgain();
+            await c.startRecording(POLICY as never, []);
+            expect(c.acceptedAttempt).not.toBeNull();
+            expect(practiceCueSnapshot()).toMatchObject({ instruction: 'Make this point next run: “Hiring plan”.', source: { sessionId: 'session-A' } });
+            expect(practiceCueSnapshot()?.recordingId).toEqual(expect.any(String));
+            expect(localMeaningSnapshot()).toBeNull();
+        });
+        it('NC: a refused start never takes it', async () => {
+            pressPracticeAgain();
+            await priv().startRecording(POLICY as never, []).catch(() => { /* the refusal IS the subject */ });
+            expect(practiceCueSnapshot()?.recordingId ?? null).toBeNull();
+        });
+        it('NC: an accepted Open Mic recording ends it', async () => {
+            const c = newController();
+            c.state = 'READY';
+            c.service = recordingService() as never;
+            pressPracticeAgain();
+            useSessionStore.getState().setActiveObjectiveBrief(null);
+            await c.startRecording(POLICY as never, []);
+            expect(c.acceptedAttempt).not.toBeNull();
+            expect(practiceCueSnapshot()).toBeNull();
+        });
     });
 
     it('B2: a superseded take returning RECORDING late retires nothing of the successor\'s', async () => {

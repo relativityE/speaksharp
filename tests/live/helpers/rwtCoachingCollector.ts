@@ -346,7 +346,7 @@ export async function readLiveCoachingPair(page: Pick<Page, 'evaluate'>, product
     });
     if (!raw) return null;
     const pair = renderedCoachingOf(product === 'focus_points' ? 'gemini_coaching_focus_v1' : 'gemini_coaching_v1', raw.well,
-        classifyShownNext(raw), raw.sessionId);
+        classifyShownNext(raw), raw.sessionId, 'live');
     return pair ? { sessionId: raw.sessionId, pair } : null;
 }
 
@@ -588,7 +588,7 @@ export async function readSavedReviewPair(page: Page, sessionId: string, version
     await expect.poll(async () => block.getAttribute('data-review-state'), { timeout: 30_000 }).not.toBe('loading').catch(() => undefined);
     const text = async (id: string) => (await block.getByTestId(id).innerText({ timeout: 10_000 }).catch(() => '')).trim();
     const well = await text('review-what-went-well');
-    return renderedCoachingOf(version, well, await readShownNext(block), sessionId);
+    return renderedCoachingOf(version, well, await readShownNext(block), sessionId, 'saved');
 }
 
 
@@ -628,7 +628,7 @@ export function readBoundFocusReviewPairInPage(sessionId: string): BoundFocusRev
 
 /** The rendered record of that snapshot; an extra, missing or foreign next step reads as nothing. */
 export const boundFocusReviewPair = (raw: BoundFocusReviewRaw | null, sessionId: string): RenderedCoaching | null =>
-    raw ? renderedCoachingOf('gemini_coaching_focus_v1', raw.well, classifyShownNext(raw), sessionId) : null;
+    raw ? renderedCoachingOf('gemini_coaching_focus_v1', raw.well, classifyShownNext(raw), sessionId, 'saved') : null;
 
 /** Bounded visual witness for an interrupted repeat whose settled saved review can still be reopened. */
 export async function reopenBoundFocusReviewPair(page: Page, sessionId: string): Promise<RenderedCoaching | null> {

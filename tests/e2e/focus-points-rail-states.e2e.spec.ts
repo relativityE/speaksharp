@@ -6,21 +6,18 @@ import {
   simulateTranscription,
   startRecording,
   stopRecording,
+  storedPointVerdicts,
 } from './helpers';
 
 /**
  * RWT item 2 (#1258) — the Focus Points rail as the person SEES it, through the runbook action: set three points,
- * speak two of them, stop.
+ * speak two of them, stop. PO 2026-12-23 (items 2 and 7): only the on-device meaning model may call a point detected or
+ * missed. This build has no meaning model, so this proves the honest side: keyword matches are never shown as findings.
  *
- *   DURING: a spoken point is green "Detected at m:ss"; the unspoken one is NOT red — it is "Still to cover" /
- *           "Not heard yet" (a verdict before Stop would accuse the speaker mid-take).
- *   AFTER:  the unspoken point turns red (numbered ring) with a visible "Not detected"; the colour key and exactly ONE
- *           detector-limitation note below the list appear — no row repeats the paraphrase caveat (G20); the spoken
- *           points stay Detected; the one next action (Retry) is there.
+ *   DURING and AFTER: every point reads "Meaning unverified" with its number, never a tick, a red mark or a time.
+ *   AFTER: exactly ONE note below the list says so, and Retry is there. The stored result still scored this set.
  *
- * Synthetic speech proves the WIRING from transcript to rendered rail. It is not a judgement of the matcher on real
- * speech, and this local build cannot observe RECEIVED telemetry (posthog-js is not a readable stub here) — both
- * belong to the deployed runbook rehearsal and its receipts.
+ * Meaning-lit points are covered by FocusPointsRail / useLiveFocusMeaning component tests and the deployed J3 legs.
  */
 const POINTS = ['Name the price', 'State the guarantee', 'Explain the timeline'] as const;
 const SPEAKS_TWO = 'First I will name the price clearly for everyone. Then I state the guarantee we offer on every order.';
@@ -34,8 +31,19 @@ async function enterPoints(page: Page) {
   await page.getByTestId('objective-setup-submit').click();
 }
 
+/** No point is ticked, red, timed or worded as a finding. */
+async function assertUnverified(page: Page, when: string) {
+  for (let i = 0; i < POINTS.length; i++) {
+    await expect(page.getByTestId(`focus-point-${i}`), `point ${i} ${when}`).toHaveAttribute('data-status', 'unverified', { timeout: 15_000 });
+    await expect(page.getByTestId(`focus-point-${i}`), `point ${i} label ${when}`).toContainText(POINTS[i]);
+    await expect(page.getByTestId(`focus-point-${i}-status`), `point ${i} wording ${when}`).toHaveText('Meaning unverified');
+    await expect(page.getByTestId(`focus-point-${i}-marker`), `point ${i} mark ${when}`).toHaveAttribute('data-marker', 'pending');
+  }
+  await expect(page.getByTestId('focus-points-rail-list').getByText(/detected/i), `no finding ${when}`).toHaveCount(0);
+}
+
 test.describe('RWT item 2 — the Focus Points rail during and after a take', () => {
-  test('two of three points spoken: green while speaking, no red before Stop; red "Not detected" + key + note after Stop', async ({ page }) => {
+  test('two of three points spoken, no meaning model: every point stays "Meaning unverified", with one note after Stop', async ({ page }) => {
     test.setTimeout(120_000);
     await programmaticLoginWithRoutes(page, { userType: 'pro' });
     await navigateToRoute(page, '/practice');
@@ -48,13 +56,7 @@ test.describe('RWT item 2 — the Focus Points rail during and after a take', ()
     await startRecording(page);
     await simulateTranscription(page, SPEAKS_TWO, true);
     await expect(page.locator('[data-testid="session-shell"][data-session-state="during"]')).toBeVisible({ timeout: 15_000 });
-    for (const i of [0, 1]) {
-      await expect(page.getByTestId(`focus-point-${i}`), `point ${i} detected while speaking`).toHaveAttribute('data-status', 'covered', { timeout: 15_000 });
-      await expect(page.getByTestId(`focus-point-${i}-covered-at`)).toContainText(/Detected at \d+:\d{2}/);
-    }
-    await expect(page.getByTestId('focus-point-2'), 'the unspoken point is not a verdict mid-take').toHaveAttribute('data-status', 'pending');
-    await expect(page.getByTestId('focus-point-2')).toContainText(/Still to cover|Not heard yet/);
-    await expect(page.getByTestId('focus-points-rail').getByText('Not detected', { exact: true }), 'no red before Stop').toHaveCount(0);
+    await assertUnverified(page, 'while speaking');
     await expect(page.getByTestId('focus-points-detection-note'), 'no verdict note mid-take').toHaveCount(0);
 
     // ── STOP → SAVED REVIEW ──
@@ -63,16 +65,11 @@ test.describe('RWT item 2 — the Focus Points rail during and after a take', ()
     await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 20_000 });
     await expect(page.locator('[data-testid="session-shell"][data-session-state="after"]')).toBeVisible({ timeout: 15_000 });
 
-    for (const i of [0, 1]) {
-      await expect(page.getByTestId(`focus-point-${i}`), `point ${i} stays detected`).toHaveAttribute('data-status', 'covered', { timeout: 15_000 });
-    }
-    await expect(page.getByTestId('focus-point-2'), 'the unspoken point is red after Stop').toHaveAttribute('data-status', 'missing', { timeout: 15_000 });
-    await expect(page.getByTestId('focus-point-2-status')).toHaveText('Not detected');
-    await expect(page.getByTestId('focus-point-2-not-detected')).toHaveText('We couldn’t detect this point in the transcript.');
-    await expect(page.getByTestId('focus-point-2-marker')).toBeVisible();
-    await expect(page.getByTestId('focus-point-2-marker')).toHaveAttribute('data-marker', 'missed');
-    await expect(page.getByTestId('focus-point-2-marker')).toHaveText('3');
-    await expect(page.getByTestId('focus-points-legend'), 'the colour key is shown with the verdict').toBeVisible();
+    // The take's stored result shows the check ran on this set; the page does not present it as a finding.
+    await expect.poll(() => storedPointVerdicts(page), { message: 'the stored keyword result', timeout: 15_000 })
+      .toEqual(POINTS.map((label, i) => ({ label, verdict: i === 2 ? 'not_detected' : 'detected' })));
+    await assertUnverified(page, 'after Stop');
+    await expect(page.getByTestId('focus-points-legend'), 'no key for verdict colours that are not shown').not.toContainText(/etected/);
     // G20: the limitation is stated ONCE, below the list — never repeated inside a row.
     await expect(page.getByTestId('focus-points-detection-note'), 'exactly one detection note').toHaveCount(1);
     await expect(page.getByTestId('focus-points-rail-list').getByText(/different words|covered it differently/i), 'no row repeats the caveat').toHaveCount(0);

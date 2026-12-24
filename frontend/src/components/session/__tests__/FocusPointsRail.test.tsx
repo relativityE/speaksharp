@@ -4,9 +4,9 @@ import { FocusPointsRail } from '../FocusPointsRail';
 import type { FocusCoverageRow } from '@/utils/focusCoverage';
 
 const rows: FocusCoverageRow[] = [
-    { label: 'a', status: 'missing', covered: false, coveredAtSec: null, quote: null },
-    { label: 'b', status: 'missing', covered: false, coveredAtSec: null, quote: null },
-    { label: 'c', status: 'missing', covered: false, coveredAtSec: null, quote: null },
+    { label: 'a', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
+    { label: 'b', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
+    { label: 'c', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
 ];
 
 // #1046 G6/G7 — the topic is a header above the points (never a point), and the card is "Points to cover".
@@ -32,19 +32,19 @@ describe('FocusPointsRail — topic line + rename (#1046 G6/G7)', () => {
         const { rerender } = render(<FocusPointsRail rows={rows} topic="T" sessionState="before" />);
         expect(screen.getByText('Points to cover')).toBeInTheDocument();
         expect(screen.queryByText('Your points')).not.toBeInTheDocument();
-        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="during" nextIndex={0} />);
+        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="during" nextIndex={0} detection={{ engine: 'nli' }} />);
         expect(screen.getByText('Points to cover')).toBeInTheDocument();
-        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="after" />);
+        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="after" detection={{ engine: 'nli' }} />);
         expect(screen.getByText('What we detected')).toBeInTheDocument();
     });
 
     it('after: a missed point states the real cause (last-covered timestamp) then the forward move — no fabricated waste', () => {
         const afterRows: FocusCoverageRow[] = [
-            { label: 'What is it?', status: 'covered', covered: true, coveredAtSec: 21, quote: 'the small calls' },
-            { label: 'Effects', status: 'covered', covered: true, coveredAtSec: 64, quote: 'ten boring ones' },
-            { label: 'One habit', status: 'missing', covered: false, coveredAtSec: null, quote: null },
+            { label: 'What is it?', status: 'covered', covered: true, meaningVerified: true, coveredAtSec: 21, quote: 'the small calls' },
+            { label: 'Effects', status: 'covered', covered: true, meaningVerified: true, coveredAtSec: 64, quote: 'ten boring ones' },
+            { label: 'One habit', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
         ];
-        render(<FocusPointsRail rows={afterRows} topic="Micro-Decisions" sessionState="after" />);
+        render(<FocusPointsRail rows={afterRows} topic="Micro-Decisions" sessionState="after" detection={{ engine: 'nli' }} />);
         const missed = screen.getByTestId('focus-point-2-not-detected');
         expect(missed).toHaveTextContent(/^We couldn’t detect this point in the transcript\.$/);
         // Honest: no "waste"/"behind"/"seconds off-point" phrasing.
@@ -62,8 +62,8 @@ describe('FocusPointsRail — topic line + rename (#1046 G6/G7)', () => {
 
     it('offers an honest retry without claiming every point was undetected', () => {
         const mixed: FocusCoverageRow[] = [
-            { label: 'Detected', status: 'covered', covered: true, coveredAtSec: 10, quote: null },
-            { label: 'Not detected', status: 'missing', covered: false, coveredAtSec: null, quote: null },
+            { label: 'Detected', status: 'covered', covered: true, meaningVerified: true, coveredAtSec: 10, quote: null },
+            { label: 'Not detected', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
         ];
         render(<FocusPointsRail rows={mixed} sessionState="after" onRetry={() => {}} />);
         expect(screen.getByTestId('focus-points-retry')).toHaveTextContent('Retry this set');
@@ -72,9 +72,9 @@ describe('FocusPointsRail — topic line + rename (#1046 G6/G7)', () => {
 
     it('renders a terminal partial match as partly detected while keeping it in the detected count', () => {
         const partial: FocusCoverageRow[] = [
-            { label: 'State the guarantee', status: 'partial', covered: true, coveredAtSec: null, quote: null },
+            { label: 'State the guarantee', status: 'partial', covered: true, meaningVerified: true, coveredAtSec: null, quote: null },
         ];
-        render(<FocusPointsRail rows={partial} sessionState="after" />);
+        render(<FocusPointsRail rows={partial} sessionState="after" detection={{ engine: 'nli' }} />);
 
         const row = screen.getByTestId('focus-point-0');
         expect(row).toHaveAttribute('data-status', 'partial');
@@ -85,8 +85,8 @@ describe('FocusPointsRail — topic line + rename (#1046 G6/G7)', () => {
 
     it('renders timestamped partial evidence as partial rather than a green full detection', () => {
         render(<FocusPointsRail rows={[
-            { label: 'State the guarantee', status: 'partial', covered: true, coveredAtSec: 12, quote: 'guarantee' },
-        ]} sessionState="during" />);
+            { label: 'State the guarantee', status: 'partial', covered: true, meaningVerified: true, coveredAtSec: 12, quote: 'guarantee' },
+        ]} sessionState="during" detection={{ engine: 'nli' }} />);
 
         const evidence = screen.getByTestId('focus-point-0-covered-at');
         // Pre-enable gate (PM review): a partial point's time is when SOME evidence was heard, not when the point landed,
@@ -116,7 +116,7 @@ describe('FocusPointsRail — every configured point renders in the configured o
         label,
         status: index % 2 === 0 ? 'covered' : 'missing',
         covered: index % 2 === 0,
-        coveredAtSec: index % 2 === 0 ? index * 10 : null,
+        meaningVerified: true, coveredAtSec: index % 2 === 0 ? index * 10 : null,
         quote: index % 2 === 0 ? `quote for ${label}` : null,
     }));
 
@@ -133,14 +133,14 @@ describe('FocusPointsRail — every configured point renders in the configured o
     });
 
     it('CASUALTY: a covered point is not promoted above an undetected one', () => {
-        render(<FocusPointsRail rows={SEVEN} topic={null} sessionState="after" />);
+        render(<FocusPointsRail rows={SEVEN} topic={null} sessionState="after" detection={{ engine: 'nli' }} />);
 
         const statuses = screen.getAllByTestId(/^focus-point-\d+$/).map((row) => row.getAttribute('data-status'));
         expect(statuses).toEqual(['covered', 'missing', 'covered', 'missing', 'covered', 'missing', 'covered']);
     });
 
     it('the completed snapshot keeps each point WITH its own coverage, not a shared verdict', () => {
-        render(<FocusPointsRail rows={SEVEN} topic={null} sessionState="after" />);
+        render(<FocusPointsRail rows={SEVEN} topic={null} sessionState="after" detection={{ engine: 'nli' }} />);
 
         // Detected rows carry their own timestamp; undetected rows carry none and claim none.
         expect(screen.getByTestId('focus-point-0-covered-at')).toBeInTheDocument();
@@ -165,10 +165,10 @@ describe('FocusPointsRail — the matcher limit is explained on the completed ve
         const { rerender } = render(<FocusPointsRail rows={rows} topic="T" sessionState="before" />);
         expect(screen.queryByTestId(NOTE), 'no verdict yet, so nothing to qualify').not.toBeInTheDocument();
 
-        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="during" nextIndex={0} />);
+        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="during" nextIndex={0} detection={{ engine: 'nli' }} />);
         expect(screen.queryByTestId(NOTE), 'mid-take is not a verdict either').not.toBeInTheDocument();
 
-        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="after" />);
+        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="after" detection={{ engine: 'keyword' }} />);
         const note = screen.getByTestId(NOTE);
         // The claim is about the DETECTOR, never about the speaker: it says we may not spot it, not that
         // they failed to say it. That distinction is the whole point of the sentence.
@@ -188,14 +188,14 @@ describe('FocusPointsRail — the matcher limit is explained on the completed ve
 // after Stop, grey = not heard yet — each explained by a visible legend and a visible word, never colour alone.
 describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT)', () => {
     const during: FocusCoverageRow[] = [
-        { label: 'one', status: 'covered', covered: true, coveredAtSec: 5, quote: null },
-        { label: 'two', status: 'partial', covered: true, coveredAtSec: 14, quote: null },
-        { label: 'three', status: 'missing', covered: false, coveredAtSec: null, quote: null },
-        { label: 'four', status: 'missing', covered: false, coveredAtSec: null, quote: null },
+        { label: 'one', status: 'covered', covered: true, meaningVerified: true, coveredAtSec: 5, quote: null },
+        { label: 'two', status: 'partial', covered: true, meaningVerified: true, coveredAtSec: 14, quote: null },
+        { label: 'three', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
+        { label: 'four', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
     ];
 
     it('shows a visible legend for all four states, naming "Not detected" as an after-Stop verdict', () => {
-        render(<FocusPointsRail rows={during} sessionState="before" />);
+        render(<FocusPointsRail rows={during} sessionState="during" detection={{ engine: 'nli' }} />);
         const legend = screen.getByTestId('focus-points-legend');
         expect([...legend.querySelectorAll('li')].map((li) => li.getAttribute('data-state'))).toEqual(['pending', 'partial', 'covered', 'missed']);
         expect(legend).toHaveTextContent('Not heard yet');
@@ -205,7 +205,7 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
     });
 
     it('during: green detected, yellow partial, and not-yet-heard points say so visibly — never red before Stop', () => {
-        render(<FocusPointsRail rows={during} sessionState="during" nextIndex={2} />);
+        render(<FocusPointsRail rows={during} sessionState="during" nextIndex={2} detection={{ engine: 'nli' }} />);
         expect(screen.getByTestId('focus-point-0-marker')).toHaveClass('bg-progress-bar');
         expect(screen.getByTestId('focus-point-1-marker')).toHaveClass('bg-signature');
         expect(screen.getByTestId('focus-point-2-marker')).toHaveAttribute('data-marker', 'next');
@@ -217,7 +217,7 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
     });
 
     it('after Stop: an undetected point is a red numbered ring with a VISIBLE "Not detected"; the paraphrase caveat is stated ONCE, below the list (G20)', () => {
-        render(<FocusPointsRail rows={during} sessionState="after" />);
+        render(<FocusPointsRail rows={during} sessionState="after" detection={{ engine: 'nli' }} />);
         const marker = screen.getByTestId('focus-point-3-marker');
         expect(marker).toHaveAttribute('data-marker', 'missed');
         expect(marker).toHaveClass('border-state-error', 'text-state-error');
@@ -246,21 +246,21 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
     });
 
     it('every row carries a visible status word in each state (not screen-reader-only)', () => {
-        const { unmount } = render(<FocusPointsRail rows={during} sessionState="during" nextIndex={2} />);
+        const { unmount } = render(<FocusPointsRail rows={during} sessionState="during" nextIndex={2} detection={{ engine: 'nli' }} />);
         expect(screen.getByTestId('focus-point-0')).toHaveTextContent('Detected at');
         expect(screen.getByTestId('focus-point-1')).toHaveTextContent('Partly detected');
         expect(screen.getByTestId('focus-point-1')).not.toHaveTextContent('Partly detected at');
         expect(screen.getByTestId('focus-point-2')).toHaveTextContent('Still to cover');
         expect(screen.getByTestId('focus-point-3')).toHaveTextContent('Not heard yet');
         unmount();
-        render(<FocusPointsRail rows={during} sessionState="after" />);
+        render(<FocusPointsRail rows={during} sessionState="after" detection={{ engine: 'nli' }} />);
         expect(screen.getByTestId('focus-point-2-status')).toHaveTextContent('Not detected');
         expect(screen.getByTestId('focus-point-3-status')).toHaveTextContent('Not detected');
         expect(document.querySelectorAll('[data-testid="focus-points-rail-list"] .sr-only')).toHaveLength(0);
     });
 
     it('G20 B2 — while the after-Stop verdict is computed: "Checking your points", dashed grey rings, no legend, no note', () => {
-        render(<FocusPointsRail rows={during.map((r) => ({ ...r, status: 'missing' as const, covered: false, coveredAtSec: null }))} sessionState="after" coveragePending />);
+        render(<FocusPointsRail rows={during.map((r) => ({ ...r, status: 'missing' as const, covered: false, meaningVerified: true, coveredAtSec: null }))} sessionState="after" coveragePending />);
         expect(screen.getByText('Checking your points')).toBeInTheDocument();
         const marker = screen.getByTestId('focus-point-0-marker');
         expect(marker).toHaveAttribute('data-marker', 'checking');
@@ -272,7 +272,7 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
     });
 
     it('G20 B3 — a check that can no longer happen says so, never "Checking…" forever and never a verdict', () => {
-        const pending = during.map((r) => ({ ...r, status: 'missing' as const, covered: false, coveredAtSec: null }));
+        const pending = during.map((r) => ({ ...r, status: 'missing' as const, covered: false, meaningVerified: true, coveredAtSec: null }));
         render(<FocusPointsRail rows={pending} sessionState="after" coveragePending checkUnavailable />);
         expect(screen.getByTestId('focus-points-check-unavailable')).toHaveTextContent('We couldn’t check your points this time. Your session is saved.');
         expect(screen.getByText('Points to cover')).toBeInTheDocument();
@@ -283,7 +283,7 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
     });
 
     it('G20 — the detector-uncertainty note appears once, BELOW the list, only with a verdict', () => {
-        render(<FocusPointsRail rows={during} sessionState="after" />);
+        render(<FocusPointsRail rows={during} sessionState="after" detection={{ engine: 'nli' }} />);
         const list = screen.getByTestId('focus-points-rail-list');
         const note = screen.getByTestId('focus-points-detection-note');
         expect(list.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -292,11 +292,11 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
 
     it('PM review: a FINAL detected or partly detected point with NO timestamp still shows its status visibly', () => {
         const finalAuthority: FocusCoverageRow[] = [
-            { label: 'one', status: 'covered', covered: true, coveredAtSec: null, quote: null },
-            { label: 'two', status: 'partial', covered: true, coveredAtSec: null, quote: null },
-            { label: 'three', status: 'missing', covered: false, coveredAtSec: null, quote: null },
+            { label: 'one', status: 'covered', covered: true, meaningVerified: true, coveredAtSec: null, quote: null },
+            { label: 'two', status: 'partial', covered: true, meaningVerified: true, coveredAtSec: null, quote: null },
+            { label: 'three', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
         ];
-        render(<FocusPointsRail rows={finalAuthority} sessionState="after" />);
+        render(<FocusPointsRail rows={finalAuthority} sessionState="after" detection={{ engine: 'nli' }} />);
         expect(screen.getByTestId('focus-point-0-status')).toHaveTextContent(/^Detected$/);
         expect(screen.getByTestId('focus-point-0-status')).toBeVisible();
         expect(screen.getByTestId('focus-point-1-status')).toHaveTextContent(/^Partly detected$/);
@@ -309,11 +309,41 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
 describe('FocusPointsRail — Retry this set while a Start is in progress', () => {
     it('reads Starting… and is disabled; otherwise Retry this set', () => {
         const onRetry = vi.fn();
-        const { rerender } = render(<FocusPointsRail rows={rows} topic="T" sessionState="after" onRetry={onRetry} retryStarting />);
+        const { rerender } = render(<FocusPointsRail rows={rows} topic="T" sessionState="after" onRetry={onRetry} retryStarting detection={{ engine: 'nli' }} />);
         expect(screen.getByTestId('focus-points-retry')).toHaveTextContent('Starting…');
         expect(screen.getByTestId('focus-points-retry')).toBeDisabled();
-        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="after" onRetry={onRetry} />);
+        rerender(<FocusPointsRail rows={rows} topic="T" sessionState="after" onRetry={onRetry} detection={{ engine: 'nli' }} />);
         expect(screen.getByTestId('focus-points-retry')).toHaveTextContent('Retry this set');
         expect(screen.getByTestId('focus-points-retry')).toBeEnabled();
+    });
+});
+
+describe('FocusPointsRail — meaning provenance, no false marks', () => {
+    const findings: FocusCoverageRow[] = [
+        { label: 'A point', status: 'covered', covered: true, meaningVerified: true, coveredAtSec: 5, quote: null },
+        { label: 'Another point', status: 'partial', covered: true, meaningVerified: true, coveredAtSec: null, quote: null },
+        { label: 'Absent point', status: 'missing', covered: false, meaningVerified: true, coveredAtSec: null, quote: null },
+    ];
+    it.each([undefined, { engine: 'keyword' as const }, { engine: 'keyword' as const, fallback: true },
+        { engine: 'nli' as const, fallback: true }, { engine: 'nli' as const, unavailableReason: 'Model not ready' }])('does not promote unverified rows or colour the legend (%j)', (detection) => {
+        render(<FocusPointsRail rows={findings} sessionState="after" detection={detection} />);
+        const rail = screen.getByTestId('focus-points-rail');
+        expect(rail.querySelector('[data-marker="missed"], [data-marker="covered"], [data-marker="partial"], .text-state-error, .bg-progress-bar')).toBeNull();
+        for (let i=0;i<findings.length;i++) expect(screen.getByTestId(`focus-point-${i}-status`)).toHaveTextContent('Meaning unverified');
+        expect(rail).not.toHaveTextContent('Still to cover');
+    });
+    it('zero keyword matches on fallback are not semantic misses', () => {
+        render(<FocusPointsRail rows={rows} sessionState="after" detection={{ engine: 'keyword', fallback: true }} />);
+        expect(screen.getByTestId('focus-points-rail').querySelector('[data-marker="missed"], .text-state-error')).toBeNull();
+        expect(screen.getAllByText('Meaning unverified')).toHaveLength(3);
+    });
+    it('live keyword hits remain neutral; a verified semantic hit can light green', () => {
+        const { rerender } = render(<FocusPointsRail rows={findings} sessionState="during" detection={{ engine: 'keyword' }} nextIndex={2} />);
+        expect(screen.getByTestId('focus-point-0-marker')).toHaveAttribute('data-marker', 'pending');
+        expect(screen.getByTestId('focus-point-0-status')).toHaveTextContent('Meaning unverified');
+        expect(screen.queryByText('Still to cover')).not.toBeInTheDocument();
+        rerender(<FocusPointsRail rows={findings} sessionState="during" detection={{ engine: 'nli' }} nextIndex={2} />);
+        expect(screen.getByTestId('focus-point-0-marker')).toHaveAttribute('data-marker', 'covered');
+        expect(screen.getByTestId('focus-point-2-marker')).toHaveAttribute('data-marker', 'next');
     });
 });

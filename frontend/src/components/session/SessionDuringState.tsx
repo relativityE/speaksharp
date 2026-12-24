@@ -19,6 +19,7 @@ export const LIVE_TEXT_INCOMPLETE_NOTICE = 'Live text may be incomplete. The fin
 
 export interface SessionDuringStateProps {
     practiceTarget?: CoachingCardProps['practiceTarget'];
+    practiceCue?: CoachingCardProps['practiceCue'];
     recorder: RecorderBarProps;
     transcript: {
         tokens: TranscriptToken[];
@@ -53,13 +54,13 @@ export interface SessionDuringStateProps {
     nudge?: string | null;
 }
 
-export const SessionDuringState: React.FC<SessionDuringStateProps> = ({ recorder, transcript, rail, liveTip, nudge, practiceTarget }) => {
+export const SessionDuringState: React.FC<SessionDuringStateProps> = ({ recorder, transcript, rail, liveTip, nudge, practiceTarget, practiceCue }) => {
     const isSample = transcript.promptKind === 'sample';
     return (
         <SessionShell
             sessionState="during"
             slotA={<RecorderBar {...recorder} />}
-            slotB={<CoachingCard sessionState="during" liveTip={liveTip} nudge={nudge} practiceTarget={practiceTarget} />}
+            slotB={<CoachingCard sessionState="during" liveTip={liveTip} nudge={nudge} practiceTarget={practiceTarget} practiceCue={practiceCue} />}
             slotC={
                 <TranscriptCard
                     // Offer handlers are inert while recording — the offer never shows once content exists.

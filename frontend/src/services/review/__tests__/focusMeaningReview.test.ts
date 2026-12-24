@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import type { LocalMeaningEvaluation, LocalMeaningStatus } from '@/services/objective/localMeaningEvaluation';
+import { focusMeaningReview, KEYWORDS_ONLY_NOTE, noFocusActionReason, RECHECK_PENDING_NOTE, strengthFor } from '../focusMeaningReview';
+import { savedNextActionCopy } from '../savedNextAction';
+
+const LABELS = ['Costs fell ten percent', 'Hiring two engineers', 'Launch in March'];
+const evaluation = (statuses: LocalMeaningStatus[]): LocalMeaningEvaluation => ({
+    sessionId: 's1', ownerId: 'o1', epoch: 1, transcriptKey: 'k', points: statuses.map((status, i) => ({ id: `p${i}`, label: LABELS[i], status })),
+});
+const copyOf = (statuses: LocalMeaningStatus[]) => {
+    const { action } = focusMeaningReview(evaluation(statuses));
+    return action && savedNextActionCopy(action);
+};
+
+describe('focusMeaningReview — one result behind the action, the evidence and "What went well"', () => {
+    it('the action names the point the person wrote, with one concrete tip for each missed point', () => {
+        expect(copyOf(['covered', 'missing', 'covered'])).toEqual({
+            title: 'Make this point next run: “Hiring two engineers”.',
+            measure: 'This take: 2 of 3 points detected.',
+            tips: [{ label: 'Hiring two engineers', tip: 'Say it right after “Costs fell ten percent”.' }],
+        });
+        expect(copyOf(['missing', 'covered', 'missing'])).toMatchObject({
+            title: 'Make these points next run: “Costs fell ten percent” and “Launch in March”.',
+            tips: [{ tip: 'Open with it, before anything else.' }, { tip: 'Say it before you close.' }],
+        });
+    });
+
+    it('every point found: no action, and the reason says so', () => {
+        const review = focusMeaningReview(evaluation(['covered', 'partial', 'covered']));
+        expect(review.action).toBeNull();
+        expect(noFocusActionReason(review, undefined)).toMatch(/All of your points were found/);
+    });
+
+    it('keywords only: a plain note, and a re-check line only while one is coming', () => {
+        expect(noFocusActionReason(null, { keywordsOnly: true, recheckPending: false })).toBe(KEYWORDS_ONLY_NOTE);
+        expect(noFocusActionReason(null, { keywordsOnly: true, recheckPending: true })).toBe(`${KEYWORDS_ONLY_NOTE} ${RECHECK_PENDING_NOTE}`);
+    });
+
+    it('NC: never says keywords decided a take when that is not known (reopened, or its words are gone)', () => {
+        expect(noFocusActionReason(null, undefined)).toBeNull();
+        expect(noFocusActionReason(null, { keywordsOnly: false, recheckPending: false })).toBeNull();
+    });
+
+    it.each([
+        ['names the missed point', 'You explained the hiring plan clearly.'],
+        ['uses another form of its word', 'Great case for new engineering roles.'],
+        ['credits the whole set', 'You covered every topic with confidence.'],
+        ['credits points by number', 'Point 2 landed well.'],
+    ])('NC: a coach sentence that %s is replaced by the results, without an AI label', (_label, sentence) => {
+        const shown = strengthFor(focusMeaningReview(evaluation(['covered', 'missing', 'covered'])), sentence);
+        expect(shown).toEqual({ text: 'You made “Costs fell ten percent” and “Launch in March”.', source: undefined });
+    });
+
+    it('a coach sentence that cannot contradict the results is kept as AI coaching', () => {
+        const missedOne = focusMeaningReview(evaluation(['covered', 'missing', 'covered']));
+        expect(strengthFor(missedOne, 'You opened with a clear number.')).toEqual({ text: 'You opened with a clear number.', source: 'ai' });
+        const none = focusMeaningReview(evaluation(['covered', 'covered', 'covered']));
+        expect(strengthFor(none, 'You covered every topic.')).toEqual({ text: 'You covered every topic.', source: 'ai' });
+    });
+
+    it('never credits a point that was only partly made as made, or invents a strength', () => {
+        expect(focusMeaningReview(evaluation(['partial', 'missing', 'missing'])).strength).toBe('You partly made “Costs fell ten percent”.');
+        expect(focusMeaningReview(evaluation(['missing', 'missing', 'missing'])).strength).toMatch(/None of your points were found/);
+        expect(focusMeaningReview(evaluation(['covered', 'covered', 'covered'])).strength).toBe('You made all 3 of your points.');
+    });
+});

@@ -312,15 +312,15 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(screen.queryByText(/current pace|at this pace|actual|remaining|left\b/i)).toBeNull();
     });
 
-    it('objective during → Coverage & pace shows the count and a covered point ticks in slot D', () => {
+    it('objective during → Coverage & pace claims no count or tick from keywords alone (#18)', () => {
         render(<SessionOverhaulView {...base} objectivePoints={POINTS} isListening transcriptContent="I will name the price now." elapsedTime={20} />);
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'during');
-        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('—/2');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
         expect(screen.queryByTestId('comparable-progress-notice')).toBeNull();
     });
 
-    it('J3.b (Codex review on #2039): a marker that fully matches a point keeps the transcript\'s own partial highlight', () => {
+    it('J3.b (Codex review on #2039): a keyword marker neither lights a point nor highlights the transcript (#18)', () => {
         const point = ['Pilot the board with one team for two weeks'];
         const transcript = 'After that we will pilot the board with one team.';
         useSessionStore.setState({ focusDetectionTexts: [] });
@@ -329,16 +329,16 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         );
         const { rerender } = render(view);
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'during');
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'partial');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
         const highlighted = () => screen.queryAllByTestId('coverage-span').map((m) => m.textContent).join(' ');
         const before = highlighted();
-        expect(before).toMatch(/pilot the board with one team/i);
+        expect(before).toBe('');
 
-        // The overlap marker pass hears the whole point. The marker goes to covered; the visible transcript has not
-        // changed, so its highlight must stay exactly as it was.
+        // The overlap marker pass hears the whole point, but by keywords. SessionOverhaulView.liveMeaning covers the
+        // same marker judged by meaning.
         useSessionStore.setState({ focusDetectionTexts: ['pilot the board with one team for two weeks'] });
         rerender(view);
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
         expect(highlighted()).toBe(before);
         useSessionStore.setState({ focusDetectionTexts: [] });
     });
@@ -370,18 +370,19 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(onStartStop).toHaveBeenCalledTimes(1);
     });
 
-    it('objective after → coverage count, missed-point reason, retry + delivery strip', () => {
+    it('objective after → no count or miss is claimed without a meaning result; retry + delivery strip stay (#18)', () => {
         // Production shape after #1423: finalization PURGES working memory, and the retained transcript
         // arrives from the server as the review authority. A fixture that leaves words in the buffer models
         // a state the app can no longer be in, and would let coverage pass by reading the wrong source.
         render(<SessionOverhaulView {...base} objectivePoints={POINTS} showAnalyticsPrompt transcriptContent="" reviewTranscript={{ kind: 'available', text: 'I will name the price now.' }} elapsedTime={84} />);
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'after');
-        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
+        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('—/2');
         // §Duplication acceptance check: the coverage fraction appears EXACTLY ONCE (Slot C). The transcript
         // header must NOT repeat it as a second "n of m points covered" scoreboard.
         expect(screen.queryByText(/of 2 points covered/i)).toBeNull();
-        // The missed point is the most important line — it names the honest cause + the forward move.
-        expect(screen.getByTestId('focus-point-1-not-detected')).toBeInTheDocument();
+        // Nothing judged this take by meaning, so the point that was not matched is unverified, not missed.
+        expect(screen.queryByTestId('focus-point-1-not-detected')).toBeNull();
+        expect(screen.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'unverified');
         expect(screen.getByTestId('focus-points-retry')).toBeInTheDocument();
         expect(screen.getByTestId('focus-delivery-strip')).toBeInTheDocument();
         expect(screen.queryByTestId('scrubber-legend')).toBeNull();
@@ -395,9 +396,10 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
                 {...base}
                 objectivePoints={POINTS}
                 objectiveCoverage={[
-                    { id: 'point-1', label: POINTS[0], status: 'missing' },
-                    { id: 'point-2', label: POINTS[1], status: 'covered' },
+                    { id: 'point-1', label: POINTS[0], status: 'missing', meaningVerified: true },
+                    { id: 'point-2', label: POINTS[1], status: 'covered', meaningVerified: true },
                 ]}
+                objectiveCoverageDetection={{ engine: 'nli', fallback: false }}
                 showAnalyticsPrompt
                 transcriptContent=""
                 // The flattened label matcher cannot match "guarantee" here; the stop seam matched the
@@ -548,9 +550,10 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
                     reviewTranscript={{ kind }}
                     localReviewText="I will state the guarantee. This is only local."
                     objectiveCoverage={[
-                        { id: 'point-1', label: POINTS[0], status: 'covered' },
-                        { id: 'point-2', label: POINTS[1], status: 'missing' },
+                        { id: 'point-1', label: POINTS[0], status: 'covered', meaningVerified: true },
+                        { id: 'point-2', label: POINTS[1], status: 'missing', meaningVerified: true },
                     ]}
+                    objectiveCoverageDetection={{ engine: 'nli', fallback: false }}
                 />,
             );
             expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
@@ -577,7 +580,7 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
                 />,
             );
             expect(screen.queryByTestId('coverage-pace-count')).not.toBeInTheDocument();
-            expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'pending');
+            expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
             expect(screen.queryByText(/not detected/i)).not.toBeInTheDocument();
         },
     );
@@ -588,9 +591,10 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
                 {...base}
                 objectivePoints={POINTS}
                 objectiveCoverage={[
-                    { id: 'point-1', label: POINTS[0], status: 'partial' },
-                    { id: 'point-2', label: POINTS[1], status: 'covered' },
+                    { id: 'point-1', label: POINTS[0], status: 'partial', meaningVerified: true },
+                    { id: 'point-2', label: POINTS[1], status: 'covered', meaningVerified: true },
                 ]}
+                objectiveCoverageDetection={{ engine: 'nli', fallback: false }}
                 showAnalyticsPrompt
                 transcriptContent=""
                 reviewTranscript={{ kind: 'available', text: 'I mentioned price and guarantee.' }}
@@ -605,7 +609,7 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(screen.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'covered');
     });
 
-    it('keeps the strongest live status through transcript rewrites without promoting partial', () => {
+    it('no keyword match, partial or full, ever claims a live status (#18)', () => {
         const partialText = ['name price', 'price', 'name the amount']
             .find((text) => deriveFocusCoverage(POINTS, text, 20).rows[0]?.status === 'partial');
         expect(partialText, 'fixture must exercise point 1 as partial').toBeDefined();
@@ -613,29 +617,30 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         const { rerender } = render(
             <SessionOverhaulView {...base} objectivePoints={POINTS} isListening transcriptContent={partialText!} elapsedTime={20} />,
         );
-        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'partial');
+        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('—/2');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
 
         rerender(<SessionOverhaulView {...base} objectivePoints={POINTS} isListening transcriptContent="Unrelated rewrite" elapsedTime={21} />);
-        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'partial');
+        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('—/2');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
 
         rerender(<SessionOverhaulView {...base} objectivePoints={POINTS} isListening transcriptContent="I will name the price now." elapsedTime={22} />);
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
 
         rerender(<SessionOverhaulView {...base} objectivePoints={POINTS} isListening transcriptContent={partialText!} elapsedTime={23} />);
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
     });
 
-    it('a direct after→during retry starts at 0/N instead of inheriting the prior take count', () => {
+    it('a direct after→during retry claims nothing yet instead of inheriting the prior take count', () => {
         const { rerender } = render(
             <SessionOverhaulView
                 {...base}
                 objectivePoints={POINTS}
                 objectiveCoverage={[
-                    { id: 'point-1', label: POINTS[0], status: 'covered' },
-                    { id: 'point-2', label: POINTS[1], status: 'missing' },
+                    { id: 'point-1', label: POINTS[0], status: 'covered', meaningVerified: true },
+                    { id: 'point-2', label: POINTS[1], status: 'missing', meaningVerified: true },
                 ]}
+                objectiveCoverageDetection={{ engine: 'nli', fallback: false }}
                 showAnalyticsPrompt
                 transcriptContent=""
                 reviewTranscript={{ kind: 'available', text: 'I will name the price now.' }}
@@ -655,8 +660,8 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
                 elapsedTime={2}
             />,
         );
-        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('0/2');
-        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'pending');
+        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('—/2');
+        expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
     });
 
     it('no brief (Open Mic) → no coverage/pace card / points rail; the prompt offer is present', () => {
@@ -683,7 +688,7 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
             />,
         );
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'after');
-        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
+        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('—/2');
         expect(screen.getByTestId('focus-delivery-strip')).toBeInTheDocument();
         expect(screen.getByTestId('focus-points-rail')).toBeInTheDocument();
     });
@@ -1043,97 +1048,6 @@ describe('SessionOverhaulView — practice-focus chips removed (S-4)', () => {
         expect(screen.getByTestId('focus-points-rail')).toBeInTheDocument();
     });
 
-    /**
-     * #1429 — RETRY MUST START AT 0/N.
-     *
-     * `coveredLatch` exists so a lit tick never regresses mid-take, and it reset only when the shell
-     * passed through `before`. "Retry these points" goes after-state -> during directly and never
-     * touches `before`, so the previous take's latched indices survived into the new take and the
-     * pace card read the old N/N from its first frame. The user pressed Retry and was told they had
-     * already covered everything.
-     *
-     * The controller-side coverage fence does not reach this: during a take the number is derived
-     * HERE, in the component, from the live transcript and this latch — not from
-     * `objectiveCoverageResult`.
-     */
-    it('CASUALTY: Retry (after -> during) starts a fresh take at 0/N, not the previous take\'s N/N', () => {
-        const points = ['Name the price', 'State the guarantee'];
-        const spoken = 'First I will name the price clearly. Then I state the guarantee we offer.';
-
-        // Take A runs to its after-state with both points covered.
-        const { rerender } = render(
-            <SessionOverhaulView
-                {...base}
-                isListening
-                objectivePoints={points}
-                transcriptContent={spoken}
-                elapsedTime={60}
-            />,
-        );
-        expect(screen.getByTestId('coverage-pace-covered')).toHaveTextContent('2');
-
-        rerender(
-            <SessionOverhaulView
-                {...base}
-                showAnalyticsPrompt
-                objectivePoints={points}
-                completedObjectivePoints={points}
-                transcriptContent={spoken}
-                elapsedTime={60}
-            />,
-        );
-
-        // RETRY: straight back into a recording take, with the transcript reset as a new take begins.
-        rerender(
-            <SessionOverhaulView
-                {...base}
-                isListening
-                objectivePoints={points}
-                transcriptContent=""
-                elapsedTime={0}
-            />,
-        );
-
-        expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'during');
-        expect(
-            screen.getByTestId('coverage-pace-covered'),
-            "the retry must not inherit the previous take's coverage",
-        ).toHaveTextContent('0');
-        expect(screen.getByTestId('coverage-pace-total')).toHaveTextContent(`/${points.length}`);
-    });
-
-    it('CASUALTY: within a take, a lit tick still never regresses', () => {
-        // The other half of the latch contract, and the guarantee the retry fix could have broken.
-        // Resetting on every `during` render — rather than on ENTRY to `during` — would satisfy the
-        // retry casualty above while un-ticking a point mid-take the moment the rolling transcript
-        // stopped matching it. The user would watch a covered point go dark while still speaking.
-        const points = ['Name the price', 'State the guarantee'];
-
-        const { rerender } = render(
-            <SessionOverhaulView
-                {...base}
-                isListening
-                objectivePoints={points}
-                transcriptContent="First I will name the price clearly."
-                elapsedTime={20}
-            />,
-        );
-        expect(screen.getByTestId('coverage-pace-covered')).toHaveTextContent('1');
-
-        // The take continues and the rolling transcript no longer contains the covering phrase.
-        rerender(
-            <SessionOverhaulView
-                {...base}
-                isListening
-                objectivePoints={points}
-                transcriptContent="and moving on to something else entirely now"
-                elapsedTime={40}
-            />,
-        );
-
-        expect(
-            screen.getByTestId('coverage-pace-covered'),
-            'a covered point must stay covered for the rest of its take',
-        ).toHaveTextContent('1');
-    });
+    // #1429 (Retry starts fresh; a lit tick never regresses) moved to SessionOverhaulView.liveMeaning.test.tsx: since #18 only the
+    // meaning model lights a point, so that is where a lit point can be carried over or lost.
 });

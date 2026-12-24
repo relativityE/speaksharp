@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures';
 import type { Page } from '@playwright/test';
-import { navigateToRoute, programmaticLoginWithRoutes, simulateTranscription, startRecording, stopRecording, waitForFeature } from './helpers';
+import { navigateToRoute, programmaticLoginWithRoutes, simulateTranscription, startRecording, stopRecording, storedPointVerdicts, waitForFeature } from './helpers';
 import { loadedReviewSessionId } from '../live/helpers/rwtJ1dJourney';
 import { readJ3bSavedPanel } from '../live/helpers/rwtJ3Evidence';
 
@@ -44,7 +44,8 @@ test('J3.b: a Focus take whose coaching failed reopens in Analytics with its sav
     await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 20_000 });
     const sessionId = await page.locator('html').getAttribute('data-session-persisted-id');
     expect(sessionId).toBeTruthy();
-    await expect(page.getByTestId('focus-point-2')).toHaveAttribute('data-status', 'missing', { timeout: 15_000 });
+    await expect.poll(() => storedPointVerdicts(page, sessionId!), { message: 'the stored result of this take', timeout: 15_000 })
+        .toEqual(POINTS.map((label, i) => ({ label, verdict: i === 2 ? 'not_detected' : 'detected' })));
 
     // The live helper's sequence on the reopen (rwtFocusPointsJourney: repeat, no saved coaching), via the legacy link that
     // redirects to the canonical /progress/<take> detail.
@@ -65,7 +66,7 @@ test('J3.b: a Focus take whose coaching failed reopens in Analytics with its sav
     expect(cardId).toBe(sessionId);
     expect(wait).toBe('shown');
     // Regression for run 46282594793: the reader refused the canonical route and returned nothing.
-    expect(read).toEqual({ rows: POINTS.map((label, i) => ({ ordinal: i + 1, label, status: i === 2 ? 'missing' : 'covered' })) });
+    expect(read).toEqual({ rows: POINTS.map((label, i) => ({ ordinal: i + 1, label, status: 'unverified' })) });
     // Negative control (review of #2014): a visible saved panel that belongs to ANOTHER take is refused, never read.
     await page.evaluate(() => document.querySelector('[data-testid="saved-review"]')!.setAttribute('data-session-id', 'another-take'));
     expect(await page.evaluate(readJ3bSavedPanel, sessionId!)).toEqual({ refused: 'review_other_take' });

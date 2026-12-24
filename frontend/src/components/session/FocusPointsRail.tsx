@@ -9,7 +9,7 @@
  * So the surface says detected / not detected, which is exactly what the measurement supports.
  */
 import React from 'react';
-import type { FocusCoverageRow } from '@/utils/focusCoverage';
+import { isMeaningVerifiedFocusRow, type FocusCoverageRow } from '@/utils/focusCoverage';
 
 /**
  * #1046 Focus Points — slot D, "Your points" carried through all three states (spec §3).
@@ -53,11 +53,10 @@ export interface FocusPointsRailProps {
     retryDescribedBy?: string;
     onNewSet?: () => void;
     /**
-     * Default-off meaning matcher: which engine produced the saved verdict. Absent or `keyword` keeps today's
-     * keyword note word-for-word. `nli` shows the meaning-based note. `fallback` (flag on, but the meaning model
-     * was not ready / timed out / failed) keeps the keyword note and labels the verdict as keyword-based.
+     * Provenance for these exact rows (live or saved). Only a completed NLI evaluation may produce
+     * semantic marks. Keyword, fallback or missing provenance stays neutral; unavailableReason is display-safe.
      */
-    detection?: { engine: 'keyword' | 'nli'; fallback?: boolean };
+    detection?: { engine: 'keyword' | 'nli'; fallback?: boolean; unavailableReason?: string };
 }
 
 /** The keyword detector's limitation, as the user reads it (#1467). Unchanged by the meaning matcher. */
@@ -65,6 +64,7 @@ export const KEYWORD_DETECTION_NOTE = 'We look for your point\u2019s words in wh
 /** Shown only when the saved verdict came from the on-device meaning model. */
 export const MEANING_DETECTION_NOTE = 'We checked the meaning of what you said against each point, on this device. It can still miss a point made in very different words.';
 /** Shown with the keyword note when meaning-based detection was on but could not be used for this take. */
+export const MEANING_UNVERIFIED_NOTE = 'Meaning-based detection could not be verified for this take.';
 export const MEANING_FALLBACK_NOTE = 'Meaning-based detection wasn\u2019t available for this take, so these results are keyword-based.';
 
 function fmtClock(seconds: number): string {
@@ -132,9 +132,13 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
     const unavailable = isAfter && checkUnavailable;
     const checking = isAfter && coveragePending && !unavailable;
     const verdict = isAfter && !coveragePending && !unavailable;
+    const semanticEngine = sessionState !== 'before' && !checking && !unavailable
+        && detection?.engine === 'nli' && !detection.fallback && !detection.unavailableReason;
+    const semantic = semanticEngine && rows.some(isMeaningVerifiedFocusRow);
+    const anyUnverified = sessionState !== 'before' && !checking && rows.some(row => !(semanticEngine && isMeaningVerifiedFocusRow(row)));
     // §3: the card names the TASK, not ownership. G20: after = "What we detected", or "Checking your points"
     // while the verdict is still being computed; before/during and an unavailable check = "Points to cover".
-    const title = verdict ? 'What we detected' : checking ? 'Checking your points' : 'Points to cover';
+    const title = verdict && semantic ? 'What we detected' : checking ? 'Checking your points' : 'Points to cover';
     const topicLabel = (topic ?? '').trim();
 
     return (
@@ -176,7 +180,7 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
             {/* The key explains result colours; it is omitted while checking or when no check is possible. */}
             {!checking && !unavailable && (
             <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5" data-testid="focus-points-legend" aria-label="What the colours mean">
-                {LEGEND.map((item) => (
+                {(semantic ? LEGEND : LEGEND.filter((item) => item.kind === 'pending')).map((item) => (
                     <li key={item.kind} className="flex items-center gap-1.5 text-[12px] font-semibold text-neutral-secondary" data-state={item.kind}>
                         <Marker kind={item.kind} index={-1} />
                         <span>{item.label}</span>
@@ -187,10 +191,14 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
 
             <ol className="mt-[14px] space-y-[13px]" data-testid="focus-points-rail-list">
                 {rows.map((row, i) => {
-                    const isPartial = row.status === 'partial';
-                    const isNext = sessionState === 'during' && !row.covered && nextIndex === i;
-                    const isMissed = verdict && !row.covered;
-                    const kind: MarkerKind = isPartial ? 'partial' : row.covered ? 'covered' : isNext ? 'next' : isMissed ? 'missed' : checking ? 'checking' : 'pending';
+                    const rowVerified = semanticEngine && isMeaningVerifiedFocusRow(row);
+                    const unverified = sessionState !== 'before' && !checking && !rowVerified;
+                    const isPartial = rowVerified && row.status === 'partial';
+                    const isCovered = rowVerified && row.status === 'covered' && row.covered;
+                    const isNext = rowVerified && sessionState === 'during' && !row.covered && nextIndex === i;
+                    const isMissed = rowVerified && verdict && row.status === 'missing' && !row.covered;
+                    const detected = isPartial || isCovered;
+                    const kind: MarkerKind = isPartial ? 'partial' : isCovered ? 'covered' : isNext ? 'next' : isMissed ? 'missed' : checking ? 'checking' : 'pending';
                     const rowTint = isPartial
                         ? 'rounded-lg border border-signature-border bg-signature-ground px-3 py-2'
                         : isNext
@@ -201,20 +209,20 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
                     // 'Detected', not 'Covered': the matcher reports what it FOUND. 'Still to cover' stays — that is an
     // instruction about what to do next, not an assertion about what the speaker did.
                     return (
-                        <li key={i} data-testid={`focus-point-${i}`} data-status={isPartial ? 'partial' : row.covered ? 'covered' : isMissed ? 'missing' : 'pending'} className={`flex items-start gap-[11px] ${rowTint}`}>
+                        <li key={i} data-testid={`focus-point-${i}`} data-status={unverified ? 'unverified' : isPartial ? 'partial' : isCovered ? 'covered' : isMissed ? 'missing' : 'pending'} className={`flex items-start gap-[11px] ${rowTint}`}>
                             <Marker kind={kind} index={i} testId={`focus-point-${i}-marker`} />
                             <div className="min-w-0 flex-1">
-                                <p className={`text-[15px] leading-snug ${row.covered && !isPartial ? 'text-neutral-muted line-through' : isPartial || isMissed ? 'font-extrabold text-neutral-body' : 'text-neutral-body'}`}>
+                                <p className={`text-[15px] leading-snug ${isCovered ? 'text-neutral-muted line-through' : isPartial || isMissed ? 'font-extrabold text-neutral-body' : 'text-neutral-body'}`}>
                                     {row.label}
                                 </p>
-                                {row.covered && row.coveredAtSec == null && (
+                                {detected && row.coveredAtSec == null && (
                                     // The finalized authority can mark a point detected without a time; its status must
                                     // still be visible (G20: a visible status on every row, never colour or sr-only alone).
                                     <p className={`mt-0.5 text-[12px] font-semibold ${isPartial ? 'text-signature-text' : 'text-status'}`} data-testid={`focus-point-${i}-status`}>
                                         {isPartial ? 'Partly detected' : 'Detected'}
                                     </p>
                                 )}
-                                {row.covered && row.coveredAtSec != null && (
+                                {detected && row.coveredAtSec != null && (
                                     <p className={`mt-0.5 text-[12px] font-semibold ${isPartial ? 'text-signature-text' : 'text-status'}`} data-testid={`focus-point-${i}-covered-at`}>
                                         {isAfter && row.quote ? <span className="italic text-neutral-secondary">&ldquo;…{row.quote.trim()}&rdquo;</span> : null}
                                         {/* A partial point shows no time: it marks when SOME evidence was heard, not when the point
@@ -223,7 +231,12 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
                                     </p>
                                 )}
                                 {isNext && <p className="mt-0.5 text-[12px] font-bold text-focus-points">Still to cover</p>}
-                                {(kind === 'checking' || (kind === 'pending' && !unavailable)) && (
+                                {unverified && (
+                                    <p className="mt-0.5 text-[12px] font-semibold text-neutral-muted" data-testid={`focus-point-${i}-status`}>
+                                        Meaning unverified
+                                    </p>
+                                )}
+                                {(kind === 'checking' || (kind === 'pending' && !unavailable && !unverified)) && (
                                     <p className="mt-0.5 text-[12px] font-semibold text-neutral-muted" data-testid={`focus-point-${i}-pending`}>
                                         {kind === 'checking' ? 'Checking…' : 'Not heard yet'}
                                     </p>
@@ -262,10 +275,10 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
             {verdict && (
                 <p
                     data-testid="focus-points-detection-note"
-                    data-engine={detection ? detection.engine : undefined}
+                    data-engine={semantic ? 'nli' : detection?.engine === 'keyword' ? 'keyword' : undefined}
                     className="mt-4 text-[13px] leading-snug text-neutral-secondary"
                 >
-                    {detection?.engine === 'nli' ? MEANING_DETECTION_NOTE : KEYWORD_DETECTION_NOTE}
+                    {semantic ? MEANING_DETECTION_NOTE : detection?.engine === 'keyword' ? KEYWORD_DETECTION_NOTE : MEANING_UNVERIFIED_NOTE}
                 </p>
             )}
             {verdict && detection?.engine === 'keyword' && detection.fallback && (
@@ -276,7 +289,9 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
                     {MEANING_FALLBACK_NOTE}
                 </p>
             )}
-
+            {anyUnverified && detection?.unavailableReason && (
+                <p className="mt-1 text-[12px] leading-snug text-neutral-muted" data-testid="focus-points-unavailable-reason">{detection.unavailableReason}</p>
+            )}
 
             {isAfter && (onRetry || onNewSet) && (
                 <div className="mt-auto pt-5">

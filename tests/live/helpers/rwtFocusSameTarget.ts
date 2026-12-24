@@ -1,63 +1,33 @@
 /**
- * AHT-02 / AHT-03, catalog row `same-target-repeat` (fix list item 4 of the 2026-11-10 front-run review). This is the harness's own
- * `sameTarget` oracle (draft-adapters/oracles/index.cjs, phases `begin` → `recording` → judge) for the Focus journey.
+ * AHT-02 / AHT-03, catalog row `same-target-repeat`. PO 2026-12-23 (item 7): only the meaning check that ran on this device may
+ * name a missed point, and a saved row does not record what judged it. So for Focus Points there are two different repeats:
  *
- * R3 #2176 (Sam, #2187): the repeat practises the first take's ONE saved action, never the AI sentence. On Focus Points that is
- * the points the saved results did not detect ("Cover point 2 next run."), with AI coaching on or off. This oracle derives that
- * action itself, from the first take's saved per-point verdicts (`objective_evidence`, in point order), never from the product's
- * own read or from `ai_suggestions`.
+ *  A. from the saved take (Analytics): nothing names a point, so the repeat shows and stores NO practice target;
+ *  B. from the live review: the one recording it starts repeats, word for word, the step that review showed, labelled as an
+ *     on-device suggestion. Nothing about it is stored: no practice target, no open attempt.
  *
  * What the row proves, in order (first failing step decides):
- *  1. the first take is this owner's saved Focus take and its Focus set and per-point results are readable;
- *  2. the expected action follows from those results. With no missed point there is no action: the repeat must show and store
- *     no target (an invented one is FAIL). On the full fixture, which speaks every point, that is the designed outcome and the row
- *     PASSes as `no-target-correct` once every point is saved `detected`, the page settled on no target, those results are kept and
- *     the repeat saved under the same set. On any other fixture a saved action was expected, so the row stays HOLD;
- *  3. while the Practice-again take records, the page shows exactly that action as the practice target, and the stored open
- *     attempt binds this owner, this source session, product `focus_points`, criterion `repeat_saved_action_v1`, the hash of that
- *     action, and the same brief, project and set hash (`ss_progress_open_attempt_v1`). A target under the legacy AI-sentence
- *     criterion is its own FAIL;
- *  4. the first take's saved results still give the same action after the repeat;
- *  5. the repeat take saved under the same brief with the same ordered point labels.
- * The measured-metric wording is the separate shared row `repeat result names the measured metric` (repeatMetricWording.ts).
+ *  1. the first take is this owner's saved Focus take, with its Focus set and one saved result per point readable;
+ *  2. repeat A showed and stored no target (an invented one is FAIL), and the page settled on showing none;
+ *  3. the first take's set and saved results are unchanged, and repeat A saved under the same ordered set;
+ *  4. repeat B showed exactly the review's step, or none when the review showed none, and stored no target. A fixture that leaves
+ *     a point out (J3.b) must have shown a step; one that speaks every point (J3.a) must have shown none.
+ * That no comparison is stored or shown is the separate row `no repeat comparison is shown or stored without a target`.
  *
- * Fail closed: a missing read, a target that never left "Checking…", or no target shown at all is HOLD (the harness throws →
- * NOT RUN). A target the page says it could not match, or any mismatch, is FAIL. Evidence is closed codes and booleans: no
- * instruction text, label, topic or id reaches the receipt.
+ * Fail closed: anything unread or unsettled is HOLD. Evidence is closed codes and booleans: no sentence, label, topic or id.
  */
 import { createHash } from 'node:crypto';
 import type { FocusRowResult } from './rwtFocusPresentation';
 
+/** The row's recorded name, pinned across receipts. */
 export const FOCUS_SAME_TARGET_ROW = 'Practice again keeps the saved target';
 export const OPEN_ATTEMPT_KEY = 'ss_progress_open_attempt_v1';
 export const PENDING_TARGET_TEXT = 'Checking this review’s practice target…';
-/** frontend/src/services/progress/openAttempt.ts `REPEAT_TARGET_CRITERION`: the take's saved action. */
-export const SAVED_ACTION_CRITERION = 'repeat_saved_action_v1';
-/** The criterion the repeat target used before R3, when it was the AI sentence. Never valid now. */
-export const LEGACY_AI_CRITERION = 'repeat_cached_instruction_v1';
+export const CUE_LABEL = 'From your last take';
+export const CUE_DISCLOSURE = 'Suggested by the check on this device. It isn’t saved or measured.';
 
-const sha256 = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-/** frontend/src/services/progress/repeatPracticeTarget.ts `hash([REPEAT_TARGET_CRITERION, action.kind, instruction])`. */
-export const instructionHash = (kind: 'pace' | 'focus_coverage', instruction: string): string => sha256([SAVED_ACTION_CRITERION, kind, instruction]);
-/** Same file: `hash(['focus_set_v1', projectId, briefId, topic, points])`. */
-export const focusSetHash = (projectId: string, briefId: string, topic: string, labels: readonly string[]): string =>
-    sha256(['focus_set_v1', projectId, briefId, topic, labels]);
-export const pointHash = (labels: readonly string[]): string => sha256(labels);
-
+export const pointHash = (labels: readonly string[]): string => createHash('sha256').update(JSON.stringify(labels)).digest('hex');
 const SAVED_VERDICTS: ReadonlySet<string> = new Set(['detected', 'not_detected', 'unavailable']);
-/**
- * The Focus action the first take's saved results call for, derived here from the saved per-point verdicts (point order, null =
- * no evidence row). The words are the product contract (savedNextAction.ts): "Cover point 2 next run.", "Cover point 1 and
- * point 3 next run.", "Cover point 1, point 2 and point 4 next run." Only `not_detected` is a missed point. Null: no missed
- * point, so no action. 'invalid': no points, or a verdict the product does not save.
- */
-export function expectedFocusAction(verdicts: readonly (string | null)[]): string | null | 'invalid' {
-    if (verdicts.length === 0 || verdicts.some((v) => v !== null && !SAVED_VERDICTS.has(v))) return 'invalid';
-    const missed = verdicts.flatMap((v, i) => (v === 'not_detected' ? [`point ${i + 1}`] : []));
-    if (missed.length === 0) return null;
-    const named = missed.length === 1 ? missed[0] : `${missed.slice(0, -1).join(', ')} and ${missed[missed.length - 1]}`;
-    return `Cover ${named} next run.`;
-}
 
 /** One page read while the Practice-again take records (`data-session-state="during"` on /session). */
 export interface TargetRead {
@@ -68,10 +38,17 @@ export interface TargetRead {
     openAttempt: unknown;
 }
 
-/** The read that decides: the last `ready` read if any (the target can resolve after recording starts), else the last read. */
-export function decidingRead(reads: readonly TargetRead[]): TargetRead | null {
-    const ready = reads.filter((r) => r.kind === 'ready');
-    return ready.length > 0 ? ready[ready.length - 1] : reads.length > 0 ? reads[reads.length - 1] : null;
+/** The review's own label for a finished on-device check (`focusMeaningReview.ts`; a unit test pins the two equal). */
+export const LOCAL_MEANING_LABEL = 'Meaning checked on this device for this take';
+
+/** Repeat B: the step the live review showed just before the press, and what its recording showed. */
+export interface CueRead {
+    /** The review's one Focus step; null = it said there is none; 'unsettled' = neither was shown in time. */
+    reviewStep: string | null | 'unsettled';
+    /** The review said this take's points were checked by meaning on this device; null = its evidence could not be read. */
+    checkedOnDevice: boolean | null;
+    /** Read once that recording was running; null = it could not be read. */
+    recording: { cue: string | null; label: string | null; disclosure: string | null; target: TargetRead } | null;
 }
 
 export interface SessionRow { id: string; user_id: string; product: string | null; status?: string; transcript_state?: string }
@@ -87,101 +64,72 @@ export interface FocusSameTargetInput {
     source: SessionRow | null | 'error';
     /** The first take's Focus set and saved results; 'error' = a read failed. */
     sourceFocus: FocusSet | null | 'error';
-    /** Reads taken while the repeat recorded. */
+    /** Reads taken while repeat A recorded. */
     reads: readonly TargetRead[];
+    /** Repeat B; null = it never ran. */
+    cue: CueRead | null;
     /** The first take's Focus set and saved results re-read after the repeat; 'error' = a read failed. */
     sourceFocusAfter: FocusSet | null | 'error';
     repeatSessionId: string | null;
     /** The repeat take's brief id and ordered labels; 'error' = a read failed; null = no objective session. */
     repeatFocus: { briefId: string; labels: readonly string[] } | null | 'error';
-    /** True only for the fixture that speaks every point (J3.a), where no saved action is the designed result. */
-    everyPointSpoken?: boolean;
+    /** The fixture speaks every point (J3.a), so its live review has no point to work on. False: it leaves one out (J3.b). */
+    everyPointSpoken: boolean;
 }
 
-type StoredTarget = { version?: unknown; criterion?: unknown; product?: unknown; instructionHash?: unknown; focus?: { briefId?: unknown; projectId?: unknown; setHash?: unknown } };
-const storedTarget = (read: TargetRead): StoredTarget | undefined =>
-    (read.openAttempt as { repeatTarget?: StoredTarget } | null)?.repeatTarget;
-
-/**
- * Harness phase `recording`: the shown instruction and the stored attempt both name `expected` (the action derived from the
- * saved results) and this Focus set, under the saved-action criterion.
- */
-export function displayedTargetMatches(read: TargetRead, ownerId: string, source: SessionRow, focus: FocusSet, expected: string): boolean {
-    if (read.kind !== 'ready') return false;
-    const raw = read.openAttempt as { userId?: unknown; sourceSessionId?: unknown } | null;
-    const t = storedTarget(read);
-    return !!raw && raw.userId === ownerId && raw.sourceSessionId === source.id
-        && t?.version === 1 && t.criterion === SAVED_ACTION_CRITERION && t.product === source.product
-        && t.instructionHash === instructionHash('focus_coverage', expected)
-        && read.instruction === expected
-        && t.focus?.briefId === focus.briefId && t.focus?.projectId === focus.projectId
-        && t.focus?.setHash === focusSetHash(focus.projectId, focus.briefId, focus.topic, focus.labels);
-}
+const showsOrStoresTarget = (read: TargetRead): boolean =>
+    read.kind === 'ready' || (read.openAttempt as { repeatTarget?: unknown } | null)?.repeatTarget !== undefined;
 
 export function focusSameTargetVerdict(input: FocusSameTargetInput): FocusRowResult {
-    const deciding = decidingRead(input.reads);
+    const last = input.reads.length > 0 ? input.reads[input.reads.length - 1] : null;
     const evidence: Record<string, string | number | boolean | null> = {
-        reads: input.reads.length, shown: deciding?.kind ?? 'not-observed', savedAction: null, targetMatches: null, actionKept: null, sameSet: null,
+        reads: input.reads.length, shown: last?.kind ?? 'not-observed', resultsKept: null, sameSet: null, reviewStep: null, checkedOnDevice: null, cueShown: null, cueMatches: null,
     };
     const out = (verdict: FocusRowResult['verdict'], detail: string, reason: string): FocusRowResult => ({ verdict, detail, evidence: { ...evidence, reason } });
-    const { source, sourceFocus } = input;
+    const { source, sourceFocus, sourceFocusAfter: after, repeatFocus, cue } = input;
     if (source === 'error' || sourceFocus === 'error') return out('HOLD', 'the first take\'s saved results or Focus set could not be read', 'source-unread');
     if (!source || source.user_id !== input.ownerId || source.product !== 'focus_points') {
         return out('HOLD', 'the first take is not this account\'s saved Focus Points take', 'saved-take-missing');
     }
     if (!sourceFocus || sourceFocus.labels.length === 0) return out('HOLD', 'the first take has no saved Focus set', 'source-set-missing');
-    const expected = sourceFocus.verdicts.length === sourceFocus.labels.length ? expectedFocusAction(sourceFocus.verdicts) : 'invalid';
-    if (expected === 'invalid') return out('HOLD', 'the first take\'s saved point results could not be read as one result per point', 'saved-results-invalid');
-    evidence.savedAction = expected !== null;
+    if (sourceFocus.verdicts.length !== sourceFocus.labels.length || sourceFocus.verdicts.some((v) => v === null || !SAVED_VERDICTS.has(v))) {
+        return out('HOLD', 'the first take\'s saved point results could not be read as one result per point', 'saved-results-invalid');
+    }
     if (!input.repeatSessionId || input.repeatSessionId === source.id) return out('HOLD', 'the Practice-again take is not a distinct saved take', 'no-distinct-repeat');
-    if (!deciding) return out('HOLD', 'the page was not read while the Practice-again take recorded', 'not-observed');
-    if (expected === null) {
-        // No missed point, no action: the repeat must not invent one, and there is no target for this row to keep.
-        if (input.reads.some((r) => r.kind === 'ready' || storedTarget(r) !== undefined)) {
-            evidence.targetMatches = false;
-            return out('FAIL', 'a practice target was shown or stored although the first take\'s saved results call for no action', 'invented-target');
-        }
-        if (!input.everyPointSpoken) return out('HOLD', 'every point was detected in the first take, so it has no saved action to practise', 'no-saved-action');
-        if (sourceFocus.verdicts.some((v) => v !== 'detected')) return out('HOLD', 'not every point of the first take has a saved detected result', 'not-all-detected');
-        if (deciding.kind !== 'absent' || input.reads.some((r) => r.kind === 'unavailable')) {
-            return out('HOLD', 'the page did not settle on showing no practice target while the repeat recorded', 'no-target-unsettled');
-        }
-        const later = input.sourceFocusAfter;
-        if (later === 'error' || !later) return out('HOLD', 'the first take\'s saved results could not be re-read after the repeat', 'source-after-unread');
-        const unchanged = later.briefId === sourceFocus.briefId && pointHash(later.labels) === pointHash(sourceFocus.labels)
-            && later.verdicts.length === later.labels.length && later.verdicts.every((v) => v === 'detected');
-        evidence.actionKept = unchanged;
-        if (!unchanged) return out('FAIL', 'the first take\'s saved results changed after the repeat', 'saved-action-changed');
-        if (input.repeatFocus === 'error') return out('HOLD', 'the repeat take\'s Focus set could not be read', 'repeat-set-unread');
-        const sameFocus = !!input.repeatFocus && input.repeatFocus.briefId === sourceFocus.briefId && pointHash(input.repeatFocus.labels) === pointHash(sourceFocus.labels);
-        evidence.sameSet = sameFocus;
-        if (!sameFocus) return out('FAIL', 'the repeat take was not saved under the same Focus set', 'set-changed');
-        return out('PASS', 'every point was detected, so the repeat correctly showed and stored no target and saved under the same Focus set', 'no-target-correct');
+    if (!last) return out('HOLD', 'the page was not read while the Practice-again take recorded', 'not-observed');
+    if (input.reads.some(showsOrStoresTarget)) {
+        return out('FAIL', 'a practice target was shown or stored although saved Focus results never name one', 'invented-target');
     }
-    if (deciding.kind === 'absent') return out('HOLD', 'no practice target was shown while the Practice-again take recorded', 'no-target-shown');
-    if (deciding.kind === 'pending') return out('HOLD', 'the practice target was still being checked for the whole take', 'target-pending');
-    if (deciding.kind === 'unavailable') {
-        evidence.targetMatches = false;
-        return out('FAIL', 'the page said the review\'s target or Focus set could not be matched', 'target-unavailable');
+    if (last.kind !== 'absent' || input.reads.some((r) => r.kind === 'unavailable')) {
+        return out('HOLD', 'the page did not settle on showing no practice target while the repeat recorded', 'no-target-unsettled');
     }
-    if (storedTarget(deciding)?.criterion === LEGACY_AI_CRITERION) {
-        evidence.targetMatches = false;
-        return out('FAIL', 'the repeat target is the legacy AI-sentence target, not the saved action', 'legacy-ai-target');
-    }
-    const matches = displayedTargetMatches(deciding, input.ownerId, source, sourceFocus, expected);
-    evidence.targetMatches = matches;
-    if (!matches) return out('FAIL', 'the shown target or its stored link is not the saved action of this Focus set', 'displayed-target-mismatch');
-    const after = input.sourceFocusAfter;
     if (after === 'error' || !after) return out('HOLD', 'the first take\'s saved results could not be re-read after the repeat', 'source-after-unread');
-    const kept = after.briefId === sourceFocus.briefId && pointHash(after.labels) === pointHash(sourceFocus.labels)
-        && after.verdicts.length === after.labels.length && expectedFocusAction(after.verdicts) === expected;
-    evidence.actionKept = kept;
-    if (!kept) return out('FAIL', 'the first take\'s saved results no longer give the same action after the repeat', 'saved-action-changed');
-    if (input.repeatFocus === 'error') return out('HOLD', 'the repeat take\'s Focus set could not be read', 'repeat-set-unread');
-    const same = !!input.repeatFocus && input.repeatFocus.briefId === sourceFocus.briefId && pointHash(input.repeatFocus.labels) === pointHash(sourceFocus.labels);
-    evidence.sameSet = same;
-    if (!same) return out('FAIL', 'the repeat take was not saved under the same Focus set', 'set-changed');
-    return out('PASS', 'the repeat showed and kept the first take\'s saved action and saved under the same Focus set', 'ok');
+    evidence.resultsKept = after.briefId === sourceFocus.briefId && pointHash(after.labels) === pointHash(sourceFocus.labels)
+        && JSON.stringify(after.verdicts) === JSON.stringify(sourceFocus.verdicts);
+    if (!evidence.resultsKept) return out('FAIL', 'the first take\'s saved results changed after the repeat', 'saved-results-changed');
+    if (repeatFocus === 'error') return out('HOLD', 'the repeat take\'s Focus set could not be read', 'repeat-set-unread');
+    evidence.sameSet = !!repeatFocus && repeatFocus.briefId === sourceFocus.briefId && pointHash(repeatFocus.labels) === pointHash(sourceFocus.labels);
+    if (!evidence.sameSet) return out('FAIL', 'the repeat take was not saved under the same Focus set', 'set-changed');
+    // Repeat B, from the live review.
+    if (!cue || cue.reviewStep === 'unsettled') return out('HOLD', 'the live review did not settle on a step or on none before Practice again', 'review-unsettled');
+    evidence.reviewStep = cue.reviewStep !== null;
+    evidence.checkedOnDevice = cue.checkedOnDevice;
+    // "No step" is honest only from a finished meaning check; keywords alone also show no step.
+    if (cue.checkedOnDevice === null) return out('HOLD', 'the live review\'s evidence could not be read before Practice again', 'device-check-unread');
+    if (!cue.checkedOnDevice) return out('FAIL', 'the live review did not say this take\'s points were checked by meaning on this device', 'not-checked-on-device');
+    if (!cue.recording) return out('HOLD', 'the recording that Practice again started was not read', 'cue-unread');
+    evidence.cueShown = cue.recording.cue !== null;
+    if (showsOrStoresTarget(cue.recording.target)) return out('FAIL', 'the live review\'s suggestion was shown or stored as a practice target', 'cue-stored');
+    evidence.cueMatches = cue.recording.cue === cue.reviewStep;
+    if (!evidence.cueMatches) return out('FAIL', 'the recording did not show exactly the step its review showed', 'cue-mismatch');
+    if (input.everyPointSpoken && cue.reviewStep !== null) return out('FAIL', 'the review named a point to work on although the recording speaks every point', 'invented-step');
+    if (!input.everyPointSpoken && cue.reviewStep === null) return out('HOLD', 'the review named no point although the recording leaves one out', 'no-step-shown');
+    if (cue.reviewStep !== null && (cue.recording.label !== CUE_LABEL || cue.recording.disclosure !== CUE_DISCLOSURE)) {
+        return out('FAIL', 'the suggestion was not labelled as unsaved and from this device', 'cue-unlabelled');
+    }
+    return out('PASS', cue.reviewStep === null
+        ? 'neither repeat showed or stored a target, and the review had no point to suggest'
+        : 'the saved take gave no target, and Practice again showed exactly the review\'s suggestion without storing it', 'no-target-correct');
 }
 
 /**
@@ -202,4 +150,31 @@ export function readTargetInPage(): { kind: 'ready' | 'pending' | 'unavailable' 
     const text = (paragraphs.length === 1 ? paragraphs[0].textContent ?? '' : '').trim();
     if (text === '' || text === 'Checking this review’s practice target…') return { kind: 'pending', instruction: null, openAttempt };
     return { kind: 'ready', instruction: text, openAttempt };
+}
+
+/** Page-side: the live review's one Focus step, null when it says there is none, 'unsettled' until it shows either. */
+export function readReviewStepInPage(): string | null | 'unsettled' {
+    const shell = document.querySelector('[data-testid="session-shell"][data-session-state="after"]');
+    if (!shell) return 'unsettled';
+    const steps = shell.querySelectorAll('[data-testid="review-next-action"]');
+    const none = shell.querySelectorAll('[data-testid="review-no-measured-step"]').length;
+    const title = steps[0]?.querySelector('[data-testid="review-next-action-title"]')?.textContent?.trim() ?? '';
+    if (steps.length === 1 && none === 0) return steps[0].getAttribute('data-next-action-kind') === 'focus_coverage' && title !== '' ? title : 'unsettled';
+    return steps.length === 0 && none === 1 ? null : 'unsettled';
+}
+
+/** Page-side: does the live review say its points were checked on this device? null unless it shows exactly one evidence block. */
+export function readDeviceCheckInPage(label: string): boolean | null {
+    const blocks = document.querySelectorAll('[data-testid="session-shell"][data-session-state="after"] [data-testid="review-evidence"]');
+    return blocks.length === 1 ? (blocks[0].textContent ?? '').includes(label) : null;
+}
+
+/** Page-side: the cue as the recording shows it. More than one is never read as the single expected one. */
+export function readCueInPage(): { cue: string | null; label: string | null; disclosure: string | null } | null {
+    const shell = document.querySelector('[data-testid="session-shell"]');
+    if (location.pathname !== '/session' || shell?.getAttribute('data-session-state') !== 'during') return null;
+    const cues = shell.querySelectorAll('[data-testid="practice-cue"]');
+    if (cues.length > 1) return null;
+    const text = (selector: string): string | null => cues[0]?.querySelector(selector)?.textContent?.trim() ?? null;
+    return { cue: text('[data-testid="practice-cue-text"]'), label: text('[data-testid="coaching-eyebrow"]'), disclosure: text('[data-testid="practice-cue-note"]') };
 }

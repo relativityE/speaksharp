@@ -26,6 +26,8 @@ export interface CoachingCardProps {
     /** after: the Practice Loop review and its actions. */
     verdict?: React.ReactNode;
     practiceTarget?: RepeatPracticeTargetView;
+    /** during, Focus Points: the last review's on-device suggestion. Never a saved target. */
+    practiceCue?: string | null;
 }
 
 const Eyebrow: React.FC<{ text: string }> = ({ text }) => (
@@ -42,7 +44,7 @@ const RestingLine: React.FC = () => (
     </div>
 );
 
-export const CoachingCard: React.FC<CoachingCardProps> = ({ sessionState, liveTip, nudge, verdict, practiceTarget }) => {
+export const CoachingCard: React.FC<CoachingCardProps> = ({ sessionState, liveTip, nudge, verdict, practiceTarget, practiceCue }) => {
     const hasTip = liveTip != null && liveTip !== false;
     const hasNudge = typeof nudge === 'string' && nudge.trim() !== '';
     return (
@@ -59,6 +61,13 @@ export const CoachingCard: React.FC<CoachingCardProps> = ({ sessionState, liveTi
                                 <button type="button" onClick={practiceTarget.retry} className="mr-4 mt-2 text-signature underline">Retry this target</button>
                                 <Link to={`/progress/${encodeURIComponent(practiceTarget.sourceSessionId)}`} className="text-signature underline">Reopen saved review</Link>
                             </>}
+                </div>
+            )}
+            {sessionState === 'during' && practiceCue && (
+                <div className="mb-4" data-testid="practice-cue">
+                    <Eyebrow text="From your last take" />
+                    <p className="mt-2 text-[15px] font-bold text-ink-text" data-testid="practice-cue-text">{practiceCue}</p>
+                    <p className="mt-1 text-[13px] text-ink-muted" data-testid="practice-cue-note">Suggested by the check on this device. It isn’t saved or measured.</p>
                 </div>
             )}
             {sessionState === 'before' && <RestingLine />}

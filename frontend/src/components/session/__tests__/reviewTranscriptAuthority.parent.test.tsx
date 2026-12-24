@@ -96,8 +96,9 @@ describe('#1416 F-05 the review transcript comes from the retained authority', (
         const shell = screen.getByTestId('session-shell');
         // The words render...
         expect(shell.textContent).toContain('renewal');
-        // ...and the points they cover are marked. With coverage on the purged buffer there are no spans.
-        expect(screen.getAllByTestId('coverage-span').length).toBeGreaterThan(0);
+        // ...and no point is reported missed. #18: keywords alone highlight nothing either; they leave the points unverified.
+        expect(screen.queryByText(/not detected/i)).not.toBeInTheDocument();
+        expect(screen.getAllByTestId(/focus-point-\d+$/).map((row) => row.getAttribute('data-status'))).toEqual(['unverified', 'unverified']);
     });
 
     it('CASUALTY: Focus Points makes no negative coverage claim until retained words are available', () => {

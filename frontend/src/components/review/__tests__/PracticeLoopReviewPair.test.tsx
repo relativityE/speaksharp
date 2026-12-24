@@ -5,7 +5,7 @@ import { PracticeLoopReviewPair } from '../PracticeLoopReviewPair';
 import type { SavedNextAction } from '@/services/review/savedNextAction';
 
 const PACE: SavedNextAction = { kind: 'pace', reasonCode: 'PACE_TOO_FAST', measuredWpm: 172, targetWpm: 150, copy: 'Slow toward 150 words per minute' };
-const FOCUS: SavedNextAction = { kind: 'focus_coverage', missedPoints: [2, 4], detected: 1, total: 4 };
+const FOCUS: SavedNextAction = { kind: 'focus_coverage', missed: [{ number: 2, label: 'Our price', tip: 'Say it right after “The need”.' }, { number: 4, label: 'The ask', tip: 'Say it before you close.' }], detected: 1, total: 4 };
 
 describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', () => {
     it('R3 #2176 / #2187: the saved action heads the next run, with its measured fact, evidence and the action inside it, and no second AI action', () => {
@@ -28,8 +28,13 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
     });
     it('R3 #2176: a Focus Points action names the missed points against the whole set', () => {
         render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={{ sessionId: 'take-2', action: FOCUS }} />);
-        expect(screen.getByTestId('review-next-action-title')).toHaveTextContent('Cover point 2 and point 4 next run.');
+        expect(screen.getByTestId('review-next-action-title')).toHaveTextContent('Make these points next run: “Our price” and “The ask”.');
         expect(screen.getByTestId('review-next-action-measure')).toHaveTextContent('This take: 1 of 4 points detected.');
+        // Item 7c: one short tip per missed point, inside the ONE action.
+        expect(screen.getAllByTestId('review-next-action-tip').map((el) => el.textContent)).toEqual([
+            '“Our price”: Say it right after “The need”.', '“The ask”: Say it before you close.',
+        ]);
+        expect(screen.getAllByTestId('review-next-action')).toHaveLength(1);
         expect(screen.getByTestId('review-next-action')).not.toHaveTextContent(/words per minute/);
     });
     it('#40: no saved action → no next-run heading and no AI tip; one honest no-step state, evidence, the action and "What went well" stay', () => {
@@ -43,6 +48,10 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         expect(screen.getByTestId('review-evidence')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Go' })).toBeInTheDocument();
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Clear opening.');
+    });
+    it('item 7a: a known reason replaces the ordinary no-step line', () => {
+        render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={null} noActionReason="Checked by keywords only." />);
+        expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent(/^Checked by keywords only\.$/);
     });
     it('#1474 (Sam 6242062148): the prescription, its evidence and its action come BEFORE "What went well" in DOM order', () => {
         render(<PracticeLoopReviewPair whatWorked="Clear opening." whatToTryNext="Pause instead of um." evidence={['6.2 filler words a minute.']} action={<button type="button">Go</button>} nextAction={{ sessionId: 'take-1', action: PACE }} />);

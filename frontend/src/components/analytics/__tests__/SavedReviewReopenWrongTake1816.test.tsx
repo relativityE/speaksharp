@@ -92,8 +92,8 @@ function ownPairOnPage(id: TakeId): { verdict: Verdict; why: string[] } {
     if (card.getAttribute('data-review-state') !== 'review') why.push(`no saved pair shown (${card.getAttribute('data-review-state')})`);
     const worked = screen.queryByTestId('review-what-went-well')?.textContent ?? null;
     const next = screen.queryByTestId('review-try-next')?.textContent ?? null;
-    // #2187 (Sam): a take with a saved next action (F misses point 2) shows that action, not the AI's own next step.
-    const ownAction = id === F ? 'Cover point 2 next run.' : null;
+    // Item 7 (PO 2026-12-23): F's saved results don't say what decided them, so they give no action; none of these takes has one.
+    const ownAction = null;
     const shownAction = screen.queryByTestId('review-next-action');
     // #40: with no saved action the AI's own step is hidden (never shown as advice), so `next` is null either way.
     const expectedNext = null;

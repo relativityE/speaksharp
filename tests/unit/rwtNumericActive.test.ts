@@ -320,8 +320,8 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
         expect(src).not.toMatch(/observeActive|preflightActive/);
     });
 
-    it('both journey callers take this active route with their own product and the bound attempt, never the harness observe', () => {
-        for (const [file, product] of [['../live/rwt-open-mic-first-session.live.spec.ts', 'open_mic'], ['../live/helpers/rwtFocusPointsJourney.ts', 'focus_points']]) {
+    it('the Open Mic journey takes this active route with its own product and the bound attempt, never the harness observe', () => {
+        for (const [file, product] of [['../live/rwt-open-mic-first-session.live.spec.ts', 'open_mic']]) {
             const src = readFileSync(resolve(__dirname, file), 'utf8');
             const step = src.slice(src.indexOf("test.step('saved and displayed comparison numbers match'"));
             const body = step.slice(0, step.indexOf('numericComparisonRow('));

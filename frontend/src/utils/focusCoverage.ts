@@ -25,6 +25,8 @@ import type { CoverageRailPoint } from '@/components/session/CoverageRail';
 export interface FocusCoverageRow {
     label: string;
     status: CoverageStatus;
+    /** Exact point result from a completed meaning evaluation, never inferred from model readiness or a keyword latch. */
+    meaningVerified?: boolean;
     covered: boolean;
     /** Approximate second the covering span landed (position-derived); null when not covered. */
     coveredAtSec: number | null;
@@ -36,6 +38,10 @@ export interface FocusCoverage {
     rows: FocusCoverageRow[];
     total: number;
     coveredCount: number;
+    /** Verified semantic detection total, or null if any point lacks provenance. */
+    verifiedDetected?: number | null;
+    /** Full verified covered-point denominator, null when no point was verifiably covered. */
+    verifiedCovered?: number | null;
     /** First not-yet-covered point index — the during-state "Still to cover"; null when all covered. */
     nextIndex: number | null;
     /** Covering phrases, in transcript order, for the coverage highlights in slot B. */
@@ -52,10 +58,25 @@ export interface FocusCoverage {
  * pending state instead of manufacturing a score. A null derivation renders only the verified
  * verdicts; the original metrics-only review has no retained text to derive from.
  */
+/** A claimed meaning check must carry a coherent result for this exact row. */
+export function isMeaningVerifiedFocusRow(row: FocusCoverageRow): boolean {
+    return row.meaningVerified === true && (row.status === 'missing' ? !row.covered
+        : (row.status === 'covered' || row.status === 'partial') && row.covered);
+}
+
+export function summarizeVerifiedFocus(rows: readonly FocusCoverageRow[]): { verifiedDetected: number | null; verifiedCovered: number | null } {
+    const verified = rows.filter(isMeaningVerifiedFocusRow);
+    const covered = verified.filter(r => r.status === 'covered' && r.covered).length;
+    return {
+        verifiedDetected: rows.length > 0 && verified.length === rows.length ? verified.filter(r => r.covered).length : null,
+        verifiedCovered: covered > 0 ? covered : null,
+    };
+}
+
 export function applyFinalizedCoverageAuthority(
     derived: FocusCoverage | null,
     points: string[],
-    authority: CoverageRailPoint[] | null,
+    authority: Array<CoverageRailPoint & { meaningVerified?: boolean }> | null,
 ): FocusCoverage | null {
     const cleanPoints = (points ?? []).filter((p) => (p ?? '').trim() !== '');
     if (!authority || authority.length !== cleanPoints.length || (derived && derived.rows.length !== cleanPoints.length)) {
@@ -73,6 +94,7 @@ export function applyFinalizedCoverageAuthority(
         return {
             label,
             status,
+            meaningVerified: authority[index].meaningVerified === true,
             covered,
             // The persisted stop-seam authority currently carries status only. Even when the weaker
             // presentation matcher reaches the same status, it may have selected a different span. Do
@@ -87,6 +109,7 @@ export function applyFinalizedCoverageAuthority(
         rows,
         total: rows.length,
         coveredCount,
+        ...summarizeVerifiedFocus(rows),
         nextIndex: nextIndex === -1 ? null : nextIndex,
         // Terminal attribution is withheld until the stop-seam authority carries exact evidence.
         coveredQuotes: [],
@@ -181,7 +204,7 @@ export function deriveFocusCoverage(
     const cleanPoints = (points ?? []).filter((p) => (p ?? '').trim() !== '');
     const total = cleanPoints.length;
     if (total === 0) {
-        return { rows: [], total: 0, coveredCount: 0, nextIndex: null, coveredQuotes: [] };
+        return { rows: [], total: 0, coveredCount: 0, verifiedDetected: null, verifiedCovered: null, nextIndex: null, coveredQuotes: [] };
     }
 
     const segments = segmentTranscript(transcript, elapsedSeconds);
@@ -195,6 +218,7 @@ export function deriveFocusCoverage(
         const current: FocusCoverageRow = {
             label: cleanPoints[i],
             status: c.status,
+            meaningVerified: false, // this deriver is the keyword matcher, not NLI
             covered: c.status === 'covered' || c.status === 'partial',
             coveredAtSec: c.status === 'missing' ? null : (c.evidence?.timestampSec ?? null),
             quote: c.status === 'missing' ? null : (c.evidence?.quote ?? null),
@@ -203,7 +227,7 @@ export function deriveFocusCoverage(
         // Contract (J3.b): a strictly stronger latched row is returned BY REFERENCE, never copied. SessionOverhaulView
         // relies on that identity to keep quote-less detection rows out of the transcript latch
         // (focusDetectionLatch.test.ts pins it).
-        return prior && statusRank[prior.status] > statusRank[current.status] ? prior : current;
+        return prior && (prior.meaningVerified === true || statusRank[prior.status] > statusRank[current.status]) ? prior : current;
     });
 
     // #1259 F06/F14/F18 — emitted HERE, where the ratio, the thresholds and the keyword count are all
@@ -231,12 +255,13 @@ export function deriveFocusCoverage(
 
     const coveredCount = rows.filter((r) => r.covered).length;
     const nextIndex = rows.findIndex((r) => !r.covered);
-    const coveredQuotes = rows.map((r) => r.quote).filter((q): q is string => Boolean(q));
+    const coveredQuotes = rows.filter(isMeaningVerifiedFocusRow).map((r) => r.quote).filter((q): q is string => Boolean(q));
 
     return {
         rows,
         total,
         coveredCount,
+        ...summarizeVerifiedFocus(rows),
         nextIndex: nextIndex === -1 ? null : nextIndex,
         coveredQuotes,
     };
@@ -265,8 +290,8 @@ export function latchDetectionCoverage(
         read.rows.forEach((row, i) => {
             if (row.status === 'missing') return;
             const prior = detectionLatch.get(i);
-            if (prior && DETECTION_RANK[prior.status] >= DETECTION_RANK[row.status]) return;
-            detectionLatch.set(i, { label: row.label, status: row.status, covered: row.covered, coveredAtSec: null, quote: null });
+            if (prior && (prior.meaningVerified === true || DETECTION_RANK[prior.status] >= DETECTION_RANK[row.status])) return;
+            detectionLatch.set(i, { label: row.label, status: row.status, meaningVerified: false, covered: row.covered, coveredAtSec: null, quote: null });
         });
     }
     return detectionTexts.length;
@@ -280,7 +305,9 @@ export function mergeDetectionLatch(
     const merged = new Map(transcriptLatch);
     detectionLatch.forEach((row, i) => {
         const prior = merged.get(i);
-        if (!prior || DETECTION_RANK[row.status] > DETECTION_RANK[prior.status]) merged.set(i, row);
+        if (!prior || (row.meaningVerified === true && prior.meaningVerified !== true)
+            || (prior.meaningVerified !== true && DETECTION_RANK[row.status] > DETECTION_RANK[prior.status])
+            || (row.meaningVerified === true && prior.meaningVerified === true && DETECTION_RANK[row.status] > DETECTION_RANK[prior.status])) merged.set(i, row);
     });
     return merged;
 }

@@ -1186,7 +1186,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 });
                 // Witness A while its saved inputs still exist. B is observed passively during the unchanged rapid
                 // Repeat flow; the observer never waits for coaching ahead of that press and never substitutes C.
-                await coachingCapture.sample(persistedId, renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId));
+                await coachingCapture.sample(persistedId, renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId, 'live'));
                 coachingCapture.start();
                 // A candidate comparable save take (run 43065574631: the 7 s take was below progress eligibility by construction).
                 // Its time budget is not proven here (see OPEN_MIC_COMPARABLE_SAVE_TAKE_MS).
@@ -1416,7 +1416,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     fixture: { key: fixture.key, kind: fixture.entry.kind, sha256: fixture.entry.kind === 'synthetic' ? fixture.entry.sha256 : undefined },
                     repeatFixture: repeatCoachingFixture,
                     suiteId: SUITE, product: 'open_mic', userId: capturedUid, firstSessionId: persistedId, repeatSessionId: repeatTakeId,
-                    firstRendered: persistedId ? renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId) : null,
+                    firstRendered: persistedId ? renderedCoachingOf('gemini_coaching_v1', shownWell, shownNextState, persistedId, 'live') : null,
                     releaseSha: expectedReleaseSha(), outputDirs: [testInfo.outputDir, testInfo.project.outputDir],
                     captured: coachingCapture ?? undefined,
                 });

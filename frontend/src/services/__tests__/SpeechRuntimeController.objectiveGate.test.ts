@@ -11,10 +11,13 @@
 // The fourth required case — Open Mic immediate (no brief -> evaluate at once) — is proven by
 // '#1045: the completed-save journey wires the Progress evaluation seam' in SpeechRuntimeController.test.ts
 // (a private session with no objective brief invokes wireProgressEvaluationOnSave directly).
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
+import { analyticsBuffer } from '../AnalyticsBuffer';
+import { setCurrentLogin } from '../loginSessionLog';
+import { clearLocalMeaning, localMeaningSnapshot, selectLocalMeaning } from '../objective/localMeaningEvaluation';
 import { render, screen } from '../../../tests/support/test-utils';
 import { SessionOverhaulView } from '@/components/session/SessionOverhaulView';
 import type { SttStatus } from '@/types/transcription';
@@ -174,6 +177,48 @@ describe('#1265 SpeechRuntimeController — Focus Points Progress gating (direct
         expect(useSessionStore.getState().objectiveCoverageResult).toEqual([{ id: 'p1', label: 'pricing', status: 'covered' }]);
     });
 
+    it.each([
+        ['the meaning model checked it', { engine: 'nli' }, ['covered', 'missing']],
+        ['NC: it fell back to keywords', { engine: 'keyword', engineFallback: 'timeout' }, ['unverified', 'unverified']],
+        ['NC: a claimed meaning result that also reports a fallback', { engine: 'nli', engineFallback: 'timeout' }, ['unverified', 'unverified']],
+        ['NC: no engine is named', {}, ['unverified', 'unverified']],
+    ])('#18: the review marks a point only when %s', async (_label, provenance, expected) => {
+        finalizeObjectiveSessionOnSave.mockResolvedValue({
+            ok: true, registered: true, objectiveSessionId: 'o1', evidenceCount: 1, ...provenance,
+            coverage: [{ briefPointId: 'p1', point: 'pricing', status: 'covered' }, { briefPointId: 'p2', point: 'support', status: 'missing' }],
+        });
+        await gate(BRIEF, 'sess-ok', [], 60, runProgressEval, () => true);
+        const { objectiveCoverageResult, objectiveCoverageDetection } = useSessionStore.getState();
+        useSessionStore.setState({ progressGate: null, progressGateResolvedFor: 'viewer', captureLive: false });
+        render(React.createElement(SessionOverhaulView, {
+            authUserId: 'viewer', isListening: false, sttStatus: { type: 'idle' } as SttStatus, elapsedTime: 0, scoringElapsedSeconds: 60,
+            micLevel: 0, transcriptContent: '', reviewTranscript: { kind: 'available', text: 'our pricing is predictable' },
+            showAnalyticsPrompt: true, metricsFillerCount: 0, onStartStop: vi.fn(), history: [],
+            completedObjectivePoints: ['pricing', 'support'], objectiveCoverage: objectiveCoverageResult, objectiveCoverageDetection,
+        }));
+        expect([0, 1].map((i) => screen.getByTestId(`focus-point-${i}`).getAttribute('data-status'))).toEqual(expected);
+    });
+
+    it('#14: a published result reports what decided it and every point; a stale or failed take reports nothing', async () => {
+        const push = vi.spyOn(analyticsBuffer, 'push');
+        const decided = () => push.mock.calls.filter(([name]) => name === 'focus_points_decided').map(([, props]) => props);
+        const result = {
+            ok: true, registered: true, objectiveSessionId: 'o1', evidenceCount: 1, engine: 'keyword', engineFallback: 'not_ready',
+            coverage: [{ briefPointId: 'p1', point: 'pricing', status: 'covered' }, { briefPointId: 'p2', point: 'support', status: 'missing' }],
+        };
+        finalizeObjectiveSessionOnSave.mockResolvedValue(result);
+        await gate(BRIEF, 'sess-stale', [], 60, runProgressEval, () => false);
+        finalizeObjectiveSessionOnSave.mockResolvedValue({ ok: false, stage: 'finalize', reason: 'error', registered: true });
+        await gate(BRIEF, 'sess-fail', [], 60, runProgressEval, () => true);
+        expect(decided()).toEqual([]);
+        finalizeObjectiveSessionOnSave.mockResolvedValue(result);
+        await gate(BRIEF, 'sess-ok', [], 60, runProgressEval, () => true);
+        expect(decided()).toEqual([
+            { decided_by: 'keyword', fallback_reason: 'not_ready', points_decided: 2, point_verdicts: ['covered', 'missing'] },
+        ]);
+        push.mockRestore();
+    });
+
     it.each(['retained', 'metrics-only'] as const)(
         'composes controller → real finalizer → store → rendered terminal rail (%s)',
         async (retention) => {
@@ -223,8 +268,9 @@ describe('#1265 SpeechRuntimeController — Focus Points Progress gating (direct
                 completedObjectivePoints: ['pricing cost', 'support guarantee'],
                 objectiveCoverage: authority,
             }));
-            expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
-            expect(screen.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'missing');
+            // #18 (PO 2026-12-23): keywords decided this take, so the review claims neither a hit nor a miss.
+            expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
+            expect(screen.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'unverified');
             const publications = await window.__PRIVATE_OBJECTIVE_PUBLICATIONS__?.read() ?? [];
             const witness = publications[publications.length - 1];
             expect(witness).toMatchObject({ pointCount: 2, coveredCount: 1, missingCount: 1 });
@@ -532,4 +578,53 @@ describe('#1258 item 5 — the evaluation_complete producer is the owned, succes
     });
     // Once-per-take marking (a Retry Save re-entering this seam) is markCompletionStage's own rule, proven in
     // completionStages.test.ts; it is not re-proven here.
+});
+
+/** PO 2026-12-23 (item 7): the review's action reads this in-memory result, so only this take's finished meaning check may fill it. */
+describe('Stop keeps the meaning result for this exact take, in memory', () => {
+    const SEGMENTS = [{ text: 'We cut costs by ten percent.', startSec: 0 }, { text: 'And we launch in March.', startSec: 6 }];
+    /** The saved text is one string; the check reads the same clauses in it. */
+    const SAVED = 'We cut costs by ten percent. And we launch in March.';
+    const COVERAGE = [{ briefPointId: 'p1', point: 'Costs fell', status: 'covered' }, { briefPointId: 'p2', point: 'Hiring plan', status: 'missing' }];
+    const view = { sessionId: 'take-1', ownerId: 'owner-1', points: [{ id: 'p1', label: 'Costs fell' }, { id: 'p2', label: 'Hiring plan' }], transcript: SAVED };
+    const done = (over: Record<string, unknown> = {}) => ({ ok: true, registered: true, objectiveSessionId: 'o1', evidenceCount: 2, coverage: COVERAGE, engine: 'nli', ...over });
+    const stop = (canPublish = () => true) => (SpeechRuntimeController.getInstance() as unknown as { finalizeObjectiveAndGateProgress: Gate })
+        .finalizeObjectiveAndGateProgress(BRIEF, 'take-1', SEGMENTS, 12, vi.fn(), canPublish);
+
+    beforeEach(() => {
+        objectiveHarness.useRealFinalizer = false;
+        finalizeObjectiveSessionOnSave.mockReset();
+        setCurrentLogin('owner-1', 1);
+        clearLocalMeaning();
+    });
+    afterEach(() => { clearLocalMeaning(); setCurrentLogin(null, null); });
+
+    it('a finished meaning check is readable for this take, against its saved text and no other', async () => {
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done());
+        await stop();
+        expect(selectLocalMeaning(localMeaningSnapshot(), view)?.points.map((p) => p.status)).toEqual(['covered', 'missing']);
+        expect(selectLocalMeaning(localMeaningSnapshot(), { ...view, transcript: SAVED.replace('ten', 'two') }), 'other words').toBeNull();
+        expect(selectLocalMeaning(localMeaningSnapshot(), { ...view, transcript: SAVED.replace('percent. And', 'percent and') }), 'repunctuated').toBeNull();
+    });
+
+    it.each([
+        ['keywords decided', { engine: 'keyword' }],
+        ['the meaning check fell back', { engine: 'nli', engineFallback: 'timeout' }],
+        ['the engine is unknown', { engine: undefined }],
+        ['the results were not saved', { ok: false, stage: 'finalize', reason: 'error' }],
+    ])('NC: nothing is kept when %s', async (_label, over) => {
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done(over));
+        await stop();
+        expect(localMeaningSnapshot()).toBeNull();
+    });
+
+    it.each([
+        ['this stop no longer owns the page', () => undefined, () => false],
+        ['the next take was accepted while it was saving', () => { clearLocalMeaning(); }, () => true],
+        ['the person signed out and back in while it was saving', () => { setCurrentLogin(null, null); setCurrentLogin('owner-1', 2); }, () => true],
+    ])('NC: nothing is kept when %s', async (_label, during, canPublish) => {
+        finalizeObjectiveSessionOnSave.mockImplementation(async () => { during(); return done(); });
+        await stop(canPublish);
+        expect(localMeaningSnapshot()).toBeNull();
+    });
 });

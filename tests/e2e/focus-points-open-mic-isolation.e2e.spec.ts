@@ -7,6 +7,7 @@ import {
   simulateTranscription,
   startRecording,
   stopRecording,
+  storedPointVerdicts,
 } from './helpers';
 
 /**
@@ -78,12 +79,16 @@ async function enterEveryPoint(page: Page) {
   await page.getByTestId('objective-setup-submit').click();
 }
 
-/** Every entered point is present, in order, and every one reports Detected. */
+/**
+ * Every entered point is present, in order, and the take on screen stored every one as detected. This build has no meaning
+ * model, so the page itself shows no count and no tick (PO 2026-12-23, item 7).
+ */
 async function assertEveryPointDetected(page: Page, label: string) {
-  await expect(page.getByTestId('coverage-pace-total'), `total in ${label}`).toHaveText(`/${POINT_LABELS.length}`);
-  await expect(page.getByTestId('coverage-pace-covered'), `covered in ${label}`).toHaveText(String(POINT_LABELS.length));
+  await expect.poll(() => storedPointVerdicts(page), { message: `stored results in ${label}`, timeout: 15_000 })
+    .toEqual(POINT_LABELS.map((point) => ({ label: point, verdict: 'detected' })));
+  await expect(page.getByTestId('coverage-pace-covered'), `no keyword count in ${label}`).toHaveText('—');
   for (let i = 0; i < POINT_LABELS.length; i++) {
-    await expect(page.getByTestId(`focus-point-${i}`), `point ${i} in ${label}`).toHaveAttribute('data-status', 'covered');
+    await expect(page.getByTestId(`focus-point-${i}`), `point ${i} in ${label}`).toHaveAttribute('data-status', 'unverified');
     await expect(page.getByTestId(`focus-point-${i}`), `point ${i} label in ${label}`).toContainText(POINT_LABELS[i]);
   }
 }
@@ -204,12 +209,9 @@ test.describe('#1256 — Focus Points review state never leaks into the next Ope
     await expect(page.getByTestId('coverage-pace')).toBeVisible();
     await expect(page.getByTestId('prompt-offer')).toHaveCount(0);
 
-    // THE PRIOR TAKE'S N/N CLEARS TO 0/N. This is the assertion that was red: take A finished at 4/4,
-    // Retry started take B, and the rail still showed A's 4/4 because A's finalization republished its
-    // coverage after B's start had cleared it. Fenced in #1431 by binding that publish to the take
-    // that owns it.
-    await expect(page.getByTestId('coverage-pace-total')).toHaveText(`/${POINT_LABELS.length}`);
-    await expect(page.getByTestId('coverage-pace-covered')).toHaveText('0');
+    // Nothing of take A is shown as take B's: no count, no tick. That B is scored on its own take is proved below, by B's
+    // own saved id and its own stored results (#1431 binds the publish to the take that owns it).
+    await expect(page.getByTestId('coverage-pace-covered')).toHaveText('—');
 
     // ...AND EVERY ENTERED POINT IS STILL PRESENT, in order. A retry that silently dropped to the
     // three default rows would be a different set than the one the user asked to retry, and a rail
@@ -218,7 +220,7 @@ test.describe('#1256 — Focus Points review state never leaks into the next Ope
       .toHaveCount(POINT_LABELS.length);
     for (let i = 0; i < POINT_LABELS.length; i++) {
       await expect(page.getByTestId(`focus-point-${i}`)).toContainText(POINT_LABELS[i]);
-      await expect(page.getByTestId(`focus-point-${i}`)).toHaveAttribute('data-status', 'pending');
+      await expect(page.getByTestId(`focus-point-${i}`)).toHaveAttribute('data-status', 'unverified');
     }
 
     // ---- TAKE B RUNS TO ITS OWN SAVE. Clearing A's coverage is only half the contract: the

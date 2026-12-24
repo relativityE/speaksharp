@@ -74,7 +74,7 @@ const repeatEvidence = [
     { brief_point_id: 'rp0', verdict: 'detected' }, { brief_point_id: 'rp1', verdict: 'detected' },
     { brief_point_id: 'rp2', verdict: 'detected' }, { brief_point_id: 'rp3', verdict: 'not_detected' },
 ];
-const visible = ['From this session', 'Detected: point 1 at 0:03, point 2 at 0:09, point 3 at 0:16.', 'Not detected: point 4.'];
+const visible = ['From this session', 'Meaning unverified for this take’s points.'];
 const identity = (over: Partial<SavedFocusIdentityObservation> = {}) => savedFocusIdentityVerdict({
     expectedBriefId: 'b1', savedBriefId: 'b1', expected: labels.map((label, i) => ({ label, railStatus: fixtureStatuses[i] })),
     savedPoints: points, evidence: repeatEvidence, visibleEvidence: visible, ...over,
@@ -114,7 +114,7 @@ describe('j3bRepeatReopenVerdict — one repeat on the same set, its own save, r
         ['a substituted point result (partial saved as not detected)', { evidence: [...repeatEvidence.slice(0, 2), { brief_point_id: 'rp2', verdict: 'not_detected' }, repeatEvidence[3]] }],
         ['missing detection (no evidence rows)', { evidence: [] }],
         ['evidence from another take\'s points', { evidence: repeatEvidence.map((r) => ({ ...r, brief_point_id: `x${r.brief_point_id}` })) }],
-        ['the reopened review shows another result', { visibleEvidence: ['Detected: point 1 at 0:03, point 2 at 0:09.', 'Not detected: point 3, point 4.'] }],
+        ['the reopened review claims a point result', { visibleEvidence: ['Detected: point 1 at 0:03, point 2 at 0:09.', 'Not detected: point 3, point 4.'] }],
         ['the reopened review shows nothing', { visibleEvidence: [] }],
         ['saved points reordered', { savedPoints: points.map((p, i) => ({ ...p, label: labels[(i + 1) % 4] })) }],
     ] as const)('FAIL on %s', (_name, over) => {
@@ -173,7 +173,7 @@ describe('J3.b provider-limited evidence in the app-owned views', () => {
     const panel = (viewId: string) => `
         <section data-testid="saved-review" data-session-id="${viewId}" data-product="focus_points">No coaching was saved for this session.</section>
         <section data-testid="saved-focus-points"><ol>${labels.map((label, i) =>
-            `<li data-testid="focus-point-${i}" data-status="${i === 3 ? 'missing' : 'covered'}"><p>${label}</p></li>`).join('')}
+            `<li data-testid="focus-point-${i}" data-status="unverified"><p>${label}</p></li>`).join('')}
         </ol></section>`;
     it('reads the actual sibling panel, including label order, and refuses another loaded review', () => {
         const rects = onScreen();
@@ -186,8 +186,10 @@ describe('J3.b provider-limited evidence in the app-owned views', () => {
 
             const read = readJ3bSavedPanel('s2');
             const rows = 'rows' in read ? read.rows : null;
-            expect(rows).toEqual(labels.map((label, i) => ({ ordinal: i + 1, label, status: i === 3 ? 'missing' : 'covered' })));
+            expect(rows).toEqual(labels.map((label, i) => ({ ordinal: i + 1, label, status: 'unverified' })));
             expect(identity({ visibleEvidence: [], visiblePanel: rows! }).verdict).toBe('PASS');
+            const claimed = rows!.map((row, i) => i === 0 ? { ...row, status: 'covered' } : row);
+            expect(identity({ visibleEvidence: [], visiblePanel: claimed }).verdict).toBe('FAIL');
             const badLabel = rows!.map((row, i) => i === 0 ? { ...row, label: 'substituted' } : row);
             expect(identity({ visibleEvidence: [], visiblePanel: badLabel }).verdict).toBe('FAIL');
             expect(identity({ visibleEvidence: [], visiblePanel: [...rows!].reverse() }).verdict).toBe('FAIL');
@@ -325,7 +327,7 @@ describe('J3 rows are required and written by the journey', () => {
 describe('J3.b reads only the repeat\'s own review card (Sam, Nov 19 on 947d357)', () => {
     const journey = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
     const step = journey.slice(journey.indexOf("'J3.b — the repeat take saved and reopened against the fixture'"),
-        journey.indexOf("'the repeat result names the measured metric'"));
+        journey.indexOf("'no repeat comparison is shown or stored without a target'"));
     const S1 = '11111111-1111-4111-8111-111111111111';
     const S2 = '22222222-2222-4222-8222-222222222222';
     /** A reopened Analytics page whose first card is still the first take's, with the same visible statuses. */

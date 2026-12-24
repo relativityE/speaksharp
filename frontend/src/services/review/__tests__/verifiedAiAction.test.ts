@@ -4,7 +4,7 @@ import type { SavedNextAction } from '../savedNextAction';
 
 const fast: SavedNextAction = { kind: 'pace', reasonCode: 'PACE_TOO_FAST', measuredWpm: 186, targetWpm: 150, copy: 'Slow down to about 150 words per minute' };
 const slow: SavedNextAction = { kind: 'pace', reasonCode: 'PACE_TOO_SLOW', measuredWpm: 95, targetWpm: 130, copy: 'Speed up to about 130 words per minute' };
-const focus: SavedNextAction = { kind: 'focus_coverage', missedPoints: [2], detected: 1, total: 2 };
+const focus: SavedNextAction = { kind: 'focus_coverage', missed: [{ number: 2, label: 'Two', tip: 'Say it before you close.' }], detected: 1, total: 2 };
 
 describe('#40 verifiedAiActionTitle — conservative whole-instruction match', () => {
     it.each(['Slow down a little next run.', 'Try speaking a bit more slowly', 'Try to slow down.', 'Speak slower on your next take.'])(

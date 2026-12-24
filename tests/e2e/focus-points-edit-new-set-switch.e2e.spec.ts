@@ -6,6 +6,7 @@ import {
   simulateTranscription,
   startRecording,
   stopRecording,
+  storedPointVerdicts,
 } from './helpers';
 
 const OLD_TOPIC = 'Sales or product pitch';
@@ -63,11 +64,13 @@ test.describe('#1258 Focus Points controls and product-switch isolation', () => 
     // The edited brief must govern the next saved take, not only the before-state card.
     const editedBriefTake = 'I will describe the return policy clearly.';
     await recordAndSave(page, editedBriefTake);
-    await expect(page.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'covered');
+    // No meaning model in this build: the page claims nothing, and the stored result shows the EDITED set was scored.
+    await expect.poll(() => storedPointVerdicts(page), { timeout: 15_000 }).toEqual([
+      { label: OLD_POINTS[0], verdict: 'not_detected' }, { label: EDITED_POINT, verdict: 'detected' }, { label: OLD_POINTS[2], verdict: 'not_detected' },
+    ]);
+    await expect(page.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'unverified');
     await expect(page.getByTestId('focus-point-1')).toContainText(EDITED_POINT);
     await expect(page.getByTestId('focus-point-1')).not.toContainText(OLD_POINTS[1]);
-    await expect(page.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'missing');
-    await expect(page.getByTestId('focus-point-2')).toHaveAttribute('data-status', 'missing');
     await expect(page.getByTestId('review-transcript')).toContainText(editedBriefTake);
   });
 
@@ -103,7 +106,8 @@ test.describe('#1258 Focus Points controls and product-switch isolation', () => 
     const newTake = NEW_POINT.toLowerCase();
     await recordAndSave(page, `Today ${newTake}.`);
     await expect(page.getByTestId('focus-points-topic')).toHaveText(NEW_TOPIC);
-    await expect(page.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
+    await expect.poll(() => storedPointVerdicts(page), { timeout: 15_000 }).toEqual([{ label: NEW_POINT, verdict: 'detected' }]);
+    await expect(page.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
 
     // Positive saved-take evidence comes first. These retrying assertions catch a missing node, a delayed
     // render that never publishes the new take, or a stale previous-take result still shown after New Set.
@@ -156,8 +160,8 @@ test.describe('#1258 Focus Points controls and product-switch isolation', () => 
     expect(focusSessionId, 'Focus save must have a persisted session ID').not.toBe('');
     expect(focusSessionId, 'Focus must persist to a new session, not overwrite Open Mic').not.toBe(openMicSessionId);
     await expect(page.getByTestId('focus-points-topic')).toHaveText(NEW_TOPIC);
-    await expect(page.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
-    await expect(page.getByTestId('focus-point-0')).not.toHaveAttribute('data-status', 'pending');
+    await expect.poll(() => storedPointVerdicts(page), { timeout: 15_000 }).toEqual([{ label: NEW_POINT, verdict: 'detected' }]);
+    await expect(page.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'unverified');
     await expect(page.getByTestId('review-transcript')).toContainText(new RegExp(FOCUS_MARKER, 'i'));
     await expect(page.getByTestId('review-transcript')).not.toContainText(new RegExp(OPEN_MIC_MARKER, 'i'));
   });

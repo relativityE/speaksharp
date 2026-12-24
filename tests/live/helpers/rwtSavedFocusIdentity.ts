@@ -1,11 +1,13 @@
 /**
  * #1258 saved Focus identity oracle.
- * Bind the rail's ordered labels/statuses to the saved brief points, evidence rows, and the visible Analytics ordinals.
+ * Bind the rail's ordered labels/statuses to the saved brief points and evidence rows. PO 2026-12-23 (item 7): a saved row does not
+ * record what judged it, so the reopened review must say so once and never present a point as detected, missed or timed.
  * Pure and content-free: callers keep labels and IDs local; diagnostics return only affected ordinal numbers.
  */
-export type FocusRailStatus = 'pending' | 'partial' | 'covered' | 'missing' | 'unavailable' | null;
+export type FocusRailStatus = 'pending' | 'partial' | 'covered' | 'missing' | 'unverified' | 'unavailable' | null;
 export type SavedEvidenceVerdict = 'detected' | 'not_detected' | 'unavailable' | 'pending' | string;
-export type VisibleEvidenceStatus = 'detected' | 'not_detected' | 'unavailable';
+/** frontend/src/services/review/sessionEvidence.ts `FOCUS_MEANING_UNVERIFIED`. */
+export const REOPENED_UNVERIFIED_LINE = 'Meaning unverified for this take’s points.';
 
 export interface ExpectedFocusPoint {
     label: string;
@@ -41,65 +43,27 @@ export interface SavedFocusIdentityResult {
     errors: string[];
 }
 
-export interface ParsedVisibleFocusEvidence {
-    points: ReadonlyMap<number, VisibleEvidenceStatus>;
-    errors: string[];
-}
-
 const expectedVerdict = (status: FocusRailStatus): 'detected' | 'not_detected' | null =>
     status === 'covered' || status === 'partial' ? 'detected' : status === 'missing' ? 'not_detected' : null;
 
-/**
- * Parse the existing `focusPointsEvidence` text, e.g. "Detected: point 1 at 0:21, point 2."
- * Duplicate, missing-shape, unknown, malformed, and out-of-range ordinals are left for the caller to reject.
- */
-export function parseVisibleFocusEvidence(lines: readonly string[]): ParsedVisibleFocusEvidence {
-    const points = new Map<number, VisibleEvidenceStatus>();
+/** What is wrong with a reopened review's visible point evidence: exactly the neutral line, plus an optional heading and length. */
+export function reopenedEvidenceErrors(lines: readonly string[]): string[] {
     const errors: string[] = [];
-    let pointLines = 0;
-    let durationLines = 0;
-    const normalizedLines = lines.flatMap((line) => line.split(/\r?\n/)).map((line) => line.trim()).filter(Boolean);
-
-    for (const line of normalizedLines) {
+    let neutral = 0;
+    let durations = 0;
+    for (const line of lines.flatMap((l) => l.split(/\r?\n/)).map((l) => l.trim()).filter(Boolean)) {
         if (/^From this session$/i.test(line)) continue;
-        if (/^Recorded for \d+:\d{2}\.$/.test(line)) {
-            const duration = /^Recorded for (\d+):(\d{2})\.$/.exec(line);
-            if (!duration || Number(duration[2]) > 59 || durationLines > 0) errors.push('malformed or duplicate duration line');
-            durationLines += 1;
-            continue;
-        }
-        const group = /^(Detected|Not detected|Not checked): (.+)\.$/i.exec(line);
-        if (!group) {
-            errors.push('unrecognized visible evidence line');
-            continue;
-        }
-        pointLines += 1;
-        const label = group[1].toLowerCase();
-        const status: VisibleEvidenceStatus = label === 'detected' ? 'detected' : label === 'not detected' ? 'not_detected' : 'unavailable';
-        const tokens = group[2].split(', ');
-        if (tokens.length === 0 || tokens.some((token) => token.trim() === '')) {
-            errors.push('malformed point list');
-            continue;
-        }
-        for (const token of tokens) {
-            const match = /^point ([1-9]\d*)(?: at (\d+):(\d{2}))?$/.exec(token);
-            if (!match) {
-                errors.push('malformed visible point ordinal');
-                continue;
-            }
-            if (status !== 'detected' && match[2] !== undefined) errors.push('non-detected point carries a detection time');
-            if (match[2] !== undefined && Number(match[3]) > 59) errors.push('malformed detection time');
-            const ordinal = Number(match[1]);
-            if (points.has(ordinal)) errors.push(`duplicate visible ordinal ${ordinal}`);
-            else points.set(ordinal, status);
-        }
+        if (line === REOPENED_UNVERIFIED_LINE) neutral += 1;
+        else if (/^Recorded for \d+:[0-5]\d\.$/.test(line)) durations += 1;
+        else errors.push(/^(Detected|Not detected|Not checked):/i.test(line) ? 'the reopened review presents a point result as verified' : 'unrecognized visible evidence line');
     }
-    if (pointLines === 0) errors.push('no visible point evidence');
-    return { points, errors };
+    if (neutral !== 1) errors.push('the reopened review does not say once that meaning is unverified');
+    if (durations > 1) errors.push('duplicate duration line');
+    return errors;
 }
 
 /**
- * Strictly compare one saved Focus take against the exact in-memory rail observation and visible saved-review ordinals.
+ * Strictly compare one saved Focus take against the exact in-memory rail observation, and require the reopened page to be neutral.
  * `sort_order` is zero-based. Covered/partial both persist as `detected`; missing persists as `not_detected`.
  */
 export function savedFocusIdentityVerdict(input: SavedFocusIdentityObservation): SavedFocusIdentityResult {
@@ -152,36 +116,14 @@ export function savedFocusIdentityVerdict(input: SavedFocusIdentityObservation):
     }
     if (input.evidence.length === 0) errors.push('no saved evidence rows');
 
-    const visible = input.visiblePanel === undefined ? parseVisibleFocusEvidence(input.visibleEvidence) : (() => {
-        const points = new Map<number, VisibleEvidenceStatus>();
-        const errors: string[] = [];
+    if (input.visiblePanel === undefined) {
+        errors.push(...reopenedEvidenceErrors(input.visibleEvidence));
+    } else {
         if (input.visiblePanel.length !== expectedCount) errors.push('visible point count mismatch');
-        for (const [index, row] of input.visiblePanel.entries()) {
-            if (row.ordinal !== index + 1 || row.label !== input.expected[index]?.label) {
-                errors.push(`visible point label or order differs at point ${index + 1}`);
-            }
-            if (row.status === 'covered') points.set(row.ordinal, 'detected');
-            else if (row.status === 'partial' && input.expected[index]?.railStatus === 'partial') {
-                points.set(row.ordinal, 'detected');
-            } else if (row.status === 'missing') points.set(row.ordinal, 'not_detected');
-        }
-        return { points, errors };
-    })();
-    errors.push(...visible.errors);
-    for (let index = 0; index < expectedCount; index += 1) {
-        const ordinal = index + 1;
-        const want = expectedVerdict(input.expected[index]?.railStatus ?? null);
-        const shown = visible.points.get(ordinal);
-        if (want === null) {
-            failAt(index, 'rail status is pending or unavailable');
-        } else if (shown === undefined) {
-            failAt(index, 'visible evidence ordinal is missing');
-        } else if (shown === 'unavailable' || shown !== want) {
-            failAt(index, 'visible evidence verdict differs from rail status');
-        }
-    }
-    for (const ordinal of visible.points.keys()) {
-        if (ordinal > expectedCount) errors.push(`out-of-range visible ordinal ${ordinal}`);
+        input.visiblePanel.forEach((row, index) => {
+            if (row.ordinal !== index + 1 || row.label !== input.expected[index]?.label) failAt(index, 'visible point label or order differs');
+            if (row.status !== 'unverified') failAt(index, 'the reopened panel presents a point result as verified');
+        });
     }
     return { verdict: errors.length === 0 ? 'PASS' : 'FAIL', mismatchedOrdinals: [...mismatched].sort((a, b) => a - b), errors };
 }

@@ -24,11 +24,11 @@ const SLOW_TEXT = 'Slow toward 150 words per minute.';
 const SPEED_UP = cue('PACE_TOO_SLOW', 112);
 const SPEED_TEXT = 'Lift pace toward 130 words per minute.';
 const ON_TRACK = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
-const FOCUS_TEXT = 'Cover point 2 next run.';
+const FOCUS_TEXT = 'Make this point next run: “Two”.';
 const row = (product: unknown, signal: unknown = SLOW_DOWN, extra: Record<string, unknown> = {}) => ({ data: { product, next_action_signal: signal, ...extra }, error: null });
 const focus = { projectId: 'p1', briefId: 'b1', topic: 'Pitch', points: ['One', 'Two'] };
 const coverage = () => ({ kind: 'coverage', brief: { projectId: 'p1', briefId: 'b1', topic: 'Pitch' },
-    points: [{ label: 'One', status: 'detected' }, { label: 'Two', status: 'not_detected' }] });
+    points: [{ label: 'One', status: 'detected', meaningVerified: true }, { label: 'Two', status: 'not_detected', meaningVerified: true }] });
 const snapshot = (overrides: Partial<DisplayedRepeatTarget> = {}): DisplayedRepeatTarget => ({
     ownerId: 'owner-1', epoch: authEpoch(), sessionId: 'source-1', product: 'open_mic',
     instruction: overrides.product === 'focus_points' ? FOCUS_TEXT : SLOW_TEXT, focus: null, isCurrent: () => true, ...overrides,
@@ -69,7 +69,7 @@ describe('#1548 legacy Focus sessions without a product marker (Codex P1 r434045
         await expect(validateDisplayedTarget(snapshot({ product: 'focus_points', focus }))).rejects.toThrow('repeat-target-unavailable');
     });
     it('CONTROL: markerless row whose points were all detected has no saved action, so no target is invented', async () => {
-        legacy(); focusRead.mockResolvedValue({ ...coverage(), points: [{ label: 'One', status: 'detected' }, { label: 'Two', status: 'detected' }] });
+        legacy(); focusRead.mockResolvedValue({ ...coverage(), points: [{ label: 'One', status: 'detected', meaningVerified: true }, { label: 'Two', status: 'detected', meaningVerified: true }] });
         await expect(validateDisplayedTarget(snapshot({ product: 'focus_points', focus }))).rejects.toThrow('repeat-target-unavailable');
     });
     it('CONTROL: a markerless row is never guessed as Open Mic, even with a saved pace cue', async () => {

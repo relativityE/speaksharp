@@ -565,7 +565,7 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'practice privacy choice', 'saved timing matches the take',
 ]);
 /** J3.b (#1904) only: the one repeat take on the same set, saved on its own, against the fixture and reopened. */
-const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['repeat result names the measured metric', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points']);
+const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['no repeat comparison is shown or stored without a target', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points']);
 const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze([
     // J3.a speaks every point, so its repeat has no target: this row proves nothing was compared (repeatMetricWording.ts).
     'no repeat comparison is shown or stored without a target',

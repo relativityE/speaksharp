@@ -49,6 +49,16 @@ export const SavedNextActionBlock: React.FC<{
                 {aiTitle && <span className="text-[11px] font-bold text-ink" data-testid="review-next-action-source">AI coaching</span>}
             </div>
             <p className="mt-1.5 text-[16px] font-extrabold leading-[1.48] text-ink" data-testid="review-next-action-title">{aiTitle ?? copy.title}</p>
+            {/* PO 2026-12-23 (item 7c): one short tip per missed point, inside the take's ONE action. */}
+            {copy.tips && (
+                <ul className="mt-2 flex flex-col gap-1" data-testid="review-next-action-tips">
+                    {copy.tips.map(({ label, tip }, i) => (
+                        <li key={i} className="text-[14px] font-semibold leading-snug text-ink" data-testid="review-next-action-tip">
+                            {(copy.tips?.length ?? 0) > 1 ? `“${label}”: ${tip}` : tip}
+                        </li>
+                    ))}
+                </ul>
+            )}
             <p className="mt-1 text-[14px] font-bold leading-snug text-ink" data-testid="review-next-action-measure">{copy.measure}</p>
             {children}
         </div>
@@ -72,13 +82,15 @@ export const PracticeLoopReviewPair: React.FC<{
      * nor an action is shown until it settles, so the AI's step never flashes up beside (then under) the take's action.
      */
     nextActionPending?: boolean;
+    /** PO 2026-12-23 (item 7a): why there is no next step, when the reason is known. Default: `NO_MEASURED_STEP_COPY`. */
+    noActionReason?: string | null;
     /**
      * PO 2026-12-23 (A9): who wrote "What went well". The "AI coaching" label shows ONLY for 'ai' — a validated
      * model response. Absent (or any deterministic fallback) shows no AI attribution.
      */
     whatWorkedSource?: 'ai';
     testId?: string;
-}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, nextActionPending = false, whatWorkedSource, testId }) => {
+}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, nextActionPending = false, noActionReason = null, whatWorkedSource, testId }) => {
     const evidenceBlock = evidence.length > 0 && (
         <div className="mt-4 border-t border-ink/15 pt-3" data-testid="review-evidence">
             <p className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">From this session</p>
@@ -103,7 +115,7 @@ export const PracticeLoopReviewPair: React.FC<{
                 // PO 2026-12-23 (#40): with no saved measurable action there is no verified target, so the AI's own
                 // prescriptive tip is NOT shown (its exact response stays saved as evidence). One honest state instead.
                 <div className="rounded-xl bg-signature px-5 py-[18px]" data-testid="review-no-next-action">
-                    <p className="text-[14px] font-semibold leading-snug text-ink" data-testid="review-no-measured-step">{NO_MEASURED_STEP_COPY}</p>
+                    <p className="text-[14px] font-semibold leading-snug text-ink" data-testid="review-no-measured-step">{noActionReason ?? NO_MEASURED_STEP_COPY}</p>
                     {evidenceBlock}
                     {action && <div className="mt-4">{action}</div>}
                 </div>

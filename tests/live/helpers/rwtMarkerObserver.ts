@@ -89,7 +89,7 @@ export function armMarkerObserverInPage(args: { token: string; count: number; ra
     const armedAtMs = Date.now();
     const state: ObserverState = {
         snapshot: {
-            token: args.token, armedAtMs, initialAllPending: initial.length > 0 && initial.every((s) => s === 'pending'),
+            token: args.token, armedAtMs, initialAllPending: initial.length > 0 && initial.every((s) => s === 'pending' || s === 'unverified'),
             initialStatuses: initial, observations: [], rejected: [], railGenerations: 1, acquisitionsAtArm: log.length,
             acquisitionLog: [], acquisitionMarks: [], frozen: false, frozenAtMs: null,
             pendingSeenAtMs: Array.from({ length: args.count }, () => null),
@@ -174,8 +174,8 @@ export function armMarkerObserverInPage(args: { token: string; count: number; ra
         const r = currentRail();
         if (!r) return;
         readStatuses(r).forEach((status, i) => {
-            if (status !== 'pending') return;
-            if (s.observations.some((o) => o.point === i && o.status !== 'pending')) return;
+            if (status !== 'pending' && status !== 'unverified') return;
+            if (s.observations.some((o) => o.point === i && o.status !== 'pending' && o.status !== 'unverified')) return;
             const prev = s.pendingSeenAtMs[i];
             if (prev === null || t0 > prev) s.pendingSeenAtMs[i] = t0;
         });
@@ -346,6 +346,12 @@ export interface MarkerTimingInput {
     pendingSeenAtMs?: readonly (number | null)[];
 }
 
+/**
+ * "Meaning unverified" (PO 2026-12-23) is no mark, like pending: a take shows it until its first meaning check finishes, and
+ * for as long as only keywords could be checked. The in-page observer writes the same rule out, since it can name nothing here.
+ */
+const isMark = (o: MarkerObservation): boolean => o.status !== 'pending' && o.status !== 'unverified';
+
 /** The LATER of the previous delivery and the last heartbeat that read this row still pending: the change happened after it. */
 const changeLowerBoundMs = (change: MarkerObservation, seen: number | null): number =>
     seen !== null && Number.isFinite(seen) ? Math.max(change.afterMs, seen) : change.afterMs;
@@ -360,7 +366,7 @@ const changeLowerBoundMs = (change: MarkerObservation, seen: number | null): num
 export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
     const latest = input.audioStartLatestMs ?? input.invokedAtMs;
     if (!Number.isFinite(latest) || latest < input.invokedAtMs) return input.expectsLive.map(() => 'uncertain-audio-origin');
-    const first = (i: number) => input.observations.find((o) => o.point === i && o.status !== 'pending') ?? null;
+    const first = (i: number) => input.observations.find((o) => o.point === i && isMark(o)) ?? null;
     let previous: { loMs: number; hiMs: number } | null = null;
     return input.expectsLive.map((expectsLive, i) => {
         const window = input.windows[i] ?? null;
@@ -412,7 +418,7 @@ export function markerTimingStatus(verdicts: readonly string[]): 'PASS' | 'FAIL'
 export function lateMarkerBands(input: MarkerTimingInput): string {
     const latest = input.audioStartLatestMs ?? input.invokedAtMs;
     const pairs = classifyMarkerTiming(input).flatMap((verdict, i) => {
-        const change = input.observations.find((o) => o.point === i && o.status !== 'pending');
+        const change = input.observations.find((o) => o.point === i && isMark(o));
         const window = input.windows[i] ?? null;
         if (!verdict.startsWith('late@') || !change || window === null) return [];
         const overMs = changeLowerBoundMs(change, input.pendingSeenAtMs?.[i] ?? null) - latest - (window[1] + LIVE_MARKER_MAX_AFTER_SECONDS) * 1000;

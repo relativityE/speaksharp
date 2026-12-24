@@ -13,6 +13,8 @@ import { SessionPageSkeleton } from '@/components/session/SessionPageSkeleton';
 import { PrivacyUnavailableNotice } from '@/components/privacy/PrivacyUnavailableNotice';
 import { UnresolvedRecoveryBanner } from '@/components/session/UnresolvedRecoveryBanner';
 import { MobileActionBar } from '@/components/session/MobileActionBar';
+import { useTakeMeaning } from '@/hooks/useTakeMeaning';
+import { focusMeaningBarStatus, useFocusMeaningSetup } from '@/hooks/useFocusMeaningSetup';
 import { StatusNotificationBar } from '@/components/session/StatusNotificationBar';
 import { FreeformHelpOverlay } from '@/components/session/FreeformHelpOverlay';
 import { SttStatus } from '@/types/transcription';
@@ -39,6 +41,7 @@ import { useSession } from '@/hooks/useSession';
 import { useQueryClient } from '@tanstack/react-query';
 import { resolveTranscriptView } from '@/lib/storage';
 import { useRepeatPracticeTarget } from '@/services/progress/repeatPracticeTarget';
+import { armPracticeCue, dropUnusedPracticeCue, usePracticeCue } from '@/services/progress/practiceCue';
 import type { LocalTranscriptReview } from '@/services/SpeechRuntimeController';
 
 /**
@@ -210,6 +213,8 @@ export const SessionPage: React.FC = () => {
     // The product the latest take was RECORDED as (see `reviewIsFocusPoints`).
     const reviewedTakeProduct = useSessionStore(state => state.reviewedTakeProduct);
     const isObjectiveSession = Boolean(activeObjectiveBrief);
+    // #10: a page that is on Focus Points loads the meaning model, whichever screen it opened on.
+    const focusMeaningStatus = useFocusMeaningSetup(isObjectiveSession);
     /**
      * #1407 — which points-setup flow is open, if any.
      *
@@ -624,6 +629,40 @@ export const SessionPage: React.FC = () => {
             speechRuntimeController.prepareNextTake(mode)).catch(() => undefined);
     }, [nextTakeEligible, progressGateClear, pendingResolutionKind, runtimeState, mode, pageVisible]);
 
+    // #1258 — the reviewed take is Focus Points exactly when the session view shows the Focus rail (the same brief
+    // points it reads). Its coaching must be ABOUT those points, so the request waits for the finalized point
+    // results (`objectiveCoverageResult`), which are written after the save; asking earlier would find none.
+    // PO 2026-11-30 — mutually exclusive products: the review's product is the one its take was RECORDED as
+    // (`reviewedTakeProduct`, published at the locked RECORDING boundary). A Focus choice queued during an Open
+    // Mic take and applied at unlock binds the NEXT take's brief; it must not turn this review into Focus Points.
+    // When no take has started in this page lifetime (a recovered save), the legacy fallback is tied to the SAVED
+    // take's own snapshot (`completedObjectiveBrief`), never to the active brief, which is the next take's draft.
+    const reviewIsFocusPoints = reviewedTakeProduct !== null
+        ? reviewedTakeProduct === 'focus_points'
+        : (completedObjectiveBrief?.points?.length ?? 0) > 0;
+    // The brief the REVIEW is bound to. An Open Mic take has none, whatever the next take's choice is. A Focus Points
+    // take uses its saved snapshot; until the controller publishes it the take still owns the active brief (a queued
+    // choice cannot apply while the take holds its lock). Without a recorded product only the saved snapshot counts.
+    const reviewSurfaceBrief = reviewedTakeProduct === 'open_mic' ? null
+        : reviewedTakeProduct === 'focus_points' ? completedObjectiveBrief ?? activeObjectiveBrief
+            : completedObjectiveBrief;
+    // Item 7: the rail, the action and "What went well" all read one result, the meaning check that finished on this device
+    // for exactly this take and the words still readable here. Without it the points stay, but as unverified.
+    const practiceCue = usePracticeCue(authUserId, activeObjectiveBrief, isListening);
+    const takeMeaning = useTakeMeaning({
+        sessionId: reviewIsFocusPoints && showAnalyticsPrompt && !isListening ? reviewSessionId : null,
+        ownerId: signedOutByUser ? null : authUserId ?? null,
+        points: reviewIsFocusPoints && Array.isArray(objectiveCoverageResult) ? objectiveCoverageResult : null,
+        transcript: reviewTranscript.kind === 'available' ? reviewTranscript.text : localReviewText,
+        engine: objectiveCoverageDetection?.engine ?? null,
+    });
+    const shownCoverage = React.useMemo(() => {
+        if (takeMeaning.evaluation) return takeMeaning.evaluation.points.map((p) => ({ ...p, meaningVerified: true }));
+        // While the saved words are still loading there is nothing to compare with yet, so the result from Stop stands.
+        if (reviewStillSettling || !objectiveCoverageResult) return objectiveCoverageResult;
+        return objectiveCoverageResult.map(({ id, label, status }) => ({ id, label, status }));
+    }, [takeMeaning.evaluation, reviewStillSettling, objectiveCoverageResult]);
+
     if (!metrics) return <SessionPageSkeleton />;
 
     // Dual-State Status Derivation (FSM + Service State)
@@ -674,23 +713,6 @@ export const SessionPage: React.FC = () => {
      * exactly where it was. The review now depends on what the review actually needs.
      */
     const reviewReadyForRequest = showAnalyticsPrompt && !!reviewSessionId;
-    // #1258 — the reviewed take is Focus Points exactly when the session view shows the Focus rail (the same brief
-    // points it reads). Its coaching must be ABOUT those points, so the request waits for the finalized point
-    // results (`objectiveCoverageResult`), which are written after the save; asking earlier would find none.
-    // PO 2026-11-30 — mutually exclusive products: the review's product is the one its take was RECORDED as
-    // (`reviewedTakeProduct`, published at the locked RECORDING boundary). A Focus choice queued during an Open
-    // Mic take and applied at unlock binds the NEXT take's brief; it must not turn this review into Focus Points.
-    // When no take has started in this page lifetime (a recovered save), the legacy fallback is tied to the SAVED
-    // take's own snapshot (`completedObjectiveBrief`), never to the active brief, which is the next take's draft.
-    const reviewIsFocusPoints = reviewedTakeProduct !== null
-        ? reviewedTakeProduct === 'focus_points'
-        : (completedObjectiveBrief?.points?.length ?? 0) > 0;
-    // The brief the REVIEW is bound to. An Open Mic take has none, whatever the next take's choice is. A Focus Points
-    // take uses its saved snapshot; until the controller publishes it the take still owns the active brief (a queued
-    // choice cannot apply while the take holds its lock). Without a recorded product only the saved snapshot counts.
-    const reviewSurfaceBrief = reviewedTakeProduct === 'open_mic' ? null
-        : reviewedTakeProduct === 'focus_points' ? completedObjectiveBrief ?? activeObjectiveBrief
-            : completedObjectiveBrief;
     const focusResultsReady = !reviewIsFocusPoints || Array.isArray(objectiveCoverageResult);
     // A check that ENDED without results will not become ready: say so once, never wait or retry forever.
     const focusCoachingBlocked = reviewIsFocusPoints && !Array.isArray(objectiveCoverageResult) && objectiveCoverageFailed;
@@ -831,6 +853,9 @@ export const SessionPage: React.FC = () => {
         detail: baseStatus.detail,
         progress: visibleModelLoadingProgress ?? undefined
     };
+    // The bar is hidden at rest. #10: only then may the meaning model use it, so it never covers a recording, a save or an error.
+    const statusBarAtRest = (displayStatus.type === 'ready' || displayStatus.type === 'idle') && !postSaveReady && !isListening;
+    const barStatus = statusBarAtRest ? focusMeaningBarStatus(focusMeaningStatus) : displayStatus;
     return (
         <main 
             aria-label="Practice Session" 
@@ -870,12 +895,12 @@ export const SessionPage: React.FC = () => {
                     that the recording-signal contract relies on — so it must never be unmounted mid-record.
                     (Unmounting/remounting it across start also created a slow-CI race where the freshly
                     mounted indicator briefly reported engine 'none'.) */}
-                {!((displayStatus.type === 'ready' || displayStatus.type === 'idle') && !postSaveReady && !isListening) && (
+                {barStatus && (
                     <StatusNotificationBar
                         // #1047: the page owns the gap below the status bar, not the shared component.
                         // #1474: 12px below md, where the fixed mobile bar leaves no room for the full prescription.
                         className="mb-3 md:mb-[26px]"
-                        status={displayStatus}
+                        status={barStatus}
                         analyticsAction={postSaveReady && !startupWaiting ? { cueKey: finalizedAnalysis?.sessionId } : undefined}
                         startupRetry={startupWaiting && startupSlow ? {
                             pending: startupRetryPending,
@@ -1019,6 +1044,7 @@ export const SessionPage: React.FC = () => {
                 ) : (
                 <SessionOverhaulView
                     practiceTarget={practiceTarget}
+                    practiceCue={practiceCue}
                     authUserId={authUserId}
                     reviewPace={reviewPace}
                     reviewTotals={reviewTotals}
@@ -1093,6 +1119,7 @@ export const SessionPage: React.FC = () => {
                             // Points, its written point results), never a saved transcript.
                             savedSessionReady={reviewReadyForRequest && focusResultsReady}
                             product={reviewIsFocusPoints ? 'focus_points' : 'open_mic'}
+                            takeMeaning={takeMeaning}
                             blockedReason={focusCoachingBlocked
                                 ? 'Coaching uses your Focus Points results, and we couldn\u2019t check them for this take. Your session is saved.'
                                 : null}
@@ -1136,9 +1163,9 @@ export const SessionPage: React.FC = () => {
                     reviewBoundToRecordedTake
                     completedObjectiveTopic={reviewSurfaceBrief?.topic ?? null}
                     completedObjectivePaceGuideSecPerPoint={reviewSurfaceBrief?.paceGuideSecPerPoint ?? null}
-                    objectiveCoverage={objectiveCoverageResult}
+                    objectiveCoverage={shownCoverage}
                     objectiveCoverageFailed={objectiveCoverageFailed}
-                    objectiveCoverageDetection={objectiveCoverageDetection}
+                    objectiveCoverageDetection={takeMeaning.evaluation ? { engine: 'nli', fallback: false } : objectiveCoverageDetection}
                     practiceFocus={practiceFocus}
                     onSelectFocus={(focus) => useSessionStore.getState().setPracticeFocus(focus)}
                     // #1256 P1 — "Retry these points" must REBIND the finished brief before starting, or the
@@ -1147,7 +1174,9 @@ export const SessionPage: React.FC = () => {
                     onRetryPoints={() => {
                         // Never start a take as one product while the choice of another is still pending.
                         if (completedObjectiveBrief && chooseFocusPoints(completedObjectiveBrief) === 'deferred') return;
-                        void handleStartStop();
+                        // Item 7: this one recording repeats the sentence the review shows now; a start that never records drops it.
+                        armPracticeCue(takeMeaning.evaluation, completedObjectiveBrief);
+                        void Promise.resolve(handleStartStop()).finally(dropUnusedPracticeCue);
                     }}
                     // #1407 — neither of these starts recording and neither changes product. They open the
                     // EXISTING setup form; the user still presses Start when they are ready.
