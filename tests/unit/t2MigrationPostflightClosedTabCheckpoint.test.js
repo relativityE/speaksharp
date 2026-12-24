@@ -16,7 +16,7 @@ import { AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CLAUDE_PROVI
   REVIEW_EVIDENCE_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
   FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
-  REFUSED_SAVE_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const MINE = CLOSED_TAB_CHECKPOINT_MIGRATION.version;
 const FIRST = AT_CAP_FIRST_COMPLETION_MIGRATION.version;
@@ -131,6 +131,45 @@ it('admits only the pinned canary observer directly after the installed J5.c mig
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+it('#29 admits the independent exact goal grant without weakening the T2 ledger or deletion catalog', () => {
+  const core = [...WITH, OBSERVER.version, ...POST_OBSERVER.map(m => m.version),
+    CANARY_READINESS_REFRESH_MIGRATION.version, ...J1E_PAIR.map(m => m.version), NEVER_BILLED_DELETION_MIGRATION.version,
+    '20261027192550'].sort();
+  const goal = GOAL_SYNC_MIGRATION;
+  const admission = DELETION_ADMISSION_MIGRATION;
+  for (const before of [core, [...core, admission.version]]) {
+    const original = t2EdgeReleaseContract(process.cwd(), before);
+    const ledger = [...before, goal.version];
+    const contract = t2EdgeReleaseContract(process.cwd(), ledger);
+    expect(contract.ledger).toEqual(ledger);
+    expect(contract.pins).toEqual([...original.pins, { version: goal.version, sha256: goal.sha256 }]);
+    expect(contract.expected).toEqual(original.expected);
+    expect(contract.inventory).toEqual(original.inventory);
+    expect(contract.c1).toEqual(original.c1);
+    expect(contract.knownAbsent).toEqual(original.knownAbsent);
+    expect(contract.settlement).toEqual(original.settlement);
+    expect(() => assertT2ReleaseSnapshot(contract, [JSON.stringify(before)])).toThrow('T2 release ledger changed');
+  }
+  for (const invalid of [
+    [...core.filter(v => v !== NEVER_BILLED_DELETION_MIGRATION.version), goal.version],
+    [...core.filter(v => v !== REFUSED_SAVE_MIGRATION.version), goal.version],
+    [...core, goal.version, admission.version], [...core, goal.version, goal.version],
+    [...core, '20261223020001', goal.version], [...core, goal.version, '20261224025118'],
+  ]) expect(() => t2EdgeReleaseContract(process.cwd(), invalid)).toThrow(/T2 /);
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'goal-observer-pin-')));
+  try {
+    const dir = join(scratch, 'backend/supabase/migrations');
+    mkdirSync(dir, { recursive: true });
+    for (const m of [OBSERVER, ...POST_OBSERVER, CANARY_READINESS_REFRESH_MIGRATION, ...J1E_PAIR, NEVER_BILLED_DELETION_MIGRATION, admission]) {
+      writeFileSync(join(dir, m.file), readFileSync(join('backend/supabase/migrations', m.file)));
+    }
+    writeFileSync(join(dir, goal.file), '-- changed goal migration');
+    for (const before of [core, [...core, admission.version]]) {
+      expect(() => t2EdgeReleaseContract(scratch, [...before, goal.version])).toThrow(`T2 observer successor source mismatch: ${goal.version}`);
+    }
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 
 describe('J5.c on the shipped chain (PGlite): the T2 release snapshot passes with and without it, and its catalog does not move', () => {

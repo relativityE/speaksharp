@@ -1,0 +1,107 @@
+// @vitest-environment node
+// The Edge release check on production's full installed ledger, through never-billed deletion (20261222160000).
+// Bounded PostgreSQL-WASM control, not native or production proof. Every earlier T2 case stops at the refused-save correction, so
+// nothing replayed the release snapshot over this migration, and the C1 source checker kept two superseded bodies after the apply.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
+import { C1_VERSIONS, functionDefinitions } from '../../scripts/lib/c1MigrationPostflight.mjs';
+import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
+  AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION,
+  CLAUDE_PROVIDER_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, COACHING_CHECKS_MIGRATION, COACHING_FALLBACK_MIGRATION,
+  COACHING_READINESS_MIGRATION, DELETION_ADMISSION_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, FOCUS_PARTIAL_MIGRATION,
+  GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
+  RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
+  STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+
+const DIR = 'backend/supabase/migrations';
+const NEVER = NEVER_BILLED_DELETION_MIGRATION;
+const BEFORE = [...T2_VERSIONS, ...C1_VERSIONS, '20261027192550', '20261110173548', '20261112133000', '20261114100000', '20261114170000',
+  '20261117105700', '20261119120000', '20261119200000', ...[COACHING_READINESS_MIGRATION, COACHING_CHECKS_MIGRATION,
+    FOCUS_PARTIAL_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, REVIEW_EVIDENCE_MIGRATION, CLAUDE_PROVIDER_MIGRATION,
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, COACHING_FALLBACK_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION,
+    AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
+    APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
+    RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION,
+    J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION].map(({ version }) => version)].sort();
+const CLAIM = 'public.claim_account_pending_completion_v1(uuid,uuid,text)';
+const STATUS = 'public.read_account_completion_status_v1(uuid,text,text)';
+const contract = ledger => t2EdgeReleaseContract(process.cwd(), ledger);
+const source = file => readFileSync(join(DIR, file), 'utf8');
+
+it('C1 expects the reviewed never-billed bodies for exactly the two C1 functions that migration replaces', () => {
+  const before = contract(BEFORE).c1.functions;
+  const after = contract([...BEFORE, NEVER.version]).c1.functions;
+  const reviewed = new Map(functionDefinitions(source(NEVER.file)).map(fn => [fn.signature, fn]));
+  expect(after.map(fn => fn.signature)).toEqual(before.map(fn => fn.signature));
+  expect(after.filter((fn, index) => JSON.stringify(fn) !== JSON.stringify(before[index])).map(fn => fn.signature)).toEqual([CLAIM, STATUS]);
+  for (const signature of [CLAIM, STATUS]) expect(after.find(fn => fn.signature === signature).expected).toEqual(reviewed.get(signature));
+  // No other C1 function is defined by the migration, so none may be left behind silently.
+  expect(after.map(fn => fn.signature).filter(signature => reviewed.has(signature))).toEqual([CLAIM, STATUS]);
+  // The deletion admission migration, next in order, replaces no C1 function.
+  expect(contract([...BEFORE, NEVER.version, DELETION_ADMISSION_MIGRATION.version]).c1.functions).toEqual(after);
+});
+
+describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
+  const pg = new PGlite();
+  const ledger = [...BEFORE];
+  const snapshot = async exact => (await pg.exec(t2ReleaseSnapshotQuery(exact))).filter(result => result.rows?.length)
+    .map(result => String(Object.values(result.rows[0])[0]));
+  const verify = async () => { const exact = contract(ledger); return assertT2ReleaseSnapshot(exact, await snapshot(exact)); };
+  const apply = async migration => {
+    await pg.exec(source(migration.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [migration.version]);
+    ledger.push(migration.version);
+  };
+  beforeAll(async () => {
+    await pg.exec(readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0]);
+    const files = readdirSync(DIR).filter(file => /^\d{8,14}_.+\.sql$/.test(file)).sort()
+      .filter(file => file.slice(0, 14) < T2_VERSIONS[0] || BEFORE.includes(file.slice(0, 14)));
+    // Later migrations read the ledger, so each row is recorded as its file is applied.
+    await pg.exec(`CREATE SCHEMA IF NOT EXISTS supabase_migrations;
+      CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY)`);
+    for (const file of files) {
+      await pg.exec(source(file));
+      if (BEFORE.includes(file.slice(0, 14))) {
+        await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [file.slice(0, 14)]);
+      }
+    }
+  }, 240_000);
+  afterAll(async () => { await pg.close(); });
+
+  it('passes before and after never-billed deletion, and still refuses a drifted body, grant or missing ledger row', async () => {
+    expect((await verify()).passed).toBe(true);
+    const previous = contract([...ledger]);
+    await apply(NEVER);
+    expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
+    // The predecessor's expectations refuse the installed bodies, even when only the C1 row is judged.
+    const exact = contract(ledger);
+    const installed = await snapshot(exact);
+    const stale = await snapshot({ ...exact, c1: previous.c1 });
+    expect(() => assertT2ReleaseSnapshot({ ...exact, c1: previous.c1 }, stale)).toThrow(`T2 release C1 mismatch: function:${CLAIM}`);
+    expect(() => assertT2ReleaseSnapshot(previous, installed)).toThrow('T2 release ledger changed');
+    for (const signature of [CLAIM, STATUS]) {
+      const body = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${signature}')) AS body`)).rows[0].body;
+      await pg.exec(`GRANT EXECUTE ON FUNCTION ${signature} TO anon`);
+      const granted = await snapshot(exact);
+      // The T2 catalog row judges grants; the C1 row judges the body.
+      expect(() => assertT2ReleaseSnapshot(exact, granted)).toThrow(`T2 catalog mismatch: function:${signature.replaceAll(',', ', ')}`);
+      await pg.exec(`REVOKE EXECUTE ON FUNCTION ${signature} FROM anon`);
+      const drifted = body.replace(/BEGIN/, 'BEGIN /* drift */');
+      expect(drifted).not.toBe(body);
+      await pg.exec(drifted);
+      const changed = await snapshot(exact);
+      expect(() => assertT2ReleaseSnapshot(exact, changed)).toThrow(/T2 catalog mismatch/);
+      // Judged by C1 alone (every other row from the exact install), so C1 itself still catches a changed body.
+      expect(() => assertT2ReleaseSnapshot(exact, installed.map((row, index) => index === 4 ? changed[4] : row)))
+        .toThrow(`T2 release C1 mismatch: function:${signature}`);
+      await pg.exec(body);
+      expect((await verify()).passed).toBe(true);
+    }
+    // The separately approved weekly-goal grant is next on this ledger: the following Edge release must still pass on it.
+    await apply(GOAL_SYNC_MIGRATION);
+    expect((await verify()).passed).toBe(true);
+  }, 120_000);
+});
