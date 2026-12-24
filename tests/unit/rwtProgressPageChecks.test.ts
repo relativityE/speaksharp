@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-    COMPARE_LABELS, COMPARE_NOT_MEASURED, type CompareMarkerKey, type CompareObservation, compareMeasuresVerdict, colourIsInvisible, goalBarVerdict, practiceSpellingVerdict, PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW,
+    COMPARE_LABELS, COMPARE_NOT_MEASURED, type CompareMarkerKey, type CompareObservation, compareMeasuresVerdict, colourIsInvisible, goalBarVerdict, goalDialogVerdict, type GoalRoundTrip, goalRoundTripVerdict, practiceSpellingVerdict, PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW,
     PROGRESS_METHOD_ROW, PROGRESS_PRACTICE_SPELLING_ROW, readCompareDialogInPage, readGoalBarInPage, readPracticeSpellingInPage,
     readRuleMethodInPage, ruleMethodVerdict,
 } from '../live/helpers/rwtProgressPageChecks';
@@ -207,6 +207,56 @@ describe('finding 49: the weekly goal bar fills to the goal', () => {
         expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', tid('goal-tick', { attrs: { 'aria-label': 'Your goal: 5 sessions' } })))), 4).status).toBe('PASS');
         expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', undefined, [tid('goal-tick-label', { text: 'Line = your weekly goal' })]))), 4).status).toBe('PASS');
         expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', undefined, [tid('goal-tick-label', { text: 'Line = your weekly goal', hidden: true })]))), 4).reason).toBe('tick_unexplained');
+    });
+    it('#29: the card saying account goal sync is unavailable FAILs, whatever the bar shows', () => {
+        const notice = { tag: 'p', attrs: { role: 'status' }, text: 'Account goal sync is unavailable. Showing local goals or defaults.' };
+        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', null, [notice as Spec]))), 4)).toMatchObject({ status: 'FAIL', reason: 'goal_sync_unavailable' });
+        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', null))), 4).status).toBe('PASS');
+    });
+    it('#28: "Set goals" opens with the goal shown and closes; a dead button, another number or a stuck dialog FAILs', () => {
+        const d = { opened: true, title: 'Set your goals', weekly: '5', closed: true };
+        expect(goalDialogVerdict(d, '4 / 5').status).toBe('PASS');
+        expect(goalDialogVerdict({ opened: false, title: null, weekly: null, closed: false }, '4 / 5').reason).toBe('goal_dialog_not_opened');
+        expect(goalDialogVerdict({ ...d, weekly: '3' }, '4 / 5').reason).toBe('goal_dialog_other_goal');
+        expect(goalDialogVerdict({ ...d, closed: false }, '4 / 5').reason).toBe('goal_dialog_stuck');
+        expect(goalDialogVerdict(null, '4 / 5').status).toBe('HOLD');
+        expect(goalDialogVerdict(d, null).status).toBe('HOLD');
+    });
+    describe('#49 saved for real: goal 4 draws a full bar, then 5 is put back', () => {
+        const full = { value: '4 / 4', width: '100%', tick: false, tickExplained: false, fillColor: 'rgb(22, 163, 74)', renderedFraction: 1 };
+        const ok: GoalRoundTrip = { before: 5, target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 }, bar: full, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } };
+        const judge = (over: Partial<GoalRoundTrip>, saved: number | null = 4) => goalRoundTripVerdict({ ...ok, ...over }, saved);
+        it('PASS: saved on the account, drawn full, restored on the account', () => expect(judge({}).status).toBe('PASS'));
+        it.each([
+            ['the old bar, two thirds full at a met goal', { bar: { ...full, width: '66.67%', renderedFraction: 0.667 } }, 'fill_not_toward_goal'],
+            ['a met goal drawn with no colour', { bar: { ...full, fillColor: 'rgba(0, 0, 0, 0)' } }, 'fill_invisible'],
+            ['a page still on the old goal', { bar: { ...full, value: '4 / 5', width: '80%', renderedFraction: 0.8 } }, 'goal_not_shown'],
+            ['a save the page refused', { target: { ownerIsRun: true, pressed: true, saidSaved: false, stored: 5 } }, 'goal_save_refused'],
+            ['"Goals saved" with nothing on the account', { target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } }, 'goal_not_on_account'],
+            ['a goal never put back', { restored: null }, 'goal_not_restored'],
+            ['a restore that did not land', { restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 } }, 'goal_not_restored'],
+            ['Save pressed, then the page went away and nothing was put back', { target: { ownerIsRun: true, pressed: true, saidSaved: false, stored: null }, bar: null, restored: null }, 'goal_not_restored'],
+            ['a dialog that would not take the goal', { target: { ownerIsRun: true, pressed: false, saidSaved: false, stored: null }, bar: null, restored: null }, 'goal_not_savable'],
+            ['a goal saved without a word, then left', { target: { ownerIsRun: true, pressed: true, saidSaved: false, stored: 4 }, restored: null }, 'goal_not_restored'],
+        ] as const)('FAILs %s', (_n, over, reason) => expect(judge(over as Partial<GoalRoundTrip>)).toMatchObject({ status: 'FAIL', reason }));
+        it('PASS from an account that had no goal row yet: the app shows its default of 5', () => expect(judge({ before: 'none' }).status).toBe('PASS'));
+        it.each([
+            ['no drawn width', { renderedFraction: null }], ['no width at all', { renderedFraction: undefined }], ['a width that is no number', { renderedFraction: NaN }],
+            ['no colour at all', { fillColor: undefined }],
+        ])('a full bar is only claimed from its own drawing: %s HOLDs', (_n, over) =>
+            expect(judge({ bar: { ...full, ...over } })).toMatchObject({ status: 'HOLD', reason: 'goal_bar_not_measured' }));
+        it('HOLDs, with nothing saved, when the account\'s goal was unread or was not 5 to begin with', () => {
+            expect(judge({ before: null, target: null, bar: null, restored: null })).toMatchObject({ status: 'HOLD', reason: 'goal_before_unread' });
+            expect(judge({ before: 3, target: null, bar: null, restored: null })).toMatchObject({ status: 'HOLD', reason: 'goal_before_not_default' });
+        });
+        it('HOLDs another owner, an unread row or bar, and fewer than four takes', () => {
+            expect(goalRoundTripVerdict(null, 4).status).toBe('HOLD');
+            expect(judge({ target: { ownerIsRun: false, pressed: false, saidSaved: false, stored: null }, bar: null, restored: null }).reason).toBe('goal_owner_not_run');
+            expect(judge({ target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: null } }).reason).toBe('goal_row_unread');
+            expect(judge({ restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: null } }).reason).toBe('goal_restore_unread');
+            expect(judge({ bar: null }).status).toBe('HOLD');
+            expect(judge({ bar: { ...full, value: '3 / 4', width: '75%', renderedFraction: 0.75 } }, 3).reason).toBe('goal_not_reached');
+        });
     });
     it('the count is the run\'s saved takes', () => {
         expect(goalBarVerdict(readGoalBarInPage(page(goals('3 / 5', '60%', null))), 4)).toMatchObject({ status: 'FAIL', reason: 'weekly_count_differs' });

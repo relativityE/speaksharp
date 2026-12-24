@@ -782,6 +782,15 @@ describe('rwtDownloadBar.ts: the first-use download bars against the bytes', () 
             expect(r.codes).toContain('focus-ready-before-both');
             expect(r.evidence.startEnabledAtSharePct!).toBeLessThan(80);
         });
+        it('#10/#11: with no Start and no recording read, "Start waits for both" is unproven: HOLD start-not-seen', () => {
+            const run = focusRun();
+            const blind = { ...run, samples: run.samples.map((s) => ({ ...s, reading: { ...s.reading, startEnabled: false } })) };
+            expect(judgeDownloadBar(blind)).toMatchObject({ verdict: 'HOLD', codes: ['start-not-seen'] });
+            // The model setup started the take itself: recording counts as the start, and too early it FAILs like Start.
+            const auto = (from: number) => ({ ...blind, samples: blind.samples.map((s, i) => ({ ...s, reading: { ...s.reading, recording: i >= from } })) });
+            expect(judgeDownloadBar(auto(blind.samples.length - 1)).verdict).toBe('PASS');
+            expect(judgeDownloadBar(auto(blind.samples.length - 4)).codes).toContain('focus-ready-before-both');
+        });
     });
 
     /** A short, simple run for the remaining rules: one speech download in `n` readings over `ms`. */

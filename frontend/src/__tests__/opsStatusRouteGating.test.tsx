@@ -96,6 +96,13 @@ describe('ops-status route case-sensitivity (production posture)', () => {
     mockAreInternalRoutesEnabled.mockReturnValue(false);
   });
 
+  it('renders OpsStatusPage at the exact lowercase /admin/ops-status', async () => {
+    renderWithAllProviders(<App />, { route: '/admin/ops-status' });
+
+    expect(await screen.findByTestId('ops-page')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-found-page')).not.toBeInTheDocument();
+  });
+
   it.each([
     '/Admin/Ops-Status',
     '/ADMIN/OPS-STATUS',

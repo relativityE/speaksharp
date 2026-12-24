@@ -70,6 +70,8 @@ export type BarReading = {
     /** Any visible size text; null when not read at this reading (it is read at most every 500 ms). */
     sizeText: boolean | null;
     startEnabled: boolean;
+    /** The take is recording (`data-runtime-state`): the model setup can start it itself, with no enabled Start ever shown. */
+    recording?: boolean;
     meaningReady: boolean;
 };
 export type FamilyBytes = Record<BarFamily, { all: number; weights: number; weightsRequested: number }>;
@@ -258,7 +260,7 @@ export function judgeDownloadBar(input: BarInput): BarResult {
     if (mode === 'open-mic' && meaningShown) fail.push('open-mic-meaning-shown');
     let startEnabledAtSharePct: number | null = null;
     if (mode === 'focus') {
-        const firstStart = samples.find((s) => s.reading.startEnabled);
+        const firstStart = samples.find((s) => s.reading.startEnabled || s.reading.recording);
         if (firstStart) {
             const early = families.some((f) => {
                 const total = end[f].weights;
@@ -272,7 +274,7 @@ export function judgeDownloadBar(input: BarInput): BarResult {
             else if (check.length < families.length || check.some((c) => 'unavailable' in c)) hold.push('start-cache-unchecked');
             const both = families.reduce((s, f) => s + end[f].all, 0);
             startEnabledAtSharePct = pct(families.reduce((s, f) => s + firstStart.bytes[f].all, 0), both);
-        }
+        } else hold.push('start-not-seen'); // #10/#11: "Start waits for both" is unproven when no Start and no recording was read
     }
     if (recorderLost) hold.push('recorder-lost');
     hold.push(...(input.holds ?? []));
@@ -342,6 +344,7 @@ export function installBarRecorderInPage(arg: { binding: string; token: string; 
                 || vis(meaningBar) || (stText !== '' && stFamily === 'meaning'),
             sizeText: sizeNow(),
             startEnabled: vis(start) && !start!.disabled && start!.getAttribute('aria-disabled') !== 'true',
+            recording: document.documentElement?.getAttribute?.('data-runtime-state') === 'RECORDING',
             meaningReady: vis(q('focus-meaning-ready')),
         };
     };
@@ -414,7 +417,7 @@ export function installBarRecorderInPage(arg: { binding: string; token: string; 
             || (r.status?.family === 'meaning' && (r.status.complete || (r.status.pct ?? 0) >= 100));
         if (speechDone && !checked.has('speech')) { checked.add('speech'); void stored('speech', 'complete'); }
         if (meaningDone && !checked.has('meaning')) { checked.add('meaning'); void stored('meaning', 'complete'); }
-        if (r.startEnabled && !checked.has('start')) { checked.add('start'); for (const p of arg.pins) void stored(p.family, 'start'); }
+        if ((r.startEnabled || r.recording) && !checked.has('start')) { checked.add('start'); for (const p of arg.pins) void stored(p.family, 'start'); }
     };
     const observer = new MutationObserver((records) => { onChange(records); });
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });

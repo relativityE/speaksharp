@@ -3,7 +3,7 @@
  * #1258 R3 (row 17) — the adverse microphone/model live spec's verdicts, each with the failing controls a real run could
  * produce, and the guards that keep the spec, the acceptance map and the product copy in step.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -15,7 +15,7 @@ import type { TabState } from '../live/helpers/rwtAbandonTakeover';
 import {
     ADVERSE_DOWNLOAD_FAILS_SUITE, ADVERSE_MIC_DENIED_SUITE, ADVERSE_OFFLINE_SUITE, requiredAutomatedRows, requiredHumanObservations,
 } from '../live/helpers/rwtAcceptance';
-import { COACHING_OFF_LINK_ROW_J7B, coachingOffLinkVerdict, type PrivacyCardRead, privacyCardInPage } from '../live/helpers/rwtCoachingOffLink';
+import { COACHING_OFF_LINK_ROW_J7B, coachingOffLinkVerdict, type PrivacyCardRead, privacyCardInPage, readPrivacyCard } from '../live/helpers/rwtCoachingOffLink';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const src = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
@@ -194,6 +194,18 @@ describe('rwtCoachingOffLink.ts (M15): the J7.b coaching-off link and Privacy & 
             ['no AI switch', LINK, card({ noAi: true }), 'switch_missing'],
         ])('FAILs %s', (_n, link, read, reason) => {
             expect(coachingOffLinkVerdict({ link, pressed: true, card: read, saved: SAVED })).toMatchObject({ status: 'FAIL', reason });
+        });
+        it('the card is read by a function the browser can run: only its own source crosses to the page', async () => {
+            // Playwright sends fn.toString(). An arrow naming an imported reader throws there, which held this row on every run.
+            const g = globalThis as Record<string, unknown>;
+            const inBrowser = { evaluate: async (fn: (d?: undefined) => unknown, arg: undefined) => {
+                g.document = doc({}); g.location = { pathname: '/account' };
+                try { return (new Function(`return (${fn.toString()})`)() as (d?: undefined) => unknown)(arg); } finally { delete g.document; delete g.location; }
+            } };
+            expect(await readPrivacyCard(inBrowser as never)).toEqual(card());
+            await expect(inBrowser.evaluate(() => privacyCardInPage(), undefined)).rejects.toThrow(); // the old call
+            const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? files(`${dir}/${e.name}`) : /\.ts$/.test(e.name) ? [`${dir}/${e.name}`] : []);
+            expect(files('tests/live').filter((f) => /evaluate\(\(\)\s*=>\s*\w+InPage\(/.test(readFileSync(f, 'utf8')))).toEqual([]);
         });
         it('HOLDs on unread evidence', () => {
             expect(coachingOffLinkVerdict({ link: LINK, pressed: false, card: null, saved: SAVED }).reason).toBe('link_not_pressed');

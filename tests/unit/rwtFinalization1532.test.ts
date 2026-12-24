@@ -695,11 +695,11 @@ describe('rwtColdSwitch.ts (F9): Open Mic then Focus Points downloads no model a
         judgeColdSwitch({ transfers, faults: [], marker: COMPLETE, focus: READY, briefWritten: true, httpCache: CACHE_OFF, briefWrite: BRIEF_OK, ...extra });
 
     describe('judging Open Mic → Focus Points', () => {
-        it('the rules: runtime follows the recorded HTTP cache (Sam ruling 1); the brief write is allowed (ruling 2); the copy rule pending', () => {
+        it('the rules: runtime follows the recorded HTTP cache (Sam ruling 1); the brief write is allowed (ruling 2); the copy rule decides (#9)', () => {
             expect([CACHE_OFF, { disabled: true, by: 'launch' }, CACHE_ON, { disabled: null, by: 'unread' }, null, undefined].map((c) => runtimeRedownloadIsEvidenceOnly(c as never)))
                 .toEqual([true, true, false, false, false, false]);
             expect(J1_END_BRIEF_WRITE_ALLOWED).toBe(true);
-            expect(FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY).toBe(true);
+            expect(FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY).toBe(false);
             expect([COLD_SWITCH_ROW, COLD_SWITCH_ROW_ID]).toEqual(['Open Mic then Focus Points downloads no model again', 'open-mic-then-focus-no-download']);
         });
         it('negative control, today\'s build: the first Focus Points visit downloads the meaning files: FAIL meaning-not-fetched-with-speech', () => {
@@ -814,11 +814,11 @@ describe('rwtColdSwitch.ts (F9): Open Mic then Focus Points downloads no model a
             const off = { ...READY, meaningReady: false };
             expect(judge([t('speech'), RUNTIME], { focus: off, focusSeen: seenAcross([off]) })).toMatchObject({ verdict: 'HOLD', codes: ['meaning-never-requested', 'focus-not-ready-within-bound'] });
         });
-        it('"Downloading" on the card with no meaning byte after the switch is evidence only under FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY, and FAILs when that is false', () => {
+        it('"Downloading" on the card with no meaning byte after the switch FAILs (#9); it is evidence only when the caller says so', () => {
             const said = seenAcross([{ ...STARTING, meaningCopy: 'downloading', meaningPct: 14 }, { ...STARTING, meaningCopy: 'starting-downloaded' }, ...HELD_READY]);
-            expect(judge(FIXED, { focusSeen: said })).toMatchObject({ verdict: 'PASS', codes: [],
+            expect(judge(FIXED, { focusSeen: said, copyEvidenceOnly: true })).toMatchObject({ verdict: 'PASS', codes: [],
                 evidence: { copyRule: 'evidence-only', focusSeen: { copies: 'downloading,starting-downloaded', downloadingCopyFromCache: true } } });
-            expect(judge(FIXED, { focusSeen: said, copyEvidenceOnly: false })).toMatchObject({ verdict: 'FAIL', codes: ['focus-says-downloading-from-cache'], evidence: { copyRule: 'gating' } });
+            expect(judge(FIXED, { focusSeen: said })).toMatchObject({ verdict: 'FAIL', codes: ['focus-says-downloading-from-cache'], evidence: { copyRule: 'gating' } });
             // "Loading" from the cache is the truthful word; "Downloading" while meaning bytes really arrive is not this case.
             expect(judge(FIXED, { focusSeen: seenAcross([STARTING, ...HELD_READY]), copyEvidenceOnly: false }).verdict).toBe('PASS');
             expect(judge(TODAY, { marker: MEANING_MISSING, focusSeen: said, copyEvidenceOnly: false }).codes).not.toContain('focus-says-downloading-from-cache');

@@ -161,6 +161,8 @@ export interface GoalBarRead {
     /** Sam, Dec 24 (#49 on v5): the fill as drawn. `fillColor` is the computed background colour (null: not readable);
      * `renderedFraction` is the fill's drawn width over its track's (null: no layout, e.g. the unit test's fake document). */
     fillColor?: string | null; renderedFraction?: number | null;
+    /** #29: the card says account goal sync is unavailable (or goals could not load). */
+    notice?: boolean;
 }
 
 /** A computed CSS colour that draws nothing: `transparent`, or an rgba/hsla/color() whose alpha is 0. */
@@ -195,7 +197,20 @@ export function readGoalBarInPage(doc?: Doc): GoalBarRead {
         width: fill ? (fill.style?.width ?? null) : null,
         tick: !!tick, tickExplained: labelled || labelShown,
         fillColor, renderedFraction,
+        notice: /goal sync is unavailable|local goals|could not load goals/i.test(d.querySelector('[data-testid="goals-section"]')?.textContent ?? ''),
     };
+}
+
+/** #28: "Set goals" opened and closed without saving: its title and the weekly number it offers (null: it did not open). */
+export interface GoalDialogRead { opened: boolean; title: string | null; weekly: string | null; closed: boolean }
+export function goalDialogVerdict(d: GoalDialogRead | null | undefined, goalShown: string | null): PageVerdict {
+    if (!d) return pv('HOLD', 'goal_dialog_unread', '"Set goals" was not pressed');
+    if (!d.opened || !/^Set your goals$/.test(d.title ?? '')) return pv('FAIL', 'goal_dialog_not_opened', '"Set goals" did not open the goal settings');
+    const goal = /\/ ?(\d+)$/.exec(goalShown ?? '')?.[1] ?? null;
+    if (goal === null) return pv('HOLD', 'goal_unread', 'the weekly goal could not be read');
+    if (d.weekly !== goal) return pv('FAIL', 'goal_dialog_other_goal', `"Set goals" offers ${d.weekly ?? 'no number'}, the page shows a goal of ${goal}`);
+    if (!d.closed) return pv('FAIL', 'goal_dialog_stuck', 'the goal settings did not close');
+    return pv('PASS', 'goal_dialog', '"Set goals" opens with the goal shown and closes');
 }
 
 /**
@@ -203,8 +218,50 @@ export function readGoalBarInPage(doc?: Doc): GoalBarRead {
  * when the inventory is not exact. HOLD goal_unread (no "N / G", "—", no fill) and saved_count_unread. FAIL weekly_count_differs,
  * fill_not_toward_goal (today: 4 of 5 fills 53.3% of a 1.5×goal scale, not 80%), tick_unexplained.
  */
+/**
+ * #49, saved for real (PO Dec 24: "let the nightly save the test account's weekly goal as 4 and restore it to 5"). J1 saves four
+ * takes, so a goal of 4 is a reached goal. Only the run's own account, checked before each save; its cleanup removes the row.
+ */
+export const GOAL_TARGET = 4, GOAL_RESTORED = 5;
+/** The account's own goal row: its number, `none` when the account has no row yet (a fresh account shows the default), null = unread. */
+export type StoredGoal = number | 'none' | null;
+/** One save through the dialog: the owner was still the run's just before Save, Save was pressed, the dialog said "Goals saved", and the row afterwards. */
+export interface GoalSaveRead { ownerIsRun: boolean; pressed: boolean; saidSaved: boolean; stored: StoredGoal }
+/** `before`: the row before anything was pressed. `target`: null when that row did not allow a save. */
+export interface GoalRoundTrip { before: StoredGoal; target: GoalSaveRead | null; bar: GoalBarRead | null; restored: GoalSaveRead | null }
+
+export function goalRoundTripVerdict(t: GoalRoundTrip | null | undefined, savedThisWeek: number | null): PageVerdict {
+    if (!t) return pv('HOLD', 'goal_not_saved', 'the weekly goal was not saved in this run');
+    // The restore is judged first: whatever else happened, the account must not be left on the test's number.
+    if (t.target && (t.target.pressed || t.target.saidSaved || t.target.stored === GOAL_TARGET)) {
+        if (!t.restored) return pv('FAIL', 'goal_not_restored', 'the weekly goal was changed and never put back');
+        if (typeof t.restored.stored === 'number' && t.restored.stored !== GOAL_RESTORED) return pv('FAIL', 'goal_not_restored', `the account keeps a weekly goal of ${t.restored.stored}, not ${GOAL_RESTORED}`);
+        if (typeof t.restored.stored !== 'number' || !t.restored.ownerIsRun) return pv('HOLD', 'goal_restore_unread', 'the restored weekly goal could not be read back');
+        if (!t.restored.saidSaved) return pv('FAIL', 'goal_save_unconfirmed', 'the restored goal was saved without the page saying so');
+    }
+    if (!t.target) {
+        return t.before === null ? pv('HOLD', 'goal_before_unread', 'the account\'s goal could not be read first, so nothing was saved')
+            : pv('HOLD', 'goal_before_not_default', `the account's goal was not ${GOAL_RESTORED} to begin with, so nothing was saved`);
+    }
+    if (!t.target.ownerIsRun) return pv('HOLD', 'goal_owner_not_run', 'the signed-in account was not the run\'s own, so nothing was saved');
+    if (!t.target.pressed) return pv('FAIL', 'goal_not_savable', 'the goal could not be typed and saved in the dialog');
+    if (!t.target.saidSaved) return pv('FAIL', 'goal_save_refused', 'saving a weekly goal did not report "Goals saved"');
+    if (t.target.stored === null) return pv('HOLD', 'goal_row_unread', 'the saved weekly goal could not be read back');
+    if (t.target.stored !== GOAL_TARGET) return pv('FAIL', 'goal_not_on_account', `the page said saved, the account holds ${t.target.stored === 'none' ? 'no goal' : t.target.stored}`);
+    const bar = goalBarVerdict(t.bar, savedThisWeek);
+    if (bar.status !== 'PASS') return bar;
+    if (!new RegExp(`/ ?${GOAL_TARGET}$`).test(t.bar?.value ?? '')) return pv('FAIL', 'goal_not_shown', 'the page does not show the goal just saved');
+    if (bar.reason !== 'full_at_goal') return pv('HOLD', 'goal_not_reached', `the run saved fewer than ${GOAL_TARGET} takes, so a full bar was not seen`);
+    // "Drawn full" needs the drawing itself: a real colour and a measured width. A style alone is not that (review, Dec 24).
+    if (!t.bar?.fillColor || !Number.isFinite(t.bar.renderedFraction ?? NaN)) return pv('HOLD', 'goal_bar_not_measured', 'the full bar\'s drawn colour and width were not both read');
+    if (Math.abs(t.bar.renderedFraction! - 1) > 0.01) return pv('FAIL', 'not_full_at_goal', 'the bar is not drawn full at a met goal');
+    return pv('PASS', 'goal_round_trip', 'a reached goal draws a full bar, and the account is back on its own goal');
+}
+
 export function goalBarVerdict(read: GoalBarRead | null | undefined, savedThisWeek: number | null): PageVerdict {
     if (!read) return pv('HOLD', 'goal_unread', 'the weekly goal could not be read');
+    // #29: goals saved to the account show no "sync is unavailable" line.
+    if (read.notice) return pv('FAIL', 'goal_sync_unavailable', 'the Goals card says account goals could not be read or saved');
     const m = /^(\d+) ?\/ ?(\d+)$/.exec(read.value ?? '');
     const width = read.width === null ? NaN : Number.parseFloat(read.width);
     if (!m || !read.width?.trim().endsWith('%') || !Number.isFinite(width)) return pv('HOLD', 'goal_unread', 'the weekly goal shows no count and bar yet');

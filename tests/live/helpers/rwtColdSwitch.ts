@@ -111,11 +111,10 @@ export function briefWriteVerdict(before: OwnedBriefRows | null, after: OwnedBri
  * below 100% and "Downloaded 100%. Starting meaning-based detection…" at 100% when it is false ("Loading…" / "Loaded 100%…"
  * when true). readFocusInPage maps them to `downloading` / `starting-downloaded` (and `loading` / `starting-loaded`).
  * This flag covers one case only: a read after the switch showed `downloading` or `starting-downloaded` while no new meaning
- * request and no meaning byte crossed the network after the switch (focusSeen.downloadingCopyFromCache). true: that wording is
- * reported (copyRule 'evidence-only') and never decides this row, whose verdict is the model bytes themselves; false: it FAILs
- * focus-says-downloading-from-cache. A meaning byte after the switch FAILs either way (meaning-model-downloaded-again).
+ * request and no meaning byte crossed the network after the switch (focusSeen.downloadingCopyFromCache). false: it FAILs
+ * focus-says-downloading-from-cache (#9; the product says "Loading" from its cache). true: reported only (copyRule 'evidence-only'). A meaning byte after the switch FAILs either way (meaning-model-downloaded-again).
  */
-export const FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY = true;
+export const FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY = false;
 
 export const COLD_SWITCH_ROW = 'Open Mic then Focus Points downloads no model again';
 export const COLD_SWITCH_ROW_ID = 'open-mic-then-focus-no-download';

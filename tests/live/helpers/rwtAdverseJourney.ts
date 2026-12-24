@@ -39,7 +39,7 @@ import {
 import type { SessionRowFacts } from './rwtSaveRetry';
 import { type SavedRow, type ShownTranscript, savedRowForTake, savedTranscriptForTake, shownReviewTranscriptInPage, shownTranscriptVerdict } from './rwtSaveRetryAttempts';
 import { readReviewNumbersInPage, REVIEW_NUMBERS_ROW_J7, type ReviewNumbersRead, reviewNumbersVerdict } from './rwtReviewNumbers';
-import { COACHING_OFF_LINK_ROW_J7B, coachingOffLinkVerdict, type PrivacyCardRead, privacyCardInPage } from './rwtCoachingOffLink';
+import { COACHING_OFF_LINK_ROW_J7B, coachingOffLinkVerdict, type PrivacyCardRead, readPrivacyCard } from './rwtCoachingOffLink';
 import { type MicControlsRead, micControlsInPage } from './rwtPendingStartRecovery';
 import { APP_UNSETTLED_LEASE_RECORD_PREFIX, awaitParentTakeWitness, recoveryMayStart, requestLeaseId, startLeaseDigest } from './rwtParentWitness';
 import {
@@ -390,7 +390,7 @@ async function pressCoachingOffLink(page: Page): Promise<OffLinkObservation> {
     const card = page.getByTestId('privacy-settings').first();
     await card.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined);
     await expect.poll(() => card.getAttribute('data-status', { timeout: 2_000 }).catch(() => null), { timeout: 10_000 }).not.toBe('loading').catch(() => undefined);
-    return { link: text, pressed, card: await page.evaluate(() => privacyCardInPage()).catch(() => null) };
+    return { link: text, pressed, card: await readPrivacyCard(page) };
 }
 
 /**

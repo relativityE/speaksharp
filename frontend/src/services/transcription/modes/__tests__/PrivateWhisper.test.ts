@@ -1507,6 +1507,59 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await finish();
                 });
 
+                describe('quiet speech that ends in a repeated number, then a pause', () => {
+                    // Loud enough to be held for a second decode (0.03), quiet enough that the pause after it averages under the pause gate.
+                    const quiet = () => new Float32Array(batch().length).fill(0.035);
+                    const pause = () => new Float32Array(2 * SR);
+                    const quietTake = async (texts: string[]) => {
+                        await begin(0);
+                        scripted(texts, () => 0);
+                        (privateWhisper as unknown as { pauseDetector: { isMeaningfullySilent(): boolean } }).pauseDetector.isMeaningfullySilent = () => true;
+                        frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                        frame?.(quiet()); await vi.advanceTimersByTimeAsync(1000);
+                    };
+                    const shown = () => updates().filter((u) => u.final).map((u) => u.final);
+
+                    it('CASUALTY: the words are still shown live, not lost in the pause', async () => {
+                        await quietTake(['after that we will', 'read the code 7, 7, 7, 7', 'read the code 7, 7, 7, 7', 'marker text']);
+                        expect(shown()).toEqual(['after that we will']); // held for its second decode
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will', 'read the code 7, 7, 7, 7']);
+                        await finish();
+                    });
+
+                    it.each([['comes back empty', ''], ['hears only a noise tag', '[BLANK_AUDIO]']])('a second decode that %s confirms no number: only the words before it are shown, once', async (_name, second) => {
+                        await quietTake(['after that we will', 'read the code 7, 7, 7, 7', second, 'marker text']);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will', 'read the code']);
+                        await finish();
+                    });
+
+                    it('CONTROL: with no words before the numbers, an empty second decode shows nothing', async () => {
+                        await quietTake(['after that we will', '7, 7, 7, 7', '', 'marker text']);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will']);
+                        await finish();
+                    });
+
+                    it('CONTROL: two decodes that differ are still a decoder loop, so no number is shown', async () => {
+                        await quietTake(['after that we will', 'pilot the board with 1,2,3,3,3,3,3', 'pilot the board with one 2,3,3,3,3,3', 'marker text']);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(shown()).toEqual(['after that we will', 'pilot the board with one']);
+                        await finish();
+                    });
+
+                    it('CONTROL: a pause with nothing held is still never decoded', async () => {
+                        await quietTake(['after that we will', 'before anyone else uses it', 'marker text']);
+                        const before = audioCalls().length;
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        frame?.(pause()); await vi.advanceTimersByTimeAsync(2000);
+                        expect(audioCalls().length).toBe(before);
+                        await finish();
+                    });
+                });
+
                 it('a spoken list of different numbers is emitted at once, with no second decode', async () => {
                     await begin(0);
                     scripted(['after that we will', 'hire in groups of 10, 20, 30.', 'marker text'], () => 0);

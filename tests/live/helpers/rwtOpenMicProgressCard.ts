@@ -26,10 +26,15 @@ export interface ProgressCardRead {
     text: string | null;
     /** The card's `data-progress-body`; null when absent. */
     body: string | null;
+    /** The start screen's visible text, whatever it is built from (whitespace-collapsed); null or absent when unread. */
+    screen?: string | null;
 }
 
+/** #25/#38 by what a person reads, not by an element id: a legacy clarity score or move, under any name. */
+const CLARITY_ON_SCREEN = /clearer than your|less clear than your|clear delivery|clarity (?:score|:)|\d+\s*%\s*(?:→|->)\s*\d+\s*%/i;
+
 /** Self-contained (page.evaluate serialises it). `doc` is the unit test's fake. */
-export function progressCardInPage(doc?: Pick<Document, 'querySelectorAll'>): ProgressCardRead {
+export function progressCardInPage(doc?: Pick<Document, 'querySelectorAll'> & { body?: { innerText?: string } | null }): ProgressCardRead {
     const d = doc ?? document;
     const found = new Set<Element>([
         ...Array.from(d.querySelectorAll('[data-testid="clarity-vs-last-session"]')),
@@ -38,7 +43,8 @@ export function progressCardInPage(doc?: Pick<Document, 'querySelectorAll'>): Pr
     const cards = Array.from(found);
     const card = cards.length === 1 ? cards[0] : null;
     return { cards: cards.length, text: card ? (card.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
-        body: card ? card.getAttribute('data-progress-body') : null };
+        body: card ? card.getAttribute('data-progress-body') : null,
+        screen: typeof d.body?.innerText === 'string' ? d.body.innerText.replace(/\s+/g, ' ').trim() : null };
 }
 
 export type ProgressCardVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
@@ -51,6 +57,12 @@ export type ProgressCardVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: st
  */
 export function progressCardVerdict(read: ProgressCardRead | null | undefined, previousFullSave: boolean | null): ProgressCardVerdict {
     if (!read) return { status: 'HOLD', reason: 'start_unread', detail: 'the Open Mic start screen was not read' };
+    if (!read.screen) return { status: 'HOLD', reason: 'screen_unread', detail: 'the Open Mic start screen\'s text was not read' };
+    if (CLARITY_ON_SCREEN.test(read.screen)) return { status: 'FAIL', reason: 'clarity_score_shown', detail: 'the Open Mic start shows the legacy clarity score as progress' };
+    if (read.cards === 0 && read.screen.includes(COMPARISON_PROMISE) && previousFullSave !== false) {
+        return previousFullSave === null ? { status: 'HOLD', reason: 'previous_save_unknown', detail: 'the comparison promise shows and the earlier save was not read' }
+            : { status: 'FAIL', reason: 'promise_not_kept', detail: 'after a full saved take the start still promises a comparison after the next full session' };
+    }
     if (read.cards === 0) return { status: 'PASS', reason: 'no_progress_card', detail: 'the Open Mic start shows no progress score' };
     if (read.cards > 1) return { status: 'FAIL', reason: 'card_twice', detail: 'the Open Mic start shows more than one progress card' };
     const text = read.text ?? '';

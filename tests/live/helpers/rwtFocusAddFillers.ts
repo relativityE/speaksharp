@@ -50,7 +50,10 @@ export function armAddFillersObserverInPage(a: { id: string; binding: string; re
     const rec: AddFillersRecord = { maxShown: 0, intervals: [], readAt: now() };
     let shown = 0;
     const check = () => {
-        const n = doc.querySelectorAll(`[data-testid="${a.id}"]`).length;
+        // By id, and by what a person reads: any button or link that says "Add your filler words", under whatever id.
+        const byId = Array.from(doc.querySelectorAll(`[data-testid="${a.id}"]`));
+        const byText = Array.from(doc.querySelectorAll('button,a,[role="button"]')).filter((e) => /add your filler words/i.test(e.textContent ?? ''));
+        const n = new Set<unknown>([...byId, ...byText]).size;
         rec.maxShown = Math.max(rec.maxShown, n);
         if (n > 0 && shown === 0) {
             rec.intervals.push({ shownAt: now(), goneAt: null });
@@ -83,6 +86,7 @@ export interface AddFillersPage {
     evaluate<R, A>(fn: (arg: A) => R, arg: A): Promise<R>;
     exposeBinding(name: string, cb: (source: unknown) => unknown): Promise<unknown>;
     getByTestId(id: string): { first(): { click(o: { timeout: number }): Promise<unknown>; waitFor(o: { state: 'visible'; timeout: number }): Promise<unknown> } };
+    getByRole?(role: 'button', o: { name: RegExp }): { first(): { click(o: { timeout: number }): Promise<unknown> } };
     keyboard: { press(key: string): Promise<unknown> };
 }
 
@@ -116,7 +120,9 @@ export async function armAddFillersWatch(page: AddFillersPage): Promise<{ stop()
     const press = () => {
         if (pressing) return;
         pressing = (async () => {
-            pressed = await page.getByTestId(ADD_FILLERS_TESTID).first().click({ timeout: 2_000 }).then(() => true, () => false);
+            pressed = await page.getByTestId(ADD_FILLERS_TESTID).first().click({ timeout: 1_000 }).then(() => true, () => false)
+                || await (page.getByRole?.('button', { name: /add your filler words/i }).first().click({ timeout: 1_000 }) ?? Promise.reject(new Error('no role query')))
+                    .then(() => true, () => false);
             if (pressed) {
                 opened = await page.getByTestId(OWN_WORD_EDITOR_TESTID).first().waitFor({ state: 'visible', timeout: 2_000 }).then(() => true, () => false);
                 await page.keyboard.press('Escape').catch(() => undefined);

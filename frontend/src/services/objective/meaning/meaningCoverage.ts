@@ -38,7 +38,8 @@
  * evidence cannot be attributed is reported missing rather than guessed.
  */
 import type { TalkingPointCoverage, TranscriptSegment } from '@/services/rehearsal/outcomeScorecard';
-import { claimsOf, claimWithoutTime, continuesOwnObject, contradictsTime, namesOnlyOtherTimes, numberOrMonthVeto, sameTimeSaid, sharesSpecificWord, timeFragment } from './meaningClaims';
+import { claimsOf, claimWithoutTime, continuesOwnObject, contradictsTime, namesOnlyOtherTimes, numberOrMonthVeto,
+    sameTimeSaid, saysOnlySomeTimes, sharesSpecificWord, timeFragment } from './meaningClaims';
 
 export interface NliScores {
     /** P(entailment) for premise ⇒ hypothesis, 0..1. */
@@ -181,8 +182,10 @@ async function evaluateClaim({ text: claim, verbAdded }: ReturnType<typeof claim
     const runs: Window[][] = [[]];
     wins.forEach((win, i) => { if (wrongTime(i)) runs.push([]); else runs[runs.length - 1].push(win); });
     // A window that names only times of another kind can't prove the whole claim; its action is judged on its own below (Sam 2026-12-24).
+    // Nor can one that gives one of the claim's two times ("to three days" of "from ten days to three days"): that is part of it.
+    const NOTHING = { entail: 0, contradict: 0 };
     const wholeClaim: NliFn = async (premise, hypothesis) =>
-        (namesOnlyOtherTimes(claim, premise) ? { entail: 0, contradict: 0 } : nli(premise, hypothesis));
+        (namesOnlyOtherTimes(claim, premise) || saysOnlySomeTimes(claim, premise) ? NOTHING : nli(premise, hypothesis));
     const { hit, singles, maxE, guardRejected } = await searchRuns(claim, runs, wholeClaim, verdict);
     if (numberOrMonthVeto(claim, wins)) return { claim, state: 'contradicted', atSec: null, entail: maxE };
     if (hit) return { claim, state: 'supported', atSec: hit.win.startSec, entail: hit.e, window: hit.win };
@@ -198,7 +201,8 @@ async function evaluateClaim({ text: claim, verbAdded }: ReturnType<typeof claim
         const best = weakCandidates.find((x) => x.e === maxAllowed);
         return { claim, state: 'weak', atSec: best?.win.startSec ?? null, entail: maxAllowed, window: best?.win };
     }
-    // The action without its closing duration or date.
+    // The action without its closing duration or date. With one of the claim's two times said, this is what the model can confirm:
+    // it never accepts the whole claim from half of it.
     const core = claimWithoutTime(claim);
     const action = core === null ? null : (await searchRuns(core, runs, nli, verdict)).hit;
     if (action) return { claim, state: 'weak', atSec: action.win.startSec, entail: action.e, window: action.win };

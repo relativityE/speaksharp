@@ -325,7 +325,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // Nightly audit Dec 24 (M7, #19, #21/#22/#41): J1.d's Progress overview header, default focus and controls.
   helperFile:'tests/live/helpers/rwtProgressOverview.ts',testFile:'tests/unit/rwtProgressOverview.test.ts',
-  callables:["readProgressOverviewInPage","progressHeaderVerdict","defaultFocusVerdict","progressControlsVerdict","exerciseProgressControls"],
+  callables:["readProgressOverviewInPage","progressHeaderVerdict","defaultFocusVerdict","cardValuesVerdict","keptFocusVerdict","worstOf","chooseTrackProgress","progressControlsVerdict","exerciseProgressControls"],
 }, {
   // Nightly audit Dec 24 (M5): J4.b's next-take Open Mic start shows no clarity score or unkept comparison (Sam's ruling).
   helperFile:'tests/live/helpers/rwtOpenMicProgressCard.ts',testFile:'tests/unit/rwtOpenMicProgressCard.test.ts',
@@ -345,7 +345,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // Nightly audit Dec 24 (M15): J7.b's coaching-off link opens Privacy & data showing the saved choice.
   helperFile:'tests/live/helpers/rwtCoachingOffLink.ts',testFile:'tests/unit/rwtAdverse1258.test.ts',
-  callables:["privacyCardInPage","coachingOffLinkVerdict"],
+  callables:["privacyCardInPage","readPrivacyCard","coachingOffLinkVerdict"],
 }, {
   // Nightly audit Dec 24 (#23): the "AI coaching" label on "What went well" only for saved AI text (J1.a wiring: Elon's hunk).
   helperFile:'tests/live/helpers/rwtPraiseSource.ts',testFile:'tests/unit/rwtJ1aReviewChecks.test.ts',
@@ -386,7 +386,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
     "SignOutRecorder#recordProbe","SignOutRecorder#markWindowEnd","SignOutRecorder#observeAtLeast","SignOutRecorder#settled","SignOutRecorder#snapshot"],
 }, {
   helperFile:'tests/live/helpers/rwtJ1dLeg.ts',testFile:'tests/unit/rwtJ1dLeg.test.ts',
-  callables:["runJ1dLeg","pageUid","micState"],
+  callables:["runJ1dLeg","goalRoundTrip","pageUid","micState"],
 }, {
   // Elon's UI review Dec 24, finding 51: after-recording Session improvement = the reopened saved session = the app's calculation.
   helperFile:'tests/live/helpers/rwtSessionImprovementShown.ts',testFile:'tests/unit/rwtSessionImprovementShown.test.ts',
@@ -395,7 +395,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // Elon's UI review Dec 24, findings 44/45/49/50: J1.d's Progress page as a returning person reads it.
   helperFile:'tests/live/helpers/rwtProgressPageChecks.ts',testFile:'tests/unit/rwtProgressPageChecks.test.ts',
-  callables:["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalBarInPage","goalBarVerdict",
+  callables:["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalBarInPage","goalBarVerdict","goalDialogVerdict","goalRoundTripVerdict",
     "readPracticeSpellingInPage","practiceSpellingVerdict"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusEditCancel.ts',testFile:'tests/unit/rwtFocusEditCancel.test.ts',

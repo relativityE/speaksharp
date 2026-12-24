@@ -75,6 +75,8 @@ describe("'final rail colours and words' after Stop, by the engine that decided"
         expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('covered', { green: false })] }).reason).toBe('covered_wrong');
         expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('partial', { text: 'p' })] }).reason).toBe('partial_wrong');
         expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('missed', { red: false })] }).reason).toBe('missed_wrong');
+        // #48: the words said twice on one point.
+        expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('missed', { text: 'p\nNot detected\nNot detected in the transcript' })] }).reason).toBe('missed_said_twice');
         expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('pending', { status: 'pending' })] }).reason).toBe('final_row_unexpected');
         expect(finalRailByEngineVerdict({ engine: 'nli', legend: BEFORE_LEGEND, rows: J3B() }).reason).toBe('legend_incomplete');
         expect(finalRailByEngineVerdict({ engine: 'nli', legend: AFTER_LEGEND, rows: [row('covered'), null] }).reason).toBe('row_absent');

@@ -33,6 +33,11 @@ export function privacyCardInPage(doc?: Pick<Document, 'querySelector' | 'queryS
         save: sw('privacy-save-switch'), ai: sw('privacy-ai-switch') };
 }
 
+/** The card as the page shows it; null when it could not be read. The reader itself is handed over: a wrapper naming it would not exist in the browser. */
+export async function readPrivacyCard(page: { evaluate<R>(fn: (doc?: undefined) => R, arg: undefined): Promise<R> }): Promise<PrivacyCardRead | null> {
+    return page.evaluate(privacyCardInPage as (doc?: undefined) => PrivacyCardRead, undefined).catch(() => null);
+}
+
 export type CoachingOffLinkVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
 
 /**

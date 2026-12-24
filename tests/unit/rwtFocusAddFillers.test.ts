@@ -13,13 +13,14 @@ import { ADD_FILLERS_BINDING, ADD_FILLERS_RECORD, ADD_FILLERS_TESTID, type AddFi
  * v6b2 (SessionAfterState.tsx:75-77): the fallback footer is `after-stats` alone, so the control never renders.
  * `render(n)` changes how many controls are in the page and fires the observer, as React's commit does.
  */
-const review = (o: { clickable?: boolean; opens?: boolean; bindingFails?: boolean; evaluateFails?: boolean } = {}) => {
+const review = (o: { renamed?: boolean; clickable?: boolean; opens?: boolean; bindingFails?: boolean; evaluateFails?: boolean } = {}) => {
     let clock = 0;
     let shown = 0;
     const observers: Array<() => void> = [];
     const win: Record<string, unknown> = {};
     const env: InPageEnv = {
-        doc: { querySelectorAll: (sel: string) => (sel === `[data-testid="${ADD_FILLERS_TESTID}"]` ? Array.from({ length: shown }) : []) } as unknown as InPageEnv['doc'],
+        doc: { querySelectorAll: (sel: string) => (sel === `[data-testid="${ADD_FILLERS_TESTID}"]` ? Array.from({ length: o.renamed ? 0 : shown }, () => ({}))
+            : sel.startsWith('button') && o.renamed ? Array.from({ length: shown }, () => ({ textContent: 'Add your filler words' })) : []) } as unknown as InPageEnv['doc'],
         win, now: () => clock,
         MO: class { constructor(private cb: () => void) {} observe() { observers.push(this.cb); } disconnect() { observers.splice(observers.indexOf(this.cb), 1); } } as unknown as InPageEnv['MO'],
     };
@@ -35,10 +36,11 @@ const review = (o: { clickable?: boolean; opens?: boolean; bindingFails?: boolea
         },
         getByTestId: (id: string) => ({
             first: () => ({
-                click: async () => { log.push(`click ${id} @${clock}`); if (o.clickable === false || shown === 0) throw new Error('not clickable'); },
+                click: async () => { log.push(`click ${id} @${clock}`); if (o.clickable === false || o.renamed || shown === 0) throw new Error('not clickable'); },
                 waitFor: async () => { log.push(`wait ${id}`); if (id !== OWN_WORD_EDITOR_TESTID || !o.opens) throw new Error('not shown'); },
             }),
         }),
+        getByRole: () => ({ first: () => ({ click: async () => { log.push(`click by words @${clock}`); if (shown === 0) throw new Error('not clickable'); } }) }),
         keyboard: { press: async (k: string) => { log.push(`key ${k}`); } },
     } as unknown as AddFillersPage;
     const render = (n: number, atMs: number) => { clock = atMs; shown = n; for (const cb of [...observers]) cb(); };
@@ -79,6 +81,15 @@ describe(`M12: ${FOCUS_ADD_FILLERS_ROW}`, () => {
         expect(r.log.filter((l) => l.startsWith('click'))).toEqual([`click ${ADD_FILLERS_TESTID} @1000`]);
         expect(r.log).toContain('key Escape');
         expect(focusAddFillersVerdict(seen)).toMatchObject({ status: 'FAIL', reason: 'control_does_nothing' });
+    });
+    it('#27: the same dead control under another id, found by its words, still FAILs', async () => {
+        const r = review({ renamed: true });
+        const w = await armAddFillersWatch(r.page);
+        r.render(1, 1_000);
+        await tick();
+        const seen = await w.stop();
+        expect(seen).toMatchObject({ maxShown: 1, pressed: true, opened: false });
+        expect(focusAddFillersVerdict(seen).reason).toBe('control_does_nothing');
     });
     it('a window shorter than one 250 ms sample (the old polling) is still seen and pressed, so v5 FAILs every run', async () => {
         const r = review();

@@ -35,8 +35,13 @@ export const NO_MEASURED_STEP_TEXT = 'No measured next step for this take.';
 /** The label on an action whose title is the AI's own tip (pinned to the component by a unit test). */
 export const AI_ACTION_LABEL = 'AI coaching';
 
+/** The heading over the one next step (pinned to the component by a unit test). */
+export const NEXT_ACTION_HEADING = 'What to improve';
+
 export interface ShownActionRaw {
     sessionId: string | null; kind: string | null; source: string | null; label: string; title: string; measure: string;
+    /** #43: the block's own visible heading. Absent only where a caller does not read it. */
+    heading?: string;
 }
 /** What the page shows, collected raw (visible nodes only); classified in Node. */
 export interface ShownNextRaw {
@@ -58,6 +63,8 @@ export function classifyShownNext(raw: ShownNextRaw): ShownNext {
     const [a] = raw.actions;
     const [title, measure, label] = [a.title.trim(), a.measure.trim(), a.label.trim()];
     if (raw.actions.length !== 1 || raw.noStep.length !== 0 || !a.sessionId || !a.kind || title === '' || measure === '') return { kind: 'conflict' };
+    // #43: the step is titled exactly "What to improve" on every review that shows one (innerText carries the CSS uppercase).
+    if (a.heading !== undefined && a.heading.trim().toLowerCase() !== NEXT_ACTION_HEADING.toLowerCase()) return { kind: 'conflict' };
     // The attribution a person sees must agree with the marker: an AI title is labelled, a rule's title is not.
     if (!(a.source === 'ai' ? label === AI_ACTION_LABEL : a.source === 'app' && label === '')) return { kind: 'conflict' };
     return { kind: 'saved_action', sessionId: a.sessionId, actionKind: a.kind, source: a.source as 'ai' | 'app', title, measure };
@@ -147,6 +154,7 @@ export function collectShownNextInPage(root: Element): ShownNextRaw {
             sessionId: el.getAttribute('data-next-action-session'), kind: el.getAttribute('data-next-action-kind'),
             source: el.getAttribute('data-next-action-source'), label: text(el, 'review-next-action-source'),
             title: text(el, 'review-next-action-title'), measure: text(el, 'review-next-action-measure'),
+            heading: [...el.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')].filter(shown).map((h) => h.innerText.trim()).join('\n'),
         })),
         noStep: all(root, 'review-no-measured-step').map((el) => el.innerText),
     };

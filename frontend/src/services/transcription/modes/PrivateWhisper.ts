@@ -795,9 +795,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private wordSafeCarrySamples: number = 0;
   /**
    * #2174: the numbers a live piece's decode ended in when it looked like a decoder loop ("with 1,2,3,3,3,3"), while that
-   * piece waits in the retry buffer to be decoded once more at the front of the next one. Null otherwise.
+   * piece waits in the retry buffer to be decoded once more at the front of the next one, and the words before them. Null otherwise.
    */
-  private numericLoopRetry: readonly string[] | null = null;
+  private numericLoopRetry: { numbers: readonly string[]; before: string } | null = null;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -1666,7 +1666,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         return;
       }
 
-      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk && liveCarrySamples === 0) {
+      // Audio held for its second numeric decode is speech already heard once: the pause after it must not discard it.
+      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk && liveCarrySamples === 0 && !firstDecodeLoop) {
         pushPrivateTimeline('silence_gate_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -1837,7 +1838,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       }
 
       // Append new text to transcript (incremental)
-      const newText = result.data || '';
+      const heard = result.data || '';
+      // A second numeric decode that hears no speech confirms no number: only the words before the numbers stay.
+      const newText = firstDecodeLoop && (!heard.trim() || isNonSpeechMetadataOnlyTranscript(heard)) ? firstDecodeLoop.before : heard;
       let textToEmit = newText;
       if (capturedAudioIndex !== null) {
         const captured = window.__PRIVATE_INFERENCE_AUDIO_CHUNKS__?.[capturedAudioIndex];
@@ -2121,12 +2124,12 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         });
         this.retainSpeechLikeAudioForRetry(processedAudio, energy, 'unsafe_word_safe_carry_numeric_loop');
         if (this.retryAudioBuffer !== null) {
-          this.numericLoopRetry = loop.numbers;
+          this.numericLoopRetry = { numbers: loop.numbers, before: loop.before };
           return;
         }
         // Too quiet to keep for a second decode: nothing contradicts the text, so it stays.
       }
-      if (loop && firstDecodeLoop && !firstDecodeLoop.every((number, index) => loop.numbers[index] === number)) {
+      if (loop && firstDecodeLoop && !firstDecodeLoop.numbers.every((number, index) => loop.numbers[index] === number)) {
         pushPrivateTimeline('unsafe_word_safe_carry_retry_trimmed', {
           serviceId: this.serviceId,
           runId: this.instanceId,

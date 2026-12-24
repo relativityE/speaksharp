@@ -13,6 +13,18 @@ describe('ErrorBoundary', () => {
         vi.spyOn(console, 'error').mockImplementation(() => { });
     });
 
+    it('should catch errors and display fallback UI', () => {
+        render(
+            <ErrorBoundary>
+                <ThrowError message="Test Error" />
+            </ErrorBoundary>
+        );
+
+        expect(screen.getByText(/Oops! Something went wrong/i)).toBeInTheDocument();
+        expect(screen.getByText(/The page hit a temporary problem/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Test Error/i)).not.toBeInTheDocument();
+    });
+
     it('should send the user home when recovery is clicked', () => {
         const assignMock = vi.fn();
 

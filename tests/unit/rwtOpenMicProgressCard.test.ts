@@ -8,9 +8,9 @@ import { COMPARISON_PROMISE, OPEN_MIC_PROGRESS_CARD_ROW, progressCardInPage, pro
  * data-testid="clarity-vs-last-session" data-progress-body=… aria-label="Your progress">`, so both selectors find the SAME
  * element. Texts are the component's own strings.
  */
-const screen = (cards: Array<{ body: string | null; text: string; testid?: boolean }>) => {
+const screen = (cards: Array<{ body: string | null; text: string; testid?: boolean }>, rest = 'Start speaking Your filler words um uh') => {
     const els = cards.map((c) => ({ textContent: c.text, getAttribute: (a: string) => (a === 'data-progress-body' ? c.body : null), testid: c.testid ?? true }));
-    return progressCardInPage({ querySelectorAll: (sel: string) => (sel === '[data-testid="clarity-vs-last-session"]' ? els.filter((e) => e.testid)
+    return progressCardInPage({ body: { innerText: [rest, ...cards.map((c) => c.text)].join('\n') }, querySelectorAll: (sel: string) => (sel === '[data-testid="clarity-vs-last-session"]' ? els.filter((e) => e.testid)
         : sel === '[aria-label="Your progress"]' ? els : []) } as unknown as Pick<Document, 'querySelectorAll'>);
 };
 // v5, the next take's start after one saved take (no second comparable run): the empty body and its promise (:90-97).
@@ -21,7 +21,7 @@ const V5_NUMERIC = { body: 'numeric', text: 'Your progress 72% → 78% Clearer t
 describe(`M5: ${OPEN_MIC_PROGRESS_CARD_ROW}`, () => {
     it('names the row; reads one card found by its test id and its label', () => {
         expect(OPEN_MIC_PROGRESS_CARD_ROW).toBe('the Open Mic start shows no clarity score or unkept comparison');
-        expect(screen([V5_EMPTY])).toEqual({ cards: 1, text: V5_EMPTY.text, body: 'no-history' });
+        expect(screen([V5_EMPTY])).toMatchObject({ cards: 1, text: V5_EMPTY.text, body: 'no-history' });
         expect(screen([{ ...V5_NUMERIC, testid: false }]).cards).toBe(1);
     });
     it("FAILs v5's start after a full saved take (J4.b's next take): the promise that is never kept", () => {
@@ -38,6 +38,12 @@ describe(`M5: ${OPEN_MIC_PROGRESS_CARD_ROW}`, () => {
         expect(progressCardVerdict(screen([{ body: null, text: 'Your progress Pace, pauses and fillers are on your review.' }]), true).status).toBe('PASS');
         // The promise on a brand-new account is not yet broken.
         expect(progressCardVerdict(screen([V5_EMPTY]), false).status).toBe('PASS');
+    });
+    it('#25/#38 by what is on screen: the score or the promise under a new element with no known id still FAILs; unread HOLDs', () => {
+        for (const text of ['Clearer than your 23 Dec session.', 'Clear Delivery 78%', '72% → 78%']) expect(progressCardVerdict(screen([], text), true).reason).toBe('clarity_score_shown');
+        expect(progressCardVerdict(screen([], COMPARISON_PROMISE), true).reason).toBe('promise_not_kept');
+        expect(progressCardVerdict(screen([], COMPARISON_PROMISE), false).status).toBe('PASS');
+        expect(progressCardVerdict(screen([], ''), true)).toMatchObject({ status: 'HOLD', reason: 'screen_unread' });
     });
     it('FAILs two cards; HOLDs an unread screen or an unknown earlier save', () => {
         expect(progressCardVerdict(screen([V5_EMPTY, { ...V5_EMPTY }]), true).reason).toBe('card_twice');

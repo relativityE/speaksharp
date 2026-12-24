@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { digestOf, historyPreservedVerdict, j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
 
 const v_history = (obs: Parameters<typeof historyPreservedVerdict>[0]) => historyPreservedVerdict(obs).status;
-import { runJ1dLeg } from '../live/helpers/rwtJ1dLeg';
+import { goalRoundTrip, runJ1dLeg } from '../live/helpers/rwtJ1dLeg';
 
 function silentPage() {
     const listeners = new Map<string, unknown>();
@@ -103,5 +103,92 @@ describe('runJ1dLeg fails closed with no evidence', () => {
         // An unreadable mic counter is unknown, not zero: the write row cannot PASS on absent evidence.
         expect(obs.writes).toBeNull();
         expect(listeners.size).toBe(0);
+    });
+});
+
+const OWNER_UID = '11111111-1111-4111-8111-111111111111', OTHER_UID = '22222222-2222-4222-8222-222222222222';
+/** The Progress page's goal dialog over one account row: `uid` is who is signed in, `account` is the saved goal. */
+function goalPage(o: { uid?: () => string | null; refuse?: number; before?: number | 'none' | null; barThrows?: boolean; late?: number } = {}) {
+    let lag = o.late ?? 0;
+    const s = { open: false, typed: 5, account: (o.before === undefined ? 'none' : o.before) as number | 'none' | null, filled: 0, shown: 5, said: false, saves: [] as number[] };
+    const need = (ok: boolean) => { if (!ok) throw new Error('not there'); };
+    const at = (id: string) => ({
+        click: async () => {
+            if (id === 'edit-goals-button') { need(!s.open); s.open = true; s.said = false; }
+            if (id === 'save-goals-button') {
+                need(s.open); s.saves.push(s.typed);
+                if (o.refuse !== s.typed) { s.account = s.typed; s.shown = s.typed; s.said = true; }
+            }
+        },
+        fill: async (v: string) => { need(s.open); s.typed = Number(v); s.filled += 1; },
+        waitFor: async ({ state }: { state: string }) => {
+            if (id === 'goals-save-success') { await Promise.resolve(); await Promise.resolve(); need(s.said); return; }
+            if (state === 'hidden' && s.said) s.open = false;   // the dialog closes itself after a save
+            need(state === 'hidden' ? !s.open : s.open);
+        },
+    });
+    const page = {
+        getByTestId: at, keyboard: { press: async () => { s.open = false; } }, waitForTimeout: async () => undefined,
+        evaluate: async (fn: { name?: string; toString(): string }) => {
+            const src = fn.toString();
+            if (src.includes('user_goals')) return s.saves.length > 0 && lag-- > 0 ? null : s.account;
+            if (src.includes('weekly-sessions-value') && o.barThrows) throw new Error('page gone');
+            if (src.includes('weekly-sessions-value')) return { value: `4 / ${s.shown}`, width: `${Math.min(100, 400 / s.shown)}%`, tick: false, tickExplained: false, fillColor: 'rgb(1, 2, 3)', renderedFraction: Math.min(1, 4 / s.shown) };
+            const uid = (o.uid ?? (() => OWNER_UID))();
+            return uid === null ? [] : [{ key: 'sb-proj-auth-token', value: JSON.stringify({ access_token: 'x', user: { id: uid } }) }];
+        },
+    };
+    return { page: page as never, s };
+}
+const AT = { origin: 'https://proj.supabase.co', anonKey: 'anon', ownerUid: OWNER_UID };
+
+describe('#49: the run account\'s weekly goal is saved as 4 and put back to 5 (PO Dec 24)', () => {
+    const NOT_PRESSED = { ownerIsRun: false, pressed: false, saidSaved: false, stored: null };
+    it.each([['a fresh account with no goal row', 'none' as const], ['an account whose row says 5', 5]])('%s: saves exactly 4 then 5, reads both back, and sees the full bar in between', async (_n, before) => {
+        const { page, s } = goalPage({ before });
+        const t = await goalRoundTrip(page, AT);
+        expect(s.saves).toEqual([4, 5]);
+        expect(t).toMatchObject({ before, target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 }, bar: { value: '4 / 4', renderedFraction: 1 }, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } });
+        expect(s.account).toBe(5);
+    });
+    it.each([['could not be read', null], ['is another number', 3]])('nothing is opened, typed or saved when the account\'s goal %s', async (_n, before) => {
+        const { page, s } = goalPage({ before });
+        expect(await goalRoundTrip(page, AT)).toEqual({ before, target: null, bar: null, restored: null });
+        expect([s.saves, s.filled]).toEqual([[], 0]);
+    });
+    it('another account signed in: nothing is typed or saved', async () => {
+        const { page, s } = goalPage({ uid: () => OTHER_UID });
+        expect(await goalRoundTrip(page, AT)).toEqual({ before: 'none', target: NOT_PRESSED, bar: null, restored: null });
+        expect([s.saves, s.filled]).toEqual([[], 0]);
+    });
+    it.each([['is another account', OTHER_UID], ['can\'t be read', null]])('the owner %s once 4 is typed: Save is never pressed', async (_n, after) => {
+        const box: { s?: { filled: number } } = {};
+        const { page, s } = goalPage({ uid: () => (box.s!.filled === 0 ? OWNER_UID : after) });
+        box.s = s;
+        expect(await goalRoundTrip(page, AT)).toEqual({ before: 'none', target: NOT_PRESSED, bar: null, restored: null });
+        expect([s.saves, s.filled]).toEqual([[], 1]);
+    });
+    it.each([['is another account', OTHER_UID], ['can\'t be read', null]])('the owner %s once 5 is typed: the restore is never pressed on it', async (_n, after) => {
+        const box: { s?: { filled: number } } = {};
+        const { page, s } = goalPage({ uid: () => (box.s!.filled < 2 ? OWNER_UID : after) });
+        box.s = s;
+        expect((await goalRoundTrip(page, AT)).restored).toEqual(NOT_PRESSED);
+        expect([s.saves, s.filled]).toEqual([[4], 2]);
+    });
+    it('a refused first save still puts 5 back', async () => {
+        const { page, s } = goalPage({ refuse: 4 });
+        const t = await goalRoundTrip(page, AT);
+        expect(t.target).toEqual({ ownerIsRun: true, pressed: true, saidSaved: false, stored: 'none' });
+        expect(s.saves).toEqual([4, 5]);
+    }, 20_000);
+    it('an unreadable bar still puts 5 back', async () => {
+        const { page, s } = goalPage({ barThrows: true });
+        const t = await goalRoundTrip(page, AT);
+        expect(t.bar).toBeNull();
+        expect([s.saves, s.account]).toEqual([[4, 5], 5]);
+    }, 20_000);
+    it('the read-back is tried again for a moment, not for ever', async () => {
+        expect((await goalRoundTrip(goalPage({ late: 2 }).page, AT)).target?.stored).toBe(4);
+        expect((await goalRoundTrip(goalPage({ late: 1e9 }).page, AT)).target?.stored).toBeNull();
     });
 });

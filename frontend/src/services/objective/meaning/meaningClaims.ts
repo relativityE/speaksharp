@@ -214,9 +214,12 @@ const SPAN = '(?:business |working )?(?:hour|day|week|month|quarter|year)s?';
 const DATE = `(?:(?:early |mid-?|late |the end of )?(?:${MONTHS.join('|')})(?: \\d{1,2}(?:st|nd|rd|th)?)?(?: \\d{4})?|(?:mon|tues|wednes|thurs|fri|satur|sun)day|q[1-4]|the end of the (?:week|month|quarter|year))`;
 const TIME_TAIL = new RegExp(`[,\\s]+(?:(?:for|over|within|in|during|by|before|after|until|on)\\s+(?:the next |the first |about |around )?(?:${COUNT}[ -]${SPAN}|${DATE})|(?:this|next) (?:week|month|quarter|year))[.]?$`, 'i');
 
-/** The claim without its closing duration or date, or null when it has none or too little would be left to prove. */
+/** "…from ten days to three days", "…from 10 to 3 days", "…from June to September": two times that belong together. */
+const FROM_TO_TAIL = new RegExp(`[,\\s]+from\\s+(?:${COUNT}(?:[ -]${SPAN})?|${DATE})\\s+to\\s+(?:${COUNT}[ -]${SPAN}|${DATE})[.]?$`, 'i');
+
+/** The claim without its closing duration or date (or both of a "from … to …"), or null when it has none or too little would be left to prove. */
 export function claimWithoutTime(claim: string): string | null {
-    const core = claim.trim().replace(TIME_TAIL, '');
+    const core = claim.trim().replace(TIME_TAIL, '').replace(FROM_TO_TAIL, '');
     return core !== claim.trim() && contentStems(normalizeNumbers(core)).length >= 2 ? core : null;
 }
 
@@ -254,17 +257,28 @@ const satisfies = (own: SaidTime, said: SaidTime): boolean => sameTime(own, said
 const comparable = (own: SaidTime, said: SaidTime, ownText: string): boolean => (isLength(own) && isLength(said)
     ? own.kind === said.kind || !new RegExp(`\\b${own.kind === 'length' ? 'for' : 'in'} `, 'i').test(ownText) : own.kind === said.kind);
 
-/**
- * Does the spoken text give the claim's length or date a DIFFERENT value? True only when it names a time of the same kind and
- * none that satisfies the claim's. A text that names no such time is missing the detail, not contradicting it.
- */
-export function contradictsTime(claim: string, text: string): boolean {
+/** The claim's times that the text leaves unsaid although it names a time of the same kind, and what it names instead. */
+function unsaidTimes(claim: string, text: string): SaidTime[][] {
     const said = timesIn(text);
-    return timesIn(claim).some((own) => {
+    return timesIn(claim).flatMap((own) => {
         const others = said.filter((time) => comparable(own, time, claim));
-        return others.length > 0 && !others.some((time) => satisfies(own, time));
+        return others.length > 0 && !others.some((time) => satisfies(own, time)) ? [others] : [];
     });
 }
+
+/**
+ * Does the spoken text give the claim's length or date a DIFFERENT value? True only when it names a time of the same kind and
+ * none that satisfies the claim's. A text that names no such time is missing the detail, not contradicting it. Nor does the
+ * other half of a claim with two ("from ten days to three days") contradict it: "to three days" is the claim's own time.
+ */
+export function contradictsTime(claim: string, text: string): boolean {
+    const own = timesIn(claim);
+    return unsaidTimes(claim, text).some((others) => others.some((time) => !own.some((mine) => satisfies(mine, time))));
+}
+
+/** The text names one of the claim's times and leaves out another of the same kind, so it says only part of the claim. */
+export const saysOnlySomeTimes = (claim: string, text: string): boolean =>
+    !contradictsTime(claim, text) && unsaidTimes(claim, text).length > 0;
 
 /** Does the spoken text itself give the claim's own length or date? Then a time in the next sentence is about something else. */
 export const sameTimeSaid = (claim: string, text: string): boolean =>

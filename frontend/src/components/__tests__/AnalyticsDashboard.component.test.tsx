@@ -406,6 +406,15 @@ describe('AnalyticsDashboard', () => {
         expect(sessionItems.length).toBeGreaterThan(0);
     });
 
+    // PO 2026-12-24 (#32): the menu itself says which cards each choice shows.
+    it('the focus menu names the four cards of Speak Clearly and of Track Progress', async () => {
+        renderComponent({ sessionHistory: mockSessionHistory });
+        fireEvent.pointerDown(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER), { button: 0, ctrlKey: false });
+        const [speak, track] = await screen.findAllByRole('menuitemradio');
+        for (const card of ['speaking pace', 'pauses per minute', 'fillers per minute', 'session improvement']) expect(speak).toHaveTextContent(card);
+        for (const card of ['total sessions', 'total practice time', 'average session length', 'session improvement']) expect(track).toHaveTextContent(card);
+    });
+
     // PO 2026-12-23: three focus options — Speak Clearly (default), Track Progress, Custom. Each preset shows exactly
     // its measured cards, and none shows the legacy Clear delivery score.
     it.each([

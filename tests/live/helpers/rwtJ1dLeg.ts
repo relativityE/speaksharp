@@ -17,12 +17,12 @@ import { classifyJourneyWrite, digestOf, historyResponseIds, isOwnerHistoryRead,
     loadedReviewSessionId, type MicState, type RecentRowValues, type SavedTakeFacts, type ShownTranscript } from './rwtJ1dJourney';
 import { DELIVERY_KEYS, type DeliveryKey, readSessionRowMarkersInPage } from './rwtDeliveryMarkers';
 import { PR_A_MARKERS } from './rwtPrAReviewChecks';
-import { type CompareObservation, type GoalBarRead, readCompareDialogInPage, readGoalBarInPage, readPracticeSpellingInPage,
+import { type CompareObservation, GOAL_RESTORED, GOAL_TARGET, type GoalBarRead, type GoalDialogRead, type GoalRoundTrip, type GoalSaveRead, type StoredGoal, readCompareDialogInPage, readGoalBarInPage, readPracticeSpellingInPage,
     readRuleMethodInPage, type RuleMethodRead } from './rwtProgressPageChecks';
 import { type AfterRecordingImprovement, expectedSessionImprovement, type ImprovementAdmin, readImprovementScreen,
     SAVED_IMPROVEMENT } from './rwtSessionImprovementShown';
 import { routeOf, SignOutRecorder } from './rwtSignOutRecorder';
-import { type ControlsPage, exerciseProgressControls, readProgressOverviewInPage } from './rwtProgressOverview';
+import { chooseTrackProgress, type ControlsPage, exerciseProgressControls, type ProgressOverviewRead, readProgressOverviewInPage } from './rwtProgressOverview';
 import { fillerMapSaved, readRepeatSavedInPage, REPEAT_SIGNAL_TESTIDS, type RepeatObservation, repeatOriginInPage } from './rwtRepeatOrigin';
 
 export interface J1dLegContext {
@@ -130,6 +130,95 @@ async function goalBar(page: Page, timeoutMs = 10_000): Promise<GoalBarRead | nu
         if (!/^\d+ ?\/ ?\d+$/.test(read?.value ?? '')) await page.waitForTimeout(ms);
     }, timeoutMs);
     return read;
+}
+
+/** #28: press "Set goals", read the dialog's title and number, close it with Escape. Nothing is typed or saved. */
+async function goalDialog(page: Page): Promise<GoalDialogRead | null> {
+    const T = 5_000;
+    const shown: GoalDialogRead = { opened: false, title: null, weekly: null, closed: false };
+    if (!(await page.getByTestId('edit-goals-button').click({ timeout: T }).then(() => true, () => false))) return shown;
+    const dialog = page.getByTestId('edit-goals-dialog');
+    shown.opened = await dialog.waitFor({ state: 'visible', timeout: T }).then(() => true, () => false);
+    if (!shown.opened) return shown;
+    shown.title = (await dialog.getByRole('heading').first().textContent({ timeout: T }).catch(() => null))?.trim() ?? null;
+    shown.weekly = await page.getByTestId('weekly-goal-input').inputValue({ timeout: T }).catch(() => null);
+    await page.keyboard.press('Escape').catch(() => undefined);
+    shown.closed = await dialog.waitFor({ state: 'hidden', timeout: T }).then(() => true, () => false);
+    return shown;
+}
+
+/** Whose goal is saved: the run's own account. */
+interface GoalAccount { origin: string; anonKey: string; ownerUid: string }
+
+/** The account's own goal row, read with the page's own session: its number, `none` when there is no row, null when unread. Bounded. */
+async function storedGoal(page: Page, at: GoalAccount): Promise<StoredGoal> {
+    return page.evaluate(async ({ o, anon, uid, tokenKey }) => {
+        const key = Object.keys(localStorage).find((k) => new RegExp(tokenKey).test(k));
+        try {
+            const bearer = key ? JSON.parse(localStorage.getItem(key) ?? 'null')?.access_token : null;
+            const r = await fetch(`${o}/rest/v1/user_goals?select=weekly_goal&user_id=eq.${encodeURIComponent(uid)}`,
+                { headers: { apikey: anon, authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(5_000) });
+            const rows: unknown = r.ok ? await r.json() : null;
+            if (!Array.isArray(rows) || rows.length > 1) return null;
+            if (rows.length === 0) return 'none' as const;
+            const goal = (rows[0] as { weekly_goal?: unknown }).weekly_goal;
+            return typeof goal === 'number' ? goal : null;
+        } catch { return null; }
+    }, { o: at.origin, anon: at.anonKey, uid: at.ownerUid, tokenKey: AUTH_TOKEN_KEY.source }).catch(() => null);
+}
+
+/**
+ * One goal saved as a person does: open, type, Save Goals, wait for "Goals saved" and for the dialog to close itself. The owner is
+ * read again after typing, directly before Save: another account, or an owner that can't be read, means Save is never pressed.
+ */
+async function saveGoal(page: Page, at: GoalAccount, goal: number): Promise<GoalSaveRead> {
+    const T = 5_000;
+    const isOwner = async () => (await pageUid(page)) === at.ownerUid;
+    const out: GoalSaveRead = { ownerIsRun: await isOwner(), pressed: false, saidSaved: false, stored: null };
+    if (!out.ownerIsRun) return out;
+    const dialog = page.getByTestId('edit-goals-dialog');
+    const close = async () => { if (!(await dialog.waitFor({ state: 'hidden', timeout: T }).then(() => true, () => false))) await page.keyboard.press('Escape').catch(() => undefined); };
+    try {
+        await page.getByTestId('edit-goals-button').click({ timeout: T });
+        await page.getByTestId('weekly-goal-input').fill(String(goal), { timeout: T });
+        out.ownerIsRun = await isOwner();
+        if (out.ownerIsRun) {
+            const said = page.getByTestId('goals-save-success').waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+            // Counted as pressed before the click answers: a click that times out may still have landed.
+            out.pressed = true;
+            await page.getByTestId('save-goals-button').click({ timeout: T });
+            out.saidSaved = await said;
+        }
+    } catch { /* what was reached is reported; the account row below decides */ }
+    await close();
+    if (!out.pressed) return out;
+    const read = async () => { out.stored = await storedGoal(page, at); };
+    await read();
+    await pollUntil(() => out.stored === goal, async (ms) => { await page.waitForTimeout(ms); await read(); }, 3_000, Date.now, 500);
+    return out;
+}
+
+/**
+ * #49 (PO Dec 24): goal 4, the bar as drawn, goal 5 again. Nothing is pressed unless the account's own goal is 5, or it has no goal
+ * row yet (the app's default is 5). Once Save was pressed for 4, putting 5 back always runs, whatever happened in between.
+ */
+export async function goalRoundTrip(page: Page, at: GoalAccount): Promise<GoalRoundTrip> {
+    const trip: GoalRoundTrip = { before: await storedGoal(page, at), target: null, bar: null, restored: null };
+    if (trip.before !== GOAL_RESTORED && trip.before !== 'none') return trip;
+    try {
+        trip.target = await saveGoal(page, at, GOAL_TARGET);
+        // The bar widens over a short transition: read until it is drawn full, bounded.
+        if (trip.target.pressed) await pollUntil(() => (trip.bar?.renderedFraction ?? 0) > 0.99, async (ms) => { trip.bar = await goalBar(page); await page.waitForTimeout(ms); }, 5_000);
+    } finally {
+        if (trip.target?.pressed) trip.restored = await saveGoal(page, at, GOAL_RESTORED);
+    }
+    return trip;
+}
+
+/** The overview once its cards have rendered (bounded; returns at once when they have). */
+async function overviewRead(page: Page, card: string): Promise<ProgressOverviewRead | null> {
+    await page.getByTestId(`stat-card-${card}`).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined);
+    return page.evaluate(readProgressOverviewInPage, undefined).catch(() => null);
 }
 
 /**
@@ -257,7 +346,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         improvementTakeDigest: ctx.improvementTakeId && known.includes(ctx.improvementTakeId) ? digestOf(ctx.improvementTakeId) : null,
         afterRecordingImprovement: ctx.afterRecordingImprovement ?? null, savedImprovement: null, expectedImprovement: null,
         ruleMethod: null, compare: null, goalBar: null, practiceSpelling: null,
-        progressOverview: null, progressControls: null, repeatOrigins: null,
+        progressOverview: null, defaultOverview: null, chosenOverview: null, goalDialog: null, goalRoundTrip: null, progressControls: null, repeatOrigins: null,
     };
     try {
         // Owner and the paired control (before): the signed-in owner reads the exact take.
@@ -272,6 +361,10 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             const read = await readTakeFromPage(page, backendOrigin, anonKey, requestedId);
             recorder.recordOwnerRead('before', read.status === 200 && read.rows === 1);
         }
+        // #19/#24/#26: what an account that never chose a focus sees; then #20, choose Track Progress (this browser's own setting, no
+        // account write), which must still be shown after signing back in.
+        obs.defaultOverview = await overviewRead(page, 'pause_rhythm');
+        if (obs.defaultOverview && await chooseTrackProgress(page as unknown as ControlsPage)) obs.chosenOverview = await overviewRead(page, 'total_sessions');
         await recorder.settled();
 
         // Sign out through the product, with the recorder armed.
@@ -347,7 +440,15 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             obs.listedAfterReturn = listed;
             obs.recentRowValues = values;
             // Elon's UI review Dec 24: what the person reads on this same Progress page (no write, no extra navigation).
-            obs.goalBar = await goalBar(page);
+            const bar = await goalBar(page);
+            obs.goalDialog = await goalDialog(page);
+            // #29: read again after the dialog, so a sync notice that arrived after the count is seen too.
+            const later = await page.evaluate(readGoalBarInPage, undefined).catch(() => null);
+            obs.goalBar = bar && { ...bar, notice: bar.notice || later?.notice };
+            // #49: only from the app's own default of 5, so putting 5 back is a restore.
+            if (anonKey && obs.goalDialog?.weekly === String(GOAL_RESTORED) && obs.goalDialog.closed) {
+                obs.goalRoundTrip = await goalRoundTrip(page, { origin: backendOrigin, anonKey, ownerUid });
+            }
             obs.ruleMethod = await ruleMethodAfterTap(page);
             // Finding 50: after the rule card has rendered (its button is the one "Practise" today), one read of the visible page.
             obs.practiceSpelling = await page.evaluate(readPracticeSpellingInPage, undefined).catch(() => null);
@@ -356,7 +457,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         }
         // Nightly audit Dec 24 (M7, #19): the overview's header, focus and cards as shown, one page read (no wait); then (#21/#22/
         // #41) each control pressed once, bounded, ending on the menu's own "Reset to default". Nothing is written to the account.
-        obs.progressOverview = await page.evaluate(readProgressOverviewInPage, undefined).catch(() => null);
+        obs.progressOverview = await overviewRead(page, 'session_improvement');
         obs.progressControls = obs.progressOverview ? await exerciseProgressControls(page as unknown as ControlsPage).catch(() => null) : null;
         await countAcquisitions();
         const reopened: Record<string, boolean> = {};

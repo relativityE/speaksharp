@@ -725,6 +725,48 @@ describe('the action was said but its time detail was not', () => {
             expect((await one(POINT, [seg(4, said)], believed)).status).not.toBe('missing');
         });
     });
+    describe('a point that names two times ("from ten days to three days")', () => {
+        const FROM_TO = 'Cut onboarding from ten days to three days';
+        // As the real model answers: the whole point only from both times, the bare action from any sentence about it.
+        const believed: Rule[] = [
+            { premise: /(ten days|10 ).*(three days|3 days)/i, entail: 0.95 },
+            { premise: /onboarding/i, hypothesis: /^We will cut onboarding\.$/i, entail: 0.95 },
+        ];
+        const say = (...texts: string[]) => one(FROM_TO, texts.map((text, i) => seg(4 + 2 * i, text)), believed);
+        it.each([
+            ['in one sentence', ['We will cut onboarding from ten days to three days.']],
+            ['with a short form', ['We will cut onboarding from 10 to 3 days.']],
+            ['over two sentences', ['Onboarding takes ten days today.', 'We will cut it to three days.']],
+        ])('is covered when both are said %s', async (_name, texts) => {
+            expect((await say(...texts)).status).toBe('covered');
+        });
+        it.each([
+            ['the new time', 'We will cut onboarding to three days.'],
+            ['the old time', 'We will cut onboarding, which takes ten days.'],
+        ])('CASUALTY: is partial, not missing, when only %s is said', async (_name, text) => {
+            const r = await say(text);
+            expect(r.status).toBe('partial');
+            expect(r.evidence).toEqual({ quote: text, timestampSec: 4 });
+        });
+        it('one time said first does not hide the full statement later', async () => {
+            const r = await say('We will cut onboarding to three days.', 'So, onboarding goes from ten days to three days.');
+            expect(r.status).toBe('covered');
+            expect(r.evidence?.timestampSec).toBe(6);
+        });
+        it.each([
+            ['a wrong new time', 'We will cut onboarding from ten days to five days.'],
+            ['a wrong old time', 'We will cut onboarding from eight days to three days.'],
+            ['only a wrong time', 'We will cut onboarding to five days.'],
+        ])('CONTROL: %s earns nothing', async (_name, text) => {
+            expect((await say(text)).status).toBe('missing');
+        });
+        it('CONTROL: one correct time earns nothing when the model does not accept the sentence', async () => {
+            expect((await one(FROM_TO, [seg(4, 'Lunch is in three days.')], [{ premise: /onboarding/i, entail: 0.95 }])).status).toBe('missing');
+        });
+        it('CONTROL: one correct time earns nothing from someone else\'s mouth', async () => {
+            expect((await say('Competitors cut onboarding to three days.')).status).toBe('missing');
+        });
+    });
     describe('a time of another kind ("in June" for "two weeks") neither proves nor contradicts the claim', () => {
         const said = 'We will pilot the board with one team in June.';
         const whole = (entail: number): Rule => ({ premise: /pilot/i, hypothesis: /for two weeks/i, entail });

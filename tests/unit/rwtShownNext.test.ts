@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    AI_ACTION_LABEL, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocusWell, expectedLiveFocusWell,
+    AI_ACTION_LABEL, NEXT_ACTION_HEADING, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocusWell, expectedLiveFocusWell,
     expectedOpenMicNext, nextStepShownFor,
     renderedCoachingOf, shownNextAgrees, type ShownActionRaw, type ShownNext,
 } from '../live/helpers/rwtShownNext';
@@ -49,6 +49,9 @@ describe('classifyShownNext', () => {
         ['an AI title with no label', { actions: [raw({ source: 'ai' })] }],
         ['a rule title labelled as AI', { actions: [raw({ label: AI_ACTION_LABEL })] }],
         ['no source', { actions: [raw({ source: null })] }],
+        ['another heading (#43)', { actions: [raw({ heading: 'Try this next' })] }],
+        ['no heading (#43)', { actions: [raw({ heading: '' })] }],
+        ['the heading twice (#43)', { actions: [raw({ heading: 'What to improve\nWhat to improve' })] }],
     ])('control: %s → conflict', (_label, over) => expect(classifyShownNext(page(over))).toEqual({ kind: 'conflict' }));
 });
 
@@ -149,10 +152,10 @@ describe('collectShownNextInPage (visible nodes only)', () => {
         return document.getElementById('root')!;
     };
     const block = (inner = '') => `<div data-testid="review-next-action" data-next-action-session="${ID}" data-next-action-kind="pace" data-next-action-source="app">
-        <p data-testid="review-next-action-title">${TITLE}</p><p data-testid="review-next-action-measure">${MEASURE}</p>${inner}</div>`;
+        <h4>WHAT TO IMPROVE</h4><p data-testid="review-next-action-title">${TITLE}</p><p data-testid="review-next-action-measure">${MEASURE}</p>${inner}</div>`;
     it('reads the action whole, the AI step and the sentence', () => {
         expect(collectShownNextInPage(mount(`${block()}<p data-testid="review-try-next">Pause.</p><p data-testid="review-no-measured-step">x</p>`)))
-            .toEqual({ aiSteps: ['Pause.'], actions: [raw()], noStep: ['x'] });
+            .toEqual({ aiSteps: ['Pause.'], actions: [raw({ heading: 'WHAT TO IMPROVE' })], noStep: ['x'] });
     });
     it('a hidden AI step is not shown; a second title inside the action is', () => {
         expect(classifyShownNext(collectShownNextInPage(mount(`${block()}<p data-testid="review-try-next">Pause.</p>`, ['review-try-next'])))).toEqual(shown());
@@ -164,6 +167,7 @@ describe('collectShownNextInPage (visible nodes only)', () => {
 it('the sentence and the label are the component\'s own', () => {
     const src = readFileSync(path.join(__dirname, '../../frontend/src/components/review/PracticeLoopReviewPair.tsx'), 'utf8');
     expect(src).toContain(`NO_MEASURED_STEP_COPY = '${NO_MEASURED_STEP_TEXT}'`);
+    expect(src).toContain(`>${NEXT_ACTION_HEADING}</h4>`);
     expect(NO_MEASURED_STEP).toBe(NO_MEASURED_STEP_TEXT);
     expect(src).toContain(`data-testid="review-next-action-source">${AI_ACTION_LABEL}<`);
 });

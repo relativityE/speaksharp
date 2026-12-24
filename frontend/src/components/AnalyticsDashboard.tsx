@@ -939,6 +939,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         <DropdownMenuRadioItem key={group.id} value={group.id} className="items-start">
                             <span className="flex flex-col gap-0.5">
                                 <span className="font-semibold">{group.label}</span>
+                                {/* PO 2026-12-24 (#32): each choice names the cards it shows, then its trends. */}
+                                <span className="text-xs leading-snug text-muted-foreground">{group.purpose}</span>
                                 <span className="text-xs leading-snug text-muted-foreground">{group.outcome}</span>
                             </span>
                         </DropdownMenuRadioItem>

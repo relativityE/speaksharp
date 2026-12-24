@@ -35,10 +35,10 @@ const recorderPass = (): SignOutObservation => ({
 /** Nightly audit Dec 23: newest-only retention — take D (newest) keeps its transcript; A-C are expired. */
 const NEWEST_TEXT_DIGEST = digestOf('Good morning. Today I want to explain a change.');
 const PAUSED = { silencePercentage: 10, transitionPauses: 3, extendedPauses: 1, longestPause: 1.2 };
-const expired = (wpm: number, duration: number, filler_counts: unknown): SavedTakeFacts => savedTakeFactsOf({ transcript_state: 'expired', wpm, duration, filler_counts, pause_metrics: PAUSED });
+const expired = (wpm: number, duration: number, filler_counts: unknown): SavedTakeFacts => savedTakeFactsOf({ transcript_state: 'expired', wpm, duration, total_words: Math.round(wpm * duration / 60), filler_counts, pause_metrics: PAUSED });
 const SAVED: Record<string, SavedTakeFacts> = {
     [TAKE_A]: expired(169.4, 50, { um: 4, you_know: 3 }), [TAKE_B]: expired(212, 42, { ah: 7 }), [TAKE_C]: expired(141.2, 51, { um: 1, you_know: 1 }),
-    [TAKE_D]: { ...savedTakeFactsOf({ transcript_state: 'available', transcript: 'x', wpm: 138, duration: 7, filler_counts: {}, pause_metrics: null }), transcriptDigest: NEWEST_TEXT_DIGEST },
+    [TAKE_D]: { ...savedTakeFactsOf({ transcript_state: 'available', transcript: 'x', wpm: 138, duration: 7, total_words: 16, filler_counts: {}, pause_metrics: null }), transcriptDigest: NEWEST_TEXT_DIGEST },
 };
 // M7: each take's saved product and time (A oldest … D newest), as readSavedTakeFacts now selects them.
 [TAKE_A, TAKE_B, TAKE_C, TAKE_D].forEach((t, i) => { SAVED[t] = { ...SAVED[t], product: 'open_mic', createdAt: `2026-12-24T09:0${i}:00Z` }; });
@@ -65,6 +65,13 @@ const REPEAT_V5: RepeatOriginRead = { ...REPEAT_FIXED, clarityBlock: true, targe
 const MEASURED_ALL = { pace: true, pauses: true, fillers: true };
 const NOT_A_REPEAT: RepeatObservation = { read: { sections: 0, text: null, clarityBlock: false, tip: null, target: null, values: null, pauses: null, pace: null, fillers: null }, saved: 'none', measured: MEASURED_ALL };
 
+const TRACK = { focusText: 'Focus: Track Progress', focusSelected: 'track_progress', statCards: ['total_sessions', 'total_practice_time', 'avg_session_length', 'session_improvement'] };
+const plainMean = (k: DeliveryKey) => { const v = Object.values(SAVED).flatMap((f) => { const m = f.signals[k]; return m.state === 'measured' ? [m.value] : []; }); return v.reduce((a, b) => a + b, 0) / v.length; };
+/** As the page adds them up: 425 words over 150 s; 12 pauses and 16 counted fillers over the 143 s of the three takes that measured them. */
+const POOLED = { speaking_pace: '170 wpm', pause_rhythm: '5.0/min', filler_words_per_min: '6.7/min' };
+const DEFAULT_VIEW = { headerLine: null, latest: null, focusText: 'Focus: Speak Clearly', focusSelected: 'speak_clearly',
+    statCards: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'],
+    cardValues: POOLED };
 /** A complete, passing J1.d observation. Each failing control below changes exactly one fact. */
 const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     knownTakeDigests: [TAKE_A, TAKE_B, TAKE_C, TAKE_D], knownTakesHold: null,
@@ -100,12 +107,15 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
         ...Object.fromEntries(DELIVERY_KEYS.map((k) => [`${k}-2`, rowOf(SAVED[TAKE_C]).markers[k]?.value ?? 'Not measured'])),
     } as never } },
     goalBar: { value: '4 / 5', width: '80%', tick: false, tickExplained: false },
+    goalDialog: { opened: true, title: 'Set your goals', weekly: '5', closed: true },
+    goalRoundTrip: { before: 'none', target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 }, bar: { value: '4 / 4', width: '100%', tick: false, tickExplained: false, fillColor: 'rgb(22, 163, 74)', renderedFraction: 1 }, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } },
     practiceSpelling: { practiseShown: 0, buttonText: 'Practice fillers' },
     // Nightly audit Dec 24: today's overview after the return, and a press sequence where every control did what it names.
-    progressOverview: { headerLine: "You've done 4 sessions since 24 Dec.", latest: 'Latest: Open Mic, 24 Dec · Working on Speak Clearly',
-        focusText: 'Focus: Speak Clearly', focusSelected: 'speak_clearly', statCards: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'] },
-    progressControls: { focusMenu: { options: ['Speak ClearlyTrends: pace, pauses and fillers over your sessions.', 'Track ProgressTrends: weekly activity, pace and fillers over your sessions.', 'CustomAdvanced: choose specific metrics when you already know what to inspect.'],
-        checked: ['Speak ClearlyTrends: pace, pauses and fillers over your sessions.'] }, customSelected: 'custom',
+    progressOverview: { headerLine: "You've done 4 sessions since 24 Dec.", latest: 'Latest: Open Mic, 24 Dec · Working on Track Progress', ...TRACK },
+    // Before sign-out: the default an account that never chose sees, then Track Progress chosen; the return above still shows it.
+    defaultOverview: DEFAULT_VIEW, chosenOverview: { headerLine: null, latest: null, ...TRACK },
+    progressControls: { focusMenu: { options: ['Speak ClearlyShows your speaking pace, pauses per minute, fillers per minute and session improvement.Trends: pace, pauses and fillers over your sessions.', 'Track ProgressShows how much you practice: total sessions, total practice time, average session length and session improvement.Trends: weekly activity, pace and fillers over your sessions.', 'CustomAdvanced: choose specific metrics when you already know what to inspect.'],
+        checked: ['Track ProgressShows how much you practice: total sessions, total practice time, average session length and session improvement.'] }, customSelected: 'custom', customText: 'Focus: Custom',
         statPicker: { label: 'Display Stats (4/4)Speaking Pace', items: 9 }, analysisPicker: { label: 'Display Analysis (3/4)Pace trend', items: 6 },
         resetSelected: 'speak_clearly', resetCards: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'], stoppedAt: null },
     // M6 on the ruled fix: C's repeat block (RepeatOriginSection.tsx ids) with the saved target and tip and no clarity; A, B, D are not repeats.
@@ -259,7 +269,7 @@ describe('history-preserved: values shown after the return = saved before sign-o
         expect(header("You've done 3 sessions since 24 Dec.")).toBe('FAIL');
         expect(header("You've done 5 sessions since 24 Dec.")).toBe('FAIL');
         // The newest take's product, read from the saved rows (D is newest): a Focus Points label FAILs.
-        expect(j1dVerdicts(good({ progressOverview: { ...good().progressOverview!, latest: 'Latest: Focus Points, 24 Dec · Working on Speak Clearly' } }))['progress-header-counts-saved-takes'].status).toBe('FAIL');
+        expect(j1dVerdicts(good({ progressOverview: { ...good().progressOverview!, latest: 'Latest: Focus Points, 24 Dec · Working on Track Progress' } }))['progress-header-counts-saved-takes'].status).toBe('FAIL');
         expect(newestSavedProduct(good())).toBe('open_mic');
         expect(newestSavedProduct(good({ savedTakes: { ...SAVED, [TAKE_D]: { ...SAVED[TAKE_D], product: 'focus_points' } } }))).toBe('focus_points');
         expect(newestSavedProduct(good({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], createdAt: null } } }))).toBeNull();
@@ -269,8 +279,26 @@ describe('history-preserved: values shown after the return = saved before sign-o
         expect(j1dVerdicts(good({ progressOverview: null }))['progress-default-focus'].status).toBe('HOLD');
         expect(j1dVerdicts(good({ progressControls: null }))['progress-controls-open'].status).toBe('HOLD');
         expect(j1dVerdicts(good({ progressControls: { ...good().progressControls!, stoppedAt: 'stat_cards' } }))['progress-controls-open'].status).toBe('FAIL');
-        // #19: the return shows another focus than the default the account never changed.
-        expect(j1dVerdicts(good({ progressOverview: { ...good().progressOverview!, focusSelected: 'track_progress', focusText: 'Focus: Track Progress' } }))['progress-default-focus'].status).toBe('FAIL');
+        // #19: an account that never chose sees another focus. #20: the chosen focus is not the one shown after the return.
+        const focus = (over: Partial<J1dObservations>) => j1dVerdicts(good(over))['progress-default-focus'].status;
+        expect(focus({ defaultOverview: { ...DEFAULT_VIEW, ...TRACK } })).toBe('FAIL');
+        expect(focus({ progressOverview: { ...good().progressOverview!, focusText: 'Focus: Speak Clearly', focusSelected: 'speak_clearly', statCards: DEFAULT_VIEW.statCards } })).toBe('FAIL');
+        expect([focus({ defaultOverview: null }), focus({ chosenOverview: null })]).toEqual(['HOLD', 'HOLD']);
+        // #24/#26: a pauses card left empty although three takes measured pauses.
+        expect(focus({ defaultOverview: { ...DEFAULT_VIEW, cardValues: { ...DEFAULT_VIEW.cardValues, pause_rhythm: '—' } } })).toBe('FAIL');
+        // The takes' plain average is inside their range and still wrong: the page adds counts over time.
+        expect(focus({ defaultOverview: { ...DEFAULT_VIEW, cardValues: { ...POOLED, filler_words_per_min: `${plainMean('fillers').toFixed(1)}/min` } } })).toBe('FAIL');
+        // A take whose word count was not read, or a fifth take outside the cards' window of four, establishes no exact number.
+        expect(focus({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], measured: { ...SAVED[TAKE_B].measured!, pace: null } } } })).toBe('HOLD');
+        expect(focus({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], measured: undefined } } })).toBe('HOLD');
+        // #28/#29 on the goal row.
+        const goal = (over: Partial<J1dObservations>) => j1dVerdicts(good(over))['progress-goal-bar-fills-to-goal'].status;
+        expect(goal({ goalBar: { ...good().goalBar!, notice: true } })).toBe('FAIL');
+        expect(goal({ goalDialog: { opened: false, title: null, weekly: null, closed: false } })).toBe('FAIL');
+        expect(goal({ goalDialog: null })).toBe('HOLD');
+        // #49: the saved goal of 4 and its restore are part of the same row.
+        expect(goal({ goalRoundTrip: null })).toBe('HOLD');
+        expect(goal({ goalRoundTrip: { ...good().goalRoundTrip!, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 } } })).toBe('FAIL');
     });
     it('only the two Recent rows are compared (older takes are not rows)', () => {
         const rows = { ...good().recentRowValues, [TAKE_A]: { ...rowWith(TAKE_A, 'pace', shows('1')), duration: '0:01' } };

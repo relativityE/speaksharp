@@ -62,7 +62,10 @@ export function finalRailByEngineVerdict(o: { rows: readonly (RailRowObservation
             }
             if (r.kind === 'covered') { if (!r.green || !/Detected/.test(r.text)) return { status: 'FAIL', reason: 'covered_wrong' }; continue; }
             if (r.kind === 'partial') { if (!r.yellow || !/Partly detected/.test(r.text)) return { status: 'FAIL', reason: 'partial_wrong' }; continue; }
-            if (r.kind === 'missed') { if (!r.red || !/Not detected/.test(r.text)) return { status: 'FAIL', reason: 'missed_wrong' }; continue; }
+            if (r.kind === 'missed') { if (!r.red || !/Not detected/.test(r.text)) return { status: 'FAIL', reason: 'missed_wrong' };
+                // #48: said once per point.
+                if ((r.text.match(/Not detected/g) ?? []).length !== 1) return { status: 'FAIL', reason: 'missed_said_twice' };
+                continue; }
             return { status: 'FAIL', reason: 'final_row_unexpected' }; // a final row may not stay pending
         }
         // The product shows the meaning note and the full key only when at least one point is verified.
