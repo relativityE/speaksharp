@@ -8,7 +8,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
 import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
-  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION } from './exactMigrationGate.mjs';
+  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -623,6 +623,10 @@ const OBSERVER_SUCCESSORS = [
   }],
   // #29 changes only column ACLs on user_goals, outside the T2 inventory; its exact postflight proves those ACLs.
   [GOAL_SYNC_MIGRATION, {}],
+  // PGlite replay reproduced the exact predecessor fingerprint, then this new catalog fingerprint.
+  [TRIAL_RETRY_SAVE_MIGRATION, {
+    'function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)': '61120816813a280038f8d5e0663e9841',
+  }],
 ];
 
 export function t2ReleaseContract(root, installed, options = {}) {
@@ -663,11 +667,18 @@ export function t2ReleaseContract(root, installed, options = {}) {
   // ledger is still compared in the snapshot, and the goal source pin is still checked below.
   const goalBeforeAdmission = observedSuccessors.at(-1) === GOAL_SYNC_MIGRATION.version
     && !observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version);
-  const admittedSuccessors = goalBeforeAdmission
-    ? OBSERVER_SUCCESSORS.filter(([migration]) => migration !== DELETION_ADMISSION_MIGRATION)
-    : OBSERVER_SUCCESSORS;
+  const retryInstalled = observedSuccessors.at(-1) === TRIAL_RETRY_SAVE_MIGRATION.version;
+  // Only the three independent later rows are optional when the exact retry migration is installed.
+  // The refused-save pair and every earlier required successor still have to be present in order.
+  const optionalRetry = new Set([NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION]);
+  const admittedSuccessors = retryInstalled
+    ? OBSERVER_SUCCESSORS.filter(([migration]) => !optionalRetry.has(migration) || observedSuccessors.includes(migration.version))
+    : goalBeforeAdmission
+      ? OBSERVER_SUCCESSORS.filter(([migration]) => migration !== DELETION_ADMISSION_MIGRATION)
+      : OBSERVER_SUCCESSORS;
   if (canaryReadinessObserver && (observerIndex === 0
     || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
+    || (retryInstalled && observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version) && !observedSuccessors.includes(NEVER_BILLED_DELETION_MIGRATION.version))
     || observedSuccessors.some((version, index) => admittedSuccessors[index]?.[0].version !== version))) {
     throw new Error(observerMessage);
   }
@@ -961,6 +972,14 @@ export function t2ReleaseContract(root, installed, options = {}) {
       .filter(fn => fn.signature === saveSignature);
     if (refusedSave.length !== 1 || !c1.functions.some(fn => fn.signature === saveSignature)) throw new Error(refusedMessage);
     c1.functions = c1.functions.map(fn => fn.signature === saveSignature ? { signature: fn.signature, expected: refusedSave[0] } : fn);
+  }
+  if (retryInstalled) {
+    const signature = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
+    const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', TRIAL_RETRY_SAVE_MIGRATION.file), 'utf8'));
+    if (defined.length !== 1 || defined[0].signature !== signature || !c1.functions.some(fn => fn.signature === signature)) {
+      throw new Error('T2 retry-save successor source mismatch');
+    }
+    c1.functions = c1.functions.map(fn => fn.signature === signature ? { signature, expected: defined[0] } : fn);
   }
   // Never-billed deletion replaces two C1 functions (the claim and the status read, after qualification and replay retention):
   // once it is installed, the source checker expects those exact definitions. It defines no other C1 function, and the

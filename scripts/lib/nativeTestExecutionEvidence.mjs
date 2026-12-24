@@ -19,6 +19,11 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
+  // #2079: the exact catalog pre/postflight and candidate executed in the disposable T2 chain.
+  Object.freeze({consumer:'tests/unit/t2MigrationPostflightNeverBilledRelease.test.js',
+    files:Object.freeze(['scripts/trial-retry-save-db-preflight.sql',
+      'backend/supabase/migrations/20261224154000_trial_retry_save_same_admission_2079.sql',
+      'scripts/trial-retry-save-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',

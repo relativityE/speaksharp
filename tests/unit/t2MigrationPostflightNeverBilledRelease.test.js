@@ -4,8 +4,9 @@
 // nothing replayed the release snapshot over this migration, and the C1 source checker kept two superseded bodies after the apply.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { C1_VERSIONS, functionDefinitions } from '../../scripts/lib/c1MigrationPostflight.mjs';
 import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
@@ -14,7 +15,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   COACHING_READINESS_MIGRATION, DELETION_ADMISSION_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, FOCUS_PARTIAL_MIGRATION,
   GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
-  STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -47,6 +48,16 @@ it('C1 expects the reviewed never-billed bodies for exactly the two C1 functions
 describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
   const pg = new PGlite();
   const ledger = [...BEFORE];
+  const consumed = [];
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const executeRetrySql = async file => {
+    const bytes = readFileSync(file);
+    const beforeSha256 = sha(bytes);
+    await pg.exec(bytes.toString('utf8'));
+    const afterSha256 = sha(readFileSync(file));
+    if (beforeSha256 !== afterSha256) throw new Error('Retry Save SQL changed during execution');
+    consumed.push({ file, sha256: beforeSha256, beforeSha256, afterSha256 });
+  };
   const snapshot = async exact => (await pg.exec(t2ReleaseSnapshotQuery(exact))).filter(result => result.rows?.length)
     .map(result => String(Object.values(result.rows[0])[0]));
   const verify = async () => { const exact = contract(ledger); return assertT2ReleaseSnapshot(exact, await snapshot(exact)); };
@@ -69,7 +80,13 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
       }
     }
   }, 240_000);
-  afterAll(async () => { await pg.close(); });
+  afterAll(async () => {
+    await pg.close();
+    const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
+    if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1,
+      phaseId: binding.phaseId, bindingSha256: sha(JSON.stringify(binding)),
+      consumer: 'tests/unit/t2MigrationPostflightNeverBilledRelease.test.js', consumed }));
+  });
 
   it('passes before and after never-billed deletion, and still refuses a drifted body, grant or missing ledger row', async () => {
     expect((await verify()).passed).toBe(true);
@@ -102,6 +119,28 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     }
     // The separately approved weekly-goal grant is next on this ledger: the following Edge release must still pass on it.
     await apply(GOAL_SYNC_MIGRATION);
+    expect((await verify()).passed).toBe(true);
+
+    // #2079 installs only the changed save routine; newer independent schemas are not required.
+    const retry = TRIAL_RETRY_SAVE_MIGRATION;
+    const saveSignature = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
+    expect(contract([...BEFORE, retry.version]).c1.functions.find(fn => fn.signature === saveSignature).expected)
+      .toEqual(functionDefinitions(source(retry.file))[0]);
+    expect(() => contract([...BEFORE.filter(v => v !== REFUSED_SAVE_MIGRATION.version), retry.version])).toThrow();
+    const postflight = readFileSync('scripts/trial-retry-save-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/trial-retry-save-db-preflight.sql');
+    await expect(pg.exec(postflight)).rejects.toThrow('TRIAL_RETRY_SAVE_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, retry.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [retry.version]);
+    ledger.push(retry.version);
+    await executeRetrySql('scripts/trial-retry-save-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    const installedSave = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${saveSignature}')) AS body`)).rows[0].body;
+    await pg.exec(installedSave.replace(/BEGIN/, 'BEGIN /* drift */'));
+    await expect(pg.exec(postflight)).rejects.toThrow('TRIAL_RETRY_SAVE_CATALOG_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await pg.exec(installedSave);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

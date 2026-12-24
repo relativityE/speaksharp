@@ -315,6 +315,129 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
     const saveWithoutLease = (uid: string) => one(uid, 'SELECT public.create_session_and_update_usage(p_session_data => $1::jsonb, '
         + "p_engine_type => 'private', p_idempotency_key => $2::uuid) AS r",
     [JSON.stringify({ save_only: true, duration: 42, total_words: 1, product: 'open_mic' }), randomUUID()]);
+    /** #2079: the new client's durable save identity is the admitted lease UUID, frozen on this take. */
+    const retryMissingRow = (uid: string, lease: string, key = lease) => one(uid,
+        "SELECT public.create_session_and_update_usage($1::jsonb,'private',$2::uuid) AS r",
+        [JSON.stringify({ title: 'synthetic #2079 retry', save_only: true, duration: 42, total_words: 0, product: 'open_mic', lease_id: lease }), key]);
+    const billedSeconds = async (uid: string) => Number((await db.query<{ n: number }>(
+        'SELECT coalesce(sum(incremental_seconds),0)::int AS n FROM public.usage_checkpoints WHERE user_id=$1', [uid])).rows[0].n);
+
+    it.each([false, true])('#2079: missing-row Retry Save after trial expiry, lease released=%s, saves the admitted take exactly once', async (released) => {
+        const { uid, lease } = await admittedLease(`save-only-released-${released}`);
+        expect(await sessions(uid)).toBe(0);
+        await expire(uid);
+        const releasedResult = released ? await refusal(uid, 'SELECT public.release_recording_lease($1) AS r', [lease]) : 'ok';
+        expect(releasedResult).toBe('ok');
+        const saved = await retryMissingRow(uid, lease);
+        expect(saved.error ?? null).toBeNull();
+        expect(saved).toMatchObject({ usage_exceeded: false });
+        const id = (saved.new_session as { id: string }).id;
+        const actual = (await db.query('SELECT lease_id,idempotency_key,recording_fenced_at,recording_fenced_reason FROM public.sessions WHERE id=$1', [id])).rows[0];
+        expect(actual).toMatchObject({ lease_id: lease, idempotency_key: lease, recording_fenced_reason: 'save_only' });
+        expect(actual.recording_fenced_at).not.toBeNull();
+        expect(await sessions(uid)).toBe(1);
+        expect(await billedSeconds(uid)).toBe(42);
+        expect(await refusal(uid, 'SELECT public.heartbeat_session($1::uuid,$2) AS r', [id, 43])).toMatch(/lease_revoked|recording_fenced/);
+        expect(await retryMissingRow(uid, lease)).toMatchObject({ new_session: { id }, is_duplicate: true });
+        expect(await complete(uid, id)).toMatchObject({success: true, final_status: 'completed'});
+        expect(await complete(uid, id)).toMatchObject({success: true, idempotent: true});
+        expect(await row(id)).toMatchObject({status: 'completed', duration: 42, lease_id: lease});
+        expect(await retryMissingRow(uid, lease)).toMatchObject({ new_session: { id }, is_duplicate: true });
+        expect(await sessions(uid)).toBe(1);
+        expect(await billedSeconds(uid)).toBe(42);
+        expect(await usage(uid)).toMatchObject({can_start: false, error: 'trial_expired'});
+        expect(await refusal(uid, 'SELECT public.consume_ai_suggestion_quota(3) AS r')).toMatch(/payment_required/);
+        expect(await retryMissingRow(uid, lease, randomUUID())).toMatchObject({new_session: null});
+        expect(await sessions(uid)).toBe(1);
+        expect(await billedSeconds(uid)).toBe(42);
+    });
+
+    it('#2079: forged, foreign, mismatched-key, expired or abandoned leases confer no save-only access', async () => {
+        const { uid, lease } = await admittedLease('save-only-negative');
+        const other = await admittedLease('save-only-other');
+        await expire(uid);
+        const before = await obligations(uid);
+        for (const [candidate, key] of [[randomUUID(), randomUUID()], [other.lease, other.lease], [lease, randomUUID()]]) {
+            expect(await retryMissingRow(uid, candidate, key)).toMatchObject({new_session: null});
+            expect(await sessions(uid)).toBe(0);
+            expect(await billedSeconds(uid)).toBe(0);
+            expect(await obligations(uid)).toEqual(before);
+        }
+        const expired = await account('save-only-after-expiry');
+        await expire(expired);
+        const fresh = randomUUID();
+        expect(await acquire(expired, fresh)).toMatchObject({acquired: true});
+        expect(await retryMissingRow(expired, fresh)).toMatchObject({new_session: null});
+        expect(await sessions(expired)).toBe(0);
+        const abandoned = await admittedLease('save-only-abandoned');
+        expect(await one(abandoned.uid, 'SELECT public.abandon_recording_start_v1($1::uuid) AS r',[abandoned.lease])).toMatchObject({abandoned: true});
+        await expire(abandoned.uid);
+        expect(await retryMissingRow(abandoned.uid, abandoned.lease)).toMatchObject({new_session: null});
+        expect(await sessions(abandoned.uid)).toBe(0);
+    });
+
+    const openObligations = async (uid: string) => (await db.query<{ lease_id: string; phase: string }>(
+        "SELECT lease_id, phase FROM public.account_save_obligations WHERE user_id=$1 AND phase<>'completed'", [uid])).rows;
+
+    it('#2079 A: Retry Save during live trial settles the original save obligation', async () => {
+        const { uid, lease } = await admittedLease('probe-live');
+        const saved = await retryMissingRow(uid, lease);
+        expect(saved.error ?? null).toBeNull();
+        expect(await complete(uid, (saved.new_session as { id: string }).id)).toMatchObject({ success: true });
+        await refusal(uid, 'SELECT public.release_recording_lease($1) AS r', [lease]);
+        expect(await openObligations(uid)).toEqual([]);
+    });
+    it('#2079 A control: ordinary late create settles the original save obligation', async () => {
+        const { uid, lease } = await admittedLease('probe-live-control');
+        const saved = await create(uid, lease, 42);
+        expect(await complete(uid, (saved.new_session as { id: string }).id)).toMatchObject({ success: true });
+        expect(await openObligations(uid)).toEqual([]);
+    });
+    it('#2079 B: retry creates in trial, completion succeeds after expiry', async () => {
+        const { uid, lease } = await admittedLease('probe-between');
+        const saved = await retryMissingRow(uid, lease);
+        expect(saved.error ?? null).toBeNull();
+        await expire(uid);
+        expect(await complete(uid, (saved.new_session as { id: string }).id)).toMatchObject({ success: true });
+        expect(await openObligations(uid)).toEqual([]);
+        expect(await sessions(uid)).toBe(1);
+        expect(await billedSeconds(uid)).toBe(42);
+    });
+    it('#2079 C: stale lease displaced; ordinary Stop refused, same-take retry accepted', async () => {
+        const { uid, lease } = await admittedLease('probe-displaced');
+        await db.query("UPDATE public.active_recording_lease SET heartbeat_at=now()-interval '1 minute' WHERE user_id=$1", [uid]);
+        expect(await one(uid, "SELECT public.acquire_recording_lease($1::uuid,'other',false) AS r", [randomUUID()])).toMatchObject({ acquired: true });
+        expect((await create(uid, lease, 42)).error).toBe('lease_not_held');
+        const saved = await retryMissingRow(uid, lease);
+        expect(saved.error ?? null).toBeNull();
+        expect(await complete(uid, (saved.new_session as { id: string }).id)).toMatchObject({ success: true });
+        const open = await openObligations(uid);
+        expect(open.map(o => o.lease_id)).not.toContain(lease);
+    });
+
+    it('#2079: the new exact lease/key shape cannot fall back to an unrelated save while access is live', async () => {
+        const first = await admittedLease('live-owner');
+        const foreignUid = await account('live-foreign');
+        for (const candidate of [first.lease, randomUUID()]) {
+            expect(await retryMissingRow(foreignUid, candidate)).toMatchObject({ new_session: null });
+        }
+        expect(await sessions(foreignUid)).toBe(0);
+        expect(await billedSeconds(foreignUid)).toBe(0);
+        expect(await sessions(first.uid)).toBe(0);
+        expect(await openObligations(first.uid)).toMatchObject([{ lease_id: first.lease, phase: 'admitted' }]);
+    });
+
+    it('#2079: a lapsed paid account cannot use the missing-row exception', async () => {
+        const uid = await account('save-only-paid-lapse');
+        await db.query(`UPDATE public.user_profiles SET trial_expires_at=now()-interval '40 days', subscription_status='pro', stripe_subscription_id='sub_synthetic_j1e_'||id::text WHERE id=$1`, [uid]);
+        const lease = randomUUID();
+        expect(await acquire(uid, lease)).toMatchObject({acquired: true});
+        await db.query("UPDATE public.user_profiles SET subscription_status='free', stripe_subscription_id=NULL WHERE id=$1", [uid]);
+        expect(await retryMissingRow(uid,lease)).toMatchObject({new_session: null});
+        expect(await sessions(uid)).toBe(0);
+        expect(await billedSeconds(uid)).toBe(0);
+    });
+
     /** Runs `work` as the service, then rolls everything it did back. */
     const undone = async <T>(work: () => Promise<T>): Promise<T> => {
         await db.query("SELECT set_config('request.jwt.claim.sub','',false), set_config('request.jwt.claim.role','service_role',false), set_config('request.jwt.claim.session_id','',false), set_config('request.headers','{}',false)");

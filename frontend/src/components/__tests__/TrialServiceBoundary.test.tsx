@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
     payments: false,
     refetch: vi.fn(),
     mounted: vi.fn(),
+    retryExpired: vi.fn(),
     user: { id: 'owner' } as { id: string } | null,
     e2e: false,
     attemptId: null as string | null,
@@ -20,6 +21,7 @@ const state = vi.hoisted(() => ({
         completedSessionId: null as string | null,
     },
 }));
+vi.mock('@/services/SpeechRuntimeController', () => ({ speechRuntimeController: { retryExpiredTrialInitialSave: state.retryExpired } }));
 vi.mock('@/hooks/useUsageLimit', () => ({ useUsageLimit: () => state.query }));
 vi.mock('@/config/appRuntimeConfig', () => ({ arePaymentsEnabled: () => state.payments }));
 vi.mock('@/contexts/AuthProvider', () => ({ useAuthProvider: () => ({ user: state.user }) }));
@@ -45,6 +47,7 @@ const permit = { can_start: true, trial_active: false, trial_seconds_remaining: 
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     state.mounted.mockReset();
+    state.retryExpired.mockReset().mockResolvedValue(false);
     state.refetch.mockReset().mockResolvedValue({});
     state.payments = false;
     state.user = { id: 'owner' };
@@ -174,6 +177,63 @@ describe('trial service payment wall', () => {
         expect(screen.getByTestId('trial-take-not-saved')).toHaveTextContent(
             'The recording in progress when your free trial ended was not saved.',
         );
+    });
+
+    it('#2079: the expired wall retries only the admitted unfinished initial save, without reopening the service', async () => {
+        state.query.data = { ...permit, trial_active: true, trial_seconds_remaining: 60 };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING', engineSelectionLocked: true };
+        const view = render(sessionTree());
+        state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 };
+        view.rerender(sessionTree());
+        state.take = { ...state.take, runtimeState: 'FAILED', pendingResolutionKind: 'initial_save' };
+        view.rerender(sessionTree());
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry Save' })); });
+        expect(state.retryExpired).toHaveBeenCalledWith('owner', 'attempt-held');
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+        state.user = { id: 'other' };
+        view.rerender(sessionTree());
+        expect(screen.queryByRole('button', { name: 'Retry Save' })).not.toBeInTheDocument();
+    });
+
+    it('#2079: a failed initial save remains retryable when expiry is discovered after Stop', async () => {
+        state.query.data = { ...permit, trial_active: true, trial_seconds_remaining: 60 };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING', engineSelectionLocked: true };
+        const view = render(sessionTree());
+        state.take = { ...state.take, runtimeState: 'FAILED', pendingResolutionKind: 'initial_save' };
+        view.rerender(sessionTree());
+        state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 };
+        view.rerender(sessionTree());
+        expect(screen.getByRole('button', { name: 'Retry Save' })).toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+        // A retry that creates the row but cannot confirm completion keeps the original slot.
+        state.take = { ...state.take, pendingResolutionKind: 'full_save' };
+        view.rerender(sessionTree());
+        expect(screen.getByRole('button', { name: 'Retry Save' })).toBeInTheDocument();
+        // Exact save receipt only: the product remains behind the wall.
+        saved('held-session', 'attempt-held');
+        state.take = { ...state.take, pendingResolutionKind: null, completedSessionId: 'held-session' };
+        view.rerender(sessionTree());
+        expect(screen.getByRole('heading', { name: 'Your recording is saved' })).toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+    });
+
+    it('#2079: a fresh expired page or unrelated paid take never offers this exception', () => {
+        state.query.data = { can_start: false, error: 'trial_expired' };
+        state.take = { ...state.take, pendingResolutionKind: 'initial_save' };
+        const view = render(sessionTree());
+        expect(screen.queryByRole('button', { name: 'Retry Save' })).not.toBeInTheDocument();
+        state.query.data = permit;
+        state.attemptId = 'paid-attempt';
+        state.take = { ...state.take, runtimeState: 'RECORDING', pendingResolutionKind: null };
+        view.rerender(sessionTree());
+        state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 };
+        view.rerender(sessionTree());
+        state.take = { ...state.take, runtimeState: 'FAILED', pendingResolutionKind: 'initial_save' };
+        view.rerender(sessionTree());
+        expect(screen.queryByRole('button', { name: 'Retry Save' })).not.toBeInTheDocument();
     });
 
     const saved = (sessionId: string, attemptId: string) =>
