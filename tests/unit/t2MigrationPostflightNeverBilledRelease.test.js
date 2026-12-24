@@ -121,11 +121,11 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     await apply(GOAL_SYNC_MIGRATION);
     expect((await verify()).passed).toBe(true);
 
-    // #2079 installs only the changed save routine; newer independent schemas are not required.
+    // #2079 installs the save routine and shared account-wide qualification; independent schemas are not required.
     const retry = TRIAL_RETRY_SAVE_MIGRATION;
     const saveSignature = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
     expect(contract([...BEFORE, retry.version]).c1.functions.find(fn => fn.signature === saveSignature).expected)
-      .toEqual(functionDefinitions(source(retry.file))[0]);
+      .toEqual(functionDefinitions(source(retry.file)).find(fn => fn.signature === saveSignature));
     expect(() => contract([...BEFORE.filter(v => v !== REFUSED_SAVE_MIGRATION.version), retry.version])).toThrow();
     const postflight = readFileSync('scripts/trial-retry-save-db-postflight.sql', 'utf8');
     await executeRetrySql('scripts/trial-retry-save-db-preflight.sql');
@@ -141,6 +141,22 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     await expect(pg.exec(postflight)).rejects.toThrow('TRIAL_RETRY_SAVE_CATALOG_MISMATCH');
     await pg.exec('ROLLBACK');
     await pg.exec(installedSave);
+    expect((await verify()).passed).toBe(true);
+    const installedClaim = (await pg.query("SELECT pg_get_functiondef(to_regprocedure('public._ss_take_admitted_in_trial_1900(uuid,uuid)')) AS body")).rows[0].body;
+    await pg.exec(installedClaim.replace(/BEGIN/, 'BEGIN /* drift */'));
+    await expect(pg.exec(postflight)).rejects.toThrow('TRIAL_RETRY_SAVE_CATALOG_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await pg.exec(installedClaim);
+    for (const [drift, restore] of [
+      ['GRANT SELECT ON public.trial_expiry_save_admissions TO anon', 'REVOKE SELECT ON public.trial_expiry_save_admissions FROM anon'],
+      ['ALTER TABLE public.trial_expiry_save_admissions DISABLE ROW LEVEL SECURITY', 'ALTER TABLE public.trial_expiry_save_admissions ENABLE ROW LEVEL SECURITY'],
+    ]) {
+      await pg.exec(drift);
+      await expect(pg.exec(postflight)).rejects.toThrow('TRIAL_RETRY_SAVE_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await pg.exec(restore);
+    }
+    await pg.exec(postflight);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

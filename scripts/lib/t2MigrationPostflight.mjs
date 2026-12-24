@@ -626,6 +626,8 @@ const OBSERVER_SUCCESSORS = [
   // PGlite replay reproduced the exact predecessor fingerprint, then this new catalog fingerprint.
   [TRIAL_RETRY_SAVE_MIGRATION, {
     'function:public.create_session_and_update_usage(jsonb, text, uuid, text, text, text)': '61120816813a280038f8d5e0663e9841',
+    'function:public._ss_take_admitted_in_trial_1900(uuid, uuid)': '7ce8f083398afa55948969f5f1a71c7d',
+    'table:public.trial_expiry_save_admissions': '027967d229c4051eef0902a7a1973776',
   }],
 ];
 
@@ -976,10 +978,16 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (retryInstalled) {
     const signature = 'public.create_session_and_update_usage(jsonb,text,uuid,text,text,text)';
     const defined = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', TRIAL_RETRY_SAVE_MIGRATION.file), 'utf8'));
-    if (defined.length !== 1 || defined[0].signature !== signature || !c1.functions.some(fn => fn.signature === signature)) {
+    const save = defined.find(fn => fn.signature === signature);
+    const claim = defined.find(fn => fn.signature === 'public._ss_take_admitted_in_trial_1900(uuid,uuid)');
+    if (defined.length !== 2 || !save || !claim || !c1.functions.some(fn => fn.signature === signature)) {
       throw new Error('T2 retry-save successor source mismatch');
     }
-    c1.functions = c1.functions.map(fn => fn.signature === signature ? { signature, expected: defined[0] } : fn);
+    c1.functions = c1.functions.map(fn => fn.signature === signature ? { signature, expected: save } : fn);
+    if (!takeCrossesExpiryContract || !takeCrossesExpiryContract.helpers.some(fn => fn.signature === claim.signature)) {
+      throw new Error('T2 retry-save expiry admission source mismatch');
+    }
+    takeCrossesExpiryContract.helpers = takeCrossesExpiryContract.helpers.map(fn => fn.signature === claim.signature ? claim : fn);
   }
   // Never-billed deletion replaces two C1 functions (the claim and the status read, after qualification and replay retention):
   // once it is installed, the source checker expects those exact definitions. It defines no other C1 function, and the

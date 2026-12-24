@@ -15,6 +15,16 @@ import { ITranscriptionService } from '../../hooks/useSpeechRecognition/useTrans
 import { completeSession, saveSession } from '../../lib/storage';
 import { getUnsettledDiscardRecordForUser } from '../unsettledDiscardRecord';
 
+// The real controller is exercised; this suite injects its engine, not WASM assets.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 vi.mock('../../lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ status: 'saved', session: { id: 'test-sess' } }),

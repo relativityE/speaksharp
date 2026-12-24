@@ -138,7 +138,7 @@ const currentRepositoryPhysical = readdirSync(join(root, 'backend/supabase/migra
 // Preserve historical fixture counts exactly. The separate current-inventory test verifies the new unrelated grant
 // against every applicable profile, including an altered-byte refusal.
 const GOAL_SYNC=Object.freeze({name:'20261224025117_goal_sync_weekly_column_grant_29.sql',version:'20261224025117',sha256:'d26ec1a88663819b563188a098ce0d3b1ac5e5124f492357bf2acd1a7a90b290'});
-const TRIAL_RETRY_SAVE=Object.freeze({name:'20261224154000_trial_retry_save_same_admission_2079.sql',version:'20261224154000',sha256:'181f54248ffbf5bc68c185f35ce2d03a9e854965013a9790cb71adcfe247043b'});
+const TRIAL_RETRY_SAVE=Object.freeze({name:'20261224154000_trial_retry_save_same_admission_2079.sql',version:'20261224154000',sha256:'600eed6af17c8336860079a987c13de43f92c61b8cc39e6b4dc62682d0f1d725'});
 const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name);
 const START_ABANDONMENT=Object.freeze({name:'20261112133000_recording_start_abandonment_1643.sql',
   version:'20261112133000',sha256:'37bbfd561ef825cae92fa6787adc87f786a97a6c219fc1941572a6dd714e158e'});

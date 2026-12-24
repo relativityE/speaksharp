@@ -1,7 +1,71 @@
 -- #2079: finish the missing-row Retry Save for a take admitted during the trial.
 -- Forward-only; replaces the latest 20261219235500 function and its retention pin, preserving the
--- refused-save subtransaction. No grants, table, Edge, recording or coaching admission changes.
+-- refused-save subtransaction. Private, content-free account-wide expiry qualification; no Edge, recording or coaching admission changes.
 BEGIN;
+
+-- The expiry exception is an account-wide, single-use admission, not one exception per historical lease.
+-- The receipt stays after session deletion/discard, but cascades with account deletion. It contains only
+-- server-owned identity, grants no recording or product access, and cannot be read or written by API roles.
+CREATE TABLE public.trial_expiry_save_admissions (
+  user_id uuid PRIMARY KEY REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  lease_id uuid NOT NULL,
+  session_id uuid NOT NULL
+);
+ALTER TABLE public.trial_expiry_save_admissions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.trial_expiry_save_admissions FROM PUBLIC, anon, authenticated, service_role;
+
+-- Every existing #1900 expired-take write (usage, completion and checkpoint settlement) shares one durable
+-- reservation. Same session and lease can replay; another take is refused. A failed create rolls the
+-- reservation back with its existing SS079 subtransaction. The unique account key serializes concurrent
+-- attempts even outside callers that already acquire the account profile lock.
+CREATE OR REPLACE FUNCTION public._ss_take_admitted_in_trial_1900(p_user_id uuid, p_session_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $expiry_admission$
+DECLARE
+  admitted_lease uuid;
+BEGIN
+  SELECT s.lease_id INTO admitted_lease
+    FROM public.user_profiles AS p
+    JOIN public.sessions AS s ON s.user_id = p.id AND s.id = p_session_id
+    LEFT JOIN public.active_recording_lease AS l ON l.user_id = p.id AND l.lease_id = s.lease_id
+    LEFT JOIN public.account_save_obligations AS ob ON ob.user_id = p.id AND ob.lease_id = s.lease_id
+    CROSS JOIN LATERAL (SELECT COALESCE(l.started_at, ob.lease_started_at) AS started_at) AS a
+    WHERE p.id = p_user_id
+      AND p.commercial_trial_granted_at IS NOT NULL
+      AND p.trial_expires_at <= now()
+      AND p.stripe_customer_id IS NULL AND p.stripe_subscription_id IS NULL AND p.subscription_id IS NULL
+      AND lower(COALESCE(p.subscription_status, 'free')) <> 'pro'
+      AND s.lease_id IS NOT NULL
+      AND (
+        (s.created_at < p.trial_expires_at
+          AND s.created_at >= p.trial_expires_at - interval '1 hour')
+        OR (a.started_at < p.trial_expires_at
+            AND a.started_at >= p.trial_expires_at - interval '1 hour'
+            AND s.created_at <= a.started_at + interval '1 hour')
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM public.sessions AS o
+        WHERE o.user_id = p.id AND o.lease_id = s.lease_id AND o.id <> s.id
+      );
+  IF admitted_lease IS NULL THEN RETURN false; END IF;
+
+  INSERT INTO public.trial_expiry_save_admissions(user_id, lease_id, session_id)
+    VALUES (p_user_id, admitted_lease, p_session_id)
+    ON CONFLICT (user_id) DO NOTHING;
+
+  RETURN EXISTS (
+    SELECT 1 FROM public.trial_expiry_save_admissions AS q
+    WHERE q.user_id = p_user_id AND q.lease_id = admitted_lease AND q.session_id = p_session_id
+  );
+END;
+$expiry_admission$;
+REVOKE ALL ON FUNCTION public._ss_take_admitted_in_trial_1900(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public._ss_take_admitted_in_trial_1900(uuid, uuid) IS
+  '#1900/#2079: account-wide, server-owned expired trial save qualification, bound to one original session and lease.';
 
 CREATE OR REPLACE FUNCTION public.create_session_and_update_usage(
     p_session_data JSONB,

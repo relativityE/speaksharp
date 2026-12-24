@@ -251,7 +251,7 @@ export const GOAL_SYNC_MIGRATION = Object.freeze({
 // #2079: independent missing-row recovery, never applies an unrelated migration.
 export const TRIAL_RETRY_SAVE_MIGRATION = Object.freeze({
     version: '20261224154000', file: '20261224154000_trial_retry_save_same_admission_2079.sql',
-    sha256: '181f54248ffbf5bc68c185f35ce2d03a9e854965013a9790cb71adcfe247043b',
+    sha256: '600eed6af17c8336860079a987c13de43f92c61b8cc39e6b4dc62682d0f1d725',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 

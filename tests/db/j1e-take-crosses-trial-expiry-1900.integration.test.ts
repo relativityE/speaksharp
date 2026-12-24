@@ -352,6 +352,44 @@ describe.each(MODES)('J1.e: a take that crosses the trial expiry (#1900), $mode'
         expect(await billedSeconds(uid)).toBe(42);
     });
 
+    it('#2079: only one original take can consume this account’s trial-expiry save qualification', async () => {
+        const { uid, lease } = await admittedLease('one-expiry-admission');
+        const other = randomUUID();
+        // Disposable database fixture: two server-owned admissions already exist, but expiry permits just one recovery.
+        await db.query('INSERT INTO public.account_save_obligations(user_id,lease_id,lease_started_at) VALUES($1,$2,now())', [uid, other]);
+        await expire(uid);
+        const saved = await retryMissingRow(uid, lease);
+        expect(saved.error ?? null).toBeNull();
+        const id = (saved.new_session as { id: string }).id;
+        expect(await complete(uid, id)).toMatchObject({success:true});
+        const billed = await billedSeconds(uid);
+        expect(await retryMissingRow(uid, other)).toMatchObject({new_session:null, error:'trial_expired'});
+        expect(await sessions(uid)).toBe(1);
+        expect(await billedSeconds(uid)).toBe(billed);
+        expect(await retryMissingRow(uid, lease)).toMatchObject({new_session:{id}, is_duplicate:true});
+        expect(await complete(uid, id)).toMatchObject({success:true, idempotent:true});
+        // The receipt is private and survives removal of the completed take; it is not a new entitlement.
+        const marks = (await db.query('SELECT lease_id,session_id FROM public.trial_expiry_save_admissions WHERE user_id=$1', [uid])).rows;
+        expect(marks).toEqual([{lease_id:lease,session_id:id}]);
+        await expect(asUser(uid, () => db.query('SELECT * FROM public.trial_expiry_save_admissions'))).rejects.toThrow(/permission denied/);
+        await db.query('DELETE FROM public.sessions WHERE id=$1', [id]);
+        expect((await db.query('SELECT lease_id,session_id FROM public.trial_expiry_save_admissions WHERE user_id=$1', [uid])).rows).toEqual(marks);
+        expect(await retryMissingRow(uid, other)).toMatchObject({new_session:null, error:'trial_expired'});
+    });
+    it('#2079: the existing-row expiry save and missing-row retry share the same account qualification', async () => {
+        const { uid, lease, session } = await startedTake('one-admission-existing-row');
+        const other = randomUUID();
+        // The second internal test fixture must not get a second expiry exception.
+        await db.query('INSERT INTO public.account_save_obligations(user_id,lease_id,lease_started_at) VALUES($1,$2,now())', [uid, other]);
+        await expire(uid);
+        expect(await complete(uid, session)).toMatchObject({success:true});
+        const billed = await billedSeconds(uid);
+        expect(await retryMissingRow(uid, other)).toMatchObject({new_session:null, error:'trial_expired'});
+        expect(await sessions(uid)).toBe(1);
+        expect(await billedSeconds(uid)).toBe(billed);
+        expect(await complete(uid, session)).toMatchObject({success:true, idempotent:true});
+        expect((await row(session)).lease_id).toBe(lease);
+    });
     it('#2079: forged, foreign, mismatched-key, expired or abandoned leases confer no save-only access', async () => {
         const { uid, lease } = await admittedLease('save-only-negative');
         const other = await admittedLease('save-only-other');
