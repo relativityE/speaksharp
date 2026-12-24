@@ -16,6 +16,11 @@ export type MeaningWorkerRequest =
 export type MeaningWorkerResponse =
     /** `downloading` once this load has had to request a file: until then everything came from the verified cache. */
     | { id: number; type: 'progress'; pct: number; downloading?: boolean }
+    /**
+     * New bytes arrived though the whole percent has not moved: the load is alive. `bytes` is this load's received total, which only
+     * grows; a count that has not grown is no sign of life. Never a new percent.
+     */
+    | { id: number; type: 'receiving'; bytes: number }
     | { id: number; type: 'loaded'; loadTimeMs: number }
     | { id: number; type: 'nli-result'; entail: number; contradict: number }
     | { id: number; type: 'destroyed' }

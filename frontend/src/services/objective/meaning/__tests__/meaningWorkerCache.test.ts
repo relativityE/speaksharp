@@ -106,3 +106,109 @@ describe('the meaning model is downloaded once and reused', () => {
         expect(fetched).toEqual([]);
     });
 });
+
+describe('a slow download keeps saying it is alive (Codex #2306)', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    /** The real worker downloading one 1 MB file from a stream the test feeds, on a fake clock. 1% is 10,000 bytes. */
+    async function slowLoad() {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const url = `${SCOPE}onnx/slow.onnx`;
+        const size = 1_000_000;
+        const pin = { url, bytes: size, sha256: createHash('sha256').update(new Uint8Array(size)).digest('hex') };
+        let source!: ReadableStreamDefaultController<Uint8Array>;
+        vi.stubGlobal('fetch', async () => new Response(new ReadableStream<Uint8Array>({ start(c) { source = c; } })));
+        vi.resetModules();
+        const said: { at: number; response: MeaningWorkerResponse }[] = [];
+        const start = Date.now();
+        const worker = { location: { href: 'https://app.test/' }, onmessage: null as ((event: { data: MeaningWorkerRequest }) => void) | null,
+            postMessage: (response: MeaningWorkerResponse) => { said.push({ at: Date.now() - start, response }); } };
+        vi.stubGlobal('self', worker);
+        await import('../meaning.worker');
+        const settle = async () => { for (let n = 0; n < 5; n += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
+        /** Move the clock on to `ms` after the start, firing whatever the worker set for that time. */
+        const at = async (ms: number) => { await vi.advanceTimersByTimeAsync(start + ms - Date.now()); await settle(); };
+        let sent = 0;
+        /** Hand the worker a chunk and wait, on the same fake instant, until it has read it (the queue is empty again). */
+        const bytes = async (n: number) => {
+            source.enqueue(new Uint8Array(n)); sent += n;
+            for (let k = 0; k < 100 && (source.desiredSize ?? 1) < 1; k += 1) await new Promise((resolve) => { setImmediate(resolve); });
+            await settle();
+        };
+        const finish = async () => {
+            source.enqueue(new Uint8Array(size - sent)); source.close();
+            for (let n = 0; n < 500 && !said.some((s) => s.response.type === 'loaded'); n += 1) await settle();
+        };
+        worker.onmessage!({ data: { id: 1, type: 'load', mode: 'download', modelId: 'stand-in', pins: [pin], scope: SCOPE } });
+        await settle();
+        return { said, source, at, bytes, finish, settle, types: () => said.map((s) => s.response.type) };
+    }
+    const receiving = (said: { at: number; response: MeaningWorkerResponse }[]) =>
+        said.filter((s) => s.response.type === 'receiving').map((s) => ({ at: s.at, bytes: (s.response as { bytes: number }).bytes }));
+    /** A word said at `ms` on the fake clock. The worker reads a chunk on the clock's next turn, up to a few tens of ms late. */
+    const saidAt = (ms: number) => expect.toSatisfy((at: number) => at >= ms && at <= ms + 100);
+
+    it('bytes arriving below a whole percent per two minutes are reported every 15 s, never as a new percent; no bytes, no word', async () => {
+        const load = await slowLoad();
+        // Five minutes at 100 bytes every 5 s: 0.06% in all, so the whole percent never moves.
+        for (let t = 5_000; t <= 300_000; t += 5_000) { await load.at(t); await load.bytes(100); }
+        expect(load.types().filter((t) => t === 'progress'), 'only the download starting').toHaveLength(1);
+        expect(load.types().filter((t) => t === 'receiving')).toHaveLength(20);
+        const alive = [0, ...load.said.map((s) => s.at)];
+        expect(Math.max(...alive.slice(1).map((at, i) => at - alive[i])), 'never two minutes without a word: at most the 15 s throttle plus one 5 s chunk').toBeLessThanOrEqual(20_000);
+        // A real stall: five minutes with no bytes. The last chunk's bytes, held back by the throttle, are said once 15 s later
+        // (so the page's allowance runs from then: it ends the load at most 135 s after the last bytes); then nothing at all.
+        const before = load.said.length;
+        await load.at(600_000);
+        expect(receiving(load.said.slice(before))).toEqual([{ at: saidAt(315_000), bytes: 6_000 }]);
+        const afterStall = load.said.length;
+        // Nor do empty reads, every 5 s for five more minutes: the received total has not grown, so it is no sign of life.
+        for (let t = 605_000; t <= 900_000; t += 5_000) { await load.at(t); await load.bytes(0); }
+        await load.at(930_000);
+        expect(load.said.slice(afterStall).map((s) => s.response.type), 'empty reads say nothing').toEqual([]);
+        // Each word that was said carries a received total that grew.
+        const totals = receiving(load.said).map((r) => r.bytes);
+        expect(totals.every((b, i) => i === 0 || b > totals[i - 1])).toBe(true);
+        // The rest arrives, is verified and loads; the bar reaches 100.
+        await load.finish();
+        expect(load.said[load.said.length - 1].response).toMatchObject({ type: 'loaded' });
+        const bars = load.said.filter((s) => s.response.type === 'progress');
+        expect(bars[bars.length - 1].response).toMatchObject({ pct: 100 });
+    });
+
+    it('a sparse burst inside the throttle is still said, at the 15 s boundary, so the next bytes at 125 s find the load alive', async () => {
+        const load = await slowLoad();
+        await load.at(14_000);
+        await load.bytes(100); // 1 s before the throttle allows a word
+        await load.at(125_000);
+        // Said once at 15 s: the page's two-minute allowance now runs to 135 s, past the next bytes at 125 s.
+        expect(receiving(load.said)).toEqual([{ at: saidAt(15_000), bytes: 100 }]);
+        await load.bytes(100);
+        expect(receiving(load.said)).toEqual([{ at: saidAt(15_000), bytes: 100 }, { at: saidAt(125_000), bytes: 200 }]);
+    });
+
+    it('nothing held back is said after the load has loaded', async () => {
+        const loaded = await slowLoad();
+        await loaded.at(5_000);
+        await loaded.bytes(100); // held for the 15 s boundary
+        await loaded.at(6_000);
+        await loaded.finish();
+        expect(loaded.types().slice(-1)).toEqual(['loaded']);
+        const done = loaded.said.length;
+        await loaded.at(60_000);
+        expect(loaded.said.slice(done), 'after loaded').toEqual([]);
+    });
+
+    it('nothing held back is said after the load has failed', async () => {
+        const failed = await slowLoad();
+        await failed.at(5_000);
+        await failed.bytes(100); // held for the 15 s boundary
+        await failed.at(6_000);
+        failed.source.error(new TypeError('network lost'));
+        for (let n = 0; n < 100 && !failed.types().includes('error'); n += 1) await failed.settle();
+        expect(failed.types().slice(-1)).toEqual(['error']);
+        const ended = failed.said.length;
+        await failed.at(60_000);
+        expect(failed.said.slice(ended), 'after the error').toEqual([]);
+    });
+});

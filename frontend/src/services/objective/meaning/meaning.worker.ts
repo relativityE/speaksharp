@@ -16,7 +16,7 @@
 import { computeWasmThreadCount, getHardwareThreads, isCrossOriginIsolated } from '../../transcription/utils/wasmThreads';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from '../../transcription/engines/transformersV2WasmAssets';
 import { MEANING_MODEL_CACHE, type MeaningResponsePin } from './meaningAssetPins';
-import { downloadFile, filesPercent, readKeptFile } from './meaningFiles';
+import { downloadFile, filesPercent, MEANING_RECEIVING_EVERY_MS, readKeptFile } from './meaningFiles';
 import { MEANING_NOT_CACHED, type MeaningLoadMode, type MeaningWorkerRequest, type MeaningWorkerResponse } from './meaningWorkerProtocol';
 
 type Tokenizer = (text: string, options: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -45,22 +45,50 @@ async function acquire(id: number, mode: MeaningLoadMode, pins: MeaningResponseP
     const total = pins.reduce((sum, p) => sum + p.bytes, 0);
     let done = 0;
     let lastPct = -1;
+    let lastSaid = Date.now();
+    let lastBytes = 0;
     let downloading = false;
+    // A grown total the throttle held back. It is said once, when the throttle allows, unless a post says it sooner. So a burst of
+    // bytes is never lost to the throttle, and the page's allowance runs from the last real bytes, or at most 15 s after them.
+    let held: ReturnType<typeof setTimeout> | undefined;
+    const sayReceiving = () => { clearTimeout(held); held = undefined; lastSaid = Date.now(); post({ id, type: 'receiving', bytes: lastBytes }); };
     const report = (arriving: number, startsDownload = false) => {
         const pct = filesPercent(done, arriving, total);
-        if (pct > lastPct || startsDownload) { lastPct = pct; post({ id, type: 'progress', pct, downloading }); }
+        if (pct > lastPct || startsDownload) {
+            lastPct = pct; lastSaid = Date.now(); clearTimeout(held); held = undefined;
+            post({ id, type: 'progress', pct, downloading });
+        }
     };
-    const files = new Map<string, ArrayBuffer>();
-    for (const pin of pins) {
-        const kept = await readKeptFile(cache, pin);
-        if (!kept && mode === 'cache-only') throw new Error(MEANING_NOT_CACHED);
-        if (!kept && !downloading) { downloading = true; report(0, true); }
-        const bytes = kept ?? await downloadFile(cache, pin, report);
-        files.set(pin.url, bytes);
-        done += pin.bytes;
-        report(0);
+    // Each read of a file being downloaded: a new percent when there is one, otherwise, only when the received total has grown, a
+    // throttled word that bytes are still coming. An empty read, or none at all, says nothing, so a real stall still runs out.
+    const received = (arriving: number) => {
+        const before = lastPct;
+        report(arriving);
+        const bytes = done + arriving;
+        if (bytes <= lastBytes) return;
+        lastBytes = bytes;
+        if (lastPct !== before) return;
+        const wait = MEANING_RECEIVING_EVERY_MS - (Date.now() - lastSaid);
+        if (wait <= 0) sayReceiving();
+        else held ??= setTimeout(sayReceiving, wait);
+    };
+    try {
+        const files = new Map<string, ArrayBuffer>();
+        for (const pin of pins) {
+            const kept = await readKeptFile(cache, pin);
+            if (!kept && mode === 'cache-only') throw new Error(MEANING_NOT_CACHED);
+            if (!kept && !downloading) { downloading = true; report(0, true); }
+            const bytes = kept ?? await downloadFile(cache, pin, received);
+            files.set(pin.url, bytes);
+            done += pin.bytes;
+            report(0);
+        }
+        return files;
+    } finally {
+        // The load's files are acquired, or it failed: nothing it held back is said after that.
+        clearTimeout(held);
+        held = undefined;
     }
-    return files;
 }
 
 /** Serve the model directory from verified memory only; leave every other request (e.g. ORT wasm) alone. */

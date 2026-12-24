@@ -6,6 +6,13 @@ import type { MeaningResponsePin } from './meaningAssetPins';
 
 /** A load or fetch that receives nothing for this long has stopped: it fails and can be retried, never waited on without end. */
 export const MEANING_LOAD_STALL_MS = 120_000;
+/**
+ * While bytes keep arriving but the whole percent has not moved (on a slow line 1% of the model can take minutes), the worker says
+ * so at most this often. It keeps the stall allowance above from running out on a download that is still going; it moves no bar.
+ * Bytes the throttle holds back are said once when it allows, so the allowance runs from the last real bytes or up to this much
+ * after them: a download that then receives nothing ends as stalled between 120 s and 135 s after its last bytes.
+ */
+export const MEANING_RECEIVING_EVERY_MS = 15_000;
 
 const hex = (buf: ArrayBuffer): string => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 

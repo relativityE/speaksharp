@@ -192,11 +192,19 @@ export class MeaningMatcher {
                         stall = setTimeout(() => { this.pending.get(id)?.reject(new Error('MEANING_MODEL_LOAD_STALLED')); }, MEANING_LOAD_STALL_MS);
                     };
                     watch();
+                    let receivedBytes = 0;
                     this.pending.set(id, {
                         resolve: (response) => {
                             if (response.type === 'progress') {
                                 watch();
                                 show(response.pct, response.downloading);
+                                return;
+                            }
+                            // New bytes below the next whole percent: the allowance starts again and the bar stays. Only this load's
+                            // own request reaches here (another id, or a replaced worker, is never routed to it), and only a total
+                            // that grew counts: a repeated or older count restarts nothing.
+                            if (response.type === 'receiving') {
+                                if (response.bytes > receivedBytes) { receivedBytes = response.bytes; watch(); }
                                 return;
                             }
                             this.pending.delete(id);

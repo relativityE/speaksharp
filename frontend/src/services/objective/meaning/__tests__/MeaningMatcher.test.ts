@@ -74,6 +74,93 @@ describe('MeaningMatcher', () => {
         expect(m.isReady(), 'a finished load is no longer watched').toBe(true);
     });
 
+    it('Codex #2306: a download slower than a whole percent per two minutes stays loading while bytes arrive; with no bytes it still stalls', async () => {
+        vi.useFakeTimers();
+        const workers: FakeMeaningWorker[] = [];
+        const m = new MeaningMatcher({ createWorker: () => { const w = createFakeMeaningWorker(); workers.push(w); return w; }, store: memoryStore(), origin: 'https://app.test' });
+        const loading = m.ensureLoaded().catch((error: Error) => error.message);
+        const id = workers[0].last('load').id;
+        workers[0].emit({ id, type: 'progress', pct: 1, downloading: true });
+        // Ten minutes at 1%: no new percent at all, only the worker's word every minute that bytes are still arriving.
+        for (let minute = 1; minute <= 10; minute += 1) {
+            await vi.advanceTimersByTimeAsync(60_000);
+            workers[0].emit({ id, type: 'receiving', bytes: 1_000_000 + minute * 1_000 });
+        }
+        expect(m.getStatus(), 'still loading, and the bar has not moved').toEqual({ kind: 'downloading', pct: 1, fromCache: false });
+        expect(workers[0].terminate).not.toHaveBeenCalled();
+        // Then nothing arrives: the same allowance ends it as stalled.
+        await vi.advanceTimersByTimeAsync(119_000);
+        expect(m.getStatus().kind).toBe('downloading');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(m.getStatus()).toEqual({ kind: 'failed', code: 'MEANING_MODEL_LOAD_STALLED' });
+        expect(await loading).toBe('MEANING_MODEL_LOAD_STALLED');
+    });
+
+    it('Codex #2306: one word that bytes arrived, then silence, still ends the load as stalled two minutes after that word', async () => {
+        vi.useFakeTimers();
+        const workers: FakeMeaningWorker[] = [];
+        const m = new MeaningMatcher({ createWorker: () => { const w = createFakeMeaningWorker(); workers.push(w); return w; }, store: memoryStore(), origin: 'https://app.test' });
+        const loading = m.ensureLoaded().catch((error: Error) => error.message);
+        const id = workers[0].last('load').id;
+        workers[0].emit({ id, type: 'progress', pct: 1, downloading: true });
+        // The worker's flush of bytes that landed at up to 15 s: the last word there will be.
+        await vi.advanceTimersByTimeAsync(15_000);
+        workers[0].emit({ id, type: 'receiving', bytes: 100 });
+        await vi.advanceTimersByTimeAsync(119_000);
+        expect(m.getStatus().kind, 'at 134 s').toBe('downloading');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(m.getStatus(), 'at 135 s').toEqual({ kind: 'failed', code: 'MEANING_MODEL_LOAD_STALLED' });
+        expect(await loading).toBe('MEANING_MODEL_LOAD_STALLED');
+    });
+
+    it('Codex #2306: a repeated or older byte count is no sign of life, so the load still stalls on time', async () => {
+        vi.useFakeTimers();
+        const workers: FakeMeaningWorker[] = [];
+        const m = new MeaningMatcher({ createWorker: () => { const w = createFakeMeaningWorker(); workers.push(w); return w; }, store: memoryStore(), origin: 'https://app.test' });
+        const loading = m.ensureLoaded().catch((error: Error) => error.message);
+        const id = workers[0].last('load').id;
+        workers[0].emit({ id, type: 'progress', pct: 1, downloading: true });
+        await vi.advanceTimersByTimeAsync(60_000);
+        workers[0].emit({ id, type: 'receiving', bytes: 5_000 }); // the last real growth: the allowance runs from here
+        await vi.advanceTimersByTimeAsync(30_000);
+        workers[0].emit({ id, type: 'receiving', bytes: 5_000 });
+        await vi.advanceTimersByTimeAsync(30_000);
+        workers[0].emit({ id, type: 'receiving', bytes: 4_000 });
+        await vi.advanceTimersByTimeAsync(30_000);
+        workers[0].emit({ id, type: 'receiving', bytes: 5_000 });
+        await vi.advanceTimersByTimeAsync(29_000);
+        expect(m.getStatus().kind).toBe('downloading');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(m.getStatus()).toEqual({ kind: 'failed', code: 'MEANING_MODEL_LOAD_STALLED' });
+        expect(await loading).toBe('MEANING_MODEL_LOAD_STALLED');
+    });
+
+    it('Codex #2306: activity from an earlier load or a replaced worker never restarts the current load’s allowance', async () => {
+        vi.useFakeTimers();
+        const workers: FakeMeaningWorker[] = [];
+        const m = new MeaningMatcher({ createWorker: () => { const w = createFakeMeaningWorker(); workers.push(w); return w; }, store: memoryStore(), origin: 'https://app.test' });
+        const first = m.ensureLoaded().catch((error: Error) => error.message);
+        const oldId = workers[0].last('load').id;
+        await vi.advanceTimersByTimeAsync(121_000);
+        expect(await first).toBe('MEANING_MODEL_LOAD_STALLED');
+        const again = m.ensureLoaded().catch((error: Error) => error.message);
+        expect(workers).toHaveLength(2);
+        const id = workers[1].last('load').id;
+        expect(id).not.toBe(oldId);
+        workers[1].emit({ id, type: 'progress', pct: 1, downloading: true });
+        // Every 30 s, for five minutes: the replaced worker, and the earlier request's id on the new worker, report growing bytes.
+        const kinds: string[] = [];
+        for (let n = 1; n <= 10; n += 1) {
+            await vi.advanceTimersByTimeAsync(30_000);
+            workers[0].emit({ id, type: 'receiving', bytes: n * 1_000 });
+            workers[1].emit({ id: oldId, type: 'receiving', bytes: n * 1_000 });
+            kinds.push(m.getStatus().kind);
+        }
+        expect(kinds.slice(0, 3), 'still within the allowance').toEqual(['downloading', 'downloading', 'downloading']);
+        expect(kinds[3], 'none of it counts: the allowance ran out at 120 s').toBe('failed');
+        expect(await again).toBe('MEANING_MODEL_LOAD_STALLED');
+    });
+
     it('review of #2010: a worker constructor that throws once does not strand the load — Retry creates a fresh worker and loads', async () => {
         const workers: FakeMeaningWorker[] = [];
         let calls = 0;
