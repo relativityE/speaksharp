@@ -325,7 +325,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // Nightly audit Dec 24 (M7, #19, #21/#22/#41): J1.d's Progress overview header, default focus and controls.
   helperFile:'tests/live/helpers/rwtProgressOverview.ts',testFile:'tests/unit/rwtProgressOverview.test.ts',
-  callables:["readProgressOverviewInPage","progressHeaderVerdict","defaultFocusVerdict","cardValuesVerdict","keptFocusVerdict","worstOf","chooseTrackProgress","progressControlsVerdict","exerciseProgressControls"],
+  callables:["readProgressOverviewInPage","visibleLabelOf","progressHeaderVerdict","defaultFocusVerdict","cardValuesVerdict","keptFocusVerdict","worstOf","chooseTrackProgress","progressControlsVerdict","exerciseProgressControls"],
 }, {
   // Nightly audit Dec 24 (M5): J4.b's next-take Open Mic start shows no clarity score or unkept comparison (Sam's ruling).
   helperFile:'tests/live/helpers/rwtOpenMicProgressCard.ts',testFile:'tests/unit/rwtOpenMicProgressCard.test.ts',

@@ -128,9 +128,10 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         const result=await keepHumanReviewEvidence({cwd,env,dispatch,binding:{...binding,...bindingEdit},files});
         return {result,names:(await fs.readdir(out).catch(()=>[])).sort(),out,suite,files};
     }
+    const pairOf=async out=>JSON.parse(await fs.readFile(path.join(out,'manifest.json'),'utf8')).pairSha256;
     for(const dispatch of ['J1','J3.a']){
         const {result,names,out,suite,files}=await run(dispatch);
-        assert.deepEqual(result,{kept:true,reason:'kept'});
+        assert.deepEqual(result,{kept:true,reason:'kept',pairSha256:await pairOf(out)});
         assert.deepEqual(names,['manifest.json',...['coaching-review.json','human-worksheet.md','readback-verdicts.json','receipt.json'].map(x=>suite+'.'+x)].sort());
         const m=JSON.parse(await fs.readFile(path.join(out,'manifest.json'),'utf8'));
         assert.deepEqual([m.dispatch,m.suite,m.runId,m.attempt,m.orchestrationSha,m.servedSha],[dispatch,suite,'129',1,binding.orchestrationSha,servedSha]);
@@ -140,6 +141,13 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         assert.doesNotMatch(keptText,/free sentence|bot opinion|a label|does not name/,'only the closed fields are kept');
         const keptRows=JSON.parse(await fs.readFile(path.join(out,suite+'.receipt.json'),'utf8')).rows;
         assert.deepEqual(keptRows.map(r=>r.verdict),['PASS','FAIL','PASS','HOLD','HUMAN'],'no verdict is dropped or changed');
+        // The test's own result is kept only as the receipt has it: a missing or unknown one is left out, never filled in.
+        assert.equal('testStatus' in JSON.parse(await fs.readFile(path.join(out,suite+'.receipt.json'),'utf8')),false);
+        for(const [testStatus,kept] of [['passed','passed'],['failed','failed'],['timedOut','timedOut'],['interrupted','interrupted'],['skipped','skipped'],
+            [null,undefined],['PASS',undefined],['a free sentence',undefined],[true,undefined]]){
+            const edited=await run(dispatch,{receipt:{testStatus}});
+            assert.equal(JSON.parse(await fs.readFile(path.join(edited.out,suite+'.receipt.json'),'utf8')).testStatus,kept,String(testStatus));
+        }
         assert.deepEqual(keptRows[1],{step:'(unnamed check)',verdict:'FAIL',detail:'',evidence:{}});
         assert.equal(m.pairSha256,sha(Object.keys(m.files).sort().map(x=>x+':'+m.files[x]+'\n').join('')));
     }
@@ -150,7 +158,7 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         {pace_action_words_verified:true,pause_metrics:{totalPauses:2,fillerPass:1}},
     ]){
         const {result,names,out,suite}=await run(dispatch,{edit:g=>Object.assign(g.packet.review.promptInputs.metrics,metrics)});
-        assert.deepEqual(result,{kept:true,reason:'kept'},dispatch+' exact saved metric shape');
+        assert.deepEqual(result,{kept:true,reason:'kept',pairSha256:await pairOf(out)},dispatch+' exact saved metric shape');
         assert.equal(names.length,5);
         const kept=JSON.parse(await fs.readFile(path.join(out,suite+'.coaching-review.json'),'utf8')).review.promptInputs.metrics;
         for(const [key,value] of Object.entries(metrics))assert.deepEqual(kept[key],value);

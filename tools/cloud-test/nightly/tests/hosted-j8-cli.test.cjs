@@ -92,3 +92,23 @@ test('G8: refusals before reservation are marked pre-launch and bound to this ru
     assert.equal(missing.binding,undefined,'no served build: no binding, so next_safe stays false');
     assert.deepEqual(f.calls,[]);
 });
+
+// The report counts a person's signed answers only for the exact files this run kept, so the run publishes their digest.
+test('a coaching leg publishes the digest of the files it kept for a person to sign, only when it kept them, within the size its readers accept',async()=>{
+    const {DISPOSITION_ROOM}=require('../disposition-room.cjs');
+    const run=async(review,dispatch='J3.a')=>{
+        const f=fixture();
+        const env={...f.env,NIGHTLY_COACHING_DISPATCH:dispatch};
+        return hostedJ8Cli({env,inject:{...f.inject,keepReview:async()=>review,
+            makeBrowserPort:()=>async({reservation})=>({executed:true,drained:true,reservation,files:new Map([['focus-points-session.receipt.json',
+                JSON.stringify({suite:'focus-points-session',release:servedSha,rows:[{step:'receipt content-free',verdict:'PASS'},{step:'run-owned cleanup',verdict:'PASS'}]})]])}),
+            readback:()=>async({reservation,files})=>({reservation,files,telemetryVerified:true})}});
+    };
+    const digest='9'.repeat(64),kept=await run({kept:true,reason:'kept',pairSha256:digest});
+    assert.deepEqual([kept.executed,kept.reason,kept.humanReview],[true,'scored-settled-receipts',digest]);
+    const rest={...kept};delete rest.humanReview;
+    for(const review of [{kept:false,reason:'file-missing'},{kept:false,reason:'x',pairSha256:digest},{kept:true,reason:'kept'},{kept:true,reason:'kept',pairSha256:'not a digest'}])
+        assert.deepEqual(await run(review),rest,'nothing else in the disposition changes');
+    const added=JSON.stringify({binding:{...kept.binding,runId:'9'.repeat(16)},coachingRoute:'claude',humanReview:digest}).length;
+    assert.ok(DISPOSITION_ROOM+added+1<=8192);
+});

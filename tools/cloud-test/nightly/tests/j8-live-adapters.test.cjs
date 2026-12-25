@@ -391,9 +391,36 @@ describe('J8 live adapters', () => {
     const grandchildScript = (pidFile, then) => `const { spawn } = require('node:child_process');
         const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
         require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid)); g.unref(); ${then}`;
-    it('the process runner drains a grandchild in its own process group when the child is killed at its deadline', LINUX_PROC, async () => {
+    // A deadline test needs its grandchild running before the deadline passes, however slowly this machine starts a process (a Linux run of
+    // 4fcfed1e: the child was killed before it had started one). The runner starts its deadline when spawn returns, so this real
+    // spawn returns only once the child has written the grandchild's pid. A file left by an earlier run is removed first, so it never counts.
+    const spawnUntilWritten = (pidFile, waitMs = 30_000) => (...args) => {
+        fs.rmSync(pidFile, { force: true });
+        const child = require('node:child_process').spawn(...args);
+        const until = Date.now() + waitMs;
+        const written = () => { try { return fs.statSync(pidFile).size > 0; } catch { return false; } };
+        while (!written() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        return child;
+    };
+    it('a deadline test starts its deadline only once the grandchild is running, on a machine that starts processes slowly', async () => {
+        const pidFile = path.join(require('node:os').tmpdir(), `j8-drain-${process.pid}-slow`);
+        const slow = (ms) => `setTimeout(() => { require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, '1'); setInterval(() => {}, 1000); }, ${ms});`;
+        const written = async (ms, options) => {
+            fs.writeFileSync(pidFile, 'left by an earlier run');
+            const r = await live.spawnRunner({ drain: async () => true, ...options })(process.execPath, ['-e', slow(ms)], { env: process.env, cwd: __dirname, timeout: 100 });
+            return { timedOut: r.timedOut, written: fs.readFileSync(pidFile, 'utf8') === '1' };
+        };
+        try {
+            expect(await written(600, { spawn: spawnUntilWritten(pidFile) })).toEqual({ timedOut: true, written: true });
+            // Negative control: with the plain spawn the same deadline passes first, which is the failure that run hit. The child would
+            // take a minute, so a stalled runner cannot let it finish.
+            expect(await written(60_000, {})).toEqual({ timedOut: true, written: false });
+        } finally { fs.rmSync(pidFile, { force: true }); }
+    });
+    it('the process runner drains a grandchild in its own process group when the child is killed at its deadline', LINUX_PROC, async (t) => {
         const pidFile = path.join(require('node:os').tmpdir(), `j8-drain-${process.pid}-a`);
-        const r = await live.spawnRunner()(process.execPath, ['-e', grandchildScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 1500 });
+        t.after(() => fs.rmSync(pidFile, { force: true }));
+        const r = await live.spawnRunner({ spawn: spawnUntilWritten(pidFile) })(process.execPath, ['-e', grandchildScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 250 });
         const pid = Number(fs.readFileSync(pidFile, 'utf8'));
         fs.rmSync(pidFile, { force: true });
         expect({ timedOut: r.timedOut, drained: r.drained, grandchildGone: gone(pid) }).toEqual({ timedOut: true, drained: true, grandchildGone: true });
@@ -420,10 +447,12 @@ describe('J8 live adapters', () => {
         expect({ status: r.status, timedOut: r.timedOut, drained: r.drained, out: r.stdout.trim(), grandchildGone: gone(pid), quick: ms < 5_000 })
             .toEqual({ status: 0, timedOut: false, drained: true, out: 'started', grandchildGone: true, quick: true });
     });
-    it('the drain starts at the deadline (250 ms), not when a grandchild that inherited stdout lets the pipe close', LINUX_PROC, async () => {
+    it('the drain starts at the deadline (250 ms), not when a grandchild that inherited stdout lets the pipe close', LINUX_PROC, async (t) => {
         const pidFile = path.join(require('node:os').tmpdir(), `j8-drain-${process.pid}-d`);
-        const started = Date.now();
-        const r = await live.spawnRunner()(process.execPath, ['-e', pipeHolderScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 250 });
+        t.after(() => fs.rmSync(pidFile, { force: true }));
+        const spawn = spawnUntilWritten(pidFile);
+        let started;
+        const r = await live.spawnRunner({ spawn: (...args) => { const child = spawn(...args); started = Date.now(); return child; } })(process.execPath, ['-e', pipeHolderScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 250 });
         const ms = Date.now() - started;
         const pid = Number(fs.readFileSync(pidFile, 'utf8'));
         fs.rmSync(pidFile, { force: true });

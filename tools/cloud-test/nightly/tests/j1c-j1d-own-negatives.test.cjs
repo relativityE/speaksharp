@@ -11,6 +11,7 @@ const { DISPATCHES } = require('../regression-sequence.cjs');
 const run = require('../regression-run.cjs');
 const { requiredRows } = require('./settled-files.cjs');
 const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
+const { provenRows } = require('./planned-rows-fixture.cjs');
 const { reportFromHostedArtifacts } = require('../hosted-nightly-report-cli.cjs');
 const { selectionRecord } = require('../nightly-plan.cjs');
 const { receiptRowsForLeg } = require('../receipt-subtests.cjs');
@@ -95,7 +96,7 @@ const fullPlan = () => {
 const SANDBOX = new Set(['J1.f', 'J2', 'J7.d', 'J9.a']);
 const pass = (id, extra = {}) => ({ binding, id, scope: SANDBOX.has(id) ? 'stripe-test-mode-sandbox' : 'deployed-product', executed: true,
     outcome: 'PASS', cleanupVerified: true, reason: 'named-browser-check-observed', product: 'PASS', telemetry: 'verified',
-    ...(receiptRowsForLeg(id) ? { rows: Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS'])) } : {}), ...extra });
+    ...(receiptRowsForLeg(id) ? { rows: Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS'])) } : {}), ...provenRows(id), ...extra });
 const report = (receipts, opts = {}) => buildHostedNightlyReport({ binding, receipts, plan: fullPlan(), ...opts }).selection;
 
 test('report control: every leg PASS with its own cleanup verified is a full PASS', () => {

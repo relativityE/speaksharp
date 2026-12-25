@@ -91,7 +91,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtReviewNumbers.ts','tests/unit/rwtAdverseRecovery.test.ts',["readReviewNumbersInPage","formatTimerOf","expectedReviewNumbers","reviewNumbersVerdict"]],
   ['tests/live/helpers/rwtLegacyClarityDetail.ts','tests/unit/rwtLegacyClarityDetail.test.ts',["clarityDetailInPage","legacyClarityDetailVerdict"]],
   ['tests/live/helpers/rwtFullTranscript.ts','tests/unit/rwtOrdinaryAuditStrengthen1223.test.ts',["fullTranscriptInPage","fullTranscriptVerdict"]],
-  ['tests/live/helpers/rwtProgressOverview.ts','tests/unit/rwtProgressOverview.test.ts',["readProgressOverviewInPage","progressHeaderVerdict","defaultFocusVerdict","cardValuesVerdict","keptFocusVerdict","worstOf","chooseTrackProgress","progressControlsVerdict","exerciseProgressControls"]],
+  ['tests/live/helpers/rwtProgressOverview.ts','tests/unit/rwtProgressOverview.test.ts',["readProgressOverviewInPage","visibleLabelOf","progressHeaderVerdict","defaultFocusVerdict","cardValuesVerdict","keptFocusVerdict","worstOf","chooseTrackProgress","progressControlsVerdict","exerciseProgressControls"]],
   ['tests/live/helpers/rwtInterruptedShown.ts','tests/unit/rwtInterruptedShown.test.ts',["interruptedItemInPage","interruptedShownVerdict"]],
   ['tests/live/helpers/rwtOpenMicProgressCard.ts','tests/unit/rwtOpenMicProgressCard.test.ts',["progressCardInPage","progressCardVerdict"]],
   ['tests/live/helpers/rwtHomeResume.ts','tests/unit/rwtHomeResume.test.ts',["homeResumeInPage","homeResumeVerdict"]],

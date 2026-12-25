@@ -1102,7 +1102,8 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         /** A same-document change: Playwright only (CDP reports it as navigatedWithinDocument, never a boundary). */
         sameDocument(url: string): void { this.page.frame.url = () => url; this.page.emit('framenavigated', this.page.frame); }
         /** A PostHog batch sent by `loaderId`. */
-        send(loaderId: string, events: Sent[], o: { order?: 'pw-first' | 'cdp-first' | 'pw-only' | 'cdp-only'; url?: string; inline?: boolean } = {}) {
+        send(loaderId: string, events: Sent[], o: { order?: 'pw-first' | 'cdp-first' | 'pw-only' | 'cdp-only'; url?: string; inline?: boolean;
+            /** The browser's paused body, when it is not one complete entry. */ entries?: (body: Buffer) => { bytes?: string }[] } = {}) {
             const id = String(++this.seq);
             const url = o.url ?? `https://us.i.posthog.com/e/?_=${id}`;
             const body = Buffer.from(JSON.stringify(events.map((e) => ({ event: e.event, timestamp: new Date(e.at).toISOString(), properties: { boot_id: e.boot, ...e.props } }))));
@@ -1113,7 +1114,7 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
                 this.cdp.emit('Network.requestWillBeSent', { requestId: id, loaderId, timestamp: this.mono, wallTime: this.mono + this.offsetS,
                     request: { url, method: 'POST', hasPostData: true, ...(inline ? { postDataEntries: [{ bytes: body.toString('base64') }] } : {}) } });
                 const pause = (bytes: string) => this.cdp.emit('Fetch.requestPaused', { requestId: 'fetch-' + id, networkId: id,
-                    request: { url, method: 'POST', postDataEntries: [{ bytes }] } });
+                    request: { url, method: 'POST', postDataEntries: o.entries?.(body) ?? [{ bytes }] } });
                 if (inline) pause(body.toString('base64'));
                 else void this.cdp.pausedBody(id).then((r) => pause((r as { bytes?: string }).bytes ?? ''), () => pause(''));
             };
@@ -1425,25 +1426,126 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'PASS' })]);
     });
 
-    // J5.c/J6 12-21 (unprovenPages 1, every other count 0; cause not in the receipt): an analytics request the page sends
-    // as it closes (a pagehide flush) is paused, and its continuation is still unacknowledged when the planned close lands.
-    // The source is then lost, by design. Report-only: the receipt now names that cause; the verdict is HOLD exactly as before.
-    it('report-only: a request sent at a planned close leaves its continuation pending; the cause is named, the verdict unchanged', async () => {
-        const settled = await setup();
-        settled.b.send('L1', [saved('boot-1', settled.b.wallMs())]);
-        expect(await settled.w.tick()).toBeNull();
-        planPageClose(settled.b.page as never);
-        settled.b.page.closed = true; settled.b.page.emit('close');
-        const settledRows = await recordRows(settled.w);
-        expect(settledRows).toEqual([expect.objectContaining({ verdict: 'PASS' })]);
-        expect(settledRows[0].evidence).not.toHaveProperty('unprovenCauses');
+    // J5.c (nightly 51804393186; J5.c/J6 12-21), reproduced in a local Chromium: a page posts analytics as it closes and the target
+    // ends before the browser acknowledges the release. At a PLANNED close that request is judged on its own evidence: its own
+    // paused event, that event's one Network record, and the tap's one read of it. Every other case below stays HOLD and names its cause.
+    /** What that Chromium's session said for each release the close cut off (8 of 8, always after the close was heard). */
+    const TARGET_CLOSED = 'cdpSession.send: Target page, context or browser has been closed';
+    const closing = async (o: { how?: 'close' | 'detach-first'; planned?: boolean; before?: (b: Browser) => void; last: (b: Browser) => void; after?: (b: Browser) => void;
+        /** How the release settles once the page is closed; null when it never does. */ ends?: { ok: true } | { error: Error } | null }) => {
         const { b, w } = await setup();
         b.send('L1', [saved('boot-1', b.wallMs())]);
-        planPageClose(b.page as never);
+        o.before?.(b); await flush();
+        let settle!: (v: unknown) => void, refuse!: (v: unknown) => void;
+        const released = new Promise((r, j) => { settle = r; refuse = j; });
+        released.catch(() => undefined);
+        b.cdp.continuation = () => released;
+        if (o.planned !== false) planPageClose(b.page as never);
+        o.last(b);
+        o.after?.(b); await flush();
+        if (o.how === 'detach-first') b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
         b.page.closed = true; b.page.emit('close');
-        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({
-            unprovenPages: 1, unprovenCauses: 'closed-with-continuation-pending', unattributedRequests: 0, provenanceConflicts: 0,
-        }) })]);
+        const ends = o.ends === undefined ? { error: new Error(TARGET_CLOSED) } : o.ends;
+        if (ends && 'ok' in ends) settle({}); else if (ends) refuse(ends.error);
+        await flush();
+        return recordRows(w);
+    };
+    const held = (unprovenCauses: string) => [expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unprovenCauses }) })];
+    const heldAtClose = held('closed-with-continuation-pending');
+    const SAME = 'https://us.i.posthog.com/e/?same';
+    const at = 1_800_000_000_000; // one fixed time, so two sends of it are byte-identical
+    /** The same bytes paused again: with the browser's id for it, or with none; or another request under that id. */
+    const pausedAgain = (b: Browser, sent: { body: Buffer }, networkId?: string, o: { fetchId?: string; method?: string; url?: string } = {}) =>
+        b.cdp.emit('Fetch.requestPaused', { requestId: o.fetchId ?? 'fetch-again', ...(networkId ? { networkId } : {}),
+            request: { url: o.url ?? SAME, method: o.method ?? 'POST', postDataEntries: [{ bytes: sent.body.toString('base64') }] } });
+
+    for (const how of ['close', 'detach-first'] as const) {
+        for (const order of ['pw-first', 'cdp-first'] as const) {
+            it(`a request read once and joined to its own record, still unacknowledged at a planned close (${how}, ${order}), does not lose the page (PASS)`, async () => {
+                const rows = await closing({ how, last: (b) => b.send('L1', [step('boot-1', b.wallMs())], { order }) });
+                expect(rows).toEqual([expect.objectContaining({ verdict: 'PASS', evidence: expect.objectContaining({ unprovenPages: 0, unattributedRequests: 0, provenanceConflicts: 0 }) })]);
+                expect(rows[0].evidence).not.toHaveProperty('unprovenCauses');
+            });
+        }
+        it(`the same close (${how}) is never clean when the tap never read that request (HOLD)`, async () => {
+            expect(await closing({ how, last: (b) => b.send('L1', [step('boot-1', b.wallMs())], { order: 'cdp-only' }) })).toEqual(heldAtClose);
+        });
+        it(`an earlier identical request, already read and joined, never vouches for the pending one (${how}, HOLD)`, async () => {
+            let earlier!: { body: Buffer; id: string };
+            const before = (b: Browser) => { earlier = b.send('L1', [step('boot-1', at)], { url: SAME }); };
+            // The pending one: no browser id at all; an id with no Network record; and a full browser record the tap never read.
+            expect(await closing({ how, before, last: (b) => pausedAgain(b, earlier) })).toEqual(heldAtClose);
+            expect(await closing({ how, before, last: (b) => pausedAgain(b, earlier, 'id-without-a-record') })).toEqual(heldAtClose);
+            expect(await closing({ how, before, last: (b) => b.send('L1', [step('boot-1', at)], { url: SAME, order: 'cdp-only' }) })).toEqual(heldAtClose);
+        });
+        it(`two identical requests pending at once are never both, or either, accounted for by one read (${how}, HOLD)`, async () => {
+            expect(await closing({ how, last: (b) => { const one = b.send('L1', [step('boot-1', at)], { url: SAME }); pausedAgain(b, one); } })).toEqual(heldAtClose);
+            expect(await closing({ how, last: (b) => { b.send('L1', [step('boot-1', at)], { url: SAME }); b.send('L1', [step('boot-1', at)], { url: SAME }); } })).toEqual(heldAtClose);
+            expect(await closing({ how, last: (b) => { b.send('L1', [step('boot-1', at)], { url: SAME }); b.send('L1', [step('boot-1', at)], { url: SAME, order: 'cdp-only' }); } })).toEqual(heldAtClose);
+        });
+    }
+
+    it('a browser id reused by a second paused request never carries the first one\'s proof (HOLD)', async () => {
+        let earlier!: { body: Buffer; id: string };
+        const before = (b: Browser) => { earlier = b.send('L1', [step('boot-1', at)], { url: SAME }); };
+        // A redirect or another endpoint under the same Network id is not the eligible request that id was joined for.
+        expect(await closing({ before, last: (b) => pausedAgain(b, earlier, earlier.id, { method: 'GET' }) })).toEqual(heldAtClose);
+        expect(await closing({ before, last: (b) => pausedAgain(b, earlier, earlier.id, { url: 'https://example.com/e/' }) })).toEqual(heldAtClose);
+        // Both are pending: the second pause leaves the first one's id saying nothing certain either.
+        expect(await closing({ last: (b) => { const one = b.send('L1', [step('boot-1', at)], { url: SAME }); pausedAgain(b, one, one.id, { method: 'GET' }); } })).toEqual(heldAtClose);
+        // Only the first is still pending; the second reused its Fetch id, or its Network id, and was acknowledged.
+        for (const reuse of [(one: { id: string }) => [undefined, { method: 'GET', fetchId: 'fetch-' + one.id }] as const, (one: { id: string }) => [one.id, { method: 'GET' }] as const]) {
+            expect(await closing({ last: (b) => { const one = b.send('L1', [step('boot-1', at)], { url: SAME }); b.cdp.continuation = async () => ({}); pausedAgain(b, one, ...reuse(one)); } })).toEqual(heldAtClose);
+        }
+        // The same id with an eligible POST again was already a loss.
+        expect(await closing({ before, last: (b) => pausedAgain(b, earlier, earlier.id) })).toEqual(held('source-lost'));
+    });
+
+    it('a paused body the browser stated only in part never qualifies, even when what it did state matches the tap\'s read (HOLD)', async () => {
+        const whole = (body: Buffer) => ({ bytes: body.toString('base64') });
+        const last = (entries?: (body: Buffer) => { bytes?: string }[]) => (b: Browser) => b.send('L1', [step('boot-1', b.wallMs())], { ...(entries ? { entries } : {}) });
+        // Control: the same body in two complete entries is still the whole body.
+        expect(await closing({ last: last((body) => [whole(body.subarray(0, 9)), whole(body.subarray(9))]) })).toEqual([expect.objectContaining({ verdict: 'PASS' })]);
+        // An entry with no bytes (a file or blob part) before, after, or as an empty string: the stated bytes match, the body is not known.
+        for (const missing of [{}, { bytes: '' }]) {
+            expect(await closing({ last: last((body) => [whole(body), missing]) })).toEqual(heldAtClose);
+            expect(await closing({ last: last((body) => [missing, whole(body)]) })).toEqual(heldAtClose);
+        }
+        // No entries at all.
+        expect(await closing({ last: last(() => []) })).toEqual(heldAtClose);
+    });
+
+    it('only the close itself may end that release: any other refusal after it, or no outcome at all, stays unproven (HOLD)', async () => {
+        const last = (b: Browser) => b.send('L1', [step('boot-1', b.wallMs())]);
+        const clean = [expect.objectContaining({ verdict: 'PASS' })];
+        expect(await closing({ last, ends: { error: new Error(TARGET_CLOSED) } })).toEqual(clean);
+        expect(await closing({ last, ends: { ok: true } })).toEqual(clean); // acknowledged after all
+        for (const error of [new Error('cdpSession.send: Protocol error (Fetch.continueRequest): Invalid InterceptionId.'), new Error('cdpSession.send: Target crashed'),
+            new Error(`refused, not because ${TARGET_CLOSED}`), Object.assign(new Error(''), { name: 'TargetClosedError' })]) {
+            expect(await closing({ last, ends: { error } })).toEqual(held('continuation-refused'));
+        }
+        expect(await closing({ last, ends: null })).toEqual(heldAtClose);
+    });
+
+    it('a failure carried by that last request still FAILs the journey, and an UNPLANNED close with it pending is still a loss', async () => {
+        expect(await closing({ last: (b) => b.send('L1', [saveFailed('boot-1', b.wallMs())]) })).toEqual([expect.objectContaining({ verdict: 'FAIL' })]);
+        expect(await closing({ planned: false, last: (b) => b.send('L1', [step('boot-1', b.wallMs())]) })).toEqual(heldAtClose);
+    });
+
+    it('a planned close excuses nothing but the missing acknowledgement: a crash or a refused release after it is still a loss (HOLD)', async () => {
+        const last = (b: Browser) => b.send('L1', [step('boot-1', b.wallMs())]);
+        expect(await closing({ last, after: (b) => { b.page.emit('crash'); } })).toEqual(held('source-lost'));
+        expect(await closing({ last, after: (b) => { b.cdp.emit('Inspector.targetCrashed'); } })).toEqual(held('source-lost'));
+        const refused = (b: Browser) => { b.cdp.continuation = () => Promise.reject(new Error('refused')); last(b); };
+        expect(await closing({ last: refused })).toEqual(held('continuation-refused'));
+        // Even in the close's own words: before the close is heard, nothing says the close is why.
+        const early = (b: Browser) => { b.cdp.continuation = () => Promise.reject(new Error(TARGET_CLOSED)); last(b); };
+        expect(await closing({ last: early })).toEqual(held('continuation-refused'));
+        // And with no close at all.
+        const { b, w } = await setup(); await flush();
+        planPageClose(b.page as never);
+        refused(b); await flush();
+        expect(await recordRows(w)).toEqual(held('continuation-refused'));
     });
 
     // Sam, review of #2072 at 4f6633ea: only a close the journey PLANNED may absorb an earlier detach.
@@ -1463,18 +1565,6 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         planPageClose(b.page as never);
         b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
         expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unprovenCauses: 'detach-awaiting-close' }) })]);
-    });
-
-    it('detach-before-close with a browser continuation still pending stays HOLD', async () => {
-        const { b, w } = await setup();
-        let done!: (v: unknown) => void;
-        b.cdp.continuation = () => new Promise((r) => { done = r; });
-        b.send('L1', [saved('boot-1', b.wallMs())]);
-        planPageClose(b.page as never);
-        b.cdp.emit('Inspector.detached', { reason: 'target_closed' });
-        b.page.closed = true; b.page.emit('close');
-        done({}); await flush();
-        expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unprovenPages: 1, unprovenCauses: 'closed-with-continuation-pending' }) })]);
     });
 
     it('a crash between a detach and the close is still a loss (HOLD)', async () => {

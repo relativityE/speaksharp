@@ -6,7 +6,9 @@ const {DISPATCHES}=require('./regression-sequence.cjs');
 const {scoreDispatch}=require('./regression-run.cjs');
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
-const {rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {rowDiagnostics,bareDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {bareChecks,dispatchChecks,publishedChecks}=require('./planned-checks.cjs');
+const {withEvidence}=require('./disposition-room.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
 // G8 (NOT-RUN-GATES.md): a refusal strictly before reserve() launched nothing and took no account, so next_safe may score it as
@@ -113,13 +115,16 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // G9: the legs that were not reached because the leg that owns their account stopped first (a true setup dependency).
         // Named so the report reads the run INVALID for them with that reason; they never count as executed.
         const notReached=plan.legs.filter(id=>score.legs.get(id)?.notReached===true&&!executedLegs.includes(id));
-        return {admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),
+        // Evidence only: one result per planned row of this dispatch's legs, from the same scored checks (planned-checks.cjs).
+        const plannedChecks=publishedChecks(dispatchChecks({dispatchId:dispatch,suites:score.suites}));
+        return withEvidence({admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),
             qualification:'nightly-only',stop:score.stop!==null,executedLegs,...(notReached.length?{notReached}:{}),
-            ...(hasDiagnostics(diagnostics)?{diagnostics}:{}),
             ...(Object.keys(legReasons).length?{legReasons}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
-                telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};
+                telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'},
+        {diagnostics:hasDiagnostics(diagnostics)?[diagnostics,bareDiagnostics(diagnostics,true),bareDiagnostics(diagnostics)]:[null],
+            plannedChecks:plannedChecks?[plannedChecks,bareChecks(plannedChecks)]:[null]});
     } catch {return reserved?{...deny('coaching-hosted-runtime-unreadable'),admitted:true,stop:true}:early('coaching-hosted-runtime-unreadable');}
 }
 module.exports={runHostedCoaching,sentMinutes,budgetSuites,BUDGET_SUITES};

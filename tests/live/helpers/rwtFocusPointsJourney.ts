@@ -38,7 +38,7 @@ import { HarnessParityTap, probeSaveIsolationRow, type StartPressBudget } from '
 import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation';
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
-import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './rwtCoachingCollector';
+import { coachingPromptBindingRow, coachingRequestBudgetRow, J3A_CLAUDE_FALLBACK_CAP, createCoachingTakeCapture } from './rwtCoachingCollector';
 import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
 import { UNAVAILABLE_HEADLINES, coachingTelemetryVerdict, failureTelemetryBinding, takeExchangeEvidence } from './coachingExternal';
 import {
@@ -56,6 +56,7 @@ import {
     newDisposableEmail,
     nextStartEvidence,
     nextStartRows,
+    stopIfNextTakeUnproven,
     practiceAgainEvidence,
     practiceAgainRows,
     productMarkerRows,
@@ -99,8 +100,8 @@ import {
 import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
-    LIVE_MARKER_MAX_AFTER_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    lateMarkerBands, markerTimingStatus, markerFallbackNote, focusDeliverySignal, decodeTimingSignal, type FocusDetectCounters, type MarkerObserverSnapshot,
+    LIVE_MARKER_MAX_AFTER_SECONDS, LIVE_MARKER_WATCH_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
+    lateMarkerBands, markerReactions, markerSteps, markerTimingStatus, markerFallbackNote, focusDeliverySignal, decodeTimingSignal, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
 import { JourneyFeedbackFence } from './feedbackFence';
@@ -115,7 +116,7 @@ import {
     FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, LOCAL_MEANING_LABEL, readCueInPage, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage,
     type CueRead, type FocusSet, type SessionRow, type TargetRead,
 } from './rwtFocusSameTarget';
-import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, type PanelReading } from './repeatMetricWording';
+import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, pressLinkage, readSettledPanel, type PanelReading } from './repeatMetricWording';
 import { PARAPHRASED_POINT, armMeaningHold, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, type ParaphraseObservation, readMeaningHold, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
 // #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
@@ -225,7 +226,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     const saveTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : 42_000;
     // The numeric adapter requires BOTH source and repeat eligible. Keep the marker window unchanged,
     // then extend only the partial source, without resampling, to the same candidate eligibility floor.
-    const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round((fixture.entry.speechSeconds + 4) * 1000);
+    // PO 2026-12-25: each fully made point is watched for 20 s after it ends, so a late mark gets its real time.
+    const watchSeconds = Math.max(fixture.entry.speechSeconds + 4, ...(fixture.entry.pointAudioWindows ?? []).flatMap((w, i) =>
+        (w && expectsLiveChange(fixture.entry.expectedFinal?.[i] ?? '') ? [w[1] + LIVE_MARKER_WATCH_SECONDS] : [])));
+    const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round(watchSeconds * 1000);
     const cueAligned = fixtureKey === 'focus_points_partial_tts';
     const firstCueOnce = fixtureKey === 'focus_points_tts';
     if (cueAligned || firstCueOnce) await injectAlignedFixtureAudio(page, fixture.path, { playback: firstCueOnce ? 'cue-once-first' : 'cue-loop' });
@@ -475,7 +479,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // bounded settle of every sent exchange, so the campaign's budget admission reads an actual count. An unanswered or
         // unreadable exchange stays HOLD (never a zero or the planned maximum).
         await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
-        await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximum }));
+        await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximum,
+            ...(fixtureKey === 'focus_points_tts' ? { claudeFallbackCap: J3A_CLAUDE_FALLBACK_CAP } : {}) }));
         let userJourneys: string[] = [];
         await steps.step('telemetry rows', () => {
             ({ userJourneys } = telemetryClassRows(receipt, tap, claimed));
@@ -817,7 +822,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             modelIdentityRow(receipt, run, await readSttIdentity(page), startedAt - acquisitionStarted, await readCpuRuntime(page));
 
             const markerStartedAt = firstCueOnce ? playback!.lo : startedAt;
-            const until = (firstCueOnce ? playback!.hi : startedAt) + Math.round((fixture.entry.speechSeconds + 4) * 1000);
+            const until = (firstCueOnce ? playback!.hi : startedAt) + Math.round(watchSeconds * 1000);
             while (Date.now() < until) {
                 // One atomic read per sample: the statuses and the "Still to cover" marker come from the same evaluation.
                 const now = await sampleFocusRail(page, points.length);
@@ -843,8 +848,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // J3.b overlap marker pass counters for this take (numbers only), so a Stop fallback is recorded, never silent.
             const focusDetect = await page.evaluate(() => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: FocusDetectCounters }).__PRIVATE_FOCUS_DETECT__ ?? null)
                 .catch(() => null) as FocusDetectCounters | null;
+            const markTimes = await page.evaluate(() => (window as unknown as { __FOCUS_MARK_TIMING__?: unknown }).__FOCUS_MARK_TIMING__ ?? null).catch(() => null);
             const focusDetectEvidence = { markerPass: focusDetect ? `${focusDetect.runs} run, ${focusDetect.skipped} skipped, ${focusDetect.overruns ?? 0} overrun` : 'not reported' };
-            // #1532 r4127572206: every point expected covered OR partial must change live (per point, not by count).
+            // #1532 r4127572206, PO 2026-12-25: every point expected FULLY covered must turn green live (per point, not by count).
             const expectedLive = expectedFinal.filter(expectsLiveChange).length;
             const liveChanged = firstChange.filter(Boolean).length;
             const notLive = liveChangeFailures(expectedFinal, firstChange);
@@ -884,10 +890,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 paraphraseTiming = verdicts[PARAPHRASED_POINT.index] ?? null;
                 const status = markerTimingStatus(verdicts);
                 receipt.row('marker timing vs audio', status,
-                    status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 5 s after, with no definite reversal'
+                    status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 10 s after, with no definite reversal'
                         : status === 'HOLD' ? 'a marker interval does not establish its timing'
-                            : 'a marker changed before its point was spoken, more than 5 s after it, out of speaking order, or for an unspoken point',
-                    { perPoint: verdicts.join(','), lateMarkers: lateMarkerBands(timing), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
+                            : 'a marker changed before its point was spoken, shown though only partly made, more than 10 s after it, out of speaking order, or for an unspoken point',
+                    { perPoint: verdicts.join(','), lateMarkers: lateMarkerBands(timing), reactionMs: markerReactions(timing, sealed.frozenAtMs), stepsMs: markerSteps(markTimes, windows, origin), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
                         ...(playback ? { micOpenToCueMs: Math.round(playback.cueAtMs - binding.invokedAtMs),
                             playbackWindowMs: Math.ceil(playback.hi - playback.lo) } : {}),
                         invokedAtMs: binding.invokedAtMs, armedAtMs: sealed.armedAtMs, frozenAtMs: sealed.frozenAtMs ?? 'none',
@@ -1476,6 +1482,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 await pressFence('the next Start');
             }, { openSession: () => openFreshSessionInJourneyDocument(page, journeyDoc) });
             nextStartRows(receipt, next);
+            stopIfNextTakeUnproven(receipt, next, 'next Start without a hold');
         });
 
         // ── Real coaching provenance: prior positive saved/rendered witnesses, not late reads of expired inputs. ───
@@ -1663,6 +1670,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const input = { sameTargetReason, linkage, stored };
                 let panelRead: Parameters<typeof noComparisonVerdict>[0]['page'] = null;
                 const route = `/progress/${persistedId}`;
+                // The panel on the page this step starts from, unless that is already the first take's: it must be gone before any reading.
+                const [oldPanel] = new URL(page.url()).pathname === route ? [] : await page.getByTestId('progress-panel').elementHandles();
                 if (!noComparisonPrerequisite(input) && await routeInJourneyDocument(page, route, journeyDoc)) {
                     const panel = page.getByTestId('progress-panel');
                     const settledAs = {
@@ -1677,11 +1686,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         eligible: await visible(settledAs.eligible), insufficient: await visible(settledAs.insufficient), ineligible: await visible(settledAs.ineligible),
                         attemptLines: await panel.locator('[data-testid^="progress-attempt-"]').count(),
                     });
-                    await settledAs.eligible.or(settledAs.insufficient).or(settledAs.ineligible).or(alert).first()
-                        .waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
-                    const first = await reading();
-                    const second = await reading();
-                    panelRead = panelFromReadings(first, second, await stillInJourneyDocumentOn(page, journeyDoc, route));
+                    // Only the first take's own panel counts: J3.b comes here from the repeat's page, which has a settled panel too.
+                    panelRead = await readSettledPanel({ takeId: persistedId!, reading,
+                        shownTakeId: () => page.getByTestId('saved-review').first().getAttribute('data-session-id', { timeout: 1_000 }).catch(() => null),
+                        ownPanel: async () => !oldPanel || await oldPanel.evaluate((el) => !el.isConnected).catch(() => false),
+                        stillHere: () => stillInJourneyDocumentOn(page, journeyDoc, route), wait: (ms) => page.waitForTimeout(ms) });
                 }
                 const verdict = noComparisonVerdict({ ...input, page: panelRead });
                 receipt.row(NO_COMPARISON_ROW, verdict.verdict, verdict.detail, verdict.evidence);

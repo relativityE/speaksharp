@@ -1652,6 +1652,8 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const other = otherWindowKeepsChoiceVerdict({ promptShown, choice, reopen: admitted ? reopenB : { status: 'HOLD', detail: 'the other device was never admitted' } });
             receipt.row('another window keeps the privacy choice and the saved take', other.status, other.detail, { promptShown, choiceReason: choice?.reason ?? null,
                 listed: seenB.listed, detailShown: seenB.detailShown, reloadShown: seenB.reloadShown });
+            // Only here, after the last step: a throw records FAIL below and an early return records nothing.
+            receipt.row('scenario execution', 'PASS', 'every step of this journey ran');
         } catch (error) {
             receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
             throw error;

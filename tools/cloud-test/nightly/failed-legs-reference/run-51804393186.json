@@ -1,0 +1,30 @@
+{
+  "schema": "speaksharp-nightly-failed-legs-reference/v1",
+  "rerunOf": "51804393186",
+  "run": {
+    "workflow": ".github/workflows/nightly-node.yml",
+    "event": "workflow_dispatch",
+    "headBranch": "main",
+    "headSha": "21ee29d367cdcf2afce61e55fd73b4e5fd14e13c",
+    "servedSha": "21ee29d367cdcf2afce61e55fd73b4e5fd14e13c",
+    "attempt": 1,
+    "conclusion": "failure",
+    "claim": "occurrence/2026-12-25-run-51804393186.json"
+  },
+  "report": {
+    "artifactName": "nightly-journey-report-51804393186-1",
+    "artifactId": 17858102199,
+    "artifactDigest": "sha256:88b6b1f450cf6a6d451bffc391e5451da5b30dd9431888af5498128aaffe1f01",
+    "artifactSize": 6325
+  },
+  "legVerdicts": {
+    "J1.a": "FAIL",
+    "J1.b": "FAIL",
+    "J1.d": "FAIL",
+    "J3.a": "FAIL",
+    "J3.b": "FAIL",
+    "J4.a": "HOLD",
+    "J5.c": "HOLD",
+    "J6": "HOLD"
+  }
+}

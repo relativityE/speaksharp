@@ -5,6 +5,8 @@
  * as a PASS. It is REPORT-ONLY: an observed PASS or FAIL is kept and stays visible, but never gates acceptance. The bot's
  * automated filler rows, coaching relevance and every other human check are unchanged and still gate.
  */
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { describe, it, expect } from 'vitest';
 import {
     finalizeReceipt, humanWorksheet, OPTIONAL_HUMAN_OBSERVATIONS, parseHumanWorksheet, receiptAcceptance, requiredAutomatedRows,
@@ -49,6 +51,16 @@ describe('optional human observations (PO 2026-12-02): only open_mic_uh_detected
     it('the list is closed and names exactly the one observation', () => {
         expect(Object.keys(OPTIONAL_HUMAN_OBSERVATIONS)).toEqual(['open_mic_uh_detected']);
         expect(Object.isFrozen(OPTIONAL_HUMAN_OBSERVATIONS)).toBe(true);
+    });
+
+    it('the nightly scorer exempts exactly that observation, by the row the journey writes', () => {
+        const load = createRequire(import.meta.url);
+        const { OPTIONAL_HUMAN_ROW } = load('../../tools/cloud-test/nightly/human-review-evidence.cjs') as { OPTIONAL_HUMAN_ROW: { suite: string; step: string; observationId: string } };
+        expect([OPTIONAL_HUMAN_ROW.observationId]).toEqual(Object.keys(OPTIONAL_HUMAN_OBSERVATIONS));
+        expect(OPTIONAL_HUMAN_ROW.suite).toBe(SUITE);
+        const spec = readFileSync(new URL('../live/rwt-open-mic-first-session.live.spec.ts', import.meta.url), 'utf8');
+        expect(spec).toContain(`'${OPTIONAL_HUMAN_ROW.observationId}'`);
+        expect(spec).toContain(OPTIONAL_HUMAN_ROW.step.replace(/^human: /, ''));
     });
 
     it('unobserved: finalizes, is recorded "optional, not observed", is never PASS, and does not gate acceptance', () => {

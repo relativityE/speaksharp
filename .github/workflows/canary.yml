@@ -121,6 +121,8 @@ jobs:
             tests/live/helpers
             tools/cloud-test/nightly/nightly-recovery-readback.cjs
             tools/cloud-test/nightly/manual-child-claim.cjs
+            tools/cloud-test/nightly/nightly-recovery-record.cjs
+            tools/cloud-test/nightly/occurrence-key.cjs
           sparse-checkout-cone-mode: false
 
       - name: Validate protected canary identities

@@ -157,31 +157,28 @@ describe('persistedVerdictMismatches', () => {
 });
 
 /** #1532 Codex P2 r4127572206 (PM RETURN 5879843525) — every point expected to be detected changes LIVE, judged per point. */
-describe('r4127572206 — the expected-partial point must visibly change during speech', () => {
+describe('r4127572206, PO 2026-12-25 — every fully made point turns green during speech; a partly made one waits for Stop', () => {
     const PARTIAL = ['covered', 'covered', 'partial', 'missing'];
     const at = (status: string) => ({ status });
 
-    it('RED case: points 1–2 change live but the expected-partial point 3 stays pending → point 3 is reported', () => {
-        expect(liveChangeFailures(PARTIAL, [at('covered'), at('covered'), null, null])).toEqual([2]);
+    it('GREEN: points 1–2 turn green live and the expected-partial point 3 stays open', () => {
+        expect(liveChangeFailures(PARTIAL, [at('covered'), at('covered'), null, null])).toEqual([]);
     });
-    it('GREEN: covered points and the partial point change live; the missing point is not required to', () => {
-        expect(liveChangeFailures(PARTIAL, [at('covered'), at('covered'), at('partial'), null])).toEqual([]);
+    it('RED: a fully made point first shown as partial is not a green mark', () => {
+        expect(liveChangeFailures(PARTIAL, [at('covered'), at('partial'), null, null])).toEqual([1]);
     });
-    it('an unverified point is not a live mark: only a detected or partial one is', () => {
+    it('an unverified point is not a live mark: only a green one is', () => {
         expect(liveChangeFailures(PARTIAL, [at('unverified'), at('covered'), at('partial'), null])).toEqual([0]);
     });
-    it('any visible detected live state counts; the final verdict is checked separately after Stop', () => {
-        expect(liveChangeFailures(PARTIAL, [at('covered'), at('covered'), at('covered'), null])).toEqual([]);
-    });
-    it('per point, not by count: a wrong point changing cannot stand in for the partial one', () => {
-        expect(liveChangeFailures(PARTIAL, [at('covered'), at('covered'), null, at('covered')])).toEqual([2]);
+    it('per point, not by count: a wrong point changing cannot stand in for a fully made one', () => {
+        expect(liveChangeFailures(PARTIAL, [at('covered'), null, null, at('covered')])).toEqual([1]);
     });
     it('a covered point with no live change is still reported (unchanged behaviour)', () => {
         expect(liveChangeFailures(PARTIAL, [null, at('covered'), at('partial'), null])).toEqual([0]);
         expect(liveChangeFailures(['covered', 'covered', 'covered', 'covered'], [at('covered'), at('covered'), at('covered'), at('covered')])).toEqual([]);
     });
-    it('expectsLiveChange: covered and partial yes; missing no', () => {
-        expect(['covered', 'partial', 'missing'].map(expectsLiveChange)).toEqual([true, true, false]);
+    it('expectsLiveChange: covered yes; partial and missing no', () => {
+        expect(['covered', 'partial', 'missing'].map(expectsLiveChange)).toEqual([true, false, false]);
     });
     it('wiring: the Focus journey judges both the live row and the timing oracle with the shared predicate', () => {
         const src = readFileSync(resolve(__dirname, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');

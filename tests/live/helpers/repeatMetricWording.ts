@@ -237,6 +237,41 @@ export function panelFromReadings(first: PanelReading, second: PanelReading, sam
         attemptLines: Math.max(first.attemptLines, second.attemptLines), readsStable: a === b && sameDocument };
 }
 
+/** How long the panel of the asked-for take may need to settle, and how often it is read. */
+export const NO_COMPARISON_PANEL_MS = 45_000;
+const NO_COMPARISON_POLL_MS = 250;
+/**
+ * The Progress panel of ONE take. J3.b opens it from the repeat's own page, whose panel can still be on screen after the router
+ * move and is just as settled (the short fixture's takes are both ineligible). Reading that one first and the first take's
+ * loading panel second held the row on a correct product, and could pass a comparison only the first take shows. So a reading
+ * counts only while the loaded review beside the panel names `takeId` and the panel is not the one left on the earlier page (the
+ * app rebuilds the page for each take, so that element is gone), before and after the pair, and two readings in a row must
+ * settle on the same state; until then it keeps reading, bounded. Attempt lines seen in any counted reading are kept.
+ */
+export async function readSettledPanel(o: {
+    takeId: string; shownTakeId: () => Promise<string | null>; ownPanel: () => Promise<boolean>; reading: () => Promise<PanelReading>; stillHere: () => Promise<boolean>;
+    wait: (ms: number) => Promise<unknown>; now?: () => number; timeoutMs?: number;
+}): Promise<NonNullable<NoComparisonInput['page']>> {
+    const now = o.now ?? Date.now;
+    const timeoutMs = o.timeoutMs ?? NO_COMPARISON_PANEL_MS;
+    const deadline = now() + timeoutMs;
+    const firstTakes = async (): Promise<boolean> => await o.shownTakeId() === o.takeId && await o.ownPanel();
+    let last: NonNullable<NoComparisonInput['page']> = { state: 'not_settled', attemptLines: 0, readsStable: false };
+    // The attempt cap only stops a frozen clock: each real attempt waits at least one poll.
+    for (let i = 0; i <= Math.ceil(timeoutMs / NO_COMPARISON_POLL_MS); i += 1) {
+        if (await firstTakes()) {
+            const first = await o.reading();
+            const second = await o.reading();
+            const read = panelFromReadings(first, second, await firstTakes());
+            last = { ...read, attemptLines: Math.max(read.attemptLines, last.attemptLines) };
+            if (read.readsStable && ['eligible', 'insufficient', 'ineligible'].includes(read.state)) break;
+        }
+        if (now() >= deadline) break;
+        await o.wait(NO_COMPARISON_POLL_MS);
+    }
+    return { ...last, readsStable: last.readsStable && await o.stillHere() };
+}
+
 /** What must hold before the page is opened: a verified no-target repeat, a proven unlinked press and nothing stored. */
 export function noComparisonPrerequisite(input: Omit<NoComparisonInput, 'page'>): { verdict: 'FAIL' | 'HOLD'; detail: string; reason: string } | null {
     if (input.sameTargetReason !== 'no-target-correct') return { verdict: 'HOLD', detail: 'the repeat was not verified as correctly having no target', reason: 'no_target_unverified' };

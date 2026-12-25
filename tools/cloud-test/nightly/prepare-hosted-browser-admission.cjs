@@ -12,6 +12,7 @@ const {readReviewedSourcePair}=require('./reviewed-source-compatibility.cjs');
 const {admitAfterPriorCleanup,pinStateHead}=require('./prior-cleanup-read.cjs');
 const {manualSelection}=require('./manual-occurrence.cjs');
 const {selectionRecord}=require('./nightly-plan.cjs');
+const {readRerunIdentityProblem}=require('./failed-legs-reference.cjs');
 const HASH=/^[a-f0-9]{64}$/;
 const SHA=/^[a-f0-9]{40}$/;
 const REPO='relativityE/speaksharp';
@@ -94,6 +95,17 @@ function nightlyPlan(occurrence,servedSha){
     return {admitted:true,plan:record.plan};
 }
 
+/**
+ * A failed-legs plan is bound to its prior run's immutable report (failed-legs-reference.cjs): before any read of reviewed
+ * pairs or any reservation, the prior run, its report artifact's id, size and digest, and its state claim are read again
+ * with the read-only token and must equal the plan's reviewed identity. Every other plan passes through unchanged.
+ */
+async function rerunBindingRefusal(plan,readGithub){
+    if(plan?.mode!=='failed-legs')return null;
+    const why=await readRerunIdentityProblem({readGithub,plan});
+    return why?out(`nightly-plan-${why}`):null;
+}
+
 /** Protected parent entry point. Do not activate before all required adapters have a reviewed hosted binding. */
 async function run(env=process.env,cwd=process.cwd()) {
     if(!env.GH_TOKEN||!HASH.test(env.NIGHTLY_REVIEWED_POLICY_SHA256??'')||
@@ -120,6 +132,8 @@ async function run(env=process.env,cwd=process.cwd()) {
         // v1 approval are the full nightly; a v2 approval carries its pinned selection and explicit leg authority.
         const plan=nightlyPlan(seen.occurrence,deployed.releaseSha);
         if(!plan.admitted)return out(plan.reason);
+        const unbound=await rerunBindingRefusal(plan.plan,readGithub);
+        if(unbound)return unbound;
         const source=inspectTestSource({cwd,servedSha:deployed.releaseSha,sourceSha:seen.occurrence.sha});
         const policy=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-browser-standing.json',8192);
         const pairBytes=await readPinnedAuthority(api,env.NIGHTLY_AUTHORITY_COMMIT,'reviewed-browser-test-pairs.json',128*1024);
@@ -174,8 +188,9 @@ async function run(env=process.env,cwd=process.cwd()) {
         await fs.writeFile(path.join(planDir,'nightly-plan.json'),`${JSON.stringify(plan.plan)}\n`,{flag:'wx',mode:0o600});
         return {admitted:true,scope:prepared.scope,servedSha:deployed.releaseSha,sourceSha:seen.occurrence.sha,
             stateCommit:prepared.stateCommit,dispositions,additionalDigest,
-            planLegs:[...plan.plan.legs],planDigest:plan.plan.digest,planScope:plan.plan.scope};
+            planLegs:[...plan.plan.legs],planDigest:plan.plan.digest,planScope:plan.plan.scope,
+            planDiagnostic:plan.plan.diagnostic??null,planRerunOf:plan.plan.rerunOf??null};
     } catch {return out('nightly-parent-authority-or-state-unavailable');}
 }
 if(require.main===module)run().then(r=>{process.stdout.write(JSON.stringify(r)+'\n');process.exitCode=r.admitted?0:78;});
-module.exports={run,makeGh,additionalScopeRefusal,scheduleRefusal,nightlyPlan};
+module.exports={run,makeGh,additionalScopeRefusal,scheduleRefusal,nightlyPlan,rerunBindingRefusal};

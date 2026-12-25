@@ -1,7 +1,9 @@
 /** #12 — points light up by meaning during a take, from the real matcher and rules; only the model's answers are scripted. */
+import { StrictMode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LIVE_MEANING_REST_MS, useLiveFocusMeaning } from '../useLiveFocusMeaning';
+import * as safe from '@/services/telemetry/safeEmit';
 import { resetMeaningMatcherForTests } from '@/services/objective/meaning/MeaningMatcher';
 import { answeringMatcher, type FakeMeaningWorker } from '@/services/objective/meaning/__tests__/fakeMeaningWorker';
 
@@ -128,6 +130,109 @@ describe('useLiveFocusMeaning', () => {
         expect(result.current).toBeNull();
         rerender({ recording: true, points: POINTS, transcript: 'Hello everyone.', elapsedSeconds: 2, detectionTexts: [] });
         await waitFor(() => expect(statuses(result)).toEqual(['missing', 'missing']));
+    });
+
+    describe('PO 2026-12-25: green only when fully made; partly made shows after Stop', () => {
+        const TWO_PART = ['Measure missed deadlines and time spent on status requests'];
+        const HALF = 'We sometimes discover a deadline too late.';
+        const REST = 'We will count the hours that go into status requests.';
+        const halves = (premise: string, hypothesis: string) => (premise.includes('deadline too late') && /missed deadlines/i.test(hypothesis) && !/status/i.test(hypothesis))
+            || (premise.includes('go into status requests') && /status requests/i.test(hypothesis) && !/missed/i.test(hypothesis));
+        const two = async () => { const made = answeringMatcher(halves); ({ worker, control } = made); resetMeaningMatcherForTests(made.matcher); await made.finishLoading(); };
+
+        it('half of a point, heard in an earlier sentence, stays open with no quote or time; the whole point turns green', async () => {
+            await two();
+            const { result, rerender } = start({ points: TWO_PART, transcript: HALF });
+            await waitFor(() => expect(result.current).not.toBeNull());
+            expect(result.current![0]).toMatchObject({ status: 'missing', covered: false, meaningVerified: true, quote: null, coveredAtSec: null });
+            expect(window.__FOCUS_MARK_TIMING__).toEqual([]);
+            await rested();
+            rerender({ recording: true, points: TWO_PART, transcript: `${HALF} ${REST}`, elapsedSeconds: 20, detectionTexts: [] });
+            await waitFor(() => expect(statuses(result)).toEqual(['covered']));
+        });
+        it('CONTROL: the rules do call that first sentence partly made', async () => {
+            const { computeMeaningCoverage } = await import('@/services/objective/meaning/meaningCoverage');
+            const [row] = await computeMeaningCoverage(TWO_PART, [{ text: HALF, startSec: 0 }], async (p, h) => ({ entail: halves(p, h) ? 0.95 : 0.01, contradict: 0 }));
+            expect(row.status).toBe('partial');
+        });
+    });
+
+    it('each green mark leaves its own steps in order, once, and a new take starts with none', async () => {
+        await matcher();
+        const { result, rerender } = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
+        const marks = window.__FOCUS_MARK_TIMING__!;
+        expect(marks.map((m) => m.point)).toEqual([0]);
+        const { textAtMs, askedAtMs, answeredAtMs, committedAtMs } = marks[0];
+        expect(textAtMs).toBeGreaterThan(0);
+        expect([textAtMs, askedAtMs, answeredAtMs, committedAtMs]).toEqual([textAtMs, askedAtMs, answeredAtMs, committedAtMs].sort((a, b) => a - b));
+        await rested();
+        rerender({ recording: true, points: POINTS, transcript: `${SAME_PRICE} ${SUMMER}`, elapsedSeconds: 14, detectionTexts: [] });
+        await waitFor(() => expect(window.__FOCUS_MARK_TIMING__!.map((m) => m.point)).toEqual([0, 1]));
+        rerender({ recording: false, points: POINTS, transcript: '', elapsedSeconds: 15, detectionTexts: [] });
+        rerender({ recording: true, points: POINTS, transcript: '', elapsedSeconds: 0, detectionTexts: [] });
+        expect(window.__FOCUS_MARK_TIMING__).toEqual([]);
+    });
+
+    it('every take ends with one timing summary, also when nothing turned green or the check never answered', async () => {
+        const emit = vi.spyOn(safe, 'safeEmit');
+        const takes = () => emit.mock.calls.filter(([name]) => name === 'focus_take_timing').map(([, props]) => props);
+        const stop = { recording: false, points: POINTS, transcript: '', elapsedSeconds: 14, detectionTexts: [] };
+        await matcher();
+        const first = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(statuses(first.result)).toEqual(['covered', 'missing']));
+        expect(takes()).toEqual([]);
+        first.rerender(stop);
+        expect(takes()).toEqual([expect.objectContaining({ ended: 'stopped', points_total: 2, points_green: 1, meaning_checks: 1, meaning_check_unfinished_ms: 0 })]);
+        await matcher();
+        control.answering = false;
+        const stalled = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(questions()).toBe(1));
+        await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+        stalled.rerender(stop);
+        expect(takes()[1]).toMatchObject({ points_total: 2, points_green: 0, meaning_checks: 0 });
+        expect((takes()[1] as { meaning_check_unfinished_ms: number }).meaning_check_unfinished_ms).toBeGreaterThan(20);
+        emit.mockRestore();
+    });
+
+    it('one timing summary per take: not when the points change in the middle, and a page that goes away says so', async () => {
+        const emit = vi.spyOn(safe, 'safeEmit');
+        const takes = () => emit.mock.calls.filter(([name]) => name === 'focus_take_timing').map(([, props]) => props as Record<string, unknown>);
+        const settle = () => act(async () => { await Promise.resolve(); });
+        const props = (over: object) => ({ recording: true, points: POINTS, transcript: SAME_PRICE, elapsedSeconds: 12, detectionTexts: [] as string[], ...over });
+        await matcher();
+        const once = renderHook((p) => useLiveFocusMeaning(p), { initialProps: props({}), wrapper: StrictMode });
+        await waitFor(() => expect(statuses(once.result)).toEqual(['covered', 'missing']));
+        once.rerender(props({ points: [...POINTS] })); // the same points in a new array
+        once.rerender(props({ points: [POINTS[0]] })); // the points really changed
+        await waitFor(() => expect(statuses(once.result)).toEqual(['covered']));
+        await settle();
+        expect(takes()).toEqual([]);
+        once.rerender(props({ recording: false }));
+        once.unmount();
+        await settle();
+        expect(takes()).toEqual([expect.objectContaining({ ended: 'stopped', points_total: 1, points_green: 1, meaning_checks: 2 })]);
+        const gone = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(statuses(gone.result)).toEqual(['covered', 'missing']));
+        gone.unmount();
+        await settle();
+        expect(takes().slice(1)).toEqual([expect.objectContaining({ ended: 'abandoned', points_total: 2, points_green: 1, meaning_check_unfinished_ms: 0 })]);
+        // Left while a check and a speech pass were still running: the event says for how long.
+        await matcher();
+        control.answering = false;
+        const hung = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(questions()).toBe(1));
+        await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+        const speech = window.__PRIVATE_FOCUS_DETECT__;
+        window.__PRIVATE_FOCUS_DETECT__ = { mainRunningSinceMs: Date.now() - 5_000 } as typeof speech;
+        hung.unmount();
+        window.__PRIVATE_FOCUS_DETECT__ = speech; // the engine is torn down with the page
+        await settle();
+        expect(takes()).toHaveLength(3);
+        expect(takes()[2]).toMatchObject({ ended: 'abandoned', meaning_checks: 0 });
+        expect(takes()[2].meaning_check_unfinished_ms).toBeGreaterThan(20);
+        expect(takes()[2].speech_pass_unfinished_ms).toBeGreaterThanOrEqual(5_000);
+        emit.mockRestore();
     });
 
     it('CONTROL: with the feature off, nothing is asked and nothing is claimed', async () => {

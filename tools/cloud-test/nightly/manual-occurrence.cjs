@@ -19,7 +19,8 @@ const plainObject=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 /** The pinned selection of a v2 approval, or null when it is malformed. Shape only: the selector judges the content. */
 function pinnedSelection(approval){
  const {selection,authorizedLegs}=approval;
- if(!plainObject(selection)||!['full','named','custom'].includes(selection.mode))return null;
+ // 'failed-legs' (Dec 25): the reviewed diagnostic rerun of one full nightly's failed legs; the selector judges it.
+ if(!plainObject(selection)||!['full','named','custom','failed-legs'].includes(selection.mode))return null;
  if(!Array.isArray(authorizedLegs)||authorizedLegs.length===0||authorizedLegs.some(id=>typeof id!=='string'||!LEG.test(id))
     ||new Set(authorizedLegs).size!==authorizedLegs.length)return null;
  return Object.freeze({request:JSON.parse(JSON.stringify(selection)),authorized:[...authorizedLegs]});

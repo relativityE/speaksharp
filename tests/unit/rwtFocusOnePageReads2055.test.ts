@@ -119,7 +119,8 @@ describe('#2055: the journey never opens a second page or a new document (struct
         expect(next).toBeGreaterThan(guard);
         expect(journey.slice(guard, next)).toMatch(/receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]*throw new RwtJourneyStopped\(/);
         // A panel read from another document is never settled, so the row holds.
-        expect(journey).toContain('panelRead = panelFromReadings(first, second, await stillInJourneyDocumentOn(page, journeyDoc, route));');
+        expect(journey).toContain('panelRead = await readSettledPanel({ takeId: persistedId!, reading,');
+        expect(journey).toContain('stillHere: () => stillInJourneyDocumentOn(page, journeyDoc, route), wait: (ms) => page.waitForTimeout(ms) });');
     });
 });
 

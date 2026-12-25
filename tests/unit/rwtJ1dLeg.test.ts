@@ -7,7 +7,10 @@ import { describe, expect, it } from 'vitest';
 import { digestOf, historyPreservedVerdict, j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
 
 const v_history = (obs: Parameters<typeof historyPreservedVerdict>[0]) => historyPreservedVerdict(obs).status;
-import { compareRecentRows, goalRoundTrip, runJ1dLeg } from '../live/helpers/rwtJ1dLeg';
+import { compareRecentRows, goalRoundTrip, REPEAT_RESOLVE_WAIT_MS, runJ1dLeg, settledRepeatSaved } from '../live/helpers/rwtJ1dLeg';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { compareMeasuresVerdict } from '../live/helpers/rwtProgressPageChecks';
 
 function silentPage() {
@@ -239,5 +242,35 @@ describe('finding 45: Compare ticks the older Recent row first, so Session 1 is 
         const takes = obs.kind === 'read' ? obs.takes : null;
         const verdict = compareMeasuresVerdict(obs, [rows[takes![1]] as never, rows[takes![0]] as never]);
         expect([verdict.status, verdict.reason]).toEqual(['FAIL', 'pace_differs_from_progress']);
+    });
+});
+
+describe('settledRepeatSaved: the journey\'s own repeat waits (bounded) for this page load\'s retry of its pending attempt', () => {
+    const clock = () => { let t = 0; return { now: () => t, sleep: async (ms: number) => { t += ms; } }; };
+    it('returns at once when the attempt has resolved', async () => {
+        const c = clock(); let reads = 0;
+        expect(await settledRepeatSaved(async () => { reads += 1; return 'resolved'; }, c.sleep, c.now)).toBe('resolved');
+        expect([reads, c.now()]).toEqual([1, 0]);
+    });
+    it('re-reads every 500 ms until the attempt resolves', async () => {
+        const c = clock(); const seq: Array<'none' | 'resolved'> = ['none', 'none', 'none', 'resolved'];
+        expect(await settledRepeatSaved(async () => seq.shift() ?? 'resolved', c.sleep, c.now)).toBe('resolved');
+        expect(c.now()).toBe(1_500);
+    });
+    it('stops at a failed read (null), never waiting it out', async () => {
+        const c = clock(); const seq: Array<'none' | null> = ['none', null];
+        expect(await settledRepeatSaved(async () => seq.shift() ?? null, c.sleep, c.now)).toBeNull();
+        expect(c.now()).toBe(500);
+    });
+    it('NC: never past its bound; still `none` then', async () => {
+        const c = clock(); let reads = 0;
+        expect(await settledRepeatSaved(async () => { reads += 1; return 'none'; }, c.sleep, c.now)).toBe('none');
+        expect(c.now()).toBe(REPEAT_RESOLVE_WAIT_MS);
+        expect(reads).toBe(REPEAT_RESOLVE_WAIT_MS / 500 + 1);
+    });
+    it('only the journey\'s own repeat (take C) waits; every other take is read at once', () => {
+        const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../live/helpers/rwtJ1dLeg.ts'), 'utf8');
+        expect(src).toContain('repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, id === ctx.improvementTakeId)');
+        expect(src).toContain('expectedRepeat ? await settledRepeatSaved(readSaved, (ms) => page.waitForTimeout(ms)) : await readSaved()');
     });
 });

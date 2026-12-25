@@ -386,7 +386,7 @@ async function main(): Promise<void> {
         quote: sql,
     });
 
-    // #1539 F1: the SELECT actually sent must name the declared current 45-column contract.
+    // #1539 F1: the SELECT actually sent must name the declared current column contract.
     const rows = await runQuery(query, 'the readback', READBACK_COLUMNS);
     if (readbackTruncated(rows.length)) hold(`the readback reached its explicit row limit (${READBACK_ROW_LIMIT}) — the result may be truncated, so absence cannot be proven`);
 

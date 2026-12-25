@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
     J1C_FIXTURE_ROW, J1C_OWN_SUITE, J1C_START_PRESS_BUDGET, J1D_FIXTURE_ROW, J1D_OWN_DESIGNED_SAVES, J1D_OWN_SUITE, J1D_START_PRESS_BUDGET,
     J1C_DESIGNED_SAVES, J1C_DESIGNED_TAKES, OWNER_BOUND_ROW, OWN_ACCOUNT_CONSENT_MODE, PROBE_ISOLATION_ROW, firstTakeVerdict, j1cProbeOf,
-    j1dFixtureVerdict, j1dOwnInventoryHold, j1dPracticeAgainOptions, j1dRowsNotReached, newSavedId, ownerBoundVerdict,
+    J1D_SAVE_TAKE_MS, j1dFixtureVerdict, j1dOwnInventoryHold, j1dPracticeAgainOptions, j1dRowsNotReached, newSavedId, ownerBoundVerdict,
 } from '../live/helpers/rwtJ1OwnAccount';
 import { GOAL_TARGET, goalRoundTripVerdict } from '../live/helpers/rwtProgressPageChecks';
 import { createRequire } from 'node:module';
@@ -168,17 +168,22 @@ describe('Codex P1 on #2315: J1.d records comparison-eligible takes B and C', ()
         expect(o.holdRepeatPastSaveMinimum).toBe(true);
         expect(typeof o.duringRepeatHold).toBe('function');
     });
-    it('repeat C keeps recording until the runner\'s own window closes (45 s after it started), never past it', async () => {
+    it('repeat C records a full loop too: 60 s after it started, past the 45 s claim window, never past its own cap', async () => {
         const recordingAt = 1_000_000, closesAt = recordingAt + 45_000;
         const slept: number[] = [];
         let t = recordingAt + 200;
         const o = j1dPracticeAgainOptions(async () => undefined, async (ms) => { slept.push(ms); t += ms; }, () => t);
         await o.duringRepeatHold({ closesAt });
-        expect(slept).toEqual([closesAt - (recordingAt + 200)]);
-        expect(t - recordingAt).toBeGreaterThanOrEqual(ELIGIBLE_MS);
-        // Called at or after the window's close it waits for nothing.
+        expect(slept).toEqual([recordingAt + J1D_SAVE_TAKE_MS - (recordingAt + 200)]);
+        expect(t - recordingAt).toBe(J1D_SAVE_TAKE_MS);
+        // Its own cap is the same full loop, so the runner's hold neither stops it at 45 s nor lets it run on.
+        expect(o.repeatHoldMaxMs).toBe(J1D_SAVE_TAKE_MS);
+        // Run 51804393186 class: a 45 s C held >= 29.9 s of speech at the worst loop phase (about 84 scripted words), within
+        // recognition loss of the 75-word gate. A full loop holds >= 44.9 s of speech (about 127), as B does.
+        expect((((t - recordingAt) / 1000) - 15.1) * (129 / 45.6)).toBeGreaterThanOrEqual(120);
+        // Called at or after its own close it waits for nothing.
         const late: number[] = [];
-        await j1dPracticeAgainOptions(async () => undefined, async (ms) => { late.push(ms); }, () => closesAt + 1).duringRepeatHold({ closesAt });
+        await j1dPracticeAgainOptions(async () => undefined, async (ms) => { late.push(ms); }, () => recordingAt + J1D_SAVE_TAKE_MS + 1).duringRepeatHold({ closesAt });
         expect(late).toEqual([]);
     });
     it('the consent readback is the caller\'s own, awaited before each capture', async () => {

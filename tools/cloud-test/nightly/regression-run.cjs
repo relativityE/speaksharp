@@ -23,6 +23,7 @@ const { outcomeOf } = require('./case-results.cjs');
 const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
 const { NO_READBACK_STAGE_SUITES, ownRowsProven } = require('./no-readback-stage.cjs');
+const { OPTIONAL_HUMAN_ROW } = require('./human-review-evidence.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
@@ -43,7 +44,20 @@ function readJson(files, name) {
     try { return { text: files.get(name), json: JSON.parse(files.get(name)) }; } catch { return { text: files.get(name), json: undefined }; }
 }
 
-/** The receipt rows folded the way the finalizer folds them: FAIL fails; HOLD, HUMAN and EXTERNAL hold; report-only HOLDs are skipped. */
+/**
+ * The unanswered rows of the one optional human question (rwtAcceptance.ts OPTIONAL_HUMAN_OBSERVATIONS). It is recorded once; a receipt
+ * that repeats it gets no exemption. An answered row is not HUMAN, so a recorded FAIL is scored like any other.
+ */
+function optionalNotObserved(receipt) {
+    const rows = receipt.rows.filter((r) => r.evidence?.observationId === OPTIONAL_HUMAN_ROW.observationId || r.step === OPTIONAL_HUMAN_ROW.step);
+    return rows.length === 1 && receipt.suite === OPTIONAL_HUMAN_ROW.suite && rows[0].verdict === 'HUMAN' && rows[0].step === OPTIONAL_HUMAN_ROW.step
+        && rows[0].evidence?.observationId === OPTIONAL_HUMAN_ROW.observationId ? rows : [];
+}
+
+/**
+ * The receipt rows folded the way the finalizer folds them: FAIL fails; HOLD, HUMAN and EXTERNAL hold; report-only HOLDs are skipped. The
+ * optional question left unanswered neither holds nor passes: it is listed in `optional` and is in no count.
+ */
 function foldRows(receipt) {
     const nonGating = new Set((Array.isArray(receipt.nonGating) ? receipt.nonGating : []).filter((n) => n && n.verdict === 'HOLD').map((n) => n.step));
     let outcome = 'PASS';
@@ -52,10 +66,12 @@ function foldRows(receipt) {
     let pass = 0;
     let total = 0;
     const human = [];
+    const optional = optionalNotObserved(receipt);
     const external = [];
     const notPassing = [];
     for (const r of receipt.rows) {
         if (nonGating.has(r.step) && r.verdict === 'HOLD') continue;
+        if (optional.includes(r)) continue;
         total += 1;
         if (r.verdict === 'PASS') { pass += 1; continue; }
         notPassing.push(r.step);
@@ -66,7 +82,7 @@ function foldRows(receipt) {
         if (r.verdict === 'EXTERNAL') external.push(r.step);
     }
     const first = firstFail ?? firstHold;
-    return { outcome, pass, total, human, external, notPassing, firstError: first ? `${first.step}: ${short(first.detail)}` : null };
+    return { outcome, pass, total, human, optional: optional.map((r) => r.step), external, notPassing, firstError: first ? `${first.step}: ${short(first.detail)}` : null };
 }
 
 /** The automated rows settled with the readback, or null (with a note) when the settlement file is absent, unbound or errored. */
@@ -87,12 +103,14 @@ function settledRows(a, { suite, expectedSha, receiptText, readbackText }, notes
 /**
  * Whether a bound, final result is INCOMPLETE only because the run is diagnostic (rwtAcceptance scopedAcceptance): the
  * receipt records `runScope: 'diagnostic'`, every gating automated row passed, every human check PASSed and nothing was
- * EXTERNAL. Anything less (pending or optional-not-observed human checks, an outage, an unscoped receipt) is not lifted.
+ * EXTERNAL. The one optional question may instead be recorded "optional, not observed". Anything less (a pending or failed human
+ * check, any other check not observed, an outage, an unscoped receipt) is not lifted.
  */
 function diagnosticScopeOnly(final, receipt) {
     return final.finalAcceptance === 'INCOMPLETE' && receipt.meta?.runScope === 'diagnostic' && final.automatedRowsAllPass === true
         && Array.isArray(final.external) && final.external.length === 0 && final.successfulCoachingOutstanding === false
-        && Array.isArray(final.humanObservations) && final.humanObservations.every((h) => h && h.result === 'PASS');
+        && Array.isArray(final.humanObservations) && final.humanObservations.every((h) => h && (h.result === 'PASS'
+            || (h.result === 'optional_not_observed' && h.id === OPTIONAL_HUMAN_ROW.observationId && optionalNotObserved(receipt).length === 1)));
 }
 
 // Reduced diagnostic classes only. In particular, never copy receipt text, counts or marker timing into a disposition.
@@ -112,7 +130,7 @@ const DIFFERS_SENTENCE_KINDS = new Map([
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
 const G0_ROW = 'one-instance enforcement is on for this run';
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
-const { latePoints } = require('./coaching-row-allowlist.cjs');
+const { latePoints, markerTiming } = require('./coaching-row-allowlist.cjs');
 const { observedHoldCodes } = require('./hold-codes.cjs');
 const { observedFailCodes } = require('./fail-codes.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
@@ -191,15 +209,17 @@ function observedFailureKind(row, raw) {
         if (/^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-late'];
         if (/^out-of-order@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-out-of-order'];
         if (value === 'marked-though-never-spoken') return ['marker-unspoken'];
+        if (value === 'marked-though-not-fully-made') return ['marker-not-fully-made'];
         if (value === 'no-live-change') return ['marker-no-live-change'];
         return [];
     }));
     return kinds.size > 1 ? 'marker-multiple-violations' : kinds.values().next().value ?? null;
 }
 
-// J3.a late markers: the helper's fixed point/band pairs, copied only when they name exactly the points its own verdicts prove late.
+// Late markers, J3.a and J3.b: the shared helper's fixed point/band pairs, copied only when they name exactly the points its own verdicts prove late.
+const LATE_POINT_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 function observedLatePoints(row, raw, suite) {
-    if (suite !== 'focus-points-session' || row.step !== 'marker timing vs audio' || row.verdict !== 'FAIL') return null;
+    if (!LATE_POINT_SUITES.has(suite) || row.step !== 'marker timing vs audio' || row.verdict !== 'FAIL') return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
@@ -207,6 +227,20 @@ function observedLatePoints(row, raw, suite) {
     const proven = e.perPoint.split(',').flatMap((v, i) => /^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(v) ? [i + 1] : []);
     const pairs = latePoints(e.lateMarkers.split(',').map(v => ({ point: /^[1-4]:/.test(v) ? Number(v[0]) : null, band: v.slice(2) })));
     return pairs && pairs.map(p => p.point).join() === proven.join() ? pairs : null;
+}
+
+// PO 2026-12-25, J3.a and J3.b on every verdict: the take's speech pass times and each point's time to turn green, as whole numbers.
+function observedMarkerTiming(row, raw, suite) {
+    if (!LATE_POINT_SUITES.has(suite) || row.step !== 'marker timing vs audio') return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    if (typeof e?.reactionMs !== 'string' || e.reactionMs.length > 200) return null;
+    const points = e.reactionMs.split(',').map(v => {
+        const seen = /^([1-4]):(-?\d{1,6})-(-?\d{1,6})$/.exec(v), unseen = /^([1-4]):(not-observed-[a-z0-9-]{1,20})$/.exec(v);
+        return seen ? { point: Number(seen[1]), fromMs: Number(seen[2]), toMs: Number(seen[3]) } : unseen ? { point: Number(unseen[1]), code: unseen[2] } : null;
+    });
+    return markerTiming({ passes: e.liveDecodesCompleted, medianMs: e.liveDecodeMedianMs, maxMs: e.liveDecodeMaxMs, points });
 }
 
 // Focus only: publish a closed observation class, not receipt times, counts or text. An arrival is not a point match.
@@ -264,10 +298,11 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, read
             const timeline = observedInstanceTimeline(r, raw);
             const traceGaps = observedInstanceTraceGaps(r, raw, suite);
             const late = observedLatePoints(r, raw, suite);
+            const timed = observedMarkerTiming(r, raw, suite);
             const holdCodes = observedHoldCodes(r, raw, suite, readback);
             const failCodes = observedFailCodes(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(timed ? { markerTiming: timed } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }
@@ -339,7 +374,7 @@ function scoreSuite(d, suite, files, expectedSha) {
             // INCOMPLETE so it can never be Gate 3 acceptance. That is a scope word, not an unresolved journey check: with every
             // automated row and human check PASS and nothing EXTERNAL, the journey observation is a PASS, labelled as such.
             outcome = 'PASS';
-            reason = 'finalized by pnpm rwt:finalize: every automated row and human check passed (diagnostic scope: a journey observation, not a Gate 3 acceptance)';
+            reason = `finalized by pnpm rwt:finalize: every automated row and ${final.humanObservations.some((h) => h.result !== 'PASS') ? 'required human check passed; the optional one was not observed' : 'human check passed'} (diagnostic scope: a journey observation, not a Gate 3 acceptance)`;
         } else if (final.status === 'final') {
             finalBound = true;
             // The reviewed finalizer re-scores every row, including the human checks and readback settlement.
@@ -352,6 +387,8 @@ function scoreSuite(d, suite, files, expectedSha) {
     } else if (folded.human.length) {
         notes.push(`awaiting rwt:finalize: ${folded.human.length} human check(s) open (${folded.human.join(', ')})`);
     }
+    const unobserved = finalBound ? (final.humanObservations ?? []).some((h) => h?.id === OPTIONAL_HUMAN_ROW.observationId && h.result === 'optional_not_observed') : folded.optional.length > 0;
+    if (unobserved) notes.push(`OPTIONAL NOT OBSERVED: ${OPTIONAL_HUMAN_ROW.step}. It does not hold the suite, is in no count and is never a PASS`);
     // A raw receipt shows only the rows it has, so a missing mandatory row is invisible to it. A suite with a registered
     // required-row contract passes only on evidence that checked that contract: a bound, error-free settlement or a bound final
     // result. A reviewed no-readback suite gets no settlement, so its own receipt must carry that whole contract, checked here so

@@ -973,3 +973,219 @@ describe('review, 25 Dec (diagnostic): explicit-off with missing request coverag
         expect(await ok.httpCache()).toEqual({ disabled: true, by: 'witness' });
     }, 30_000);
 });
+
+/**
+ * Nightly 51804393186 (J3.a, J3.b `model-request-not-recorded`): Playwright attaches to every new worker as well, and lets it run
+ * before this watch has heard from it, so a worker's first request can be missing here while Playwright holds it. Its byte count
+ * can show a second download; only a true 304 or the browser's own timing of that answer can show a kept copy.
+ */
+describe('a request only Playwright saw: bytes fail, and only the browser\'s own word makes it reuse', () => {
+    const RUNTIME = at('/assets/transformers-v2-ort/ort-wasm-simd-threaded.wasm');
+    const HEADERS = 300;
+    type Seen = { body?: number; status?: number; fails?: boolean; sizes?: 'lost' | 'never' | 'missing'; worker?: boolean;
+        /** What the asking worker's Resource Timing holds for it: [transferSize, encodedBodySize]; none when absent. */
+        timing?: [number, number]; /** How long after the request that timing starts. */ apart?: number };
+    /** Playwright's request as its API gives it: `body` network bytes, headers apart. It reports 200 for a kept copy and for a 304 alike. */
+    const request = (url: string, { body = MB, status = 200, fails = false, sizes, worker = false }: Seen = {}, start = Date.now()) => ({ url: () => url, timing: () => ({ startTime: start }), failure: () => (fails ? { errorText: 'net::ERR_ABORTED' } : null),
+        sizes: () => (sizes === 'never' ? new Promise(() => undefined) : sizes === 'lost' ? Promise.reject(new Error('closed'))
+            : Promise.resolve(sizes === 'missing' ? {} : { requestBodySize: 0, requestHeadersSize: 200, responseBodySize: body, responseHeadersSize: HEADERS })),
+        response: async () => ({ status: () => status, headers: () => ({}), fromServiceWorker: () => worker }) });
+    const LOADED: Seen = { timing: [MB + 300, MB] };
+    const FROM_CACHE: Seen = { body: -HEADERS, timing: [0, MB] };
+    const CONFIRMED: Seen = { body: 0, timing: [300, MB] };
+    async function watched() {
+        const b = await loadedOnce();
+        const timings: Array<{ url: string; at: number; transfer: number; encoded: number; began?: number }> = [];
+        const startedAt = Date.now();
+        const page = b.page as unknown as EventEmitter & { workers: () => unknown[]; evaluate: (fn: unknown, arg: string) => Promise<unknown> };
+        const asWas = page.evaluate.bind(page);
+        page.evaluate = async (fn, arg) => (arg.startsWith('http') ? [] : asWas(fn, arg));
+        /** The same worker is the same object each time it is asked for, as Playwright gives it. */
+        const workers: unknown[] = [{ evaluate: async (_: unknown, url: string) => timings.filter((t) => t.url === url) }, { evaluate: async () => { throw new Error('ended'); } }];
+        page.workers = () => workers;
+        /** What the page itself, or one more worker, holds of its own. */
+        const alsoHeldBy = (who: 'page' | 'worker', held: typeof timings) => {
+            if (who === 'worker') { workers.push({ evaluate: async () => held }); return; }
+            page.evaluate = async (fn, arg) => (arg.startsWith('http') ? held : asWas(fn, arg));
+        };
+        /** Requests start 500 ms apart, so each has a start of its own; `at` puts one elsewhere. */
+        let next = Date.now();
+        const only = (url: string, seen: Seen = LOADED, finishes = true, start = next += 500) => {
+            const r = request(url, seen, start);
+            page.emit('request', r);
+            const over = () => { page.emit('requestfinished', r); if (seen.timing) timings.push({ url, at: start + (seen.apart ?? 1), transfer: seen.timing[0], encoded: seen.timing[1] }); };
+            if (finishes) over();
+            return over;
+        };
+        /** On both records, as almost every request is. */
+        const both = (url: string, seen: Seen = LOADED) => { b.load('worker', url, { bytes: Math.max(0, (seen.body ?? MB) + HEADERS), playwright: false }); only(url, seen); };
+        const switchNow = async () => { await new Promise((r) => { setTimeout(r, 3); }); b.reopen(); };
+        return { ...b, only, both, switchNow, timings, alsoHeldBy, startedAt };
+    }
+    /** The runtime was downloaded once, on both records; after the switch it is asked for as `seen`, on Playwright's record alone. */
+    const after = async (seen: Seen, finishes = true) => { const w = await watched(); w.both(RUNTIME); await w.switchNow(); w.only(RUNTIME, seen, finishes); return w.tracker.result(); };
+    const REUSE = { verdict: 'PASS', codes: [], evidence: { runtime: { first: { requests: 1 }, reuse: { requests: 1, networkBytes: 0, answeredFromCache: 1 } } } };
+
+    it.each<[string, Seen]>([
+        ['a 200 the browser timed as a copy from its cache', FROM_CACHE], ['a 200 the browser timed as a copy the server confirmed', CONFIRMED],
+        ['the same with its header bytes counted as body, as over HTTP/2', { body: 180, timing: [300, MB] }],
+        ['a true 304 with no body, with no timing at all', { status: 304, body: 0 }],
+    ])('RED: %s is reuse and passes', async (_what, seen) => { expect(await after(seen)).toMatchObject(REUSE); });
+
+    it.each<[string, Seen]>([
+        ['a 200 with no body', { body: 0 }], ['a 200 with a negative body size', { body: -HEADERS }], ['a 200 whose sizes are missing', { sizes: 'missing' }],
+        ['a 200 whose sizes are lost', { sizes: 'lost' }], ['a 200 too small to tell from headers', { body: 900 }], ['a 304 with a body', { status: 304, body: 900 }],
+        ['a 304 with a negative body size', { status: 304, body: -HEADERS }],
+        ['a 200 with no body and an unclear timing', { body: 0, timing: [5_000, MB] }], ['a 200 with no body and a timing with no body either', { body: 0, timing: [0, 0] }],
+    ])('RED: %s, and no word from the browser that a copy was used, holds and is never reuse', async (_what, seen) => {
+        const result = await after(seen);
+        expect(result.verdict).toBe('HOLD');
+        expect(result.codes).toContain('model-request-not-recorded');
+        expect(result.evidence.runtime.reuse.answeredFromCache).toBe(0);
+    });
+    it.each<[string, Seen]>([
+        ['whole', {}], ['in part', { body: MB / 4 }], ['in part, with the browser\'s timing saying a kept copy', { body: MB / 4, timing: [0, MB] }],
+        ['as a 304 that carries one', { status: 304, body: MB }],
+        ['by the browser\'s timing alone', { body: 0, timing: [MB + 300, MB] }], ['by the timing alone, a small file', { body: 900, timing: [1_200, 900] }],
+    ])('RED: a second body that crossed the network, %s, FAILs by name', async (_what, seen) => {
+        const result = await after(seen);
+        expect(result.verdict).toBe('FAIL');
+        expect(result.codes).toContain('runtime-downloaded-again');
+    });
+    it.each([['speech', SPEECH, 'speech-model-downloaded-again'], ['meaning', MEANING, 'meaning-model-downloaded-again']])('RED: a second download of the %s model that is missing here FAILs by name', async (_family, url, code) => {
+        const { tracker, only, switchNow } = await watched();
+        await switchNow();
+        only(url);
+        expect(await tracker.result()).toMatchObject({ verdict: 'FAIL', codes: [code] });
+    });
+    it('RED: a file whose first arrival is the missing one, then downloaded again on record, FAILs', async () => {
+        const { tracker, both, only, switchNow } = await watched();
+        only(RUNTIME);
+        await switchNow();
+        both(RUNTIME);
+        expect(await tracker.result()).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'] });
+    });
+    describe('several requests for one file, one missing here: they are counted, never guessed apart', () => {
+        const two = async (recorded: Seen, missed: Seen) => { const w = await watched(); w.both(RUNTIME); await w.switchNow(); w.both(RUNTIME, recorded); w.only(RUNTIME, missed); return w; };
+        it('RED: whichever the record missed, one of them brought bytes: FAIL', async () => {
+            for (const [recorded, missed] of [[FROM_CACHE, LOADED], [LOADED, FROM_CACHE]]) {
+                expect(await (await two(recorded, missed)).tracker.result()).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'] });
+            }
+        });
+        it('RED: both kept, each with its own timing: reuse. One timing for the two, or one too many: hold', async () => {
+            expect(await (await two(FROM_CACHE, FROM_CACHE)).tracker.result()).toMatchObject({ verdict: 'PASS', evidence: { runtime: { reuse: { requests: 2, answeredFromCache: 2 } } } });
+            expect((await (await two(FROM_CACHE, { body: 0 })).tracker.result()).codes).toContain('model-request-not-recorded');
+            const w = await two(FROM_CACHE, FROM_CACHE);
+            w.timings.push({ url: RUNTIME, at: Date.now() + 60_000, transfer: 0, encoded: MB }); // no request started then
+            expect((await w.tracker.result()).codes).toContain('model-request-not-recorded');
+        });
+        it('a row here that the other records contradict holds', async () => {
+            const w = await watched();
+            await w.switchNow();
+            w.load('worker', RUNTIME, { playwright: false }); // a whole download on this record
+            w.only(RUNTIME, FROM_CACHE); w.only(RUNTIME, FROM_CACHE); // and two kept copies on the others
+            expect((await w.tracker.result()).codes).toContain('model-request-not-recorded');
+        });
+    });
+    describe('a timing proves only the request that started when it did', () => {
+        it.each<[string, number]>([['from before this watch began', -60_000], ['from before the switch', -400], ['of an answer a second later', 1_000], ['just outside the same moment', 101]])(
+            'RED: a kept copy %s, same file and phase, is no proof for the missed request: it holds', async (_what, apart) => {
+                const result = await after({ body: 0, timing: [0, MB], apart });
+                expect(result.verdict).toBe('HOLD');
+                expect(result.codes).toContain('model-request-not-recorded');
+                expect(result.evidence.runtime.reuse.answeredFromCache).toBe(0);
+            });
+        it('control: an old timing beside the request\'s own does no harm', async () => {
+            const w = await watched();
+            w.timings.push({ url: RUNTIME, at: Date.now() - 60_000, transfer: MB + 300, encoded: MB });
+            w.both(RUNTIME); await w.switchNow(); w.only(RUNTIME, FROM_CACHE);
+            expect(await w.tracker.result()).toMatchObject(REUSE);
+        });
+        it('RED: two timings at the request\'s start, or two requests at one timing\'s, are not told apart: they hold', async () => {
+            const w = await watched();
+            w.both(RUNTIME); await w.switchNow();
+            const start = Date.now() + 5_000;
+            w.only(RUNTIME, FROM_CACHE, true, start);
+            w.timings.push({ url: RUNTIME, at: start + 20, transfer: 0, encoded: MB });
+            expect((await w.tracker.result()).codes).toContain('model-request-not-recorded');
+            const two = await watched();
+            two.both(RUNTIME); await two.switchNow();
+            two.only(RUNTIME, FROM_CACHE, true, start); two.only(RUNTIME, { body: 0 }, true, start + 40);
+            expect((await two.tracker.result()).codes).toContain('model-request-not-recorded');
+        });
+        /** The watch began at or before `startedAt`; the clock is held there so a few milliseconds are exact. */
+        it.each<[string, number, number]>([['a timing from just before the watch, within the same moment', 30, -20], ['a request from just before the watch, its timing just after it', -20, 30], ['both from just before it', -20, -20]])(
+            'RED: %s proves nothing: it holds', async (_what, request, timing) => {
+                vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+                try {
+                    const w = await watched();
+                    w.reopen();
+                    w.only(RUNTIME, { ...FROM_CACHE, apart: timing - request }, true, w.startedAt + request);
+                    const result = await w.tracker.result();
+                    expect(result.codes).toContain('model-request-not-recorded');
+                    expect(result.evidence.runtime.reuse.answeredFromCache).toBe(0);
+                } finally { vi.useRealTimers(); }
+            });
+        it('control: the same request and timing just inside the watch are reuse', async () => {
+            vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+            try {
+                const w = await watched();
+                w.reopen();
+                w.only(RUNTIME, { ...FROM_CACHE, apart: 10 }, true, w.startedAt + 20);
+                expect(await w.tracker.result()).toMatchObject({ verdict: 'PASS', codes: [] });
+            } finally { vi.useRealTimers(); }
+        });
+        it.each(['page', 'worker'] as const)('RED: an equal timing held by the %s as well is another answer: it holds', async (who) => {
+            const w = await watched();
+            w.both(RUNTIME); await w.switchNow();
+            w.only(RUNTIME, FROM_CACHE);
+            w.alsoHeldBy(who, [{ ...w.timings[w.timings.length - 1] }]);
+            const result = await w.tracker.result();
+            expect(result.codes).toContain('model-request-not-recorded');
+            expect(result.evidence.runtime.reuse.answeredFromCache).toBe(0);
+        });
+        it('RED: two equal timings in one worker, or in two documents of the page, are two answers: they hold', async () => {
+            const w = await watched();
+            w.both(RUNTIME); await w.switchNow(); w.only(RUNTIME, FROM_CACHE);
+            w.timings.push({ ...w.timings[w.timings.length - 1] });
+            expect((await w.tracker.result()).codes).toContain('model-request-not-recorded');
+            const page = await watched();
+            page.both(RUNTIME); await page.switchNow(); page.only(RUNTIME, FROM_CACHE);
+            const last = page.timings.length - 1;
+            page.timings[last] = { ...page.timings[last], began: 1 };
+            await new Promise((r) => { setTimeout(r, 0); });
+            page.timings.push({ ...page.timings[last], began: 2 });
+            expect((await page.tracker.result()).codes).toContain('model-request-not-recorded');
+        });
+        it('control: one timing read three times over is still one answer', async () => {
+            const w = await watched();
+            w.both(RUNTIME); await w.switchNow(); w.only(RUNTIME, FROM_CACHE);
+            await new Promise((r) => { setTimeout(r, 600); }); // past the watch's own second look
+            expect(await w.tracker.result()).toMatchObject(REUSE);
+        });
+        it.each([['no start time', NaN], ['a start that was never read', -1], ['a start from before this watch', Date.now() - 60_000]])('RED: a request with %s holds', async (_what, start) => {
+            const w = await watched();
+            w.both(RUNTIME); await w.switchNow(); w.only(RUNTIME, FROM_CACHE, true, start);
+            expect((await w.tracker.result()).codes).toContain('model-request-not-recorded');
+        });
+    });
+    it.each<[string, Seen, boolean]>([['is still running', LOADED, false], ['failed', { fails: true }, true], ['has another status', { status: 206 }, true], ['came from a service worker', { worker: true }, true]])(
+        'one that %s still holds', async (_what, seen, finishes) => {
+            const result = await after(seen, finishes);
+            expect(result.verdict).toBe('HOLD');
+            expect(result.codes).toContain('model-request-not-recorded');
+        });
+    it('a count that never comes still holds, and does not wait for ever', () => onFakeClock(async () => {
+        const { tracker, only, reopen } = await watched();
+        reopen();
+        only(RUNTIME, { sizes: 'never' });
+        expect((await tracker.result()).codes).toContain('model-request-not-recorded');
+    }));
+    it('one asked before the switch and over only after it still holds: when its bytes came is not known', async () => {
+        const { tracker, only, switchNow } = await watched();
+        const finish = only(RUNTIME, LOADED, false);
+        await switchNow();
+        finish();
+        expect((await tracker.result()).codes).toContain('model-request-not-recorded');
+    });
+});

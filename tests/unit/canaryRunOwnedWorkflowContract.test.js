@@ -52,6 +52,8 @@ describe('canary run-owned trial account wiring (#1826)', () => {
             'tests/live/helpers',
             'tools/cloud-test/nightly/nightly-recovery-readback.cjs',
             'tools/cloud-test/nightly/manual-child-claim.cjs',
+            'tools/cloud-test/nightly/nightly-recovery-record.cjs',
+            'tools/cloud-test/nightly/occurrence-key.cjs',
         ]);
         expect(tooling.if).toBe(`matrix.lane == 'active-trial' && ${ON}`);
         // before every step that runs the tooling, after the workspace install it resolves packages from

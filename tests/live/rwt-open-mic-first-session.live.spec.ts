@@ -85,6 +85,7 @@ import {
     nextStartEvidence,
     shortStopEvidence,
     nextStartRows,
+    stopIfNextTakeUnproven,
     practiceAgainEvidence,
     OPEN_MIC_COMPARABLE_SAVE_TAKE_MS,
     practiceAgainRows,
@@ -1559,6 +1560,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const next = await nextStartEvidence(page, `${SUITE}-next`, async () => { await captureGate().confirm(); await pressFence('the next Start'); },
                     { holdPastSaveMinimum: true, openSession: () => openFreshSessionInJourneyDocument(page, journeyDoc) });
                 nextStartRows(receipt, next);
+                stopIfNextTakeUnproven(receipt, next, 'next Start without a hold');
             });
 
             // ── PO Option 1, item 2 (2026-11-10): the interrupted take's late coaching is never lost ─────────────────────

@@ -12,6 +12,8 @@ const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const {scoreSandboxFiles}=require('./billing-sandbox-receipt.cjs');
 const {readRetentionStack}=require('./retention-stack-receipt.cjs');
+const {ORDINARY_ROW_ALLOWLIST,ROW_ALLOWLIST,readDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {ORDINARY_LEGS,ROW_VERDICT_LEGS,creditedRows,humanOpen,ordinaryChecks,ownStackRows,plannedCheckReport,plannedRowsOf,readChecks}=require('./planned-checks.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -57,7 +59,11 @@ async function readPlan(root,runId,digest){
     }catch{return null;}
 }
 
-async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe,jobOutputs}={}){
+/**
+ * `signedAnswer` is passed only by the separate finalized report (finalized-nightly-report-cli.cjs), never by the run's own report: for one
+ * executed dispatch it gives the legs that a person's accepted answers settle, and the questions still open.
+ */
+async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe,jobOutputs,signedAnswer}={}){
     if(!path.isAbsolute(root??'')||typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||
         binding.attempt!==1||!SHA.test(binding.servedSha??'')||!SHA.test(binding.orchestrationSha??''))return null;
     const suffix=binding.runId+'-1';
@@ -72,14 +78,21 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         if(bytes)artifacts.set(name,bytes);
     }
     const ordinary=collectHostedBrowserDispositions({...binding,artifacts});
+    // Each executed ordinary leg's other published row results, re-checked (null: refused): an evaluated PASS they contradict earns nothing.
+    const ordinaryDiagnostics=new Map((ordinary?.rows??[]).filter(x=>x.executed).map(x=>{
+        const {diagnostics}=JSON.parse(artifacts.get('nightly-disposition-'+x.id+'-'+suffix).toString('utf8'));
+        return [x.id,diagnostics===undefined?undefined:readDiagnostics(diagnostics,{allowlist:ORDINARY_ROW_ALLOWLIST,dispatchSuites:DISPATCHES.find(d=>d.id===x.id).suites})];
+    }));
     const rows=(ordinary?.rows??[]).filter(x=>x.executed).map(x=>({binding,id:x.id,scope:'deployed-product',
         executed:true,outcome:x.outcome,cleanupVerified:x.cleanup==='verified',reason:x.reason,
         ...(x.product!==undefined?{product:x.product}:{}),...(x.telemetry!==undefined?{telemetry:x.telemetry}:{}),
-        ...(x.reopen!==undefined?{reopen:x.reopen}:{}),...(x.rows!==undefined?{rows:x.rows}:{}),
+        ...(x.reopen!==undefined?{reopen:x.reopen}:{}),...(x.rows!==undefined?{rows:creditedRows(x.id,x.rows,ordinaryDiagnostics.get(x.id))}:{}),
         // Evidence only (PO 2026-12-22): the readback's closed refusal labels, re-checked by the report.
         ...(x.telemetryRefusal!==undefined?{telemetryRefusal:x.telemetryRefusal}:{}),
         ...(x.telemetryReadbackCause!==undefined?{telemetryReadbackCause:x.telemetryReadbackCause}:{}),
         ...(x.telemetryReadbackCodes!==undefined?{telemetryReadbackCodes:x.telemetryReadbackCodes}:{})}));
+    // Evidence only (planned-checks.cjs): one result per planned row of its legs, from each leg's own bound files.
+    const checks={},human={};
     let j8Telemetry=null;
     for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const bytes=await exactFile(root,'nightly-coaching-'+dispatch+'-'+suffix,dispatch==='J8'?
@@ -100,20 +113,30 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         if(dispatch==='J8'&&report.executedLegs.length===owned.length){
             j8Telemetry=projectTelemetryEnvelope(report.j8Diagnostic,{runId:binding.runId,attempt:binding.attempt,release:binding.servedSha})?.diagnostic??null;
         }
+        Object.assign(checks,readChecks(dispatch,report.plannedChecks));
+        // The questions a person still has to answer, beside the automated rows (planned-checks.cjs humanOpen).
+        const coachingDiagnostics=readDiagnostics(report.diagnostics,{allowlist:ROW_ALLOWLIST,dispatchSuites:DISPATCHES.find(d=>d.id===dispatch).suites});
+        for(const id of owned)human[id]=humanOpen(id,coachingDiagnostics);
+        const signed=signedAnswer?await signedAnswer(dispatch,report):null;
         // G9/G17: a leg of an executed dispatch with no PASS/FAIL row of its own did not execute. Not reached because the leg
         // that owns its account stopped first (J1.d on J1.a) is named so; any other is a leg with no evaluated row of its own.
         for(const id of owned.filter(x=>!report.executedLegs.includes(x)))
             notExecuted[id]=Array.isArray(report.notReached)&&report.notReached.includes(id)?'not-reached-setup-dependency':'no-own-evaluated-row';
         for(const id of report.executedLegs){
-            const outcome=report.legs?.[id];
+            // It settles only a leg that the run held; what the run observed as PASS or FAIL stands.
+            const answered=report.legs?.[id]==='HOLD'?signed?.legs[id]:undefined;
+            const outcome=answered??report.legs?.[id];
+            if(answered)human[id]=human[id].filter(x=>signed.stillOpen.includes(x));
             if(!['PASS','FAIL','HOLD'].includes(outcome))continue;
             // #10: a non-PASS J8 leg names its first fixed reason label (closed set) instead of the generic observation.
             const j8Reasons=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
                 J8_REASON_CODES.filter(c=>report.legReasons[id].includes(c)):[];
             const label=j8Reasons[0];
             rows.push({binding,id,scope:'deployed-product',executed:true,outcome,
-                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven',
-                ...(j8Reasons.length?{j8Reasons}:{})});
+                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??(answered?'signed-answer-finalized':'named-browser-check-observed'):'cleanup-unproven',
+                ...(j8Reasons.length?{j8Reasons}:{}),
+                // These legs' verdicts in the report also need every planned row (hosted-nightly-report.cjs).
+                ...(ROW_VERDICT_LEGS.includes(id)?{plannedRows:plannedRowsOf(id,checks[id])}:{})});
         }
     }
     let trialBrowser=null;
@@ -236,10 +259,21 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
             else notExecuted[id]='sandbox-leg-entry-not-reached';
         }
     }
+    for(const x of (ordinary?.rows??[]).filter(x=>x.executed&&ORDINARY_LEGS.includes(x.id)))
+        checks[x.id]=ordinaryChecks(x.id,{rows:x.rows,isolated:closedTabRetention,diagnostics:ordinaryDiagnostics.get(x.id)});
+    // No row credit for a leg with no executed receipt of its own, even for a check it shares with a leg that ran (J1.b on J1.a's receipt).
+    const executedLegs=new Set(rows.filter(r=>r.executed).map(r=>r.id));
+    for(const id of new Set([...Object.keys(checks),...Object.keys(human)]))if(!executedLegs.has(id)){delete checks[id];delete human[id];}
+    // J5.c's two own-stack rows, each by its own validated receipt, apart from whether J5.c itself can pass (above).
+    const isolatedRows=ownStackRows(closedTabRetention);
     const plan=await readPlan(root,binding.runId,planDigest);
     const execution={notExecuted,checksNotRun,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
         ...(jobOutputs&&typeof jobOutputs==='object'?{outputs:jobOutputs}:{})};
-    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults,execution}),supplemental:{trialBrowser,sandboxRows,closedTabRetention,...(j8Telemetry?{j8Telemetry}:{})}};
+    const report=buildHostedNightlyReport({binding,receipts:rows,plan,jobResults,execution,ownStack:isolatedRows});
+    // Only the legs this run planned; with no verified plan, every leg.
+    const skipped=Object.fromEntries(Object.entries(report?.selection?.parents??{}).filter(([,p])=>p.reason==='job-skipped').map(([id,p])=>[id,p.reason]));
+    const plannedChecks=plannedCheckReport(checks,{legs:report?.selection?.legs,notExecuted:{...skipped,...notExecuted},ownStack:isolatedRows,human});
+    return {...report,supplemental:{trialBrowser,sandboxRows,closedTabRetention,...(j8Telemetry?{j8Telemetry}:{}),plannedChecks}};
 }
 // The proof outputs a leg job's gate reads (nightly-job-gates.cjs CONTAINMENT), and next_safe.
 const PROOF_OUTPUTS=require('./nightly-job-gates.cjs').PROOF_OUTPUTS;
@@ -265,4 +299,4 @@ if(require.main===module){
         process.exitCode=r?0:78;
     });
 }
-module.exports={reportFromHostedArtifacts,readPlan};
+module.exports={exactFile,reportFromHostedArtifacts,readPlan};

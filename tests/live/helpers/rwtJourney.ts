@@ -55,7 +55,7 @@ import { WATCHED_FIELDS } from './rwtWatchdog';
 import { FOCUS_DECIDED_CONTRACT, focusDecidedFieldsOf, type FocusDecidedFields } from './rwtFocusDecidedEvent';
 import { runBindingState, sameRunBinding } from './runBinding';
 import {
-    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, armShortStopProbe, awaitShortStopSettled, emptyShortStopObservation, readPersistedId, readShortStopProbe,
+    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, TERMINAL_RUNTIME_STATES, armShortStopProbe, awaitShortStopSettled, emptyShortStopObservation, readPersistedId, readShortStopProbe, runtimeStateWord,
     sentFrom, sessionSavedSince, shownFacts, stopFacts, type SentEventsView, type SessionRow, type ShortStopObservation,
 } from './rwtShortStop';
 
@@ -1641,6 +1641,20 @@ async function pressRepeatAction(page: Page, again: ReturnType<Page['getByTestId
 }
 
 /**
+ * Whether the app has finished with a stopped take, from its runtime state: true only in a state recognised as terminal; false
+ * when it is still in a recognised unfinished state at the bound; null when no recognised state was read last (never a finish).
+ */
+async function waitForTakeFinished(page: Page, timeoutMs = 120_000): Promise<boolean | null> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const state = runtimeStateWord(await page.evaluate(() => document.documentElement.getAttribute('data-runtime-state')).catch(() => null));
+        if (state !== null && TERMINAL_RUNTIME_STATES.has(state)) return true;
+        if (Date.now() >= deadline) return state === null ? null : false;
+        await page.waitForTimeout(250);
+    }
+}
+
+/**
  * THE NEXT START (#1471 / #1521 pattern). From a fresh `/session`, the next take must begin without the Progress
  * hold: no "Finishing up your last session" at rest or during Start, recording within the ceiling, and the actual wait
  * reported. It must then STOP and the microphone must be confirmed OFF (every acquired audio track ended). A take
@@ -1657,6 +1671,10 @@ export async function nextStartEvidence(page: Page, label: string, beforeCapture
     saveHold: SaveHold | null;
     holdSeen: boolean; nextStartMs: number | null; stopped: boolean; liveTracksAfterStop: number | null; reason: string | null;
     startFailure: StartFailureState | null;
+    /** After a completed Stop: the app finished with the take (null: its state was not read). Absent when no Stop completed. */
+    finished?: boolean | null;
+    /** A take held past the save minimum: its own new saved session showed (null: the session before it was not read, so no new one can be told). Absent for any other take. */
+    savedNew?: boolean | null;
 }> {
     const FINISHING_UP = /Finishing up your last session/;
     if (opts.openSession) {
@@ -1675,6 +1693,7 @@ export async function nextStartEvidence(page: Page, label: string, beforeCapture
     const watch = setInterval(() => {
         void page.getByText(FINISHING_UP).count().then((n) => { if (n > 0) holdSeen = true; }).catch(() => undefined);
     }, 250);
+    const savedBefore = opts.holdPastSaveMinimum ? await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id')).catch(() => undefined) : undefined;
     const consent = consentAtClick(beforeCapture);
     const startedAt = Date.now();
     let nextStartMs: number | null = null;
@@ -1704,7 +1723,14 @@ export async function nextStartEvidence(page: Page, label: string, beforeCapture
         return { saveHold, holdSeen, nextStartMs, stopped: false, liveTracksAfterStop: tracks, reason: 'the next take could not be stopped', startFailure: null };
     }
     const live = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page));
-    return { saveHold, holdSeen, nextStartMs, stopped: true, liveTracksAfterStop: live, reason: live === 0 ? (saveHold?.reason ?? null) : 'the microphone stayed live after Stop', startFailure: null };
+    // Nightly 51804393186: the recorder leaves the page as soon as Stop is pressed, while the take is still being saved. The journey
+    // moved on 0.04 s later and a new document cut that save off, so the take was never saved and its account could not be deleted.
+    // Wait, bounded, until the app itself has finished with the take. nextTakeOutcome judges it; nothing leaves the page unproven.
+    const finished = await waitForTakeFinished(page);
+    // A take held past the save minimum must also show its own saved session, distinct from the one before it.
+    const savedNew = !opts.holdPastSaveMinimum ? undefined : savedBefore === undefined ? null
+        : finished === true && await waitForNewPersistedSession(page, savedBefore, 30_000) !== null;
+    return { saveHold, holdSeen, nextStartMs, stopped: true, finished, ...(savedNew === undefined ? {} : { savedNew }), liveTracksAfterStop: live, reason: live === 0 ? (saveHold?.reason ?? null) : 'the microphone stayed live after Stop', startFailure: null };
 }
 
 /**
@@ -2320,6 +2346,38 @@ export function practiceAgainRows(receipt: RwtReceipt, product: 'open_mic' | 'fo
             stopFailure: repeatStopFailure(ev) });
 }
 
+/**
+ * The next take's one outcome, for its row and for leaving its page: the take stopped, every microphone track ended, a hold held,
+ * the app finished with it and, for a take held past the save minimum, its own new saved session showed. A contradiction is a
+ * FAIL; a finish or save that was not read is a HOLD; neither is ever a pass.
+ */
+export function nextTakeOutcome(next: Awaited<ReturnType<typeof nextStartEvidence>>): { verdict: Verdict; detail: string } {
+    const holdOk = next.saveHold == null || next.saveHold.ok;
+    const offOk = next.stopped && next.liveTracksAfterStop === 0 && holdOk;
+    if (!offOk) {
+        return { verdict: 'FAIL', detail: !next.stopped ? (next.reason ?? 'the take could not be stopped')
+            : !holdOk ? (next.saveHold!.reason ?? 'the take was not held past the 5 s save minimum') : 'the microphone stayed live after Stop' };
+    }
+    if (next.finished === false) return { verdict: 'FAIL', detail: 'the app was still finishing the take at the end of the bounded wait' };
+    if (next.finished !== true) return { verdict: 'HOLD', detail: 'whether the app finished with the take was not read' };
+    if (next.saveHold != null && next.savedNew === false) return { verdict: 'FAIL', detail: 'the take was held past the save minimum, but no new saved session showed' };
+    if (next.saveHold != null && next.savedNew !== true) return { verdict: 'HOLD', detail: 'the saved session before the take was not read, so its own save could not be told apart' };
+    return { verdict: 'PASS', detail: 'the take stopped, every microphone track ended and the app finished with it' };
+}
+
+/**
+ * Every later step leaves the session page or opens a new document, which would cut off a take or save still in progress (nightly
+ * 51804393186: that take was never saved and blocked its account's deletion). So anything but a PASS above stops this journey
+ * here: the spec's `finally` still writes the receipt and runs cleanup, and other legs go on.
+ */
+export function stopIfNextTakeUnproven(receipt: RwtReceipt, next: Awaited<ReturnType<typeof nextStartEvidence>>, afterStep: string): void {
+    if (nextTakeOutcome(next).verdict === 'PASS') return;
+    receipt.row(JOURNEY_STOPPED_ROW, 'HOLD',
+        `the take in "${afterStep}" was not proven stopped, finished and saved, so the steps after it, which leave its page, did not run`,
+        { afterStep, reason: 'next_take_unproven', takeFinished: next.finished ?? null, takeSavedNew: next.savedNew ?? null });
+    throw new RwtJourneyStopped(afterStep);
+}
+
 /** Two rows from one next-Start attempt: the Start itself, and the Stop with the microphone confirmed off. */
 export function nextStartRows(receipt: RwtReceipt, next: Awaited<ReturnType<typeof nextStartEvidence>>): void {
     const started = next.nextStartMs !== null;
@@ -2328,13 +2386,9 @@ export function nextStartRows(receipt: RwtReceipt, next: Awaited<ReturnType<type
         startOk ? 'the next take started without "Finishing up"'
             : !started ? (next.reason ?? 'the next Start did not begin') : next.holdSeen ? '"Finishing up" was shown' : 'the next Start exceeded the 15 s ceiling',
         { nextStartMs: next.nextStartMs, holdSeen: next.holdSeen, ...startFailureEvidence(next.startFailure) });
-    const holdOk = next.saveHold == null || next.saveHold.ok;
-    const offOk = next.stopped && next.liveTracksAfterStop === 0 && holdOk;
-    receipt.row('next take stopped, microphone off', offOk ? 'PASS' : 'FAIL',
-        offOk ? 'the take stopped and every microphone track ended'
-            : !next.stopped ? (next.reason ?? 'the take could not be stopped') : !holdOk ? (next.saveHold!.reason ?? 'the take was not held past the 5 s save minimum')
-                : 'the microphone stayed live after Stop',
-        { stopped: next.stopped, liveTracksAfterStop: next.liveTracksAfterStop, ...(next.saveHold ? { saveHeldMs: next.saveHold.heldMs, saveHoldOk: next.saveHold.ok } : {}) });
+    const outcome = nextTakeOutcome(next);
+    receipt.row('next take stopped, microphone off', outcome.verdict, outcome.detail,
+        { stopped: next.stopped, liveTracksAfterStop: next.liveTracksAfterStop, ...(next.finished === undefined ? {} : { takeFinished: next.finished }), ...(next.savedNew === undefined ? {} : { takeSavedNew: next.savedNew }), ...(next.saveHold ? { saveHeldMs: next.saveHold.heldMs, saveHoldOk: next.saveHold.ok } : {}) });
 }
 
 /** The saved coaching response (`sessions.ai_suggestions`), held in memory only. */

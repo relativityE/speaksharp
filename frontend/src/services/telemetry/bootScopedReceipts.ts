@@ -166,6 +166,9 @@ export function buildReadbackQuery(params: {
      * boot and the accepted repeat Start (`recording_intent` kind/outcome) that proves the A → repeat → B transition.
      * Sam (16:44:51): plus the review's own Repeat press (`journey_step` step/option_selected), so the repeat is the
      * button the review offered, never a generic Start.
+     * Nightly 51804393186 (J4.a): the attribution receipt's closed `receipt_path`, appended the same way. The Retry Save stage
+     * reads it, but it was never selected, so every genuine Retry Save receipt held as "not the retry_full_save path".
+     * tests/unit/readbackSelectCoversStageRules.test.ts now fails when a stage rule reads a property this SELECT lacks.
      */
     return `
         SELECT event, timestamp, properties.journey_id AS journey_id, properties.boot_id AS boot_id,
@@ -198,7 +201,8 @@ export function buildReadbackQuery(params: {
                properties.origin_boot_id AS origin_boot_id,
                properties.intent_kind AS intent_kind, properties.intent_outcome AS intent_outcome,
                properties.step AS step, properties.option_selected AS option_selected,
-               properties.render_target_attempt_id AS render_target_attempt_id
+               properties.render_target_attempt_id AS render_target_attempt_id,
+               properties.receipt_path AS receipt_path
         FROM events
         WHERE timestamp > now() - INTERVAL ${Math.floor(windowHours)} HOUR
           AND properties.release_sha = ${quote(releaseSha)}

@@ -11,7 +11,7 @@ const { runHostedCoaching } = require('../hosted-coaching-entry.cjs');
 const { coachingPlan } = require('../hosted-coaching-plan.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const { scoreDispatch } = require('../regression-run.cjs');
-const { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, rowDiagnostics } = require('../coaching-row-allowlist.cjs');
+const { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, SHARED, rowDiagnostics, readDiagnostics, bareDiagnostics } = require('../coaching-row-allowlist.cjs');
 
 const repo = 'relativityE/speaksharp', workflow = '.github/workflows/nightly-node.yml';
 const checkoutSha = 'a'.repeat(40), servedSha = 'b'.repeat(40);
@@ -194,17 +194,22 @@ test('publishes only fixed telemetry and marker failure kinds from observed rows
         '1:11.500,4:over-10s', `1:${PLANTED[0]},4:over-10s`, '1:under-1s,4:over-10s,', 7])
         assert.deepEqual(await late({ ...twoLate, lateMarkers }), { id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }, String(lateMarkers));
     assert.equal('latePoints' in await late({ perPoint: 'uncertain-late@8.500..11.600', lateMarkers: '1:under-1s' }, 'HOLD'), false);
-    // The bands are for J3.a only: the same valid pair on J3.b keeps its verdict, kind and reason and publishes none, at either boundary.
+    // J3.b runs the same helper, so the same valid pair is published there too, at both boundaries; a pair its verdicts do not prove is not.
     const row = { step: 'marker timing vs audio', verdict: 'FAIL', detail: 'a marker changed late', evidence: twoLate };
     const x = fixture('J3.b', { 'focus-points-partial': [row] });
     const b = await runHostedCoaching(x.args);
-    assert.deepEqual(b.diagnostics.byOwner['J3.b'].notPassing, [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    const pairs = [{ point: 1, band: 'under-1s' }, { point: 4, band: 'over-10s' }];
+    assert.deepEqual(b.diagnostics.byOwner['J3.b'].notPassing, [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late', latePoints: pairs }]);
     assert.equal(b.legs['J3.b'], 'FAIL');
+    for (const lateMarkers of ['1:under-1s', `1:${PLANTED[0]},4:over-10s`]) {
+        const refused = await runHostedCoaching(fixture('J3.b', { 'focus-points-partial': [{ ...row, evidence: { ...twoLate, lateMarkers } }] }).args);
+        assert.deepEqual(refused.diagnostics.byOwner['J3.b'].notPassing, [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }], lateMarkers);
+    }
     assert.deepEqual(scoreDispatch(x.expected, x.files, servedSha).suites[0].assertions.filter((r) => r.assertion === row.step),
-        [{ assertion: row.step, verdict: 'FAIL', failureKind: 'marker-late', reason: row.detail }]);
+        [{ assertion: row.step, verdict: 'FAIL', failureKind: 'marker-late', latePoints: pairs, reason: row.detail }]);
     assert.deepEqual(rowDiagnostics([{ suite: 'focus-points-partial', assertions: [{ assertion: row.step, verdict: 'FAIL', failureKind: 'marker-late',
         latePoints: [{ point: 1, band: 'under-1s' }] }] }], { dispatchSuites: { 'focus-points-partial': ['J3.b'] } }).byOwner['J3.b'].notPassing,
-    [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late' }]);
+    [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late', latePoints: [{ point: 1, band: 'under-1s' }] }]);
     const many = await run([{ step: 'marker timing vs audio', verdict: 'FAIL', evidence: { perPoint: bounds + ',no-live-change' } }]);
     assert.equal(many.diagnostics.byOwner['J3.a'].notPassing[0].kind, 'marker-multiple-violations');
     const forged = rowDiagnostics([{ suite: bind[0], assertions: [
@@ -246,10 +251,13 @@ test('J3.a and J3.b name a failing row by its fixed id, never by text, and nothi
         assert.equal('diagnostics' in clean, false);
         assert.deepEqual(v.executedLegs, [dispatch], 'a single-leg suite still counts its own rows');
         assert.equal(v.legs[dispatch], 'FAIL');
+        // `plannedChecks` names the same rows by their steps, so it follows the renaming (planned-checks.cjs).
         const { diagnostics, ...rest } = v;
+        delete rest.plannedChecks;
         const mapped = rows.filter((r) => r.step !== PLANTED[3]);
         const unnamed = await runHostedCoaching(fixture(dispatch, { [suite]: mapped.map((r) => ({ ...r, step: r.verdict === 'PASS' ? r.step : `unmapped ${r.step.length}` })) }).args);
         const { diagnostics: counted, ...restUnnamed } = unnamed;
+        delete restUnnamed.plannedChecks;
         assert.deepEqual(rest, restUnnamed, `${dispatch}: naming a row changes no other field`);
         assert.deepEqual(counted, { byOwner: {}, unlisted: 2 });
         assert.ok(diagnostics);
@@ -552,7 +560,8 @@ test('every hold code is a literal its producer still writes, and every HOLD tho
     const { DIFFERS } = require('../hold-codes.cjs');
     const unescaped = all.replace(/\\'/g, "'");
     assert.deepEqual([...DIFFERS.keys()].filter(text => !unescaped.includes(`'${text}'`)), []);
-    const bare = [...new Set([...HOLD_CODES].map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded|scripted):/, '')))];
+    // The watchdog's codes are checked against their own producer in ordinary-row-diagnostics.test.cjs.
+    const bare = [...new Set([...HOLD_CODES].filter(c => !/^watchdog(?:-page)?:/.test(c)).map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded|scripted):/, '')))];
     const derived = /^(?:saved_inputs_|repeat-behaviour-change-unproven|two-saved-pairs-needed|saved-evidence-did-not-differ|take-binding-unproven|coaching-step-did-not-settle|later-sends-withheld|coaching-provider-unavailable|two-saved-takes-needed|repeat-not-a-distinct-take|no-coaching-witness|readback-)/;
     assert.deepEqual(bare.filter(c => c !== UNLISTED && !derived.test(c) && !all.includes(`'${c}'`)), []);
     // The other direction, from the producers' own HOLD literals.
@@ -603,4 +612,47 @@ test('publishes the repeated take\'s closed Stop/hold code, and nothing else', a
         assert.deepEqual(owner(await run([stopRow('FAIL', value)])), [{ id: 'repeat-take-stopped', verdict: 'FAIL' }], String(value));
     assert.deepEqual(owner(await run([stopRow('HOLD', 'hold-replaced')])), [{ id: 'repeat-take-stopped', verdict: 'HOLD' }]);
     assert.deepEqual(owner(await run([stopRow('PASS', 'none')])), []);
+});
+
+test('PO 2026-12-25: J3.a and J3.b publish the speech pass and green-mark times on every verdict; anything malformed publishes none', async () => {
+    const step = 'marker timing vs audio';
+    const good = { liveDecodesCompleted: 11, liveDecodeMedianMs: 3300, liveDecodeMaxMs: 8400, reactionMs: '1:5900-6000,2:-300-120,4:not-observed-within-20s' };
+    const published = { passes: 11, medianMs: 3300, maxMs: 8400,
+        points: [{ point: 1, fromMs: 5900, toMs: 6000 }, { point: 2, fromMs: -300, toMs: 120 }, { point: 4, code: 'not-observed-within-20s' }] };
+    const run = (leg, suite, verdict, evidence, extra = []) => runHostedCoaching(fixture(leg, { [suite]: [{ step, verdict, evidence }, ...extra] }).args);
+    for (const [leg, suite] of [['J3.a', 'focus-points-session'], ['J3.b', 'focus-points-partial']]) {
+        for (const verdict of ['PASS', 'FAIL', 'HOLD']) {
+            const d = await run(leg, suite, verdict, good);
+            assert.deepEqual(d.diagnostics.byOwner[leg].markerTiming, published, `${leg} ${verdict}`);
+            assert.equal(d.diagnostics.byOwner[leg].notPassing.length, verdict === 'PASS' ? 0 : 1);
+        }
+    }
+    // Nothing but the known numbers is ever copied, and one bad part drops them all; the verdict is untouched.
+    const planted = await run('J3.a', 'focus-points-session', 'PASS', { ...good, stepsMs: PLANTED[0], transcript: PLANTED[0] });
+    assert.deepEqual(planted.diagnostics.byOwner['J3.a'].markerTiming, published);
+    for (const bad of [{ liveDecodesCompleted: 1.5 }, { liveDecodesCompleted: 5000 }, { liveDecodeMedianMs: null }, { liveDecodeMaxMs: 100 }, { liveDecodesCompleted: 0 },
+        { reactionMs: undefined }, { reactionMs: 'none' }, { reactionMs: `1:5900-6000,${PLANTED[0]}` }, { reactionMs: '1:6000-5900' }, { reactionMs: '2:1-2,1:1-2' },
+        { reactionMs: '5:1-2' }, { reactionMs: '1:not-observed-today' }, { reactionMs: '1:999999-999999' }]) {
+        const d = await run('J3.a', 'focus-points-session', 'FAIL', { ...good, ...bad });
+        assert.equal('markerTiming' in d.diagnostics.byOwner['J3.a'], false, JSON.stringify(bad));
+        assert.equal(d.legs['J3.a'], 'FAIL');
+    }
+    const twice = await run('J3.a', 'focus-points-session', 'FAIL', good, [{ step, verdict: 'FAIL', evidence: good }]);
+    assert.equal('markerTiming' in twice.diagnostics.byOwner['J3.a'], false);
+    // Read back: exactly what the writer makes, for its own leg only.
+    const bound = { allowlist: ROW_ALLOWLIST, dispatchSuites: { 'focus-points-session': ['J3.a'] } };
+    const of = (owner, timing) => ({ byOwner: { [owner]: { notPassing: [], truncated: 0, markerTiming: timing } }, unlisted: 0 });
+    assert.ok(readDiagnostics(of('J3.a', published), bound));
+    for (const bad of [of('J3.b', published), of('J3.a', { ...published, note: PLANTED[0] }), of('J3.a', { ...published, points: [{ ...published.points[0], text: 'x' }] }), of('J3.a', null)])
+        assert.equal(readDiagnostics(bad, bound), null);
+    // Short of room: the times outlive the causes; when even they do not fit, the disposition counts what it left out.
+    const { withEvidence } = require('../disposition-room.cjs');
+    const full = of('J3.a', published);
+    full.byOwner['J3.a'].notPassing = [{ id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late', latePoints: [{ point: 1, band: 'under-1s' }] }];
+    const forms = [full, bareDiagnostics(full, true), bareDiagnostics(full)];
+    const size = (d) => Buffer.byteLength(JSON.stringify({ pad: '', diagnostics: d, evidenceLeftOut: 9 })) + 1;
+    const squeeze = (d) => withEvidence({ pad: 'x'.repeat(7800 - size(d)) }, { diagnostics: forms });
+    assert.equal(squeeze(forms[0]).evidenceLeftOut, undefined);
+    assert.deepEqual([squeeze(forms[1]).diagnostics.byOwner['J3.a'].markerTiming, squeeze(forms[1]).evidenceLeftOut], [published, 1]);
+    assert.deepEqual(['markerTiming' in squeeze(forms[2]).diagnostics.byOwner['J3.a'], squeeze(forms[2]).evidenceLeftOut], [false, 1]);
 });

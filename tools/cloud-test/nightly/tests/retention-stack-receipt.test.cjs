@@ -149,3 +149,96 @@ test('G12: evidence on J2\'s old artifact is never credited; foreign or edited b
     assert.deepEqual(v.supplemental.closedTabRetention.map((x) => x.outcome), ['FAIL', 'PASS']);
     assert.notEqual(v.journeys.find((j) => j.journey === 'J5').subtests.find((l) => l.id === 'J5.c').outcome, 'PASS');
 });
+
+// ---- each own-stack row on its own, whatever holds J5.c ----
+/** J5.c as run 51804393186 left it: every live row PASS, the two own-stack rows held, and the unrelated watchdog held too. */
+const heldByWatchdog = { ...liveJ5c, diagnostics: { byOwner: { 'J5.c': { notPassing: [...liveJ5c.diagnostics.byOwner['J5.c'].notPassing,
+    { id: 'fail-early-watchdog', verdict: 'HOLD' }], truncated: 0 } }, unlisted: 0 } };
+const subsetPlan = () => {
+    const r = selectionRecord({ binding: { state: 'MATCH', servedSha: binding.servedSha }, checkoutSha: binding.orchestrationSha,
+        input: { runId: '913', attempt: 1, request: { mode: 'custom', ids: ['J5.c'] }, authorized: ['J5.c'] } });
+    assert.equal(r.state, 'PLANNED', r.reason);
+    return r.plan;
+};
+const [LATE, NEVER] = isolated;
+async function reported(t, { live = heldByWatchdog, p = plan(), stack, spoil } = {}) {
+    const f = await fixture(t);
+    await f.write('nightly-plan-913-1', 'nightly-plan.json', p);
+    if (live) await f.write('nightly-disposition-J5.c-913-1', 'nightly-disposition.json', live);
+    if (stack !== null) await f.ownStack(stack);
+    await spoil?.(f);
+    const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: p.digest, jobResults: { 'sandbox-j2': 'skipped' } });
+    const row = (id) => { const { status, reason } = v.selection.subtests[`J5.c::${id}`]; return `${status} ${reason}`; };
+    const planned = (id) => { const { result, reason } = v.supplemental.plannedChecks.legs['J5.c'][id]; return reason ? `${result} ${reason}` : result; };
+    return { v, late: row(LATE), never: row(NEVER), planned: [planned(LATE), planned(NEVER)], parent: v.selection.parents['J5.c'],
+        leg: v.journeys.find((j) => j.journey === 'J5').subtests.find((l) => l.id === 'J5.c') };
+}
+const failedLate = () => ({ files: filesOf({ late_retry_save: receipt('late_retry_save', { facts: { ...FACTS.late_retry_save, rowsAfterReplay: 2 } }) }) });
+
+test('a watchdog HOLD with both own-stack checks PASS shows two PASS rows, and J5.c stays held (full plan and subset)', async (t) => {
+    for (const p of [plan(), subsetPlan()]) {
+        const r = await reported(t, { p });
+        assert.deepEqual([r.late, r.never], ['PASS evaluated-pass', 'PASS evaluated-pass'], p.scope);
+        assert.deepEqual(r.planned, ['PASS', 'PASS']);
+        assert.ok(liveRows.every((id) => r.v.selection.subtests[`J5.c::${id}`].status === 'PASS'), 'its live rows keep their own results');
+        assert.equal(r.parent.status, 'NOT_SET', p.scope);
+        assert.equal(r.leg.outcome, 'HOLD');
+        assert.notEqual(r.v.selection.verdict, 'PASS');
+        assert.equal(r.v.selection.fullPass, false);
+        // The gap names what missed; the two rows that have a result are not listed as absent.
+        if (p.scope === 'full') assert.deepEqual([r.leg.contractGap.absent, r.leg.contractGap.conditions], [[], ['product-not-pass']]);
+    }
+});
+
+test('one own-stack FAIL is that row\'s named FAIL and J5.c is never a PASS, whether its live run is held or clean', async (t) => {
+    for (const p of [plan(), subsetPlan()]) for (const live of [heldByWatchdog, liveJ5c]) {
+        const r = await reported(t, { p, live, stack: failedLate() });
+        assert.deepEqual([r.late, r.never], ['FAIL evaluated-fail', 'PASS evaluated-pass']);
+        assert.deepEqual(r.planned, ['FAIL check-failed', 'PASS']);
+        assert.deepEqual(r.parent, { status: 'FAIL', reason: 'observed-fail', launched: true });
+        assert.ok(r.v.selection.failed.includes('J5.c'));
+    }
+});
+
+test('own-stack rows of another run, another stack, edited bytes or an unproven teardown are named, never PASS or FAIL', async (t) => {
+    const combined = combineRetentionStack({ binding, files: filesOf(), steps: OK_STEPS });
+    const NOT_RUN = 'NOT_SET isolated-check-not-run';
+    for (const [why, opts, want] of [
+        ['no own stack', { stack: null }, [NOT_RUN, NOT_RUN]],
+        ['another run\'s combined receipt', { stack: { combined: { ...combined, binding: { ...combined.binding, runId: '912' } } } }, [NOT_RUN, NOT_RUN]],
+        ['another run\'s check', { stack: { files: filesOf({ never_return: receipt('never_return', { run: '912' }) }) } }, ['PASS evaluated-pass', NOT_RUN]],
+        ['another stack\'s check', { stack: { files: filesOf({ late_retry_save: receipt('late_retry_save', { stackRun: stackRunOf('913', 2) }) }) } }, [NOT_RUN, 'PASS evaluated-pass']],
+        ['edited bytes', { spoil: (f) => f.write(artifactName('913'), 'never_return.json', receipt('never_return', { reason: 'x' })) }, ['PASS evaluated-pass', NOT_RUN]],
+        ['teardown not proven, one check failing', { stack: { ...failedLate(), steps: { ...OK_STEPS, stackDestroyed: 'failure' } } },
+            Array(2).fill('NOT_SET isolated-check-cleanup-unproven')],
+        ['an unfinished check', { stack: { files: filesOf({ late_retry_save: receipt('late_retry_save', { stage: 'opened' }) }) } }, ['NOT_SET isolated-check-held', 'PASS evaluated-pass']],
+    ]) {
+        const r = await reported(t, opts);
+        assert.deepEqual([r.late, r.never], want, why);
+        assert.notEqual(r.parent.status, 'PASS', why);
+    }
+    // A live run that claims the two rows itself proves neither.
+    const claimed = { ...liveJ5c, rows: { 'J5.c': Object.fromEntries([...liveRows, ...isolated].map((id) => [id, 'PASS'])) } };
+    const r = await reported(t, { live: claimed, stack: null });
+    assert.deepEqual([r.late, r.never, r.parent.status], [NOT_RUN, NOT_RUN, 'NOT_SET']);
+});
+
+test('with no usable live J5.c receipt the own-stack rows still read their own result, and J5.c is INVALID, never PASS', async (t) => {
+    const r = await reported(t, { live: null });
+    assert.deepEqual([r.late, r.never], ['PASS evaluated-pass', 'PASS evaluated-pass']);
+    assert.deepEqual(r.planned, ['PASS', 'PASS']);
+    assert.equal(r.parent.status, 'NOT_SET');
+    assert.ok(r.v.selection.invalid.some((x) => x.leg === 'J5.c'));
+    assert.equal(r.v.selection.subtests[`J5.c::${liveRows[0]}`].reason, 'no-receipt');
+    assert.equal((await reported(t, { live: null, stack: failedLate() })).parent.status, 'FAIL');
+});
+
+test('the report takes own-stack rows only as exactly J5.c\'s two rows with listed values', () => {
+    const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
+    const p = plan(), ok = { result: 'PASS' };
+    const read = (ownStack) => buildHostedNightlyReport({ binding, plan: p, receipts: [], ownStack }).selection.subtests[`J5.c::${LATE}`].status;
+    assert.equal(read({ [LATE]: ok, [NEVER]: ok }), 'PASS');
+    for (const bad of [undefined, null, [], 'x', { [LATE]: ok }, { [LATE]: ok, [NEVER]: ok, 'take-is-recording-before-leaving': ok }, { [LATE]: ok, [NEVER]: { result: 'PASS', reason: 'check-failed' } },
+        { [LATE]: ok, [NEVER]: { result: 'FAIL' } }, { [LATE]: ok, [NEVER]: { result: 'NOT_PROVEN', reason: 'check-held' } }, { [LATE]: ok, [NEVER]: null }])
+        assert.equal(read(bad), 'NOT_SET', JSON.stringify(bad));
+});

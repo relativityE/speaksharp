@@ -163,3 +163,69 @@ test('the producer publishes only the exact CLEARED 8-key report, compact, and n
         JSON.stringify({ ...report, found: '1' }), JSON.stringify({ ...report, status: { s: 'CLEARED' } })])
         assert.equal(publishableReport(bad), null, bad);
 });
+
+// Run 51804393186 (J1.a and J1.b, one account): the state writer for nightly-j1-recovery.live.spec.ts.
+{
+    const { J1AB_RECOVERY_TARGET: J1, J1AB_RECOVERY_SPEC } = require('../nightly-recovery-record.cjs');
+    const { DEC25_CLEANUP_BASE_BYTES } = require('../nightly-recovery-converge.cjs');
+    const { targetForSpec } = require('../nightly-recovery-converge-cli.cjs');
+    const K = '2026-12-25-run-51804393186';
+    const c = { schema: 'speaksharp-nightly-claim/v1', slot: J1.slot, runId: J1.runId, attempt: 1, sourceSha: J1.sourceSha, servedSha: J1.servedSha,
+        policyDigest: 'faab848e6ebcc5bd7f06c074b8c214fad24fc8b42b590ac5fa647f780d724e2b' };
+    const rep = { mode: 'delete', status: 'CLEARED', found: 1, deleted: 1, remaining: 0, runId: J1.runId, attempt: 1, leg: 'J1.a' };
+    const store = (extra = {}) => gitStore({ [`occurrence/${K}.json`]: line(c), [`cleanup/${K}.json`]: DEC25_CLEANUP_BASE_BYTES, ...extra });
+    // Gate 3 rejects every diagnostic run after the recovery: the producer is that failed job, with its report publication a success.
+    const j1env = (s, over = {}) => env(s, { NIGHTLY_RECOVERY_SPEC: J1AB_RECOVERY_SPEC, NIGHTLY_RECOVERY_REPORT: JSON.stringify(rep), NIGHTLY_CLEANUP_BASELINE_DATE: '2026-12-25',
+        NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: over.GITHUB_RUN_ID ?? '49950000002', attempt: 1, sha: over.GITHUB_SHA ?? SHA, conclusion: 'failure' }),
+        NIGHTLY_RECOVERY_PUBLISH_OUTCOME: 'success', ...over });
+
+    test('J1: the exact spec picks the J1 target; every other spec keeps its own', () => {
+        assert.equal(targetForSpec(J1AB_RECOVERY_SPEC), J1);
+        assert.notEqual(targetForSpec(J1AB_RECOVERY_SPEC.toUpperCase()), J1);
+        assert.notEqual(targetForSpec('tests/live/nightly-leg-recovery.live.spec.ts'), J1);
+    });
+
+    test('J1: one cleared report writes the J1.a and J1.b records on the stored cleanup record, and leaves that record unchanged', async () => {
+        const s = store();
+        const r = await run(j1env(s), { api: s.api });
+        assert.equal(r.records, 'confirmed');
+        assert.ok(r.written === true || r.written === 'existing');
+        assert.equal(s.text(`cleanup/${K}.json`), DEC25_CLEANUP_BASE_BYTES);
+        for (const leg of ['J1.a', 'J1.b']) {
+            const rec = JSON.parse(s.text(`recovery/${K}/${leg}.json`));
+            assert.deepEqual({ leg: rec.leg, runId: rec.runId, outcome: rec.outcome, evidence: rec.evidence, recovery: rec.recovery },
+                { leg, runId: J1.runId, outcome: 'cleared', evidence: { found: 1, deleted: 1, remaining: 0 }, recovery: { runId: '49950000002', attempt: 1, sha: SHA } });
+        }
+    });
+
+    test('J1: negatives write nothing (wrong spec, a J1.b or other-run report, a hold, a passed or other-run producer, no successful publication, no stored cleanup record)', async () => {
+        const cases = [
+            [{ NIGHTLY_RECOVERY_SPEC: 'tests/live/nightly-leg-recovery.live.spec.ts' }, J1],
+            [{ NIGHTLY_RECOVERY_REPORT: JSON.stringify({ ...rep, leg: 'J1.b' }) }, undefined],
+            [{ NIGHTLY_RECOVERY_REPORT: JSON.stringify({ ...rep, runId: '51804393187' }) }, undefined],
+            [{ NIGHTLY_RECOVERY_REPORT: JSON.stringify({ ...rep, status: 'HOLD_RUN_RESIDUE' }) }, undefined],
+            [{ NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '49950000002', attempt: 1, sha: SHA, conclusion: 'success' }) }, undefined],
+            [{ NIGHTLY_RECOVERY_PUBLISH_OUTCOME: 'failure' }, undefined],
+            [{ NIGHTLY_RECOVERY_PUBLISH_OUTCOME: '' }, undefined],
+            [{ NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '49950000009', attempt: 1, sha: SHA, conclusion: 'failure' }) }, undefined],
+            [{ NIGHTLY_RECOVERY_ACK: 'RWT-INTERRUPTED-RUN-RECOVERY-DELETE@' + 'd'.repeat(40) }, undefined],
+        ];
+        for (const [over, target] of cases) {
+            const s = store();
+            const before = s.writes();
+            const r = await run(j1env(s, over), { api: s.api, ...(target ? { target } : {}) });
+            assert.equal(r.written, false, JSON.stringify(over));
+            assert.equal(s.writes(), before);
+        }
+        const missing = gitStore({ [`occurrence/${K}.json`]: line(c) });
+        const r = await run(j1env(missing), { api: missing.api });
+        assert.equal(r.written, false);
+    });
+
+    test('J1: the publish step passes only the exact cleared J1.a report', () => {
+        assert.equal(publishableReport(JSON.stringify(rep), J1), JSON.stringify(rep));
+        assert.equal(publishableReport(JSON.stringify({ ...rep, leg: 'J1.b' }), J1), null);
+        assert.equal(publishableReport(JSON.stringify({ ...rep, remaining: 1 }), J1), null);
+        assert.equal(publishableReport(JSON.stringify({ ...rep, scanned: 3 }), J1), null);
+    });
+}

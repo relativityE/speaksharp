@@ -6,7 +6,7 @@
  * and the scenario's own budget.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CLAUDE_FALLBACK_CAP, claudeAnswerGuard, coachingRequestBudgetRow } from '../live/helpers/rwtCoachingCollector';
+import { CLAUDE_FALLBACK_CAP, J3A_CLAUDE_FALLBACK_CAP, claudeAnswerGuard, coachingRequestBudgetRow } from '../live/helpers/rwtCoachingCollector';
 import type { CoachingExchange } from '../live/helpers/coachingGenerationTap';
 
 const GRANT = '0b6f3c2e-1d4a-4c8b-9e7f-2a5d8c1b3e4f';
@@ -52,7 +52,7 @@ describe('Claude answers pass only under a reviewed grant', () => {
         expect(r).toMatchObject({ verdict: 'PASS', evidence: { claudeAnswers: 2, claudeGrant: 'pin', claudeCap: 4, claudeReason: 'none' } });
     });
 
-    it('a fallback grant on a 7-request leg (J3.a) PASSes up to 4 and FAILs one over it with claude-answers-over-cap', () => {
+    it('a fallback grant without J3.a\'s own cap PASSes up to 4 of a larger budget and FAILs one over it with claude-answers-over-cap', () => {
         vi.stubEnv('RWT_CLAUDE_GRANT', '');
         vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', GRANT);
         expect(CLAUDE_FALLBACK_CAP).toBe(4);
@@ -61,6 +61,23 @@ describe('Claude answers pass only under a reviewed grant', () => {
         const over = row([...within, exchange(9, 'anthropic_claude')]);
         expect(over.verdict).toBe('FAIL');
         expect(over.evidence).toMatchObject({ claudeAnswers: 5, claudeReason: 'claude-answers-over-cap' });
+    });
+
+    it('PO 12-25: J3.a PASSes when Claude, as the fallback, answered 5, 6 or all 7 of its requests (run 51804393186)', () => {
+        vi.stubEnv('RWT_CLAUDE_GRANT', '');
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', GRANT);
+        const j3a = (n: number) => {
+            const rows: Array<{ verdict: string; evidence: Record<string, unknown> }> = [];
+            const exchanges = Array.from({ length: n }, (_, i) => exchange(i, 'anthropic_claude'));
+            coachingRequestBudgetRow({ row: (_s: string, verdict: string, _d: string, evidence: Record<string, unknown> = {}) => { rows.push({ verdict, evidence }); } } as never,
+                { sentCount: n, exchanges }, { maximum: 7, claudeFallbackCap: J3A_CLAUDE_FALLBACK_CAP });
+            return rows[0];
+        };
+        for (const n of [5, 6, 7]) expect(j3a(n)).toMatchObject({ verdict: 'PASS', evidence: { claudeAnswers: n, claudeGrant: 'fallback', claudeCap: 7, claudeReason: 'none' } });
+        // An 8th request still fails, and so does any Claude answer without a grant.
+        expect(j3a(8).verdict).toBe('FAIL');
+        vi.stubEnv('RWT_CLAUDE_FALLBACK_GRANT', '');
+        expect(j3a(1)).toMatchObject({ verdict: 'FAIL', evidence: { claudeReason: 'claude-answer-without-grant' } });
     });
 
     it('a fallback grant\'s cap is the lower of 4 and the scenario budget (J8 sends at most 2)', () => {

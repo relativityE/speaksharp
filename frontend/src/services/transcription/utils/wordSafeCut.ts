@@ -10,15 +10,23 @@ import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../sttConstants';
  * When the buffer ends on voiced audio, this looks near its end for a pause between two words: a run of at least
  * 50 ms in which every 10 ms frame is under a tenth of the voiced tail's energy. Short dips inside a word (a stop
  * consonant's closure lasts 10–40 ms) don't qualify, because a cut there garbles the word as badly as a cut anywhere
- * else. It returns the index at the middle of the latest such pause, so the fewest words wait. The audio after the cut
- * is kept for the next live decode, so nothing is dropped, reordered or decoded twice. A buffer that already ends
- * quietly, or that has no pause in its last 0.3 s, is decoded whole, as before. Only warm pieces (after the first commit)
+ * else. It returns the index at the middle of the longest such pause, because a long word can hold a 50 ms quiet stretch
+ * too and the pause between sentences is longer; of equally long ones the latest wins, so the fewest words wait. The audio
+ * after the cut is kept for the next live decode, so nothing is dropped, reordered or decoded twice. A buffer that already
+ * ends quietly, or that has no pause in its search window, is decoded whole. Only warm pieces (after the first commit)
  * of a Focus Points take are cut. Open Mic never uses this, nor does the Stop-time final decode, which replaces the
  * live text with the whole take.
  */
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
-export const WORD_SAFE_SEARCH_SECONDS = 0.3;
+/**
+ * How far back from the end to look, and so the most audio that can wait for the next decode: far enough to reach the
+ * pause between two sentences. It shrinks to the room left under the live decode cap, because the audio held back is
+ * decoded with what arrives meanwhile, and past that cap the oldest audio is dropped from the live text. It never
+ * shrinks below the minimum.
+ */
+export const WORD_SAFE_SEARCH_SECONDS = 3;
+export const WORD_SAFE_SEARCH_MIN_SECONDS = 0.3;
 const FRAME_SAMPLES = Math.round(SR * 0.01);
 /** The shortest run of quiet 10 ms frames that counts as a pause between words. */
 export const WORD_SAFE_MIN_PAUSE_SECONDS = 0.05;
@@ -42,13 +50,15 @@ export function wordSafeCutIndex(audio: Float32Array, minKeepSamples: number): n
   if (tailRms < PRIV_STT.LIVE_ENDPOINT_QUIET_RMS) return null; // Already a quiet cut.
   const quiet = tailRms * WORD_SAFE_PAUSE_RATIO;
   const minFrames = Math.round(WORD_SAFE_MIN_PAUSE_SECONDS / 0.01);
-  const from = Math.max(minKeepSamples, audio.length - Math.round(SR * WORD_SAFE_SEARCH_SECONDS));
+  const room = PRIV_STT.LIVE_DECODE_CATCHUP_MAX_SECONDS - audio.length / SR;
+  const searchSeconds = Math.min(WORD_SAFE_SEARCH_SECONDS, Math.max(WORD_SAFE_SEARCH_MIN_SECONDS, room));
+  const from = Math.max(minKeepSamples, audio.length - Math.round(SR * searchSeconds));
   let bestStart = -1;
   let bestFrames = 0;
   let runStart = -1;
   let runFrames = 0;
   const close = () => {
-    if (runFrames >= minFrames) { bestStart = runStart; bestFrames = runFrames; }
+    if (runFrames >= minFrames && runFrames >= bestFrames) { bestStart = runStart; bestFrames = runFrames; }
     runStart = -1;
     runFrames = 0;
   };

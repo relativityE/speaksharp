@@ -192,13 +192,14 @@ test('the workflow reads the claim in its own step: the token never reaches the 
     // The workflow env gives the inventory selector an empty read token, so its shell never receives one; every other spec
     // receives it as before. The unset is a second line of defence and runs before the first node or Playwright call.
     const READ_TOKEN = "          MODEL_COMPARISON_GITHUB_TOKEN: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && " +
-        "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1e-recovery.live.spec.ts' && github.token || '' }}\n";
+        "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1e-recovery.live.spec.ts' && github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1-recovery.live.spec.ts' && github.token || '' }}\n";
     assert.ok(spec.includes(READ_TOKEN));
     assert.deepEqual(wf.split('\n').filter((line) => line.includes('MODEL_COMPARISON_GITHUB_TOKEN:')), [READ_TOKEN.slice(0, -1)]);
     // No other env line in the spec step carries a GitHub token expression.
     assert.equal(spec.match(/github\.token|secrets\.GITHUB_TOKEN/g).length, 1);
     const UNSET = "          if [ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-run-inventory.live.spec.ts' ] || " +
-        "[ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-j1e-recovery.live.spec.ts' ]; then\n" +
+        "[ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-j1e-recovery.live.spec.ts' ] || " +
+        "[ \"$DIAGNOSTIC_DAST_SPEC\" = 'tests/live/nightly-j1-recovery.live.spec.ts' ]; then\n" +
         '            unset MODEL_COMPARISON_GITHUB_TOKEN GITHUB_TOKEN GH_TOKEN INVENTORY_CLAIM_GITHUB_TOKEN\n          fi\n';
     const unsetAt = spec.indexOf(UNSET);
     assert.ok(unsetAt > -1 && spec.indexOf(UNSET, unsetAt + 1) === -1);
@@ -212,7 +213,8 @@ test('the workflow reads the claim in its own step: the token never reaches the 
     const jobAt = wf.indexOf('    name: Gate 3 - DAST / Running App\n');
     const checkout = wf.slice(wf.indexOf('      - uses: actions/checkout@v6\n', jobAt), wf.indexOf('\n      - ', wf.indexOf('      - uses: actions/checkout@v6\n', jobAt) + 1));
     assert.ok(checkout.includes("          persist-credentials: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && " +
-        "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1e-recovery.live.spec.ts' }}"));
+        "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1e-recovery.live.spec.ts' && " +
+        "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1-recovery.live.spec.ts' }}"));
     assert.ok(jobAt > -1 && jobAt < at);
 });
 

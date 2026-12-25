@@ -9,7 +9,7 @@ import {
     CUE_DISCLOSURE, CUE_LABEL, FOCUS_SAME_TARGET_ROW, OPEN_ATTEMPT_KEY, PENDING_TARGET_TEXT, focusSameTargetVerdict, readCueInPage,
     LOCAL_MEANING_LABEL, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage, type CueRead, type FocusSameTargetInput, type FocusSet, type SessionRow, type TargetRead,
 } from '../live/helpers/rwtFocusSameTarget';
-import { NO_COMPARISON_ROW, REPEAT_METRIC_ROW, noComparisonVerdict, panelFromReadings, type PanelReading } from '../live/helpers/repeatMetricWording';
+import { NO_COMPARISON_ROW, REPEAT_METRIC_ROW, noComparisonVerdict, panelFromReadings, readSettledPanel, type PanelReading } from '../live/helpers/repeatMetricWording';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -252,5 +252,48 @@ describe('J3.a and J3.b: no comparison is shown or stored when the repeat correc
             const rows = requiredAutomatedRows(suite)!.product;
             expect([rows.includes(NO_COMPARISON_ROW), rows.includes(REPEAT_METRIC_ROW)]).toEqual([true, false]);
         }
+    });
+});
+
+describe('no comparison: the panel read belongs to the first take, never to the page it was opened from (J3.b, nightly 51804393186)', () => {
+    const FIRST = 'take-first', REPEAT = 'take-repeat';
+    const none: PanelReading = { loading: false, alert: false, eligible: false, insufficient: false, ineligible: false, attemptLines: 0 };
+    const settled = { ...none, ineligible: true };
+    const good = { sameTargetReason: 'no-target-correct', linkage: { kind: 'unlinked' as const }, stored: { boundToRepeat: 0, onSource: 0 } };
+    /** Each frame is what the page shows for one read; the last one stays. */
+    const read = async (frames: Array<{ take: string | null; panel: PanelReading | Error; oldPanel?: boolean }>, stillHere = true) => {
+        let i = 0, t = 0;
+        const at = () => frames[Math.min(i, frames.length - 1)];
+        const page = await readSettledPanel({ takeId: FIRST, shownTakeId: async () => at().take, ownPanel: async () => !at().oldPanel,
+            reading: async () => { const f = at(); i += 1; if (f.panel instanceof Error) throw f.panel; return f.panel; },
+            stillHere: async () => stillHere, wait: async (ms) => { t += ms; if (at().take !== FIRST || at().oldPanel) i += 1; }, now: () => t, timeoutMs: 5_000 });
+        const v = noComparisonVerdict({ ...good, page });
+        return { verdict: v.verdict, reason: v.evidence.reason, waited: t };
+    };
+
+    it('the repeat\'s page is still showing when the read starts → waits for the first take\'s own settled panel and PASSes', async () => {
+        expect(await read([{ take: REPEAT, panel: settled }, { take: REPEAT, panel: settled }, { take: null, panel: { ...none, loading: true } },
+            { take: FIRST, panel: { ...none, loading: true } }, { take: FIRST, panel: settled }])).toMatchObject({ verdict: 'PASS', reason: 'no-comparison-correct' });
+    });
+    it('a comparison that only the first take shows is still FAILed, never hidden by the earlier page', async () => {
+        const shown = { ...none, eligible: true, attemptLines: 2 };
+        expect(await read([{ take: REPEAT, panel: settled }, { take: REPEAT, panel: settled }, { take: REPEAT, panel: settled }, { take: FIRST, panel: { ...none, loading: true } },
+            { take: FIRST, panel: shown }])).toMatchObject({ verdict: 'FAIL', reason: 'comparison_shown' });
+    });
+    it('the earlier page\'s panel beside the first take\'s review ID is never read as the first take\'s (review of 93c9eb58)', async () => {
+        const mixed = { take: FIRST, panel: settled, oldPanel: true };
+        expect(await read([mixed])).toMatchObject({ verdict: 'HOLD', reason: 'panel_not_settled' });
+        expect(await read([mixed, { take: FIRST, panel: { ...none, loading: true } }, { take: FIRST, panel: settled }])).toMatchObject({ verdict: 'PASS' });
+        expect(await read([mixed, { take: FIRST, panel: { ...none, eligible: true, attemptLines: 1 } }])).toMatchObject({ verdict: 'FAIL', reason: 'comparison_shown' });
+    });
+    it('negative controls: another take\'s panel, a panel that never settles, an alert and a changed document all HOLD', async () => {
+        for (const frames of [[{ take: REPEAT, panel: settled }], [{ take: null, panel: settled }], [{ take: FIRST, panel: { ...none, loading: true } }],
+            [{ take: FIRST, panel: { ...settled, alert: true } }], [{ take: FIRST, panel: none }]]) {
+            expect(await read(frames)).toMatchObject({ verdict: 'HOLD', reason: 'panel_not_settled' });
+        }
+        expect(await read([{ take: FIRST, panel: settled }], false)).toMatchObject({ verdict: 'HOLD', reason: 'panel_not_settled' });
+    });
+    it('a panel that is already settled is not waited for', async () => {
+        expect(await read([{ take: FIRST, panel: settled }])).toMatchObject({ verdict: 'PASS', waited: 0 });
     });
 });

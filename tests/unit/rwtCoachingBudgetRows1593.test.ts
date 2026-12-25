@@ -32,7 +32,8 @@ describe('#1593 whole-scenario coaching request budget rows (cases 1–3 and 15)
     it('shared Focus journey: the row uses the suite maximum, after settling, in its finalization', () => {
         const f = finalization(src('tests/live/helpers/rwtFocusPointsJourney.ts'));
         const settle = f.indexOf(SETTLE);
-        const row = f.indexOf('coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximum })');
+        // J3.a alone adds its own Claude cap (PO 12-25); the request maximum is the suite's either way.
+        const row = f.search(/coachingRequestBudgetRow\(receipt, generations, \{ maximum: coachingMaximum,\s+\.\.\.\(fixtureKey === 'focus_points_tts' \? \{ claudeFallbackCap: J3A_CLAUDE_FALLBACK_CAP \} : \{\}\) \}\)/);
         expect(settle).toBeGreaterThan(-1);
         expect(row).toBeGreaterThan(settle);
     });

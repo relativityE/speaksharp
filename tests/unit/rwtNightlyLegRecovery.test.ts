@@ -637,7 +637,7 @@ describe('the state-ref claim read and the entry point', () => {
     it('the workflow gives the protected pin to the exact recovery spec only, as a secret, and a missing pin holds', async () => {
         const wf = readFileSync(resolve(__dirname, '../../.github/workflows/rc-gates.yml'), 'utf8');
         const RECOVERY_SPEC = 'tests/live/nightly-leg-recovery.live.spec.ts';
-        const PIN_LINE = "          NIGHTLY_LEG_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && steps.recovery_authority.outputs.j1e_recovery_spec != 'true' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}";
+        const PIN_LINE = "          NIGHTLY_LEG_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && steps.recovery_authority.outputs.j1e_recovery_spec != 'true' && steps.recovery_authority.outputs.j1ab_recovery_spec != 'true' && secrets.NIGHTLY_LEG_ACCOUNT_DIGEST || '' }}";
         // One non-comment mention in the whole workflow: this exact gated secret reference. No other step or job, no input, no literal.
         expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_LEG_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([PIN_LINE]);
         expect(wf.match(/secrets\.NIGHTLY_LEG_ACCOUNT_DIGEST/g)?.length).toBe(1);
@@ -660,7 +660,7 @@ describe('the state-ref claim read and the entry point', () => {
         expect(guard).toContain('          DIAGNOSTIC_SPEC: ${{ github.event.inputs.diagnostic_dast_spec }}\n');
         expect(guard).not.toMatch(/secrets\.|SERVICE_ROLE|SUPABASE_URL/);
         expect(wf.split('\n').filter((line) => line.includes('leg_recovery_spec') && !line.trim().startsWith('#')).map((line) => line.trim())).toEqual([
-            'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=false" >> "$GITHUB_OUTPUT"', PIN_LINE.trim(),
+            'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=true" >> "$GITHUB_OUTPUT"', 'echo "leg_recovery_spec=false" >> "$GITHUB_OUTPUT"', PIN_LINE.trim(),
             // #2225: the report file path, and the credential-free hand-off step, both for the exact spec only.
             "NIGHTLY_RECOVERY_REPORT_FILE: ${{ steps.recovery_authority.outputs.leg_recovery_spec == 'true' && format('{0}/nightly-recovery-report-{1}-{2}.json', runner.temp, github.run_id, github.run_attempt) || '' }}",
             "if: ${{ success() && steps.recovery_authority.outputs.leg_recovery_spec == 'true' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) }}",
@@ -684,6 +684,23 @@ describe('the state-ref claim read and the entry point', () => {
         const j1e = 'tests/live/nightly-j1e-recovery.live.spec.ts';
         expect(decide(j1e,{RECOVERY_ACK:ACK})).toEqual({status:0,output:'leg_recovery_spec=true\nj1e_recovery_spec=true\n'});
         expect(decide(j1e.toUpperCase(),{RECOVERY_ACK:ACK})).toEqual({status:0,output:'leg_recovery_spec=false\n'});
+        // Run 51804393186's J1 recovery: delete-only (no acknowledgement fails here), exact path and case only.
+        const j1ab = 'tests/live/nightly-j1-recovery.live.spec.ts';
+        expect(decide(j1ab, { RECOVERY_ACK: ACK })).toEqual({ status: 0, output: 'leg_recovery_spec=true\nj1ab_recovery_spec=true\n' });
+        expect(decide(j1ab)).toEqual({ status: 1, output: '' });
+        expect(decide(j1ab.toUpperCase(), { RECOVERY_ACK: ACK })).toEqual({ status: 0, output: 'leg_recovery_spec=false\n' });
+        // Its own protected pin: one gated secret reference, never either existing leg pin, never the J1.e or leg spec.
+        expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_J1AB_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([
+            "          NIGHTLY_J1AB_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.j1ab_recovery_spec == 'true' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) && secrets.NIGHTLY_J1AB_ACCOUNT_DIGEST || '' }}",
+        ]);
+        // Gate 3 rejects every diagnostic run as release qualification after the recovery, so the J1 state writer takes the
+        // intentionally failed producer only with its own successful report publication, as J1.e does. The rejection stays.
+        expect(wf).toContain("(github.event.inputs.diagnostic_dast_spec == '" + j1ab + "' && needs.gate-3-dast.result == 'failure' && needs.gate-3-dast.outputs.recovery_publish_outcome == 'success')");
+        expect(wf).not.toContain("(github.event.inputs.diagnostic_dast_spec == '" + j1ab + "' && needs.gate-3-dast.result == 'success')");
+        const reject = wf.slice(wf.indexOf('      - name: Reject diagnostic run as release qualification'));
+        expect(reject).toMatch(/^ {6}- name: Reject diagnostic run as release qualification\n {8}timeout-minutes: 1\n {8}if: \$\{\{ always\(\) && github\.event\.inputs\.diagnostic_dast_spec != '' \}\}\n {8}run: \|\n[^\n]+\n {10}exit 1\n/);
+        expect(decide(RECOVERY_SPEC, { RECOVERY_ACK: ACK }).output).not.toContain('j1ab');
+        expect(decide(j1e, { RECOVERY_ACK: ACK }).output).not.toContain('j1ab');
         expect(wf.split('\n').filter((line) => line.includes('secrets.NIGHTLY_J1E_ACCOUNT_DIGEST'))).toEqual([
             "          NIGHTLY_J1E_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.j1e_recovery_spec == 'true' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) && secrets.NIGHTLY_J1E_ACCOUNT_DIGEST || '' }}",
         ]);

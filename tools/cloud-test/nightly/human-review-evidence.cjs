@@ -90,6 +90,8 @@ const HUMAN=Object.freeze({
 const pick=(from,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(from,k)).map(k=>[k,from[k]]));
 const READBACK=shape({journeys:list(shape({journeyId:word,stages:list(word,20),'attemptIds?':list(word,20),'firstDownload?':bool}),16),missingBindings:list(code,20),
     reportedJourneyIds:list(word,60),'trafficType?':nul(word),'trafficTypes?':list(word,4),'userStageJourneyIds?':list(word,60)});
+/** How the test itself ended, as Playwright recorded it (rwtJourney.ts). Kept word for word when it is one of these, and left out otherwise. */
+const TEST_STATUS=one('passed','failed','timedOut','skipped','interrupted');
 /**
  * The kept copy of a receipt: every row's step and verdict, and only the closed fields the finalizer reads. A step the finalizer's own
  * source does not name is kept as an unnamed row with its verdict, so a FAIL can never disappear. Null when a kept value is not closed.
@@ -111,7 +113,8 @@ function projectReceipt(receipt,contract){
     const meta=pick(receipt.meta,META),rows=receipt.rows.map(row);
     const asked=rows.filter(r=>r&&isHuman(r)).map(r=>r.evidence.observationId);
     if(asked.length===0||new Set(asked).size!==asked.length||rows.includes(null)||!Object.values(meta).every(scalar))return null;
-    return {suite:receipt.suite,release:receipt.release,meta,rows,readback:receipt.readback};
+    // Never filled in: a receipt without its test's own result keeps none, and the scorer (regression-run.cjs) holds it.
+    return {suite:receipt.suite,release:receipt.release,meta,rows,readback:receipt.readback,...(TEST_STATUS(receipt.testStatus)?{testStatus:receipt.testStatus}:{})};
 }
 const projectPacket=packet=>{const {scored:_s,verdicts:_v,...kept}=packet;return kept;};
 /**
@@ -136,6 +139,11 @@ const isHuman=r=>typeof r.evidence?.observationId==='string';
 /** The one "optional" question (rwtAcceptance.ts OPTIONAL_HUMAN_OBSERVATIONS) that these suites ask. */
 const OPTIONAL='open_mic_uh_detected';
 /**
+ * Its receipt row, named whole. Only this row may stay unanswered without holding the suite: it is then "optional, not observed", never a
+ * PASS. A row under another suite, step or observation id is an ordinary question and holds.
+ */
+const OPTIONAL_HUMAN_ROW=Object.freeze({suite:REVIEW_SUITES.J1,step:'human: spoken "uh" detected and saved (human speech)',observationId:OPTIONAL});
+/**
  * The exact unsigned worksheet `humanWorksheet` (rwtAcceptance.ts) writes for this projected receipt. The test's file must equal it byte
  * for byte, so nothing can be added to any line. A run whose coaching was unavailable has another wording and no result to sign: refused.
  */
@@ -158,6 +166,8 @@ function canonicalWorksheet(receipt,suite){
 const MAX_BYTES=1024*1024;
 const PRIVATE=/[^\s"'<>]+@[^\s"'<>]+\.[a-z]{2,}|eyJ[A-Za-z0-9_-]{10,}\.|\b(?:sk|pk|rk|phx|phc|sb|ghp|ghs)_[A-Za-z0-9]{12,}|sk-ant-|Bearer\s+\S|data:audio/i;
 const sha=x=>createHash('sha256').update(x).digest('hex');
+/** One digest over every kept file's name and digest: the manifest's, and what the run publishes in its own disposition. */
+const pairDigest=digests=>sha(Object.keys(digests).sort().map(n=>`${n}:${digests[n]}\n`).join(''));
 /** Where the test writes the coaching packet (never inside the checkout), or null without a usable RUNNER_TEMP. */
 const reviewDir=env=>path.isAbsolute(env?.RUNNER_TEMP??'')?path.join(env.RUNNER_TEMP,'nightly-coaching-review'):null;
 
@@ -169,7 +179,7 @@ async function readSmall(dir,name){
         return await handle.readFile('utf8');
     }finally{await handle.close();}
 }
-/** Returns {kept:true} or {kept:false,reason}, where reason is a fixed word. Never throws and never reports content. */
+/** Returns {kept:true,pairSha256} or {kept:false,reason}, where reason is a fixed word. Never throws and never reports content. */
 async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
     const refuse=reason=>({kept:false,reason});
     if(!Object.hasOwn(REVIEW_SUITES,dispatch??''))return refuse('not-a-reviewed-suite');
@@ -210,7 +220,7 @@ async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
         const digests=Object.fromEntries(Object.entries(kept).map(([name,text])=>[name,sha(text)]));
         const manifest={schema:'nightly-human-review/v1',dispatch,suite,runId:binding.runId,attempt:binding.attempt,
             orchestrationSha:binding.orchestrationSha,servedSha:binding.servedSha,sources,files:digests,
-            pairSha256:sha(Object.keys(digests).sort().map(n=>`${n}:${digests[n]}\n`).join(''))};
+            pairSha256:pairDigest(digests)};
         out=path.join(env.RUNNER_TEMP,'nightly-human-review');
         await fs.mkdir(out,{mode:0o700}); // Never reuse a folder another step made.
         try{
@@ -220,7 +230,7 @@ async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
             await fs.rm(out,{recursive:true,force:true});
             return refuse('write-failed');
         }
-        return {kept:true,reason:'kept'};
+        return {kept:true,reason:'kept',pairSha256:manifest.pairSha256};
     }catch{return refuse('unreadable');}
 }
-module.exports={REVIEW_SUITES,keepHumanReviewEvidence,projectReceipt,reviewDir};
+module.exports={OPTIONAL_HUMAN_ROW,REVIEW_SUITES,keepHumanReviewEvidence,pairDigest,projectReceipt,readSmall,reviewDir};

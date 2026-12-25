@@ -118,7 +118,7 @@ describe('a take in which meaning checked only some points (review ruling, 2026-
         const verdicts = classifyMarkerTiming({ windows: [[2, 4]], observations: [{ point: 0, status: 'unverified', afterMs: 1000, observedAtMs: 3000, seq: 0, railGeneration: 0 }], invokedAtMs: 0, expectsLive: [true] });
         expect(verdicts).toEqual(['no-live-change']);
         expect(markerTimingStatus(verdicts)).toBe('FAIL');
-        expect(liveChangeFailures(['covered', 'partial'], [null, null])).toEqual([0, 1]);
+        expect(liveChangeFailures(['covered', 'partial'], [null, null])).toEqual([0]);
     });
 });
 

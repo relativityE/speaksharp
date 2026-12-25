@@ -86,6 +86,8 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         };
         const launchBrowser=(inject.makeBrowserPort??makeCoachingBrowserPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,
             readServedSha,fallbackGrant:fallback.grant,verifyGrant:async (p,r)=>isDeepStrictEqual(p,exact.plan)&&isDeepStrictEqual(r,exact.reservation)});
+        // The digest of the files kept for the person's reading, so the report can tell this run's files from any other.
+        let humanReview=null;
         const ports={
             readGithub:release.readGithub,discoverServed:release.discoverServedRelease,isAncestor:ancestor,
             readAuthorization:async()=>({bytes,pinnedDigest:digest(bytes)}),
@@ -103,6 +105,7 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
                     const settled=await (inject.readback??coachingReadback)({cwd,env})(input);
                     // Evidence only: the settlement is returned unchanged whether or not the files were kept.
                     const review=await (inject.keepReview??keepHumanReviewEvidence)({cwd,env,dispatch,binding,files:settled?.files});
+                    if(review.kept===true&&HASH.test(review.pairSha256??''))humanReview=review.pairSha256;
                     process.stderr.write(`human-review-evidence ${dispatch}: ${review.reason}\n`);
                     return settled;
                 },
@@ -110,7 +113,7 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         // From here runHostedCoaching may reserve and launch: a throw past this line is never a pre-launch refusal.
         started=true;
         const report=await runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports});
-        return {...report,binding,coachingRoute:exact.plan.provider};
+        return {...report,binding,coachingRoute:exact.plan.provider,...(humanReview?{humanReview}:{})};
     }catch{
         if(!started)return no('j8-protected-runtime-unavailable');
         const binding=jobBinding(env);

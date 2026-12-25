@@ -459,6 +459,33 @@ export const EVENT_SCHEMAS = Object.freeze({
         failure_code: enumOf(MEANING_SETUP_FAILURES),
         elapsed_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
     },
+    /** PO 2026-12-25 — each step for one point that turned green while recording (focusMarkTiming.ts says what each time means). */
+    focus_mark_timing: {
+        point_position: { kind: 'int', min: 0, max: 100 } as FieldRule,
+        text_to_ask_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        ask_to_answer_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        answer_to_commit_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        speech_passes: { kind: 'int', min: 0, max: 100_000 } as FieldRule,
+        speech_pass_last_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        speech_pass_max_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        extra_passes: { kind: 'int', min: 0, max: 100_000 } as FieldRule,
+        extra_pass_max_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+    },
+    /** PO 2026-12-25 — one per take when recording ends, also with no green point: counts and the slowest check and speech pass. */
+    focus_take_timing: {
+        ended: { kind: 'enum', values: ['stopped', 'abandoned'] } as FieldRule,
+        points_total: { kind: 'int', min: 0, max: 100 } as FieldRule,
+        points_green: { kind: 'int', min: 0, max: 100 } as FieldRule,
+        meaning_checks: { kind: 'int', min: 0, max: 100_000 } as FieldRule,
+        meaning_check_max_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        meaning_check_unfinished_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        speech_passes: { kind: 'int', min: 0, max: 100_000 } as FieldRule,
+        speech_pass_last_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        speech_pass_max_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        extra_passes: { kind: 'int', min: 0, max: 100_000 } as FieldRule,
+        extra_pass_max_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+        speech_pass_unfinished_ms: { kind: 'int', min: 0, max: 3_600_000 } as FieldRule,
+    },
     /** #14 — what decided the take's SAVED points, why if it was not the meaning model, and every point's result in order. */
     focus_points_decided: {
         decided_by: enumOf(['meaning', 'keyword', 'none']),
