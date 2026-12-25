@@ -224,7 +224,7 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={
     const rowsById=new Map();
     for(const row of receipts){
         if(!REQUIRED.includes(row?.id)||!isDeepStrictEqual(row.binding,pins)||!SCOPES.has(row.scope)||row.scope!==expectedScope(row.id)||
-            (!VERDICTS.has(row.outcome)&&!(row.id==='J1.e'&&row.outcome==='NOT RUN'))||!SAFE_REASON.test(row.reason??'')||
+            !VERDICTS.has(row.outcome)||!SAFE_REASON.test(row.reason??'')||
             typeof row.executed!=='boolean'||typeof row.cleanupVerified!=='boolean'||
             (row.product!==undefined&&!VERDICTS.has(row.product))||(row.telemetry!==undefined&&!TELEMETRY.has(row.telemetry))||
             (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))) continue;
@@ -249,7 +249,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={
         const j8Reasons=journey==='J8'&&proof.outcome!=='PASS'&&Array.isArray(proof.j8Reasons)?
             J8_REASON_CODES.filter(c=>proof.j8Reasons.includes(c)):[];
         return {id,journey,required:true,scope:proof.scope,executed:deployed,
-            outcome:deployed?(proof.cleanupVerified?proof.outcome:proof.outcome==='FAIL'?'FAIL':id==='J1.e'?'NOT RUN':'HOLD'):'NOT RUN',
+            // G18: an executed leg whose cleanup is unproven is HOLD (FAIL kept), J1.e included: never NOT RUN after it ran.
+            outcome:deployed?(proof.cleanupVerified?proof.outcome:proof.outcome==='FAIL'?'FAIL':'HOLD'):'NOT RUN',
             reason:deployed?(proof.cleanupVerified?proof.reason:'run-owned-cleanup-not-proven'):'sandbox-only-no-deployed-credit',
             ...(!deployed?{sandboxOutcome:proof.outcome}:{}),cleanupVerified:deployed&&proof.cleanupVerified,
             ...(j8Reasons.length?{j8Reasons}:{}),
@@ -265,7 +266,7 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={
     const plannedFor=id=>{
         const proof=rowsById.get(id);
         if(!proof?.executed)return null;
-        return {outcome:proof.cleanupVerified||proof.outcome==='FAIL'?proof.outcome:id==='J1.e'?'NOT RUN':'HOLD',
+        return {outcome:proof.cleanupVerified||proof.outcome==='FAIL'?proof.outcome:'HOLD',
             cleanupVerified:proof.cleanupVerified,
             ...(proof.product!==undefined?{product:proof.product}:{}),...(proof.telemetry!==undefined?{telemetry:proof.telemetry}:{}),
             ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{})};

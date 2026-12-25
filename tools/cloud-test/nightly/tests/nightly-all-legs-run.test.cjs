@@ -153,3 +153,26 @@ test('CLI: a live J5.c with its two isolated checks not run is INVALID for exact
     const j5c = v.selection.invalid.find(x => x.leg === 'J5.c');
     assert.deepEqual(j5c, { leg: 'J5.c', reason: 'isolated-checks-not-run' });
 });
+
+// G18: J1.e that RAN (its crossing was reached) is never labelled NOT RUN. A product row that is neither PASS nor FAIL, or an
+// unproven cleanup, holds it: HOLD, with its reason, and the run reads INVALID only for the unproven cleanup.
+test('G18: J1.e after it ran reads HOLD, never NOT RUN, in the journeys, the legs and the selection', async t => {
+    const f = await artifacts(t);
+    const rows = { crossing: 'PASS', savedTranscriptMetrics: 'PASS', coachingRefusal: 'HOLD', subscribeBeforeWall: 'PASS', openSession: 'PASS',
+        startRefusal: 'PASS', saveRefusal: 'PASS', freshSignIn: 'PASS', accountActions: 'PASS', cleanup: 'PASS' };
+    await f.write('nightly-trial-J1e-911-1', 'nightly-trial-browser-disposition.json', { binding, admitted: true, executed: true,
+        cleanupVerified: true, rows });
+    const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest });
+    const j1e = v.journeys.find(j => j.journey === 'J1').subtests.find(l => l.id === 'J1.e');
+    assert.deepEqual([j1e.executed, j1e.outcome], [true, 'HOLD']);
+    assert.ok(!v.selection.invalid.some(x => x.leg === 'J1.e'), 'it executed with proven cleanup');
+    assert.equal(v.selection.parents['J1.e'].status, 'NOT_SET');
+    // Cleanup unproven after it ran: HOLD (never NOT RUN), and INVALID for cleanup-unproven.
+    await f.write('nightly-trial-J1e-911-1', 'nightly-trial-browser-disposition.json', { binding, admitted: true, executed: true,
+        cleanupVerified: false, rows: { ...rows, coachingRefusal: 'PASS', cleanup: 'FAIL' } });
+    const u = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest });
+    const k = u.journeys.find(j => j.journey === 'J1').subtests.find(l => l.id === 'J1.e');
+    assert.deepEqual([k.executed, k.outcome], [true, 'HOLD']);
+    assert.deepEqual(u.selection.invalid.find(x => x.leg === 'J1.e'), { leg: 'J1.e', reason: 'cleanup-unproven' });
+    assert.doesNotMatch(JSON.stringify(u.journeys.find(j => j.journey === 'J1').subtests.find(l => l.id === 'J1.e')), /NOT RUN/);
+});

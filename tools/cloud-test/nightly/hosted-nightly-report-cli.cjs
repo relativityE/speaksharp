@@ -140,8 +140,10 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                     cleanupFailurePhase:assertions.cleanup==='FAIL'?cleanupPhase(report.cleanupFailurePhase):null};
                 const product=keys.filter(k=>k!=='cleanup').map(k=>assertions[k]);
                 if(report.executed===true&&assertions.crossing!=='NOT RUN'){
+                    // G18: the crossing ran, so J1.e executed. A product row that is not PASS or FAIL holds it (HOLD); it is never
+                    // labelled NOT RUN after it ran.
                     rows.push({binding,id:'J1.e',scope:'deployed-product',executed:true,
-                        outcome:product.includes('FAIL')?'FAIL':product.every(o=>o==='PASS')?'PASS':'NOT RUN',
+                        outcome:product.includes('FAIL')?'FAIL':product.every(o=>o==='PASS')?'PASS':'HOLD',
                         cleanupVerified:trialBrowser.cleanupVerified,reason:'trial-option-a-checks'});
                 } else {
                     trialBrowser.notCounted='trial-execution-unwitnessed';
