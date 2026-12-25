@@ -136,10 +136,6 @@ export const SQL_CONTRACTS=Object.freeze([
   // finalize behavior (and its negative cases) as the owning user, and writes its witness. No live database is involved.
   Object.freeze({consumer:'tests/db/objective-evidence-partial-coverage.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261127210000_objective_evidence_partial_coverage.sql'])}),
-  // The deciding check of each Focus point: the exact migration after partial coverage over the same chain; what each finalize saves,
-  // its refusals, older clients and older rows as the owning user. No live database is involved.
-  Object.freeze({consumer:'tests/db/focus-point-decided-by.integration.test.ts',
-    files:Object.freeze(['backend/supabase/migrations/20261225140000_focus_point_decided_by.sql'])}),
   // #1643 completion qualification (single use): the exact migration over its actual predecessor chain in PGlite; the native race and
   // the full-chain replay (profile main-completion-qualification-137) run in the account-closure full-chain proof workflow.
   Object.freeze({consumer:'tests/db/account-completion-qualification.integration.test.ts',

@@ -601,6 +601,11 @@ test('SQL execution witness binds both actual consumed sources and both sides of
   }
   assert.throws(()=>validateSqlWitness(null,binding,root),/SQL consumption witness/);
 });
+// The quality report credits a SQL file to one consumer; a second registration refused the whole report at the end of CI.
+test('every registered SQL file has exactly one consumer',()=>{
+  const files=SQL_CONTRACTS.flatMap(item=>item.files);
+  assert.deepEqual(files.filter((file,n)=>files.indexOf(file)!==n),[]);
+});
 test('coaching SQL selects its actual consumer and cannot borrow billing consumption evidence',()=>{
   const coaching=SQL_CONTRACTS.find(item=>item.consumer.includes('account-coaching-expiry'));
   assert.equal(nativeTestRoute(coaching.files[0],root).consumer,coaching.consumer);
