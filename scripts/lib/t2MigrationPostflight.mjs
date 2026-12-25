@@ -9,7 +9,7 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
-  ONE_COACHING_GENERATION_MIGRATION } from './exactMigrationGate.mjs';
+  ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -641,6 +641,13 @@ const ONE_COACHING_GENERATION_SUCCESSOR = [ONE_COACHING_GENERATION_MIGRATION, {
   'table:public.account_coaching_operations': 'a9f5bd6c12702b01928a293094241497',
 }];
 
+// The charged coaching day replaces only the allowance's counting function, after checking its exact predecessor body. It is just as
+// independent, so it too is admitted only as the ledger's last row, with or without one coaching generation per take before it.
+// PGlite replay reproduced the exact predecessor fingerprint, then this one; the hosted native matrix withholds this migration.
+const COACHING_CHARGED_DAY_SUCCESSOR = [COACHING_CHARGED_DAY_MIGRATION, {
+  'function:public.consume_ai_suggestion_quota__unguarded(integer)': 'f77b5396887be3a9447f0e6c7849160e',
+}];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -674,8 +681,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const oneCoachingGeneration = observedAfter.at(-1) === ONE_COACHING_GENERATION_MIGRATION.version;
-  const observedSuccessors = oneCoachingGeneration ? observedAfter.slice(0, -1) : observedAfter;
+  const coachingChargedDay = observedAfter.at(-1) === COACHING_CHARGED_DAY_MIGRATION.version;
+  const beforeChargedDay = coachingChargedDay ? observedAfter.slice(0, -1) : observedAfter;
+  const oneCoachingGeneration = beforeChargedDay.at(-1) === ONE_COACHING_GENERATION_MIGRATION.version;
+  const observedSuccessors = oneCoachingGeneration ? beforeChargedDay.slice(0, -1) : beforeChargedDay;
   // The separately approved goal grant may install before deletion admission. Admit only that exact terminal row
   // on the already admitted never-billed predecessor, not a general hole in the successor chain. The full original
   // ledger is still compared in the snapshot, and the goal source pin is still checked below.
@@ -697,7 +706,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
     throw new Error(observerMessage);
   }
   const successors = [...admittedSuccessors.slice(0, observedSuccessors.length),
-    ...(oneCoachingGeneration ? [ONE_COACHING_GENERATION_SUCCESSOR] : [])];
+    ...(oneCoachingGeneration ? [ONE_COACHING_GENERATION_SUCCESSOR] : []),
+    ...(coachingChargedDay ? [COACHING_CHARGED_DAY_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
   if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)

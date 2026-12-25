@@ -26,6 +26,7 @@ const DELETION_ADMISSION = '20261223020000';
 const GOAL_SYNC = '20261224025117';
 const TRIAL_RETRY_SAVE = '20261224154000';
 const ONE_GENERATION = '20261224230000';
+const CHARGED_DAY = '20261225100000';
 const TYPED_FILE = '20261217180000_repin_j7c_typed_window_constants.sql';
 const REPIN = '20261217140000';
 const REPIN_FILE = '20261217140000_repin_run_owned_start_recovery_j7c.sql';
@@ -66,7 +67,8 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
         expect(order.indexOf(GOAL_SYNC)).toBe(order.indexOf(DELETION_ADMISSION) + 1);
         expect(order.indexOf(TRIAL_RETRY_SAVE)).toBe(order.indexOf(GOAL_SYNC) + 1);
         expect(order.indexOf(ONE_GENERATION)).toBe(order.indexOf(TRIAL_RETRY_SAVE) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(ONE_GENERATION) + 1);
+        expect(order.indexOf(CHARGED_DAY)).toBe(order.indexOf(ONE_GENERATION) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(CHARGED_DAY) + 1);
         expect(config).toMatchObject({ targetVersion: TYPED, targetFile: TYPED_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -78,8 +80,8 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
 
     it('accepts the exact live Production pending set, pushes only its own file, and moves only its own row', () => {
         const before = ledger(productionInstalled());
-        expect(assertBeforeApply(before, config).pending).toEqual([TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, REFUND]);
-        expect(assertAfterApply(before, applied(before, TYPED), config)).toEqual({ pending: [CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, REFUND], appliedDelta: `${TYPED}:pending->applied` });
+        expect(assertBeforeApply(before, config).pending).toEqual([TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, REFUND]);
+        expect(assertAfterApply(before, applied(before, TYPED), config)).toEqual({ pending: [CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, REFUND], appliedDelta: `${TYPED}:pending->applied` });
         expect(() => assertAfterApply(before, before, config)).toThrow();
         expect(assertExactDryRun(`Would push these migrations:\n • ${TYPED_FILE}`, config)).toEqual({ files: [TYPED_FILE] });
     });

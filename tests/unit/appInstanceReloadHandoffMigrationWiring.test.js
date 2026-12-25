@@ -31,6 +31,7 @@ const DELETION_ADMISSION = '20261223020000';
 const GOAL_SYNC = '20261224025117';
 const TRIAL_RETRY_SAVE = '20261224154000';
 const ONE_GENERATION = '20261224230000';
+const CHARGED_DAY = '20261225100000';
 const CLOSED_TAB = '20261208010000';
 const CANARY_OBSERVER = '20261209023000';
 const APP_INSTANCE = '20261203180000';
@@ -76,9 +77,9 @@ describe('J6 reload-handoff migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, J6, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, J6, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, REFUND]);
             const after = applied(before, J6);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, REFUND], appliedDelta: `${J6}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, REFUND], appliedDelta: `${J6}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${J6_FILE}`, config)).toEqual({ files: [J6_FILE] });

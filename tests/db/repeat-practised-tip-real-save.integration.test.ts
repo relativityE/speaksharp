@@ -78,6 +78,9 @@ const AFTER_D2 = [
     // One coaching generation per take: replaces begin_account_coaching_v1 only (a second operation for the same take is refused for
     // 90 seconds). Nothing in sessions, the save or retention, so the D2 oracles below run unchanged.
     '20261224230000_one_coaching_generation_per_take.sql',
+    // Charged coaching day: the allowance's counting function also returns the UTC day it charged. Nothing in sessions, the save or
+    // retention, so the D2 oracles below run unchanged.
+    '20261225100000_coaching_quota_charged_day.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

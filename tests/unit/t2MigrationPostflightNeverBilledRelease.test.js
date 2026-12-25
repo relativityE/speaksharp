@@ -15,7 +15,8 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   COACHING_READINESS_MIGRATION, DELETION_ADMISSION_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, FOCUS_PARTIAL_MIGRATION,
   GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
-  STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
+  COACHING_CHARGED_DAY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -189,6 +190,35 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
       await pg.exec(restore);
     }
     await pg.exec(onePostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // The charged coaching day: just as independent, admitted only as the last row, with or without one generation before it.
+    const day = COACHING_CHARGED_DAY_MIGRATION;
+    for (const before of [BEFORE, [...BEFORE, retry.version], [...BEFORE, one.version], ledger]) expect(() => contract([...before, day.version])).not.toThrow();
+    expect(() => contract([...BEFORE, day.version, one.version])).toThrow();
+    expect(() => contract([...BEFORE.filter(v => v !== REFUSED_SAVE_MIGRATION.version), day.version])).toThrow();
+    const dayPostflight = readFileSync('scripts/coaching-charged-day-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/coaching-charged-day-db-preflight.sql');
+    await expect(pg.exec(dayPostflight)).rejects.toThrow('COACHING_CHARGED_DAY_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, day.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [day.version]);
+    ledger.push(day.version);
+    await executeRetrySql('scripts/coaching-charged-day-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(readFileSync('scripts/coaching-charged-day-db-preflight.sql', 'utf8'))).rejects.toThrow('COACHING_CHARGED_DAY_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const counting = 'public.consume_ai_suggestion_quota__unguarded(integer)';
+    const countingBody = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${counting}')) AS body`)).rows[0].body;
+    for (const [drift, restore] of [[countingBody.replace(/BEGIN/, 'BEGIN /* drift */'), countingBody],
+      [`GRANT EXECUTE ON FUNCTION ${counting} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${counting} FROM authenticated`]]) {
+      await pg.exec(drift);
+      await expect(pg.exec(dayPostflight)).rejects.toThrow('COACHING_CHARGED_DAY_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+    }
+    await pg.exec(dayPostflight);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });
