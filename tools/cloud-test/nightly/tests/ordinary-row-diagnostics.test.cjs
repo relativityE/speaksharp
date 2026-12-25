@@ -333,3 +333,43 @@ test('negative control: a harness row is unlisted outside the journeys that emit
         {assertion:'Open Mic live through Stop',verdict:'FAIL'}]}],{allowlist:ORDINARY_ROW_ALLOWLIST,dispatchSuites:{'pending-start-navigation':['J5.a']}});
     assert.deepEqual(other,{byOwner:{},unlisted:2});
 });
+
+// Nightly 51804393186: J5.c's watchdog held with every product row PASS, and the published result could not say why.
+test('a held watchdog publishes which of its counts were above zero, as fixed codes, and changes nothing else', async t=>{
+    const {HOLD_CODES,WATCHDOG_CAUSES,WATCHDOG_COUNTS,observedHoldCodes}=require('../hold-codes.cjs');
+    const step='fail-early watchdog',clean=Object.fromEntries(WATCHDOG_COUNTS.map(k=>[k,0]));
+    const facts=over=>({...clean,watchedEvents:41,domReads:300,...over});
+    const published=async(evidence,verdict='HOLD')=>{
+        const r=await executed(t,'J5.c',[{step,verdict,detail:PLANTED[0],evidence}]);
+        const out=publishOrdinary(r,'J5.c'),text=JSON.stringify(out);
+        for(const p of PLANTED)assert.ok(!text.includes(p),p.slice(0,12));
+        assert.equal(out.legs['J5.c'],verdict,'the leg verdict is untouched');
+        return out.diagnostics.byOwner['J5.c'].notPassing.find(x=>x.id==='fail-early-watchdog');
+    };
+    for(const [evidence,codes] of [
+        [facts({unprovenPages:1,unprovenCauses:'closed-with-continuation-pending'}),['watchdog:unprovenPages:1','watchdog-page:closed-with-continuation-pending']],
+        [facts({unattributedRequests:2,blindBeacons:1}),['watchdog:unattributedRequests:2','watchdog:blindBeacons:1']],
+        [facts({releaseUnattested:500}),['watchdog:releaseUnattested:9+']],
+        [facts({watchedEvents:0,domReads:0}),['watchdog:never-observed']],
+        // Not explained by the row's own facts, malformed, missing or planted: named as unlisted, never copied.
+        [facts({}),['reason-unlisted']],[undefined,['reason-unlisted']],[facts({blindBeacons:PLANTED[1]}),['reason-unlisted']],
+        [facts({unprovenPages:1,unprovenCauses:PLANTED[2]}),['watchdog:unprovenPages:1','reason-unlisted']],
+        [facts({provenanceConflicts:-1}),['reason-unlisted']],
+    ])assert.deepEqual(await published(evidence),{id:'fail-early-watchdog',verdict:'HOLD',holdCodes:codes});
+    assert.deepEqual(await published(facts({kind:PLANTED[0]}),'FAIL'),{id:'fail-early-watchdog',verdict:'FAIL'},'a FAIL keeps its own fields');
+    // Every count and cause at once still publishes, and a duplicated row names nothing.
+    const all={step,verdict:'HOLD',evidence:facts({...Object.fromEntries(WATCHDOG_COUNTS.map(k=>[k,12])),unprovenCauses:[...WATCHDOG_CAUSES].join(',')})};
+    const most=observedHoldCodes(all,[all],suiteOf('J5.c'));
+    assert.equal(most.length,10);
+    assert.ok(most.every(c=>HOLD_CODES.has(c)));
+    assert.equal(observedHoldCodes(all,[all,all],suiteOf('J5.c')),null);
+    // Another held check of an ordinary suite still names no reason.
+    assert.equal(observedHoldCodes({step:'journey finalization',verdict:'HOLD'},[{step:'journey finalization',verdict:'HOLD'}],suiteOf('J5.c')),null);
+    // The counts and causes are the watchdog's own, in both directions.
+    const live=f=>require('node:fs').readFileSync(path.join(__dirname,'../../../../tests/live/helpers',f),'utf8');
+    const record=live('rwtWatchdog.ts').split('async record(receipt')[1];
+    const held=[...record.matchAll(/else if \(([^\n]+)\) \{/g)].flatMap(m=>[...m[1].matchAll(/(?:this\.)?(\w+) > 0/g)].map(x=>x[1]));
+    assert.deepEqual([...held].sort(),[...WATCHDOG_COUNTS].sort());
+    const union=live('rwtDocumentIdentity.ts').match(/export type UnprovenCause = ([^;]+);/)[1];
+    assert.deepEqual([...union.matchAll(/'([a-z-]+)'/g)].map(m=>m[1]).sort(),[...WATCHDOG_CAUSES].sort());
+});

@@ -47,6 +47,23 @@ const RETENTION=set(['takes-not-identified','successor-is-predecessor','before-u
     'before-not-before-successor-save','deleted-before-successor-save','before-inconsistent','successor-save-unconfirmed',
     'successor-save-not-observed','after-unreadable','after-identity-mismatch','after-not-after-ack','retained-after-successor-save',
     'after-inconsistent','residue-after-expiry','save-order-unknown']);
+/**
+ * Nightly 51804393186, J5.c: its watchdog held and the private receipt is gone, so nobody can say why. A held `fail-early watchdog` row of any
+ * J3-J7 suite names each count that is above zero (rwtWatchdog.ts `observation`) with that count, capped at 9+, and why a page was unproven.
+ * Names and small counts only: no url, page, event or body.
+ */
+const WATCHDOG='fail-early watchdog',WATCHDOG_COUNTS=['unresolvedIdentity','unprovenPages','unattributedRequests','provenanceConflicts','releaseUnattested','blindBeacons'];
+const WATCHDOG_CAUSES=set(['never-live','source-lost','detach-awaiting-close','continuation-unacknowledged','continuation-refused',
+    'continuation-settled-after-close','closed-with-continuation-pending']);
+const COUNTS=['1','2','3','4','5','6','7','8','9+'];
+const watchdog=e=>{
+    const counts=WATCHDOG_COUNTS.map(k=>[k,e?.[k]]);
+    if(counts.some(([,n])=>!Number.isSafeInteger(n)||n<0))return [UNLISTED];
+    const held=counts.filter(([,n])=>n>0).map(([k,n])=>'watchdog:'+k+':'+(n>8?'9+':n));
+    const causes=typeof e.unprovenCauses==='string'&&e.unprovenCauses?e.unprovenCauses.split(',').slice(0,8).map(c=>named(WATCHDOG_CAUSES,c,'watchdog-page:')):[];
+    if(held.length)return [...held,...causes].slice(0,10);
+    return e.domReads===0&&e.watchedEvents===0?['watchdog:never-observed']:[UNLISTED];
+};
 const {READBACK_HOLD_CAUSES}=require('./j8-receipt-mapping.cjs');
 /** The readback settles this row, so its reasons come from the readback's own verdict file, not from the receipt. */
 const RECEIVED='journey telemetry received',RECEIVED_CODES=set([...READBACK_HOLD_CAUSES,'readback-result-missing','readback-binding-missing']);
@@ -74,12 +91,13 @@ const READERS=new Map([
 const HOLD_CODES=new Set([UNLISTED,...RECEIVED_CODES,...TAKE,...CLAIM,...NUMERIC,...SIGNAL,...DIFFERS.values(),
     ...['first','repeat'].flatMap(t=>[...TAKE,...BINDING].map(v=>t+':'+v)),...['timing','visible'].flatMap(c=>[...CLAIM].map(v=>c+':'+v)),
     ...[...ELIGIBILITY].map(v=>'repeat:'+v),...[...EXCLUSION].map(v=>'repeat-excluded:'+v),
-    ...[...SCRIPTED].map(v=>'scripted:'+v),...RETENTION]);
+    ...[...SCRIPTED].map(v=>'scripted:'+v),...RETENTION,'watchdog:never-observed',
+    ...WATCHDOG_COUNTS.flatMap(k=>COUNTS.map(n=>'watchdog:'+k+':'+n)),...[...WATCHDOG_CAUSES].map(v=>'watchdog-page:'+v)]);
 
-/** The codes of one held J1 check, from its single matching receipt row; null for any other suite, check or verdict. */
+/** The codes of one held J1 or J3 check, or of any suite's held watchdog, from its single matching receipt row; null for anything else. */
 function observedHoldCodes(row,raw,suite,readback){
     if(SUITES.has(suite)&&row?.verdict==='HOLD'&&row.step===RECEIVED)return [...new Set(received(readback))].slice(0,10);
-    const read=SUITES.has(suite)&&row?.verdict==='HOLD'?READERS.get(row.step):undefined;
+    const read=row?.verdict!=='HOLD'?undefined:row.step===WATCHDOG?watchdog:SUITES.has(suite)?READERS.get(row.step):undefined;
     if(!read)return null;
     const matches=raw.filter(x=>x?.step===row.step);
     if(matches.length!==1||matches[0].verdict!=='HOLD')return null;
@@ -91,4 +109,4 @@ const publishedHoldCodes=codes=>Array.isArray(codes)&&codes.length>0&&codes.leng
 
 /** J1.e's own closed hold codes (trial-refusal-receipts.cjs). */
 const REFUSAL_HOLD_CODES=Object.freeze(['coaching-answer-unobserved','coaching-answer-unexpected-status','coaching-answer-unbound','coaching-take-unproven']);
-module.exports={DIFFERS,HOLD_CODES,HOLD_CODE_SUITES:SUITES,REFUSAL_HOLD_CODES,UNLISTED,observedHoldCodes,publishedHoldCodes};
+module.exports={DIFFERS,HOLD_CODES,HOLD_CODE_SUITES:SUITES,WATCHDOG_CAUSES,WATCHDOG_COUNTS,REFUSAL_HOLD_CODES,UNLISTED,observedHoldCodes,publishedHoldCodes};

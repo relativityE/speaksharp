@@ -552,7 +552,8 @@ test('every hold code is a literal its producer still writes, and every HOLD tho
     const { DIFFERS } = require('../hold-codes.cjs');
     const unescaped = all.replace(/\\'/g, "'");
     assert.deepEqual([...DIFFERS.keys()].filter(text => !unescaped.includes(`'${text}'`)), []);
-    const bare = [...new Set([...HOLD_CODES].map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded|scripted):/, '')))];
+    // The watchdog's codes are checked against their own producer in ordinary-row-diagnostics.test.cjs.
+    const bare = [...new Set([...HOLD_CODES].filter(c => !/^watchdog(?:-page)?:/.test(c)).map(c => c.replace(/^(?:first|repeat|timing|visible|repeat-excluded|scripted):/, '')))];
     const derived = /^(?:saved_inputs_|repeat-behaviour-change-unproven|two-saved-pairs-needed|saved-evidence-did-not-differ|take-binding-unproven|coaching-step-did-not-settle|later-sends-withheld|coaching-provider-unavailable|two-saved-takes-needed|repeat-not-a-distinct-take|no-coaching-witness|readback-)/;
     assert.deepEqual(bare.filter(c => c !== UNLISTED && !derived.test(c) && !all.includes(`'${c}'`)), []);
     // The other direction, from the producers' own HOLD literals.

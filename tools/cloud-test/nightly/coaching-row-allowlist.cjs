@@ -553,8 +553,8 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
                 ? instanceTimeline(row?.timeline) : null;
             const traceGaps = name === 'one-instance-strict' && hit.leg === 'J6' && hit.id === 'enforcement-on-for-this-run'
                 && (verdict === 'FAIL' || verdict === 'HOLD') ? instanceTraceGaps(row?.traceGaps) : null;
-            // PO 12-20: why a held J1 or J3 check is on hold, fixed codes only (hold-codes.cjs), re-checked here.
-            const holdCodes = verdict === 'HOLD' && HOLD_CODE_SUITES.has(name) ? publishedHoldCodes(row?.holdCodes) : null;
+            // PO 12-20: why a held J1 or J3 check, or any suite's watchdog, is on hold, fixed codes only (hold-codes.cjs), re-checked here.
+            const holdCodes = verdict === 'HOLD' && (HOLD_CODE_SUITES.has(name) || hit.id === 'fail-early-watchdog') ? publishedHoldCodes(row?.holdCodes) : null;
             // Run 51690450753: which predicate a download-bar or J1.d row failed or held on, fixed codes only (fail-codes.cjs).
             const codes = verdict === 'FAIL' || verdict === 'HOLD' ? publishedFailCodes(hit.id, row?.failCodes) : null;
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
