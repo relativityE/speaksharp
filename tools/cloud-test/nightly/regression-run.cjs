@@ -275,6 +275,21 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, read
 /** One suite's result, from its receipt (and its final.json / readback verdicts when present). Throws Stop on a run-stopping fault. */
 function scoreSuite(d, suite, files, expectedSha) {
     const r = readJson(files, `${suite}.receipt.json`);
+    // G9 (NOT-RUN-GATES.md): a suite whose account another receipt owns (J1.d on J1.a's account, saved takes and sign-in)
+    // writes its receipt only when it is reached. Absent, it was not reached: its legs are HOLD (never PASS, never FAIL) and
+    // it creates no stop of its own. The owner's receipt still proves the cleanup: a missing or unproven owner cleanup row
+    // is this suite's stop too, so the run stops exactly as before when the account is not proven gone.
+    if (!r && d.cleanupBy[suite] && !files.has(`${suite}.receipt.json`)) {
+        const owner = d.cleanupBy[suite];
+        const ownerRows = readJson(files, `${owner}.receipt.json`)?.json?.rows;
+        const cleanup = Array.isArray(ownerRows) ? ownerRows.find((x) => x.step === CLEANUP_ROW) : undefined;
+        const stop = cleanup?.verdict === 'PASS' ? null
+            : `${suite}: not reached, and ${owner}'s receipt does not prove the shared account's cleanup (${cleanup?.verdict ?? 'missing'})`;
+        const reason = `not reached: ${owner} stopped before this leg, which runs only on its account and saved takes`;
+        const legs = new Map(d.suites[suite].map((leg) => [leg, { outcome: 'HOLD', reason, notReached: true }]));
+        return { suite, outcome: 'HOLD', reason, legs, firstError: null, checks: { pass: 0, total: 0 }, notes: [reason], assertions: [],
+            cleanup: `${owner}: ${cleanup?.verdict ?? 'missing'}`, stop, notReached: true };
+    }
     if (!r) throw new Stop(`${suite}: no receipt, so its cleanup cannot be proven`);
     const receipt = r.json;
     if (!receipt || typeof receipt !== 'object' || receipt.suite !== suite) throw new Stop(`${suite}: the receipt is unreadable or names another suite`);
