@@ -2,13 +2,16 @@
 // One shared answer to "may the next nightly leg start?" (the next_safe contract, pulled forward from #2154).
 //
 // Every nightly child already writes a content-free disposition and proves its own run-owned cleanup. This
-// module is the single place that reads those proofs. The hosted report and the job-graph gate both use it,
-// so a leg can never count as cleaned up in one place and as unsafe in the other.
+// module is the single place that reads those proofs. The hosted report, the cleanup record and the job-graph gate all use
+// it, so a leg can never count as cleaned up in one place and as unsafe in the other. Since PO 12-25 a production leg's
+// next_safe no longer stops another leg (each owns its account by construction, nightly-job-gates.cjs); it decides the
+// leg's own cleanup record (the next night) and, for the Stripe lane's shared test account, the next Stripe leg.
 //
 // next_safe is true only when (a) the credentialed test step never started, so nothing could have been
 // created, or (b) the leg's own disposition is bound to this exact run, attempt and build and proves its
 // cleanup. A failing assertion with proven cleanup is safe; missing, malformed, unbound, unverified or
-// unknown evidence is not. Unknown means stop.
+// unknown evidence is not. Unknown means stop. A coaching refusal bound to this run and marked as made before any
+// reservation or launch is (c), the same no-effects fact as (a).
 const {isDeepStrictEqual}=require('node:util');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 
@@ -94,6 +97,14 @@ function legProof({kind,binding,testStep,bytes}={}){
     case 'coaching':
     case 'trial':{
         if(!SHA.test(servedSha??''))return no('job-binding-invalid');
+        // G8 (NOT-RUN-GATES.md): the coaching producers mark a refusal made strictly before any reservation or launch
+        // (hosted-coaching-entry.cjs early(), hosted-j8-cli.cjs refuse()). Nothing was launched and no account was taken, so a
+        // refusal bound to this exact run proves no effects, like a credentialed step that never started. Coaching only: the
+        // trial and ordinary producers can refuse after their browser ran, so their refusals stay unproven.
+        if(kind==='coaching'&&d.refusedBeforeLaunch===true&&d.admitted===false&&d.executed===false){
+            return isDeepStrictEqual(d.binding,{runId,attempt:1,orchestrationSha,servedSha})
+                ?{nextSafe:true,reason:'refused-before-launch'}:no('disposition-not-bound-to-this-leg');
+        }
         if(d.admitted!==true||d.executed!==true||!isDeepStrictEqual(d.binding,{runId,attempt:1,orchestrationSha,servedSha}))
             return no('disposition-not-bound-to-this-leg');
         // The coaching producer sets stop:false only when every expected suite of the dispatch proved its own
@@ -115,4 +126,36 @@ function legProof({kind,binding,testStep,bytes}={}){
     }
 }
 
-module.exports={legProof,cleanupProven,KINDS,cleanupPhase,cleanupReceiptPhase,trialObservedStatus};
+/**
+ * G5 (NOT-RUN-GATES.md; review: "A verified local stack failure can be separated from real Stripe residue if the proof is
+ * explicit and exact."). The Stripe lane shares ONE Stripe test account; its local stack lives on the leg's own ephemeral
+ * runner and is gone with it. So whether the NEXT Stripe leg may start turns on the shared account alone:
+ *   - the credentialed stack step never started AND the leg's own account-wide clean precheck succeeded (`stripeCheck`, the
+ *     `stripe_account` step's outcome): every step before the stack is a GET-only Stripe check or runner-local, and the key
+ *     reaches no process that can write until the Edge functions are served after the stack starts, so nothing was created,
+ *     and the precheck itself proved the shared account clean at the start ('stripe-precheck-clean-nothing-started'). A
+ *     skipped start proves no new effects, never that the account is clean: a failed, skipped or unknown precheck (a dirty
+ *     account, a credential refusal, an unreadable list) is 'stripe-precheck-not-clean' and the next Stripe leg refuses;
+ *   - otherwise the leg's own combined receipt, bound to this exact run (schema, release, stackRun
+ *     billing-local-stack-<run>-1, and the journey for a billing leg), says its own account-wide residue check passed
+ *     (`stripeFixturesRemoved: 'PASSED'`), whatever the stack's teardown proof says ('stripe-fixtures-removed').
+ * Anything else (cancelled, missing, malformed, unbound, residue NOT_PROVEN) is 'stripe-residue-unproven': the next Stripe
+ * leg refuses. The stack's own teardown proof is unchanged in legProof, so the leg's own cleanup record and the next night's
+ * refusal still need it. Sandbox kinds only; null for any other kind.
+ */
+function stripeProof({kind,binding,testStep,bytes,stripeCheck}={}){
+    if(kind!=='sandbox-billing'&&kind!=='sandbox-deletion')return null;
+    const no=reason=>({stripeClean:false,reason});
+    if(!validBinding(binding))return no('job-binding-invalid');
+    if(testStep==='skipped')return stripeCheck==='success'?{stripeClean:true,reason:'stripe-precheck-clean-nothing-started'}
+        :no('stripe-precheck-not-clean');
+    if(testStep==='cancelled')return no('test-step-cancelled');
+    const d=parse(bytes);
+    if(!d)return no('disposition-missing-or-malformed');
+    if(d.schema!==SANDBOX_SCHEMA[kind]||d.release!==binding.orchestrationSha||d.stackRun!=='billing-local-stack-'+binding.runId+'-1'||
+        (kind==='sandbox-billing'&&(typeof binding.journey!=='string'||d.journey!==binding.journey)))
+        return no('disposition-not-bound-to-this-leg');
+    return d.stripeFixturesRemoved==='PASSED'?{stripeClean:true,reason:'stripe-fixtures-removed'}:no('stripe-residue-unproven');
+}
+
+module.exports={legProof,stripeProof,cleanupProven,KINDS,cleanupPhase,cleanupReceiptPhase,trialObservedStatus};

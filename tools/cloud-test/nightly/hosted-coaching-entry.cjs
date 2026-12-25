@@ -9,6 +9,9 @@ const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
+// G8 (NOT-RUN-GATES.md): a refusal strictly before reserve() launched nothing and took no account, so next_safe may score it as
+// no-effects (leg-proof.cjs). Only these returns carry the marker; the reservation itself and everything after it never do.
+const early=reason=>({...deny(reason),refusedBeforeLaunch:true});
 /** Binds a protected launch and scores settled receipts; there is intentionally no credential or provider default. */
 const MAX_SENT=32;
 /**
@@ -45,19 +48,19 @@ function sentMinutes(files,suites){
 
 async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) {
     const required=['readGithub','discoverServed','isAncestor','readAuthorization','reserve','launchBrowser','launchJ8','readServedSha','settle'];
-    if(!required.every(name=>typeof ports?.[name]==='function'))return deny('coaching-hosted-ports-not-installed');
+    if(!required.every(name=>typeof ports?.[name]==='function'))return early('coaching-hosted-ports-not-installed');
     const attempt=await readHostedOccurrence({env,checkoutSha,readGithub:ports.readGithub});
-    if(!attempt.admitted)return deny(attempt.reason);
+    if(!attempt.admitted)return early(attempt.reason);
     let reserved=false;
     try {
         const release=await ports.discoverServed();
         if(release?.allowed!==true||release.state!=='SERVED'||release.releaseSha!==servedSha||
-            await ports.isAncestor(servedSha,checkoutSha)!==true)return deny('coaching-served-build-unverified');
+            await ports.isAncestor(servedSha,checkoutSha)!==true)return early('coaching-served-build-unverified');
         const approval=await ports.readAuthorization(attempt.occurrence,dispatch);
         const grant=bindCoachingAdmission({occurrence:attempt.occurrence,servedSha,dispatch,bytes:approval?.bytes,pinnedDigest:approval?.pinnedDigest});
-        if(!grant)return deny('coaching-run-grant-unverified');
+        if(!grant)return early('coaching-run-grant-unverified');
         const {plan,reservation}=grant;
-        if(await ports.readServedSha()!==servedSha)return deny('coaching-release-drift-before-reservation');
+        if(await ports.readServedSha()!==servedSha)return early('coaching-release-drift-before-reservation');
         reserved=true; // An ambiguous reservation failure is not safe to ignore.
         if(await ports.reserve(reservation)!==true)return deny('coaching-reservation-refused');
         const action=plan.launcher==='j8-protected-parent'?ports.launchJ8:ports.launchBrowser;
@@ -70,6 +73,10 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         const expected=DISPATCHES.find(d=>d.id===dispatch);
         for(const suite of Object.keys(expected.suites)){
             const raw=launched.files.get(suite+'.receipt.json');
+            // G9: a suite whose account another receipt owns (J1.d) and that was never reached writes no receipt. That is
+            // scored below as not reached (regression-run.cjs scoreSuite), with the owner's cleanup row deciding the stop.
+            // Every receipt that IS present must still prove itself content-free.
+            if(raw===undefined&&expected.cleanupBy[suite]&&typeof launched.files.get(expected.cleanupBy[suite]+'.receipt.json')==='string')continue;
             if(typeof raw!=='string'||Buffer.byteLength(raw)>1024*1024)
                 return {...deny('coaching-content-free-receipt-unproven'),admitted:true,executed:true,stop:true};
             const receipt=JSON.parse(raw);
@@ -103,13 +110,16 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // timing step computes the run's coaching peak per minute from it. Never verdict-changing.
         const coachingSentMinutes=sentMinutes(settled,budgetSuites(Object.keys(expected.suites)));
         const j8Diagnostic=dispatch==='J8'?projectTelemetryEnvelope(launched.j8Diagnostic,{runId:reservation.runId,attempt:1,release:servedSha}):null;
+        // G9: the legs that were not reached because the leg that owns their account stopped first (a true setup dependency).
+        // Named so the report reads the run INVALID for them with that reason; they never count as executed.
+        const notReached=plan.legs.filter(id=>score.legs.get(id)?.notReached===true&&!executedLegs.includes(id));
         return {admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),
-            qualification:'nightly-only',stop:score.stop!==null,executedLegs,
+            qualification:'nightly-only',stop:score.stop!==null,executedLegs,...(notReached.length?{notReached}:{}),
             ...(hasDiagnostics(diagnostics)?{diagnostics}:{}),
             ...(Object.keys(legReasons).length?{legReasons}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
                 telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'};
-    } catch {return {...deny('coaching-hosted-runtime-unreadable'),admitted:reserved,stop:reserved};}
+    } catch {return reserved?{...deny('coaching-hosted-runtime-unreadable'),admitted:true,stop:true}:early('coaching-hosted-runtime-unreadable');}
 }
 module.exports={runHostedCoaching,sentMinutes,budgetSuites,BUDGET_SUITES};

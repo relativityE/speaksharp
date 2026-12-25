@@ -5,7 +5,8 @@
  *
  * Every issuer leg is recorded. Admission means the leg MAY have launched, whatever `executed` later said.
  *   complete    #2178's legProof proves run-owned cleanup (or sandbox teardown) on the job's own disposition bytes
- *   no-effects  legProof proves the credentialed step never started, GitHub reports the whole job skipped with no
+ *   no-effects  legProof proves the credentialed step never started (or a bound coaching refusal came before any
+ *               launch), GitHub reports the whole job skipped with no
  *               contradictory receipt or step outcome, or the issuer positively refused the leg
  *   unproven    anything else: missing, duplicate, cancelled, malformed, unbound or mismatched evidence
  * A report-level cleanupVerified flag is never read on its own: only the strict per-kind proof counts.
@@ -18,6 +19,8 @@ const { expectedLegsFor } = require('./test-selection.cjs');
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
 const CLEARED = new Set(['run-owned-cleanup-verified', 'sandbox-teardown-verified']);
+// legProof's two pre-action proofs: the credentialed step never started, or a bound coaching refusal before any launch (G8).
+const NO_EFFECTS = new Set(['credentialed-step-not-started', 'refused-before-launch']);
 // A job that ran is judged by its own receipt. Blank, cancelled or any other result stays unproven.
 const JOB_RAN = new Set(['success', 'failure']);
 const UNPROVEN = Object.freeze({ mayHaveLaunched: true, cleanup: 'unproven' });
@@ -63,7 +66,7 @@ function buildCleanupRecord({ claim, jobs, plan } = {}) {
             j.binding?.orchestrationSha === pinned.orchestrationSha &&
             (j.binding?.servedSha === undefined || j.binding.servedSha === pinned.servedSha)) {
             const proof = legProof({ kind: j.kind, binding: j.binding, testStep: j.testStep, bytes: j.bytes });
-            if (proof.nextSafe && proof.reason === 'credentialed-step-not-started')
+            if (proof.nextSafe && NO_EFFECTS.has(proof.reason))
                 state = { mayHaveLaunched: true, cleanup: 'no-effects' };
             else if (proof.nextSafe && CLEARED.has(proof.reason)) state = { mayHaveLaunched: true, cleanup: 'complete' };
         }

@@ -29,15 +29,16 @@ function manualView(job, archived) {
     view.environment = 'billing-local-stack';
     delete view.permissions;
     view.steps = view.steps.slice(5);
-    // Nightly-only continuation proof: next_safe, plus the credentialed step's own outcome so the parent's cleanup
-    // writer can rerun legProof on the same receipt, and a final step that runs only in the nightly scope.
+    // Nightly-only continuation proof: next_safe, the shared Stripe test account's own proof (stripe_clean, G5: the next
+    // Stripe leg gates on it), plus the credentialed step's own outcome so the parent's cleanup writer can rerun legProof on
+    // the same receipt, and a final step that runs only in the nightly scope.
     expect(view.outputs).toEqual({ next_safe: '${{ steps.next-safe.outputs.next_safe }}',
-        test_step: '${{ steps.stack_start.outcome }}' });
+        stripe_clean: '${{ steps.next-safe.outputs.stripe_clean }}', test_step: '${{ steps.stack_start.outcome }}' });
     delete view.outputs;
     const nextSafe = view.steps.at(-1);
     expect(nextSafe.id).toBe('next-safe');
     expect(nextSafe.if).toBe("${{ !cancelled() && inputs.nightly_sandbox_scope != '' }}");
-    expect(nextSafe.run).toMatch(/^node tools\/cloud-test\/nightly\/next-safe-cli\.cjs sandbox-(billing|deletion) "\$GITHUB_WORKSPACE\/[a-z-]+-combined\.json" "\$\{\{ steps\.stack_start\.outcome \}\}"$/);
+    expect(nextSafe.run).toMatch(/^node tools\/cloud-test\/nightly\/next-safe-cli\.cjs sandbox-(billing|deletion) "\$GITHUB_WORKSPACE\/[a-z-]+-combined\.json" "\$\{\{ steps\.stack_start\.outcome \}\}" "\$\{\{ steps\.stripe_account\.outcome \}\}"$/);
     view.steps = view.steps.slice(0, -1);
     // J5.c's isolated checks: nightly J2 scope only, after J2's receipt and before its residue check and teardown. They hold
     // no Stripe or provider credential, are bounded, and can't fail the job.

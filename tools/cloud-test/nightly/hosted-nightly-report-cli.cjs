@@ -56,10 +56,14 @@ async function readPlan(root,runId,digest){
     }catch{return null;}
 }
 
-async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}){
+async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe,jobOutputs}={}){
     if(!path.isAbsolute(root??'')||typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||
         binding.attempt!==1||!SHA.test(binding.servedSha??'')||!SHA.test(binding.orchestrationSha??''))return null;
     const suffix=binding.runId+'-1';
+    // PO 12-25 (no quiet NOT RUN): why a leg with no executed receipt did not execute, from a closed set only
+    // (hosted-nightly-report.cjs NOT_EXECUTED_REASONS), and the checks a leg carries that did not run.
+    const notExecuted={};
+    const checksNotRun=[];
     const artifacts=new Map();
     for(const {id} of DISPATCHES.filter(d=>ordinaryBrowserCommand(d.id))){
         const name='nightly-disposition-'+id+'-'+suffix;
@@ -83,6 +87,11 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         let report;
         try{report=JSON.parse(bytes.toString('utf8'));}catch{continue;}
         const owned=Object.values(DISPATCHES.find(d=>d.id===dispatch).suites).flat();
+        // G8: a bound refusal before any launch. Every leg of the dispatch did not execute, for that named reason.
+        if(isDeepStrictEqual(report?.binding,binding)&&report.refusedBeforeLaunch===true&&report.admitted===false&&report.executed===false){
+            for(const id of owned)notExecuted[id]='coaching-refused-before-launch';
+            continue;
+        }
         if(!isDeepStrictEqual(report?.binding,binding)||report?.executed!==true||report.admitted!==true||
             report.qualification!=='nightly-only'||!Array.isArray(report.executedLegs)||
             new Set(report.executedLegs).size!==report.executedLegs.length||
@@ -90,6 +99,10 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         if(dispatch==='J8'&&report.executedLegs.length===owned.length){
             j8Telemetry=projectTelemetryEnvelope(report.j8Diagnostic,{runId:binding.runId,attempt:binding.attempt,release:binding.servedSha})?.diagnostic??null;
         }
+        // G9/G17: a leg of an executed dispatch with no PASS/FAIL row of its own did not execute. Not reached because the leg
+        // that owns its account stopped first (J1.d on J1.a) is named so; any other is a leg with no evaluated row of its own.
+        for(const id of owned.filter(x=>!report.executedLegs.includes(x)))
+            notExecuted[id]=Array.isArray(report.notReached)&&report.notReached.includes(id)?'not-reached-setup-dependency':'no-own-evaluated-row';
         for(const id of report.executedLegs){
             const outcome=report.legs?.[id];
             if(!['PASS','FAIL','HOLD'].includes(outcome))continue;
@@ -127,10 +140,15 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
                     cleanupFailurePhase:assertions.cleanup==='FAIL'?cleanupPhase(report.cleanupFailurePhase):null};
                 const product=keys.filter(k=>k!=='cleanup').map(k=>assertions[k]);
                 if(report.executed===true&&assertions.crossing!=='NOT RUN'){
+                    // G18: the crossing ran, so J1.e executed. A product row that is not PASS or FAIL holds it (HOLD); it is never
+                    // labelled NOT RUN after it ran.
                     rows.push({binding,id:'J1.e',scope:'deployed-product',executed:true,
-                        outcome:product.includes('FAIL')?'FAIL':product.every(o=>o==='PASS')?'PASS':'NOT RUN',
+                        outcome:product.includes('FAIL')?'FAIL':product.every(o=>o==='PASS')?'PASS':'HOLD',
                         cleanupVerified:trialBrowser.cleanupVerified,reason:'trial-option-a-checks'});
-                } else trialBrowser.notCounted='trial-execution-unwitnessed';
+                } else {
+                    trialBrowser.notCounted='trial-execution-unwitnessed';
+                    notExecuted['J1.e']='trial-crossing-not-reached';
+                }
             }
         }catch{/* Invalid or absent trial evidence stays not run. */}
     }
@@ -191,6 +209,10 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         closedTabRetention.push({check:kase,outcome,scope:'disposable-stack',enforcement:r.facts?.enforcement==='ON'?'ON':null,
             enforcementOff:'NOT_EXERCISED',schedule:'NOT_EXERCISED',cleanupVerified});
     }
+    // G12 (PO 12-25): J5.c's two isolated checks run only on J2's disposable stack. One that did not run, or ran without J2's
+    // teardown proven, is named, and the report reads the run INVALID for J5.c; it is never a quiet NOT RUN or HOLD.
+    if(closedTabRetention.some(c=>c.outcome==='NOT RUN'))checksNotRun.push({leg:'J5.c',reason:'isolated-checks-not-run'});
+    else if(closedTabRetention.some(c=>c.cleanupVerified!==true))checksNotRun.push({leg:'J5.c',reason:'isolated-checks-cleanup-unproven'});
     // PO 12-20: they complete J5.c only when both PASS and they are the only two rows its live run held. Every live row, the
     // cleanup and the rest of its contract are still judged by the report itself; anything else leaves J5.c as it was.
     const j5c=rows.filter(r=>r.id==='J5.c');
@@ -213,23 +235,34 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
             // receipt. Credit only a leg with its own observed pre-teardown entry.
             if(['PASSED','NOT_PROVEN'].includes(deleted.legs?.[id])&&Array.isArray(defects)&&
                 !defects.some(defect=>unwitnessedDeletionLeg.has(defect)))addSandbox(id,deleted,deleted.legs[id]);
+            else notExecuted[id]='sandbox-leg-entry-not-reached';
         }
     }
     const plan=await readPlan(root,binding.runId,planDigest);
-    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults}),supplemental:{trialBrowser,sandboxRows,closedTabRetention,...(j8Telemetry?{j8Telemetry}:{})}};
+    const execution={notExecuted,checksNotRun,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
+        ...(jobOutputs&&typeof jobOutputs==='object'?{outputs:jobOutputs}:{})};
+    return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults,execution}),supplemental:{trialBrowser,sandboxRows,closedTabRetention,...(j8Telemetry?{j8Telemetry}:{})}};
 }
+// The proof outputs a leg job's gate reads (nightly-job-gates.cjs CONTAINMENT), and next_safe.
+const PROOF_OUTPUTS=require('./nightly-job-gates.cjs').PROOF_OUTPUTS;
 if(require.main===module){
     const root=process.env.NIGHTLY_DISPOSITIONS_DIRECTORY;
     const binding={runId:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT==='1'?1:null,
         orchestrationSha:process.env.GITHUB_SHA,servedSha:process.env.NIGHTLY_SERVED_SHA};
     // GitHub's own result per job (toJSON(needs)): only a 'skipped' job is never-launched. Unreadable means none known.
-    let jobResults;
+    let jobResults,jobNextSafe,jobOutputs;
     try{
         const needs=JSON.parse(process.env.NIGHTLY_NEEDS??'');
-        if(needs&&typeof needs==='object'&&!Array.isArray(needs))
+        if(needs&&typeof needs==='object'&&!Array.isArray(needs)){
             jobResults=Object.fromEntries(Object.entries(needs).filter(([,v])=>typeof v?.result==='string').map(([k,v])=>[k,v.result]));
-    }catch{jobResults=undefined;}
-    reportFromHostedArtifacts({root,binding,planDigest:process.env.NIGHTLY_PLAN_DIGEST,jobResults}).then(r=>{
+            // Each leg job's proof outputs, read only to name the job whose proof refused a skipped job (never a verdict input).
+            jobNextSafe=Object.fromEntries(Object.entries(needs).filter(([,v])=>typeof v?.outputs?.next_safe==='string')
+                .map(([k,v])=>[k,v.outputs.next_safe]));
+            jobOutputs=Object.fromEntries(Object.entries(needs).filter(([,v])=>v?.outputs&&typeof v.outputs==='object')
+                .map(([k,v])=>[k,Object.fromEntries(PROOF_OUTPUTS.filter(o=>typeof v.outputs[o]==='string').map(o=>[o,v.outputs[o]]))]));
+        }
+    }catch{jobResults=undefined;jobNextSafe=undefined;jobOutputs=undefined;}
+    reportFromHostedArtifacts({root,binding,planDigest:process.env.NIGHTLY_PLAN_DIGEST,jobResults,jobNextSafe,jobOutputs}).then(r=>{
         process.stdout.write(JSON.stringify(r??{reason:'nightly-report-binding-unavailable'})+'\n');
         process.exitCode=r?0:78;
     });
