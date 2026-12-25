@@ -217,6 +217,22 @@ describe('CR-1: the library receives checked bytes only', () => {
         expect(await cache.match(URL_A)).toBeUndefined();
     });
 
+    it.each([500, 503, 403, 429])('an HTTP %i for a pinned file is refused, never read as the file', async (status) => {
+        const { storage, names } = namedCaches({});
+        const answer = new Response('{"error":"temporarily unavailable"}', { status, headers: { 'content-type': 'application/json' } });
+        const { fetch, refusal } = await loader(storage, vi.fn(async () => answer));
+        await expect(read(await fetch(URL_A))).rejects.toThrow('MODEL_RESPONSE_FAILED');
+        expect(String(refusal())).toContain('MODEL_RESPONSE_FAILED');
+        expect(Object.values(names()).flat()).toEqual([]);
+    });
+
+    it('an HTTP 404 is still handed over, because the library reads it as "no such file"', async () => {
+        const { storage } = namedCaches({});
+        const { fetch, refusal } = await loader(storage, vi.fn(async () => new Response('missing', { status: 404 })));
+        expect((await fetch(URL_A)).status).toBe(404);
+        expect(refusal()).toBeNull();
+    });
+
     it('a stored file with no pin is never handed over, and nothing without a pin is stored', async () => {
         const { storage, names } = namedCaches({ [LIBRARY_MODEL_CACHE]: { [OTHER]: GOOD } });
         const { cache } = await loader(storage);

@@ -37,7 +37,8 @@ async function readReportingBytes(response: Response, pin: AssetResponsePin, onB
 }
 /**
  * `onBytes`, when given, receives each pinned request's URL and its increasing received byte count.
- * `storage` null: the caller stores the files and reads error statuses itself, so this only verifies what it fetches.
+ * `storage` null: the caller stores the files and reads a 404 itself, as "no such file". Any other failed status is refused here:
+ * the library would read its body as the file.
  */
 export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scopes: readonly string[],
     upstream: typeof fetch, storage: CacheStorage | null | undefined = typeof caches==='undefined'?undefined:caches,
@@ -56,7 +57,7 @@ export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scop
         // Re-verify cached responses as well; never fall through to network after a corrupt cache hit.
         const cached=await storage?.match(url,{cacheName:VERIFIED_MODEL_CACHE});
         const response=cached??await upstream(input,init);
-        if(!response.ok){if(storage===null)return response; throw Error('MODEL_RESPONSE_FAILED');}
+        if(!response.ok){if(storage===null&&response.status===404)return response; throw Error('MODEL_RESPONSE_FAILED');}
         const body=onBytes?await readReportingBytes(response,pin,(loaded)=>onBytes(url,loaded)):await response.arrayBuffer();
         if(!body||!await matchesPin(body,pin)){
             // CR-8: this attempt still fails, but the damaged copy goes, so the next one can fetch a clean file.
