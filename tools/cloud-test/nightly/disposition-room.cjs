@@ -1,6 +1,6 @@
 "use strict";
 /** Every reader refuses a disposition over 8,192 bytes, so evidence must never be what makes a leg unreadable. */
-const DISPOSITION_ROOM = 7800; // the coaching CLI adds its binding and route after this.
+const DISPOSITION_ROOM = 7800; // the coaching CLI adds its binding, its route and one digest after this.
 /**
  * `disposition` with each evidence field added in order while the file still fits. `fields` maps a key to its forms, fullest first; an
  * absent or empty value adds nothing. A field published in a shorter form, or left out, is counted in `evidenceLeftOut`.

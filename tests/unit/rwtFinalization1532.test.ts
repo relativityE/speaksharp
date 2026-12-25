@@ -472,7 +472,7 @@ describe('returning-user: the real microphone prompt and the phone Stop are requ
  */
 describe('human-review evidence: the kept copies finalize like the originals, and only for the take the receipt itself names', () => {
     const { keepHumanReviewEvidence, reviewDir } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/human-review-evidence.cjs') as {
-        keepHumanReviewEvidence: (a: Record<string, unknown>) => Promise<{ kept: boolean; reason: string }>; reviewDir: (env: Record<string, string>) => string };
+        keepHumanReviewEvidence: (a: Record<string, unknown>) => Promise<{ kept: boolean; reason: string; pairSha256?: string }>; reviewDir: (env: Record<string, string>) => string };
     const live = path.resolve(__dirname, '../live');
     const source = ['rwt-open-mic-first-session.live.spec.ts', 'helpers/rwtJourney.ts'].map((f) => readFileSync(path.join(live, f), 'utf8')).join('\n');
     const manifest = JSON.parse(readFileSync(path.resolve(__dirname, '../..', 'tests/fixtures/rwt/rwt-fixtures.manifest.json'), 'utf8'));
@@ -551,7 +551,7 @@ describe('human-review evidence: the kept copies finalize like the originals, an
         it(`${dispatch}: the matching take is kept and its signed copies finalize PASS, exactly as the originals do`, async () => {
             const k = await keep(dispatch, 1);
             try {
-                expect(k.result).toEqual({ kept: true, reason: 'kept' });
+                expect(k.result).toEqual({ kept: true, reason: 'kept', pairSha256: JSON.parse(readFileSync(path.join(k.out, 'manifest.json'), 'utf8')).pairSha256 });
                 const read = (name: string) => readFileSync(path.join(k.out, `${k.suite}.${name}`), 'utf8');
                 const sheet = signed(read('human-worksheet.md'));
                 const kept = finalizeReceipt(JSON.parse(read('receipt.json')), sheet, JSON.parse(read('readback-verdicts.json')));

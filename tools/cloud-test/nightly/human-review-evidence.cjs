@@ -166,6 +166,8 @@ function canonicalWorksheet(receipt,suite){
 const MAX_BYTES=1024*1024;
 const PRIVATE=/[^\s"'<>]+@[^\s"'<>]+\.[a-z]{2,}|eyJ[A-Za-z0-9_-]{10,}\.|\b(?:sk|pk|rk|phx|phc|sb|ghp|ghs)_[A-Za-z0-9]{12,}|sk-ant-|Bearer\s+\S|data:audio/i;
 const sha=x=>createHash('sha256').update(x).digest('hex');
+/** One digest over every kept file's name and digest: the manifest's, and what the run publishes in its own disposition. */
+const pairDigest=digests=>sha(Object.keys(digests).sort().map(n=>`${n}:${digests[n]}\n`).join(''));
 /** Where the test writes the coaching packet (never inside the checkout), or null without a usable RUNNER_TEMP. */
 const reviewDir=env=>path.isAbsolute(env?.RUNNER_TEMP??'')?path.join(env.RUNNER_TEMP,'nightly-coaching-review'):null;
 
@@ -177,7 +179,7 @@ async function readSmall(dir,name){
         return await handle.readFile('utf8');
     }finally{await handle.close();}
 }
-/** Returns {kept:true} or {kept:false,reason}, where reason is a fixed word. Never throws and never reports content. */
+/** Returns {kept:true,pairSha256} or {kept:false,reason}, where reason is a fixed word. Never throws and never reports content. */
 async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
     const refuse=reason=>({kept:false,reason});
     if(!Object.hasOwn(REVIEW_SUITES,dispatch??''))return refuse('not-a-reviewed-suite');
@@ -218,7 +220,7 @@ async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
         const digests=Object.fromEntries(Object.entries(kept).map(([name,text])=>[name,sha(text)]));
         const manifest={schema:'nightly-human-review/v1',dispatch,suite,runId:binding.runId,attempt:binding.attempt,
             orchestrationSha:binding.orchestrationSha,servedSha:binding.servedSha,sources,files:digests,
-            pairSha256:sha(Object.keys(digests).sort().map(n=>`${n}:${digests[n]}\n`).join(''))};
+            pairSha256:pairDigest(digests)};
         out=path.join(env.RUNNER_TEMP,'nightly-human-review');
         await fs.mkdir(out,{mode:0o700}); // Never reuse a folder another step made.
         try{
@@ -228,7 +230,7 @@ async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
             await fs.rm(out,{recursive:true,force:true});
             return refuse('write-failed');
         }
-        return {kept:true,reason:'kept'};
+        return {kept:true,reason:'kept',pairSha256:manifest.pairSha256};
     }catch{return refuse('unreadable');}
 }
-module.exports={OPTIONAL_HUMAN_ROW,REVIEW_SUITES,keepHumanReviewEvidence,projectReceipt,reviewDir};
+module.exports={OPTIONAL_HUMAN_ROW,REVIEW_SUITES,keepHumanReviewEvidence,pairDigest,projectReceipt,readSmall,reviewDir};
