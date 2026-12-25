@@ -49,9 +49,33 @@ lane-practice-loop: merged
 lane-moonshine: returned
 -->
 
+## Pilot device scope — 23 December 2026
+
+**Decision (Product Owner, 23 December): the first pilot is desktop-browser only.** The iPhone Safari and Android Chrome checks
+approved on 22 December are dropped as pilot and invite blockers, and the tester guide tells testers to use a desktop or laptop
+with Google Chrome. The live human J1.a "uh" check on a desktop browser still gates the pilot GO.
+
+**Why phone checks are deferred:**
+- The first release is a desktop web app, and the browser comes first.
+- Phones are not a launch promise. SpeakSharp does not yet meet Apple App Store or Google Play requirements and has no native app.
+- The nightly and J1–J9 journeys prove desktop Chromium only. A one-off manual phone pass would be the only phone evidence and
+  would go stale with the next release.
+- [ARCHITECTURE.md](./ARCHITECTURE.md) requires Private setup, record, finalize, save and reopen proof on each browser or device
+  before it is marketed as supported.
+
+**Revisit only when one of these happens:**
+(a) the Product Owner decides to support phones (mobile web or app-store apps);
+(b) pilot feedback or analytics show testers using phones;
+(c) app-store readiness work starts.
+
+Until then, phone checks are not a pilot or invite blocker and are not listed as open. Section 6's phone acceptance stays
+unobserved and unsupported, and is recorded that way rather than claimed.
+
 ## Current release checklist — 2 December 2026
 
 **Current decision (11 December): HOLD.** There is no owner GO and no live J1–J9 acceptance on the intended release (0/9). Candidate CI, deployment, and live journey results are separate.
+
+**Served frontend update, 20 December 2026.** [Release 50564300952](https://github.com/relativityE/speaksharp/actions/runs/50564300952) deployed `506158cd9fa0ad7daf3ef7f6666eaa4df36c8046`, and a public readback matched it at 01:22 UTC, when it was also current `main`. It ships the sign-in recovery fix, [#2254](https://github.com/relativityE/speaksharp/pull/2254). It succeeds `5be2fa4937561df5b79e7ce6724658a16037b25b` ([release 50543838153](https://github.com/relativityE/speaksharp/actions/runs/50543838153)), which is now the recorded fallback version. At that readback, the two migrations merged with [#2256](https://github.com/relativityE/speaksharp/pull/2256), `20261219210000` and `20261219235500`, were not yet applied to production. The trial canary, the single live checks and the full nightly have not yet run on this version, so the dated 11 December identities in the table below stay as they were. The decision is still HOLD.
 
 | Area | Target or identity | Verified state | Still needed |
 |---|---|---|---|
@@ -92,6 +116,8 @@ A timed, read-only drill was run under owner approval (RELEASE_PROCESS §7.6/§7
 | Return forward | FINDING | Returning to an exact earlier build is also a Vercel promotion: once `main` moves, rerunning the release ships the new `main`. |
 
 Read-only legs took about 25 seconds. Still required for the launch gate: the owner confirms in Vercel that the `845c9076` deployment is eligible for promotion, then a separately approved, timed real rollback and return.
+
+**Owner decision, 12 December 2026; reaffirmed 19 December.** For the free pilot, this read-only drill satisfies the rollback gate, so the two owner steps above are not required before the pilot. The timed real rollback and return moves to a post-MVP live rehearsal, tracked in [#2040](https://github.com/relativityE/speaksharp/issues/2040). The PARTIAL result stands: no real switch was timed, and no agent has read a deployment's rollback eligibility in Vercel. This is not an owner GO.
 
 ## 9 November 2026 MVP acceptance map
 
@@ -631,6 +657,7 @@ bucket 5 with bucket 4 supplying the product contract, not an additional test-ga
 3. **Prove:** real microphone denial, interrupted recording, failed saves/recovery and
    applicable phone/accessibility checks, alongside unchanged non-gamma coverage.
    Desktop Chromium viewport tests do not establish phone acceptance.
+   Deferred for the first pilot (desktop-browser only); see *Pilot device scope — 23 December 2026*.
 4. **Release/learn:** on the approved release, collect the actual supported-device
    observations and customer friction; preserve unsupported/unobserved cases explicitly.
 
