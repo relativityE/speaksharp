@@ -97,7 +97,7 @@ import { evaluateStartGate, startGateMessage } from '@/services/progress/progres
 import { installSttEvidenceCollector } from '@/services/transcription/sttEvidenceCollector';
 import { installSttIdentityAccessor } from '@/services/transcription/sttIdentity';
 import { evaluateRuntimeCandidateTakeGate } from '@/services/transcription/runtimeCandidateTakeGate';
-import { accessRefusalCopy, accessRefusalFor, noteAccessRefused, refusedTakeStatus, usageRefusalReason } from '@/services/accessRefusal';
+import { accessRefusalCopy, accessRefusalFor, noteAccessRefused, noteTrialEndedSaveRefused, refusedTakeStatus, usageRefusalReason } from '@/services/accessRefusal';
 import { FOCUS_START_COPY, focusStartBlock } from '@/services/objective/meaning/meaningReadiness';
 import { CaptureWithheldError } from '@/services/transcription/captureWithheld';
 import { focusChoiceChanged } from '@/services/practiceProductSelection';
@@ -1767,12 +1767,19 @@ export class SpeechRuntimeController {
         return this.joinRetrySettlement(() => this.settleRecordingSave());
     }
 
-    /** The expired payment wall may retry only the originally admitted initial-save slot. */
+    /**
+     * The expired payment wall may retry only the one take this page admitted during the trial, for the same account, login and
+     * attempt: a take whose row was never created, under its original admission (#2079), or one whose row Start created and whose
+     * completion failed. The server decides whether that row may still be completed (_ss_take_admitted_in_trial_1900).
+     */
     public retryExpiredTrialInitialSave(ownerId: string, attemptId: string): Promise<boolean> {
         const slot = this.pendingFullSaveRetry;
-        if (!slot?.initialSave?.admittedLeaseId || slot.initialSave.userId !== ownerId
-            || currentOwnerId() !== ownerId || slot.authEpoch !== authEpoch()
+        if (!slot || currentOwnerId() !== ownerId || slot.authEpoch !== authEpoch()
             || slot.subject?.subject_attempt_id !== attemptId) return Promise.resolve(false);
+        const ownedByTake = slot.initialSave
+            ? Boolean(slot.initialSave.admittedLeaseId) && slot.initialSave.userId === ownerId
+            : Boolean(slot.sessionId) && slot.savedTake?.ownerId === ownerId;
+        if (!ownedByTake) return Promise.resolve(false);
         return this.retryRecordingSave();
     }
 
@@ -1813,6 +1820,9 @@ export class SpeechRuntimeController {
             const retryAuthority = this.captureStopAuthority(this.lifecycleVersion, this.service, targetSessionId);
             const retryToken = { cancelled: false, version: retryAuthority.lifecycleVersion };
             const retryStillOwnsSharedState = () => this.stopStillOwnsSharedState(retryAuthority, retryToken);
+            // N1: the account this slot was armed for, read before the first await. A refusal that arrives later is
+            // this recording's own, never the account signed in by then; with no provable owner it is not recorded.
+            const retryOwnerId = fullSave.savedTake?.ownerId ?? fullSave.initialSave?.userId ?? null;
             try {
                 // #2079: for a recovered admitted take, validate the actual session, not only the
                 // asynchronously updated owner store. Never write while auth is unavailable or changed.
@@ -1885,7 +1895,10 @@ export class SpeechRuntimeController {
                     }
                 }
                 const completion = await completeSessionWithinConfirmationBudget(targetSessionId, fullSave.completeArgs);
-                if (!completion?.success) return false;
+                if (!completion?.success) {
+                    if (completion?.trialExpired === true) noteTrialEndedSaveRefused(retryOwnerId, fullSave.subject?.subject_attempt_id);
+                    return false;
+                }
                 // #1161: attribution via the trusted server producer. null = transient → stay retryable.
                 const attrRes = await this.attestSessionEngine(targetSessionId, fullSave.attributionEvidence);
                 if (attrRes !== null) {
@@ -4159,6 +4172,7 @@ export class SpeechRuntimeController {
         store.setFinalizedWordCount(null);
         store.setFinalizedFillerData(null);
         store.setFinalizedFillerCount(null);
+        store.setFinalizedTranscriptIncomplete(false);
         store.setChunks([]);
         store.beginPauseTake();
         store.setElapsedTime(0);
@@ -6155,6 +6169,7 @@ export class SpeechRuntimeController {
                 }
 
                 let result = null;
+                let transcriptIncomplete = false;
                 let guardedStopStatus: SttStatus | null = null;
                 // Identity-bearing persisted-session marker (blocker #5): captured on
                 // successful completion so the post-READY persistence write can carry
@@ -6218,6 +6233,7 @@ export class SpeechRuntimeController {
                                 );
                             }),
                         ]);
+                        transcriptIncomplete = result?.transcriptIncomplete === true;
                     } finally {
                         if (finalizeTimer !== undefined) clearTimeout(finalizeTimer);
                     }
@@ -6571,7 +6587,8 @@ export class SpeechRuntimeController {
                             }, '[DEBUG-STOP] completeSession failed-status starting');
                             const discardReason = takeBelowMinimum
                                 ? 'Session was shorter than the minimum duration; session was not saved to history.'
-                                : 'No meaningful speech detected; session was not saved to history.';
+                                : transcriptIncomplete ? 'The final transcript ran out of time with no words; session was not saved to history.'
+                                    : 'No meaningful speech detected; session was not saved to history.';
                             // G5 (Sam on 3a91a20): the discard is settled only when the `failed` mark is CONFIRMED.
                             // `{ success: false }` (RPC error, invalid response) or a throw leaves the row and its
                             // lease obligation unsettled: arm Try again and keep the take unresolved.
@@ -6631,28 +6648,32 @@ export class SpeechRuntimeController {
                                 }, '[DEBUG-STOP] Lifecycle changed after failed-session completion; preserving user-facing warning');
                             }
 
+                            // CR-2: out of time with no words is our delay, not the speaker's silence, and must not be called that.
+                            const nothingToSave = transcriptIncomplete
+                                ? { message: "We ran out of time turning this recording into text, so it wasn't saved.", unsettled: "We ran out of time turning this recording into text, and couldn't finish clearing it.", detail: 'Try recording again. A shorter session finishes faster.' }
+                                : { message: "We didn't detect enough speech to save this session.", unsettled: "We didn't detect enough speech to save this session, and couldn't finish clearing it.", detail: 'Try recording again and speak for at least a few seconds.' };
                             // G5: a too-short take's message is the page's own (it measured the take and says so).
                             if (!discardSettled && !takeBelowMinimum) {
                                 // Its message differs from the settled one on purpose: the store ignores a status that
                                 // changes only its detail, so Try again could not otherwise replace it.
                                 guardedStopStatus = {
                                     type: 'warning',
-                                    message: "We didn't detect enough speech to save this session, and couldn't finish clearing it.",
+                                    message: nothingToSave.unsettled,
                                     detail: 'Use Try again to finish.',
                                 };
                                 store.setSTTStatus(guardedStopStatus);
                                 if (this.pendingDiscardSettlement?.sessionId === sessionId) {
                                     this.noteUnsettledDiscardWarning({
                                         type: 'warning',
-                                        message: "We didn't detect enough speech to save this session.",
-                                        detail: 'Try recording again and speak for at least a few seconds.',
+                                        message: nothingToSave.message,
+                                        detail: nothingToSave.detail,
                                     });
                                 }
                             } else if (!takeBelowMinimum) {
                                 guardedStopStatus = {
                                     type: 'warning',
-                                    message: "We didn't detect enough speech to save this session.",
-                                    detail: 'Try recording again and speak for at least a few seconds.'
+                                    message: nothingToSave.message,
+                                    detail: nothingToSave.detail,
                                 };
                                 store.setSTTStatus(guardedStopStatus);
                             }
@@ -6773,6 +6794,7 @@ export class SpeechRuntimeController {
                                 useSessionStore.getState().setFinalizedWordCount(wordCount);
                                 useSessionStore.getState().setFinalizedFillerData(fillerWords);
                                 useSessionStore.getState().setFinalizedFillerCount(sessionMetrics.fillerCount);
+                                useSessionStore.getState().setFinalizedTranscriptIncomplete(transcriptIncomplete);
                             });
                             const PAUSE_KEYS = ['totalPauses', 'averagePauseDuration', 'longestPause', 'pausesPerMinute', 'silencePercentage', 'transitionPauses', 'extendedPauses'] as const;
                             const finalPauseMetrics = store.pauseMetrics
@@ -6925,6 +6947,9 @@ export class SpeechRuntimeController {
                                 // (completeSession + attribution), not just the attribution write. The recovery
                                 // draft remains content-free. Never overwrite a different session's retry.
                                 const uncertain = completion?.completionNotSent !== true;
+                                // N1: the server's own trial-ended refusal is final for this take. Recorded before the
+                                // ended take is published, so the payment wall never offers a retry that cannot work.
+                                if (completion?.trialExpired === true) noteTrialEndedSaveRefused(stopOwnerId, takeSubject?.subject_attempt_id);
                                 if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token) && !this.onlyLeaveFenced(stopRecordingId)) {
                                     // The old operation can settle server-side; do not re-arm a recovery
                                     // slot after reset or write failed over the unconfirmed completion.
@@ -6947,6 +6972,8 @@ export class SpeechRuntimeController {
                                     };
                                     // Armed after the account already changed (a save outliving sign-out): retire it at once.
                                     this.retireFullSaveRetryFromAnotherIdentity();
+                                    // Published before the take ends as FAILED, so the page never sees an ended take with no retry.
+                                    this.publishLockState();
                                 } else {
                                     logger.error({ existing: this.pendingFullSaveRetry.sessionId, sessionId }, '[controller] full-save retry slot held by another session — failing closed, not overwriting (#1033)');
                                 }

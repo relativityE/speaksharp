@@ -576,7 +576,13 @@ describe('storage.ts', () => {
             // Only the server's own "no such session" is reported, as a closed flag, so a Discard can settle.
             mockSupabase.rpc.mockResolvedValue({ data: { success: false, error: 'session_not_found' }, error: null });
             expect(await completeSession('s1', completedOptions)).toEqual({ success: false, sessionNotFound: true });
+            // The server's trial-ended refusal is final for the take, so it is reported as its own closed flag.
             mockSupabase.rpc.mockResolvedValue({ data: { success: false, error: 'trial_expired' }, error: null });
+            expect(await completeSession('s1', completedOptions)).toEqual({ success: false, trialExpired: true });
+            // CONTROL: any other refusal, or the same word without an explicit refusal, stays an unexplained failure.
+            mockSupabase.rpc.mockResolvedValue({ data: { success: false, error: 'profile_not_found' }, error: null });
+            expect(await completeSession('s1', completedOptions)).toEqual({ success: false });
+            mockSupabase.rpc.mockResolvedValue({ data: { error: 'trial_expired' }, error: null });
             expect(await completeSession('s1', completedOptions)).toEqual({ success: false });
         });
     });

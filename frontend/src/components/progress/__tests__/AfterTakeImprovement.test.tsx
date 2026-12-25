@@ -10,7 +10,7 @@ vi.mock('@/services/progress/sessionImprovement', async (original) => ({
 }));
 
 const COMPARISON = {
-    status: 'comparison', before: 50, after: 52.1, percent: 4.2, latestTakes: 3, priorTakes: 2,
+    status: 'comparison', score: 52, average: 50, points: 2, earlierTakes: 2, skipped: 0, firstSession: false,
     reference: { filler: 50, pace: 50, pause: 50 }, current: { filler: 52, pace: 52, pause: 52 },
 };
 let client: QueryClient;
@@ -24,13 +24,13 @@ describe('#51 — Session improvement right after recording', () => {
     beforeEach(() => { vi.useFakeTimers(); load.mockReset(); client = new QueryClient(); });
     afterEach(() => { client.clear(); vi.useRealTimers(); });
 
-    it('shows the comparison percent for exactly this take and owner', async () => {
+    it('shows the score and its points for exactly this take and owner', async () => {
         load.mockResolvedValue(COMPARISON);
         render(show());
         expect(value()).toHaveTextContent('—');
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-        expect(value()).toHaveTextContent('+4.2%');
-        expect(detail()).toHaveTextContent('Recent comparable sessions vs the preceding rolling window.');
+        expect(value()).toHaveTextContent('52 / 100');
+        expect(detail()).toHaveTextContent(/^\+2 pts vs\. your recent average \(50\)$/);
         expect(load.mock.calls).toEqual([['take-1', 'owner-1']]);
     });
 
@@ -41,7 +41,14 @@ describe('#51 — Session improvement right after recording', () => {
         expect(screen.getByTestId('after-take-improvement')).toHaveAttribute('data-state', 'checking');
         expect(detail()).toHaveTextContent('Checking your newest session…');
         await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
-        expect(value()).toHaveTextContent('+4.2%');
+        expect(value()).toHaveTextContent('52 / 100');
+    });
+
+    it('CR-6: one failed read while the page settles is read again, not reported', async () => {
+        load.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(COMPARISON);
+        render(show());
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+        expect(value()).toHaveTextContent('52 / 100');
     });
 
     it('NEGATIVE CONTROL: without comparable evidence it gives the reason, never a number, and stops reading', async () => {
@@ -49,19 +56,21 @@ describe('#51 — Session improvement right after recording', () => {
         render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
         expect(value()).toHaveTextContent(/^—$/);
-        expect(detail()).toHaveTextContent('Needs two comparable saved takes with pace, pauses and fillers measured.');
+        expect(detail()).toHaveTextContent('Needs a saved session with pace, pauses and fillers measured (at least 30 seconds and 75 words).');
         expect(load).toHaveBeenCalledTimes(6);
     });
 
     it('a first take says its baseline is set; a failed read says so', async () => {
-        load.mockResolvedValueOnce({ status: 'baseline' });
+        load.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true });
         const { unmount } = render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-        expect(detail()).toHaveTextContent('Baseline established. Record another comparable take to see a change.');
+        expect(value()).toHaveTextContent('40 / 100');
+        expect(detail()).toHaveTextContent(/^First session sets your baseline$/);
         unmount();
-        load.mockRejectedValueOnce(new Error('offline'));
+        load.mockReset().mockRejectedValue(new Error('offline'));
         render(show('take-2'));
-        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(load).toHaveBeenCalledTimes(6);
         expect(value()).toHaveTextContent(/^—$/);
         expect(detail()).toHaveTextContent('Session improvement couldn’t load. You can see it in Progress.');
     });
@@ -75,23 +84,23 @@ describe('#51 — Session improvement right after recording', () => {
         expect(load.mock.calls.filter(([s, o]) => s === 'take-1' && o === 'owner-1')).toHaveLength(1);
     });
 
-    it.each([COMPARISON, { status: 'baseline' }])('agrees with the reopened take on Progress: the same percent, or none on either (%j)', async (result) => {
+    it.each([COMPARISON, { status: 'baseline', score: 40, firstSession: true }])('agrees with the reopened take on Progress: the same score and the same line (%j)', async (result) => {
         load.mockResolvedValue(result);
         const { unmount } = render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-        const now = value().textContent!;
+        const now = `${value().textContent} · ${detail().textContent}`;
         unmount();
         render(<QueryClientProvider client={client}><SessionImprovement sessionId="take-1" ownerId="owner-1" history="previous" historyPending={false} /></QueryClientProvider>);
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
         const reopened = screen.getByTestId('session-improvement').textContent!;
-        expect(/[+-]?\d+(?:\.\d+)?%/.exec(reopened)?.[0] ?? '—').toBe(now);
+        expect(reopened).toContain(now);
     });
 
-    it('NEGATIVE CONTROL: the next take never shows the previous take\'s percent', async () => {
+    it('NEGATIVE CONTROL: the next take never shows the previous take\'s score', async () => {
         load.mockResolvedValueOnce(COMPARISON).mockReturnValue(new Promise(() => {}));
         const { rerender } = render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-        expect(value()).toHaveTextContent('+4.2%');
+        expect(value()).toHaveTextContent('52 / 100');
         rerender(show('take-2'));
         expect(value()).toHaveTextContent(/^—$/);
     });

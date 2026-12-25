@@ -7,7 +7,7 @@ import { useGoals } from '@/hooks/useGoals';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EditGoalsDialog } from './EditGoalsDialog';
 import type { SessionImprovement } from '@/services/progress/sessionImprovement';
-import { SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementPercentLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
+import { sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
 /**
  * PO 2026-12-24 (#49): the bar IS the goal, so it is full exactly when the goal is reached and turns green then. It used a
@@ -28,7 +28,7 @@ const GoalBar: React.FC<{ actual: number; goal: number }> = ({ actual, goal }) =
 
 /**
  * PO 2026-12-23 (Progress): the goals card shows the weekly session goal and a Session improvement read-out (the newest
- * take against its previous comparable take, the same comparison as the stat card). There is no Clear delivery goal: it
+ * session's score and its points against earlier matching sessions, the same result as the stat card). There is no Clear delivery goal: it
  * is a limited legacy score, so it is not a target, and no copy praises it. A stored clarity_goal is left untouched.
  * `improvement` undefined = still loading.
  */
@@ -63,8 +63,7 @@ export const GoalsSection: React.FC<{ improvement?: SessionImprovement }> = ({ i
     // #1472: this week's count only when it is actually known (never a partial page presented as the real number).
     const weeklySessions = weekly.status === 'complete' ? weekly.count : null;
     const { weeklyGoal } = goals;
-    const improvementPercent = sessionImprovementPercentLabel(improvement);
-    const improvementReason = sessionImprovementReason(improvement);
+    const improvementChange = sessionImprovementChangeLabel(improvement);
 
     const getEncouragementMessage = () => {
         if (weeklySessions === null) return "Your weekly progress can't load right now.";
@@ -115,12 +114,12 @@ export const GoalsSection: React.FC<{ improvement?: SessionImprovement }> = ({ i
                             <TrendingUp className="h-4 w-4 text-muted-foreground" />
                             Session improvement
                         </span>
-                        <span className="font-bold text-foreground" data-testid="goals-improvement-value">{improvementPercent ?? '—'}</span>
+                        <span className="font-bold text-foreground" data-testid="goals-improvement-value">{sessionImprovementScoreLabel(improvement) ?? '—'}</span>
                     </div>
                     <p className="text-xs text-muted-foreground" data-testid="goals-improvement-detail">
-                        {improvementPercent !== null
-                            ? `${SESSION_IMPROVEMENT_COMPARISON_LABEL}. ${sessionImprovementWindowDetail(improvement)}`
-                            : improvementReason}
+                        {improvementChange !== null
+                            ? [improvementChange, sessionImprovementWindowDetail(improvement)].filter(Boolean).join('. ')
+                            : sessionImprovementReason(improvement)}
                     </p>
                 </div>
 

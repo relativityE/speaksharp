@@ -42,6 +42,8 @@ export interface SessionAfterStateProps {
      * appears where the words would have been.
      */
     slotBNotice?: React.ReactNode;
+    /** This take's final processing ran out of time, so its words may have gaps. Said above the transcript. */
+    transcriptIncomplete?: boolean;
     /** #1231 R1 — post-Stop decode still running → finalizing banner on the transcript card. */
     finalizing?: boolean;
     /** #891 — finalize-time estimate (s) for the "Finalizing… ~Ns" countdown in the banner. */
@@ -50,7 +52,10 @@ export interface SessionAfterStateProps {
     fillerFooter?: React.ReactNode;
 }
 
-export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, transcript, review, rail, slotBNotice, finalizing, finalizeEstimateSeconds, fillerFooter }) => {
+/** PO 2026-12-24, exact words. */
+export const TRANSCRIPT_INCOMPLETE_COPY = 'Some words may be missing. This recording took too long to process on this computer.';
+
+export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, transcript, review, rail, slotBNotice, transcriptIncomplete, finalizing, finalizeEstimateSeconds, fillerFooter }) => {
     return (
         <SessionShell
             sessionState="after"
@@ -76,6 +81,9 @@ export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, 
                         <span data-testid="after-stats">{transcript.stats}</span>
                     )}
                 >
+                    {transcriptIncomplete && (
+                        <p role="status" className="mb-3 text-sm text-neutral-secondary" data-testid="transcript-incomplete-notice">{TRANSCRIPT_INCOMPLETE_COPY}</p>
+                    )}
                     {slotBNotice}
                     {!slotBNotice && (
                         <LiveTranscript testId="review-transcript" reviewLayout showCaret={false} tokens={transcript.tokens} coverageMode={transcript.coverageMode} />

@@ -24,6 +24,7 @@ vi.mock('@xenova/transformers', () => ({
 }));
 import { act, fireEvent, render, screen, waitFor } from '../../../tests/support/test-utils';
 import SessionPage from '../SessionPage';
+import { MEANING_NOT_KEPT_BAR_COPY } from '@/hooks/useFocusMeaningSetup';
 import { useSessionStore } from '@/stores/useSessionStore';
 import * as SessionLifecycleHook from '@/hooks/useSessionLifecycle';
 import * as RecoveryHook from '@/hooks/useUnresolvedRecovery';
@@ -349,7 +350,7 @@ describe('PO: "Open Mic doesn’t need Meaning model, only STT. Only Focus Point
     // Sam: "Hold then reject the last cache commit after the final stream byte; the UI must never say Complete."
     it.each(['Focus Points’ own download', 'Open Mic’s, joined by Focus Points'])('RED: %s: the last byte is in but its cache write hangs, then is refused: never 100%%, Start held, Open Mic usable', async (whose) => {
         let refuse: () => void = () => {};
-        commit = new Promise<void>((_, reject) => { refuse = () => reject(new DOMException('full', 'QuotaExceededError')); });
+        commit = new Promise<void>((_, reject) => { refuse = () => reject(new DOMException('storage broke', 'UnknownError')); });
         const own = whose.startsWith('Focus');
         if (own) {
             useSessionStore.getState().setActiveObjectiveBrief(BRIEF);
@@ -378,6 +379,34 @@ describe('PO: "Open Mic doesn’t need Meaning model, only STT. Only Focus Point
         expect([...stored.keys()]).toEqual([CONFIG]);
         await chooseOpenMic();
         startOpen();
+    });
+
+    // PO 2026-12-24: with no room to keep them, the files serve this visit, and the status bar says the next one downloads again.
+    it.each(['Focus Points’ own download', 'Open Mic’s, joined by Focus Points'])('RED: %s: no room to keep the last file: Focus Points opens anyway, never says 100%%, and discloses the next download', async (whose) => {
+        commit = Promise.reject(new DOMException('full', 'QuotaExceededError'));
+        commit.catch(() => {});
+        const own = whose.startsWith('Focus');
+        const bar = watchBar();
+        if (own) {
+            useSessionStore.getState().setActiveObjectiveBrief(BRIEF);
+            resetMeaningMatcherForTests(new MeaningMatcher({ createWorker, origin: 'https://app.test' }));
+            requested = [];
+            render(<SessionPage />);
+        } else {
+            await openPage();
+            await chooseFocus();
+        }
+        await waitFor(startOpen);
+        bar.stop();
+        expect(screen.getByTestId('live-session-header')).toHaveTextContent(MEANING_NOT_KEPT_BAR_COPY);
+        expect(screen.queryByTestId('focus-meaning-retry')).not.toBeInTheDocument();
+        expect(bar.seen.map((s) => s.pct)).not.toContain(100);
+        expect([...stored.keys()]).toEqual([CONFIG]);
+        // The background fetch found out by trying; Focus Points then downloads that one file for the visit.
+        expect(requested).toEqual(own ? [CONFIG, MODEL] : [CONFIG, MODEL, MODEL]);
+        await chooseOpenMic();
+        startOpen();
+        nothingSaid();
     });
 
     // Sam: "exercise a corrupt pre-existing last file with early switch; never claim verified completion prematurely."

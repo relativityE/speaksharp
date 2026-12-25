@@ -12,12 +12,14 @@ import {
     readImprovementBlocksInPage, readImprovementScreen, SAVED_IMPROVEMENT, SESSION_IMPROVEMENT_AFTER_RECORDING_ROW, shownImprovementOf,
 } from '../live/helpers/rwtSessionImprovementShown';
 import { readSessionImprovement } from '../../frontend/src/services/progress/sessionImprovement';
-import { sessionImprovementPercentLabel, sessionImprovementReason } from '../../frontend/src/services/progress/sessionImprovementCopy';
+import { sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel } from '../../frontend/src/services/progress/sessionImprovementCopy';
 
 const d = (v: string) => createHash('sha256').update(v).digest('hex');
 const C = 'take-c';
 const OWNER = 'owner-1';
 const CHECKING = sessionImprovementReason(undefined)!;
+const SCORE = '65 / 100';
+const CHANGE = '\u221215 pts vs. your first session (80)';
 
 /** A tiny DOM: each node has a testid, optional data-state, text, children and visibility. */
 type Node = { testid: string; state?: string; text?: string; children?: Node[]; hidden?: boolean };
@@ -28,7 +30,7 @@ const el = (n: Node): unknown => ({
     getClientRects: () => ({ length: n.hidden ? 0 : 1 }),
     getAttribute: (a: string) => (a === 'data-state' ? n.state ?? null : null),
     textContent: textOf(n),
-    querySelector: (sel: string) => { const m = all(n.children ?? []).find((c) => c.testid === tid(sel)); return m ? el(m) : null; },
+    querySelector: (sel: string) => { const ids = sel.split(',').map((x) => tid(x.trim())); const m = all(n.children ?? []).find((c) => ids.includes(c.testid)); return m ? el(m) : null; },
 });
 /** `scope` = the root's container as the selector requires it (after-state shell / progress panel); roots outside it don't match. */
 const page = (roots: Node[], scope: 'after' | 'saved' | 'other', persistedId: string | null = C) => ({
@@ -53,15 +55,16 @@ const V4_AFTER = (state: 'measured' | 'checking' | 'unavailable', value: string,
     testid: 'after-take-improvement', state, ...extra, children: [{ testid: 'h3', text: 'Session improvement' },
         { testid: 'after-take-improvement-value', text: value }, { testid: 'after-take-improvement-detail', text: detail }] });
 // FIXED v4, saved session: SessionImprovement.tsx:23-46 (value :27, partial reason :37, other reason :42-46).
-const V4_SAVED_PERCENT = (label: string): Node => ({ testid: 'session-improvement', children: [{ testid: 'h3', text: 'Session improvement' },
-    { testid: 'p', children: [{ testid: 'session-improvement-value', text: label }, { testid: 's', text: ' Recent comparable sessions vs the preceding rolling window' }] },
+const SAVED_SCORE = (label: string, change = CHANGE): Node => ({ testid: 'session-improvement', children: [{ testid: 'h3', text: 'Session improvement' },
+    { testid: 'p', children: [{ testid: 'session-improvement-value', text: label }, { testid: 'dot', text: ' · ' }, { testid: 'session-improvement-change', text: change }] },
     { testid: 'details', text: 'How this was measured' }] });
 const V4_SAVED_REASON = (reason: string, trends = ''): Node => ({ testid: 'session-improvement', children: [{ testid: 'h3', text: 'Session improvement' },
     { testid: 'session-improvement-reason', text: reason }, ...(trends ? [{ testid: 'dl', text: trends }] : [])] });
 
-const COMPARISON = { status: 'comparison', percent: -1.5, before: 80, after: 78.8 } as const;
+const COMPARISON = { status: 'comparison', score: 65, average: 80, points: -15, earlierTakes: 1, skipped: 0, firstSession: true } as const;
+const BASELINE = { status: 'baseline', score: 40, firstSession: true } as const;
 const shownFor = (r: Parameters<typeof sessionImprovementReason>[0] & object): ExpectedShown =>
-    ({ status: r.status, percentLabel: sessionImprovementPercentLabel(r), reason: sessionImprovementReason(r) });
+    ({ status: r.status, scoreLabel: sessionImprovementScoreLabel(r), changeLabel: sessionImprovementChangeLabel(r), reason: sessionImprovementReason(r) });
 const copy = { checking: CHECKING };
 const screen = (doc: ReturnType<typeof page>, markers: typeof AFTER_TAKE_IMPROVEMENT, take: string | null = C, owner: string | null = OWNER): ImprovementScreen =>
     ({ takeDigest: take ? d(take) : null, ownerDigest: owner ? d(owner) : null, shown: shownImprovementOf(readImprovementBlocksInPage(markers, doc), copy) });
@@ -82,22 +85,23 @@ describe('finding 51: Session improvement after recording = the saved session = 
         expect(verdict(after(TODAY_AFTER, { evaluationWritten: false }), null, 'unread')).toMatchObject({ status: 'FAIL', reason: 'missing_after_recording' });
     });
 
-    it('TODAY\'s saved session alone (if an after block existed) has no reason marker → FAIL no_reason, and its ASCII minus ≠ the label', () => {
+    it('TODAY\'s saved session alone (if an after block existed) has no reason marker → FAIL no_reason, and an old % is no score', () => {
         expect(verdict(after(page([V4_AFTER('unavailable', '—', sessionImprovementReason({ status: 'unavailable' })!)], 'after')),
             saved(TODAY_SAVED_UNAVAILABLE), shownFor({ status: 'unavailable' })).reason).toBe('no_reason');
-        expect(verdict(after(page([V4_AFTER('measured', '\u22121.5%', 'Recent comparable sessions vs the preceding rolling window.')], 'after')),
-            saved(TODAY_SAVED_PERCENT), shownFor(COMPARISON)).reason).toBe('saved_no_percent');
+        expect(verdict(after(page([V4_AFTER('measured', SCORE, CHANGE)], 'after')),
+            saved(TODAY_SAVED_PERCENT), shownFor(COMPARISON)).reason).toBe('saved_no_score');
     });
 
-    it('FIXED (v4): the same % label on both screens, equal to the calculation → PASS', () => {
-        const label = sessionImprovementPercentLabel(COMPARISON as never)!;
-        expect(label).toBe('\u22121.5%');
-        expect(verdict(after(page([V4_AFTER('measured', label, 'Recent comparable sessions vs the preceding rolling window.')], 'after')),
-            saved(page([V4_SAVED_PERCENT(label)], 'saved', null)), shownFor(COMPARISON))).toMatchObject({ status: 'PASS', reason: 'same_percent' });
+    it('the same score and the same points on both screens, equal to the calculation → PASS; a baseline too', () => {
+        for (const [r, value, change] of [[COMPARISON, SCORE, CHANGE], [BASELINE, '40 / 100', 'First session sets your baseline']] as const) {
+            expect([sessionImprovementScoreLabel(r as never), sessionImprovementChangeLabel(r as never)]).toEqual([value, change]);
+            expect(verdict(after(page([V4_AFTER('measured', value, change)], 'after')),
+                saved(page([SAVED_SCORE(value, change)], 'saved', null)), shownFor(r as never))).toMatchObject({ status: 'PASS', reason: `same_score_${r.status}` });
+        }
     });
 
-    it('FIXED (v4): no comparison → the same reason sentence on both screens, the app\'s own copy → PASS for each result', () => {
-        for (const r of [{ status: 'baseline' }, { status: 'unavailable' }, { status: 'partial', trends: [] }] as const) {
+    it('no score → the same reason sentence on both screens, the app\'s own copy → PASS for each result', () => {
+        for (const r of [{ status: 'unavailable' }, { status: 'partial', trends: [] }] as const) {
             const reason = sessionImprovementReason(r as never)!;
             expect(verdict(after(page([V4_AFTER('unavailable', '—', reason)], 'after')),
                 saved(page([V4_SAVED_REASON(reason, r.status === 'partial' ? 'Pace: 60.0 → 70.0' : '')], 'saved', null)), shownFor(r as never)))
@@ -105,34 +109,37 @@ describe('finding 51: Session improvement after recording = the saved session = 
         }
     });
 
-    it('negatives: wrong %, a % without a comparison, a different reason, missing or doubled blocks', () => {
-        const label = '\u22121.5%';
-        const s15 = saved(page([V4_SAVED_PERCENT(label)], 'saved', null));
-        const a = (value: string, detail = 'x', state: 'measured' | 'unavailable' = 'measured') => after(page([V4_AFTER(state, value, detail)], 'after'));
-        expect(verdict(a('\u22121.6%'), s15, shownFor(COMPARISON)).reason).toBe('after_percent_differs');
-        // The same number with an ASCII minus is still not the app's label (one formatter, PO: say the same thing).
-        expect(verdict(a('-1.5%'), s15, shownFor(COMPARISON))).toMatchObject({ reason: 'after_percent_differs', detail: expect.stringContaining('written differently') });
-        expect(verdict(a(label), saved(page([V4_SAVED_PERCENT('+1.5%')], 'saved', null)), shownFor(COMPARISON)).reason).toBe('saved_percent_differs');
-        expect(verdict(a('—', sessionImprovementReason({ status: 'unavailable' })!, 'unavailable'), s15, shownFor(COMPARISON)).reason).toBe('after_no_percent');
-        expect(verdict(a(label), saved(page([V4_SAVED_REASON('Baseline established. Record another comparable take to see a change.')], 'saved', null)), shownFor(COMPARISON)).reason).toBe('saved_no_percent');
-        expect(verdict(a(label), saved(page([], 'saved', null)), shownFor(COMPARISON)).reason).toBe('missing_on_saved_session');
-        expect(verdict(a(label), saved(page([V4_SAVED_PERCENT(label), V4_SAVED_PERCENT(label)], 'saved', null)), shownFor(COMPARISON)).reason).toBe('several_saved_blocks');
-        expect(verdict(after(page([V4_AFTER('measured', label, ''), V4_AFTER('measured', label, '')], 'after')), s15, shownFor(COMPARISON)).reason).toBe('several_after_blocks');
+    it('negatives: wrong score or points, the old %, a score without evidence, a different reason, missing or doubled blocks', () => {
+        const s65 = saved(page([SAVED_SCORE(SCORE)], 'saved', null));
+        const a = (value: string, detail = CHANGE, state: 'measured' | 'unavailable' = 'measured') => after(page([V4_AFTER(state, value, detail)], 'after'));
+        const want = shownFor(COMPARISON);
+        const reason = sessionImprovementReason({ status: 'unavailable' })!;
+        expect(verdict(a(SCORE), s65, want).status).toBe('PASS');
+        expect(verdict(a('66 / 100'), s65, want).reason).toBe('after_score_differs');
+        // The percentage this replaced must never pass as the score.
+        expect(verdict(a('\u22121.5%'), s65, want).reason).toBe('after_score_differs');
+        expect(verdict(a(SCORE, '+15 pts vs. your first session (80)'), s65, want).reason).toBe('after_change_differs');
+        expect(verdict(a(SCORE), saved(page([SAVED_SCORE('64 / 100')], 'saved', null)), want).reason).toBe('saved_score_differs');
+        expect(verdict(a(SCORE), saved(page([SAVED_SCORE(SCORE, '-15 pts vs. your first session (80)')], 'saved', null)), want).reason).toBe('saved_change_differs');
+        expect(verdict(a('—', reason, 'unavailable'), s65, want).reason).toBe('after_no_score');
+        expect(verdict(a(SCORE), saved(page([V4_SAVED_REASON(reason)], 'saved', null)), want).reason).toBe('saved_no_score');
+        expect(verdict(a(SCORE), saved(page([], 'saved', null)), want).reason).toBe('missing_on_saved_session');
+        expect(verdict(a(SCORE), saved(page([SAVED_SCORE(SCORE), SAVED_SCORE(SCORE)], 'saved', null)), want).reason).toBe('several_saved_blocks');
+        expect(verdict(after(page([V4_AFTER('measured', SCORE, CHANGE), V4_AFTER('measured', SCORE, CHANGE)], 'after')), s65, want).reason).toBe('several_after_blocks');
         // A hidden twin is not shown, so it is not a second block; a block outside the after-state shell is not the after screen.
-        expect(verdict(after(page([V4_AFTER('measured', label, ''), V4_AFTER('measured', '+9.9%', '', { hidden: true })], 'after')), s15, shownFor(COMPARISON)).status).toBe('PASS');
-        expect(verdict(after(page([V4_AFTER('measured', label, '')], 'other')), s15, shownFor(COMPARISON)).reason).toBe('missing_after_recording');
-        const base = { status: 'baseline' } as const;
-        const baseReason = sessionImprovementReason(base as never)!;
-        expect(verdict(a(label), saved(page([V4_SAVED_REASON(baseReason)], 'saved', null)), shownFor(base as never)).reason).toBe('percent_without_comparison');
-        expect(verdict(a('—', 'Not enough comparable delivery evidence yet.', 'unavailable'), saved(page([V4_SAVED_REASON(baseReason)], 'saved', null)), shownFor(base as never)).reason).toBe('after_reason_differs');
-        expect(verdict(a('—', baseReason, 'unavailable'), saved(page([V4_SAVED_REASON('Baseline established')], 'saved', null)), shownFor(base as never)).reason).toBe('saved_reason_differs');
-        expect(verdict(a('—', '', 'unavailable'), saved(page([V4_SAVED_REASON(baseReason)], 'saved', null)), shownFor(base as never)).reason).toBe('no_reason');
+        expect(verdict(after(page([V4_AFTER('measured', SCORE, CHANGE), V4_AFTER('measured', '99 / 100', '', { hidden: true })], 'after')), s65, want).status).toBe('PASS');
+        expect(verdict(after(page([V4_AFTER('measured', SCORE, CHANGE)], 'other')), s65, want).reason).toBe('missing_after_recording');
+        const none = shownFor({ status: 'unavailable' });
+        expect(verdict(a(SCORE), saved(page([V4_SAVED_REASON(reason)], 'saved', null)), none).reason).toBe('score_without_evidence');
+        expect(verdict(a('—', 'Not enough comparable delivery evidence yet.', 'unavailable'), saved(page([V4_SAVED_REASON(reason)], 'saved', null)), none).reason).toBe('after_reason_differs');
+        expect(verdict(a('—', reason, 'unavailable'), saved(page([V4_SAVED_REASON('Needs more')], 'saved', null)), none).reason).toBe('saved_reason_differs');
+        expect(verdict(a('—', '', 'unavailable'), saved(page([V4_SAVED_REASON(reason)], 'saved', null)), none).reason).toBe('no_reason');
     });
 
     it('HOLD, never PASS: another take or owner (cleared, never attributed), unread, not yet saved, still checking, a load error', () => {
-        const label = '\u22121.5%';
+        const label = SCORE;
         const ok = after(page([V4_AFTER('measured', label, '')], 'after'));
-        const s = saved(page([V4_SAVED_PERCENT(label)], 'saved', null));
+        const s = saved(page([SAVED_SCORE(label)], 'saved', null));
         const want = shownFor(COMPARISON);
         expect(verdict(null, s, want).reason).toBe('after_recording_unread');
         expect(verdict({ ...ok, takeDigest: d('take-b') }, s, want).reason).toBe('after_other_take');
@@ -160,7 +167,7 @@ describe('the in-page reads', () => {
         expect(readImprovementBlocksInPage(AFTER_TAKE_IMPROVEMENT, broken)).toBeNull();
         expect(shownImprovementOf(null)).toBeNull();
     });
-    it('a lone "—" value is the no-% placeholder, never the reason; "Checking…" on any line is still checking (CANT-PASS-2)', () => {
+    it('a lone "—" value is the no-score placeholder, never the reason; "Checking…" on any line is still checking (CANT-PASS-2)', () => {
         const no = (state: string, value: string, text: string) =>
             shownImprovementOf(readImprovementBlocksInPage(AFTER_TAKE_IMPROVEMENT, page([V4_AFTER(state, value, text)], 'after')));
         expect(no('unavailable', '—', 'Your first comparable session sets the starting point.')).toEqual({ kind: 'text', text: 'Your first comparable session sets the starting point.' });
@@ -168,7 +175,8 @@ describe('the in-page reads', () => {
         // Loading drawn with a state other than "checking": still HOLD, never after_no_percent.
         expect(no('unavailable', '—', 'Checking your newest session\u2026')).toEqual({ kind: 'checking' });
         expect(no('unavailable', 'Checking…', '')).toEqual({ kind: 'checking' });
-        expect(no('measured', '+4.2%', 'L.')).toEqual({ kind: 'percent', label: '+4.2%' });
+        expect(no('measured', '+4.2%', 'L.')).toEqual({ kind: 'score', label: '+4.2%', change: 'L.' });
+        expect(no('measured', SCORE, CHANGE)).toEqual({ kind: 'score', label: SCORE, change: CHANGE });
     });
     it('authStorageEntriesInPage lists every key', () => {
         const store = { length: 2, key: (i: number) => ['a', 'sb-x-auth-token'][i], getItem: (k: string) => `v-${k}` };
@@ -176,10 +184,10 @@ describe('the in-page reads', () => {
     });
     it('readImprovementScreen returns at once when settled, polls a checking block until the bound, binds the take', async () => {
         let n = 0;
-        const docs = [page([V4_AFTER('checking', '—', CHECKING)], 'after'), page([V4_AFTER('measured', '+4.2%', 'L.')], 'after')];
+        const docs = [page([V4_AFTER('checking', '—', CHECKING)], 'after'), page([V4_AFTER('measured', SCORE, CHANGE)], 'after')];
         const fake = { evaluate: async (fn: (a: unknown, doc?: unknown) => unknown, arg: unknown) => fn(arg, docs[Math.min(n++, 1)]), waitForTimeout: async () => undefined };
         const s = await readImprovementScreen(fake as never, AFTER_TAKE_IMPROVEMENT, OWNER, { timeoutMs: 1000 });
-        expect(s).toEqual({ takeDigest: d(C), ownerDigest: d(OWNER), shown: { kind: 'percent', label: '+4.2%' } });
+        expect(s).toEqual({ takeDigest: d(C), ownerDigest: d(OWNER), shown: { kind: 'score', label: SCORE, change: CHANGE } });
         expect(n).toBe(2);
         let t = 0;
         const stuck = { evaluate: async (fn: (a: unknown, doc?: unknown) => unknown, arg: unknown) => fn(arg, docs[0]), waitForTimeout: async () => { t += 250; } };
@@ -217,7 +225,7 @@ describe('the expected result is the app\'s own calculation and copy (no copied 
         const { admin, filters } = adminOver(evals, sessions);
         const got = await expectedSessionImprovement(admin, C, OWNER, loadCalc);
         const direct = await readSessionImprovement(C, OWNER, { evaluation: async (id) => evals[id] as never ?? null, sessions: async (ids) => sessions.filter((s) => ids.includes(s.id)) as never });
-        expect(got).toEqual({ status: direct.status, percentLabel: sessionImprovementPercentLabel(direct), reason: sessionImprovementReason(direct) });
+        expect(got).toEqual({ status: direct.status, scoreLabel: sessionImprovementScoreLabel(direct), changeLabel: sessionImprovementChangeLabel(direct), reason: sessionImprovementReason(direct) });
         expect(filters.filter((f) => f.endsWith(`user_id=${OWNER}`)).length).toBe(filters.filter((f) => f.includes('.user_id=')).length);
         expect(filters.some((f) => f.includes('formula_version='))).toBe(true);
     });
@@ -235,10 +243,10 @@ describe('the expected result is the app\'s own calculation and copy (no copied 
         expect(await evaluationWritten(adminOver(evals, sessions, true).admin, C, OWNER, loadCalc)).toBeNull();
     });
     it('readAfterRecordingImprovement: the page\'s own owner, the after screen, and whether the evaluation existed', async () => {
-        const doc = page([V4_AFTER('measured', '+4.2%', 'L.')], 'after');
+        const doc = page([V4_AFTER('measured', SCORE, CHANGE)], 'after');
         const fake = { evaluate: async (fn: (a: unknown, doc?: unknown) => unknown, arg: unknown) =>
             (fn === (authStorageEntriesInPage as unknown) ? [] : fn(arg, doc)), waitForTimeout: async () => undefined };
         const r = await readAfterRecordingImprovement(fake as never, { admin: adminOver(evals, sessions).admin, takeId: C, ownerUid: OWNER }, 1000, loadCalc);
-        expect(r).toMatchObject({ takeDigest: d(C), ownerDigest: null, shown: { kind: 'percent', label: '+4.2%' }, evaluationWritten: true });
+        expect(r).toMatchObject({ takeDigest: d(C), ownerDigest: null, shown: { kind: 'score', label: SCORE, change: CHANGE }, evaluationWritten: true });
     });
 });

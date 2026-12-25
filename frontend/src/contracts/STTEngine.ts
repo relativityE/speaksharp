@@ -410,7 +410,7 @@ export abstract class STTEngine implements IPrivateSTTEngine, ITranscriptionEngi
   /**
    * Implementation of transcribe from IPrivateSTTEngine
    */
-  abstract transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>>;
+  abstract transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean; budgetMs?: number }): Promise<Result<string, Error>>;
 
   /**
    * Implementation of destroy from IPrivateSTTEngine

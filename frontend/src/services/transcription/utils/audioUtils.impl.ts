@@ -217,8 +217,12 @@ export async function createMicStreamImpl(
   source.connect(node).connect(gainNode).connect(audioCtx.destination); // destination keeps graph alive
 
   const stopAndClose = () => {
+    if (pcmReceipt && receiptStopRequested) return;
+    // The tracks first, each on its own: nothing that fails while the audio graph closes may leave the microphone on.
+    for (const track of mediaStream.getTracks()) {
+      try { track.stop(); } catch (err) { logger.warn({ err }, '[audioUtils] Microphone track stop failed'); }
+    }
     if (pcmReceipt) {
-      if (receiptStopRequested) return;
       receiptStopRequested = true;
       // Only diagnostic mode keeps the silent context briefly alive for the
       // worklet's final sequence watermark. Tracks/disconnections stop immediately.
@@ -234,7 +238,6 @@ export async function createMicStreamImpl(
       logger.debug({ err }, '[audioUtils] Best-effort disconnect failed');
     }
     if (!pcmReceipt) void closeContext();
-    mediaStream.getTracks().forEach(t => t.stop());
   };
 
   const stream: MicStream = {

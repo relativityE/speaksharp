@@ -19,7 +19,7 @@
  * its service currently holds, so "A's engine" below is `serviceA.live`. Each casualty carries a POSITIVE CONTROL — B's own
  * callback is delivered — so "A was dropped" cannot pass on a controller that drops everything.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { TranscriptionServiceOptions } from '@/services/transcription/TranscriptionService';
@@ -28,6 +28,7 @@ import { __resetRecordingIntentForTests } from '../recordingIntent';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { beginRecordingAttempt, currentAttemptId } from '../telemetry/journeyIdentity';
 import { __resetSavedTakesForTests, savedTakeAttempt } from '../telemetry/savedTakeTarget';
+import { __resetAccessRefusalForTests, trialEndedSaveRefused } from '../accessRefusal';
 
 type FakeService = {
     isServiceDestroyed: () => boolean;
@@ -458,6 +459,158 @@ describe('#1258 C — a real failed Stop keeps the take\'s words for Retry Save 
         expect(replay, 'Retry Save sent a new completed write').not.toBe(failed);
         expect(replay?.[0], 'the same session').toBe(failed?.[0]);
         expect((replay?.[1] as Args | undefined)?.finalTranscript, 'the identical words are replayed').toBe(original);
+    });
+
+    it('CR-2: a take whose final decode ran out of time is saved and marked; the next take starts unmarked', async () => {
+        const c = newController();
+        c.state = 'READY';
+        const serviceA = recordingService('A');
+        serviceA.stopTranscription.mockResolvedValue({ success: true, transcript: 'Alpha take words.', stats: { total_words: 3, accuracy: 1 }, transcriptIncomplete: true } as never);
+        const serviceB = recordingService('B');
+        factory.queue.push(serviceA, serviceB);
+        enterProduct('open_mic', BRIEF_A);
+        await c.startRecording(POLICY, []);
+        expect(useSessionStore.getState().finalizedTranscriptIncomplete).toBe(false);
+        await c.stopRecording();
+        await settle();
+        expect(useSessionStore.getState().sessionSaved).toBe(true);
+        expect(useSessionStore.getState().finalizedTranscriptIncomplete).toBe(true);
+        // This harness has no attribution server; the saved take counts as settled.
+        Object.assign(c, { pendingAttributionRetry: null, recordingStartedUnresolved: false });
+        useSessionStore.setState({ progressGate: null, progressGateResolvedFor: '' });
+        await c.startRecording(POLICY, []);
+        await settle();
+        expect(serviceB.startTranscription.mock.calls.length + serviceA.startTranscription.mock.calls.length, 'the next take really started').toBe(2);
+        expect(useSessionStore.getState().finalizedTranscriptIncomplete).toBe(false);
+    });
+
+    it('CR-2: out of time with no words at all, the take is not saved, not marked, and not called silence', async () => {
+        const c = newController();
+        c.state = 'READY';
+        const serviceA = recordingService('A');
+        serviceA.stopTranscription.mockResolvedValue({ success: true, transcript: '', stats: { total_words: 0, accuracy: 1 }, transcriptIncomplete: true } as never);
+        factory.queue.push(serviceA);
+        enterProduct('open_mic', BRIEF_A);
+        await c.startRecording(POLICY, []);
+        await c.stopRecording();
+        await settle();
+        const written = vi.mocked(completeSession).mock.calls.map((call) => (call[1] as { status?: string }).status);
+        expect(written).toEqual(['failed']);
+        const store = useSessionStore.getState();
+        expect(store.sessionSaved).toBe(false);
+        expect(store.finalizedTranscriptIncomplete, 'there is no text to call incomplete').toBe(false);
+        expect(store.sttStatus.type).toBe('warning');
+        expect(store.sttStatus.message).toBe("We ran out of time turning this recording into text, so it wasn't saved.");
+        expect(store.sttStatus.message).not.toMatch(/speech/i);
+    });
+
+    it('N1: once the trial has ended, the wall can retry the failed save of a row Start created, for that account and attempt only', async () => {
+        const c = newController() as PrivateController & { retryExpiredTrialInitialSave: (o: string, a: string) => Promise<boolean>; pendingFullSaveRetry: { subject: { subject_attempt_id: string }; sessionId: string; initialSave?: unknown; savedTake?: { ownerId: string } } | null };
+        c.state = 'READY';
+        factory.queue.push(recordingService('A'));
+        enterProduct('open_mic', BRIEF_A);
+        const login = await import('../loginSessionLog');
+        login.setCurrentLogin('user-1', 1_700_000_000_000);
+        onTestFinished(() => login.setCurrentLogin(null, null));
+        await c.startRecording(POLICY, []);
+        // What the page can see each time the store changes: an ended take must already have its retry, or the wall withdraws it.
+        const endedWithoutRetry: unknown[] = [];
+        const stopWatching = useSessionStore.subscribe((s) => { if (s.runtimeState === 'FAILED' && s.pendingResolutionKind !== 'full_save') endedWithoutRetry.push(s.pendingResolutionKind); });
+        vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
+        await expect(c.stopRecording()).rejects.toThrow('SESSION_COMPLETION_FAILED');
+        await settle();
+        stopWatching();
+        expect(endedWithoutRetry).toEqual([]);
+
+        const slot = c.pendingFullSaveRetry!;
+        expect(slot.initialSave, 'the row already exists').toBeUndefined();
+        const owner = slot.savedTake!.ownerId;
+        const attempt = slot.subject.subject_attempt_id;
+        const writes = vi.mocked(completeSession).mock.calls.length;
+        await expect(c.retryExpiredTrialInitialSave('someone-else', attempt)).resolves.toBe(false);
+        await expect(c.retryExpiredTrialInitialSave(owner, 'another-attempt')).resolves.toBe(false);
+        expect(vi.mocked(completeSession).mock.calls.length, 'refused before anything is sent').toBe(writes);
+
+        await expect(c.retryExpiredTrialInitialSave(owner, attempt)).resolves.toBe(true);
+        const last = vi.mocked(completeSession).mock.calls[vi.mocked(completeSession).mock.calls.length - 1];
+        expect(last?.[0]).toBe('session-A');
+        expect((last?.[1] as { finalTranscript?: string }).finalTranscript).toContain('Alpha take words');
+        expect(useSessionStore.getState().pendingResolutionKind).toBeNull();
+    });
+
+    it.each([
+        ['at Stop', true],
+        ['on a later Retry Save', false],
+    ])('N1: the server\'s trial-ended refusal of the completing save is recorded for that account and attempt (%s); an unexplained failure is not', async (_n, refusedAtStop) => {
+        __resetAccessRefusalForTests();
+        onTestFinished(() => __resetAccessRefusalForTests());
+        const c = newController() as PrivateController & { retryExpiredTrialInitialSave: (o: string, a: string) => Promise<boolean>; pendingFullSaveRetry: { subject: { subject_attempt_id: string }; savedTake?: { ownerId: string } } | null };
+        c.state = 'READY';
+        factory.queue.push(recordingService('A'));
+        enterProduct('open_mic', BRIEF_A);
+        const login = await import('../loginSessionLog');
+        login.setCurrentLogin('user-1', 1_700_000_000_000);
+        onTestFinished(() => login.setCurrentLogin(null, null));
+        await c.startRecording(POLICY, []);
+        // What the wall can see when the take ends: the refusal must already be on record, or it would offer a retry.
+        const seenAtEnd: boolean[] = [];
+        const stopWatching = useSessionStore.subscribe((s) => {
+            const slot = c.pendingFullSaveRetry;
+            if (s.runtimeState === 'FAILED' && slot?.savedTake) seenAtEnd.push(trialEndedSaveRefused(slot.savedTake.ownerId, slot.subject.subject_attempt_id));
+        });
+        vi.mocked(completeSession).mockResolvedValueOnce((refusedAtStop ? { success: false, trialExpired: true } : { success: false }) as never);
+        await expect(c.stopRecording()).rejects.toThrow('SESSION_COMPLETION_FAILED');
+        await settle();
+        stopWatching();
+        const slot = c.pendingFullSaveRetry!;
+        const owner = slot.savedTake!.ownerId;
+        const attempt = slot.subject.subject_attempt_id;
+        expect(seenAtEnd.length, 'the take ended with its retry slot').toBeGreaterThan(0);
+        expect(seenAtEnd.every(seen => seen === refusedAtStop)).toBe(true);
+        expect(trialEndedSaveRefused(owner, attempt)).toBe(refusedAtStop);
+        expect(trialEndedSaveRefused('someone-else', attempt)).toBe(false);
+        expect(trialEndedSaveRefused(owner, 'another-attempt')).toBe(false);
+        expect(useSessionStore.getState().pendingResolutionKind, 'the take stays locked either way').toBe('full_save');
+
+        // A Retry Save that gets the server's refusal records it too, so the wall stops offering the retry.
+        vi.mocked(completeSession).mockResolvedValueOnce({ success: false, trialExpired: true } as never);
+        await expect(c.retryExpiredTrialInitialSave(owner, attempt)).resolves.toBe(false);
+        expect(trialEndedSaveRefused(owner, attempt), 'the retry\'s refusal is recorded too').toBe(true);
+        expect(trialEndedSaveRefused(owner, 'another-attempt')).toBe(false);
+    });
+
+    it.each([
+        ['another account signs in', 'user-2'],
+        ['the account signs out', null],
+    ])('N1: a Retry Save refused after %s is recorded for the recording\'s own account, never for whoever is signed in by then', async (_n, successor) => {
+        __resetAccessRefusalForTests();
+        onTestFinished(() => __resetAccessRefusalForTests());
+        const c = newController() as PrivateController & { retryExpiredTrialInitialSave: (o: string, a: string) => Promise<boolean>; pendingFullSaveRetry: { subject: { subject_attempt_id: string }; savedTake?: { ownerId: string } } | null };
+        c.state = 'READY';
+        factory.queue.push(recordingService('A'));
+        enterProduct('open_mic', BRIEF_A);
+        const login = await import('../loginSessionLog');
+        login.setCurrentLogin('user-1', 1_700_000_000_000);
+        onTestFinished(() => login.setCurrentLogin(null, null));
+        await c.startRecording(POLICY, []);
+        vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
+        await expect(c.stopRecording()).rejects.toThrow('SESSION_COMPLETION_FAILED');
+        await settle();
+        const slot = c.pendingFullSaveRetry!;
+        const owner = slot.savedTake!.ownerId;
+        const attempt = slot.subject.subject_attempt_id;
+        expect(owner).toBe('user-1');
+
+        // The retry's completion is in flight when the account changes; the server then answers with its refusal.
+        let answer!: (value: unknown) => void;
+        vi.mocked(completeSession).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }) as never);
+        const retry = c.retryExpiredTrialInitialSave(owner, attempt);
+        await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+        login.setCurrentLogin(successor, successor ? 1_700_000_100_000 : null);
+        answer({ success: false, trialExpired: true });
+        await expect(retry).resolves.toBe(false);
+        expect(trialEndedSaveRefused('user-2', attempt), 'never attributed to a successor account').toBe(false);
+        expect(trialEndedSaveRefused(owner, attempt), 'recorded for the account that made the recording').toBe(true);
     });
 
     /**

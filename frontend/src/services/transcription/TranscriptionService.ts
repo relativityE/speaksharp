@@ -188,6 +188,31 @@ export interface TranscriptionServiceOptions {
  * termination leaves the service here: its teardown is unconfirmed, and the account lease must be kept.
  */
 const enginesNotConfirmedStopped = new Set<object>();
+
+/** Stops a microphone, then its tracks one by one if any is left on, and reads back whether every track ended. Never throws. */
+function stopMicAndConfirm(mic: MicStream): boolean {
+  let stopped = true;
+  try {
+    mic.stop();
+  } catch (error) {
+    stopped = false;
+    logger.warn({ error }, '[TranscriptionService] microphone stop failed; stopping its tracks');
+  }
+  let tracks: MediaStreamTrack[] = [];
+  try {
+    tracks = mic._mediaStream?.getTracks() ?? [];
+  } catch { /* unreadable: only the stop call can answer */ }
+  for (const track of tracks) {
+    if (track.readyState !== 'live') continue;
+    try {
+      track.stop();
+    } catch (error) {
+      logger.warn({ error }, '[TranscriptionService] microphone track stop failed');
+    }
+  }
+  return tracks.length > 0 ? tracks.every((track) => track.readyState !== 'live') : stopped;
+}
+
 export function hasEngineNotConfirmedStopped(): boolean {
     return enginesNotConfirmedStopped.size > 0;
 }
@@ -488,6 +513,7 @@ export default class TranscriptionService {
       const newStrategy = STTStrategyFactory.create(strategy.mode, this.strategyCallbacks, this.policy);
       this.strategy = newStrategy;
       this.terminationConfirmed = false; // Sam (#1668): a new engine generation — an earlier stop proof never vouches for it
+      this.engineProvenStopped = false;
       this.engineEpoch += 1;
       this.activeStrategyId = (newStrategy as unknown as { instanceId: string }).instanceId ?? Math.random().toString(36);
 
@@ -750,6 +776,7 @@ export default class TranscriptionService {
     // Sam (#1668): preparing an engine — a new instance OR the preserved one — is a new engine generation; an earlier
     // stop's proof never vouches for it until it is itself proven off.
     this.terminationConfirmed = false;
+    this.engineProvenStopped = false;
     this.engineEpoch += 1;
 
     // 🏗️ 4. Strategy Lifecycle: Instantiate or Preserve
@@ -1216,6 +1243,7 @@ export default class TranscriptionService {
       // #1476: from here the engine may be running — it counts as live until a proven stop (a start that throws too).
       enginesNotConfirmedStopped.add(this);
       this.terminationConfirmed = false; // a new run: an earlier proof never vouches for this engine
+      this.engineProvenStopped = false;
       this.engineEpoch += 1;
       this.strategy.setFocusDetection?.(this.focusDetectionForTake);
       await this.strategy.start(this.mic!, this.options.userWords ?? []);
@@ -1299,10 +1327,46 @@ export default class TranscriptionService {
     });
   }
 
+  /** This service's own microphones that were told to stop and still read as live. Kept so a later release can try again. */
+  private readonly unsettledMics = new Set<MicStream>();
+
+  /**
+   * Turns this take's microphone off. Each step stands alone, so a device that throws costs the take neither its transcript nor its
+   * teardown, and the other tracks still end. A microphone that isn't confirmed off is kept, tried again by the next release
+   * (teardown is one), and until then this service counts as not confirmed stopped. Only this service's own microphones.
+   */
+  private releaseMicrophone(): void {
+    this.detachMicFramePump();
+    const retrying = this.unsettledMics.size > 0;
+    if (this.mic) this.unsettledMics.add(this.mic);
+    this.mic = null;
+    for (const mic of this.unsettledMics) if (stopMicAndConfirm(mic)) this.unsettledMics.delete(mic);
+    if (this.unsettledMics.size === 0) {
+      // A retry that ends the last track publishes the proof the engine ALREADY earned; it never vouches for an engine by itself.
+      if (retrying && this.engineProvenStopped) this.confirmStopped();
+      return;
+    }
+    this.terminationConfirmed = false;
+    enginesNotConfirmedStopped.add(this);
+    logger.error({ sId: this.serviceId, live: this.unsettledMics.size }, '[TranscriptionService] the microphone is not confirmed off');
+  }
+
+  /** The engine is proven done. The service is confirmed stopped only if its microphone is off too. */
+  private confirmStopped(): void {
+    this.engineProvenStopped = true;
+    if (this.unsettledMics.size > 0) return;
+    enginesNotConfirmedStopped.delete(this);
+    this.terminationConfirmed = true;
+  }
+
   private detachMicFramePump(): void {
-    if (!this.micFrameDisposer) return;
-    this.micFrameDisposer();
+    const detach = this.micFrameDisposer;
     this.micFrameDisposer = null;
+    try {
+      detach?.();
+    } catch (error) {
+      logger.warn({ error, sId: this.serviceId }, '[TranscriptionService] detaching the microphone listener failed');
+    }
   }
 
   private async ensureMicReadyForStart(): Promise<boolean> {
@@ -1361,7 +1425,7 @@ export default class TranscriptionService {
   /**
    * Stop transcription and calculate stats.
    */
-  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; fillerPassTranscript?: string | null } | null> {
+  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; fillerPassTranscript?: string | null; transcriptIncomplete?: boolean } | null> {
     logger.debug('[TRACE] STOP_TRANSCRIPTION');
     logger.info({
       sId: this.serviceId,
@@ -1405,11 +1469,21 @@ export default class TranscriptionService {
     try {
       let transcript = '';
       let fillerPassTranscript: string | null = null; // #1818
+      let transcriptIncomplete = false;
+      // The engine takes its audio in the synchronous start of stop(), so the microphone goes off right after it: not after the
+      // final decode, which can take many seconds, fail or never end (PO 2026-12-24).
+      // `finally`: an engine whose stop() throws before returning a promise must not leave the microphone on.
+      let engineStopping: Promise<unknown> | undefined;
+      try {
+        engineStopping = this.strategy?.stop();
+      } finally {
+        this.releaseMicrophone();
+      }
       if (this.strategy) {
-        await this.strategy.stop();
-        this.detachMicFramePump();
+        await engineStopping;
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
         fillerPassTranscript = (this.strategy as { getFillerPassTranscript?: () => string | null }).getFillerPassTranscript?.() ?? null;
+        transcriptIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.() ?? false;
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
         transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
@@ -1445,10 +1519,9 @@ export default class TranscriptionService {
       }, '[DEBUG-STOP] TranscriptionService.stopTranscription returning result');
 
       this.fsm.transition({ type: 'STOP_COMPLETED' });
-      enginesNotConfirmedStopped.delete(this); // the engine stopped normally
       // Codex P2 r4315983017 (#1668): a normal stop is affirmative proof the engine is off — a later redundant terminate()
       // that rejects inside destroy() must not erase it.
-      this.terminationConfirmed = true;
+      this.confirmStopped();
       this.isModeLocked = false; // 🔓 Release lock
       const state = (useSessionStore as unknown as { getState: () => { setActiveEngine: (m: string | null) => void; setModelLoadingProgress: (p: number | null) => void } }).getState?.();
       if (state) {
@@ -1456,7 +1529,7 @@ export default class TranscriptionService {
         state.setModelLoadingProgress(null);
       }
 
-      return { success: true, transcript, stats, fillerPassTranscript };
+      return { success: true, transcript, stats, fillerPassTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}) };
     } catch (error: unknown) {
       logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] stopTranscription failed');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
@@ -1534,6 +1607,8 @@ export default class TranscriptionService {
    * and when a run starts its engine.
    */
   private terminationConfirmed = false;
+  /** This engine generation's own termination was proven, whether or not the microphone was off yet. Cleared with the generation. */
+  private engineProvenStopped = false;
   /**
    * Sam (#1668 advisory): a monotonic engine epoch, advanced whenever an engine is prepared or started on this service. A
    * delayed termination of an EARLIER engine may only publish its proof, or clear this service's live-engine entry, while
@@ -1555,7 +1630,8 @@ export default class TranscriptionService {
       if (this.fsm.is('TERMINATED')) {
         // Already terminal — ensure lock is released if it somehow wasn't
         this.lock.release();
-        if (!this.strategy) this.terminationConfirmed = true; // nothing left to terminate
+        this.releaseMicrophone(); // a microphone not yet confirmed off is tried again here too
+        if (!this.strategy) this.confirmStopped(); // nothing left to terminate
         return;
       }
 
@@ -1563,27 +1639,21 @@ export default class TranscriptionService {
       this.fsm.transition({ type: 'TERMINATE_REQUESTED' }); // → CLEANING_UP (or TERMINATED for IDLE/FAILED)
       this.stopWatchdog();
 
-      if (this.mic) {
-        this.detachMicFramePump();
-        this.mic.stop();
-        this.mic = null;
-      }
+      this.releaseMicrophone();
 
       if (this.strategy) {
         try {
           logger.debug('[TranscriptionService] Calling strategy.terminate()');
           await this.strategy.terminate(); // ← awaited; this is the only async gate
           logger.debug('[TranscriptionService] strategy.terminate() completed');
-          enginesNotConfirmedStopped.delete(this); // termination RESOLVED: the engine is proven done
-          this.terminationConfirmed = true;
+          this.confirmStopped(); // termination RESOLVED: the engine is proven done
         } catch (error: unknown) {
           logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] Strategy termination failed');
         }
         this.strategy = null;
         this.activeStrategyId = null;
       } else {
-        enginesNotConfirmedStopped.delete(this); // no engine to terminate; the microphone is stopped above
-        this.terminationConfirmed = true;
+        this.confirmStopped(); // no engine to terminate; the microphone is stopped above
       }
 
       this.runId = null;
@@ -1788,7 +1858,7 @@ export default class TranscriptionService {
       this.strategy = null;
       this.activeStrategyId = null;
     }
-    this.mic = null;
+    this.releaseMicrophone();
 
     // Reset FSM
     if (targetState === 'IDLE') {
@@ -1863,15 +1933,14 @@ export default class TranscriptionService {
           // Only for THIS engine: if a successor was prepared or started since, its live entry and its (absent) proof are
           // its own — an earlier engine's late termination neither clears the entry nor vouches for it.
           if (this.engineEpoch !== terminatedEpoch) return;
-          enginesNotConfirmedStopped.delete(this);
-          this.terminationConfirmed = true;
+          this.confirmStopped();
         },
         (e) => logger.warn({ e }, '[TranscriptionService] Strategy terminate failed during reset'),
       );
       this.strategy = null;
       this.activeStrategyId = null;
     }
-    this.mic = null;
+    this.releaseMicrophone();
 
     const state = (useSessionStore as unknown as {
       getState: () => {

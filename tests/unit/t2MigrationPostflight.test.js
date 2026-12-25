@@ -828,6 +828,9 @@ console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);});\n`);
     const scalar = async query => Object.values((await db.query(query)).rows[0])[0];
     try {
       await db.exec('CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY)');
+      // Two reads of an unchanged database must be the same text, whatever plan PostgreSQL picks: the replay compares them.
+      const names = Object.keys(await catalog());
+      expect(names).toEqual([...names].sort());
       for (const version of T2_VERSIONS) {
         expect(assertT2Catalog(await catalog(), t2ExpectedCatalog('before', version)).passed).toBe(true);
         expect(await scalar(t2LedgerQuery('before', version))).toBe('true');

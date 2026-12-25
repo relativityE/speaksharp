@@ -140,6 +140,8 @@ export interface SessionOverhaulViewProps {
     /** #1306 Option A: FINAL metric snapshot for the terminal review (the transcript/chunks are purged there,
      *  and the live fillerData is zeroed by the useFillerWords sync — so the review reads these instead). */
     finalizedWordCount?: number | null;
+    /** The finished take's final decode ran out of time (see the store). */
+    transcriptIncomplete?: boolean;
     finalizedFillerData?: FillerCounts | null;
     showAnalyticsPrompt: boolean;
     metricsFillerCount: number;
@@ -263,6 +265,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     reviewStillSettling = false,
     onRetryReviewTranscript = null,
     finalizedWordCount,
+    transcriptIncomplete = false,
     finalizedFillerData,
     showAnalyticsPrompt,
     metricsFillerCount,
@@ -1334,6 +1337,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                 finalizeEstimateSeconds={finalizeEstimateSeconds}
                 // #1046 Focus Points: highlights mean coverage here, not fillers — the footer says so, and
                 // the filler breakdown is deferred to the delivery strip below (spec §4/§5).
+                transcriptIncomplete={inAfter && transcriptIncomplete}
                 slotBNotice={inAfter && effectiveReview.kind !== 'available'
                     ? localReviewText
                         ? <div data-testid="local-review-transcript" data-sentry-block className="space-y-2">

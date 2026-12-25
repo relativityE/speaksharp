@@ -34,7 +34,7 @@ vi.mock('@/services/progress/openAttempt', () => ({
 vi.mock('@/lib/logger', () => ({ default: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() } }));
 import { ProgressPanel } from '../ProgressPanel';
 import { AfterTakeImprovement } from '../AfterTakeImprovement';
-import { sessionImprovementPercentLabel, sessionImprovementReason } from '@/services/progress/sessionImprovementCopy';
+import { sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel } from '@/services/progress/sessionImprovementCopy';
 
 type SessionImprovementResult = NonNullable<Parameters<typeof sessionImprovementReason>[0]>;
 
@@ -69,16 +69,16 @@ beforeEach(() => {
 });
 
 describe('Session improvement on the normal saved review', () => {
-    it('shows the signed change without requiring a linked repeat or next action', async () => {
+    it('shows the score and its points without requiring a linked repeat or next action', async () => {
         loadSessionProgress.mockResolvedValue({ status: 'insufficient', sessionId: 's1' });
         const measures = { filler: 80, pace: 80, pause: 80 };
-        loadSessionImprovement.mockResolvedValue({ status: 'comparison', before: 80, after: 84, percent: 5, reference: measures, current: measures });
+        loadSessionImprovement.mockResolvedValue({ status: 'comparison', score: 50, average: 48, points: 2, earlierTakes: 2, skipped: 0, firstSession: false, reference: measures, current: measures });
         renderPanel(true);
-        expect(await screen.findByText('+5.0%')).toBeInTheDocument();
+        expect(await screen.findByTestId('session-improvement-value')).toHaveTextContent('50 / 100');
         expect(loadSessionImprovement).toHaveBeenCalledWith('s1', 'user-1');
-        // 2026-12-23: rolling windows, not newest-vs-previous take.
-        expect(screen.getByTestId('session-improvement')).toHaveTextContent('Recent comparable sessions vs the preceding rolling window');
-        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('previous comparable take');
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('50 / 100 · +2 pts vs. your recent average (48)');
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('Your recent average uses your 2 earlier matching sessions.');
+        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('%');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('Detected fillers');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('Pace');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('Pauses');
@@ -90,16 +90,18 @@ describe('Session improvement on the normal saved review', () => {
     it('writes a drop with the same sign as the after-recording screen', async () => {
         const measures = { filler: 80, pace: 80, pause: 80 };
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
-        const drop = { status: 'comparison', before: 80, after: 78.8, percent: -1.5, reference: measures, current: measures } as unknown as SessionImprovementResult;
+        const drop = { status: 'comparison', score: 65, average: 80, points: -15, earlierTakes: 1, skipped: 0, firstSession: true, reference: measures, current: measures } as unknown as SessionImprovementResult;
         loadSessionImprovement.mockResolvedValue(drop);
         renderPanel(true);
-        expect(await screen.findByTestId('session-improvement-value')).toHaveTextContent('\u22121.5%');
-        expect(screen.getByTestId('session-improvement-value').textContent).toBe(sessionImprovementPercentLabel(drop));
+        expect(await screen.findByTestId('session-improvement-value')).toHaveTextContent('65 / 100');
+        expect(screen.getByTestId('session-improvement-value').textContent).toBe(sessionImprovementScoreLabel(drop));
+        expect(screen.getByTestId('session-improvement-change').textContent).toBe('\u221215 pts vs. your first session (80)');
+        expect(screen.getByTestId('session-improvement-change').textContent).toBe(sessionImprovementChangeLabel(drop));
     });
 
     it.each([
-        { status: 'baseline' }, { status: 'unavailable' }, { status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }] },
-    ])('gives the same reason as the after-recording screen when there is no percent: $status', async (improvement) => {
+        { status: 'unavailable' }, { status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }] },
+    ])('gives the same reason as the after-recording screen when there is no score: $status', async (improvement) => {
         const result = improvement as unknown as SessionImprovementResult;
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
         loadSessionImprovement.mockResolvedValue(result);
@@ -113,11 +115,11 @@ describe('Session improvement on the normal saved review', () => {
         expect(screen.getByTestId('after-take-improvement-value')).toHaveTextContent('—');
     }, 20_000);
 
-    it('shows only separately measured trends when the three-signal comparison is unavailable', async () => {
+    it('shows only separately measured trends when the session has no overall score', async () => {
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'previous' });
         loadSessionImprovement.mockResolvedValue({ status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }, { metric: 'pause', before: 50, after: 60 }] });
         renderPanel(true);
-        expect(await screen.findByText('Not every signal was measured in these takes, so there is no overall comparison.')).toBeInTheDocument();
+        expect(await screen.findByText('Not every signal was measured in this session, so it has no overall score.')).toBeInTheDocument();
         const panel = screen.getByTestId('session-improvement');
         expect(panel).toHaveTextContent('Pace: 60.0 → 70.0');
         expect(panel).toHaveTextContent('Pauses: 50.0 → 60.0');
@@ -144,21 +146,22 @@ describe('Session improvement on the normal saved review', () => {
         expect(screen.getByTestId('progress-attempt-scope')).toHaveTextContent('not whether the coaching tip was followed');
     });
 
-    it('shows a baseline without a fabricated percentage', async () => {
+    it('shows a first session as a score that sets the baseline, with no points', async () => {
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'baseline' });
-        loadSessionImprovement.mockResolvedValue({ status: 'baseline' });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline', score: 40, firstSession: true });
         renderPanel(true);
-        expect(await screen.findByText('Baseline established. Record another comparable take to see a change.')).toBeInTheDocument();
-        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('%');
+        expect(await screen.findByTestId('session-improvement-value')).toHaveTextContent('40 / 100');
+        expect(screen.getByTestId('session-improvement')).toHaveTextContent('40 / 100 · First session sets your baseline');
+        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent(/%|pts/);
     });
 
     it('does not call a new recording setup the first baseline', async () => {
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'restarted' });
-        loadSessionImprovement.mockResolvedValue({ status: 'baseline' });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline', score: 40, firstSession: true });
         renderPanel(true);
         const panel = screen.getByTestId('session-improvement');
         await waitFor(() => expect(panel).toHaveTextContent('Comparison restarted for this recording setup.'));
-        expect(panel).not.toHaveTextContent('Baseline established');
+        expect(panel).not.toHaveTextContent('First session sets your baseline');
     });
 });
 

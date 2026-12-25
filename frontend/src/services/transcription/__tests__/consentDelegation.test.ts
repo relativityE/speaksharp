@@ -98,7 +98,7 @@ describe('the caller signals finality, because the engine cannot infer it', () =
         const at = whisper.indexOf('private async commitWholeUtteranceTranscript(');
         const commit = whisper.slice(at, whisper.indexOf('const decodeMs', at) + 40);
         expect(commit, 'the primary commit must send final: true')
-            .toMatch(/privateSTT\.transcribe\(audio,\s*\{\s*final:\s*true,\s*spokenFillers:\s*true\s*\}\)/);
+            .toMatch(/privateSTT\.transcribe\(audio,\s*\{\s*final:\s*true,\s*spokenFillers:\s*true,\s*budgetMs\s*\}\)/);
     });
 
     it('CASUALTY: processAudio passes its `force` through as `final`', () => {

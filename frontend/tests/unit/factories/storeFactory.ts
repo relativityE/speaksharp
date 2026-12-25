@@ -56,6 +56,7 @@ const initialState: SessionState = {
     finalizedWordCount: null,
     finalizedFillerData: null,
     finalizedFillerCount: null,
+    finalizedTranscriptIncomplete: false,
     isBooting: false,
     engineSelectionLocked: false,
     pendingResolutionKind: null,
@@ -206,6 +207,11 @@ export function createTestSessionStore(
         setFinalizedFillerCount: vi.fn((finalizedFillerCount) =>
             set({
                 finalizedFillerCount,
+            })),
+
+        setFinalizedTranscriptIncomplete: vi.fn((finalizedTranscriptIncomplete) =>
+            set({
+                finalizedTranscriptIncomplete,
             })),
 
         resetSession: vi.fn(() =>

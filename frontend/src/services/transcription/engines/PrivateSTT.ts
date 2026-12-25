@@ -31,7 +31,7 @@
  * @see docs/ARCHITECTURE.md - "Dual-Engine Private STT"
  */
 
-import { TranscriptionModeOptions, Result, ITranscriptionEngine } from '@/services/transcription/modes/types';
+import { FinalDecodeTimeoutError, TranscriptionModeOptions, Result, ITranscriptionEngine } from '@/services/transcription/modes/types';
 import { IPrivateSTTEngine, EngineType } from '@/contracts/IPrivateSTTEngine';
 import type { LiveResultKind, PrivateRuntimeEvidence } from '@/contracts/IPrivateSTTEngine';
 import { STTEngine, InitCancelledError, isInitCancelledError, validateEngine, assertEngineCanDecode } from '@/contracts/STTEngine';
@@ -968,7 +968,7 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
     /**
      * Interface requirement: Transcribe audio data
      */
-    public async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>> {
+    public async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean; budgetMs?: number }): Promise<Result<string, Error>> {
         if (!this.engine) {
             return { isOk: false, error: new Error('PrivateSTT not initialized.') };
         }
@@ -983,8 +983,15 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         // Keeping them fused would have been worse than either: the flag is only ever false today, so
         // the hang protection would have been switched off along with the substitution.
         const isV4 = this._engineType === 'transformers-js-v4';
-        const result = isV4
-            ? await this.transcribeBounded(this.engine, audio, V4_AUTO_DECODE_TIMEOUT_MS)
+        const engine = this.engine;
+        // CR-2: the final decode also ends with the take's own time, on every engine. The default one keeps that limit itself
+        // because it has to end its worker with it.
+        const finalBudgetMs = options?.final && options.budgetMs !== undefined && this._engineType !== 'transformers-js'
+            ? Math.max(0, options.budgetMs) : Infinity;
+        const limitMs = Math.min(isV4 ? V4_AUTO_DECODE_TIMEOUT_MS : Infinity, finalBudgetMs);
+        const result = Number.isFinite(limitMs)
+            ? await this.transcribeBounded(() => (isV4 ? engine.transcribe(audio) : engine.transcribe(audio, options)), limitMs,
+                options?.final ? new FinalDecodeTimeoutError(limitMs) : new Error(`v4 decode exceeded ${limitMs}ms`))
             : await this.engine.transcribe(audio, options);
 
         if (!result.isOk && isV4) {
@@ -997,15 +1004,15 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
         return result;
     }
 
-    /** Race a v4 decode against a timeout so a HUNG WASM decode becomes a reported failure instead of
-     *  an unbounded wait. The timeout never throws; it resolves to a failure Result. */
-    private async transcribeBounded(engine: IPrivateSTTEngine, audio: Float32Array, ms: number): Promise<Result<string, Error>> {
+    /** Race a decode against a timeout so a HUNG one becomes a reported failure instead of an unbounded
+     *  wait. The timeout never throws; it resolves to a failure Result. */
+    private async transcribeBounded(decode: () => Promise<Result<string, Error>>, ms: number, error: Error): Promise<Result<string, Error>> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<Result<string, Error>>((resolve) => {
-            timer = setTimeout(() => resolve({ isOk: false, error: new Error(`v4 decode exceeded ${ms}ms`) }), ms);
+            timer = setTimeout(() => resolve({ isOk: false, error }), ms);
         });
         try {
-            return await Promise.race([engine.transcribe(audio), timeout]);
+            return await Promise.race([decode(), timeout]);
         } finally {
             if (timer) clearTimeout(timer);
         }

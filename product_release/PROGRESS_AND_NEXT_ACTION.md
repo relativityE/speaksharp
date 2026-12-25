@@ -49,7 +49,7 @@ This document owns **the personal progress loop and the one next action**. It ro
 
 Progress is a **personal, session-over-session comparison**: this eligible session against the user's **previous comparable session** and against their **baseline**, with the observable evidence behind the movement, and **one measurable next action**.
 
-**The number is background; the review is the product.** The progress % is quiet supporting context — we never ask the user to stare at or optimise a number. What carries the value is exactly one concise **What went well** suggestion and exactly one concise **What to improve** suggestion, grounded in the authoritative final transcript and valid session metrics (§7). The improvement may then become the separately identified next practice action. **Success is the user adjusting their next session based on that guidance** — not the number moving. Surfaces must present the percentage as secondary and the review as primary.
+**The number is background; the review is the product.** The progress number is quiet supporting context — we never ask the user to stare at or optimise a number. What carries the value is exactly one concise **What went well** suggestion and exactly one concise **What to improve** suggestion, grounded in the authoritative final transcript and valid session metrics (§7). The improvement may then become the separately identified next practice action. **Success is the user adjusting their next session based on that guidance** — not the number moving. Surfaces must present the percentage as secondary and the review as primary.
 
 **Prohibited, without exception:**
 
@@ -146,35 +146,36 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ---
 
-## 5b. Session improvement: rolling three-signal delivery assessment
+## 5b. Session improvement: a score out of 100, in points
 
-In the Practice Loop’s saved review, show one signed percentage change labeled **Session improvement** against the user's previous comparable saved session, alongside the evidence and the one measurable next action. The first eligible session establishes their personal baseline and shows no change. Keep the baseline available for longer-term context; don’t substitute it for the previous comparable session in the headline.
+Product Owner decision, 24 December 2026: Session improvement is shown in **points, not as a percentage**. Each session with full evidence gets a score out of 100, and the headline is that score plus the points it sits above or below the average of the user's earlier matching sessions. This replaces the relative-change percentage and its two overlapping windows.
 
-- Use the app’s measured detected filler rate, WPM and pause rhythm. Transcript error markers support diagnostics only; no clarity grade or microphone diagnostic is weighted in this assessment. Use measured evidence, not an AI-generated grade. Call the combined measure a **delivery assessment** in user-facing copy. Keep the assessment breakdown inspectable and don’t double-count evidence shared by the transcript assessment and a delivery metric.
-- Smooth each analytic measure with a rolling average of that user’s comparable sessions before combining the measures. Compare the current smoothed rollup with the prior comparable session’s smoothed rollup, using the same scoring rules and set of valid inputs. Do not use future sessions in either comparison.
-- The headline is relative change: `100 × (current rollup − prior rollup) / prior rollup`. For example, a rollup moving from 80 to 84 is **5% higher**, not a five-point claim about overall speaking ability. Show increases and decreases. If there is no valid comparison, or the prior rollup is zero, say so rather than showing 0% or implying improvement.
-- The delivery assessment uses three equally weighted 0–100 measures and a trailing window of up to four eligible takes, including the take being assessed. The previous assessment ends at the previous comparable take. The first eligible take has one sample and no percentage; initial windows grow until they contain four. Both windows must have all three measurements for every included take. Keep the existing 30-second, 75-word and verified-attribution rules; require a measured pause snapshot. Follow the stored predecessor chain within the same owner, practice product, engine/model and evaluation formula. Missing, duplicate, misordered or mismatched evidence produces no percentage. Read only aggregate evidence, never the transcript text. When the persisted comparable chain is valid but one of the three measurements is unavailable, show only independently measured pace and/or pause trends for the identical windows. No partial composite, percentage, fabricated zero, or gap-filling across takes. Without a valid comparable chain, report that there is not enough evidence.
-- Filler uses detected fillers per minute (zero quality at 10/min); pace uses the 130–150 WPM target with a 60 WPM falloff; pause rhythm uses measured silence (5–20% band with a 20-point falloff). Use the existing range constants. Transcript error markers do not contribute to the score. This is a delivery assessment, not a content or language grade. The relative change is rounded only for display.
-- The existing clear-delivery and linked-repeat comparisons are supporting evidence, not the headline rollup.
+| Session | Score | What the user sees |
+|---|---|---|
+| 1st | 40 | **40 / 100 · First session sets your baseline** |
+| 2nd | 55 | **55 / 100 · +15 pts vs. your first session (40)** |
+| 3rd | 50 | **50 / 100 · +2 pts vs. your recent average (48)** |
+| 4th | 62 | **62 / 100 · +14 pts vs. your recent average (48)** |
 
----
+- **Score:** three equally weighted 0–100 measures of this session only. Filler uses detected fillers per minute (zero quality at 10/min); pace uses the 130–150 WPM target with a 60 WPM falloff; pause rhythm uses measured silence (5–20% band with a 20-point falloff). Use the existing range constants. Transcript error markers support diagnostics only; no clarity grade, microphone diagnostic or AI-generated grade is weighted. It is a delivery assessment, not a content or language grade.
+- **Average:** the mean of the scores of up to four earlier matching sessions. This session is never part of its own average, and future sessions are never used.
+- **Points:** the score and the average are rounded to whole numbers first, and the points are exactly their difference, so the numbers on screen always add up. Show drops as well as gains.
+- **Matching sessions:** the same owner, practice product, engine, engine version, model and evaluation formula, following the stored predecessor chain. Keep the existing 30-second, 75-word and verified-attribution rules, and require a measured pause snapshot.
+- **Left out of the average:** an earlier session among those four that was not fully measured, or whose fillers were counted in a different way from this one. It is skipped, never estimated, and the breakdown says how many were left out. When none are left, this session is the new baseline (**This session sets your new baseline**), which is never called the first.
+- **No score:** when this session itself is missing a measure, show no score, average or points. Show only its own pace and/or pauses beside the earlier averages of the same measure. No partial composite, fabricated zero, or gap-filling.
+- **Broken evidence:** a missing, duplicate, misordered or mismatched link in the stored chain produces no result at all. A failed read says it couldn’t load; it is never described as too little evidence.
+- Read only aggregate evidence, never the transcript text. Nothing about how a session is stored changes.
+- The existing clear-delivery and linked-repeat comparisons are supporting evidence, not this headline.
 
-Use the saved review’s general Progress panel. Do not require an explicit Practice Again link: an ordinary comparable saved take must also show its improvement when reopened. Leave the linked-repeat detail and the single next action separate.
+Show it on the after-recording screen, the saved review’s general Progress panel, the Progress stat card and the goals card, all from the one calculation and the one copy module. Do not require an explicit Practice Again link. Leave the linked-repeat detail and the single next action separate.
 
 Implementation checks:
-- Convert each take’s raw pace and pause values to their delivery measures before smoothing. For example, 110 and 170 WPM must not average into an apparently ideal 140 WPM; both takes were outside the target range.
-- Combine the smoothed measures before calculating the relative change. In an equal-weight example, measures changing from 20 and 80 to 40 and 80 produce a combined assessment of 50 → 60, or **+20%**. Averaging the measures’ individual percentage changes would incorrectly give +50%.
-- Label the headline as a comparison of recent smoothed assessments, not a claim that the latest take alone was better. Keep the latest take’s own measurements available separately.
+- Convert each take’s raw pace and pause values to their delivery measures before averaging. For example, 110 and 170 WPM must not average into an apparently ideal 140 WPM; both takes were outside the target range.
+- Keep the breakdown inspectable: each measure’s earlier average beside this session’s value.
 
-### FAQ copy for the release that ships Session improvement
+### FAQ copy
 
-**What is Session improvement, and how is it calculated?**
-
-Session improvement shows how your delivery changed since your last comparable saved practice session. SpeakSharp uses its analysis of your final transcript and delivery: detected fillers per minute, how closely your pace matches the target range, and your pause rhythm. It averages each measure across up to four comparable takes so one unusual recording doesn’t swing the result. Then it combines the smoothed measures and compares that delivery assessment with the previous one. For example, going from 80 to 84 is a **4-point gain**, or **5% higher** because 4 ÷ 80 = 5%.
-
-Your first comparable take sets your starting point, so it shows no percentage change. If a three-signal comparison is unavailable, valid pace and pause trends may appear separately; without comparable evidence, we won’t show a number. This is a comparison with your own practice, not a grade or a ranking.
-
-Publish this entry in the product FAQ only when the rollup ships. Reconcile the existing progress and first-session answers so they distinguish clear delivery from the rollup and don’t promise a second-take percentage before enough evidence exists.
+The in-app FAQ (`frontend/src/content/faqSections.ts`) is the one source for the user-facing explanation, and its contract test checks its examples against the real calculation. Do not keep a second copy here.
 
 ---
 

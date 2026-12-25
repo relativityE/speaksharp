@@ -19,11 +19,13 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
-  // #2079: the exact catalog pre/postflight and candidate executed in the disposable T2 chain.
+  // #2079, then one coaching generation per take: each exact catalog pre/postflight and candidate executed in the disposable T2 chain.
   Object.freeze({consumer:'tests/unit/t2MigrationPostflightNeverBilledRelease.test.js',
     files:Object.freeze(['scripts/trial-retry-save-db-preflight.sql',
       'backend/supabase/migrations/20261224154000_trial_retry_save_same_admission_2079.sql',
-      'scripts/trial-retry-save-db-postflight.sql'])}),
+      'scripts/trial-retry-save-db-postflight.sql',
+      'scripts/one-coaching-generation-db-preflight.sql','backend/supabase/migrations/20261224230000_one_coaching_generation_per_take.sql',
+      'scripts/one-coaching-generation-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',
@@ -288,11 +290,13 @@ export function nativeDependencyPin(root,file) {
   return {profile:profile.id,configSha256:profile.configSha256,lockSha256:profile.lockSha256,
     imports:closure.external,reads:profile.sqlReads.map(entry=>({file:entry,sha256:digest(entry)}))};
 }
+// Reviewed native PostgreSQL proofs whose names predate the .test.mjs rule. Exact files only: any other name stays UNCOVERED.
+const NATIVE_REALPG_SCRIPTS=Object.freeze(['tests/db/account-coaching-local-fence.realpg.mjs','tests/db/account-coaching-admission-realpg.mjs']);
 export function nativeTestRoute(file,root) {
   const helper=nativeHelper(file);
   if(helper)return {runner:'node-test-helper',consumer:helper.consumer,claim:helper.claim};
   if(sqlContract(file))return {runner:'vitest-sql',consumer:sqlContract(file).consumer,claim:'actual SQL consumed in PGlite fixture; native database NOT RUN'};
-  if(file==='tests/db/account-coaching-local-fence.realpg.mjs'&&fs.existsSync(path.join(root,file))
+  if(NATIVE_REALPG_SCRIPTS.includes(file)&&fs.existsSync(path.join(root,file))
     &&/\bfrom\s+['"]node:test['"]/.test(fs.readFileSync(regular(root,file),'utf8')))return {runner:'node-test',consumer:file};
   if(/^backend\/supabase\/functions\/.*(?:\.test|_test)\.ts$/.test(file))return {runner:'deno',consumer:file};
   if(isBillingDenoTest(file))return {runner:'deno',consumer:file};
@@ -902,7 +906,13 @@ const coachingCountedFillerProfiles=coachingSelectionRecoveryProfiles.map(item=>
     'backend/supabase/functions/get-ai-suggestions/index.ts':'3e94edf0a1219b7991adf9e10d3e23606c9c8bc0a0f855d595082a9cc580d1f9',
     [coachingTest]:'ed68eacf770ac8c0d961c71145ef5176fb4b2edd4b002c33ad78443686d12e4c',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles];
+// PO 2026-12-24: a failed access read is repeated once before a paid answer is saved. Only the handler and its test change;
+// retain every historical profile, the selected model, closure and synthetic-only permissions.
+const coachingRepeatedAccessReadProfiles=coachingCountedFillerProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'2ab0fdf32960999fa793081e11e62358c709d1209a7099278cddaf89e3ca6cf9',
+    [coachingTest]:'6b123bb01df6df40a98ff5219e49a12f53bb4a0d2f57a45034962bb9d6f8dffd',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
