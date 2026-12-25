@@ -80,7 +80,8 @@ test('explicit sandbox product failure with verified teardown does not abort lat
 
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const { wiringManifest } = require('../schedule-ordinary-bridge.cjs');
-const { withSettlement } = require('./settled-files.cjs');
+const { withSettlement, requiredRows } = require('./settled-files.cjs');
+const { UNFINALIZED_SUITES } = require('../artifact-files.cjs');
 function ordinaryFiles(dispatchId) {
     const readbacks = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial']);
         const d = DISPATCHES.find(item => item.id === dispatchId);
@@ -88,8 +89,9 @@ function ordinaryFiles(dispatchId) {
         for (const suite of Object.keys(d.suites)) {
             const rows = [{ step:'run-owned cleanup',verdict:'PASS',detail:'synthetic cleanup' },
                 { step:'product step',verdict: dispatchId==='J5.b'?'FAIL':'PASS',detail:'synthetic product observation' }];
-            if (suite === 'open-mic-first-session') rows.push({ step:'short-stop-no-save',verdict:'PASS',detail:'synthetic Stop',
-                evidence:{leg:'J1.c',stopPressedWhileRecording:true} });
+            // G10: J1.c and J1.d get no settlement, so their own receipts carry their whole required-row contract.
+            if (UNFINALIZED_SUITES.includes(suite)) rows.splice(1, 1, ...requiredRows(suite, ['run-owned cleanup']).map(r => r.step === 'short-stop-no-save'
+                ? { ...r, evidence:{leg:'J1.c',stopPressedWhileRecording:true} } : r));
             if (d.parentRunner) {
                 rows.push(...['J8.a', 'J8.b', 'J8.c'].map(leg => ({ step:`${leg}: observed`,verdict:'PASS',detail:'synthetic' })));
                 files.set('j8-runner.result.log', `J8_RUNNER_RESULT ${JSON.stringify({ exitCode:0,
@@ -120,7 +122,10 @@ test('same carrier goes through existing ordinary receipt scorer and each actual
     assert.equal(all['J9.a'].outcome,'PASS');
     assert.equal(all['J8.c'].assertions[0].outcome,'PASS');
     assert.deepEqual(all['J1.a'].assertions,[]);
-    assert.equal(all['J1.c'].assertions[0].id,'short-stop-no-save');
+    // G10: J1.c scored from its own receipt, which holds its own short Stop as one of its rows.
+    assert.ok(all['J1.c'].assertions.some(a=>a.id==='short-stop-no-save' && a.outcome==='PASS'));
+    assert.equal(all['J1.c'].outcome,'PASS');
+    assert.equal(all['J1.d'].outcome,'PASS');
 });
 test('wiring manifest is nine rows, tracks all 23 required plus one explicit exclusion and identifies each missing port', () => {
     const manifest = wiringManifest();
@@ -191,7 +196,7 @@ test('parent carrier exercises existing GitHub transport and exact-attempt child
     assert.equal(r.journeys[4].subtests[2].outcome,'PASS');
     assert.equal(r.journeys[8].subtests[0].outcome,'PASS');
     assert.deepEqual([...f.dispatched.values()],DISPATCHES.map(d=>d.id));
-    assert.equal(f.requests.filter(a=>a[0]==='run'&&a[1]==='download').length,13);
+    assert.equal(f.requests.filter(a=>a[0]==='run'&&a[1]==='download').length,15); // G10: J1.c and J1.d are their own dispatches
 });
 test('denied or cross-occurrence authorization sends no calls; stale release sends no mutation', async t => {
     const f = transportFixture(t,{stale:true});
@@ -264,7 +269,7 @@ test('one exact approved parent fixture runs all 23 leg bindings and reports an 
     assert.equal(r.journeys[4].subtests[2].outcome,'PASS');
     assert.equal(r.journeys[8].subtests[0].outcome,'PASS');
     assert.deepEqual(calls.slice(0,5),['occurrence','release','review','bind','release']);
-    assert.equal(f.requests.filter(a=>a[0]==='workflow'&&a[1]==='run').length,13);
+    assert.equal(f.requests.filter(a=>a[0]==='workflow'&&a[1]==='run').length,15); // G10: J1.c and J1.d are their own dispatches
 });
 test('wrong parent, unprotected ref, stale served, wrong reviewed scope or missing adapter denies without touch', async t => {
     const f = transportFixture(t);
@@ -374,7 +379,7 @@ test('ordinary scheduled parent tests pinned trusted serving SHA through J9 whil
     assert.equal(r.completed,23);
     assert.equal(r.journeys[4].subtests[1].outcome,'FAIL');
     assert.equal(r.journeys[8].subtests[0].outcome,'PASS');
-    assert.equal(f.dispatched.size,13);
+    assert.equal(f.dispatched.size,15); // G10: J1.c and J1.d are their own dispatches
 });
 
 test('older deployed SHA never qualifies evidence from a different child orchestration SHA', async t => {

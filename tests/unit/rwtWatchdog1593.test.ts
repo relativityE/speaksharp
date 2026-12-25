@@ -265,7 +265,9 @@ describe('every RWT journey is armed, and every run-owned cleanup survives a tim
             const src = read(`tests/live/${f}`);
             // A wrapper spec resolves to the extracted journey it runs; every spec's journey must arm the watchdog (no exemption).
             const journey = src.includes('focusPointsJourney(') ? read('tests/live/helpers/rwtFocusPointsJourney.ts')
-                : src.includes("from './helpers/rwtAdverseJourney'") ? read('tests/live/helpers/rwtAdverseJourney.ts') : src;
+                : src.includes("from './helpers/rwtAdverseJourney'") ? read('tests/live/helpers/rwtAdverseJourney.ts')
+                // G10: J1.c and J1.d on their own run-owned accounts run the journeys in rwtJ1OwnAccount.ts.
+                : src.includes("from './helpers/rwtJ1OwnAccount'") ? read('tests/live/helpers/rwtJ1OwnAccount.ts') : src;
             expect(journey, `${f}: the journey arms the watchdog`).toMatch(/armWatchdog\(/);
             expect(journey, `${f}: the finalization is registered once`).toMatch(/finalizer\.once\(async \(\) => \{/);
             expect(journey, `${f}: the body's finally runs that same finalization`).toMatch(/\} finally \{\s*await finish\(\);/);

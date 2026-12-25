@@ -59,9 +59,10 @@ describe('nightly plan structure (#1864 design)', () => {
         expect(DESIGN_RUN_COACHING_CAP).toBe(32);
         expect(Object.fromEntries(ALL_LEGS.filter((l) => l.coachingProbes > 0).map((l) => [l.id, l.coachingProbes]))).toEqual({ 'J1.e': 1 });
     });
-    it('keeps the design dependencies: J1.b-d need J1.a, J1.f needs J1.e, J8.c needs J8.b, J1.e needs nothing', () => {
+    it('keeps the design dependencies: J1.b needs J1.a, J1.f needs J1.e, J8.c needs J8.b; J1.c, J1.d and J1.e need nothing', () => {
+        // G10 (Dec 25): J1.c and J1.d run on their own run-owned accounts and takes, so they no longer need J1.a.
         const needs = Object.fromEntries(ALL_LEGS.filter((l) => l.needs.length > 0).map((l) => [l.id, l.needs]));
-        expect(needs).toEqual({ 'J1.b': ['J1.a'], 'J1.c': ['J1.a'], 'J1.d': ['J1.a'], 'J1.f': ['J1.e'], 'J8.c': ['J8.b'] });
+        expect(needs).toEqual({ 'J1.b': ['J1.a'], 'J1.f': ['J1.e'], 'J8.c': ['J8.b'] });
     });
     it('only depends on legs of the same journey that come earlier', () => {
         for (const l of ALL_LEGS)
@@ -125,13 +126,15 @@ describe('J1.d routing: one owner, no legacy executable fallback', () => {
         for (const l of ALL_LEGS) expect({ leg: l.id, legacy: rowsForLeg(l.id).filter((r) => r.startsWith('AHT-15:')) }).toEqual({ leg: l.id, legacy: [] });
         expect(CATALOG_ROW_HOMES.filter((h) => h.caseId === 'AHT-15').every((h) => h.retired === true)).toBe(true);
     });
-    it('runs J1.d only as its own invocation on J1.a\'s account, with no legacy home', () => {
+    it('runs J1.d only as its own invocation on its OWN run-owned account (G10), with no legacy home', () => {
         const j1d = legById('J1.d');
         expect(j1d.caseId).toBe('J1D');
         expect(historicalCase(j1d)).toBe(null);
-        expect(JOURNEY_INVOCATIONS.J1D).toMatchObject({ account: 'reuses:J1.a', legHomes: { 'J1.d': null } });
+        expect(JOURNEY_INVOCATIONS.J1D).toMatchObject({ account: 'fresh-run-owned', legHomes: { 'J1.d': null },
+            spec: 'tests/live/rwt-j1-own-account.live.spec.ts' });
+        expect(JOURNEY_INVOCATIONS.J1D.worker).toBe(undefined);
         expect([...JOURNEY_INVOCATIONS.J1D.homes]).toEqual([]);
-        expect(j1d.needs).toEqual(['J1.a']);
+        expect(j1d.needs).toEqual([]);
     });
 });
 
@@ -154,7 +157,7 @@ describe('expected coaching calls vs the plan\'s reservations (audit Dec 23)', (
     });
     it('a Save: Yes, Coaching: No dispatch expects zero coaching requests and runs on the zero-coaching ordinary path', () => {
         const off = DISPATCHES.filter((d) => d.consent === 'save_on');
-        expect(off.map((d) => d.id).sort()).toEqual(['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+        expect(off.map((d) => d.id).sort()).toEqual(['J1.c', 'J1.d', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
         for (const d of off) {
             expect([d.id, d.coaching, d.claudeGrantFor ?? null]).toEqual([d.id, 0, null]);
             expect([d.id, ordinaryBrowserCommand(d.id) !== null]).toEqual([d.id, true]);
@@ -162,6 +165,7 @@ describe('expected coaching calls vs the plan\'s reservations (audit Dec 23)', (
     });
     it('their legs keep the plan\'s separate, pinned reservations (unchanged by the zero expectation)', () => {
         const reserved = Object.fromEntries(DISPATCHES.filter((d) => d.consent === 'save_on').flatMap(legsOf).map((id) => [id, legById(id).coachingRequests]));
-        expect(reserved).toEqual({ 'J4.a': 2, 'J4.b': 2, 'J5.a': 1, 'J5.b': 2, 'J5.c': 2, J6: 2, 'J7.a': 1, 'J7.b': 1, 'J7.c': 1 });
+        // G10: J1.c and J1.d on their own accounts reserve nothing (they never had a coaching request of their own).
+        expect(reserved).toEqual({ 'J1.c': 0, 'J1.d': 0, 'J4.a': 2, 'J4.b': 2, 'J5.a': 1, 'J5.b': 2, 'J5.c': 2, J6: 2, 'J7.a': 1, 'J7.b': 1, 'J7.c': 1 });
     });
 });

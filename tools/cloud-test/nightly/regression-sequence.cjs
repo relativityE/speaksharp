@@ -38,13 +38,28 @@ const DISPATCHES = Object.freeze([
     {
         id: 'J1', journey: 'J1', spec: 'tests/live/rwt-open-mic-first-session.live.spec.ts',
         describe: ['RWT — Open Mic first session @live'], tests: ['a new person completes a first Open Mic session end to end'],
+        // The runner's admission record still names J1.a's run-owned email (rwt_j1d_leg); J1.d itself no longer runs here.
         consent: 'save_on_coaching_on', canaryClaim: true, inputs: { rwt_j1d_leg: J1D_ON_J1A },
-        suites: { 'open-mic-first-session': ['J1.a', 'J1.b', 'J1.c'], 'returning-signout-j1d': ['J1.d'] },
-        // J1.d never signs up: it reuses J1.a's account in J1.a's worker, so J1.a's receipt carries the deletion.
-        cleanupBy: { 'returning-signout-j1d': 'open-mic-first-session' },
+        // G10/G11 (Dec 25): J1.c and J1.d run on their OWN run-owned accounts (the J1.c and J1.d dispatches below). J1.b is the
+        // coaching, review, PDF and repeat OF J1.a's first take: a true prerequisite, so it stays here and shares J1.a's receipt.
+        suites: { 'open-mic-first-session': ['J1.a', 'J1.b'] },
         coaching: 4, claudeGrantFor: 'J1.b',
-        notes: ['one receipt proves J1.a, J1.b and J1.c together, so they share its verdict',
+        notes: ['one receipt proves J1.a and J1.b together, so they share its verdict; J1.b needs J1.a\'s saved first take',
             'filler rows (PO 12-20): they pass when every scripted um and uh is caught in its place as um, uh or ah; a label difference is a known limit'],
+    },
+    // G10 (NOT-RUN-GATES.md, Dec 25; reviewed isolation terms): each on its own run-owned account, own takes, own receipt and own
+    // cleanup, in its own job beside J1, so a J1.a stop can never leave it unrun. Save: Yes, AI coaching: No — zero coaching.
+    {
+        id: 'J1.c', journey: 'J1', spec: 'tests/live/rwt-j1-own-account.live.spec.ts',
+        describe: ['RWT — J1 legs on their own run-owned account @live'],
+        tests: ['J1.c: a short Stop saves nothing, on its own run-owned account after its own saved take'],
+        consent: 'save_on', canaryClaim: true, suites: { 'short-stop-own-account-j1c': ['J1.c'] }, coaching: 0,
+    },
+    {
+        id: 'J1.d', journey: 'J1', spec: 'tests/live/rwt-j1-own-account.live.spec.ts',
+        describe: ['RWT — J1 legs on their own run-owned account @live'],
+        tests: ['J1.d: sign out and return, deep link, history preserved, on its own run-owned account and saved takes'],
+        consent: 'save_on', canaryClaim: true, suites: { 'returning-signout-j1d': ['J1.d'] }, coaching: 0,
     },
     {
         id: 'J3.a', journey: 'J3', spec: 'tests/live/rwt-focus-points-session.live.spec.ts',

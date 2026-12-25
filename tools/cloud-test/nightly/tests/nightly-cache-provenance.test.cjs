@@ -189,7 +189,8 @@ function writeProblems(action, workflows) {
 
 test('restore-only: the warm job is the only cache writer and holds no credential; every other nightly setup writes no cache', () => {
     const wf = nightlyWorkflows();
-    assert.deepEqual([...wf.keys()].sort(), ['.github/workflows/billing-local-stack-journey.yml', '.github/workflows/nightly-node.yml',
+    assert.deepEqual([...wf.keys()].sort(), ['.github/workflows/billing-local-stack-journey.yml',
+        '.github/workflows/nightly-local-retention-stack.yml', '.github/workflows/nightly-node.yml',
         '.github/workflows/nightly-ordinary-journey.yml', '.github/workflows/nightly-stripe-test-qualification.yml']);
     assert.deepEqual(writeProblems(ACTION, wf), []);
 });

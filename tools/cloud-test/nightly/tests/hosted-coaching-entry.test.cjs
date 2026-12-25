@@ -139,33 +139,26 @@ test('G8: refusals before reservation are marked pre-launch; reservation and lat
 
 // G9: J1's dispatch with J1.d's receipt missing (J1.a stopped before J1.d's step) and J1.a's cleanup proven: no stop, so J1's
 // next_safe is true and the other legs run; J1.d is named not reached so the report can read the run INVALID for it.
-test('G9: a missing J1.d receipt with J1.a\'s cleanup proven does not stop the dispatch; J1.d is named not reached',async()=>{
+test('G10 (was G9): J1\'s dispatch no longer carries J1.d, so J1.a stopping first can never leave J1.d unreached here',async()=>{
+    // J1.d runs on its own account in its own job (dispatch J1.d). J1's dispatch scores J1.a and J1.b from its one receipt.
     const f=fixture('J1');
-    const launch=f.ports.launchBrowser;
-    f.ports.launchBrowser=async input=>{
-        const r=await launch(input);
-        r.files.delete('returning-signout-j1d.receipt.json');
-        return r;
-    };
     const r=await runHostedCoaching(f.args);
     assert.equal(r.stop,false,r.reason);
-    assert.equal(r.legs['J1.d'],'HOLD');
-    assert.deepEqual(r.notReached,['J1.d']);
-    assert.ok(!r.executedLegs.includes('J1.d'));
-    // The owner's receipt missing too: nothing proves the account deletion, so the dispatch still stops.
+    assert.deepEqual(Object.keys(r.legs).sort(),['J1.a','J1.b']);
+    assert.equal(r.notReached,undefined);
+    // J1's own receipt missing: nothing proves its account deletion, so the dispatch still stops.
     const g=fixture('J1');
     const launchG=g.ports.launchBrowser;
     g.ports.launchBrowser=async input=>{
         const x=await launchG(input);
-        x.files.delete('returning-signout-j1d.receipt.json');
         x.files.delete('open-mic-first-session.receipt.json');
         return x;
     };
     assert.equal((await runHostedCoaching(g.args)).stop,true);
 });
-// Codex P2 on #2312: the same G9 case through the real browser port (makeCoachingBrowserPort → executeRunOwnedBrowser), not
-// an injected receipt map. J1.a writes its receipt with cleanup proven and stops before J1.d writes one.
-test('G9 through the real browser port: J1.a\'s receipt reaches the scorer, J1.d reads not reached, the dispatch does not stop',async t=>{
+// Codex P2 on #2312, carried to G10: through the real browser port (makeCoachingBrowserPort → executeRunOwnedBrowser), not an
+// injected receipt map. J1's dispatch now has one receipt, J1.a's, which proves J1.a and J1.b; J1.d runs in its own dispatch.
+test('G10 through the real browser port: J1\'s one receipt reaches the scorer; no receipt, or a stray J1.d receipt, stops it',async t=>{
     const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:path');
     const {makeCoachingBrowserPort}=require('../hosted-coaching-browser.cjs');
     const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
@@ -192,9 +185,11 @@ test('G9 through the real browser port: J1.a\'s receipt reaches the scorer, J1.d
     };
     const r=await run(['open-mic-first-session']);
     assert.equal(r.stop,false,r.reason);
-    assert.equal(r.legs['J1.d'],'HOLD');
-    assert.deepEqual(r.notReached,['J1.d']);
-    assert.equal(r.legs['J1.a'],'FAIL'); // scored from J1.a's own receipt, which the port now hands on
-    // Negative: with no receipt at all nothing proves the account deletion, so the dispatch stops.
+    assert.deepEqual(Object.keys(r.legs).sort(),['J1.a','J1.b']);
+    assert.equal(r.notReached,undefined);
+    assert.equal(r.legs['J1.a'],'FAIL'); // scored from J1.a's own receipt, which the port hands on
+    // Negatives: no receipt at all proves no account deletion; a receipt outside the dispatch (J1.d's, now its own dispatch)
+    // is refused at the browser boundary. Both stop.
     assert.equal((await run([])).stop,true);
+    assert.equal((await run(['open-mic-first-session','returning-signout-j1d'])).stop,true);
 });

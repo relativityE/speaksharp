@@ -44,7 +44,10 @@ describe('#1811 shared acceptance additions', () => {
             { NO_READBACK_STAGE_SUITES: string[]; REGISTERED_ABSENT: string[]; REGISTERED_ROWS: Record<string, string[]> };
         const registered = NO_READBACK_STAGE_SUITES.filter((suite) => requiredAutomatedRows(suite) !== null);
         expect(Object.keys(REGISTERED_ROWS).sort()).toEqual([...registered].sort());
-        expect(NO_READBACK_STAGE_SUITES.filter((suite) => !registered.includes(suite))).toEqual(['one-instance-strict']);
+        // G10: J1.c's and J1.d's own suites are unknown to the finalizer (reviewed unfinalized suites); their whole contract is
+        // REQUIRED_PRODUCT_STEPS, checked on the raw receipt (ownRowsProven), never a settlement.
+        const { UNFINALIZED_SUITES } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/artifact-files.cjs') as { UNFINALIZED_SUITES: string[] };
+        expect(NO_READBACK_STAGE_SUITES.filter((suite) => !registered.includes(suite))).toEqual(['one-instance-strict', ...UNFINALIZED_SUITES]);
         for (const suite of registered) {
             const { required, product, absent } = requiredAutomatedRows(suite)!;
             expect({ suite, rows: [...REGISTERED_ROWS[suite]].sort() }).toEqual({ suite, rows: [...new Set([...required, ...product])].sort() });

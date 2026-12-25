@@ -22,7 +22,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'nightly-live-'));
 
 function receipt(suite) {
     const rows = [{ step: 'product step', verdict: 'PASS', detail: 'ok' }];
-    if (suite !== 'returning-signout-j1d') rows.push({ step: 'run-owned cleanup', verdict: 'PASS', detail: 'deleted, zero residue' });
+    rows.push({ step: 'run-owned cleanup', verdict: 'PASS', detail: 'deleted, zero residue' });
     return { suite, release: SHA, meta: {}, rows, nonGating: [], readback: { journeys: [], missingBindings: [] }, testStatus: 'passed' };
 }
 
@@ -102,10 +102,18 @@ describe('live executor: binding to the dispatch', () => {
     it('J1: finalizes and settles J1.a only; J1.d is never fed to a finalizer that does not know its suite (Codex P2 on 91d82517)', async () => {
         const d = byId('J1');
         const { ex, finals, settles } = make({}, { download: writeArtifact(d) });
-        const out = await ex.run(d, argvFor(d));
+        await ex.run(d, argvFor(d));
         expect(finals.map((f) => path.basename(f.receipt))).toEqual(['open-mic-first-session.receipt.json']);
         expect(settles.map((f) => path.basename(f.receipt))).toEqual(['open-mic-first-session.receipt.json']);
-        assert.match(out.notes.join(' '), /returning-signout-j1d: .*not registered with the RWT finalizer/);
+        // G10: J1.c and J1.d are their own dispatches; neither receipt is ever fed to the finalizer.
+        for (const id of ['J1.c', 'J1.d']) {
+            const own = byId(id);
+            const run = make({}, { download: writeArtifact(own) });
+            const out = await run.ex.run(own, argvFor(own));
+            expect(run.finals).toHaveLength(0);
+            expect(run.settles).toHaveLength(0);
+            assert.match(out.notes.join(' '), new RegExp(`${Object.keys(own.suites)[0]}: .*not registered with the RWT finalizer`));
+        }
     });
 
     for (const [name, out, code] of [
@@ -351,7 +359,7 @@ describe('runSequence with an executor fault', () => {
         const clean = (d) => { const m = new Map(); for (const s of Object.keys(d.suites)) m.set(`${s}.receipt.json`, JSON.stringify(receipt(s))); return m; };
         executor.run = async (d) => { dispatched.push(d.id); if (d.id === 'J4.a') throw new Error('J4.a: the dispatch did not return exactly one run link'); return { runUrl: 'x', files: clean(d) }; };
         const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor });
-        expect(dispatched).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a']);
+        expect(dispatched).toEqual(['J1', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a']);
         assert.match(res.stopped, /^J4\.a: executor: J4\.a: the dispatch did not return exactly one run link/);
         expect(res.verdicts.get('J4.a').outcome).toBe('HOLD');
         expect(res.verdicts.get('J4.b').outcome).toBe('NOT RUN');

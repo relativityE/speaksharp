@@ -264,7 +264,7 @@ test('the maps are well formed and cover every ordinary dispatch', ()=>{
         }
     }
     assert.deepEqual(ORDINARY.flatMap(d=>Object.keys(d.suites)).sort(),[...ORDINARY_ROW_ALLOWLIST.keys()].sort(),'every ordinary suite is mapped, and nothing else');
-    assert.deepEqual(ORDINARY.map(d=>d.id),['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
+    assert.deepEqual(ORDINARY.map(d=>d.id),['J1.c','J1.d','J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
 });
 
 test('worst case stays bounded: at most 20 ids, the rest counted, and the disposition fits the next-leg read', ()=>{

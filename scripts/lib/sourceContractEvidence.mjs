@@ -164,6 +164,9 @@ export const SOURCE_CONTRACTS=Object.freeze([
   // Single-target nightly leg recovery: entry-point wiring only. Never executed here; no account is read or removed.
   'tests/live/nightly-leg-recovery.live.spec.ts',
   'tests/live/nightly-j1e-recovery.live.spec.ts',
+  // G10 (Dec 25): J1.c and J1.d on their own run-owned accounts: entry-point wiring only. Never executed here; the journeys run in
+  // the protected nightly, and their helpers' pure verdicts run in tests/unit/rwtJ1OwnAccount.test.ts.
+  'tests/live/rwt-j1-own-account.live.spec.ts',
   // Read-only run-wide nightly inventory: entry-point wiring only. Never executed here; nothing is read from Production.
   'tests/live/nightly-run-inventory.live.spec.ts',
   // #2187 (R3): the Practice Loop journey's 1+1 count reads the AI step under "Coach’s note" first. Wiring only; never run here.
@@ -311,6 +314,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
   'tests/live/nightly-j1e-recovery.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['runInventoryTokenVerdict']},
+  'tests/live/rwt-j1-own-account.live.spec.ts':{module:'./helpers/rwtJ1OwnAccount',names:['finalizer','fixture','runJ1cOwnAccount','runJ1dOwnAccount']},
   'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['j7cRepairInput','legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
   'tests/live/nightly-run-inventory.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict','runInventoryReportLine','runInventoryTokenVerdict','runInventoryVerdict']},
   'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
@@ -587,6 +591,15 @@ const wiring={
   // Offline entry-point wiring only: the authority and claim checks, the credential check that fails an acknowledged delete
   // run, the protected account pin passed to the route and never printed, and the verdict that fails a delete-mode run short
   // of a proven clear. Nothing is dispatched or deleted.
+  // G10 (Dec 25): each J1 leg is its own test on its own account, with the fixture's audio, no trace, video or screenshot, and
+  // the shared finalizer drained after each test. Nothing is launched here.
+  'tests/live/rwt-j1-own-account.live.spec.ts':[
+    "trace: 'off', video: 'off', screenshot: 'off',",
+    "launchOptions: { args: rwtLaunchArgs(fixture, { webgpu: false }) },",
+    "await finalizer.drain();",
+    "await runJ1cOwnAccount(page, testInfo);",
+    "await runJ1dOwnAccount(page, testInfo);",
+  ],
   'tests/live/nightly-j1e-recovery.live.spec.ts':[
     "const pin = process.env.NIGHTLY_J1E_ACCOUNT_DIGEST ?? '';",
     "if (!authority.ok || !authority.deleteAuthorized || !/^[a-f0-9]{64}$/.test(pin) || !reportFile) throw new Error('HOLD: J1.e recovery authority or protected audit pin missing');",

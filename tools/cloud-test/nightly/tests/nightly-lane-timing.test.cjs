@@ -89,8 +89,9 @@ test('send minutes are read only from the receipt that owns the dispatch budget'
     const files = new Map([['open-mic-first-session.receipt.json', budget],
         ['returning-signout-j1d.receipt.json', JSON.stringify({ rows: [{ step: 'J1.d:history preserved', verdict: 'PASS' }] })]]);
     assert.deepEqual(sentMinutes(files, budgetSuites(Object.keys(j1.suites))), [Math.floor(t0 / 60000)]);
-    // Control: counting the J1.d receipt as a budget owner is what made J1's minutes unavailable.
-    assert.equal(sentMinutes(files, Object.keys(j1.suites)), null);
+    // Control: counting the J1.d receipt as a budget owner is what made J1's minutes unavailable. (G10: J1.d now runs on
+    // its own account and J1 no longer binds its receipt; the control keeps the old pairing.)
+    assert.equal(sentMinutes(files, [...Object.keys(j1.suites), 'returning-signout-j1d']), null);
     // Every coaching dispatch binds exactly one budget-owning receipt; a dispatch that binds none publishes none, never zero.
     for (const id of ['J1', 'J3.a', 'J3.b', 'J8']) {
         const d = DISPATCHES.find((x) => x.id === id);

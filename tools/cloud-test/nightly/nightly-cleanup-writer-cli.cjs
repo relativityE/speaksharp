@@ -33,7 +33,8 @@ const WRITER_JOBS = Object.freeze([
         'billing-local-stack-combined.json'),
     coaching('coaching-j3-a', 'J3.a', 'nightly-coaching-disposition.json'),
     coaching('coaching-j3-b', 'J3.b', 'nightly-coaching-disposition.json'),
-    ...['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']
+    // G10 (Dec 25): J1.c and J1.d, each on its own run-owned account, in its own job beside J1.
+    ...['J1.c', 'J1.d', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']
         .map(id => ordinary(`ordinary-${id.toLowerCase().replace('.', '-')}`, id)),
     coaching('coaching-j8', 'J8', 'nightly-j8-disposition.json'),
     sandbox('sandbox-j9-a', 'sandbox-billing', 'paid_account_kept', ['J9.a'],

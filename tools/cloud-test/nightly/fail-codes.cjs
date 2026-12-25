@@ -15,7 +15,7 @@ const WITNESS_FAULTS = ['not-started', 'worker-not-watched', 'unwatched-target',
 const DOWNLOAD_BAR_CODES = Object.freeze(new Set([
     ...['speech', 'meaning'].flatMap((f) => [...FAMILY_FAIL, ...FAMILY_HOLD].map((c) => `${f}-${c}`)),
     'size-text-shown', 'open-mic-meaning-shown', 'focus-ready-before-both', 'start-cache-unchecked', 'start-not-seen', 'recorder-lost', 'witness-blind',
-    'recorder-not-started', 'speech-cache-identity-unknown', ...WITNESS_FAULTS,
+    'recorder-not-started', 'speech-cache-identity-unknown', 'bar-reading-time-unproven', ...WITNESS_FAULTS,
 ]));
 const PROGRESS_REASONS = ['card_value_missing', 'card_value_not_saved', 'card_value_unreadable', 'cards_not_default', 'custom_not_chosen',
     'custom_not_shown', 'focus_choice_ignored', 'focus_control_missing', 'focus_menu_cards_not_named', 'focus_menu_checked', 'focus_menu_options',
@@ -51,7 +51,7 @@ const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 const csv = (v) => (typeof v === 'string' && v.length <= 2000 ? v.split(',').filter(Boolean) : []);
 /** Each further row: its suites, its receipt step, its published id, how its codes are read, and their vocabulary. */
 const MORE = Object.freeze([
-    { suites: new Set(['open-mic-first-session']), step: 'short-stop-no-save', id: 'short-stop-no-save', read: (e) => csv(e.codes), vocabulary: new Set(SHORT_STOP_CODES) },
+    { suites: new Set(['open-mic-first-session', 'short-stop-own-account-j1c']), step: 'short-stop-no-save', id: 'short-stop-no-save', read: (e) => csv(e.codes), vocabulary: new Set(SHORT_STOP_CODES) },
     { suites: FOCUS_SUITES, step: 'switching products downloads no model again', id: 'switching-downloads-no-model-again', read: (e) => csv(e.codes), vocabulary: REUSE_CODES },
     { suites: FOCUS_SUITES, step: 'Focus coaching length', id: 'focus-coaching-length', read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: INTEGRITY_REASONS },
     { suites: FOCUS_SUITES, step: 'Focus coaching visible = saved', id: 'focus-coaching-visible-saved',

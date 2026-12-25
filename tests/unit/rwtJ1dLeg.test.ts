@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { digestOf, historyPreservedVerdict, j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
 
 const v_history = (obs: Parameters<typeof historyPreservedVerdict>[0]) => historyPreservedVerdict(obs).status;
-import { goalRoundTrip, runJ1dLeg } from '../live/helpers/rwtJ1dLeg';
+import { compareRecentRows, goalRoundTrip, runJ1dLeg } from '../live/helpers/rwtJ1dLeg';
+import { compareMeasuresVerdict } from '../live/helpers/rwtProgressPageChecks';
 
 function silentPage() {
     const listeners = new Map<string, unknown>();
@@ -190,5 +191,53 @@ describe('#49: the run account\'s weekly goal is saved as 4 and put back to 5 (P
     it('the read-back is tried again for a moment, not for ever', async () => {
         expect((await goalRoundTrip(goalPage({ late: 2 }).page, AT)).target?.stored).toBe(4);
         expect((await goalRoundTrip(goalPage({ late: 1e9 }).page, AT)).target?.stored).toBeNull();
+    });
+});
+
+/**
+ * Finding 45 (Compare): a page that shows two Recent rows and a dialog laid out as one build lays it out. `tick-order` is today's
+ * app (Session 1 = the row ticked first); `older-first` is the corrected app (Session 1 = the older take, whatever was ticked).
+ */
+function comparePage(build: 'tick-order' | 'older-first') {
+    const created: Record<string, number> = { 'take-new': 2, 'take-old': 1 };
+    const shown: Record<string, { pace: string; pauses: string; fillers: string }> = {
+        'take-new': { pace: '150', pauses: '4', fillers: '2.5' }, 'take-old': { pace: '120', pauses: '6', fillers: '3.5' } };
+    const ticks: string[] = [];
+    const visible = { first: () => visible, waitFor: async () => undefined, click: async () => undefined };
+    const page = {
+        getByTestId: (id: string) => ({ getByRole: () => ({ count: async () => 1,
+            click: async () => { ticks.push(id.replace('session-history-item-', '')); } }) }),
+        getByRole: () => visible,
+        locator: () => visible,
+        keyboard: { press: async () => undefined },
+        evaluate: async () => {
+            const order = build === 'tick-order' ? [...ticks] : [...ticks].sort((a, b) => created[a] - created[b]);
+            const values: Record<string, string> = {};
+            order.forEach((id, i) => { for (const k of ['pace', 'pauses', 'fillers'] as const) values[`${k}-${i + 1}`] = shown[id][k]; });
+            return { dialogs: 1, clarity: false, pausesNamed: true, fillerRateNamed: true, values };
+        },
+    };
+    const row = (id: string) => Object.fromEntries((['pace', 'pauses', 'fillers'] as const).map((k) =>
+        [k, { state: 'measured', value: shown[id][k], reason: null, text: shown[id][k] }]));
+    return { page, ticks, rows: { [digestOf('take-new')]: row('take-new'), [digestOf('take-old')]: row('take-old') } };
+}
+
+describe('finding 45: Compare ticks the older Recent row first, so Session 1 is the older take on both builds', () => {
+    for (const build of ['tick-order', 'older-first'] as const) {
+        it(`${build}: each session's three measures equal its own Progress row`, async () => {
+            const { page, ticks, rows } = comparePage(build);
+            const obs = await compareRecentRows(page as never, ['take-new', 'take-old']);
+            expect(ticks).toEqual(['take-old', 'take-new']);
+            expect(obs).toMatchObject({ kind: 'read', takes: [digestOf('take-old'), digestOf('take-new')] });
+            const takes = obs.kind === 'read' ? obs.takes : null;
+            expect(compareMeasuresVerdict(obs, [rows[takes![0]] as never, rows[takes![1]] as never]).status).toBe('PASS');
+        });
+    }
+    it('negative control: a dialog that swaps the two sessions\' measures still fails against the rows', async () => {
+        const { page, rows } = comparePage('older-first');
+        const obs = await compareRecentRows(page as never, ['take-new', 'take-old']);
+        const takes = obs.kind === 'read' ? obs.takes : null;
+        const verdict = compareMeasuresVerdict(obs, [rows[takes![1]] as never, rows[takes![0]] as never]);
+        expect([verdict.status, verdict.reason]).toEqual(['FAIL', 'pace_differs_from_progress']);
     });
 });

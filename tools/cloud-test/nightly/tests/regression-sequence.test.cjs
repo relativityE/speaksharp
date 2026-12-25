@@ -20,11 +20,12 @@ const REPO = path.resolve(__dirname, '..', '..', '..', '..');
 const byId = (id) => seq.DISPATCHES.find((d) => d.id === id);
 const { requiredRows, withSettlement } = require('./settled-files.cjs');
 const READBACK_SUITES = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial', J8_SUITE]);
+const OWN_CONTRACT = new Set(['short-stop-own-account-j1c', 'returning-signout-j1d']);
 
 /** A content-free receipt as rwtJourney.ts writes it: report-only HOLD, product rows, cleanup row, readback block. */
 function receipt(suite, { release = SHA, rows = [], cleanup = 'PASS', testStatus = 'passed', omitCleanup = false } = {}) {
     const all = [{ step: 'base_q4 primary', verdict: 'HOLD', detail: 'report-only' }, { step: 'product step', verdict: 'PASS', detail: 'ok' }, ...rows];
-    if (!omitCleanup && suite !== 'returning-signout-j1d') all.push({ step: 'run-owned cleanup', verdict: cleanup, detail: cleanup === 'PASS' ? 'deleted, zero residue' : 'residue unproven' });
+    if (!omitCleanup) all.push({ step: 'run-owned cleanup', verdict: cleanup, detail: cleanup === 'PASS' ? 'deleted, zero residue' : 'residue unproven' });
     return {
         suite, release, meta: {}, rows: all, nonGating: [{ step: 'base_q4 primary', verdict: 'HOLD' }],
         readback: { journeys: READBACK_SUITES.has(suite) ? [{ journeyId: 'j-1', stages: ['session_during'] }] : [], missingBindings: [] }, testStatus,
@@ -34,7 +35,9 @@ function receipt(suite, { release = SHA, rows = [], cleanup = 'PASS', testStatus
 function artifact(d, edit = {}, { settled = true } = {}) {
     const files = new Map();
     for (const suite of Object.keys(d.suites)) {
-        const r = edit[suite] === undefined ? receipt(suite) : edit[suite];
+        // G10: J1.c and J1.d get no settlement (the finalizer does not know them), so their passing receipt carries its whole contract.
+        const own = OWN_CONTRACT.has(suite) ? { rows: requiredRows(suite, ['run-owned cleanup']) } : {};
+        const r = edit[suite] === undefined ? receipt(suite, own) : edit[suite];
         if (r === null) continue;
         files.set(`${suite}.receipt.json`, typeof r === 'string' ? r : JSON.stringify(r));
         if (READBACK_SUITES.has(suite)) files.set(`${suite}.readback-verdicts.json`, JSON.stringify({ suite, release: SHA, journeys: [{ journeyId: 'j-1', verdict: 'QUALIFIED' }], missingBindings: [] }));
@@ -72,7 +75,7 @@ describe('plan', () => {
     });
     it('rehearsal dispatches J1, J3, J4, J5, J6, J7 in order, holds J8 and continues to J9', () => {
         const plan = seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT });
-        expect(plan.steps.filter((s) => s.kind === 'dispatch').map((s) => s.id)).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+        expect(plan.steps.filter((s) => s.kind === 'dispatch').map((s) => s.id)).toEqual(['J1', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
         const j8 = plan.steps.find((s) => s.id === 'J8');
         expect(j8.kind).toBe('held');
         expect(j8.reason).toContain('PO hold');
@@ -126,7 +129,7 @@ describe('canary-claim acknowledgement follows each spec\'s own gate', () => {
     };
     it('every dispatch whose spec gates its account on the acknowledgement passes it', () => {
         const gated = seq.DISPATCHES.filter((d) => gatedBy(d.spec)).map((d) => d.id);
-        expect(gated).toEqual(['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J8']);
+        expect(gated).toEqual(['J1.c', 'J1.d', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J8']);
         for (const d of seq.DISPATCHES.filter((x) => gatedBy(x.spec))) {
             expect(seq.dispatchArgv(d, { expectedSha: SHA, claudeGrant: GRANT })).toContain(`rwt_canary_claim_ack=${seq.CANARY_ACK}`);
         }
@@ -191,8 +194,8 @@ describe('serial run', () => {
         const ex = executor();
         const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: ex });
         expect(ex.overlap).toBe(false);
-        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
-        expect(ex.preflights).toBe(13); // one per dispatch, plus the recheck after the last one
+        expect(ex.calls).toEqual(['J1', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+        expect(ex.preflights).toBe(15); // one per dispatch, plus the recheck after the last one
         expect(res.stopped).toBe(null);
         for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J7.b', 'J7.c']) expect(legOutcome(res, leg)).toBe('PASS');
         // The default fixture receipt carries no meta: J7.a's recovery and J6's enforcement are unproven, so both HOLD.
@@ -246,9 +249,9 @@ describe('serial run', () => {
 
 describe('stops', () => {
     it('release drift before a dispatch stops the run; nothing later is dispatched and every later leg is NOT RUN', async () => {
-        const ex = executor({ preflight: (n) => ({ served: n >= 4 ? OTHER : SHA, main: SHA }) });
+        const ex = executor({ preflight: (n) => ({ served: n >= 6 ? OTHER : SHA, main: SHA }) });
         const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
-        expect(ex.calls).toEqual(['J1', 'J3.a', 'J3.b', 'J4.a']);
+        expect(ex.calls).toEqual(['J1', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a']);
         expect(res.stopped).toContain('release drift');
         for (const leg of ['J5.a', 'J5.b', 'J6', 'J7.b', 'J9.b']) {
             expect(legOutcome(res, leg)).toBe('NOT RUN');
@@ -265,7 +268,7 @@ describe('stops', () => {
     it('a receipt from another release stops the run', async () => {
         const ex = executor({ files: { 'J3.a': (d) => artifact(d, { 'focus-points-session': receipt('focus-points-session', { release: OTHER }) }) } });
         const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
-        expect(ex.calls).toEqual(['J1', 'J3.a']);
+        expect(ex.calls).toEqual(['J1', 'J1.c', 'J1.d', 'J3.a']);
         expect(res.stopped).toContain('release drift');
         expect(legOutcome(res, 'J3.a')).toBe('HOLD');
         expect(legOutcome(res, 'J3.b')).toBe('NOT RUN');
@@ -280,11 +283,16 @@ describe('stops', () => {
             expect(legOutcome(res, 'J6')).toBe('NOT RUN');
         }
     });
-    it('J1.d has no account of its own: its cleanup is J1.a\'s, and a J1 receipt without cleanup stops at J1', () => {
+    it('G10: J1.d has its own account and its own cleanup row; a J1 or J1.d receipt without cleanup stops at that dispatch', () => {
         const d = byId('J1');
         expect(run.scoreDispatch(d, artifact(d), SHA).stop).toBe(null);
         const s = run.scoreDispatch(d, artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { omitCleanup: true }) }), SHA);
         expect(s.stop).toContain('cleanup');
+        const own = byId('J1.d');
+        expect(own.cleanupBy).toEqual({});
+        expect(run.scoreDispatch(own, artifact(own), SHA).stop).toBe(null);
+        const j1d = run.scoreDispatch(own, artifact(own, { 'returning-signout-j1d': receipt('returning-signout-j1d', { omitCleanup: true }) }), SHA);
+        expect(j1d.stop).toContain('cleanup');
     });
     it('a receipt this dispatch should not write is an unexpected write and stops the run', () => {
         const d = byId('J6');
@@ -499,7 +507,7 @@ describe('J8 through its parent runner', () => {
 // Sam on 192afe5e: main and served were checked only BEFORE each dispatch, so drift during the last one was never seen. They are
 // rechecked once more after the last dispatch, and drift or an unreadable recheck there stops the run before it can be called passed.
 describe('release recheck after the last dispatch', () => {
-    const LAST = 12; // rehearsal dispatches
+    const LAST = 14; // rehearsal dispatches
     for (const [name, pf, why] of [
         ['served moving during the last dispatch', (n) => ({ served: n >= LAST ? OTHER : SHA, main: SHA }), 'served'],
         ['main moving during the last dispatch', (n) => ({ served: SHA, main: n >= LAST ? OTHER : SHA }), 'main'],
@@ -546,25 +554,26 @@ describe('a cleanup stop keeps the observed product failures', () => {
         });
     }
     // Codex P2 on b79bc728: the dispatch loop returned at the first cleanup stop, so a later receipt of the same completed
-    // dispatch was never scored. J1.d writes its own receipt but J1.a owns its cleanup: a J1.d FAIL must survive J1.a's.
-    it('a cleanup stop in one receipt still scores the dispatch\'s other receipts: a J1.d FAIL survives J1.a\'s failed cleanup', async () => {
+    // dispatch was never scored. G10 left no live dispatch with two receipts, so the scorer is held to it over the old J1 shape.
+    const TWO = Object.freeze({ ...byId('J1'), suites: { 'open-mic-first-session': ['J1.a', 'J1.b'], 'returning-signout-j1d': ['J1.d'] } });
+    it('a cleanup stop in one receipt still scores the dispatch\'s other receipts: a later receipt\'s FAIL survives the first one\'s failed cleanup', () => {
         const j1dFail = receipt('returning-signout-j1d', { rows: [{ step: 'signed back in to the saved session', verdict: 'FAIL', detail: 'history was empty' }] });
         const files = (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { cleanup: 'FAIL' }), 'returning-signout-j1d': j1dFail });
-        const s = run.scoreDispatch(byId('J1'), files(byId('J1')), SHA);
+        const s = run.scoreDispatch(TWO, files(TWO), SHA);
         expect(s.stop).toContain('open-mic-first-session: cleanup not proven');
         expect(s.suites.map((x) => x.suite)).toEqual(['open-mic-first-session', 'returning-signout-j1d']);
         expect(s.legs.get('J1.d').outcome).toBe('FAIL');
         expect(s.legs.get('J1.a').outcome).toBe('HOLD');
-        const ex = executor({ files: { J1: files } });
+    });
+    it('G10: J1\'s failed cleanup stops the serial run at J1; J1.d\'s own receipt is its own dispatch', async () => {
+        const ex = executor({ files: { J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { cleanup: 'FAIL' }) }) } });
         const res = await run.runSequence({ expectedSha: SHA, claudeGrant: GRANT, executor: ex });
         expect(ex.calls).toEqual(['J1']);
-        expect(legOutcome(res, 'J1.d')).toBe('FAIL');
-        expect(res.journeys.get('J1').firstError).toContain('signed back in to the saved session');
         expect(res.stopped).toContain('cleanup not proven');
-        expect(legOutcome(res, 'J3.a')).toBe('NOT RUN');
+        for (const leg of ['J1.c', 'J1.d', 'J3.a']) expect(legOutcome(res, leg)).toBe('NOT RUN');
     });
     it('an untrusted later receipt still stops at once, and keeps the earlier cleanup stop in the reason', () => {
-        const d = byId('J1');
+        const d = TWO;
         const s = run.scoreDispatch(d, artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { cleanup: 'FAIL' }),
             'returning-signout-j1d': receipt('returning-signout-j1d', { release: OTHER }) }), SHA);
         expect(s.stop).toContain('cleanup not proven');
@@ -633,12 +642,13 @@ describe('diagnostic scope is not a journey verdict', () => {
 
 // Codex P2 on 91d82517: the RWT finalizer does not register J1.d's receipt contract (requiredHumanObservations has no
 // returning-signout-j1d case), so finalizing it always writes a binding_error. J1.d has no human check and no readback; its
-// raw content-free receipt is scored with J1.a's cleanup, and any final.json or automated settlement for it is ignored.
+// raw content-free receipt is scored (G10: with its own cleanup row), and any final.json or automated settlement is ignored.
 describe('J1.d is scored from its raw receipt, never through the finalizer', () => {
-    const d = byId('J1');
+    const d = byId('J1.d');
     const sha = (t) => createHash('sha256').update(t).digest('hex');
+    const complete = () => artifact(d, { 'returning-signout-j1d': receipt('returning-signout-j1d', { rows: requiredRows('returning-signout-j1d', ['run-owned cleanup']) }) });
     it('a bound binding_error final.json for J1.d does not hold an otherwise passing J1.d', () => {
-        const files = artifact(d);
+        const files = complete();
         const text = files.get('returning-signout-j1d.receipt.json');
         files.set('returning-signout-j1d.final.json', JSON.stringify({ suite: 'returning-signout-j1d', release: SHA, receiptSha256: sha(text), status: 'binding_error',
             finalAcceptance: 'INCOMPLETE', errors: ['unknown RWT suite returning-signout-j1d'] }));
@@ -655,17 +665,18 @@ describe('J1.d is scored from its raw receipt, never through the finalizer', () 
         const src = fs.readFileSync(path.join(REPO, 'tests/live/helpers/rwtAcceptance.ts'), 'utf8');
         expect(src.includes('returning-signout-j1d')).toBe(false);
         expect(src.includes('J1D_SUITE')).toBe(false);
-        expect(require('../artifact-files.cjs').UNFINALIZED_SUITES).toEqual(['returning-signout-j1d']);
+        expect(src.includes('short-stop-own-account-j1c')).toBe(false);
+        expect(require('../artifact-files.cjs').UNFINALIZED_SUITES).toEqual(['returning-signout-j1d', 'short-stop-own-account-j1c']);
     });
 });
 
 describe('quota', () => {
     it('counts the real coaching requests, Claude for J1/J3.b, and the readiness upper bound', () => {
         const r = seq.quotaEstimate(seq.buildPlan({ mode: 'rehearsal', claudeGrant: GRANT }));
-        expect(r).toMatchObject({ dispatches: 12, minutes: 180, coachingRequests: 15, claude: { requests: 8, worstCalls: 24 }, gemini: { requests: 7, worstCalls: 21 } });
+        expect(r).toMatchObject({ dispatches: 14, minutes: 210, coachingRequests: 15, claude: { requests: 8, worstCalls: 24 }, gemini: { requests: 7, worstCalls: 21 } });
         expect(r.gemini.readinessCallsWorst).toBe(r.gemini.readinessChecksWorst * seq.READINESS_REQUESTS_PER_CHECK);
         const full = seq.quotaEstimate(seq.buildPlan({ mode: 'full', claudeGrant: GRANT }));
-        expect(full).toMatchObject({ dispatches: 13, minutes: 195, coachingRequests: 17, gemini: { requests: 9 } });
+        expect(full).toMatchObject({ dispatches: 15, minutes: 225, coachingRequests: 17, gemini: { requests: 9 } });
     });
 });
 
@@ -835,32 +846,44 @@ describe('receipt-backed execution metrics', () => {
     it('counts shared J1 receipt assertion outcomes once and does not invent leg-specific execution', async () => {
         const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor() });
         const j1 = run.executionEvidence(res).rows[0];
-        expect(j1.suites).toHaveLength(2);
-        expect(j1.assertions).toEqual({ executed: 2, reported: 2 });
-        expect(j1.subtests.filter((s) => s.executed).map((s) => s.leg)).toEqual(['J1.d']);
+        // G10: J1's shared receipt, plus J1.c's and J1.d's own receipts from their own dispatches.
+        expect(j1.suites).toHaveLength(3);
+        // One shared product row in J1's receipt; J1.c's and J1.d's own receipts each carry their whole contract (8 and 27 rows,
+        // G10: the owner-bound, Start-press, no-Cloud-STT and pages-closed rows on both, and J1.c's probe isolation).
+        expect(j1.assertions).toEqual({ executed: 38, reported: 38 });
+        expect(j1.subtests.filter((s) => s.executed).map((s) => s.leg)).toEqual(['J1.c', 'J1.d']);
         expect(j1.subtests.find((s) => s.leg === 'J1.e').executed).toBe(false);
     });
-    it('ties J1.c execution to its own witnessed Short Stop, not the shared verdict', async () => {
+    const J1C = 'short-stop-own-account-j1c';
+    const ownJ1c = (rows) => ({ ...receipt(J1C), rows: [{ step: 'base_q4 primary', verdict: 'HOLD', detail: 'report-only' }, ...rows,
+        { step: 'run-owned cleanup', verdict: 'PASS', detail: 'deleted, zero residue' }] });
+    it('G10: J1.c execution is its own receipt\'s; J1.a\'s in-journey short Stop never credits J1.c', async () => {
+        const inJourney = { step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording: true } };
         for (const stopPressedWhileRecording of [false, true]) {
-            const files = { J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', {
-                rows: [{ step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording } }],
-            }) }) };
+            const files = {
+                J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { rows: [inJourney] }) }),
+                'J1.c': (d) => artifact(d, { [J1C]: ownJ1c(stopPressedWhileRecording
+                    ? [{ step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording } }] : []) }),
+            };
             const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor({ files }) });
             const j1 = run.executionEvidence(res).rows[0];
             expect(j1.subtests.find((x) => x.leg === 'J1.c').executed).toBe(stopPressedWhileRecording);
             expect(j1.subtests.find((x) => x.leg === 'J1.b').executed).toBe(false);
+            const shared = res.journeys.get('J1').assertionSuites.find((x) => x.suite === 'open-mic-first-session');
+            expect(shared.assertions.some((x) => x.leg === 'J1.c')).toBe(false);
         }
     });
-    it('does not attribute a shared J1 failure to a passing separately witnessed short Stop', async () => {
-        const files = { J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', {
-            testStatus: 'failed', rows: [
-                { step: 'unrelated repeat', verdict: 'FAIL', detail: 'repeat failed' },
-                { step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording: true } },
-            ],
-        }) }) };
+    it('G10: a shared J1 failure never reaches J1.c, which keeps its own verdict from its own receipt', async () => {
+        const files = {
+            J1: (d) => artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', {
+                testStatus: 'failed', rows: [{ step: 'unrelated repeat', verdict: 'FAIL', detail: 'repeat failed' }] }) }),
+            'J1.c': (d) => artifact(d, { [J1C]: ownJ1c([...requiredRows(J1C, ['run-owned cleanup', 'short-stop-no-save']),
+                { step: 'short-stop-no-save', verdict: 'PASS', evidence: { leg: 'J1.c', stopPressedWhileRecording: true } }]) }),
+        };
         const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor({ files }) });
+        expect(legOutcome(res, 'J1.a')).toBe('FAIL');
         expect(run.executionEvidence(res).rows[0].subtests.find((s) => s.leg === 'J1.c'))
-            .toMatchObject({ executed: true, witnessedVerdict: 'PASS', witnessedAssertions: 1, outcome: 'FAIL' });
+            .toMatchObject({ executed: true, witnessedVerdict: 'PASS', witnessedAssertions: 8, outcome: 'PASS' });
     });
 });
 
@@ -898,13 +921,13 @@ describe('trusted ordinary nightly versus strict release', () => {
         }
         for (const rec of [receipt('focus-points-session',{ release:OTHER }),receipt('focus-points-session',{ omitCleanup:true })]) {
             const r = await run.runSequence({...opt,executor:movingMain({'J3.a':d=>artifact(d,{'focus-points-session':rec})})});
-            expect(r.order).toEqual(['J1','J3.a']);
+            expect(r.order).toEqual(['J1','J1.c','J1.d','J3.a']);
             expect(typeof r.stopped).toBe('string');
         }
     });
     it('serving identity drifting during the last child still invalidates nightly evidence', async () => {
         const ex = movingMain();
-        ex.preflight = async () => ({ served: ex.calls.length >= 12 ? OTHER : SHA, main:OTHER });
+        ex.preflight = async () => ({ served: ex.calls.length >= 14 ? OTHER : SHA, main:OTHER });
         const r = await run.runSequence({ expectedSha:SHA,releasePolicy:'trusted-nightly',orchestrationSha:OTHER,claudeGrant:GRANT,executor:ex });
         expect(r.stopped).toContain('after the last dispatch');
     });
@@ -921,7 +944,8 @@ describe('a raw receipt alone never passes a suite with a registered required-ro
     const bare = (d, suite, rows) => outcome(d, suite, artifact(d, { [suite]: receipt(suite, { rows }) }, { settled: false })).outcome;
     it('absent settlement: every registered suite holds; only the reviewed unfinalized suite scores its raw receipt', () => {
         for (const { d, suite } of cases)
-            expect({ suite, outcome: bare(d, suite, []) }).toEqual({ suite, outcome: UNFINALIZED_SUITES.includes(suite) ? 'PASS' : 'HOLD' });
+            expect({ suite, outcome: bare(d, suite, []) }).toEqual({ suite,
+                outcome: UNFINALIZED_SUITES.includes(suite) && !NO_READBACK_STAGE_SUITES.includes(suite) ? 'PASS' : 'HOLD' });
     });
     it('a reviewed no-readback suite passes on its own receipt only with every required row exactly once as PASS', () => {
         for (const { d, suite } of cases.filter((c) => NO_READBACK_STAGE_SUITES.includes(c.suite))) {
@@ -990,12 +1014,12 @@ describe('a raw receipt alone never passes a suite with a registered required-ro
     });
 });
 
-// G9 (NOT-RUN-GATES.md): J1.d runs only on J1.a's account, sign-in and saved takes (a true setup dependency), and writes its
-// receipt only inside its own step. When J1.a stops before that step, J1.d's receipt is absent. That is J1.d not reached, not
-// an unprovable cleanup: J1.a's receipt owns the account deletion. It no longer stops the run; a missing owner receipt or an
-// unproven owner cleanup still does.
+// G9 (NOT-RUN-GATES.md): J1.d ran only on J1.a's account, sign-in and saved takes, and wrote its receipt only inside its own
+// step, so a J1.a stop left it absent: not reached, not an unprovable cleanup. G10 moved J1.d to its own dispatch and account, so
+// no live dispatch has that shape; the scorer's cleanupBy path is still held to it over the old J1 shape (G9_SHAPE).
 describe('G9: a J1.d receipt missing because J1.a stopped before it', () => {
-    const d = byId('J1');
+    const d = Object.freeze({ ...byId('J1'), suites: { 'open-mic-first-session': ['J1.a', 'J1.b'], 'returning-signout-j1d': ['J1.d'] },
+        cleanupBy: { 'returning-signout-j1d': 'open-mic-first-session' } });
     it('is J1.d HOLD not-reached with no stop when J1.a\'s receipt proves the cleanup', () => {
         const s = run.scoreDispatch(d, artifact(d, { 'returning-signout-j1d': null }), SHA);
         expect(s.stop).toBe(null);
@@ -1017,5 +1041,38 @@ describe('G9: a J1.d receipt missing because J1.a stopped before it', () => {
     it('an untrusted J1.d receipt that IS present still stops at once', () => {
         const s = run.scoreDispatch(d, artifact(d, { 'returning-signout-j1d': receipt('returning-signout-j1d', { release: OTHER }) }), SHA);
         expect(s.stop).toContain('release drift');
+    });
+});
+
+// G10: J1.d runs on its own account in its own dispatch. Its receipt is the only proof that account is gone, so a missing one
+// is a stop (never not-reached), and J1's own scoring no longer reads, waits on or credits J1.d.
+describe('G10: J1.d is its own dispatch, with its own receipt and cleanup', () => {
+    const own = byId('J1.d');
+    it('J1 scores J1.a and J1.b only; a J1.d receipt in J1\'s artifact is an unexpected write', () => {
+        const j1 = byId('J1');
+        const s = run.scoreDispatch(j1, artifact(j1), SHA);
+        expect(s.stop).toBe(null);
+        expect([...s.legs.keys()].sort()).toEqual(['J1.a', 'J1.b']);
+        const files = artifact(j1);
+        files.set('returning-signout-j1d.receipt.json', JSON.stringify(receipt('returning-signout-j1d')));
+        expect(run.scoreDispatch(j1, files, SHA).stop).toContain('unexpected receipt');
+    });
+    it('a missing J1.d receipt stops its own dispatch: nothing else proves its account is gone', () => {
+        const s = run.scoreDispatch(own, artifact(own, { 'returning-signout-j1d': null }), SHA);
+        expect(s.stop).toContain('no receipt');
+    });
+    // Lands with E-0001: J1's own spec no longer writes the J1D receipt (J1 would read it as an unexpected write and stop).
+    it('the J1 spec writes no J1.d receipt and runs no J1.d step; J1.d\'s own spec does', () => {
+        const j1 = fs.readFileSync(path.join(REPO, byId('J1').spec), 'utf8');
+        expect(/\bJ1D_SUITE\b|new RwtReceipt\(J1D|runJ1dLeg\(|test\.step\('J1\.d /.test(j1)).toBe(false);
+        const ownSpec = fs.readFileSync(path.join(REPO, own.spec), 'utf8');
+        const helper = fs.readFileSync(path.join(REPO, 'tests/live/helpers/rwtJ1OwnAccount.ts'), 'utf8');
+        expect(ownSpec).toContain('runJ1dOwnAccount');
+        expect(helper).toContain('runJ1dLeg(');
+    });
+    it('a complete J1.d receipt passes on its own rows and cleanup', () => {
+        const s = run.scoreDispatch(own, artifact(own), SHA);
+        expect(s.stop).toBe(null);
+        expect(s.legs.get('J1.d').outcome).toBe('PASS');
     });
 });

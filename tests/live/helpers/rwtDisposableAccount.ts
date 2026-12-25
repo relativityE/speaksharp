@@ -16,6 +16,8 @@ export type RunOwner = {
     email: string; uid: string;
     /** Sign this run-owned account in on another device's page (an isolated context); the password stays private. */
     signInOn?: (other: Page) => Promise<void>;
+    /** Sign this account back in on the auth form the page already shows (J1.d's return on its own account, G10). */
+    signInOnShownForm?: () => Promise<void>;
 };
 
 export async function prepareRunOwnedAccount(
@@ -38,6 +40,7 @@ export async function prepareRunOwnedAccount(
     const account = await signUpDisposableAccount(page, owner.email);
     owner.uid = account.uid;
     owner.signInOn = account.signInOn;
+    owner.signInOnShownForm = account.signInOnShownForm;
     const identity = await runOwnedIdentityFailures(admin as never, owner.uid, owner.email);
     if (identity.length > 0) throw new Error(`run-owned identity preflight failed: ${identity.join('; ')}`);
     receipt.row('run-owned signup', 'PASS', 'fresh disposable account and profile verified');

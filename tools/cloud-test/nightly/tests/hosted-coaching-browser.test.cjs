@@ -39,11 +39,13 @@ async function fixture(t,id,approved=true,boundOccurrence=occurrence,manualGemin
         }});
     return {plan,reservation,calls,port};
 }
-test('one J1 job supplies its exact grant and reuses the same J1.a account for J1.d without exposing unrelated credentials',async t=>{
+test('one J1 job supplies its exact grant and names J1.a\'s run-owned email without exposing unrelated credentials',async t=>{
     const f=await fixture(t,'J1');
     const r=await f.port(f);
     assert.equal(r.executed,true);
-    assert.equal(r.files.size,2);
+    // G10 (Dec 25): J1's one receipt (J1.a, J1.b). J1.d runs on its own account in its own job; the runner's record still
+    // fixes J1.a's run-owned email, which is all the J1 spec reads from it.
+    assert.equal(r.files.size,1);
     const [{args,env,timeout,record}]=f.calls;
     assert.equal(args.includes(f.plan.spec),true);
     assert.equal(env.RWT_CLAUDE_GRANT,f.reservation.providerGrant);
@@ -104,20 +106,26 @@ test('a Gemini-route leg carries its bound Claude fallback grant to the spec; a 
     }
 });
 
-// Codex P2 on #2312 (G9): J1.a stopped before J1.d wrote its receipt. The real browser port must still hand J1.a's receipt on,
-// so the scorer can read J1.d as not reached and J1.a's own cleanup row decides; before, the whole dispatch lost its files.
-test('G9: a J1.d receipt missing because J1.a stopped first still delivers J1.a\'s receipt through the real browser port',async t=>{
-    const f=await fixture(t,'J1',true,occurrence,false,null,['returning-signout-j1d']);
+// Codex P2 on #2312, carried to G10: J1's dispatch has one suite, J1.a's, which proves J1.a and J1.b. Its one receipt is the
+// exact set the real browser port hands on.
+test('G10: J1\'s one receipt is the whole set, delivered through the real browser port',async t=>{
+    const f=await fixture(t,'J1');
     const r=await f.port(f);
     assert.equal(r.executed,true);
     assert.deepEqual([...r.files.keys()],['open-mic-first-session.receipt.json']);
 });
-test('negative: the owner\'s receipt missing, no receipt at all, or a receipt outside the dispatch still refuses the set',async t=>{
-    const owner=await fixture(t,'J1',true,occurrence,false,null,['open-mic-first-session']);
-    assert.equal((await owner.port(owner)).reason,'run-owned-browser-receipt-set-mismatch');
-    const none=await fixture(t,'J1',true,occurrence,false,null,['open-mic-first-session','returning-signout-j1d']);
+test('negative: no receipt at all, or a dispatch\'s one receipt missing, still refuses the set',async t=>{
+    const none=await fixture(t,'J1',true,occurrence,false,null,['open-mic-first-session']);
     assert.equal((await none.port(none)).reason,'run-owned-browser-receipt-set-mismatch');
     // A dispatch with no cleanupBy keeps its exact receipt set: J3.a with its one receipt missing refuses.
     const j3a=await fixture(t,'J3.a',true,occurrence,false,null,Object.keys(DISPATCHES.find(x=>x.id==='J3.a').suites));
     assert.equal((await j3a.port(j3a)).reason,'run-owned-browser-receipt-set-mismatch');
+});
+// G10: the G9 absent-receipt exception (cleanupBy, run-owned-browser.cjs and hosted-coaching-entry.cjs) covered only J1.d on
+// J1.a's account. J1.d is its own dispatch now, and no dispatch declares cleanupBy, so the exception cannot fire for any leg:
+// every dispatch must hand on its exact receipt set. A dispatch that declares cleanupBy again fails here until it is reviewed.
+test('G10: no dispatch declares cleanupBy, so every dispatch needs its exact receipt set at the browser boundary',()=>{
+    assert.deepEqual(DISPATCHES.filter(d=>Object.keys(d.cleanupBy??{}).length>0).map(d=>d.id),[]);
+    assert.deepEqual(Object.keys(DISPATCHES.find(d=>d.id==='J1').suites),['open-mic-first-session']);
+    assert.deepEqual(Object.keys(DISPATCHES.find(d=>d.id==='J1.d').suites),['returning-signout-j1d']);
 });

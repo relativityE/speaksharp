@@ -22,7 +22,7 @@ const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
 const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
-const { ownRowsProven } = require('./no-readback-stage.cjs');
+const { NO_READBACK_STAGE_SUITES, ownRowsProven } = require('./no-readback-stage.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
@@ -246,7 +246,7 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, read
             const j8 = suite === J8_SUITE && /^(J8\.[abc]): (?!prerequisites$).+/.exec(r.step);
             // The exact short-Stop oracle is authored with this named leg and witnessed Stop, not a guessed row prefix.
             // Its generic suite outcome cannot claim J1.c ran if Stop was never pressed.
-            const ownShortStop = suite === 'open-mic-first-session' && r.step === 'short-stop-no-save'
+            const ownShortStop = suite === 'short-stop-own-account-j1c' && r.step === 'short-stop-no-save'
                 && raw.filter((x) => x?.step === r.step && x.verdict === r.verdict && x.evidence?.leg === 'J1.c'
                     && x.evidence?.stopPressedWhileRecording === true).length === 1;
             // Only the authored J1 product observations can attest execution of these legs. The separate diagnostic
@@ -356,7 +356,9 @@ function scoreSuite(d, suite, files, expectedSha) {
     // required-row contract passes only on evidence that checked that contract: a bound, error-free settlement or a bound final
     // result. A reviewed no-readback suite gets no settlement, so its own receipt must carry that whole contract, checked here so
     // it holds for every caller of this scorer, not only the nightly report. A FAIL stays FAIL.
-    if (outcome === 'PASS' && !unfinalized && !settled && !finalBound && !ownRowsProven(suite, receipt.rows)) {
+    // G10: an unfinalized suite that is also a reviewed no-readback suite (J1.c, J1.d on their own accounts) is held to its
+    // own whole contract too; being unknown to the finalizer never lets a raw receipt with a missing mandatory row pass.
+    if (outcome === 'PASS' && (!unfinalized || NO_READBACK_STAGE_SUITES.includes(suite)) && !settled && !finalBound && !ownRowsProven(suite, receipt.rows)) {
         outcome = 'HOLD'; reason = 'the required rows were not proven: no bound settlement, final result or complete set of required rows';
     }
     // Readback is required wherever the receipt declares journeys to read back; its absence is HOLD, never PASS.
