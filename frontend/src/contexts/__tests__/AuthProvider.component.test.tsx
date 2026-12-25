@@ -10,6 +10,12 @@ import { ownAppInstance } from '@/services/appInstance';
 import { createClient } from '@supabase/supabase-js';
 import { getRecoverableDraftForUser, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
 
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Mock dependencies
 vi.mock('../../lib/supabaseClient', () => ({
     getSupabaseClient: vi.fn(),

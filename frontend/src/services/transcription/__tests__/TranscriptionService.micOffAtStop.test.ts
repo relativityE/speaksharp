@@ -11,6 +11,8 @@ import { createMicStream } from '../utils/audioUtils';
 import { Result } from '../modes/types';
 import type { TranscriptionPolicy } from '../TranscriptionPolicy';
 
+// This suite reads no speech-engine asset. Keep the packaged WASM URLs out of the isolated evidence copy.
+vi.mock('../engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('../STTStrategyFactory');
 vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
 
