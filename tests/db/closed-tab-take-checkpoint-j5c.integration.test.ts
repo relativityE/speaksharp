@@ -1608,6 +1608,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             // still proves the original checkpoint migration did not change it.
             // Never-billed deletion replaces exactly six account-completion functions; none is a recording or save function.
             // One coaching generation per take replaces the coaching admission only; it is not a recording or save function.
+            // The charged-day fix replaces the coaching quota charge only, so its answer names the day it charged; same exclusion.
+            // The deciding check of each Focus point replaces the finalize body only: it writes point results, never a recording or save.
             expect(laterChangedFunctions).toEqual([
                 '_account_completion_lock_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text)',
                 '_ss_take_admitted_in_trial_1900(p_user_id uuid, p_session_id uuid)',
@@ -1616,7 +1618,9 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'begin_account_coaching_v1(p_user_id uuid, p_session_id uuid, p_operation_id uuid)',
                 'begin_account_completion_stage_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text, p_key text)',
                 'claim_account_pending_completion_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text)',
+                'consume_ai_suggestion_quota__unguarded(p_limit integer)',
                 'create_session_and_update_usage(p_session_data jsonb, p_engine_type text, p_idempotency_key uuid, p_engine_version text, p_model_name text, p_device_type text)',
+                'objective_finalize_evidence_v1__unguarded(p_session_id uuid, p_signals jsonb)',
                 'open_rwt_feedback_fence_v1(p_owner uuid, p_binding jsonb, p_case text, p_key_cap integer)',
                 'read_account_completion_status_v1(p_request_id uuid, p_token_hash text, p_scope_digest text)',
                 'renew_app_instance(p_instance_id uuid)']);

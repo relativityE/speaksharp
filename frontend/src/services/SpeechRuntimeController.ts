@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import { clearLocalMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
+import { clearLocalMeaning, judgedByMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
 import { acceptPracticeCue } from './progress/practiceCue';
 import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
 import { confirmTakeLease, currentTakeLeaseId } from './recordingLease';
@@ -7818,9 +7818,8 @@ export class SpeechRuntimeController {
                 // instead of a fresh 0/N.
                 if (canPublishShared()) {
                     // #18: only a completed meaning evaluation verifies a point. A keyword verdict, or a fallback to one, never does.
-                    // Nor does a take with no words to judge: the rules call every point missing without asking the model.
                     const nothingToJudge = transcriptIdentity(segments) === null;
-                    const byMeaning = objResult.engine === 'nli' && objResult.engineFallback === undefined && !nothingToJudge;
+                    const byMeaning = judgedByMeaning(objResult, segments);
                     const rows = objResult.coverage.map((c) => ({
                         id: c.briefPointId, label: c.point, status: c.status, ...(byMeaning ? { meaningVerified: true } : {}),
                     }));
@@ -7833,7 +7832,7 @@ export class SpeechRuntimeController {
                     } else {
                         useSessionStore.getState().setObjectiveCoverageResult(rows);
                     }
-                    // Item 7: the same result, in memory for this take's review only. The saved rows can't say what decided them.
+                    // Item 7: the same result, in memory for this take's review only.
                     witnessFinishedTake({ ...meaning, sessionId, points: rows });
                     publishLocalMeaning({
                         ...meaning, sessionId, judged: segments,

@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 import type { AdapterContext, ModelAdapter } from '../adapter';
 import type { ModelIdentity } from '../../../tests/evidence/modelEvaluator';
 import { AssetTransferRecorder } from '../asset-transfer';
+import { closeBrowser, launchOwned } from '../browser-close';
 import { type CandidateId } from '../../../frontend/src/services/transcription/candidateRegistry';
 import { readCandidateCatalog } from '../product-campaign';
 import { expectedModelIdentity, verifyModelPackage } from '../../../frontend/src/services/transcription/modelPackage';
@@ -159,6 +160,8 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
     throw new Error('candidate-browser needs a supported declared backend');
   }
   let browser: Browser | null = null;
+  let launching: Promise<Browser> | null = null;
+  let closed = false;
   let page: Page | null = null;
   let pending: { transcript: string; inputSha256: string } | null = null;
   let acquisition: unknown | null = null;
@@ -190,7 +193,9 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
       timings.pinVerificationMs = performance.now() - pinStarted;
       const browserStarted = performance.now();
       // A fresh automation context uses installed Chrome, with no personal profile or browser download.
-      browser = await chromium.launch({ channel: 'chrome', headless: context.headless, chromiumSandbox: true });
+      if (closed) throw new Error('adapter_closed');
+      launching = launchOwned(chromium, { channel: 'chrome', headless: context.headless, chromiumSandbox: true });
+      browser = await launching;
       timings.browserLaunchMs = performance.now() - browserStarted;
       browserVersion = browser.version();
       const pageStarted = performance.now();
@@ -308,8 +313,10 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
       };
     },
     async dispose() {
-      try { await page?.evaluate(() => window.__MODEL_EVALUATOR__?.dispose()); }
-      finally { await browser?.close(); browser = null; page = null; pending = null; }
+      closed = true;
+      const open = page;
+      await closeBrowser(launching, open && (() => open.evaluate(() => window.__MODEL_EVALUATOR__?.dispose())));
+      browser = null; page = null; pending = null;
     },
   };
 }

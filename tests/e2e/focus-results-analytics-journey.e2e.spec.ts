@@ -14,8 +14,8 @@ import {
  * RWT item 3 (#1258) — a returning person opens a saved Focus Points take in Analytics.
  *
  * Runbook action through the rendered detail: finish a Focus take (two of three points spoken) → open that session in
- * Analytics → the SAVED points are there, each "Meaning unverified" because a saved row does not record what judged it (PO
- * 2026-12-23, item 7) → reload: unchanged → the ONE practice action ("Practice this again") opens the SAME set on the
+ * Analytics → the SAVED points are there, each "Meaning unverified" because this build has no meaning model, so its rows are saved as
+ * decided by keywords (PO 2026-12-23, item 7) → reload: unchanged → the ONE practice action ("Practice this again") opens the SAME set on the
  * session page, ready for a new take. The stored results themselves are read separately.
  *
  * The E2E double stores Focus results with the server's verdict rule (a signal with a time is `detected`, else

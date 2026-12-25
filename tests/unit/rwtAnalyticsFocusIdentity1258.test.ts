@@ -50,7 +50,7 @@ const row = helper.slice(helper.indexOf('#1258 (Browser PM 6093772463 item 3): p
 
 describe('Focus Analytics point detail is bound to saved identity', () => {
     it('uses the pinned identity oracle on the visible saved-review evidence, never the old rail / count check', () => {
-        expect(helper).toContain("import { savedFocusIdentityVerdict } from './rwtSavedFocusIdentity';");
+        expect(helper).toMatch(/import \{[^}]*\bsavedFocusIdentityVerdict\b[^}]*\} from '\.\/rwtSavedFocusIdentity';/);
         expect(row).toMatch(/savedFocusIdentityVerdict\(focusIdentityObservation\(\{/);
         expect(row).toMatch(/getByTestId\('review-evidence'\)/);
         expect(helper).not.toMatch(/\[data-testid\^="focus-point-"\]\[data-status="covered"\]/);

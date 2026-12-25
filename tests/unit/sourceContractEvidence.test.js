@@ -517,7 +517,7 @@ test('exact fixture generator has a bounded source-only route, including generat
 const MODEL='tests/evidence/fixtures/model-evaluator/';
 test('#1760 model comparison inputs: every registered harness, document and data input is consumed from this checkout without live or evaluator credit',()=>{
   const files=SOURCE_CONTRACTS.filter(file=>file.startsWith('tests/model-dropin/')||file.startsWith(MODEL));
-  assert.equal(files.length,15);
+  assert.equal(files.length,17);
   for(const file of files) {
     const route=executionRoute(file,root);
     assert.equal(route.runner,'vitest-source-contract');assert.equal(route.applicable,true,file);

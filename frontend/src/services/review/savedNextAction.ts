@@ -7,8 +7,8 @@
  *    cue names no measurable change, so there is no action.
  *  - Focus Points: the points a finished MEANING check did not find, named by their own text and measured against the
  *    whole set ("1 of 2 points detected"), with one short tip each. PO 2026-12-23 (item 7): keyword results, a fallback or
- *    an unknown engine give no action at all. A saved row does not record its engine, so a saved read gives none; the
- *    take's own on-device check does (`focusMeaningReview.ts`). Never a pace cue (Focus advice is not replaced by pace).
+ *    an unknown engine give no action at all. A saved read gives one only when the saved rows say the meaning check decided
+ *    every point; right after Stop the take's own on-device check gives it (`focusMeaningReview.ts`). Never a pace cue (Focus advice is not replaced by pace).
  *  - Anything else (no valid saved value, no saved results, every point detected): no action, never an invented one.
  * Pure. The Focus action carries the person's own point text for display on their screen only; it is never sent or saved.
  */

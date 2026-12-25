@@ -232,6 +232,93 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         }
     });
 
+    describe('CR-5: a good answer that arrives after the 60-second deadline', () => {
+        const pastDeadline = async (take: string) => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            const late = deferred<unknown>();
+            invoke.mockImplementationOnce(() => late.promise);
+            const view = render(<AISuggestions transcript="hello" canReview sessionId={take} />);
+            await waitFor(() => expect(lifecycle().some((e) => e.stage === 'requested')).toBe(true));
+            const [id] = requestIds();
+            await act(async () => { vi.advanceTimersByTime(62_000); });
+            expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
+            const answer = (data: unknown = { suggestions: VALID_A }) => act(async () => {
+                late.resolve({ data, error: null });
+                await vi.advanceTimersByTimeAsync(0);
+            });
+            return { view, id, answer };
+        };
+        const settledOnce = (id: unknown) => {
+            expect(invoke).toHaveBeenCalledTimes(1);
+            expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toEqual(['ended:timeout']);
+        };
+
+        it('shows the review on the same take, with no second request and no second end', async () => {
+            const { view, id, answer } = await pastDeadline('late-a');
+            await answer();
+            expect(await screen.findByText('Take A worked.')).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Check for review' })).not.toBeInTheDocument();
+            settledOnce(id);
+            // The take is no longer blocked: a remount may ask the server, which replays the saved review.
+            view.unmount();
+            invoke.mockResolvedValueOnce({ data: { suggestions: VALID_A }, error: null });
+            render(<AISuggestions transcript="hello" canReview sessionId="late-a" />);
+            await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+        });
+
+        it('wins over a saved-review check still in flight, whose older "not found" is then ignored', async () => {
+            const { id, answer } = await pastDeadline('late-read');
+            installSavedRead();
+            const read = deferred<unknown>();
+            savedRead.mockImplementationOnce(() => read.promise);
+            await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+            await answer();
+            expect(await screen.findByText('Take A worked.')).toBeInTheDocument();
+            await act(async () => { read.resolve({ data: { id: 'late-read', ai_suggestions: null }, error: null }); await vi.advanceTimersByTimeAsync(0); });
+            expect(screen.getByText('Take A worked.')).toBeInTheDocument();
+            settledOnce(id);
+        });
+
+        it('changes nothing when the saved-review check already showed the review', async () => {
+            const { id, answer } = await pastDeadline('late-after-read');
+            installSavedRead();
+            savedRead.mockResolvedValueOnce({ data: { id: 'late-after-read', ai_suggestions: VALID_A }, error: null });
+            await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check for review' })); });
+            expect(await screen.findByText('Take A worked.')).toBeInTheDocument();
+            await answer();
+            expect(screen.getAllByText('Take A worked.')).toHaveLength(1);
+            settledOnce(id);
+        });
+
+        it('never shows on another take', async () => {
+            const { view, answer } = await pastDeadline('late-old');
+            invoke.mockResolvedValueOnce({ data: { suggestions: VALID_B }, error: null });
+            view.rerender(<AISuggestions transcript="next" canReview sessionId="late-new" />);
+            await screen.findByText('Take B worked.');
+            await answer();
+            expect(screen.getByText('Take B worked.')).toBeInTheDocument();
+            expect(screen.queryByText('Take A worked.')).not.toBeInTheDocument();
+        });
+
+        it.each([
+            ['coaching was turned off', () => usePracticePrivacyStore.setState({ aiCoaching: false })],
+            ['another person signed in', () => usePracticePrivacyStore.setState({ ownerId: 'someone-else' })],
+        ])('never shows once %s', async (_name, change) => {
+            const { answer } = await pastDeadline('late-revoked');
+            await act(async () => { change(); });
+            await answer();
+            expect(screen.queryByText('Take A worked.')).not.toBeInTheDocument();
+            expect(invoke).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps "Check for review" when the late answer is unusable', async () => {
+            const { id, answer } = await pastDeadline('late-bad');
+            await answer({ suggestions: { version: 'gemini_coaching_v1', what_worked: '' } });
+            expect(screen.getByRole('button', { name: 'Check for review' })).toBeEnabled();
+            settledOnce(id);
+        });
+    });
+
     it('a MALFORMED response is received, parsed invalid and ends `invalid_response` — no ready or rendered claim', async () => {
         invoke.mockResolvedValue({ data: { suggestions: { version: 'gemini_coaching_v1', what_worked: '' } }, error: null });
         render(<AISuggestions transcript="hello" canReview sessionId="s-bad" retryBackoffMs={5} />);

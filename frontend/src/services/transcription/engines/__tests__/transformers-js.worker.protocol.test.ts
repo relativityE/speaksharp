@@ -392,6 +392,154 @@ describe('transformers-js.worker protocol contract', () => {
         expect(fetchAsset).toHaveBeenCalledTimes(1);
     });
 
+    describe('CR-1: the built-in model checks what its library stored and what it downloads', () => {
+        const model = CANDIDATES['v2:base.en'].execution.localModelId!;
+        const REQUIRED = 'onnx/encoder_model_quantized.onnx';
+        const OPTIONAL = 'generation_config.json';
+        const urlOf = (file: string) => new URL(`/models/${model}/${file}`, 'http://localhost:3000/').href;
+        const good = { [REQUIRED]: new Uint8Array([1, 2, 3, 4]), [OPTIONAL]: new Uint8Array([5, 6]) };
+        const bad = new Uint8Array([9]);
+        /** Loads as @xenova/transformers 2.17.2 does (utils/hub.js getModelFile): stored copy, else fetch then store. */
+        const setup = async (stored: Partial<typeof good>, served: Partial<Record<keyof typeof good, Uint8Array | number>> = {}) => {
+            const files = new Map(Object.entries(stored).map(([file, body]) => [urlOf(file), body!]));
+            const at = (key: string) => new URL(key, 'http://localhost:3000/').href;
+            const cache = {
+                match: async (key: string) => (files.has(at(key)) ? new Response(files.get(at(key))!.slice() as BodyInit) : undefined),
+                put: async (key: string, response: Response) => { files.set(at(key), new Uint8Array(await response.arrayBuffer())); },
+                delete: async (url: string) => files.delete(url),
+            };
+            vi.stubGlobal('caches', { has: async () => true, open: async () => cache, match: async () => undefined });
+            const network = vi.fn(async (input: RequestInfo | URL) => {
+                const file = String(input).split(`/models/${model}/`)[1] as keyof typeof good;
+                const body = served[file] ?? good[file];
+                return typeof body === 'number' ? new Response(null, { status: body }) : new Response(body.slice() as BodyInit);
+            });
+            vi.stubGlobal('fetch', network);
+            const read = async (file: string, fatal: boolean) => {
+                const from = env.useBrowserCache ? cache : env.useCustomCache ? env.customCache! : null;
+                const hit = await from?.match(`/models/${model}/${file}`).catch(() => undefined);
+                if (hit) return new Uint8Array(await hit.arrayBuffer());
+                let response: Response | undefined;
+                try { response = await self.fetch(`/models/${model}/${file}`); } catch { /* the library only warns here */ }
+                if (!response || response.status === 404) {
+                    if (fatal) throw new Error('`local_files_only=true` and file was not found locally');
+                    return null;
+                }
+                if (response.status !== 200) throw new Error(`Error (${response.status})`);
+                const body = new Uint8Array(await response.arrayBuffer());
+                await from?.put(`/models/${model}/${file}`, new Response(body.slice() as BodyInit)).catch(() => undefined);
+                return body;
+            };
+            const used = vi.fn(), dispose = vi.fn(async () => undefined), swallow = { errors: false };
+            const env: { useBrowserCache: boolean; useCustomCache?: boolean; customCache?: typeof cache } = { useBrowserCache: true };
+            vi.doMock('@xenova/transformers', () => ({ env, pipeline: async () => {
+                // As the real library does (seen in Chrome): it tries each model class, and reports the last one's reason, not the file's.
+                const optional = read(OPTIONAL, false).catch((error: unknown) => { if (swallow.errors) return null; throw error; });
+                const files = await Promise.all([read(REQUIRED, true), optional]).catch(() => { throw new Error('Unsupported model type: whisper'); });
+                used(...files);
+                return Object.assign(vi.fn(), { dispose });
+            } }));
+            await loadWorkerModule();
+            const responsePins = await Promise.all(Object.entries(good).map(async ([file, body]) => ({ url: urlOf(file), bytes: body.byteLength,
+                sha256: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body))).map((n) => n.toString(16).padStart(2, '0')).join('') })));
+            const load = async (id: number) => {
+                dispatchWorkerMessage({ id, type: 'init', isE2E: false, responsePins, libraryCache: true });
+                return vi.waitFor(() => {
+                    const end = postedMessages.find((m) => m.id === id && (m.type === 'ready' || m.type === 'error'));
+                    expect(end).toBeDefined();
+                    return end!;
+                });
+            };
+            const fetched = () => network.mock.calls.map(([input]) => String(input).split(`/models/${model}/`)[1]);
+            return { load, fetched, used, dispose, swallow, network, cache, stored: () => Object.fromEntries([...files].map(([url, body]) => [url.split(`/${model}/`)[1], body])) };
+        };
+
+        it('valid stored files load with no download', async () => {
+            const { load, fetched, used } = await setup(good);
+            expect(await load(30)).toMatchObject({ type: 'ready' });
+            expect(fetched()).toEqual([]);
+            expect(used).toHaveBeenCalledExactlyOnceWith(good[REQUIRED], good[OPTIONAL]);
+        });
+
+        it.each([REQUIRED, OPTIONAL])('a damaged stored %s fails once, then the retry downloads only that file and loads', async (file) => {
+            const { load, fetched, used, stored } = await setup({ ...good, [file]: bad });
+            expect(await load(31)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('MODEL_RESPONSE_INTEGRITY_FAILED') });
+            expect(used).not.toHaveBeenCalled();
+            expect(fetched()).toEqual([]);
+            expect(await load(32)).toMatchObject({ type: 'ready' });
+            expect(fetched()).toEqual([file]);
+            expect(used).toHaveBeenCalledExactlyOnceWith(good[REQUIRED], good[OPTIONAL]);
+            expect(stored()).toEqual(good);
+        });
+
+        it.each([REQUIRED, OPTIONAL])('a damaged %s from the server is refused and never stored, and a good one later loads', async (file) => {
+            const served: Partial<typeof good> = { [file]: bad };
+            const { load, stored, network } = await setup({}, served);
+            expect(await load(33)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('MODEL_RESPONSE_INTEGRITY_FAILED') });
+            expect(stored()).not.toHaveProperty([file]);
+            expect(self.fetch).toBe(network);
+            delete served[file as keyof typeof good];
+            expect(await load(34)).toMatchObject({ type: 'ready' });
+            expect(stored()).toEqual(good);
+        });
+
+        it.each([REQUIRED, OPTIONAL])('a stored %s that changes or cannot be read when the library opens it is never used', async (file) => {
+            const { load, fetched, used, stored, cache } = await setup(good);
+            const real = cache.match;
+            cache.match = async (key) => (key.endsWith(file) ? { headers: new Headers(), arrayBuffer: async () => { throw new Error('read failed'); } } as unknown as Response : real(key));
+            expect(await load(36)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('MODEL_RESPONSE_INTEGRITY_FAILED') });
+            expect(used).not.toHaveBeenCalled();
+            cache.match = real;
+            expect(await load(37)).toMatchObject({ type: 'ready' });
+            expect(fetched()).toEqual([file]);
+            expect(stored()).toEqual(good);
+        });
+
+        it('storage that refuses to open means a checked download, never an unchecked copy', async () => {
+            const { load, fetched, used } = await setup({ ...good, [REQUIRED]: bad });
+            vi.stubGlobal('caches', { open: async () => { throw new Error('SecurityError'); } });
+            expect(await load(38)).toMatchObject({ type: 'ready' });
+            expect(fetched().sort()).toEqual([REQUIRED, OPTIONAL].sort());
+            expect(used).toHaveBeenCalledExactlyOnceWith(good[REQUIRED], good[OPTIONAL]);
+        });
+
+        it('a file that cannot be checked is refused and kept', async () => {
+            const { load, used, stored } = await setup(good);
+            vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('digest unavailable'));
+            expect(await load(39)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('digest unavailable') });
+            vi.restoreAllMocks();
+            expect(used).not.toHaveBeenCalled();
+            expect(stored()).toEqual(good);
+        });
+
+        it('a dropped connection on an optional file is a failed load, not a model without it', async () => {
+            const { load, used, network } = await setup({ [REQUIRED]: good[REQUIRED] });
+            network.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+            expect(await load(40)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('Failed to fetch') });
+            expect(used).not.toHaveBeenCalled();
+        });
+
+        it('a refused file the library carries on without is never ready: that model is released, and the retry loads', async () => {
+            const { load, fetched, used, dispose, swallow, stored } = await setup({ ...good, [OPTIONAL]: bad });
+            swallow.errors = true;
+            dispose.mockRejectedValueOnce(new Error('release failed'));
+            expect(await load(41)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('MODEL_RESPONSE_INTEGRITY_FAILED') });
+            expect(used).toHaveBeenCalledExactlyOnceWith(good[REQUIRED], null);
+            expect(dispose).toHaveBeenCalledTimes(1);
+            expect(await load(42)).toMatchObject({ type: 'ready' });
+            expect(fetched()).toEqual([OPTIONAL]);
+            expect(used).toHaveBeenLastCalledWith(good[REQUIRED], good[OPTIONAL]);
+            expect(dispose).toHaveBeenCalledTimes(1);
+            expect(stored()).toEqual(good);
+        });
+
+        it('an optional file the server does not have is still optional', async () => {
+            const { load, used } = await setup({}, { [OPTIONAL]: 404 });
+            expect(await load(35)).toMatchObject({ type: 'ready' });
+            expect(used).toHaveBeenCalledExactlyOnceWith(good[REQUIRED], null);
+        });
+    });
+
     it('uses the prepared in-memory model on the repeat without new model acquisition', async () => {
         const model = CANDIDATES['v2:base.en'].execution.localModelId;
         if (!model) throw new Error('The shipping candidate has no local model ID');

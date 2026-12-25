@@ -89,6 +89,21 @@ describe('loadSavedSessionReview', () => {
     });
 
     // #1577 Codex P2 4236239714: readiness for a coaching retry mirrors the function's rule (points AND >= 1 evidence row).
+    it('a take the meaning check decided carries its review, and neutral lines for the page right after Stop, which reads its own check', async () => {
+        row = { data: { id: 's1', ai_suggestions: PAIR, transcript_state: 'available', next_action_signal: null, duration: 204, product: 'focus_points' }, error: null };
+        const points = [{ label: 'One', status: 'detected' as const, detectedAtSeconds: 21, meaningVerified: true }, { label: 'Two', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true }];
+        focus = { kind: 'coverage', detected: 1, total: 2, brief: null, points };
+        const r = await loadSavedSessionReview('s1');
+        expect(r.evidence).toEqual(['Detected: “One” at 0:21.', 'Not detected: “Two”.', 'Recorded for 3:24.']);
+        expect(r.neutralEvidence).toEqual(['Meaning unverified for this take’s points.', 'Recorded for 3:24.']);
+        expect(r.focusReview?.strength).toBe('You made “One”.');
+        expect(r.nextAction).toEqual(r.focusReview?.action);
+
+        focus = { ...focus, points: points.map((p, i) => ({ ...p, meaningVerified: i === 0 })) };
+        const unproven = await loadSavedSessionReview('s1');
+        expect([unproven.focusReview, unproven.neutralEvidence, unproven.nextAction]).toEqual([undefined, undefined, undefined]);
+    });
+
     it.each([[2, true], [0, false]] as const)('CASUALTY (Codex 4236239714): %s saved evidence rows → focusEvidenceSaved %s', async (rows, saved) => {
         row = { data: { ai_suggestions: null, transcript_state: 'available', next_action_signal: SIGNAL, duration: 60, product: 'focus_points' }, error: null };
         focus = {

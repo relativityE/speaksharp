@@ -24,7 +24,7 @@ import { DOWNLOAD_BAR_ROW, startBarRecorder, type BarRecorder } from './rwtDownl
 import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict, detectedCountExpected, expectsLiveChange, focusPointMeetsExpectation, liveChangeFailures, persistedVerdictMismatches, newSetSourcePoints, newSetEditVerdicts, setupIsBlank, switchIsolationVerdict, switchSaveOffVerdicts, switchSavedFocusProduct, completingPageMarkersInPage, SWITCH_METRICS_ONLY_ROW, SWITCH_CARRY_OVER_TESTED_ROW, switchSourceState, railShowsExactFourPoints, labelHeardIn, focusBackReloadVerdict, focusIdentityObservation, firstTakeSavedExactlyOnceVerdict, type SwitchSourceSnapshot } from './rwtOracles';
 import { cleanupRunOwnedAccount } from './runOwnedCleanup';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, armWatchdog, watchProfileFor, type JourneyFinalizer } from './rwtWatchdog';
-import { savedFocusIdentityVerdict } from './rwtSavedFocusIdentity';
+import { meaningDecidedEveryPoint, savedFocusIdentityVerdict, withDecidedBy } from './rwtSavedFocusIdentity';
 import { FIRST_TAKE_SAVED_BINDING_ROW, FOCUS_DETECTION_ENGINE_ROW, firstTakeSessionSavedVerdict, focusDetectionEngineVerdict, notDetectedTrueMissVerdict, readFocusDetectionInPage } from './rwtJ3Strengthen';
 import { type AddFillersPage, armAddFillersWatch, focusAddFillersVerdict } from './rwtFocusAddFillers';
 import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, averagePerPointVerdict, focusSavedTimingVerdict, fullyCoveredCountExpected, j3ConsentRowRecorder, paceBasisOf, type PaceShown, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
@@ -121,6 +121,9 @@ import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin
 // #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
 import { FOCUS_DECIDED_CONTRACT, FOCUS_DECIDED_ROW, focusDecidedDetail, focusDecidedEventVerdict, focusDecidedEvidence, savedVerdictsByPosition, type FocusDecidedInput } from './rwtFocusDecidedEvent';
 import { savedFocusCoachingVerdicts } from './rwtShownNext';
+
+/** Saved point rows, with what decided each one when the database records it. */
+type SavedRowsRead = { data: Array<{ brief_point_id: string; verdict: string; coverage?: string | null; decided_by?: string | null }> | null; error: { code?: string } | null };
 
 /** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
 const FEEDBACK_FENCE_STEP_MS = 10_000;
@@ -293,6 +296,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         generations: CoachingGenerationTap;
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
         savedVerdicts?: () => Promise<readonly (string | null)[] | null>;
+        savedByMeaning?: () => boolean | null;
         coachingJudge?: { record(input: FocusCoachingJudgeInput): void };
         coachingReview?: { record(input: FocusCoachingJudgeInput): void };
     } = { product: null, status: null, requests: 0, acceptedVersions: null, reason: null, reasonRead: null, generations };
@@ -345,6 +349,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     let firstObjectiveId: string | null = null;
     /** The first take's rail after Stop, in point order: the expected per-point verdicts for the saved-identity proof. */
     let firstTakeRail: (RailStatus | null)[] = [];
+    /** Whether the first take's saved rows say the meaning check decided every point; null = not read. */
+    let reopenedByMeaning: boolean | null = null;
     /** #14: the first take's saved result per point position (brief sort_order: covered | partial | missing); null until read. */
     let firstSavedVerdicts: (string | null)[] | null = null;
     // The take's own generation count, snapshotted before the Practice-again pass records more takes.
@@ -385,7 +391,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     };
     // The product's own Focus set for a saved take (savedFocusPointsCoverage.ts): newest objective session, its brief and points,
     // and (R3 #2187) each point's saved verdict, read here independently so the oracle derives the saved action itself.
-    const readFocusSet = async (id: string, coachingLabels?: readonly string[]): Promise<(FocusSet & { coachingVerdicts: readonly (string | null)[] | null }) | null | 'error'> => {
+    const readFocusSet = async (id: string, coachingLabels?: readonly string[]): Promise<(FocusSet & { coachingVerdicts: readonly (string | null)[] | null; byMeaning: boolean }) | null | 'error'> => {
         if (!admin) return 'error';
         try {
             const { data: os, error: osErr } = await admin.from('objective_session').select('id,brief_id').eq('source_session_id', id).eq('user_id', owner.uid)
@@ -396,12 +402,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const [{ data: brief, error: bErr }, { data: pts, error: pErr }, { data: ev, error: eErr }] = await Promise.all([
                 admin.from('objective_brief').select('project_id,event_goal').eq('id', briefId).eq('user_id', owner.uid).maybeSingle(),
                 admin.from('objective_brief_point').select('id,label,sort_order').eq('brief_id', briefId).eq('user_id', owner.uid).order('sort_order', { ascending: true }),
-                admin.from('objective_evidence').select('brief_point_id,verdict,coverage').eq('session_id', os.id as string).eq('user_id', owner.uid),
+                withDecidedBy('brief_point_id,verdict,coverage', (columns) =>
+                    admin.from('objective_evidence').select(columns).eq('session_id', os.id as string).eq('user_id', owner.uid) as PromiseLike<SavedRowsRead>),
             ]);
             if (bErr || pErr || eErr || !brief || typeof brief.project_id !== 'string' || typeof brief.event_goal !== 'string') return 'error';
             const verdictOf = new Map((ev ?? []).map((r) => [r.brief_point_id as string, r.verdict as string]));
             return { briefId, projectId: brief.project_id, topic: brief.event_goal, labels: (pts ?? []).map((p) => p.label as string),
                 verdicts: (pts ?? []).map((p) => verdictOf.get(p.id as string) ?? null),
+                byMeaning: meaningDecidedEveryPoint(ev ?? [], (pts ?? []).length),
                 coachingVerdicts: coachingLabels ? savedFocusCoachingVerdicts(
                     (pts ?? []).map(p => ({ id: p.id as string, label: p.label as string, sort_order: p.sort_order as number })),
                     (ev ?? []).map(r => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string, coverage: r.coverage as string | null })),
@@ -1154,8 +1162,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // #1258 R4: the rail's final statuses, so the advice can be checked against a point that is still open.
             coaching.openPoints = { labels: points, statuses: firstTakeRail };
             const coachedTake = persistedId;
+            coaching.savedByMeaning = () => reopenedByMeaning;
             coaching.savedVerdicts = async () => {
                 const saved = await readFocusSet(coachedTake, points);
+                reopenedByMeaning = saved && saved !== 'error' ? saved.byMeaning : null;
                 return saved && saved !== 'error' ? saved.coachingVerdicts : null;
             };
             savedCoaching = await focusCoachingRows(page, receipt, admin as never, persistedId, owner.uid, coaching);
@@ -1256,14 +1266,15 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // not exercised; otherwise a missing saved pair is the existing HOLD.
             const focusExternalCoaching = receipt.rows.some((r) => r.step === 'Focus coaching rendered' && r.verdict === 'EXTERNAL');
             if (!savedCoaching && !focusExternalCoaching) receipt.row('analytics detail shows both AI suggestions', 'HOLD', 'no saved coaching response to look for');
-            // Focus Points evidence is the saved point results ("Detected: point 1 at 0:21." / "Not detected: point 3.").
-            analyticsRows(receipt, await analyticsThroughActions(page, persistedId, digest, savedCoaching ?? undefined, /Meaning unverified for this take’s points\./),
+            // Focus Points evidence is the take's own results when its saved rows say meaning decided every point, else the neutral line.
+            analyticsRows(receipt, await analyticsThroughActions(page, persistedId, digest, savedCoaching ?? undefined,
+                reopenedByMeaning === true ? /^(Detected|Partly detected|Not detected): “/m : /Meaning unverified for this take’s points\./),
                 focusExternalCoaching);
             receipt.row('Analytics generates no coaching', coaching.requests === requestsBefore ? 'PASS' : 'FAIL',
                 coaching.requests === requestsBefore ? 'opening and reloading Analytics requested no new review' : 'Analytics requested coaching again (regeneration / quota)',
                 { coachingRequestsBefore: requestsBefore, coachingRequestsAfter: coaching.requests });
             // #1258 (Browser PM 6093772463 item 3): point-level proof from the CURRENT saved-review evidence the person sees on
-            // the Analytics detail (neutral: "Meaning unverified …"), bound to the saved point identity: the setup brief, each
+            // the Analytics detail (its results, or neutral: "Meaning unverified …"), bound to the saved point identity: the setup brief, each
             // saved point's id / order / label, exactly one evidence verdict per point, and the first take's rail. Replaces the
             // stale recording-rail / count-only check. Labels and ids stay local; the receipt gets ordinals and reasons only.
             if (!savedCoaching) {
@@ -1277,20 +1288,21 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     : { data: [] as Array<{ id: string; brief_id: string; sort_order: number; label: string }>, error: null };
                 if (bpErr) throw new Error(`objective_brief_point read failed (fail closed): ${bpErr.code ?? 'unknown'}`);
                 const { data: ev, error: evErr } = os
-                    ? await admin!.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', os.id).eq('user_id', owner.uid)
-                    : { data: [] as Array<{ brief_point_id: string; verdict: string }>, error: null };
+                    ? await withDecidedBy('brief_point_id,verdict', (columns) =>
+                        admin!.from('objective_evidence').select(columns).eq('session_id', os.id).eq('user_id', owner.uid) as PromiseLike<SavedRowsRead>)
+                    : { data: [] as SavedRowsRead['data'], error: null };
                 if (evErr) throw new Error(`objective_evidence read failed (fail closed): ${evErr.code ?? 'unknown'}`);
                 const identity = savedFocusIdentityVerdict(focusIdentityObservation({
                     expectedBriefId, savedBriefId: (os?.brief_id as string | undefined) ?? null, labels: points, railStatuses: firstTakeRail,
                     savedPoints: (bp ?? []).map((p) => ({ id: p.id as string, brief_id: p.brief_id as string, sort_order: p.sort_order as number, label: p.label as string })),
-                    evidence: (ev ?? []).map((r) => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string })),
+                    evidence: ev ?? [],
                     visibleEvidence,
                 }));
                 receipt.row('analytics point detail', identity.verdict,
                     identity.verdict === 'PASS'
-                        ? 'one saved result per point, bound to the setup brief, the saved order and labels and the take\'s rail; the reopened review says meaning is unverified and claims no point'
+                        ? 'one saved result per point, bound to the setup brief, the saved order and labels and the take\'s rail; the reopened review shows those results when meaning decided every point, and otherwise claims no point'
                         : 'the visible saved-review evidence, the saved points / verdicts and the take\'s rail do not agree',
-                    { mismatchedOrdinals: identity.mismatchedOrdinals.join(','), errors: identity.errors.join('; '), expectedBriefKnown: expectedBriefId !== null });
+                    { decidedByMeaning: meaningDecidedEveryPoint(ev ?? [], points.length), mismatchedOrdinals: identity.mismatchedOrdinals.join(','), errors: identity.errors.join('; '), expectedBriefKnown: expectedBriefId !== null });
             }
         });
 
@@ -1562,9 +1574,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         const source = await readFocusSource(repeatSessionId);
                         repeatCoachingSaved = source === 'error' || source === null ? null : source.ai_suggestions !== null && source.ai_suggestions !== undefined;
                         if (repeatObjective && repeatObjective !== 'error' && (repeatCoachingSaved || repeatFailure)) {
+                            const repeatId = repeatObjective.id;
                             const [{ data: rp, error: e5 }, { data: re, error: e6 }] = await Promise.all([
                                 admin!.from('objective_brief_point').select('id,brief_id,sort_order,label').eq('brief_id', repeatObjective.brief_id).eq('user_id', owner.uid),
-                                admin!.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', repeatObjective.id).eq('user_id', owner.uid),
+                                withDecidedBy('brief_point_id,verdict', (columns) => admin!.from('objective_evidence').select(columns)
+                                    .eq('session_id', repeatId).eq('user_id', owner.uid) as PromiseLike<SavedRowsRead>),
                             ]);
                             fail('repeat points')(e5); fail('repeat evidence')(e6);
                             const tab = page; // #2055: the journey's one page
@@ -1600,7 +1614,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                                 expectedBriefId: firstBriefId, savedBriefId: repeatObjective.brief_id, labels: points,
                                 railStatuses: repeatExpectedFinal.map((e) => (e === 'covered' || e === 'partial' || e === 'missing' ? e : null)),
                                 savedPoints: (rp ?? []).map((p) => ({ id: p.id as string, brief_id: p.brief_id as string, sort_order: p.sort_order as number, label: p.label as string })),
-                                evidence: (re ?? []).map((r) => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string })),
+                                evidence: re ?? [],
                                 visibleEvidence: visible,
                             });
                             repeatIdentity = savedFocusIdentityVerdict({ ...savedObservation,

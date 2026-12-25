@@ -67,21 +67,31 @@ export function summarizeSavedMeaning(points: readonly SavedFocusPoint[]): { ver
 
 const STATUSES: ReadonlySet<string> = new Set(['detected', 'not_detected', 'unavailable']);
 
-type EvidenceRow = { brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null };
+type EvidenceRow = { brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null; decided_by?: string | null };
+
+/** Newest first. A database that has not had a later migration yet refuses the column it lacks, and the next list is asked for. */
+const EVIDENCE_COLUMNS = [
+    'brief_point_id, verdict, detected_at_seconds, coverage, decided_by', // 20261225140000
+    'brief_point_id, verdict, detected_at_seconds, coverage', // 20261127210000
+    'brief_point_id, verdict, detected_at_seconds',
+] as const;
+
+/** The database (42703) or its schema cache (PGRST204) says exactly one of the optional columns isn't there. Any other failure stays a failure. */
+const lacksOptionalColumn = (error: { code?: string; message?: string } | null): boolean =>
+    (error?.code === '42703' || error?.code === 'PGRST204') && /\b(coverage|decided_by)\b/.test(error.message ?? '');
 
 /**
- * The saved evidence rows with their optional `coverage`. Before migration 20261127210000 reaches a database the column
- * does not exist, so an "undefined column" refusal falls back to the original columns: the panel keeps working exactly as
- * before (no partial) instead of failing — the frontend may ship ahead of, or without, that migration.
+ * The saved evidence rows with their optional fields. An "undefined column" refusal falls back to the columns before it: the
+ * panel keeps working exactly as it did then instead of failing, because the frontend may ship ahead of, or without, a migration.
  */
 async function readEvidence(supabase: ReturnType<typeof getSupabaseClient>, objectiveSessionId: string) {
-    const withCoverage = await supabase.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage')
-        .eq('session_id', objectiveSessionId);
-    const code = (withCoverage.error as { code?: string } | null)?.code;
-    if (withCoverage.error && (code === '42703' || code === 'PGRST204' || /coverage/i.test(withCoverage.error.message ?? ''))) {
-        return supabase.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds').eq('session_id', objectiveSessionId);
+    const read = (columns: string) => supabase.from('objective_evidence').select(columns).eq('session_id', objectiveSessionId);
+    let result = await read(EVIDENCE_COLUMNS[0]);
+    for (const columns of EVIDENCE_COLUMNS.slice(1)) {
+        if (!lacksOptionalColumn(result.error as { code?: string; message?: string } | null)) return result;
+        result = await read(columns);
     }
-    return withCoverage;
+    return result;
 }
 
 export async function loadSavedFocusPointsCoverage(sourceSessionId: string): Promise<SavedFocusPointsCoverage> {
@@ -116,15 +126,16 @@ export async function loadSavedFocusPointsCoverage(sourceSessionId: string): Pro
             return { kind: 'error' };
         }
 
-        const byPoint = new Map(((evidence ?? []) as EvidenceRow[]).map((row) => [row.brief_point_id, row]));
+        const byPoint = new Map(((evidence ?? []) as unknown as EvidenceRow[]).map((row) => [row.brief_point_id, row]));
         const rows: SavedFocusPoint[] = ((points ?? []) as Array<{ id: string; label: string }>).map((point) => {
             const row = byPoint.get(point.id);
             // A point with no evidence row, or an unknown verdict, was not evaluated — never shown as detected.
             const status: SavedPointStatus = row && STATUSES.has(row.verdict) ? row.verdict as SavedPointStatus : 'unavailable';
             const at = status === 'detected' && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
-            // Existing durable rows do not carry the actual deciding meaning engine. A raw verdict, predicate version,
-            // coverage or timestamp cannot certify meaning. Fail closed without changing stored results or schema.
-            return { label: point.label, status, detectedAtSeconds: at, partial: status === 'detected' && row?.coverage === 'partial', meaningVerified: false };
+            // Only a point the saved row says the meaning check decided is verified. A raw verdict, predicate version, coverage or
+            // timestamp cannot certify meaning, and a keyword result, an unknown value or an older row stays unverified.
+            const meaningVerified = status !== 'unavailable' && row?.decided_by === 'nli';
+            return { label: point.label, status, detectedAtSeconds: at, partial: status === 'detected' && row?.coverage === 'partial', meaningVerified };
         });
         if (rows.length === 0) return { kind: 'error' }; // a saved Focus Points session always has its points
         const briefRow = brief as { project_id?: unknown; event_goal?: unknown } | null;

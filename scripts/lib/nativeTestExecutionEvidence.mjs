@@ -19,13 +19,17 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
-  // #2079, then one coaching generation per take: each exact catalog pre/postflight and candidate executed in the disposable T2 chain.
+  // #2079, then one coaching generation per take, then the charged coaching day, then the deciding check of each Focus point: each exact catalog pre/postflight and candidate executed in the disposable T2 chain.
   Object.freeze({consumer:'tests/unit/t2MigrationPostflightNeverBilledRelease.test.js',
     files:Object.freeze(['scripts/trial-retry-save-db-preflight.sql',
       'backend/supabase/migrations/20261224154000_trial_retry_save_same_admission_2079.sql',
       'scripts/trial-retry-save-db-postflight.sql',
       'scripts/one-coaching-generation-db-preflight.sql','backend/supabase/migrations/20261224230000_one_coaching_generation_per_take.sql',
-      'scripts/one-coaching-generation-db-postflight.sql'])}),
+      'scripts/one-coaching-generation-db-postflight.sql',
+      'scripts/coaching-charged-day-db-preflight.sql','backend/supabase/migrations/20261225100000_coaching_quota_charged_day.sql',
+      'scripts/coaching-charged-day-db-postflight.sql',
+      'scripts/focus-point-decided-by-db-preflight.sql','backend/supabase/migrations/20261225140000_focus_point_decided_by.sql',
+      'scripts/focus-point-decided-by-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',
@@ -912,7 +916,13 @@ const coachingRepeatedAccessReadProfiles=coachingCountedFillerProfiles.map(item=
     'backend/supabase/functions/get-ai-suggestions/index.ts':'2ab0fdf32960999fa793081e11e62358c709d1209a7099278cddaf89e3ca6cf9',
     [coachingTest]:'6b123bb01df6df40a98ff5219e49a12f53bb4a0d2f57a45034962bb9d6f8dffd',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles];
+// PO 2026-12-25 (CR-3, CR-5): a late answer is still saved, against the UTC day the database charged. Only the handler and its test
+// change; retain every historical profile, the selected model, closure and synthetic-only permissions.
+const coachingChargedDayProfiles=coachingRepeatedAccessReadProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'d8e775b7b49cb185f3d333d270e82376d2c3b1b226db6eca9ebd2150544d4f0a',
+    [coachingTest]:'d124b75a7e55ea9765ef77e71a1290ed6d317a916f40be4f0afe64da594bfa60',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

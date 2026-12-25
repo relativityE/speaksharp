@@ -140,7 +140,10 @@ const currentRepositoryPhysical = readdirSync(join(root, 'backend/supabase/migra
 const GOAL_SYNC=Object.freeze({name:'20261224025117_goal_sync_weekly_column_grant_29.sql',version:'20261224025117',sha256:'d26ec1a88663819b563188a098ce0d3b1ac5e5124f492357bf2acd1a7a90b290'});
 const TRIAL_RETRY_SAVE=Object.freeze({name:'20261224154000_trial_retry_save_same_admission_2079.sql',version:'20261224154000',sha256:'600eed6af17c8336860079a987c13de43f92c61b8cc39e6b4dc62682d0f1d725'});
 const ONE_COACHING_GENERATION=Object.freeze({name:'20261224230000_one_coaching_generation_per_take.sql',version:'20261224230000',sha256:'a1aced43e977b83ca4bc0643b11b65cfc47bc0b2c8de2ea62227bd1253f9f406'});
-const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name && row.name!==ONE_COACHING_GENERATION.name);
+const COACHING_CHARGED_DAY=Object.freeze({name:'20261225100000_coaching_quota_charged_day.sql',version:'20261225100000',sha256:'0feb78e884c99bf49f822e474d6d37d0bde15659409e84584b517b203d4eaf96'});
+const FOCUS_DECIDED_BY=Object.freeze({name:'20261225140000_focus_point_decided_by.sql',version:'20261225140000',sha256:'c5d4e537d144fc98f863b2fd8ac246855f029f70c464a615af716b1a3bd56ac5'});
+const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name && row.name!==ONE_COACHING_GENERATION.name && row.name!==COACHING_CHARGED_DAY.name
+  && row.name!==FOCUS_DECIDED_BY.name);
 const START_ABANDONMENT=Object.freeze({name:'20261112133000_recording_start_abandonment_1643.sql',
   version:'20261112133000',sha256:'37bbfd561ef825cae92fa6787adc87f786a97a6c219fc1941572a6dd714e158e'});
 // #1829's refund follow-up table: outside the account-closure chain, pinned here independently of the planner.
@@ -1064,8 +1067,8 @@ test('weekly-only goal grant is pinned inventory, not historical closure replay 
   }
 });
 
-// Retry Save and one coaching generation per take have their own tests; neither is authority for a historical replay.
-for(const LATER of [TRIAL_RETRY_SAVE,ONE_COACHING_GENERATION])test(`${LATER.name} is pinned inventory and cannot enter any historical replay`,()=>{
+// Retry Save, one coaching generation per take, the charged coaching day and the deciding check of each Focus point have their own tests; none is authority for a historical replay.
+for(const LATER of [TRIAL_RETRY_SAVE,ONE_COACHING_GENERATION,COACHING_CHARGED_DAY,FOCUS_DECIDED_BY])test(`${LATER.name} is pinned inventory and cannot enter any historical replay`,()=>{
   assert.deepEqual(currentRepositoryPhysical.find(row=>row.name===LATER.name),LATER);
   const early=new Map([['main-120',main],['main-u1-121',receiving],['main-analytics-u1-122',analyticsReceiving],
     ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);

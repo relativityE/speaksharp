@@ -36,7 +36,7 @@ function clock(seconds: number): string {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** Shown for a saved Focus take: whether its points were made in meaning is not something the saved results can say. */
+/** Shown for a saved Focus take whose results don't all say the meaning check decided them. */
 export const FOCUS_MEANING_UNVERIFIED = 'Meaning unverified for this take’s points.';
 
 /** PO 2026-12-24 (#46): the person's own words for the point. A number is used only when the saved label is blank. */
@@ -56,18 +56,20 @@ function withDuration(lines: string[], durationSeconds: number | null): string[]
  */
 export function focusPointsEvidence(points: readonly SavedFocusPoint[], durationSeconds: number | null): string[] {
     const lines: string[] = [];
-    // PO 2026-12-23 (item 7): a saved row does not say what decided it, so its verdicts and times are not shown as findings.
-    if (points.length > 0 && !points.every((p) => p.meaningVerified === true || p.status === 'unavailable')) {
+    // PO 2026-12-23 (item 7): unless the meaning check decided every point, no verdict or time is shown as a finding.
+    // A point with no result (unavailable) was not decided, so the whole take stays unverified.
+    if (points.length > 0 && !points.every((p) => p.meaningVerified === true && p.status !== 'unavailable')) {
         lines.push(FOCUS_MEANING_UNVERIFIED);
         return withDuration(lines, durationSeconds);
     }
-    const detected = points.flatMap((p, i) => (p.status === 'detected'
+    const detected = points.flatMap((p, i) => (p.status === 'detected' && p.partial !== true
         ? [p.detectedAtSeconds !== null ? `${pointName(p, i)} at ${clock(p.detectedAtSeconds)}` : pointName(p, i)]
         : []));
+    // No time for a partly made point, as in the results panel: a saved row can't tell a reliable moment from a weak match.
+    const partly = points.flatMap((p, i) => (p.status === 'detected' && p.partial === true ? [pointName(p, i)] : []));
     const notDetected = points.flatMap((p, i) => (p.status === 'not_detected' ? [pointName(p, i)] : []));
-    const notChecked = points.flatMap((p, i) => (p.status === 'unavailable' ? [pointName(p, i)] : []));
     if (detected.length > 0) lines.push(`Detected: ${detected.join(', ')}.`);
+    if (partly.length > 0) lines.push(`Partly detected: ${partly.join(', ')}.`);
     if (notDetected.length > 0) lines.push(`Not detected: ${notDetected.join(', ')}.`);
-    if (notChecked.length > 0) lines.push(`Not checked: ${notChecked.join(', ')}.`);
     return withDuration(lines, durationSeconds);
 }

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    AI_ACTION_LABEL, NEXT_ACTION_HEADING, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocusWell, expectedLiveFocusWell,
+    AI_ACTION_LABEL, NEXT_ACTION_HEADING, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocus, expectedReopenedFocusWell, expectedLiveFocusWell,
     expectedOpenMicNext, nextStepShownFor,
     renderedCoachingOf, shownNextAgrees, type ShownActionRaw, type ShownNext,
 } from '../live/helpers/rwtShownNext';
@@ -95,7 +95,7 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         expect(savedFocusCoachingVerdicts(points, [...saved, saved[2]], labels)?.[2]).toBeNull();
         expect(savedFocusCoachingVerdicts(points, saved.map((r, i) => i === 2 ? { ...r, coverage: null } : r), labels)?.[2]).toBeNull();
         const journey = readFileSync(path.join(__dirname, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
-        expect(journey.includes("select('brief_point_id,verdict,coverage')")).toBe(true);
+        expect(journey.includes("withDecidedBy('brief_point_id,verdict,coverage',")).toBe(true);
         expect(journey.includes('savedFocusCoachingVerdicts(')).toBe(true);
         expect(journey.includes('saved.coachingVerdicts')).toBe(true);
     });
@@ -111,6 +111,22 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         const all = expectedLiveFocusNext(POINTS.map((p) => ({ ...p, verdict: 'detected' })));
         expect([FOUND, NONE, KEYWORDS].map((s) => shownNextAgrees(s, ID, 'x', all))).toEqual([true, false, false]);
         expect([FOUND, NONE, KEYWORDS].map((s) => shownNextAgrees(s, ID, 'x', expectedFocusNext(['detected', 'not_detected'])))).toEqual([false, true, false]);
+    });
+    it('REOPENED: a take decided by meaning shows what it showed after Stop; any other take stays neutral; an unread one agrees with nothing', () => {
+        const all = POINTS.map((p) => ({ ...p, verdict: 'detected' }));
+        const step = shown({ actionKind: 'focus_coverage', title: 'Make this point next run: “Hiring plan”.', measure: 'This take: 2 of 3 points detected.' });
+        const missed = expectedReopenedFocus(POINTS, true, 'Good delivery.');
+        expect(missed.well).toBe('You made “Costs fell”.');
+        expect([step, NONE, FOUND].map((s) => shownNextAgrees(s, ID, 'x', missed.next))).toEqual([true, false, false]);
+        const complete = expectedReopenedFocus(all, true, 'Good delivery.');
+        expect(complete.well).toBe('Good delivery.');
+        expect([step, NONE, FOUND].map((s) => shownNextAgrees(s, ID, 'x', complete.next))).toEqual([false, false, true]);
+        const keywords = expectedReopenedFocus(POINTS, false, 'Good delivery.');
+        expect(keywords.well).toMatch(/none are credited here/);
+        expect([step, NONE, FOUND].map((s) => shownNextAgrees(s, ID, 'x', keywords.next))).toEqual([false, true, false]);
+        const unread = expectedReopenedFocus(POINTS, null, 'Good delivery.');
+        expect(unread.well).toBeNull();
+        expect([step, NONE, FOUND].map((s) => shownNextAgrees(s, ID, 'x', unread.next))).toEqual([false, false, false]);
     });
     it('a point with no usable result, or no name, is unread right after the take', () => {
         for (const points of [null, [], [{ label: 'A', verdict: null }], [{ label: 'A', verdict: 'unavailable' }], [{ label: ' ', verdict: 'detected' }], [{ label: 'A', verdict: 'toString' }]]) {

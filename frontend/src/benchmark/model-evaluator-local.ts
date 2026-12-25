@@ -121,7 +121,8 @@ async function decodePcmBase64(value: string): Promise<{ transcript: string; inp
   assertCurrentEngine(selected, selectedGeneration);
   if (state.candidateId !== candidateId) throw new Error('evaluator candidate changed before decode');
   const inputSha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  const result = await selected.transcribe(pcm, { final: true });
+  // The app's own finished-take options, so a model is measured with the um/uh second pass its users get (#1818).
+  const result = await selected.transcribe(pcm, { final: true, spokenFillers: true });
   assertCurrentEngine(selected, selectedGeneration);
   if (state.candidateId !== candidateId) throw new Error('evaluator candidate changed during decode');
   if (!result.isOk) throw result.error;

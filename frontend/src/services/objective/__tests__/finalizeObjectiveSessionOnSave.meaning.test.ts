@@ -37,7 +37,7 @@ import { MEANING_MATCH_TIMEOUT_MS } from '../objectiveCoverage';
 // A paraphrase: the keyword matcher finds nothing, so an 'nli' verdict is visibly the model's.
 const SEGMENTS = [{ text: 'The people who buy from us keep asking for a quicker way to pay.', startSec: 8.4 }];
 const INPUT = { projectId: 'proj', briefId: 'brief', sourceSessionId: 'src', idempotencyKey: 'idem', segments: SEGMENTS, durationSeconds: 60 };
-const KEYWORD_SIGNALS = [{ brief_point_id: 'p1', detected_at_seconds: null }];
+const KEYWORD_SIGNALS = [{ brief_point_id: 'p1', detected_at_seconds: null, decided_by: 'keyword' }];
 
 function stubMatcher(ready: boolean, match: (...a: unknown[]) => Promise<TalkingPointCoverage[] | null>) {
     const m = { isReady: vi.fn(() => ready), match: vi.fn(match), ensureLoaded: vi.fn(async () => undefined), warmFromCache: vi.fn(async () => undefined) };
@@ -98,7 +98,7 @@ describe('meaning matcher flag ON — finalize', () => {
         expect(res).not.toHaveProperty('engineFallback');
         expect(res.coverage?.[0]).toMatchObject({ briefPointId: 'p1', point: 'Customers want faster checkout', status: 'covered' });
         // #1991: the shared signal mapping saves the closed coverage value beside the detection, for the meaning path too.
-        expect(finalizeObjectiveEvidence).toHaveBeenCalledWith('objsess-1', [{ brief_point_id: 'p1', detected_at_seconds: 8, coverage: 'covered' }]);
+        expect(finalizeObjectiveEvidence).toHaveBeenCalledWith('objsess-1', [{ brief_point_id: 'p1', detected_at_seconds: 8, coverage: 'covered', decided_by: 'nli' }]);
         expect(m.match).toHaveBeenCalledWith(['Customers want faster checkout'], SEGMENTS, { timeoutMs: 3000 });
         expect(m.ensureLoaded).not.toHaveBeenCalled();
     });
@@ -112,14 +112,14 @@ describe('meaning matcher flag ON — finalize', () => {
         const viaModel = await finalizeObjectiveSessionOnSave(INPUT);
         expect(viaModel).toMatchObject({ ok: true, engine: 'nli' });
         expect(finalizeObjectiveEvidence).toHaveBeenLastCalledWith('objsess-1',
-            [{ brief_point_id: 'p1', detected_at_seconds: 8, coverage: 'partial' }]);
+            [{ brief_point_id: 'p1', detected_at_seconds: 8, coverage: 'partial', decided_by: 'nli' }]);
         // Keyword fallback (the model failed): the keyword matcher's partial is saved as 'partial' too.
         stubMatcher(true, async () => { throw new Error('MEANING_WORKER_ERROR'); });
         const viaKeyword = await finalizeObjectiveSessionOnSave({ ...INPUT, segments: [{ text: 'Customers want it.', startSec: 5 }] });
         expect(viaKeyword).toMatchObject({ ok: true, engine: 'keyword', engineFallback: 'error' });
         expect(viaKeyword.coverage?.[0].status).toBe('partial');
         expect(finalizeObjectiveEvidence).toHaveBeenLastCalledWith('objsess-1',
-            [{ brief_point_id: 'p1', detected_at_seconds: 5, coverage: 'partial' }]);
+            [{ brief_point_id: 'p1', detected_at_seconds: 5, coverage: 'partial', decided_by: 'keyword' }]);
     });
 
     it('no answer within 3000 ms → keyword verdict with a timeout marker', async () => {
@@ -148,6 +148,18 @@ describe('meaning matcher flag ON — finalize', () => {
         expect(await finalizeObjectiveSessionOnSave(INPUT)).toMatchObject({ engine: 'keyword', engineFallback: 'no_result' });
         stubMatcher(true, async () => []);
         expect(await finalizeObjectiveSessionOnSave(INPUT)).toMatchObject({ engine: 'keyword', engineFallback: 'no_result' });
+    });
+
+    it('a point the model did not find is saved as decided by meaning too', async () => {
+        stubMatcher(true, async () => [{ point: 'Customers want faster checkout', status: 'missing', matchRatio: 0 }]);
+        await finalizeObjectiveSessionOnSave(INPUT);
+        expect(finalizeObjectiveEvidence).toHaveBeenCalledWith('objsess-1', [{ brief_point_id: 'p1', detected_at_seconds: null, decided_by: 'nli' }]);
+    });
+
+    it.each([['no segments', []], ['blank words', [{ text: '   ', startSec: 0 }]]])('NC: a take with nothing to judge (%s) states no deciding check, whatever the engine reported', async (_label, segments) => {
+        stubMatcher(true, async () => [{ point: 'Customers want faster checkout', status: 'missing', matchRatio: 0 }]);
+        expect(await finalizeObjectiveSessionOnSave({ ...INPUT, segments })).toMatchObject({ ok: true, engine: 'nli' });
+        expect(finalizeObjectiveEvidence).toHaveBeenCalledWith('objsess-1', [{ brief_point_id: 'p1', detected_at_seconds: null }]);
     });
 
     it('a failing earlier stage is unchanged by the flag (no matcher consulted)', async () => {

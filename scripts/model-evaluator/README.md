@@ -1,9 +1,47 @@
+# Compare speech models
+
+One command compares two models on the same recordings and writes a report:
+
+```sh
+F=tests/evidence/fixtures/model-evaluator
+pnpm model:evaluate --baseline $F/baseline-shared-v2.json \
+  --candidate $F/candidate-kirinki-110m-int8.json \
+  --corpus $F/corpus-synthetic-smoke.json \
+  --device $F/device-local-registered.json \
+  --out .cache/model-evaluator/report.json --download
+```
+
+It does the setup itself:
+
+- **Speech libraries:** if they differ from the versions the app uses, it says so and stops. Add `--install` to let it install the locked versions into this checkout, which can download packages. It never installs "latest", because that would not describe the app.
+- **Model files:** it lists missing files with their size and source. `--download` is your consent to fetch them. Each file is checked against its pin and removed after the run; `--keep-models` keeps them. A file that was there before is never replaced or removed, and nothing is written through a linked folder.
+- **Disk space:** a run needs 65 GiB free to start, and stops and cleans up if free space falls below that at any point: installs, downloads, the local server, model loading or decoding. Space is sampled twice a second, so a very fast write can dip below for a moment. `--min-free-gib 80` raises the floor; it cannot be lowered or turned off.
+- **Stopping:** Ctrl-C closes the models and the server and removes the files this run fetched. If a model stops answering, it is closed before anything else runs. If it can't be confirmed closed, the next model is not started and the report is a `FAIL`.
+- **App server:** it starts one for browser models and stops it afterwards. `--base-url` uses one you already run.
+- **Browser models** (Whisper, Granite, Parakeet 0.6B) open a visible Chrome window and need installed Google Chrome.
+- **Memory:** both models stay loaded and take turns on each recording, which gives the fairest timing. Add `--one-at-a-time` on a computer with 8 GB of memory: each model is loaded, measured and closed before the next one starts.
+
+`HOLD` is the expected result of a clean comparison without an approved policy. It means "measured, not approved". Read the transcripts, word error rate and filler counts in the report.
+
+# Add a model
+
+| The new model is | You add | New code |
+| --- | --- | --- |
+| A new export of a compact NeMo TDT model (Parakeet 110M, Kirinki) | One candidate manifest; copy `candidate-kirinki-110m-int8.json` | None |
+| New weights for a type the app already runs | One package descriptor, then `pnpm model:import package.json` | None |
+| A new type of model | One adapter in `adapters/` implementing `adapter.ts`, and one manifest that names it in `adapterModule` | One file |
+
+The adapter has four methods: `initialize`, `decode`, `finalize` and `dispose`. The runner loads whatever file `adapterModule` names; there is no list to register it in.
+
+**An adapter is for evaluation only.** Running a new type of model inside the app also needs an app engine, typed profile and asset pins, plus product proof and owner approval. An adapter that runs under Node measures the model, not the browser or the app.
+
+
+---
+
 # Model evaluator (#1565)
 
-> PR #1760 draft checkpoint: start with the [self-contained handover](../../docs/model-evaluation-handover/README.md)
-> for current source, commands, evidence limits and open Code/Security findings. The integrated
-> package/lifecycle changes are unvalidated and the three-model in-app comparison is incomplete.
-> Earlier results below retain their historical source and do not qualify this head.
+The sections below are the detailed reference. The [handover](../../docs/model-evaluation-handover/README.md) keeps earlier
+commands and evidence limits; older results describe the source they ran on, not the current one.
 
 ## Shared candidate adoption
 
@@ -67,14 +105,14 @@ separate approval.
 
 Use the existing frozen dependency tree matching `pnpm-lock.yaml`, Node 22.12.0,
 pnpm 10.29.1 and installed Chrome. A clean checkout alone does not include ignored
-speech weights or dependencies. Obtain approval before installing dependencies
-(including offline linking) or downloading missing models/runtimes; verify each
+speech weights or dependencies. `model:evaluate` restores the locked
+speech libraries itself. Obtain approval before downloading models; verify each
 registered inventory's SHA-256 and bytes. Preserve the separate pinned runtimes
 in the table below. No account, credential, paid provider or UI login is needed
 for the model-only CLI/page. Product Start/Stop/save/Focus proof is a separate
 journey and must use the approved Track A campaign and source/model binding.
 
-After setup, start the existing server with disposable mock values:
+`model:evaluate` starts and stops this server itself. To open the page by hand, start it with disposable mock values:
 
 ```sh
 BUILD_ID="$(git rev-parse HEAD)" VITE_INTERNAL_BUILD=true VITE_SUPABASE_URL=https://localhost.invalid \
@@ -123,7 +161,9 @@ For destructive audio controls, repeat the same command with
 The runner verifies the original WAV and source PCM, then applies the declared
 mute or 250 ms prefix operation and checks the resulting PCM hash before sending
 identical samples to both arms. Original written references remain explicit,
-synthetic and acoustically unverified. Inspect actual WER/empty outputs/failures
+synthetic and acoustically unverified. A muted clip passes only when the model
+writes no words: invented words fail the candidate, and muted clips never enter
+the WER. Inspect actual WER/empty outputs/failures
 against the clean report; these controls neither inject transcripts nor promise
 a particular decoder result. The offline unit adapter is a test double only.
 

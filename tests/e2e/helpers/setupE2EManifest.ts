@@ -346,7 +346,7 @@ export async function setupE2EManifest(
       points: Array<[string, ObjectivePointRow[]]>;
       briefs: Record<string, { id: string; project_id: string; event_goal: string }>;
       sessions: Array<{ id: string; brief_id: string; source_session_id: string | null; created_at: string }>;
-      evidence: Array<{ session_id: string; brief_point_id: string; verdict: 'detected' | 'not_detected'; detected_at_seconds: number | null }>;
+      evidence: Array<{ session_id: string; brief_point_id: string; verdict: 'detected' | 'not_detected'; detected_at_seconds: number | null; coverage: string | null; decided_by: string | null }>;
     };
     const OBJECTIVE_STATE_KEY = '__e2e_objective_state_1258';
     const objectiveState: ObjectiveState = (() => {
@@ -803,13 +803,15 @@ export async function setupE2EManifest(
           // The server's verdict rule: a signal with a time was detected; one without was not.
           objectiveState.evidence = objectiveState.evidence.filter((row) => row.session_id !== objectiveSessionId);
           for (const raw of signals) {
-            const signal = raw as { brief_point_id?: unknown; detected_at_seconds?: unknown };
+            const signal = raw as { brief_point_id?: unknown; detected_at_seconds?: unknown; coverage?: unknown; decided_by?: unknown };
             const at = typeof signal.detected_at_seconds === 'number' ? signal.detected_at_seconds : null;
             objectiveState.evidence.push({
               session_id: objectiveSessionId,
               brief_point_id: String(signal.brief_point_id ?? ''),
               verdict: at === null ? 'not_detected' : 'detected',
               detected_at_seconds: at,
+              coverage: at !== null && typeof signal.coverage === 'string' ? signal.coverage : null,
+              decided_by: typeof signal.decided_by === 'string' ? signal.decided_by : null,
             });
           }
           persistObjective();

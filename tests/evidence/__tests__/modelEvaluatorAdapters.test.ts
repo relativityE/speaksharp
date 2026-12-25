@@ -48,7 +48,7 @@ describe('#1565 candidate asset binding', () => {
     try {
       expect((await adapter.initialize()).backend).toBe(backend);
       expect(initialize).toHaveBeenCalledWith(candidateId, backend, true);
-      expect(launch).toHaveBeenCalledWith({ channel: 'chrome', headless: true, chromiumSandbox: true });
+      expect(launch).toHaveBeenCalledWith({ channel: 'chrome', headless: true, chromiumSandbox: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
       expect(await adapter.executionEvidence?.()).toMatchObject({
         browser: { channel: 'chrome', version: 'test-installed-chrome', isolatedContext: true },
         runtimeObservation: { initSucceeded: true, fallbackOccurred: false, modelId: introspected ? modelId : null, backend },

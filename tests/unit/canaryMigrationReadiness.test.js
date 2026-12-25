@@ -47,7 +47,7 @@ describe('canary migration readiness (full ordered staged set, not just 41500)',
     expect(READINESS_CONTRACT_SHA256).toBe(view.match(/select '([0-9a-f]{64})'::text as contract_sha256/)[1]);
     // Each separately qualified late migration is excluded, including Retry Save with its own exact read-only postflight.
     expect(EXACT_MIGRATION_ALLOWLIST.filter((m) => m.outsideCanaryPrerequisites).map((m) => m.version))
-      .toEqual(['20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000', '20261224230000']);
+      .toEqual(['20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000', '20261224230000', '20261225100000', '20261225140000']);
     // The staged set still leads with the pre-activation ordering, and #1306 Stage B now joins it.
     expect(REQUIRED_APPLIED_MIGRATIONS).toContain('20260819120000');
     expect(REQUIRED_APPLIED_MIGRATIONS).toContain('20260829120000');

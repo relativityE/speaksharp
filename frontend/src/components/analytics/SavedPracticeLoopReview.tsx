@@ -7,7 +7,7 @@ import { savedNextActionCopy } from '@/services/review/savedNextAction';
 import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
 import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { PRODUCT_NAMES } from '@/constants/productNames';
-import { strengthFor } from '@/services/review/focusMeaningReview';
+import { noFocusActionReason, strengthFor } from '@/services/review/focusMeaningReview';
 import { authEpoch } from '@/services/loginSessionLog';
 import type { DisplayedRepeatTarget } from '@/services/progress/repeatPracticeTarget';
 import {
@@ -90,7 +90,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
         : review?.product === 'open_mic' ? PRODUCT_NAMES.freeform : null;
     const label = [sessionLabel, productName].filter(Boolean).join(' · ');
     const savedStrength = review?.coaching.kind === 'review' ? review.coaching.review.whatWorked : '';
-    const strength = review?.product === 'focus_points' ? strengthFor(null, savedStrength) : { text: savedStrength, source: 'ai' as const };
+    const strength = review?.product === 'focus_points' ? strengthFor(review.focusReview ?? null, savedStrength) : { text: savedStrength, source: 'ai' as const };
 
     const routeClass = (t: 'open_session' | 'open_focus_setup' | 'open_practice'): PracticeIntendedRoute =>
         t === 'open_session' ? 'session' : t === 'open_focus_setup' ? 'focus_setup' : 'practice';
@@ -296,7 +296,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
             {coaching?.kind === 'review' && (
                 <PracticeLoopReviewPair
                     testId="saved-review-pair"
-                    // The model's retained response for this take. A reopened Focus take has no meaning check behind its points.
+                    // The model's retained response for this take. A Focus take's points are credited only from saved meaning results.
                     whatWorked={strength.text}
                     whatWorkedSource={strength.source}
                     whatToTryNext={coaching.review.whatToTryNext}
@@ -304,6 +304,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                     action={action}
                     // R3 #2176: present only when the loader proved the row is this take's (`loadedSessionId`).
                     nextAction={boundAction}
+                    noActionReason={review?.focusReview ? noFocusActionReason(review.focusReview, undefined) : null}
                 />
             )}
 

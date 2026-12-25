@@ -103,3 +103,6 @@ bench-corpus/
 
 # Host interlock (benchmark vs local test/build); machine-local, never committed.
 .host-locks/
+
+# Model files fetched for local speech-model evaluation
+.cache/model-evaluator/

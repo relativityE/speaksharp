@@ -32,7 +32,7 @@ import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
 import { modelResponsePins } from '../candidateAssetRequests';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
-import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
+import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
 import { mergeHintedFillers } from '../fillerHintMerge';
 import {
@@ -50,6 +50,7 @@ type WorkerRequest =
         model?: { key: string; localId: string; remoteId: string };
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
+        libraryCache?: boolean;
         modelAssetFiles?: readonly string[];
         setupFiles?: readonly string[];
         setupFileBytes?: Readonly<Record<string, number>>;
@@ -418,6 +419,16 @@ export class TransformersJSEngine extends STTEngine {
             // Release and app-developer reviews of 38253831: pipeline() cannot be aborted, so a load that completes after a destroy/terminate
             // is disposed below instead of being published.
             let loaded: Pipeline;
+            // CR-1: the same checked bytes the worker gives the library, for a browser without workers.
+            const libraryLoader = env.useBrowserCache ? installVerifiedLibraryLoader(
+                modelResponsePins(packageCandidate ?? effectiveCandidate().candidate),
+                [new URL(`/models/${localModelId}/`, window.location.origin).href],
+                (url, received) => progress_callback({ file: url.split(`/models/${localModelId}/`)[1], loaded: received })) : null;
+            env.useCustomCache = libraryLoader !== null;
+            if (libraryLoader) {
+                env.useBrowserCache = false;
+                env.customCache = libraryLoader.cache;
+            }
             try {
                 loaded = await pipeline(
                     'automatic-speech-recognition',
@@ -428,7 +439,17 @@ export class TransformersJSEngine extends STTEngine {
                         progress_callback
                     }
                 );
-            } catch (localError) {
+                // CR-1: the library can carry on without a file that was refused. That model is incomplete: release it, never announce it.
+                const refused = libraryLoader?.refusal() ?? null;
+                if (refused !== null) {
+                    await Promise.resolve((loaded as { dispose?: () => Promise<unknown> }).dispose?.()).catch((disposeError: unknown) => {
+                        this.recordReleaseFailure(new Error('[TransformersJS] disposing a pipeline with a refused file FAILED (release uncertain): '
+                            + (disposeError instanceof Error ? disposeError.message : String(disposeError))));
+                    });
+                    throw refused;
+                }
+            } catch (error) {
+                const localError = libraryLoader?.refusal() ?? error;
                 // STRICT NO-HF: do NOT fall back to Hugging Face. Keep allowRemoteModels=false and fail
                 // loudly with a clear, actionable local-model-unavailable error, so the no-HF/self-host
                 // guarantee holds even when the worker path is unavailable (this main-thread fallback).
@@ -445,7 +466,7 @@ export class TransformersJSEngine extends STTEngine {
                     `${env.localModelPath}. Private STT is self-hosted and does not fetch from Hugging Face. ` +
                     `Original: ${localError instanceof Error ? localError.message : String(localError)}`,
                 );
-            }
+            } finally { libraryLoader?.release(); }
             if (superseded()) {
                 // Teardown already ran for this lifetime; a successor may own `transcriber`. Release the late pipeline
                 // and leave the successor's state alone.
@@ -1074,7 +1095,8 @@ export class TransformersJSEngine extends STTEngine {
                 // the main window's Resource Timing cannot see a worker's requests. It needs to know
                 // which requests are the model's.
                 assetPrefixes: acquisitionScopeFor(candidateForAttempt),
-                responsePins: candidateForAttempt.modelPackage ? modelResponsePins(candidateForAttempt) : undefined,
+                responsePins: modelResponsePins(candidateForAttempt),
+                libraryCache: !candidateForAttempt.modelPackage,
                 expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
                 ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
                     ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),

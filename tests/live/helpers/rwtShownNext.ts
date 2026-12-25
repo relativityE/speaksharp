@@ -78,7 +78,7 @@ export const expectedOpenMicNext = (row: { next_action_signal?: unknown } | null
     row && 'next_action_signal' in row ? openMicNextAction(row.next_action_signal) : 'unread';
 
 const SAVED_RESULTS: ReadonlySet<string> = new Set(['detected', 'partial', 'not_detected', 'unavailable']);
-/** A REOPENED Focus take: readable saved results, and no action from them. A point with no saved result is 'unavailable'. */
+/** A REOPENED Focus take whose points were not all decided by meaning: readable saved results, and no action from them. A point with no saved result is 'unavailable'. */
 export function expectedFocusNext(verdicts: readonly (string | null)[] | null | undefined): ExpectedNext {
     if (!verdicts || verdicts.length === 0 || verdicts.some((v) => v !== null && !SAVED_RESULTS.has(v))) return 'unread';
     return focusNextAction(verdicts.map((v) => ({ label: '', status: v === null ? 'unavailable' as const : v === 'not_detected' ? v : 'detected' as const, meaningVerified: false })));
@@ -112,8 +112,19 @@ export function expectedLiveFocusWell(points: readonly LiveFocusPoint[] | null |
     const review = liveFocusReview(points);
     return review && savedWell.trim() !== '' ? strengthFor(review, savedWell.trim()).text : null;
 }
-/** "What went well" on the same take REOPENED: nothing says what decided its points, so none is credited. Null = no saved sentence. */
+/** "What went well" on a take REOPENED without a meaning result for every point: none is credited. Null = no saved sentence. */
 export const expectedReopenedFocusWell = (savedWell: string): string | null => savedWell.trim() !== '' ? strengthFor(null, savedWell.trim()).text : null;
+
+/**
+ * The same take REOPENED: what it showed right after Stop when its saved rows say the meaning check decided every point, else the
+ * neutral review. `meaningDecided` null = those rows were not read, so nothing agrees.
+ */
+export function expectedReopenedFocus(points: readonly LiveFocusPoint[] | null | undefined, meaningDecided: boolean | null,
+    savedWell: string): { well: string | null; next: ExpectedNext } {
+    if (meaningDecided === null) return { well: null, next: 'unread' };
+    return meaningDecided ? { well: expectedLiveFocusWell(points, savedWell), next: expectedLiveFocusNext(points) }
+        : { well: expectedReopenedFocusWell(savedWell), next: expectedFocusNext(points?.map((p) => p.verdict)) };
+}
 
 /** Exactly what one saved action must show: the AI's saved tip when it verifiably names the same target, else the rule's copy. */
 export function expectedShownAction(action: SavedNextAction, savedTip: string): { actionKind: string; source: 'ai' | 'app'; title: string; measure: string } {

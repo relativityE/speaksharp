@@ -470,13 +470,13 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
       // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
-      if (active) setEvidenceFor({ sessionId, lines: saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
+      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
     });
     return () => { active = false; };
   }, [sessionId, savedReadable]);
   const savedLines = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
   // Item 7: a Focus take's points are judged by one result, the meaning check that finished here for exactly this take. The
-  // saved rows don't say what decided them, so they never supply an action, and without that check there is none.
+  // saved rows never stand in for it here: this page may have checked the words it shows again, so it reads only its own check.
   const focusReview = product === 'focus_points' && takeMeaning?.evaluation && takeMeaning.evaluation.sessionId === sessionId
     ? focusMeaningReview(takeMeaning.evaluation) : null;
   const evidence = focusReview ? [...focusReview.evidence, ...savedLines.filter((line) => line !== FOCUS_MEANING_UNVERIFIED)] : savedLines;
@@ -851,6 +851,15 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       const pendingAttempt = `pending:${diagnosticAttemptId ?? `${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`}`;
       writeCoachingMarker(key, pendingAttempt);
       let timedOut = false;
+      // A read-only check cannot supersede the invocation's final decision. A newer invocation,
+      // another take/owner, expired consent, or a completed saved-review read can.
+      const lateDecisionShows = () => {
+        const check = savedCheckRef.current;
+        const onlyReadIntervened = check?.source === lifecycle && check.take === requestSessionId
+          && check.generation === requestGenerationRef.current;
+        return (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
+          && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent);
+      };
       if (lifecycle.watchdog) clearTimeout(lifecycle.watchdog);
       lifecycle.watchdog = setTimeout(() => {
         timedOut = true;
@@ -897,7 +906,17 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         const noResponse = Boolean(invokeError) && isTransportFailure(invokeError) && errorStatus(invokeError) === null;
         lifecycleStage(lifecycle, noResponse ? 'transport_failed' : 'response_received');
         serverDiagnostic = await readServerDiagnostic(data);
-        if (timedOut && !invokeError) return;
+        if (timedOut && !invokeError) {
+          // CR-5: the answer was only late. It is saved, so show it on its own take. The timeout stays this request's one end.
+          const lateReview = data?.error ? null : parseAISuggestions(data?.suggestions, product);
+          if (lateReview && settleCoachingMarker(key, pendingAttempt, null) && lateDecisionShows()) {
+            ++requestGenerationRef.current; // Discard an in-flight read's older 'not found' answer.
+            setVerifySavedFor(null);
+            setFailureReasonFor(null);
+            setView({ sessionId: requestSessionId, suggestions: lateReview, isLoading: false, error: null, retrying: false });
+          }
+          return;
+        }
         if (lifecycle.watchdog) { clearTimeout(lifecycle.watchdog); lifecycle.watchdog = null; }
         if (invokeError) {
           throw invokeError;
@@ -960,18 +979,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           || status === 409 || status === 429 || trustedEdgeFailure || knownPreProviderWait;
         if (timedOut) {
           // A relay failure or missing verdict cannot prove what the original invocation did.
-          const check = savedCheckRef.current;
-          // A read-only check cannot supersede the invocation's final decision. A newer invocation,
-          // another take/owner, expired consent, or a completed saved-review read can.
-          const onlyReadIntervened = check?.source === lifecycle && check.take === requestSessionId
-            && check.generation === requestGenerationRef.current;
           if (!noVerdict && definitiveRefusal) {
             const finalFailure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);
             // Settle this take's exact request even if its old card unmounted. The next mount
             // shows the known refusal rather than automatically sending another generation.
             const settled = settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal(finalFailure.reason));
-            if (settled && (isCurrentRequest() || onlyReadIntervened) && mountedRef.current
-              && activeSessionRef.current === requestSessionId && coachingConsentStillHolds(consent)) {
+            if (settled && lateDecisionShows()) {
               ++requestGenerationRef.current; // Discard an in-flight read's older 'not found' answer.
               showKnownRefusal(requestSessionId, finalFailure);
               if (status === 403 && closedFailure.code === CONSENT_REQUIRED_CODE) void loadPracticePrivacy(consent.ownerId);

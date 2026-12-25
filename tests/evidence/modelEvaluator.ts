@@ -16,7 +16,18 @@ export interface CorpusClip {
   sha256: string;
   reference: string;
   slices: string[];
+  /** The audio change made before decoding. `mute` leaves no speech, so the only right answer is no words. */
+  control?: { kind: string };
 }
+
+/** Results on muted clips. They have no spoken words, so they are never part of a word error rate. */
+export interface SilenceTotals {
+  results: number;
+  withText: number;
+}
+
+/** A muted clip keeps the written reference of its source, but nothing in it can be heard. */
+export const isSilentClip = (clip: Pick<CorpusClip, 'control'>): boolean => clip.control?.kind === 'mute';
 
 export interface ModelArm {
   manifest: ModelIdentity;
@@ -54,6 +65,7 @@ export interface EvaluatorReport {
   candidate: AggregateWer;
   slices: Record<string, { baseline: AggregateWer; candidate: AggregateWer }>;
   finalLatencyMs: { baseline: number | null; candidate: number | null };
+  silence: { baseline: SilenceTotals; candidate: SilenceTotals };
 }
 
 const identityFields: Array<keyof ModelIdentity> = [
@@ -158,11 +170,15 @@ export function compareModelArms(
     hold.push('declared_trials_below_policy_minimum');
   }
 
+  const speechClips = clips.filter((clip) => !isSilentClip(clip));
+  if (clips.length > 0 && speechClips.length === 0) fail.push('no_speech_clips');
+
   const trials = declaredTrials ?? (validPolicy(policy) ? policy.minTrials : Math.max(1,
     ...baseline.results.map((result) => result.trial + 1),
     ...candidate.results.map((result) => result.trial + 1)));
   const perArm = (name: string, arm: ModelArm) => {
     const scores: CorpusScore[] = [];
+    const silence: SilenceTotals = { results: 0, withText: 0 };
     const seen = new Set<string>();
     for (const result of arm.results) {
       const clip = clips.find((item) => item.id === result.clipId);
@@ -177,19 +193,31 @@ export function compareModelArms(
       if (result.finalLatencyMs === null || !finiteNonnegative(result.finalLatencyMs)) {
         hold.push(`${name}_latency_unavailable:${key}`);
       }
+      if (isSilentClip(clip)) {
+        silence.results += 1;
+        // No answer is not the same as answering "nothing was said".
+        if (result.transcript === null) fail.push(`${name}_no_answer_on_silence:${key}`);
+        else if (result.transcript.trim()) {
+          silence.withText += 1;
+          // Today's model is recorded, not judged: its mistake must not fail the candidate.
+          if (name === 'candidate') fail.push(`${name}_text_on_silence:${key}`);
+        }
+        continue;
+      }
       scores.push(scoreCorpusUtterance(key, clip.reference, result.transcript));
     }
     const expected = clips.flatMap((clip) => Array.from({ length: trials }, (_, trial) => `${clip.id}:${trial}`));
     for (const key of expected) if (!seen.has(key)) fail.push(`${name}_missing_result:${key}`);
-    const aggregate = aggregateCorpusArm(scores, expected);
+    const aggregate = aggregateCorpusArm(scores, speechClips.flatMap((clip) =>
+      Array.from({ length: trials }, (_, trial) => `${clip.id}:${trial}`)));
     if (aggregate.wer === null) fail.push(`${name}_unscoreable:${aggregate.armInvalidReason}`);
-    return { aggregate, scores };
+    return { aggregate, scores, silence };
   };
   const base = perArm('baseline', baseline);
   const next = perArm('candidate', candidate);
   const slices: EvaluatorReport['slices'] = {};
-  for (const slice of new Set(clips.flatMap((clip) => clip.slices))) {
-    const sliceIds = clips.filter((clip) => clip.slices.includes(slice)).flatMap((clip) =>
+  for (const slice of new Set(speechClips.flatMap((clip) => clip.slices))) {
+    const sliceIds = speechClips.filter((clip) => clip.slices.includes(slice)).flatMap((clip) =>
       Array.from({ length: trials }, (_, trial) => `${clip.id}:${trial}`));
     const baseSlice = aggregateCorpusArm(base.scores.filter((score) => sliceIds.includes(score.utteranceId)), sliceIds);
     const nextSlice = aggregateCorpusArm(next.scores.filter((score) => sliceIds.includes(score.utteranceId)), sliceIds);
@@ -199,10 +227,10 @@ export function compareModelArms(
       fail.push(`slice_wer_regression:${slice}`);
     }
     if (validPolicy(policy)) {
-      const bound = upperPairedWerDelta(clips.filter((clip) => clip.slices.includes(slice)),
+      const bound = upperPairedWerDelta(speechClips.filter((clip) => clip.slices.includes(slice)),
         base.scores.filter((score) => sliceIds.includes(score.utteranceId)),
         next.scores.filter((score) => sliceIds.includes(score.utteranceId)), trials);
-      if (bound === null || new Set(clips.filter((clip) => clip.slices.includes(slice)).map((clip) => clip.clusterId)).size < policy.minClusters) {
+      if (bound === null || new Set(speechClips.filter((clip) => clip.slices.includes(slice)).map((clip) => clip.clusterId)).size < policy.minClusters) {
         hold.push(`insufficient_slice_clusters:${slice}`);
       } else if (bound > policy.maxSliceWerIncrease) hold.push(`slice_margin_not_proven:${slice}`);
     }
@@ -210,8 +238,8 @@ export function compareModelArms(
   if (base.aggregate.wer !== null && next.aggregate.wer !== null && validPolicy(policy) &&
       next.aggregate.wer - base.aggregate.wer > policy.maxPooledWerIncrease) fail.push('pooled_wer_regression');
   if (validPolicy(policy)) {
-    const bound = upperPairedWerDelta(clips, base.scores, next.scores, trials);
-    if (bound === null || new Set(clips.map((clip) => clip.clusterId)).size < policy.minClusters) {
+    const bound = upperPairedWerDelta(speechClips, base.scores, next.scores, trials);
+    if (bound === null || new Set(speechClips.map((clip) => clip.clusterId)).size < policy.minClusters) {
       hold.push('insufficient_corpus_clusters');
     } else if (bound > policy.maxPooledWerIncrease) hold.push('pooled_margin_not_proven');
   }
@@ -230,5 +258,6 @@ export function compareModelArms(
     candidate: next.aggregate,
     slices,
     finalLatencyMs: { baseline: baseLatency, candidate: nextLatency },
+    silence: { baseline: base.silence, candidate: next.silence },
   };
 }
