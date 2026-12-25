@@ -153,6 +153,8 @@ export interface J1dObservations {
     progressControls?: ProgressControlsObservation | null;
     /** M6: each reopened known take's repeat block, its saved attempt and whether both takes measured pace and pauses. */
     repeatOrigins?: ReadonlyArray<RepeatObservation> | null;
+    /** The caller made its own repeat (J1.d: take C); the repeat row then requires that take's own stored comparison. */
+    ownRepeatExpected?: boolean;
 }
 
 /** What a saved take's detail must show: its transcript state (and the trimmed text's digest when available) and its row values. */
@@ -459,7 +461,7 @@ export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, J1dVerd
         [PROGRESS_DEFAULT_FOCUS_ROW]: progressRow(worstOf(defaultFocusVerdict(o.defaultOverview), cardValuesVerdict(o.defaultOverview, savedCardParts(o)),
             keptFocusVerdict({ chosen: o.chosenOverview, returned: o.progressOverview }))),
         [PROGRESS_CONTROLS_ROW]: progressRow(progressControlsVerdict(o.progressControls, 'Track Progress')),
-        [REPEAT_ORIGIN_ROW]: progressRow(repeatOriginVerdict(o.repeatOrigins)),
+        [REPEAT_ORIGIN_ROW]: progressRow(repeatOriginVerdict(o.repeatOrigins, { ownRepeat: o.ownRepeatExpected === true })),
         [SIGNOUT_UNAUTHORIZED_READ_ROW]: fromRecorder(signOutUnauthorizedReadVerdict),
         [SIGNOUT_STALE_REQUEST_ROW]: fromRecorder(signOutStaleRequestVerdict),
     } as Record<J1dRow, Verdict>);

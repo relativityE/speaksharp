@@ -129,6 +129,8 @@ export interface RepeatObservation {
     saved: RepeatSaved | 'none' | null | undefined;
     /** Pace, pauses and a filler map saved on BOTH the repeat and its original take (savedDeliverySignals); null when either is unread. */
     measured: { pace: boolean; pauses: boolean; fillers: boolean } | null;
+    /** The journey's own repeat take (J1.d: C): a saved repeat is expected, so an unresolved attempt is never skipped. */
+    expectedRepeat?: boolean;
 }
 
 export type RepeatOriginVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
@@ -143,6 +145,14 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
     // waited (bounded) for the block before this read, but the read does not witness that the detail itself finished rendering,
     // so the missing block HOLDs rather than FAILs. A take with no saved attempt ('none') or an unread one is not a known repeat.
     if (r.sections === 0) {
+        // The journey's own repeat with no resolved attempt after the bounded re-read: the comparison the user would see is
+        // missing. Never skipped as "not a repeat", and never a PASS.
+        if (o.expectedRepeat && o.saved === 'none') {
+            return { status: 'HOLD', reason: 'repeat_attempt_unresolved', detail: 'the journey\'s own repeat take has no resolved repeat attempt, so its repeat page shows no comparison' };
+        }
+        if (o.expectedRepeat && (o.saved === null || o.saved === undefined)) {
+            return { status: 'HOLD', reason: 'own_repeat_attempt_unread', detail: 'the journey\'s own repeat take showed no repeat block and its saved attempt was not read' };
+        }
         return o.saved && o.saved !== 'none'
             ? { status: 'HOLD', reason: 'saved_repeat_block_missing', detail: 'a take saved as a repeat showed no repeat block' }
             : null;
@@ -180,19 +190,36 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
     return { status: 'PASS', reason: compared ? 'saved_target_and_evidence' : 'not_compared', detail: 'the repeat page states the saved target, the original tip and only measured signals, with no clarity' };
 }
 
-/** Every shown repeat must pass; at least one known take must be a shown repeat (J1.b saves one). Unread evidence is HOLD. */
-export function repeatOriginVerdict(observations: ReadonlyArray<RepeatObservation> | null | undefined): RepeatOriginVerdict {
+/**
+ * Every shown repeat must pass; at least one known take must be a shown repeat (J1.b saves one). Unread evidence is HOLD.
+ * `ownRepeat` (J1.d on its own account): the journey made exactly one repeat (take C, `expectedRepeat`), and the row rests on
+ * THAT take's own stored comparison. No observed own repeat, an unread or unresolved one, or one shown without its stored
+ * comparison HOLDs, whatever another take shows.
+ */
+export function repeatOriginVerdict(observations: ReadonlyArray<RepeatObservation> | null | undefined,
+    { ownRepeat = false }: { ownRepeat?: boolean } = {}): RepeatOriginVerdict {
     if (!observations || observations.length === 0 || observations.some((o) => !o.read)) return { status: 'HOLD', reason: 'repeat_unread', detail: 'a reopened take was not read' };
     let seen = 0;
     let compared = 0;
     let hold: RepeatOriginVerdict | null = null;
+    const own: Array<RepeatOriginVerdict | null> = [];
     for (const o of observations) {
         const v = oneRepeat(o);
+        if (o.expectedRepeat) own.push(v);
         if (!v) continue;
         seen += 1;
         if (v.status === 'FAIL') return v;
         if (v.status === 'HOLD') hold ??= v;
         if (v.reason === 'saved_target_and_evidence') compared += 1;
+    }
+    if (ownRepeat) {
+        if (own.length !== 1) return { status: 'HOLD', reason: 'own_repeat_unobserved', detail: 'the journey\'s own repeat take was not observed exactly once' };
+        const mine = own[0];
+        if (!mine) return { status: 'HOLD', reason: 'own_repeat_attempt_unread', detail: 'the journey\'s own repeat take was not judged as a repeat' };
+        if (mine.status === 'HOLD') return mine;
+        if (mine.reason !== 'saved_target_and_evidence') {
+            return { status: 'HOLD', reason: 'own_repeat_not_compared', detail: 'the journey\'s own repeat take showed no stored comparison, whatever another take shows' };
+        }
     }
     if (seen === 0) return { status: 'HOLD', reason: 'no_repeat_shown', detail: 'no reopened take showed a repeat block, so the repeat page was not seen' };
     if (hold) return hold;

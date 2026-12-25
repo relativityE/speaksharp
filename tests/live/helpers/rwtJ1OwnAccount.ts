@@ -48,6 +48,7 @@ import { J1C_LEG, J1C_ROW, type SessionRow, sessionRowsReader, shortStopRow, sho
 import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dVerdicts, readSavedTakeFacts } from './rwtJ1dJourney';
 import { runJ1dLeg } from './rwtJ1dLeg';
 import { type AfterRecordingImprovement, readAfterRecordingImprovement } from './rwtSessionImprovementShown';
+import { REPEAT_HOLD_MAX_MS } from './rwtSaveHold';
 
 /** J1.c's own receipt (its own suite; J1's `open-mic-first-session` no longer proves J1.c). */
 export const J1C_OWN_SUITE = 'short-stop-own-account-j1c';
@@ -337,7 +338,10 @@ export async function runJ1cOwnAccount(page: Page, testInfo: TestInfo): Promise<
  * merely long enough to save. Progress eligibility is >= 30 s and >= 75 words (buildProgressEvaluation.ts), and the shared
  * runner's defaults (a 7 s save take B, and a repeat C stopped just past the 5 s save minimum) sit below it by construction, so
  * `repeat-page-shows-saved-target-no-clarity` would HOLD `no_stored_comparison` on a correct product. So B records a full loop
- * of the device's audio, and C keeps recording until the runner's own repeat window closes (45 s), as J1's repeat did.
+ * of the device's audio, and so does C: its own recording cap is J1D_SAVE_TAKE_MS (the runner's `repeatHoldMaxMs`, the same
+ * C-only cap J1's repeat uses, J1_REPEAT_HOLD_MAX_MS), and it keeps recording until 60 s after it started. The save take's claim
+ * window (`closesAt`, 45 s) is unchanged. A 45 s C held only >= 29.9 s of speech at the worst loop phase (about 84 scripted
+ * words), within recognition loss of the 75-word gate, so a correct product could resolve its attempt `not_comparable`.
  * Sizing (scripted words, before any recognition loss): open_mic_tts.wav loops every 60.65 s (45.6 s speech + 15.1 s silence,
  * 129 words; rwtJourney.ts OPEN_MIC_COMPARABLE_SAVE_TAKE_MS). A 60 s window misses at most 15.1 s of speech at any loop phase,
  * so B holds >= 44.9 s of it (about 127 words); J1's 42 s holds only >= 26.9 s (about 76), too close to the 75-word gate.
@@ -345,8 +349,11 @@ export async function runJ1cOwnAccount(page: Page, testInfo: TestInfo): Promise<
 export const J1D_SAVE_TAKE_MS = 60_000;
 export function j1dPracticeAgainOptions(confirm: () => Promise<void>, sleep: (ms: number) => Promise<void>, now: () => number = Date.now) {
     return {
-        beforeCapture: confirm, holdRepeatPastSaveMinimum: true, saveTakeMs: J1D_SAVE_TAKE_MS,
-        duringRepeatHold: async ({ closesAt }: { closesAt: number }) => { const left = closesAt - now(); if (left > 0) await sleep(left); },
+        beforeCapture: confirm, holdRepeatPastSaveMinimum: true, saveTakeMs: J1D_SAVE_TAKE_MS, repeatHoldMaxMs: J1D_SAVE_TAKE_MS,
+        // `closesAt` is the repeat's start plus REPEAT_HOLD_MAX_MS; C records a full loop from that same start.
+        duringRepeatHold: async ({ closesAt }: { closesAt: number }) => {
+            const left = closesAt - REPEAT_HOLD_MAX_MS + J1D_SAVE_TAKE_MS - now(); if (left > 0) await sleep(left);
+        },
     };
 }
 

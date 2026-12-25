@@ -231,8 +231,12 @@ async function overviewRead(page: Page, card: string, header = false): Promise<P
  * none is read at once, so a block shown without an attempt still FAILs.
  */
 async function repeatObservationOf(page: Page, origin: string, anonKey: string | null, takeId: string,
-    savedTakes: Readonly<Record<string, SavedTakeFacts>> | null): Promise<RepeatObservation> {
-    const saved = anonKey ? await page.evaluate(readRepeatSavedInPage, { origin, anon: anonKey, id: takeId, tokenKey: AUTH_TOKEN_KEY.source }).catch(() => null) : null;
+    savedTakes: Readonly<Record<string, SavedTakeFacts>> | null, expectedRepeat = false): Promise<RepeatObservation> {
+    const readSaved = async () => (anonKey ? await page.evaluate(readRepeatSavedInPage, { origin, anon: anonKey, id: takeId, tokenKey: AUTH_TOKEN_KEY.source }).catch(() => null) : null);
+    // The app resolves a repeat's attempt after its save, without blocking it, and retries a pending one on each page load
+    // (recordProgress.ts reconcileProgressEvaluations); this goto is such a load. So the journey's own repeat may still read
+    // `none` here for a moment: it is re-read, bounded, for that load's own retry. Still unresolved, it HOLDs by name.
+    const saved = expectedRepeat ? await settledRepeatSaved(readSaved, (ms) => page.waitForTimeout(ms)) : await readSaved();
     if (saved && saved !== 'none') await page.getByTestId('repeat-origin').first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
     const read = await page.evaluate(repeatOriginInPage, REPEAT_SIGNAL_TESTIDS).catch(() => null);
     const both = saved && saved !== 'none' ? [savedTakes?.[takeId], savedTakes?.[saved.originalId]] : [savedTakes?.[takeId]];
@@ -241,7 +245,21 @@ async function repeatObservationOf(page: Page, origin: string, anonKey: string |
         pauses: both.every((f) => f!.signals.pauses.state === 'measured' || f!.signals.pauses.state === 'either_zero'),
         fillers: both.every((f) => fillerMapSaved(f!.signals.fillers)),
     };
-    return { read, saved, measured };
+    return { read, saved, measured, ...(expectedRepeat ? { expectedRepeat: true } : {}) };
+}
+
+/** Bound on re-reading the journey's own repeat while this page load's reconciler resolves its pending attempt. */
+export const REPEAT_RESOLVE_WAIT_MS = 20_000;
+/** Re-read until the attempt resolves (or a read fails), every 500 ms, within REPEAT_RESOLVE_WAIT_MS; at once when it has. */
+export async function settledRepeatSaved<T>(read: () => Promise<T | 'none' | null>, sleep: (ms: number) => Promise<void>,
+    now: () => number = Date.now, boundMs = REPEAT_RESOLVE_WAIT_MS): Promise<T | 'none' | null> {
+    const until = now() + boundMs;
+    let saved = await read();
+    while (saved === 'none' && now() < until) {
+        await sleep(Math.min(500, until - now()));
+        saved = await read();
+    }
+    return saved;
 }
 
 /** Bound on waiting for the product's logout call to answer after the sign-out click. */
@@ -480,7 +498,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             if (reopened[digestOf(id)]) transcripts[digestOf(id)] = await shownTranscript(page);
             // Nightly audit Dec 24 (M6, Sam's ruling): a reopened repeat states its saved target, the original tip and only measured
             // signals, with no clarity and no "like" counted. Every loaded take is read; only J1.b's repeat renders the block.
-            if (reopened[digestOf(id)]) repeats.push(await repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null));
+            if (reopened[digestOf(id)]) repeats.push(await repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, id === ctx.improvementTakeId));
             // Finding 51: on C's own loaded detail, its Session improvement (bounded; returns once settled) and the calculation.
             if (reopened[digestOf(id)] && id === ctx.improvementTakeId) {
                 obs.savedImprovement = await readImprovementScreen(page as never, SAVED_IMPROVEMENT, await pageUid(page), { boundTakeId: id })
@@ -492,6 +510,8 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         obs.reopened = reopened;
         obs.shownTranscripts = transcripts;
         obs.repeatOrigins = repeats.length === known.length ? repeats : null;
+        // The caller named its own repeat (take C; null when it did not save): the row rests on that take's own comparison.
+        obs.ownRepeatExpected = ctx.improvementTakeId !== undefined;
 
         // The paired control (after): the same owner reads the exact take again.
         if (anonKey && requestedId && (await pageUid(page)) === ownerUid) {
