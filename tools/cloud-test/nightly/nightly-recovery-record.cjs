@@ -61,6 +61,8 @@ const J1AB_RECOVERY_TARGET = Object.freeze({
     stoppedTake: 'synthetic-discard',
     /** The stopped take's expiry as the audit read it (to the microsecond, UTC). Only that exact, unextended expiry is discarded. */
     auditedExpiresAt: '2026-12-25T15:22:55.363970Z',
+    /** The take's recording fence as the audit read it (set by the original run before its one cleanup claim). Never unfenced. */
+    auditedFencedAt: '2026-12-25T15:18:28.010697Z', auditedFenceReason: 'displaced',
     legs: Object.freeze(['J1.a', 'J1.b']),
 });
 const J1AB_RECOVERY_SPEC = 'tests/live/nightly-j1-recovery.live.spec.ts';

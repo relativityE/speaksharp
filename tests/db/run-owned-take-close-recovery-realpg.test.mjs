@@ -87,7 +87,7 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
       p_next_action => '${NEXT_ACTION}'::jsonb, p_total_words => 120, p_clarity_score => 80, p_wpm => 130,
       p_filler_counts => '{}'::jsonb, p_final_transcript => '${words}')::text, 'null');`;
   /** J1's shape: four saved takes, then a fifth with its lease, an active anchored session and an admitted bound obligation. */
-  function j1Shape({ releaseFifth = false, expired = true } = {}) {
+  function j1Shape({ releaseFifth = false, expired = true, fenced = true } = {}) {
     const uid = randomUUID();
     const email = `rwt-journey-open-mic-${String(Date.now()).padStart(13, '0')}-51804393186@speaksharp.test`;
     sql(`INSERT INTO auth.users(id,email,raw_app_meta_data,email_confirmed_at) VALUES('${uid}','${email}','${JSON.stringify({ ct_run: BINDING, canary: true })}'::jsonb, now())`);
@@ -108,7 +108,13 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
     };
     const saved = [take(true), take(true), take(true), take(true)];
     const fifth = take(false);
-    if (expired) expire(fifth.id);
+    // The run's own order: the next take's acquire replaced this take's lease and fenced it while its last heartbeat expiry was
+    // still ahead (fence 15:18:28Z, expiry 15:22:55Z), so the next Start's expiry rule did not touch it; then that expiry passed.
+    if (fenced && !releaseFifth) {
+      sql(`UPDATE public.sessions SET expires_at = now() + interval '2 seconds' WHERE id='${fifth.id}'`);
+      displace(uid, fifth);
+      if (expired) waitExpired(fifth.id);
+    } else if (expired) expire(fifth.id);
     return { uid, saved, fifth };
   }
   const shape = uid => JSON.parse(sql(`SELECT json_build_object(
@@ -125,13 +131,35 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
   // The synthetic discard (runOwnedCleanup.ts syntheticDiscardStoppedTake) as PostgREST runs it for the service role: exactly
   // this row of this owner and lease, still active, unfenced and still at the exact expiry the read returned (as text, to the
   // microsecond). The lease and expiry are the ones read before the update, never looked up inside it.
-  const readOf = id => sql(`SELECT coalesce(lease_id::text,'') || '|' || coalesce(expires_at::text,'') FROM public.sessions WHERE id='${id}'`).split('|');
-  const closeSql = (uid, id, [lease, expiry] = readOf(id)) => `${as(randomUUID(), 'service_role')}
+  const readOf = id => sql(`SELECT coalesce(lease_id::text,'') || '|' || coalesce(expires_at::text,'') || '|' || coalesce(recording_fenced_at::text,'')
+    FROM public.sessions WHERE id='${id}'`).split('|');
+  // Same owner, session and lease, still active, still the exact read expiry AND the exact read recording fence with its audited
+  // reason 'displaced' (never unfenced, no other reason).
+  const closeSql = (uid, id, [lease, expiry, fence] = readOf(id), reason = 'displaced') => `${as(randomUUID(), 'service_role')}
     WITH u AS (UPDATE public.sessions SET status='failed' WHERE id='${id}' AND user_id='${uid}'
       AND lease_id IS NOT DISTINCT FROM NULLIF('${lease}','')::uuid AND status='active'
-      AND expires_at = NULLIF('${expiry}','')::timestamptz AND recording_fenced_at IS NULL RETURNING id)
+      AND expires_at = NULLIF('${expiry}','')::timestamptz AND recording_fenced_at = NULLIF('${fence}','')::timestamptz
+      AND recording_fenced_reason = '${reason}' RETURNING id)
     SELECT 'closed=' || count(*) FROM u;`;
+  // The ended run's own fence, by the product's path (1476 F1): the next take's acquire replaces the take's stale lease and
+  // DISPLACES it (recording_fenced_at = now(), reason 'displaced'). That next take then ended failed and its lease was released,
+  // leaving no live lease (the run's inventory: one failed take, one fenced active take, no lease). Returns the next take.
+  const displace = (uid, take) => {
+    sql(`UPDATE public.active_recording_lease SET heartbeat_at = now() - interval '1 minute' WHERE user_id='${uid}' AND lease_id='${take.lease}'`);
+    const lease = randomUUID();
+    const id = last(`${as(uid)} SELECT public.acquire_recording_lease('${lease}'::uuid,'j1',false);
+      SELECT public.create_session_and_update_usage('${JSON.stringify({ title: 'synthetic next take', duration: 0, total_words: 0, lease_id: lease })}'::jsonb,'private')->'new_session'->>'id';`);
+    assert.match(id, /^[0-9a-f-]{36}$/, 'next take created under the new lease');
+    sql(`UPDATE public.sessions SET status='failed' WHERE id='${id}'`);
+    sql(`${as(uid)} SELECT public.release_recording_lease('${lease}');`);
+    return { id, lease };
+  };
   // Time passing for a take its page abandoned: its last heartbeat's expiry is long gone (the J1 take expired at about 15:25Z).
+  // Real time passing, never a rewrite of a fenced row (the product refuses that): wait until the take's own expiry is behind now().
+  const waitExpired = (id) => {
+    for (let i = 0; i < 100 && sql(`SELECT expires_at < now() FROM public.sessions WHERE id='${id}'`) !== 't'; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    assert.equal(sql(`SELECT expires_at < now() FROM public.sessions WHERE id='${id}'`), 't', 'the take expired');
+  };
   const expire = (id, ago = '1 hour') => sql(`UPDATE public.sessions SET expires_at = now() - interval '${ago}' WHERE id='${id}'`);
   const deleteAuth = uid => attempt(`DELETE FROM auth.users WHERE id='${uid}'`);
   const residue = uid => JSON.parse(sql(`SELECT json_build_object(
@@ -155,7 +183,7 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
 
     await t.test('the shape reproduces J1: 4 saved, 1 active anchored take, 4 completed + 1 admitted bound obligation', () => {
       const a = j1Shape();
-      assert.deepEqual(shape(a.uid), { users: 1, completed: 4, active: 1, failed: 0, oblCompleted: 4, oblOpen: 1, leases: 1 });
+      assert.deepEqual(shape(a.uid), { users: 1, completed: 4, active: 1, failed: 1, oblCompleted: 5, oblOpen: 1, leases: 0 });
       assert.deepEqual(fifthRow(a.uid, a.fifth.id), { status: 'active', has_transcript: false, obligation: 'admitted' });
       const refused = deleteAuth(a.uid);
       assert.equal(refused.ok, false, 'without the close, the guarded delete is refused');
@@ -164,7 +192,10 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
     });
 
     await t.test('the close settles the obligation, then the guarded delete passes with zero residue (lease held and released)', () => {
-      for (const releaseFifth of [false, true]) {
+      // The released-lease variant is unfenced, so the fenced predicate never closes it; only the run's fenced shape is closed.
+      const unfenced = j1Shape({ releaseFifth: true });
+      assert.equal(last(closeSql(unfenced.uid, unfenced.fifth.id)), 'closed=0');
+      for (const releaseFifth of [false]) {
         const a = j1Shape({ releaseFifth });
         assert.equal(last(closeSql(a.uid, a.fifth.id)), 'closed=1');
         assert.deepEqual(fifthRow(a.uid, a.fifth.id), { status: 'failed', has_transcript: false, obligation: 'completed' });
@@ -246,42 +277,40 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
       assert.equal(last(closeSql(a.uid, a.saved[0].id)), 'closed=0', 'a saved take is never closed');
       assert.equal(fifthRow(a.uid, a.saved[0].id).status, 'completed');
     });
-    await t.test('(f) the exact read expiry: no expiry, a microsecond off, a fence, or a real heartbeat after the read closes nothing', () => {
-      const none = j1Shape();
-      sql(`UPDATE public.sessions SET expires_at = NULL WHERE id='${none.fifth.id}'`);
-      assert.equal(last(closeSql(none.uid, none.fifth.id)), 'closed=0', 'a take with no expiry is never closed');
-      const micro = j1Shape();
-      const [lease, expiry] = readOf(micro.fifth.id);
-      sql(`UPDATE public.sessions SET expires_at = expires_at + interval '1 microsecond' WHERE id='${micro.fifth.id}'`);
-      assert.equal(last(closeSql(micro.uid, micro.fifth.id, [lease, expiry])), 'closed=0', 'an expiry one microsecond off is not the read one');
-      const fence = j1Shape();
-      const read = readOf(fence.fifth.id);
-      sql(`UPDATE public.sessions SET recording_fenced_at = now() WHERE id='${fence.fifth.id}'`);
-      assert.equal(last(closeSql(fence.uid, fence.fifth.id, read)), 'closed=0', 'a fence set after the read is not the read row');
-      const beat = j1Shape();
-      const before = readOf(beat.fifth.id);
-      const hb = attempt(`${as(beat.uid)} SELECT public.heartbeat_session('${beat.fifth.id}'::uuid, 1);`);
-      t.diagnostic(`heartbeat on the expired take: ok=${hb.ok} ${hb.out.split('\n').at(-1)} ${hb.err.split('\n')[0]}`);
-      assert.equal(sql(`SELECT expires_at > now() FROM public.sessions WHERE id='${beat.fifth.id}'`), 't', 'the product heartbeat extends an expired take');
-      assert.equal(last(closeSql(beat.uid, beat.fifth.id, before)), 'closed=0', 'a heartbeat after the read leaves the row unmatched');
-      for (const a of [none, micro, fence, beat]) assert.equal(fifthRow(a.uid, a.fifth.id).status, 'active');
-      // The exact string Postgres prints round-trips to the same instant.
-      assert.equal(sql(`SELECT '${expiry}'::timestamptz = expires_at - interval '1 microsecond' FROM public.sessions WHERE id='${micro.fifth.id}'`), 't');
-    });
-    await t.test('(i) a take re-bound to another lease after the read is not the same take: nothing closes', () => {
+    await t.test('(f) the fenced shape: only the exact read expiry and the exact read fence close it, once', () => {
       const a = j1Shape();
-      assert.equal(last(closeSql(a.uid, a.fifth.id, [randomUUID(), readOf(a.fifth.id)[1]])), 'closed=0');
+      const [lease, expiry, fence] = readOf(a.fifth.id);
+      assert.ok(fence, 'the product fenced the take when its lease was replaced');
+      assert.equal(sql(`SELECT recording_fenced_reason FROM public.sessions WHERE id='${a.fifth.id}'`), 'displaced');
+      const plus = (ts) => sql(`SELECT ('${ts}'::timestamptz + interval '1 microsecond')::text`);
+      for (const [why, read] of [['expiry one microsecond off', [lease, plus(expiry), fence]], ['fence one microsecond off', [lease, expiry, plus(fence)]],
+        ['no fence', [lease, expiry, '']], ['no expiry', [lease, '', fence]], ['another lease', [randomUUID(), expiry, fence]]]) {
+        assert.equal(last(closeSql(a.uid, a.fifth.id, read)), 'closed=0', why);
+      }
+      assert.equal(last(closeSql(a.uid, a.fifth.id, [lease, expiry, fence], 'save_only')), 'closed=0', 'another fence reason');
       assert.equal(fifthRow(a.uid, a.fifth.id).status, 'active');
+      assert.equal(last(closeSql(a.uid, a.fifth.id, [lease, expiry, fence])), 'closed=1', 'the exact read fence and expiry close it');
+      assert.equal(last(closeSql(a.uid, a.fifth.id, [lease, expiry, fence])), 'closed=0', 'once only');
+      assert.deepEqual(fifthRow(a.uid, a.fifth.id), { status: 'failed', has_transcript: false, obligation: 'completed' });
+      assert.equal(readOf(a.fifth.id)[2], fence, 'the fence is kept: the take is never unfenced');
     });
-    await t.test('(g) a heartbeat in flight (holds the session row) while the discard waits: the discard then matches nothing', async () => {
+    await t.test('(g) on the fenced take nothing can renew it or move its fence: a heartbeat, a re-fence and an unfence are refused', () => {
       const a = j1Shape();
-      const c = client('beat', `BEGIN; UPDATE public.sessions SET expires_at = now() + interval '5 minutes' WHERE id='${a.fifth.id}';`, { hold: true });
-      await waitFor(() => idle('beat'));
-      const closing = client('close4', closeSql(a.uid, a.fifth.id));
-      await waitFor(() => blocked('close4', 'beat'));
-      c.child.stdin.end('COMMIT;\n');
-      const [, cr] = await within(Promise.all([c.done, closing.done]), 20_000, 'deadlock or hang');
-      assert.match(cr.stdout, /closed=0/);
+      const before = readOf(a.fifth.id);
+      const hb = attempt(`${as(a.uid)} SELECT public.heartbeat_session('${a.fifth.id}'::uuid, 1);`);
+      t.diagnostic(`heartbeat on the fenced take: ok=${hb.ok} ${hb.out.split('\n').at(-1)} ${hb.err.split('\n')[0]}`);
+      assert.ok(!hb.ok || !/"success": ?true/.test(hb.out), 'a heartbeat on a fenced take does not succeed');
+      for (const change of [`recording_fenced_at = now()`, `recording_fenced_at = NULL`, `recording_fenced_reason = 'save_only'`, `expires_at = now() + interval '5 minutes'`]) {
+        const r = attempt(`UPDATE public.sessions SET ${change} WHERE id='${a.fifth.id}'`);
+        assert.equal(r.ok, false, change);
+      }
+      assert.deepEqual(readOf(a.fifth.id), before);
+      assert.equal(last(closeSql(a.uid, a.fifth.id, before)), 'closed=1');
+    });
+    await t.test('(i) an unfenced take never matches the fenced predicate, even with its exact expiry', () => {
+      const a = j1Shape({ fenced: false });
+      assert.equal(readOf(a.fifth.id)[2], '');
+      assert.equal(last(closeSql(a.uid, a.fifth.id)), 'closed=0');
       assert.equal(fifthRow(a.uid, a.fifth.id).status, 'active');
     });
     await t.test('(h) the product applies the same rule itself: the account\'s next Start fails its expired active take', () => {
@@ -309,12 +338,12 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
       };
       const saved = [0, 1, 2].map(() => { const k = make(0); assert.match(last(saveSql(uid, k.id, 'synthetic saved words')), /"success": ?true/);
         sql(`${as(uid)} SELECT public.release_recording_lease('${k.lease}');`); return k; });
-      const failed = make(0);
-      expire(failed.id);
-      assert.equal(last(closeSql(uid, failed.id)), 'closed=1');
-      sql(`${as(uid)} SELECT public.release_recording_lease('${failed.lease}');`);
+      // The run's order: the active take's heartbeat expiry passed, then the next take's acquire replaced its lease (fencing it,
+      // 'displaced'); that next take ended failed and its lease was released.
       const active = make(7);
-      sql(`${as(uid)} SELECT public.release_recording_lease('${active.lease}');`);
+      sql(`UPDATE public.sessions SET expires_at = now() + interval '2 seconds' WHERE id='${active.id}'`);
+      displace(uid, active);
+      waitExpired(active.id);
       // Fixture only (as the run left them): the app instance expired, and coaching rows in their terminal phases.
       sql(`INSERT INTO public.active_app_instance(user_id,auth_session_id,instance_id,deadline) VALUES('${uid}','${browser.session}','${browser.instance}',now() - interval '1 hour')
         ON CONFLICT (user_id) DO UPDATE SET deadline = now() - interval '1 hour'`);
@@ -327,6 +356,8 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
         'failed',(SELECT count(*) FROM public.sessions WHERE user_id='${uid}' AND status='failed'),
         'active',(SELECT count(*) FROM public.sessions WHERE user_id='${uid}' AND status='active'),
         'activeLeaseBlankDur',(SELECT count(*) FROM public.sessions WHERE id='${active.id}' AND lease_id='${active.lease}' AND coalesce(transcript,'')='' AND duration>0),
+        'activeFencedThenExpired',(SELECT count(*) FROM public.sessions WHERE id='${active.id}' AND recording_fenced_reason='displaced'
+          AND recording_fenced_at IS NOT NULL AND recording_fenced_at < expires_at AND expires_at < now()),
         'oblCompleted',(SELECT count(*) FROM public.account_save_obligations WHERE user_id='${uid}' AND phase='completed'),
         'oblAdmittedMatch',(SELECT count(*) FROM public.account_save_obligations WHERE user_id='${uid}' AND phase='admitted' AND session_id='${active.id}' AND lease_id='${active.lease}'),
         'leases',(SELECT count(*) FROM public.active_recording_lease WHERE user_id='${uid}'),
@@ -334,7 +365,7 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
         'abandoned',(SELECT count(*) FROM public.recording_start_abandonments WHERE user_id='${uid}'),
         'coaching',(SELECT string_agg(phase,',' ORDER BY phase) FROM public.account_coaching_operations WHERE user_id='${uid}'),
         'claims',(SELECT count(*) FROM public.account_save_journal_cleanup_claims WHERE user_id='${uid}'))`));
-      assert.deepEqual(inv, { completed: 3, failed: 1, active: 1, activeLeaseBlankDur: 1, oblCompleted: 4, oblAdmittedMatch: 1,
+      assert.deepEqual(inv, { completed: 3, failed: 1, active: 1, activeLeaseBlankDur: 1, activeFencedThenExpired: 1, oblCompleted: 4, oblAdmittedMatch: 1,
         leases: 0, instancesExpired: 1, abandoned: 0, coaching: 'completed,fenced_local,fenced_local', claims: 1 });
       const refused = deleteAuth(uid);
       assert.equal(refused.ok, false); t.diagnostic(`exact inventory, plain delete: ${refused.err.split('\n')[0]}`);
@@ -344,7 +375,6 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
       const reclaim = attempt(`${as(uid, 'service_role')} SELECT public.claim_account_save_journal_cleanup_v1('${uid}','${JSON.stringify(BINDING)}'::jsonb,'${secret}');`);
       t.diagnostic(`exact inventory, re-claim: ok=${reclaim.ok} ${reclaim.out.split('\n').at(-1)} ${reclaim.err.split('\n')[0]}`);
       assert.equal(reclaim.ok, true, 'the cleanup re-claims the run\'s existing journal claim');
-      expire(active.id);
       assert.equal(last(closeSql(uid, active.id)), 'closed=1');
       assert.deepEqual(fifthRow(uid, active.id), { status: 'failed', has_transcript: false, obligation: 'completed' });
       const del = deleteAuth(uid);

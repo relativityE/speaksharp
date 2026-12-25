@@ -515,6 +515,10 @@ export async function settleRunOwnedTakes(admin: AdminClient, uid: string,
  * exactly one changed row, read back as `failed` with every other take unchanged, lets the guarded delete go on. The take is
  * reported as a synthetic discard, never as a save.
  */
+/** The exact audited facts of the one stopped take (J1AB_RECOVERY_TARGET, nightly-recovery-record.cjs). */
+export type SyntheticDiscardExpected = { auditedExpiresAt?: string; auditedFencedAt?: string; auditedFenceReason?: string };
+/** The fence reasons the product writes (1476 F1 'displaced'; 'save_only'); any other is logged as `other`, never echoed. */
+const FENCE_REASONS = new Set(['displaced', 'save_only']);
 /** The one account the synthetic discard may touch: the pinned run's exact binding, address and protected pin. Pure. */
 export function syntheticDiscardTargetHolds(proof: { accountDigest: unknown }, uid: string, email: string, original: RunBinding): boolean {
     const t = J1AB_RECOVERY_TARGET;
@@ -526,12 +530,12 @@ export function syntheticDiscardTargetHolds(proof: { accountDigest: unknown }, u
 }
 export const SYNTHETIC_DISCARD_SHAPE = Object.freeze({ completed: 3, failed: 1, active: 1, journalRows: 5 });
 export const SYNTHETIC_DISCARD_LINE = 'RUN_TAKE_SYNTHETIC_DISCARD discarded=1 saved=0';
-type DiscardTake = { id: string; status: string; lease_id: string | null; recording_fenced_at: string | null; expires_at: string | null };
+type DiscardTake = { id: string; status: string; lease_id: string | null; recording_fenced_at: string | null; recording_fenced_reason: string | null; expires_at: string | null };
 const isDiscardTake = (r: unknown): r is DiscardTake => {
     const o = r as Record<string, unknown> | null;
     return !!o && typeof o.id === 'string' && typeof o.status === 'string'
         && (o.lease_id === null || typeof o.lease_id === 'string') && (o.recording_fenced_at === null || typeof o.recording_fenced_at === 'string')
-        && (o.expires_at === null || typeof o.expires_at === 'string');
+        && (o.recording_fenced_reason === null || typeof o.recording_fenced_reason === 'string') && (o.expires_at === null || typeof o.expires_at === 'string');
 };
 /**
  * A timestamptz as the database returned it, to the microsecond, in one canonical UTC form; null for anything else (another offset,
@@ -542,10 +546,10 @@ export function canonicalUtcMicros(v: unknown): string | null {
     const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|\+00(?::?00)?)$/.exec(v);
     return m ? `${m[1]}T${m[2]}.${(m[3] ?? '').padEnd(6, '0')}Z` : null;
 }
-export async function syntheticDiscardStoppedTake(admin: AdminClient, uid: string): Promise<TakeSettlement> {
+export async function syntheticDiscardStoppedTake(admin: AdminClient, uid: string, expected: SyntheticDiscardExpected = J1AB_RECOVERY_TARGET): Promise<TakeSettlement> {
     const hold = (): never => { throw new Error('cleanup_recovery_eligibility_unproven (HOLD)'); };
     const readShape = async (): Promise<DiscardTake[]> => {
-        const { data, error } = await admin.from('sessions').select('id,status,lease_id,recording_fenced_at,expires_at').eq('user_id', uid);
+        const { data, error } = await admin.from('sessions').select('id,status,lease_id,recording_fenced_at,recording_fenced_reason,expires_at').eq('user_id', uid);
         if (error || !Array.isArray(data) || !data.every(isDiscardTake)) hold();
         return data as DiscardTake[];
     };
@@ -555,10 +559,16 @@ export async function syntheticDiscardStoppedTake(admin: AdminClient, uid: strin
     if (rows.length !== 5 || count(rows, 'completed') !== SYNTHETIC_DISCARD_SHAPE.completed || count(rows, 'failed') !== SYNTHETIC_DISCARD_SHAPE.failed
         || open.length !== SYNTHETIC_DISCARD_SHAPE.active) hold();
     const [take] = open;
-    if (typeof take.lease_id !== 'string' || take.lease_id === '' || take.recording_fenced_at !== null) hold();
+    if (typeof take.lease_id !== 'string' || take.lease_id === '') hold();
+    // The original run fenced the take before its cleanup claim (the next take's acquire displaced it, 1476 F1). Only that exact
+    // audited fence matches, to the microsecond and by reason: none, another time or another reason is not the audited take.
+    if (typeof expected.auditedFencedAt !== 'string' || typeof expected.auditedFenceReason !== 'string' || typeof expected.auditedExpiresAt !== 'string') hold();
+    if (canonicalUtcMicros(take.recording_fenced_at) !== expected.auditedFencedAt || take.recording_fenced_reason !== expected.auditedFenceReason) hold();
+    const readFence = take.recording_fenced_at as string;
+    const fenceReason = FENCE_REASONS.has(take.recording_fenced_reason as string) ? take.recording_fenced_reason : 'other';
     // The product's own expiry rule, pinned: the take's expiry must be exactly the audited one, to the microsecond. Any heartbeat
     // since the audit moved it (heartbeat_session sets now() + 5 minutes) and no clock can make a moved expiry match again.
-    if (canonicalUtcMicros(take.expires_at) !== J1AB_RECOVERY_TARGET.auditedExpiresAt) hold();
+    if (canonicalUtcMicros(take.expires_at) !== expected.auditedExpiresAt) hold();
     const readExpiry = take.expires_at as string;
     const { data: leases, error: leaseErr } = await admin.from('active_recording_lease').select('lease_id').eq('user_id', uid);
     if (leaseErr || !Array.isArray(leases) || leases.length !== 0) hold();
@@ -574,18 +584,17 @@ export async function syntheticDiscardStoppedTake(admin: AdminClient, uid: strin
     const sessions = admin.from('sessions');
     if (typeof sessions.update !== 'function') return hold();
     const filtered = sessions.update({ status: 'failed' }).eq('id', take.id).eq('user_id', uid).eq('lease_id', take.lease_id).eq('status', 'active')
-        .eq('expires_at', readExpiry);
-    if (typeof filtered.is !== 'function') return hold();
-    // The same row as the read, enforced by the database in the one update: same owner, session and lease, still active, still
-    // unfenced and still the exact audited expiry (the string the database returned, never re-serialised). A save, a fence or a
-    // heartbeat between the read and here leaves the row unmatched, and nothing changes.
-    const { data: changed, error: upErr } = await filtered.is('recording_fenced_at', null).select('id');
+        .eq('expires_at', readExpiry).eq('recording_fenced_at', readFence).eq('recording_fenced_reason', expected.auditedFenceReason as string);
+    // The same row as the read, enforced by the database in the one update: same owner, session and lease, still active, still the
+    // exact audited expiry and the exact audited fence (the strings the database returned, never re-serialised). A save, a re-fence
+    // or a heartbeat between the read and here leaves the row unmatched, and nothing changes.
+    const { data: changed, error: upErr } = await filtered.select('id');
     if (upErr || !Array.isArray(changed) || changed.length !== 1) hold();
     const after = await readShape();
     const others = (list: DiscardTake[]) => list.filter((r) => r.id !== take.id).map((r) => `${r.id}:${r.status}`).sort().join();
     if (after.length !== 5 || after.find((r) => r.id === take.id)?.status !== 'failed' || others(after) !== others(rows)) hold();
     // Counts only: the one take was discarded unsaved; nothing was saved for it.
-    console.log(SYNTHETIC_DISCARD_LINE);
+    console.log(`${SYNTHETIC_DISCARD_LINE} fence_reason=${fenceReason}`);
     return { closed: 1, unsettleable: 0, leaseOnly: 0, notStopped: 0 };
 }
 

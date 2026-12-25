@@ -143,7 +143,7 @@ describe('every property a stage rule reads is in the readback\'s SELECT', () =>
     it('the guard sees the rules\' real reads, in each way they are written', () => {
         const { read } = propertiesRead(rules('completenessGate.ts'));
         // Directly, through a local alias, through a `propsOf` callback, and through a field reader's argument.
-        for (const name of ['receipt_path', 'subject_attempt_seq', 'to_state', 'acquired_candidate_id', 'origin_attempt_id', 'intent_kind']) expect(read, name).toContain(name);
+        for (const name of ['receipt_path', 'subject_attempt_seq', 'to_state', 'acquired_candidate_id', 'origin_attempt_id', 'intent_kind']) expect({ name, read: [...read].includes(name) }).toEqual({ name, read: true });
     });
 
     it.each([

@@ -79,7 +79,7 @@ const J1_SHAPE = [take('completed'), take('completed'), take('completed'), take(
 describe('the J1.a/J1.b target is exactly run 51804393186 on 21ee29d3', () => {
     it('pins the run, attempt, release, label, both legs and the synthetic discard', () => {
         expect(T).toEqual({ slot: '2026-12-25T03:00:00Z', runId: RUN, attempt: 1, leg: 'J1.a', sourceSha: BUILD, servedSha: BUILD,
-            accountLabel: 'open-mic', manual: true, stoppedTake: 'synthetic-discard', auditedExpiresAt: '2026-12-25T15:22:55.363970Z', legs: ['J1.a', 'J1.b'] });
+            accountLabel: 'open-mic', manual: true, stoppedTake: 'synthetic-discard', auditedExpiresAt: '2026-12-25T15:22:55.363970Z', auditedFencedAt: '2026-12-25T15:18:28.010697Z', auditedFenceReason: 'displaced', legs: ['J1.a', 'J1.b'] });
         expect(Object.isFrozen(T) && Object.isFrozen(T.legs)).toBe(true);
         expect(record.targetKey(T)).toBe('2026-12-25-run-51804393186');
         expect(record.claimIsTarget(CLAIM, T)).toBe(true);
@@ -278,9 +278,11 @@ describe('canonicalUtcMicros: a database timestamp to the microsecond, never thr
 describe('syntheticDiscardStoppedTake: the exact audited shape, the product\'s expiry rule, one guarded update', () => {
     // As PostgREST returns it: Postgres drops the trailing zero of the microseconds.
     const AUDITED = '2026-12-25T15:22:55.36397+00:00';
-    const row = (id: string, status: string, over: Record<string, unknown> = {}) => ({ id, status, lease_id: 'l', recording_fenced_at: null, expires_at: AUDITED, ...over });
-    const J1_ROWS = () => [row('a', 'completed'), row('b', 'completed'), row('c', 'completed'), row('d', 'failed'), row('e', 'active')];
-    type Opts = { leases?: unknown[]; journal?: unknown; journalError?: boolean; profiles?: unknown[]; noIs?: boolean; noRpc?: boolean;
+    const FENCE = '2026-12-25T15:18:28.010697+00:00';
+    const row = (id: string, status: string, over: Record<string, unknown> = {}) => ({ id, status, lease_id: 'l', recording_fenced_at: null, recording_fenced_reason: null, expires_at: AUDITED, ...over });
+    const J1_ROWS = () => [row('a', 'completed'), row('b', 'completed'), row('c', 'completed'), row('d', 'failed'),
+        row('e', 'active', { recording_fenced_at: FENCE, recording_fenced_reason: 'displaced' })];
+    type Opts = { leases?: unknown[]; journal?: unknown; journalError?: boolean; profiles?: unknown[]; noRpc?: boolean;
         before?: (rows: Array<Record<string, unknown>>) => void };
     /** A server with the account's rows; the update matches only the row that is still active and expired before the cutoff. */
     const server = (rows: Array<Record<string, unknown>>, o: Opts = {}) => {
@@ -298,12 +300,12 @@ describe('syntheticDiscardStoppedTake: the exact audited shape, the product\'s e
                         // The database compares timestamptz values: equal instants match, however the string is written.
                         const hit = rows.filter((r) => r.id === where.id && where.user_id === uuid(1) && r.lease_id === where.lease_id && r.status === where.status
                             && canonicalUtcMicros(r.expires_at) !== null && canonicalUtcMicros(r.expires_at) === canonicalUtcMicros(where.expires_at)
-                            && 'is_recording_fenced_at' in where && r.recording_fenced_at === null);
+                            && canonicalUtcMicros(r.recording_fenced_at) !== null && canonicalUtcMicros(r.recording_fenced_at) === canonicalUtcMicros(where.recording_fenced_at)
+                            && r.recording_fenced_reason === where.recording_fenced_reason);
                         hit.forEach((r) => Object.assign(r, patch));
                         return { data: hit.map((r) => ({ id: r.id })), error: null };
                     },
                 };
-                if (!o.noIs) chain.is = (k: string, v: unknown) => { where[`is_${k}`] = v; return chain; };
                 return chain;
             },
         });
@@ -321,9 +323,9 @@ describe('syntheticDiscardStoppedTake: the exact audited shape, the product\'s e
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         expect(await run(s)).toEqual({ closed: 1, unsettleable: 0, leaseOnly: 0, notStopped: 0 });
         expect(s.updates).toEqual([{ patch: { status: 'failed' }, where: { id: 'e', user_id: uuid(1), lease_id: 'l', status: 'active',
-            expires_at: AUDITED, is_recording_fenced_at: null } }]);
+            expires_at: AUDITED, recording_fenced_at: FENCE, recording_fenced_reason: 'displaced' } }]);
         expect(s.rows.map((r) => r.status)).toEqual(['completed', 'completed', 'completed', 'failed', 'failed']);
-        expect(log.mock.calls.flat()).toEqual([SYNTHETIC_DISCARD_LINE]);
+        expect(log.mock.calls.flat()).toEqual([`${SYNTHETIC_DISCARD_LINE} fence_reason=displaced`]);
         expect(SYNTHETIC_DISCARD_LINE).toBe('RUN_TAKE_SYNTHETIC_DISCARD discarded=1 saved=0');
         log.mockRestore();
     });
@@ -340,7 +342,13 @@ describe('syntheticDiscardStoppedTake: the exact audited shape, the product\'s e
             ['other status', [...J1_ROWS().slice(0, 4), row('e', 'pending')], {}],
             ['unleased active', [...J1_ROWS().slice(0, 4), row('e', 'active', { lease_id: null })], {}],
             ['empty lease id', [...J1_ROWS().slice(0, 4), row('e', 'active', { lease_id: '' })], {}],
-            ['fenced active', [...J1_ROWS().slice(0, 4), row('e', 'active', { recording_fenced_at: '2026-12-25T15:30:00+00:00' })], {}],
+            ['unfenced active', [...J1_ROWS().slice(0, 4), row('e', 'active')], {}],
+            ['fence one microsecond later', [...J1_ROWS().slice(0, 4), row('e', 'active', { recording_fenced_at: '2026-12-25T15:18:28.010698+00:00' })], {}],
+            ['fence at millisecond precision', [...J1_ROWS().slice(0, 4), row('e', 'active', { recording_fenced_at: '2026-12-25T15:18:28.010+00:00' })], {}],
+            ['another fence', [...J1_ROWS().slice(0, 4), row('e', 'active', { recording_fenced_at: '2026-12-25T15:30:00+00:00' })], {}],
+            ['fence in another offset', [...J1_ROWS().slice(0, 4), row('e', 'active', { recording_fenced_at: '2026-12-25T10:18:28.010697-05:00' })], {}],
+            ['another fence reason', [...J1_ROWS().slice(0, 4), row('e', 'active', { recording_fenced_at: FENCE, recording_fenced_reason: 'save_only' })], {}],
+            ['no fence reason', [...J1_ROWS().slice(0, 4), row('e', 'active', { recording_fenced_at: FENCE, recording_fenced_reason: null })], {}],
             ['no expiry', [...J1_ROWS().slice(0, 4), row('e', 'active', { expires_at: null })], {}],
             ['expiry one microsecond later', [...J1_ROWS().slice(0, 4), row('e', 'active', { expires_at: '2026-12-25T15:22:55.363971+00:00' })], {}],
             ['expiry one microsecond earlier', [...J1_ROWS().slice(0, 4), row('e', 'active', { expires_at: '2026-12-25T15:22:55.363969+00:00' })], {}],
@@ -368,20 +376,21 @@ describe('syntheticDiscardStoppedTake: the exact audited shape, the product\'s e
         }
     });
 
-    it('races: a save landing first, a heartbeat moving expires_at, a fence, or a client with no fence filter close nothing and hold', async () => {
+    it('races: a save landing first, a heartbeat moving expires_at, a re-fence or a re-bound lease close nothing and hold', async () => {
         const saved = server(J1_ROWS(), { before: (rows) => { rows[4].status = 'completed'; } });
         await expect(run(saved)).rejects.toThrow(HOLD);
         expect(saved.rows[4].status).toBe('completed');
         const heartbeat = server(J1_ROWS(), { before: (rows) => { rows[4].expires_at = '2026-12-25T17:10:00.000001+00:00'; } });
         await expect(run(heartbeat)).rejects.toThrow(HOLD);
         expect(heartbeat.rows[4].status).toBe('active');
-        const noIs = server(J1_ROWS(), { noIs: true });
-        await expect(run(noIs)).rejects.toThrow(HOLD);
-        expect(noIs.updates).toEqual([]);
-        // A fence set between the read and the update: the null-fence predicate matches nothing.
-        const fenced = server(J1_ROWS(), { before: (rows) => { rows[4].recording_fenced_at = '2026-12-25T17:00:00+00:00'; } });
+        // A re-fence between the read and the update (a later displacement): the exact-fence predicate matches nothing.
+        const fenced = server(J1_ROWS(), { before: (rows) => { rows[4].recording_fenced_at = '2026-12-25T17:00:00.000001+00:00'; } });
         await expect(run(fenced)).rejects.toThrow(HOLD);
         expect(fenced.rows[4].status).toBe('active');
+        // The fence's reason changing between the read and the update: the exact-reason predicate matches nothing.
+        const reasoned = server(J1_ROWS(), { before: (rows) => { rows[4].recording_fenced_reason = 'save_only'; } });
+        await expect(run(reasoned)).rejects.toThrow(HOLD);
+        expect(reasoned.rows[4].status).toBe('active');
         // The take re-bound to another lease between the read and the update is not the same take: nothing closes.
         const relet = server(J1_ROWS(), { before: (rows) => { rows[4].lease_id = 'l2'; } });
         await expect(run(relet)).rejects.toThrow(HOLD);

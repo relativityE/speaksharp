@@ -7,6 +7,10 @@ export interface NightlyLegRecoveryTarget {
     readonly stoppedTake?: 'synthetic-discard';
     /** Only J1AB_RECOVERY_TARGET: the audited expiry of its stopped take, canonical UTC to the microsecond. */
     readonly auditedExpiresAt?: string;
+    /** Only J1AB_RECOVERY_TARGET: the audited recording fence of its stopped take, canonical UTC to the microsecond. */
+    readonly auditedFencedAt?: string;
+    /** Only J1AB_RECOVERY_TARGET: the audited reason of that fence (1476 F1 'displaced'). */
+    readonly auditedFenceReason?: string;
     /** Only J1AB_RECOVERY_TARGET: the legs one cleared recovery of its one account writes records for. */
     readonly legs?: readonly string[];
 }

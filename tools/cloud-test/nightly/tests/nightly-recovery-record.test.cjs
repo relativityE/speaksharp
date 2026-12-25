@@ -193,7 +193,15 @@ test('wired only through the protected rc-gates state writer: no other workflow 
         .filter(f => !f.endsWith('nightly-recovery-record.cjs') && !f.endsWith('nightly-recovery-record.d.cts') &&
             !f.endsWith('nightly-recovery-converge.cjs') && !f.endsWith('nightly-recovery-converge-cli.cjs'))
         .filter(f => /writeRecoveryRecord|nightly-recovery-record|convergeRecoveryState|nightly-recovery-converge/.test(fs.readFileSync(f, 'utf8')));
-    assert.deepEqual(wired.map(f => path.relative(root, f)), ['.github/workflows/rc-gates.yml']);
+    // The canary's sparse tooling checkout lists nightly-recovery-record.cjs as a file to check out (runOwnedCleanup.ts imports
+    // the J1 recovery target), and names nothing else of it: that is a path, never a writer.
+    const canary = path.join(root, '.github/workflows/canary.yml');
+    const canaryMentions = fs.readFileSync(canary, 'utf8').split('\n').filter(l => /writeRecoveryRecord|nightly-recovery-record|convergeRecoveryState|nightly-recovery-converge/.test(l));
+    assert.deepEqual(canaryMentions, ['            tools/cloud-test/nightly/nightly-recovery-record.cjs']);
+    const sparse = fs.readFileSync(canary, 'utf8');
+    const listAt = sparse.indexOf('          sparse-checkout: |\n');
+    assert.ok(listAt > -1 && sparse.indexOf(canaryMentions[0], listAt) < sparse.indexOf('          sparse-checkout-cone-mode: false', listAt), 'inside the sparse-checkout list');
+    assert.deepEqual(wired.filter(f => f !== canary).map(f => path.relative(root, f)), ['.github/workflows/rc-gates.yml']);
     const rc = fs.readFileSync(path.join(root, '.github/workflows/rc-gates.yml'), 'utf8');
     // The legacy single-record writer and the converge module are never named by a workflow: only the reviewed entry point.
     assert.doesNotMatch(rc, /writeRecoveryRecord|convergeRecoveryState|nightly-recovery-record|nightly-recovery-converge\.cjs/);
