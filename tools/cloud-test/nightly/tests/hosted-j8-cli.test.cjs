@@ -76,3 +76,19 @@ test('missing recovery or stale served build refuses before taking a test accoun
     assert.equal((await hostedJ8Cli(f)).reason,'j8-served-build-unverified');
     assert.deepEqual(f.calls,[]);
 });
+
+// G8: every refusal before reservation carries the pre-launch marker and this run's binding, so next_safe can score it as
+// no-effects. A refusal with no readable run binding carries no binding and stays unsafe.
+test('G8: refusals before reservation are marked pre-launch and bound to this run; an unbindable one is not',async()=>{
+    const f=fixture();
+    const binding={runId,attempt:1,orchestrationSha:checkoutSha,servedSha};
+    const stale=await hostedJ8Cli({...f,env:{...f.env,NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED:''}});
+    assert.deepEqual([stale.admitted,stale.executed,stale.refusedBeforeLaunch,stale.binding],[false,false,true,binding]);
+    f.inject.release.discoverServedRelease=async()=>({allowed:true,state:'SERVED',releaseSha:checkoutSha});
+    const served=await hostedJ8Cli(f);
+    assert.deepEqual([served.reason,served.refusedBeforeLaunch,served.binding],['j8-served-build-unverified',true,binding]);
+    const missing=await hostedJ8Cli({...f,env:{...f.env,NIGHTLY_SERVED_SHA:''}});
+    assert.equal(missing.refusedBeforeLaunch,true);
+    assert.equal(missing.binding,undefined,'no served build: no binding, so next_safe stays false');
+    assert.deepEqual(f.calls,[]);
+});

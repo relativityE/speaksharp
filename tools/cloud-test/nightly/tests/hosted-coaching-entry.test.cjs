@@ -102,3 +102,37 @@ test('#10: the collector carries the J8 runner\'s fixed reason labels into the d
     assert.equal(odd.legReasons,undefined);
     assert.ok(!JSON.stringify(odd).includes('example'));
 });
+
+// G8 (NOT-RUN-GATES.md): only a refusal strictly before reserve() carries the pre-launch marker. A refused or ambiguous
+// reservation and everything after it never does, so next_safe stays false there.
+test('G8: refusals before reservation are marked pre-launch; reservation and later refusals never are',async()=>{
+    const early=[
+        f=>{f.ports.readAuthorization=async()=>null;},
+        f=>{f.ports.discoverServed=async()=>({allowed:true,state:'SERVED',releaseSha:checkoutSha});},
+        f=>{f.ports.isAncestor=async()=>false;},
+        f=>{f.ports.readServedSha=async()=>checkoutSha;},
+        f=>{f.ports.discoverServed=async()=>{throw Error('unreadable');};},
+    ];
+    for(const edit of early){
+        const f=fixture('J3.a');
+        edit(f);
+        const r=await runHostedCoaching(f.args);
+        assert.deepEqual([r.admitted,r.executed,r.refusedBeforeLaunch],[false,false,true],String(edit));
+        assert.deepEqual(f.calls,[]);
+    }
+    const late=[
+        f=>{f.ports.reserve=async()=>{f.calls.push('reserve');return false;};},
+        f=>{f.ports.reserve=async()=>{f.calls.push('reserve');throw Error('ambiguous');};},
+        f=>{f.ports.launchBrowser=async()=>{f.calls.push('browser');return {drained:false};};},
+        f=>{f.ports.launchBrowser=async()=>{f.calls.push('browser');throw Error('crash');};},
+    ];
+    for(const edit of late){
+        const f=fixture('J3.a');
+        edit(f);
+        const r=await runHostedCoaching(f.args);
+        assert.notEqual(r.refusedBeforeLaunch,true,String(edit));
+        assert.ok(f.calls.includes('reserve'));
+    }
+    const ok=await runHostedCoaching(fixture('J3.a').args);
+    assert.equal(ok.refusedBeforeLaunch,undefined);
+});

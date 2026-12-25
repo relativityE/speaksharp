@@ -8,7 +8,8 @@
 // next_safe is true only when (a) the credentialed test step never started, so nothing could have been
 // created, or (b) the leg's own disposition is bound to this exact run, attempt and build and proves its
 // cleanup. A failing assertion with proven cleanup is safe; missing, malformed, unbound, unverified or
-// unknown evidence is not. Unknown means stop.
+// unknown evidence is not. Unknown means stop. A coaching refusal bound to this run and marked as made before any
+// reservation or launch is (c), the same no-effects fact as (a).
 const {isDeepStrictEqual}=require('node:util');
 const {DISPATCHES}=require('./regression-sequence.cjs');
 
@@ -94,6 +95,14 @@ function legProof({kind,binding,testStep,bytes}={}){
     case 'coaching':
     case 'trial':{
         if(!SHA.test(servedSha??''))return no('job-binding-invalid');
+        // G8 (NOT-RUN-GATES.md): the coaching producers mark a refusal made strictly before any reservation or launch
+        // (hosted-coaching-entry.cjs early(), hosted-j8-cli.cjs refuse()). Nothing was launched and no account was taken, so a
+        // refusal bound to this exact run proves no effects, like a credentialed step that never started. Coaching only: the
+        // trial and ordinary producers can refuse after their browser ran, so their refusals stay unproven.
+        if(kind==='coaching'&&d.refusedBeforeLaunch===true&&d.admitted===false&&d.executed===false){
+            return isDeepStrictEqual(d.binding,{runId,attempt:1,orchestrationSha,servedSha})
+                ?{nextSafe:true,reason:'refused-before-launch'}:no('disposition-not-bound-to-this-leg');
+        }
         if(d.admitted!==true||d.executed!==true||!isDeepStrictEqual(d.binding,{runId,attempt:1,orchestrationSha,servedSha}))
             return no('disposition-not-bound-to-this-leg');
         // The coaching producer sets stop:false only when every expected suite of the dispatch proved its own

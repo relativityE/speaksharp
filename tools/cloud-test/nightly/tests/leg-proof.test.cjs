@@ -128,3 +128,31 @@ test('the CLI writes next_safe to GITHUB_OUTPUT and never fails the job', () => 
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+
+// G8 (NOT-RUN-GATES.md): a coaching refusal before any reservation or launch created nothing, so it never stops the next leg.
+// Only the producer's explicit pre-launch marker counts, bound to this exact run; a refusal after reservation stays unsafe.
+test('G8: a bound coaching refusal before launch is no-effects; unbound, unmarked or post-reservation refusals stay unsafe', () => {
+    const early = { admitted: false, executed: false, qualification: 'nightly-only', reason: 'coaching-run-grant-unverified',
+        refusedBeforeLaunch: true, binding: B };
+    for (const testStep of ['failure', 'success'])
+        assert.deepEqual(legProof({ kind: 'coaching', binding: J1, testStep, bytes: j(early) }),
+            { nextSafe: true, reason: 'refused-before-launch' }, testStep);
+    // The J8 parent CLI's own refusal shape (stop:true) is the same pre-launch fact.
+    assert.equal(legProof({ kind: 'coaching', binding: { ...B, dispatchId: 'J8' }, testStep: 'failure',
+        bytes: j({ ...early, stop: true, reason: 'j8-served-build-unverified' }) }).nextSafe, true);
+    const unsafe = [
+        { ...early, refusedBeforeLaunch: undefined },            // no marker: unknown means stop
+        { ...early, binding: undefined },                         // unbound
+        { ...early, binding: { ...B, runId: '1' } },              // another run
+        { ...early, binding: { ...B, servedSha: O } },            // another build
+        { ...early, admitted: true, stop: true },                 // reservation taken (the catch after reserve)
+        { ...early, executed: true },                             // contradicts itself
+        { ...early, refusedBeforeLaunch: 'true' },                // not the literal marker
+    ];
+    for (const d of unsafe) assert.equal(legProof({ kind: 'coaching', binding: J1, testStep: 'failure', bytes: j(d) }).nextSafe,
+        false, JSON.stringify(d));
+    // A cancelled step is never trusted, marker or not; and the marker means nothing for any other kind.
+    assert.equal(legProof({ kind: 'coaching', binding: J1, testStep: 'cancelled', bytes: j(early) }).nextSafe, false);
+    for (const [kind, binding] of [['ordinary', ord], ['trial', J1E]])
+        assert.equal(legProof({ kind, binding, testStep: 'failure', bytes: j({ ...early, identity: { ...ord } }) }).nextSafe, false, kind);
+});
