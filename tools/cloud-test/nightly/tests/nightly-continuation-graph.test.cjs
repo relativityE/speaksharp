@@ -380,7 +380,7 @@ function simulate(j1Disposition, { cancelled = false, planLegs = ALL_PLAN_LEGS, 
             bytes: Buffer.from(JSON.stringify(disposition)) });
         outputs[name] = { next_safe: proof.nextSafe ? 'true' : 'false' };
     }
-    return { order, ran };
+    return { order, ran, outputs };
 }
 
 test('end-to-end: J1 fails but proves cleanup → J1.e and every later leg still run', () => {
@@ -473,6 +473,111 @@ test('negative control: an OR in a successor condition or in the output mapping 
     const f = guardFailures(node, () => child);
     assert.ok(f.some(x => x.includes('bypass')));
     assert.ok(f.some(x => x.includes('no OR')));
+});
+
+// ---- PO 12-25 ("ALL NIGHTLY TESTS MUST RUN") and the review's two negative controls, over the real graph and the real producers ----
+// Ordinary failure: an assertion fails, cleanup is proven, and every independent leg still executes. Unsafe cleanup: the
+// dependent legs are refused, and the report says INVALID, naming each refused leg and the job that refused it.
+const { runHostedCoaching } = require('../hosted-coaching-entry.cjs');
+const { coachingPlan } = require('../hosted-coaching-plan.cjs');
+const { withSettlement } = require('./settled-files.cjs');
+const { createHash } = require('node:crypto');
+const { selectionRecord } = require('../nightly-plan.cjs');
+/** J1's disposition exactly as the real coaching producer writes it, from receipts where `edit` changes the launched files. */
+async function realJ1Disposition(edit) {
+    const repo = 'relativityE/speaksharp', workflow = '.github/workflows/nightly-node.yml', plan = coachingPlan('J1');
+    const env = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: repo, GITHUB_WORKFLOW_REF: `${repo}/${workflow}@refs/heads/main`,
+        GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_REF_PROTECTED: 'true', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_RUN_ID: RUN, GITHUB_SHA: O };
+    const launch = async ({ reservation }) => {
+        const files = new Map(Object.keys(DISPATCHES.find(d => d.id === 'J1').suites).map(suite => [`${suite}.receipt.json`,
+            JSON.stringify({ suite, release: S, testStatus: 'failed', rows: [{ step: 'receipt content-free', verdict: 'PASS' },
+                { step: 'product assertion', verdict: 'FAIL' },
+                // One of J1.a's own authored product rows (regression-run.cjs observedAssertions): J1.a produced a verdict.
+                ...(suite === 'open-mic-first-session' ? [{ step: 'filler "um" vs corpus', verdict: 'FAIL', evidence: { leg: 'J1.a' } }] : []),
+                { step: 'run-owned cleanup', verdict: 'PASS' }] })]));
+        edit(files);
+        return { drained: true, executed: true, reservation, files };
+    };
+    const bytes = Buffer.from(JSON.stringify({ schema: 'nightly-coaching-reservation/v1', runId: RUN, attempt: 1, orchestrationSha: O,
+        servedSha: S, slot: '2026-12-11T03:00:00Z', dispatch: 'J1', provider: plan.provider,
+        providerGrant: plan.claudeLeg ? 'c88c231e-9362-46c3-bb30-5715005eb71a' : null, claudeLeg: plan.claudeLeg, requests: plan.requests,
+        maxOwnedAccounts: 1 }));
+    const ports = {
+        readGithub: async () => ({ id: Number(RUN), run_attempt: 1, repository: { full_name: repo }, head_repository: { full_name: repo },
+            event: 'schedule', head_branch: 'main', head_sha: O, path: workflow, status: 'in_progress', created_at: '2026-12-11T03:00:01Z' }),
+        discoverServed: async () => ({ allowed: true, state: 'SERVED', releaseSha: S }), isAncestor: async () => true,
+        readServedSha: async () => S, readAuthorization: async () => ({ bytes, pinnedDigest: createHash('sha256').update(bytes).digest('hex') }),
+        reserve: async () => true, launchBrowser: launch, launchJ8: launch,
+        settle: async ({ reservation, files }) => ({ reservation, files: withSettlement(files), telemetryVerified: true }),
+    };
+    const r = await runHostedCoaching({ env, checkoutSha: O, servedSha: S, dispatch: 'J1', ports });
+    return { ...r, binding: BIND };
+}
+const DELETION_TEARDOWN = (edit = {}) => ({ schema: 'account-deletion-combined/v1', release: O, stackRun: `billing-local-stack-${RUN}-1`,
+    result: 'NOT_PROVEN', stackStopped: 'PASSED', stackDestroyed: 'PASSED', stripeFixturesRemoved: 'PASSED', ...edit });
+
+test('G9 control, real producer: J1.a FAILs, J1.d is never reached (no receipt), cleanup proven → every one of the 17 jobs runs', async () => {
+    const j1 = await realJ1Disposition(files => files.delete('returning-signout-j1d.receipt.json'));
+    assert.equal(j1.stop, false, j1.reason);
+    assert.deepEqual(j1.notReached, ['J1.d']);
+    const { order, ran } = simulate(j1);
+    assert.deepEqual(ran, order);
+    assert.equal(ran.length, 17);
+    // Before G9 the same receipts stopped the night after J1: the missing J1.d receipt was a run stop.
+    const pre = { ...j1, stop: true };
+    assert.deepEqual(simulate(pre).ran, ['coaching-j1']);
+});
+
+test('ordinary-failure control: J1.f/J7.d\'s stack fails to start but its teardown is proven → J2, J9.a and J6 still run', () => {
+    const { ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
+        executedLegs: ['J1.a'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD', 'J1.d': 'HOLD' } },
+        { unproven: { 'sandbox-deletion': DELETION_TEARDOWN({ legs: { 'J1.f': 'NOT_PROVEN', 'J7.d': 'NOT_PROVEN' } }) } });
+    for (const n of ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a', 'ordinary-j6']) assert.ok(ran.includes(n), n);
+});
+
+test('G8 control: J3.a refused before launch (bound) → J3.b, J8 and J6 still run; an unbound refusal stops its lane', () => {
+    const j1 = { admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
+        executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } };
+    const early = { admitted: false, executed: false, stop: true, qualification: 'nightly-only', reason: 'coaching-run-grant-unverified',
+        refusedBeforeLaunch: true, binding: BIND };
+    const ok = simulate(j1, { unproven: { 'coaching-j3-a': early } });
+    for (const n of ['coaching-j3-b', 'coaching-j8', 'ordinary-j6']) assert.ok(ok.ran.includes(n), n);
+    const { binding: _b, ...unbound } = early;
+    const stopped = simulate(j1, { unproven: { 'coaching-j3-a': unbound } });
+    for (const n of ['coaching-j3-b', 'coaching-j8', 'ordinary-j6']) assert.ok(!stopped.ran.includes(n), n);
+});
+
+test('unsafe-cleanup control (#29 shape): J1.f/J7.d teardown not proven → J2, J9.a, J6 refused, and the report reads INVALID by name', () => {
+    const j1 = { admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
+        executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } };
+    const bad = DELETION_TEARDOWN({ stackDestroyed: 'NOT_PROVEN' });
+    assert.equal(legProof({ kind: 'sandbox-deletion', binding: bindingFor('sandbox-deletion'), testStep: 'failure',
+        bytes: Buffer.from(JSON.stringify(bad)) }).nextSafe, false, 'the fixture really is unsafe');
+    const { order, ran, outputs } = simulate(j1, { unproven: { 'sandbox-deletion': bad } });
+    const refused = order.filter(n => !ran.includes(n));
+    assert.deepEqual(refused, ['sandbox-j2', 'sandbox-j9-a', 'ordinary-j6']);
+    // The report over that night: every leg that ran passed with proven cleanup, except J1.f/J7.d (held: teardown unproven).
+    const plan = selectionRecord({ binding: { state: 'MATCH', servedSha: S }, checkoutSha: O, input: { runId: RUN, attempt: 1 } }).plan;
+    const { receiptRowsForLeg } = require('../receipt-subtests.cjs');
+    const legsOf = n => require('../nightly-job-gates.cjs').LEG_JOBS.find(j => j.job === n).legs;
+    const SANDBOX = new Set(['J1.f', 'J2', 'J7.d', 'J9.a']);
+    const receipts = ran.flatMap(legsOf).map(id => ({ binding: BIND, id, scope: SANDBOX.has(id) ? 'stripe-test-mode-sandbox' : 'deployed-product',
+        executed: true, outcome: SANDBOX.has(id) ? 'HOLD' : 'PASS', cleanupVerified: !SANDBOX.has(id), reason: 'named-browser-check-observed',
+        product: 'PASS', telemetry: 'verified',
+        ...(receiptRowsForLeg(id) ? { rows: Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS'])) } : {}) }));
+    const jobResults = Object.fromEntries(order.map(n => [n, ran.includes(n) ? 'success' : 'skipped']));
+    const nextSafe = Object.fromEntries(Object.entries(outputs).filter(([n]) => n !== ISSUER).map(([n, o]) => [n, o.next_safe]));
+    const sel = buildHostedNightlyReport({ binding: BIND, receipts, plan, jobResults, execution: { nextSafe } }).selection;
+    assert.equal(sel.verdict, 'INVALID');
+    assert.deepEqual(sel.invalid, [
+        { leg: 'J1.f', reason: 'cleanup-unproven' },
+        { leg: 'J2', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion'] },
+        { leg: 'J6', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a'] },
+        { leg: 'J7.d', reason: 'cleanup-unproven' },
+        { leg: 'J9.a', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2'] },
+    ]);
+    assert.notEqual(sel.verdict, 'PASS');
 });
 
 module.exports = { jobsOf, callOutputsOf, guardFailures, layoutFailures };
