@@ -9,6 +9,7 @@ const { ordinaryReadback } = require('../ordinary-readback.cjs');
 const { publishOrdinary } = require('../hosted-ordinary-cli.cjs');
 const { collectHostedBrowserDispositions } = require('../collect-hosted-browser-dispositions.cjs');
 const { buildHostedNightlyReport, renderHostedNightlySummary, NO_READBACK_STAGE_LEGS } = require('../hosted-nightly-report.cjs');
+const { provenRows } = require('./planned-rows-fixture.cjs');
 const { selectionRecord } = require('../nightly-plan.cjs');
 
 const sha = (c) => c.repeat(40);
@@ -140,7 +141,7 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     const { receiptRowsForLeg } = require('../receipt-subtests.cjs');
     const allPass = (id) => receiptRowsForLeg(id) ? { rows: Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS'])) } : {};
     const row = (id, extra) => ({ binding: identity, id, scope: 'deployed-product', executed: true, outcome: 'HOLD', cleanupVerified: true,
-        reason: 'independent-telemetry-readback-not-proven', product: 'PASS', telemetry: 'not-declared', ...allPass(id), ...extra });
+        reason: 'independent-telemetry-readback-not-proven', product: 'PASS', telemetry: 'not-declared', ...allPass(id), ...provenRows(id), ...extra });
     const good = [row('J4.a', { outcome: 'PASS', telemetry: 'verified', reason: 'scored-settled-receipts' }), row('J6'), row('J7.b'), row('J7.c')];
     const v = (receipts, plan = subset) => buildHostedNightlyReport({ binding: identity, receipts, plan }).selection;
     const ok = v(good);
@@ -232,7 +233,10 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     const strictPass = v(full.legs.map(id => row(id, { outcome: 'PASS', telemetry: 'verified',
         ...(sandbox.has(id) ? { scope: 'stripe-test-mode-sandbox' } : {}) })), full);
     assert.deepEqual([strictPass.verdict, strictPass.parents.J6.status, strictPass.parents['J1.a'].status], ['PASS', 'PASS', 'PASS']);
-    assert.equal(strictPass.subtests['J1.a::AHT-01:saved-once'].status, 'NOT_SET', 'never painted from the leg');
+    assert.equal(strictPass.subtests['J3.a::AHT-02:saved-once'].status, 'NOT_SET', 'never painted from the leg');
+    assert.equal(strictPass.subtests['J1.a::AHT-01:saved-once'].status, 'PASS', 'its own planned row (planned-checks.cjs)');
+    const bareLeg = v(full.legs.map(id => row(id, { outcome: 'PASS', telemetry: 'verified', ...(id === 'J1.a' ? { plannedRows: undefined } : {}) })), full);
+    assert.deepEqual([bareLeg.parents['J1.a'].status, bareLeg.subtests['J1.a::AHT-01:saved-once'].status], ['NOT_SET', 'NOT_SET'], 'a leg PASS with no row results');
     // PO 2026-12-22 (evidence only): a contract leg that misses names its gap, and J4.a names its readback refusal. Stripping
     // the three evidence keys leaves the report exactly as it was built without them: no outcome, reason or count moves.
     const EVIDENCE_KEYS = ['contractGap', 'telemetryRefusal', 'telemetryReadbackCause', 'telemetryReadbackCodes'];

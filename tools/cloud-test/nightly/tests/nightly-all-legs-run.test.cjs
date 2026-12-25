@@ -6,6 +6,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { buildHostedNightlyReport, renderHostedNightlySummary } = require('../hosted-nightly-report.cjs');
+const { provenRows } = require('./planned-rows-fixture.cjs');
 const { selectionRecord } = require('../nightly-plan.cjs');
 const { receiptRowsForLeg } = require('../receipt-subtests.cjs');
 const { refusedBy, LEG_JOBS } = require('../nightly-job-gates.cjs');
@@ -21,7 +22,7 @@ const fullPlan = () => {
 const SANDBOX = new Set(['J1.f', 'J2', 'J7.d', 'J9.a']);
 const pass = (id, extra = {}) => ({ binding, id, scope: SANDBOX.has(id) ? 'stripe-test-mode-sandbox' : 'deployed-product', executed: true,
     outcome: 'PASS', cleanupVerified: true, reason: 'named-browser-check-observed', product: 'PASS', telemetry: 'verified',
-    ...(receiptRowsForLeg(id) ? { rows: Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS'])) } : {}), ...extra });
+    ...(receiptRowsForLeg(id) ? { rows: Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS'])) } : {}), ...provenRows(id), ...extra });
 const jobOf = leg => LEG_JOBS.find(j => j.legs.includes(leg)).job;
 const report = (receipts, { jobResults, execution } = {}) =>
     buildHostedNightlyReport({ binding, receipts, plan: fullPlan(), jobResults, execution });

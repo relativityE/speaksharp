@@ -8,6 +8,7 @@ const { execFileSync } = require('node:child_process');
 const { test } = require('node:test');
 const { runDuration, renderRunDuration, LIMIT_MINUTES, GATE_JOB, CLOSING_JOBS } = require('../nightly-duration-gate.cjs');
 const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
+const { provenRows } = require('./planned-rows-fixture.cjs');
 
 const CREATED = '2026-12-25T03:00:00Z';
 const at = (m) => new Date(Date.UTC(2026, 11, 25, 3, 0) + m * 60000).toISOString().replace('.000Z', 'Z');
@@ -143,7 +144,7 @@ test('the verdict line gives planned counts; what happened, required rows, rows 
     const rowsFor = (id, edit = (r) => r) => receiptRowsForLeg(id) && hasEvaluatedRowAdapter(id)
         ? { rows: edit(Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS']))) } : {};
     const row = (id, edit = {}) => ({ binding: pins, id, executed: true, cleanupVerified: true, outcome: 'PASS', reason: 'scored-settled-receipts',
-        product: 'PASS', telemetry: 'verified', scope: sandbox.has(id) ? 'stripe-test-mode-sandbox' : 'deployed-product', ...rowsFor(id), ...edit });
+        product: 'PASS', telemetry: 'verified', scope: sandbox.has(id) ? 'stripe-test-mode-sandbox' : 'deployed-product', ...rowsFor(id), ...provenRows(id), ...edit });
     const build = (receipts, jobResults) => buildHostedNightlyReport({ binding: pins, receipts, plan: full, jobResults });
     const jobOf = (leg) => full.runs.find(r => r.legs.includes(leg)).job;
     const adapterLegs = full.legs.filter(hasEvaluatedRowAdapter);

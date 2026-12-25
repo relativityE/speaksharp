@@ -251,10 +251,13 @@ test('J3.a and J3.b name a failing row by its fixed id, never by text, and nothi
         assert.equal('diagnostics' in clean, false);
         assert.deepEqual(v.executedLegs, [dispatch], 'a single-leg suite still counts its own rows');
         assert.equal(v.legs[dispatch], 'FAIL');
+        // `plannedChecks` names the same rows by their steps, so it follows the renaming (planned-checks.cjs).
         const { diagnostics, ...rest } = v;
+        delete rest.plannedChecks;
         const mapped = rows.filter((r) => r.step !== PLANTED[3]);
         const unnamed = await runHostedCoaching(fixture(dispatch, { [suite]: mapped.map((r) => ({ ...r, step: r.verdict === 'PASS' ? r.step : `unmapped ${r.step.length}` })) }).args);
         const { diagnostics: counted, ...restUnnamed } = unnamed;
+        delete restUnnamed.plannedChecks;
         assert.deepEqual(rest, restUnnamed, `${dispatch}: naming a row changes no other field`);
         assert.deepEqual(counted, { byOwner: {}, unlisted: 2 });
         assert.ok(diagnostics);

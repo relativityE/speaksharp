@@ -1,4 +1,5 @@
 "use strict";
+const { isDeepStrictEqual } = require('node:util');
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
 const { HOLD_CODE_SUITES, publishedHoldCodes } = require('./hold-codes.cjs');
 const { publishedFailCodes } = require('./fail-codes.cjs');
@@ -515,6 +516,30 @@ function latePoints(value) {
     return ok ? value.map(({ point, band }) => ({ point, band })) : null;
 }
 
+/** One non-passing mapped row as published: its reviewed id, verdict and doubly allowlisted diagnostic classes, rebuilt from scratch. */
+function publishedDiagnosticRow(name, hit, verdict, row) {
+    const kind = row?.failureKind;
+    const publishKind = (verdict === 'FAIL' ? PUBLISHED_FAILURE_KINDS : verdict === 'HOLD' ? PUBLISHED_HOLD_KINDS : null)?.get(hit.id)?.has(kind) === true;
+    const focusArrival = row?.focusArrival;
+    const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
+        (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
+        PUBLISHED_FOCUS_ARRIVALS.has(focusArrival);
+    const late = publishKind && (hit.leg === 'J3.a' || hit.leg === 'J3.b') && hit.id === 'marker-timing-vs-audio' && ['marker-late', 'marker-multiple-violations'].includes(kind)
+        ? latePoints(row?.latePoints) : null;
+    // J6 G0 (Dec 18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
+    const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
+        ? instanceTimeline(row?.timeline) : null;
+    const traceGaps = name === 'one-instance-strict' && hit.leg === 'J6' && hit.id === 'enforcement-on-for-this-run'
+        && (verdict === 'FAIL' || verdict === 'HOLD') ? instanceTraceGaps(row?.traceGaps) : null;
+    // PO 12-20: why a held J1 or J3 check, or any suite's watchdog, is on hold, fixed codes only (hold-codes.cjs), re-checked here.
+    const holdCodes = verdict === 'HOLD' && (HOLD_CODE_SUITES.has(name) || hit.id === 'fail-early-watchdog') ? publishedHoldCodes(row?.holdCodes) : null;
+    // Run 51690450753: which predicate a download-bar or J1.d row failed or held on, fixed codes only (fail-codes.cjs).
+    const codes = verdict === 'FAIL' || verdict === 'HOLD' ? publishedFailCodes(hit.id, row?.failCodes, name) : null;
+    return { id: hit.id, verdict, ...(publishKind ? { kind } : {}),
+        ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}),
+        ...(holdCodes ? { holdCodes } : {}), ...(codes ? { codes } : {}) };
+}
+
 /**
  * Content-free diagnostics for mapped suites: per owner (leg or `shared`), the fixed ids of non-passing rows with a fixed
  * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list.
@@ -540,32 +565,40 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             const hit = typeof row?.assertion === 'string' ? map.get(row.assertion) : undefined;
             if (!hit || (hit.leg !== SHARED && !legs.includes(hit.leg))) { out.unlisted += 1; continue; }
             const b = bucket(hit.leg);
-            const kind = row?.failureKind;
-            const publishKind = (verdict === 'FAIL' ? PUBLISHED_FAILURE_KINDS : verdict === 'HOLD' ? PUBLISHED_HOLD_KINDS : null)?.get(hit.id)?.has(kind) === true;
-            const focusArrival = row?.focusArrival;
-            const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
-                (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
-                PUBLISHED_FOCUS_ARRIVALS.has(focusArrival);
-            const late = publishKind && (hit.leg === 'J3.a' || hit.leg === 'J3.b') && hit.id === 'marker-timing-vs-audio' && ['marker-late', 'marker-multiple-violations'].includes(kind)
-                ? latePoints(row?.latePoints) : null;
-            // J6 G0 (Sam, 12-18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
-            const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
-                ? instanceTimeline(row?.timeline) : null;
-            const traceGaps = name === 'one-instance-strict' && hit.leg === 'J6' && hit.id === 'enforcement-on-for-this-run'
-                && (verdict === 'FAIL' || verdict === 'HOLD') ? instanceTraceGaps(row?.traceGaps) : null;
-            // PO 12-20: why a held J1 or J3 check, or any suite's watchdog, is on hold, fixed codes only (hold-codes.cjs), re-checked here.
-            const holdCodes = verdict === 'HOLD' && (HOLD_CODE_SUITES.has(name) || hit.id === 'fail-early-watchdog') ? publishedHoldCodes(row?.holdCodes) : null;
-            // Run 51690450753: which predicate a download-bar or J1.d row failed or held on, fixed codes only (fail-codes.cjs).
-            const codes = verdict === 'FAIL' || verdict === 'HOLD' ? publishedFailCodes(hit.id, row?.failCodes, name) : null;
-            if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
-                ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}),
-                ...(holdCodes ? { holdCodes } : {}), ...(codes ? { codes } : {}) });
+            if (b.notPassing.length < MAX_IDS) b.notPassing.push(publishedDiagnosticRow(name, hit, verdict, row));
             else b.truncated += 1;
         }
     }
     return out;
 }
 
+/**
+ * `diagnostics` read back from an uploaded disposition: the same object, or null unless it is exactly what `rowDiagnostics` can write for
+ * this dispatch. Each row is rebuilt by the writer's own function for a suite of the dispatch whose map gives that id to that owner, and must
+ * come back identical. A row that appears twice may carry no cause, because the writer gives a cause only to a row recorded once; the one
+ * exception is the readback's own row, whose causes come from the readback's verdict file.
+ */
+const DIAGNOSTIC_FIELDS = Object.freeze({ kind: 'failureKind', latePoints: 'latePoints', focusArrival: 'focusArrival', timeline: 'timeline', traceGaps: 'traceGaps', holdCodes: 'holdCodes', codes: 'failCodes' });
+const count = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 1000;
+const exactKeys = (v, keys) => v !== null && typeof v === 'object' && !Array.isArray(v) && isDeepStrictEqual(Object.keys(v).sort(), keys);
+function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
+    if (!(allowlist instanceof Map) || !exactKeys(value, ['byOwner', 'unlisted']) || !count(value.unlisted) || value.byOwner === null || typeof value.byOwner !== 'object') return null;
+    const suites = Object.entries(dispatchSuites ?? {}).filter(([name]) => allowlist.has(name));
+    for (const [owner, bucket] of Object.entries(value.byOwner)) {
+        if (!exactKeys(bucket, ['notPassing', 'truncated']) || !count(bucket.truncated) || !Array.isArray(bucket.notPassing) || bucket.notPassing.length > MAX_IDS) return null;
+        for (const row of bucket.notPassing) {
+            if (row === null || typeof row !== 'object' || !VERDICTS.has(row.verdict)) return null;
+            const observed = Object.fromEntries(Object.entries(DIAGNOSTIC_FIELDS).map(([published, field]) => [field, row[published]]));
+            const own = suites.some(([name, legs]) => (owner === SHARED || legs.includes(owner)) && [...allowlist.get(name).values()]
+                .some((hit) => hit.id === row.id && hit.leg === owner && isDeepStrictEqual(publishedDiagnosticRow(name, hit, row.verdict, observed), row)));
+            if (!own || (row.id !== 'journey-telemetry-received' && Object.keys(row).some((k) => ['holdCodes', 'codes'].includes(k)) && bucket.notPassing.filter((r) => r?.id === row.id).length > 1)) return null;
+        }
+    }
+    return value;
+}
+
+/** Every row's id and verdict without its causes, for a disposition with no room for them (disposition-room.cjs). */
+const bareDiagnostics = (d) => ({ ...d, byOwner: Object.fromEntries(Object.entries(d.byOwner).map(([owner, b]) => [owner, { ...b, notPassing: b.notPassing.map(({ id, verdict }) => ({ id, verdict })) }])) });
 /** True when there is anything to publish; an empty diagnosis adds no key to a disposition. */
 const hasDiagnostics = (d) => Object.keys(d.byOwner).length > 0 || d.unlisted > 0;
 
@@ -576,4 +609,4 @@ const HARNESS_STEPS = Object.freeze({
     focus: Object.freeze(FOCUS_HARNESS.map(([step]) => step)),
 });
 
-module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, rowDiagnostics, hasDiagnostics };
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, rowDiagnostics, readDiagnostics, bareDiagnostics, hasDiagnostics };

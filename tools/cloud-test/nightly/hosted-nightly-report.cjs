@@ -17,6 +17,7 @@ const TELEMETRY=new Set(['verified','not-declared','unverified']);
 // still need verified readback.
 const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadbackContractGap}=require('./no-readback-stage.cjs');
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
+const {ROW_VERDICT_LEGS,plannedCheckLines,validOwnStackRows,validPlannedRows}=require('./planned-checks.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
 const {refusedBy,refusalReason,REFUSAL_REASONS}=require('./nightly-job-gates.cjs');
 /**
@@ -99,7 +100,7 @@ function invalidLegs({plan,plannedFor,jobResults,execution,jobOf}){
     const order=leg=>plan.legs.indexOf(leg);
     return out.sort((a,b)=>order(a.leg)-order(b.leg));
 }
-function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
+function selectionVerdict({plan,pins,plannedFor,jobResults,execution,ownStack}){
     const problem=planProblem(plan,pins);
     if(problem)return {verdict:NOT_SET,reason:problem};
     const jobOf=leg=>plan.runs.find(r=>r.legs.includes(leg))?.job;
@@ -113,6 +114,7 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
     const product={};
     const evidence={};
     const evaluated={};
+    const missing={}; // For a leg that needs each planned row: the named reason a row has no PASS or FAIL.
     for(const leg of REQUIRED){
         const p=plannedFor(leg);
         if(p){
@@ -122,7 +124,14 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
                 :subset&&productPass&&p.telemetry==='not-declared'&&NO_READBACK_STAGE_LEGS.includes(leg)?'PASS':p.outcome;
             results.push({runId:pins.runId,attempt:1,leg,outcome,cleanup:p.cleanupVerified?'complete':'unproven'});
             // Sam 12-17 20:02: each exact evaluated row of this leg that the plan names is its own test result.
-            evaluated[leg]=p.rows??{};
+            evaluated[leg]=p.plannedRows?Object.fromEntries(Object.entries(p.plannedRows).map(([id,r])=>[id,r.result])):p.rows??{};
+            if(ROW_VERDICT_LEGS.includes(leg))missing[leg]=id=>p.plannedRows?.[id]?.reason??'results-not-published';
+            // J5.c's two own-stack rows are their own checks' results, whatever else holds the leg. They set no leg verdict to PASS: the leg's
+            // own outcome above does not read them.
+            if(leg==='J5.c'&&ownStack){
+                evaluated[leg]={...evaluated[leg],...Object.fromEntries(Object.entries(ownStack).map(([id,r])=>[id,r.result]))};
+                missing[leg]=id=>ownStack[id]?.reason;
+            }
             for(const t of [...plan.tests,...plan.incidental].filter(t=>t.split('::')[0]===leg)){
                 const v=evaluated[leg][t.slice(leg.length+2)];
                 if(v==='PASS'||v==='FAIL')results.push({runId:pins.runId,attempt:1,leg,test:t,outcome:v});
@@ -142,6 +151,8 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
             const skipped=result==='skipped';
             results.push(skipped?{runId:pins.runId,attempt:1,leg,outcome:'NOT RUN',neverLaunched:true}
                 :{runId:pins.runId,attempt:1,leg,outcome:'HOLD',cleanup:'unknown'});
+            // With no live receipt, only what the own stack observed: a PASS or FAIL. Anything else keeps the leg's own reason.
+            if(leg==='J5.c'&&ownStack)evaluated[leg]=Object.fromEntries(Object.entries(ownStack).map(([id,r])=>[id,r.result]));
             legState[leg]={status:NOT_SET,reason:skipped?'job-skipped':'no-receipt',
                 launched:skipped?false:typeof result==='string'?true:null};
         }
@@ -156,7 +167,7 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
         const v=evaluated[legId]?.[t.slice(legId.length+2)];
         if(v==='PASS'||v==='FAIL')return [t,{status:v,reason:'evaluated-'+v.toLowerCase(),launched:true}];
         if(leg.launched!==true||leg.reason==='no-receipt')return [t,{status:NOT_SET,reason:leg.reason,launched:leg.launched}];
-        return [t,{status:NOT_SET,reason:'row-not-evaluated',launched:true}];
+        return [t,{status:NOT_SET,reason:missing[legId]?.(t.slice(legId.length+2))??'row-not-evaluated',launched:true}];
     }));
     // Parent: any required FAIL, or the leg's own observed FAIL, is FAIL; PASS only when every required subtest PASSED and the
     // leg itself is an evaluated PASS (cleanup, product and telemetry as above); otherwise NOT_SET.
@@ -164,19 +175,21 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
     // whose reviewed receipt rows the report can carry (an ordinary browser leg) also needs each of its required rows as an
     // evaluated PASS: a strict PASS with a required row missing or not passing is NOT_SET, never PASS. A leg with no row
     // adapter is judged on its strict verdict alone; its catalog rows are checked inside that verdict, not row by row.
+    // J1.a and J1.b publish a result for every planned row (planned-checks.cjs), so they need each one too: a leg verdict alone is not enough.
+    const needsRows=id=>hasEvaluatedRowAdapter(id)||ROW_VERDICT_LEGS.includes(id);
     const parents=Object.fromEntries(plan.requestedLegs.map(id=>{
         const required=plan.tests.filter(t=>t.split('::')[0]===id).map(t=>subtests[t]);
         const leg=legState[id];
         if(!subset){
             // A required row's observed FAIL is the leg's FAIL whatever its strict verdict was (PASS, or held for another reason).
-            if(hasEvaluatedRowAdapter(id)&&leg.status!=='FAIL'&&required.some(x=>x.status==='FAIL'))
+            if(needsRows(id)&&leg.status!=='FAIL'&&required.some(x=>x.status==='FAIL'))
                 return [id,{status:'FAIL',reason:'observed-fail',launched:true}];
-            if(leg.status==='PASS'&&hasEvaluatedRowAdapter(id)&&required.some(x=>x.status!=='PASS'))
+            if(leg.status==='PASS'&&needsRows(id)&&required.some(x=>x.status!=='PASS'))
                 return [id,{status:NOT_SET,reason:'required-row-not-proven',launched:true}];
             return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
         }
         if(leg.status==='FAIL'||required.some(x=>x.status==='FAIL'))return [id,{status:'FAIL',reason:'observed-fail',launched:true}];
-        if(diagnostic&&!hasEvaluatedRowAdapter(id))return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
+        if(diagnostic&&!needsRows(id))return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
         if(required.length>0&&required.every(x=>x.status==='PASS')&&leg.status==='PASS')
             return [id,{status:'PASS',reason:'every-required-subtest-passed',launched:true}];
         return [id,{status:NOT_SET,reason:required.find(x=>x.status===NOT_SET)?.reason??leg.reason,launched:leg.launched}];
@@ -231,7 +244,7 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
         anomalies:r.anomalies.map(({kind,leg})=>({kind,leg}))};
 }
 
-function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={}){
+function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ownStack}={}){
     if(typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||binding.attempt!==1||
         !SHA.test(binding.orchestrationSha??'')||!SHA.test(binding.servedSha??'')||
         !Array.isArray(receipts)||receipts.length>2*REQUIRED.length)return null;
@@ -242,7 +255,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={
             !VERDICTS.has(row.outcome)||!SAFE_REASON.test(row.reason??'')||
             typeof row.executed!=='boolean'||typeof row.cleanupVerified!=='boolean'||
             (row.product!==undefined&&!VERDICTS.has(row.product))||(row.telemetry!==undefined&&!TELEMETRY.has(row.telemetry))||
-            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))) continue;
+            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||
+            (row.plannedRows!==undefined&&!validPlannedRows(row.id,row.plannedRows))) continue;
         if(rowsById.has(row.id))rowsById.set(row.id,null); // Duplicate claims never add credit.
         else rowsById.set(row.id,row);
     }
@@ -252,7 +266,10 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={
     // applied and never read by any outcome.
     const fullPlan=planProblem(plan,pins)===null&&plan.scope==='full';
     const gaps=new Map();
-    if(fullPlan)for(const [id,row] of rowsById){const gap=row?noReadbackContractGap(row):null;if(gap)gaps.set(id,gap);}
+    // The gap names what missed, so an own-stack row that has a result is not listed as absent. Only the gap reads this copy.
+    const own=validOwnStackRows(ownStack)?ownStack:undefined;
+    const withOwnStack=row=>row.id==='J5.c'&&own&&row.rows?{...row,rows:{...row.rows,...Object.fromEntries(Object.entries(own).filter(([,r])=>r.result!=='NOT_PROVEN').map(([id,r])=>[id,r.result]))}}:row;
+    if(fullPlan)for(const [id,row] of rowsById){const gap=row?noReadbackContractGap(withOwnStack(row)):null;if(gap)gaps.set(id,gap);}
     if(fullPlan)for(const [id,row] of rowsById)
         if(meetsNoReadbackContract(row))rowsById.set(id,{...row,outcome:'PASS',reason:CONTRACT_REASON});
     const legs=ALL_LEGS.map(({id,journey})=>{
@@ -284,7 +301,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={
         return {outcome:proof.cleanupVerified||proof.outcome==='FAIL'?proof.outcome:'HOLD',
             cleanupVerified:proof.cleanupVerified,
             ...(proof.product!==undefined?{product:proof.product}:{}),...(proof.telemetry!==undefined?{telemetry:proof.telemetry}:{}),
-            ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{})};
+            ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{}),
+            ...(proof.plannedRows!==undefined?{plannedRows:proof.plannedRows}:{})};
     };
     const journeys=JOURNEY_IDS.map(journey=>{
         const subtests=legs.filter(l=>l.journey===journey);
@@ -308,7 +326,7 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={
         cleanupComplete:REQUIRED.every(id=>plannedFor(id)?.cleanupVerified===true),deployed,testMode};
     return {binding:pins,required:REQUIRED.length,executed,executionComplete:executed===REQUIRED.length,
         cleanupComplete:legs.filter(l=>l.required).every(l=>l.cleanupVerified===true),journeys,plannedExecution,
-        selection:selectionVerdict({plan,pins,plannedFor,jobResults,execution})};
+        selection:selectionVerdict({plan,pins,plannedFor,jobResults,execution,ownStack:own})};
 }
 const RETENTION_LABEL={late_retry_save:'Retry Save after the one-hour keep saves the take once',
     never_return:'A take nobody comes back to keeps nothing past its keep'};
@@ -382,6 +400,7 @@ function renderHostedNightlySummary(report){
         ...(report.supplemental?.closedTabRetention?['','### J5.c — isolated checks on the disposable stack (they complete J5.c only when its live checks and cleanup all pass)',
             ...report.supplemental.closedTabRetention.map(c=>`- ${RETENTION_LABEL[c.check]??'Unknown check'}: ${c.outcome}`),
             ...(j5c?[`- J5.c: ${j5c.status}${j5c.status==='PASS'?'':` (${j5c.reason})`}. A missing or non-PASS check above leaves J5.c not proven.`]:[]),
-            '- Not exercised: one-instance enforcement off, and the expiry schedule itself (the job was run directly).']:[])].join('\n');
+            '- Not exercised: one-instance enforcement off, and the expiry schedule itself (the job was run directly).']:[]),
+        ...plannedCheckLines(report.supplemental?.plannedChecks)].join('\n');
 }
 module.exports={NO_READBACK_STAGE_LEGS,buildHostedNightlyReport,renderHostedNightlySummary,selectionVerdict};

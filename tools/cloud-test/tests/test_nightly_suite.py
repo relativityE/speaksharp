@@ -152,6 +152,7 @@ NIGHTLY_TEST_FILES = (
     "ordinary-row-diagnostics.test.cjs",
     "ordinary-take-witness-wiring.test.cjs",
     "ordinary-take-witness.test.cjs",
+    "planned-checks.test.cjs",
     "preserved-unattributed-feedback.test.cjs",
     "prior-cleanup-gate.test.cjs",
     "prior-cleanup-read.test.cjs",

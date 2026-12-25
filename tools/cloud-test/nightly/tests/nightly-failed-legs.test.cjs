@@ -11,6 +11,7 @@ const { selectionRecord, planRuns } = require('../nightly-plan.cjs');
 const selector = require('../test-selection.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const { selectionCatalog, hasEvaluatedRowAdapter } = require('../receipt-subtests.cjs');
+const { provenRows } = require('./planned-rows-fixture.cjs');
 const { buildHostedNightlyReport, renderHostedNightlySummary } = require('../hosted-nightly-report.cjs');
 const { priorCleanupAdmission } = require('../prior-cleanup-gate.cjs');
 const { buildCleanupRecord } = require('../nightly-cleanup-record.cjs');
@@ -354,12 +355,12 @@ function receiptsFor(plan, over = {}) {
     return plan.legs.map(id => {
         const rows = hasEvaluatedRowAdapter(id) ? Object.fromEntries(cat.legs[id].tests.map(t => [t.split('::')[1], 'PASS'])) : undefined;
         return { binding, id, scope: 'deployed-product', executed: true, outcome: 'PASS', cleanupVerified: true, reason: 'named-browser-check-observed',
-            ...(rows ? { rows } : {}), ...(over[id] ?? {}) };
+            ...(rows ? { rows } : {}), ...provenRows(id), ...(over[id] ?? {}) };
     });
 }
 
 test('report: a diagnostic PASS is diagnostic only: never fullPass, never 23/23, labelled on the run page', () => {
-    for (const [legs, id, requests, coaching, ordinary] of [[COACHING_4, 'coaching-4', 4, ['J1.a', 'J1.b'], ['J1.d', 'J4.a', 'J5.c', 'J6']],
+    for (const [legs, id, requests, coaching, ordinary] of [[COACHING_4, 'coaching-4', 4, [], ['J1.a', 'J1.b', 'J1.d', 'J4.a', 'J5.c', 'J6']],
         [COACHING_11, 'coaching-11', 11, ['J3.a', 'J3.b'], []]]) {
         const plan = planned(failedLegs(legs));
         const report = buildHostedNightlyReport({ binding, receipts: receiptsFor(plan), plan });
@@ -390,6 +391,16 @@ test('report: coaching legs keep their strict leg verdict; an ordinary leg still
     const v = (over, jobResults, p = plan) => buildHostedNightlyReport({ binding, receipts: receiptsFor(p, over), plan: p, jobResults }).selection;
     const failA = v({ 'J1.a': { outcome: 'FAIL' } });
     assert.deepEqual([failA.verdict, failA.failed], ['FAIL', ['J1.a']]);
+    // J1.a and J1.b also need each of their planned rows (planned-checks.cjs): a leg PASS with one row missing, held or failed, or with no
+    // usable row results, is not a pass, and the other leg keeps its own.
+    const { plannedRows } = provenRows('J1.a'), [first] = Object.keys(plannedRows);
+    for (const [why, value, status] of [['no results', undefined, 'NOT_SET'], ['a row missing', { ...plannedRows, [first]: { result: 'NOT_PROVEN', reason: 'row-not-recorded' } }, 'NOT_SET'],
+        ['a row held', { ...plannedRows, [first]: { result: 'NOT_PROVEN', reason: 'check-held' } }, 'NOT_SET'], ['a row failed', { ...plannedRows, [first]: { result: 'FAIL', reason: 'check-failed' } }, 'FAIL'],
+        ['malformed results', { [first]: { result: 'PASS' } }, 'NOT_SET']]) {
+        const sel = v({ 'J1.a': { plannedRows: value } });
+        assert.notEqual(sel.verdict, 'PASS', why);
+        assert.deepEqual([sel.parents['J1.a'].status, sel.parents['J1.b'].status], [status, 'PASS'], why);
+    }
     const heldB = v({ 'J3.b': { outcome: 'HOLD' } }, undefined, plan11);
     assert.equal(heldB.verdict, 'NOT_SET');
     assert.equal(heldB.parents['J3.b'].status, 'NOT_SET');
