@@ -119,7 +119,15 @@ describe('judging reuse', () => {
 });
 
 /** A browser that announces what the page and one worker fetch, the way DevTools does: a worker's messages arrive wrapped. */
-function browser({ probes = ['page', 'worker'] as readonly string[], worker = 'answers' as 'answers' | 'refuses' | 'silent', attach = true, pages = 1,
+function browser({ probes = ['page', 'worker'] as readonly string[],
+    /**
+     * Nightly 51690450753: what the cacheable repeat (two default-mode asks of one file, from the page and from a worker) shows,
+     * as Chromium reports it (measured, review 25 Dec): `served`, the second a true 304 in responseReceivedExtraInfo while
+     * responseReceived says 200 and only its headers' bytes arrive; `refetched`, the second whole again (true 200 with bytes), as
+     * a routed page answers it; `no-extra`, the second with no true status reported; `none`, no repeat on record; `auto` (the
+     * default), what a real browser does: `refetched` once this watch asked for its cache off, `served` otherwise.
+     */
+    cacheRepeat = 'auto' as 'auto' | 'served' | 'refetched' | 'no-extra' | 'none', worker = 'answers' as 'answers' | 'refuses' | 'silent', attach = true, pages = 1,
     commandLine = undefined as string[] | 'refuses' | 'hangs' | undefined, cacheOff = 'answers' as 'answers' | 'refuses',
     /** How the worker answers its own Network.setCacheDisabled: its reply, a refusal, or none. */
     workerCacheOff = 'answers' as 'answers' | 'refuses' | 'silent',
@@ -127,12 +135,21 @@ function browser({ probes = ['page', 'worker'] as readonly string[], worker = 'a
      * Playwright's own listener: `sees` reports every request the page and its workers make, as Playwright does (0034: the CDP
      * record is checked against it); `broken` reports none.
      */
-    listener = 'sees' as 'sees' | 'broken' } = {}) {
+    listener = 'sees' as 'sees' | 'broken',
+    /** Review, 25 Dec: where a request's true status (responseReceivedExtraInfo) arrives, before or after responseReceived. */
+    extraOrder = 'before' as 'before' | 'after',
+    /** Review, 25 Dec: a hand-written cacheable repeat in place of `cacheRepeat` (raw event orders, redirects, other ids). */
+    cacheScript = undefined as undefined | ((mark: string, f: { say: (from: string, method: string, params: object) => void; nextId: () => string;
+        load: (from: string, url: string, o?: { bytes?: number; extra?: number; playwright?: boolean }) => void; attach: (session: string) => void; ackLate: () => void;
+        tick: () => Promise<void> }) => void | Promise<void>),
+    /** Worker sessions whose own cache-off ACK waits until the test releases it (cacheScript's ackLate). */
+    lateAck = [] as readonly string[] } = {}) {
     const cdp = new EventEmitter() as EventEmitter & { send: (m: string, p?: Record<string, unknown>) => Promise<unknown>; detach: () => Promise<void> };
     const detach = vi.fn(async () => undefined);
     const sent: string[] = [];
     let id = 0;
-    const wrapped = (message: object) => cdp.emit('Target.receivedMessageFromTarget', { sessionId: 'w', message: JSON.stringify(message) });
+    const wrappedIn = (sessionId: string, message: object) => cdp.emit('Target.receivedMessageFromTarget', { sessionId, message: JSON.stringify(message) });
+    const pendingAcks: Array<() => void> = [];
     cdp.detach = detach;
     cdp.send = async (method, params) => {
         if (method === 'Browser.getBrowserCommandLine') {
@@ -150,26 +167,47 @@ function browser({ probes = ['page', 'worker'] as readonly string[], worker = 'a
         const asked = JSON.parse(String(params!.message)) as { id: number; method: string };
         sent.push(`worker ${asked.method}`);
         if (asked.method === 'Network.setCacheDisabled') {
-            if (workerCacheOff !== 'silent') queueMicrotask(() => wrapped(workerCacheOff === 'answers' ? { id: asked.id, result: {} } : { id: asked.id, error: {} }));
+            const session = String(params!.sessionId ?? 'w');
+            const reply = () => wrappedIn(session, workerCacheOff === 'answers' ? { id: asked.id, result: {} } : { id: asked.id, error: {} });
+            if (lateAck.includes(session)) pendingAcks.push(reply);
+            else if (workerCacheOff !== 'silent') queueMicrotask(reply);
             return undefined;
         }
-        if (worker !== 'silent') queueMicrotask(() => wrapped(worker === 'answers' ? { id: asked.id, result: {} } : { id: asked.id, error: {} }));
+        const session = String(params!.sessionId ?? 'w');
+        if (worker !== 'silent') queueMicrotask(() => wrappedIn(session, worker === 'answers' ? { id: asked.id, result: {} } : { id: asked.id, error: {} }));
         return undefined;
     };
-    const say = (from: string, method: string, params: object) => { if (from === 'worker') wrapped({ method, params }); else cdp.emit(method, params); };
+    const say = (from: string, method: string, params: object) => { if (from === 'page') cdp.emit(method, params); else wrappedIn(from === 'worker' ? 'w' : from, { method, params }); };
     /** `playwright: false`: a request Playwright's listener does not report (the tests that drive its record by hand). */
     const load = (from: string, url: string, { bytes = MB, status = 200, end = true, serviceWorker = false, extra = undefined as number | undefined, playwright = true } = {}) => {
         const requestId = `r${id += 1}`;
         if (playwright && listener === 'sees') page.emit('request', { url: () => url });
         say(from, 'Network.requestWillBeSent', { requestId, request: { url, method: 'GET', headers: {} } });
         // Seen in Chromium: a worker's true status is announced by the PAGE's session, under the worker's own request id.
-        if (extra) cdp.emit('Network.responseReceivedExtraInfo', { requestId, statusCode: extra });
+        if (extra && extraOrder === 'before') cdp.emit('Network.responseReceivedExtraInfo', { requestId, statusCode: extra });
         say(from, 'Network.responseReceived', { requestId, response: { status, fromServiceWorker: serviceWorker } });
+        if (extra && extraOrder === 'after') cdp.emit('Network.responseReceivedExtraInfo', { requestId, statusCode: extra });
         if (bytes) say(from, 'Network.dataReceived', { requestId, encodedDataLength: Math.floor(bytes / 2) });
         say(from, end ? 'Network.loadingFinished' : 'Network.loadingFailed', { requestId, encodedDataLength: bytes });
     };
     const context = Object.assign(new EventEmitter(), { newCDPSession: async () => { if (!attach) throw new Error('gone'); return cdp; }, pages: () => Array.from({ length: pages }) });
-    const page = Object.assign(new EventEmitter(), { context: () => context, evaluate: async (_: unknown, mark: string) => { for (const from of probes) load(from, at(`/favicon.ico?v=${mark}-${from}`), { bytes: 500 }); } });
+    const page = Object.assign(new EventEmitter(), { context: () => context, evaluate: async (_: unknown, mark: string) => {
+        for (const from of probes) load(from, at(`/favicon.ico?v=${mark}-${from}`), { bytes: 500 });
+        if (cacheScript) {
+            await cacheScript(mark, { say, nextId: () => `r${id += 1}`, load, attach: (session) => cdp.emit('Target.attachedToTarget', { sessionId: session, targetInfo: { type: 'worker' } }),
+                ackLate: () => { for (const ack of pendingAcks.splice(0)) ack(); }, tick: () => new Promise<void>((r) => { setTimeout(r, 0); }) });
+            await new Promise((r) => { setTimeout(r, 0); });
+            return;
+        }
+        if (cacheRepeat === 'none') return;
+        const mode = cacheRepeat === 'auto' ? (sent.includes('Network.setCacheDisabled {"cacheDisabled":true}') ? 'refetched' : 'served') : cacheRepeat;
+        for (const from of probes) {
+            const url = at(`/favicon.ico?v=${mark}-cache-${from}`);
+            load(from, url, { bytes: 15_647, extra: 200, playwright: false });
+            load(from, url, mode === 'served' ? { bytes: 228, extra: 304, playwright: false } : mode === 'refetched' ? { bytes: 15_647, extra: 200, playwright: false }
+                : { bytes: 228, playwright: false });
+        }
+    } });
     /** Playwright's own word that the browser made this request, whether or not the watch heard of it. */
     const playwrightSees = (url: string) => page.emit('request', { url: () => url });
     const closeWorker = () => cdp.emit('Target.detachedFromTarget', { sessionId: 'w' });
@@ -196,17 +234,20 @@ describe('the watch over the page and its workers', () => {
         off.openWorker(); await new Promise((r) => { setTimeout(r, 0); });
         expect(off.sent.slice(0, 3)).toEqual(['Network.enable', 'Network.setCacheDisabled {"cacheDisabled":true}', 'Target.setAutoAttach']);
         expect(await offTracker.httpCache()).toEqual({ disabled: true, by: 'witness' });
-        for (const [line, mode] of [[['--no-first-run', '--disable-cache'], { disabled: true, by: 'launch' }], [['--disk-cache-size=0'], { disabled: true, by: 'launch' }],
-            [['--no-first-run', '--disk-cache-size=1048576'], { disabled: false, by: 'none' }], ['refuses', { disabled: null, by: 'unread' }], [undefined, { disabled: null, by: 'unread' }]] as const) {
+        // Review, 25 Dec: the launch line is never proof (measured: neither flag stops a kept copy); in normal mode the cacheable
+        // repeat decides, whatever the line says or whether it can be read.
+        for (const [line, mode] of [[['--no-first-run', '--disable-cache'], { disabled: false, by: 'probe' }], [['--disk-cache-size=0'], { disabled: false, by: 'probe' }],
+            [['--no-first-run', '--disk-cache-size=1048576'], { disabled: false, by: 'probe' }], ['refuses', { disabled: false, by: 'probe' }], [undefined, { disabled: false, by: 'probe' }]] as const) {
             const b = browser({ commandLine: line as never });
             const tracker = await trackModelReuse(b.page, SITE);
+            b.openWorker(); await new Promise((r) => { setTimeout(r, 0); });
             expect(b.sent).not.toContain('Network.setCacheDisabled {"cacheDisabled":true}');
             expect(await tracker.httpCache()).toEqual(mode);
         }
         // Nothing to ask: a watch that never started knows nothing of the cache.
         expect(await (await trackModelReuse(browser({ attach: false }).page, SITE)).httpCache()).toEqual({ disabled: null, by: 'unread' });
     });
-    it('F9 cache (Sam, Dec 24): the page ACK covers the page alone; "witness" needs every watched worker\'s own ACK; the launch line is read first', async () => {
+    it('F9 cache (Dec 24): the page ACK covers the page alone; "witness" needs every watched worker\'s own ACK; the launch line proves nothing', async () => {
         const tick = () => new Promise((r) => { setTimeout(r, 0); });
         // A worker that confirms its own cache-disable: the whole watch is covered.
         const acked = browser({ commandLine: [] });
@@ -229,11 +270,12 @@ describe('the watch over the page and its workers', () => {
             b.openWorker(); await tick();
             expect(await tracker.httpCache()).toEqual({ disabled: null, by: 'page-only' });
         }
-        // The browser-wide launch line wins over the page-only ACK.
+        // Review, 25 Dec: the launch line no longer wins over the page-only ACK; it is diagnostic metadata only.
         const launch = browser({ commandLine: ['--disable-cache'], workerCacheOff: 'silent' });
         const l = await trackModelReuse(launch.page, SITE, { httpCache: 'disabled' });
         launch.openWorker(); await tick();
-        expect(await l.httpCache()).toEqual({ disabled: true, by: 'launch' });
+        expect(await l.httpCache()).toEqual({ disabled: null, by: 'page-only' });
+        expect(await l.launchCacheFlags()).toBe(true);
         // In normal mode no worker is asked to change its cache.
         const normal = browser({ commandLine: [] });
         await trackModelReuse(normal.page, SITE);
@@ -267,7 +309,12 @@ describe('the watch over the page and its workers', () => {
         } finally { vi.useRealTimers(); }
     });
     it('a worker that ends takes the workers it started with it', async () => {
-        const b = browser({ commandLine: [] });
+        // The probe runs in its own worker here, since the app worker it would otherwise ask through has ended by then.
+        const b = browser({ commandLine: [], probes: ['page'], cacheScript: async (mark, f) => {
+            f.attach('p'); await f.tick();
+            f.load('p', at(`/favicon.ico?v=${mark}-worker`), { bytes: 500, playwright: false });
+            for (const from of ['p', 'page']) for (let n = 0; n < 2; n += 1) f.load(from, at(`/favicon.ico?v=${mark}-cache-${from === 'p' ? 'worker' : 'page'}`), { bytes: 15_647, extra: 200, playwright: false });
+        } });
         const tracker = await trackModelReuse(b.page, SITE, { httpCache: 'disabled' });
         b.openWorker(); await tick();
         b.cdp.emit('Target.receivedMessageFromTarget', { sessionId: 'w', message: JSON.stringify({ method: 'Target.attachedToTarget', params: { sessionId: 'w2', targetInfo: { type: 'worker' } } }) });
@@ -406,8 +453,16 @@ describe('the watch over the page and its workers', () => {
     it('F9 cache: a browser that never answers the command-line read is a line not read, within the bound (never a wait without end)', async () => {
         const b = browser({ commandLine: 'hangs' });
         const tracker = await trackModelReuse(b.page, SITE, { cdpReadMs: 50 });
+        b.openWorker(); await new Promise((r) => { setTimeout(r, 0); });
         const hung = new Promise((done) => { setTimeout(() => { done('hung'); }, 2_000); });
-        expect(await Promise.race([tracker.httpCache(), hung])).toEqual({ disabled: null, by: 'unread' });
+        // Nightly 51690450753: in normal mode the line not read is no answer either way; the cacheable repeat decides, in bound.
+        expect(await Promise.race([tracker.httpCache(), hung])).toEqual({ disabled: false, by: 'probe' });
+        const asked = browser({ commandLine: 'hangs' });
+        const off = await trackModelReuse(asked.page, SITE, { cdpReadMs: 50, httpCache: 'disabled' });
+        asked.openWorker(); await new Promise((r) => { setTimeout(r, 0); });
+        expect(await Promise.race([off.httpCache(), hung])).toEqual({ disabled: true, by: 'witness' });
+        // The diagnostic read of the line itself is bounded too.
+        expect(await Promise.race([off.launchCacheFlags(), hung])).toBeNull();
     });
     it('ruling 1: asked to turn the cache off and refused, the watch holds (cache-mode-not-set) and does not claim it off', async () => {
         const b = browser({ cacheOff: 'refuses', commandLine: [] });
@@ -420,6 +475,7 @@ describe('the watch over the page and its workers', () => {
         reopen();
         load('page', at('/session'));
         expect(await tracker.result()).toMatchObject({ verdict: 'PASS', codes: [], evidence: { speech: { first: { requests: 1, networkBytes: MB } }, meaning: { first: { requests: 1, networkBytes: MB } } } });
+        // The verdict reads the cache from this watch's own probe; the launch line is never read for it (review, 25 Dec).
         expect(sent).toEqual(['Network.enable', 'Target.setAutoAttach', 'worker Network.enable', 'worker Target.setAutoAttach', 'worker Runtime.runIfWaitingForDebugger']);
     });
     it('F9: a meaning fetch the page itself makes (the Open Mic fetch of the meaning files, no worker) is the meaning model, and says who asked', async () => {
@@ -476,7 +532,12 @@ describe('the watch over the page and its workers', () => {
         twice(page); twice(worker);
         cdp.emit('Network.responseReceivedExtraInfo', { requestId: 'same', statusCode: 304 });
         finish(page); finish(worker);
-        expect((await tracker.result()).codes).toEqual(['speech-model-downloaded-again']);
+        // Review, 25 Dec: neither is excused, and 210 bytes under an id held twice prove no download either, so it is unread: HOLD,
+        // never PASS (it was FAIL while the status from responseReceived was trusted). With proven weights it still FAILs.
+        const result = await tracker.result();
+        expect(result.verdict).toBe('HOLD');
+        expect(result.codes).toEqual(['speech-status-ambiguous']);
+        expect(result.evidence.speech.reuse.answeredFromCache).toBe(0);
     });
     it('negative control: a model file from another site is a failure', async () => {
         const { tracker, load, reopen } = await loadedOnce();
@@ -530,9 +591,10 @@ describe('the watch over the page and its workers', () => {
     });
     it.each([
         // Playwright still saw the two model requests no record holds (the fake's listener reports them, as Playwright does).
-        ['the watch cannot start', { attach: false }, () => undefined, ['speech-first-load-not-witnessed', 'meaning-first-load-not-witnessed', 'not-started', 'model-request-not-recorded']],
-        ['the worker half of the record is not live', { probes: ['page'] }, () => undefined, ['record-not-live']],
-        ['the page half of the record is not live', { probes: ['worker'] }, () => undefined, ['record-not-live']],
+        // Nightly 51690450753: a watch that never started, or half a live record, also leaves the normal-mode cache unproven.
+        ['the watch cannot start', { attach: false }, () => undefined, ['speech-first-load-not-witnessed', 'meaning-first-load-not-witnessed', 'http-cache-not-proven', 'not-started', 'model-request-not-recorded']],
+        ['the worker half of the record is not live', { probes: ['page'] }, () => undefined, ['http-cache-not-proven', 'record-not-live']],
+        ['the page half of the record is not live', { probes: ['worker'] }, () => undefined, ['http-cache-not-proven', 'record-not-live']],
         ['the record is lost', {}, (b: { cdp: EventEmitter }) => b.cdp.emit('close'), ['record-lost']],
         ['a service worker opens', {}, (b: { context: EventEmitter }) => b.context.emit('serviceworker'), ['service-worker-opened']],
         ['a second page is open', { pages: 2 }, () => undefined, ['another-page-open']],
@@ -580,4 +642,315 @@ describe('the Focus Points live run uses it', () => {
         expect(order).toEqual([...order].sort((a, b) => a - b));
         expect(requiredAutomatedRows('focus-points-session')?.product).toContain(ROW);
     });
+});
+
+describe('nightly 51690450753: the HTTP cache in normal mode is proven by a cacheable repeat, never assumed', () => {
+    const WASM = at('/assets/transformers-v2-ort/ort-wasm-simd.wasm');
+    async function switched(options: Parameters<typeof browser>[0], repeat: 'runtime' | 'speech' | 'none', httpCache?: 'disabled') {
+        const b = browser(options);
+        const tracker = await trackModelReuse(b.page, SITE, httpCache ? { httpCache } : {});
+        b.openWorker();
+        await new Promise((r) => { setTimeout(r, 0); });
+        b.load('worker', SPEECH); b.load('worker', MEANING); b.load('worker', WASM);
+        tracker.startReuse(); tracker.switched('open-mic', true); tracker.switched('focus-points', true);
+        if (repeat === 'runtime') b.load('worker', WASM);
+        if (repeat === 'speech') b.load('worker', SPEECH);
+        return { tracker, ...b };
+    }
+    it('control: the repeat answered by the kept copy shows the cache on; a runtime file downloaded again is then a real FAIL', async () => {
+        const { tracker } = await switched({}, 'runtime');
+        expect(await tracker.httpCache()).toEqual({ disabled: false, by: 'probe' });
+        expect(tracker.cacheRepeats()).toEqual({ page: 'served', worker: 'served' });
+        expect(await tracker.result()).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'] });
+        expect(await (await switched({}, 'none')).tracker.result()).toMatchObject({ verdict: 'PASS', codes: [] });
+    });
+    it('route control: a repeat that comes back whole (a routed page) is no cache on; it never passes, and the runtime repeat holds', async () => {
+        for (const repeat of ['none', 'runtime'] as const) {
+            const { tracker } = await switched({ cacheRepeat: 'refetched', commandLine: ['--no-first-run'] }, repeat);
+            expect(await tracker.httpCache()).toEqual({ disabled: null, by: 'probe-refetched' });
+            expect(tracker.cacheRepeats()).toEqual({ page: 'refetched', worker: 'refetched' });
+            const result = await tracker.result();
+            expect(result.verdict).toBe('HOLD');
+            expect(result.codes).toEqual(repeat === 'runtime' ? ['runtime-again-cache-mode-unread', 'http-cache-not-proven'] : ['http-cache-not-proven']);
+        }
+    });
+    it('negative control: a repeated speech model FAILs whatever the cache: refetched, unproven or explicitly off', async () => {
+        for (const [options, mode] of [[{ cacheRepeat: 'refetched' }, undefined], [{ cacheRepeat: 'none' }, undefined], [{}, 'disabled']] as const) {
+            const { tracker } = await switched(options, 'speech', mode);
+            const result = await tracker.result();
+            expect(result.verdict).toBe('FAIL');
+            expect(result.codes[0]).toBe('speech-model-downloaded-again');
+        }
+    }, 30_000);
+    it('no repeat on record is unproven, and holds; one requester served and the other whole again is not on', async () => {
+        const none = await switched({ cacheRepeat: 'none' }, 'none');
+        expect(await none.tracker.httpCache()).toEqual({ disabled: null, by: 'unproven' });
+        expect(await none.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['http-cache-not-proven'] });
+        const half = await switched({ probes: ['page'] }, 'none');
+        expect(await half.tracker.httpCache()).toEqual({ disabled: null, by: 'unproven' });
+    }, 30_000);
+    it('control (review, 25 Dec): a normal-mode caller with the cache-off launch flags never qualifies on the flags alone', async () => {
+        const flags = ['--no-first-run', '--disable-cache', '--disk-cache-size=0'];
+        for (const [cacheRepeat, by] of [['refetched', 'probe-refetched'], ['none', 'unproven'], ['no-extra', 'unproven']] as const) {
+            const { tracker } = await switched({ commandLine: flags, cacheRepeat }, 'runtime');
+            expect(await tracker.launchCacheFlags()).toBe(true);
+            expect(await tracker.httpCache()).toEqual({ disabled: null, by });
+            const result = await tracker.result();
+            expect(result.verdict).toBe('HOLD');
+            expect(result.codes).toEqual(['runtime-again-cache-mode-unread', 'http-cache-not-proven']);
+        }
+        // With the flags and a kept copy proven, the cache is on (as measured), so the runtime repeat is a real FAIL.
+        const kept = await switched({ commandLine: flags }, 'runtime');
+        expect(await kept.tracker.httpCache()).toEqual({ disabled: false, by: 'probe' });
+        expect(await kept.tracker.result()).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'] });
+    }, 30_000);
+    it('a repeat with no true status reported (no responseReceivedExtraInfo) is unproven, never a kept copy', async () => {
+        const { tracker } = await switched({ cacheRepeat: 'no-extra' }, 'none');
+        expect(tracker.cacheRepeats()).toEqual({ page: 'unread', worker: 'unread' });
+        expect(await tracker.httpCache()).toEqual({ disabled: null, by: 'unproven' });
+        expect(await tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['http-cache-not-proven'] });
+    }, 30_000);
+    it('explicit-off: every ACK, yet a kept copy answered the repeat, is contradictory and holds; a whole refetch alone is never off', async () => {
+        const { tracker } = await switched({ cacheRepeat: 'served' }, 'runtime', 'disabled');
+        expect(await tracker.httpCache()).toEqual({ disabled: null, by: 'probe-contradicts-off' });
+        expect(await tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-again-cache-mode-unread', 'http-cache-not-proven'] });
+        // Normal mode, whole refetches only: not on, and not a deliberate off either (runtime repeat holds, never evidence).
+        const whole = await switched({ cacheRepeat: 'refetched' }, 'runtime');
+        expect((await whole.tracker.httpCache()).disabled).toBeNull();
+        expect((await whole.tracker.result()).codes).toContain('runtime-again-cache-mode-unread');
+    }, 30_000);
+    it('an explicitly witnessed cache-off (its own setting, every worker confirming) makes a runtime repeat evidence, never a FAIL', async () => {
+        const { tracker } = await switched({}, 'runtime', 'disabled');
+        expect(await tracker.httpCache()).toEqual({ disabled: true, by: 'witness' });
+        const result = await tracker.result();
+        expect(result.codes).not.toContain('runtime-downloaded-again');
+        expect(result.codes).not.toContain('http-cache-not-proven');
+        expect(result.evidence.runtime.reuse.requests).toBe(1);
+    });
+    it('the judge alone: absent cache is judged as before; a cache shown on FAILs a runtime repeat; null holds', () => {
+        const repeat = [...FIRST, { family: 'runtime' as const, phase: 'first' as const, weights: false, status: 200, bytes: MB, finished: true },
+            { family: 'runtime' as const, phase: 'reuse' as const, weights: false, status: 200, bytes: MB, finished: true, again: true }];
+        expect(judgeModelReuse(repeat, SWITCHES).codes).toEqual(['runtime-downloaded-again']);
+        expect(judgeModelReuse(repeat, SWITCHES, [], { disabled: false, by: 'probe' }).codes).toEqual(['runtime-downloaded-again']);
+        expect(judgeModelReuse(repeat, SWITCHES, [], { disabled: true, by: 'witness' }).verdict).toBe('PASS');
+        expect(judgeModelReuse(repeat, SWITCHES, [], { disabled: null, by: 'probe-contradicts-off' }).codes).toEqual(['runtime-again-cache-mode-unread', 'http-cache-not-proven']);
+        expect(judgeModelReuse(repeat, SWITCHES, [], null).codes).toEqual(['runtime-again-cache-mode-unread', 'http-cache-not-proven']);
+        expect(judgeModelReuse(FIRST, SWITCHES, [], { disabled: null, by: 'probe-refetched' }).codes).toEqual(['http-cache-not-proven']);
+    });
+});
+
+describe('review, 25 Dec: the cacheable repeat cannot be faked by event order, redirects, other ids or a worker before its ACK', () => {
+    const tick = () => new Promise((r) => { setTimeout(r, 0); });
+    const cacheUrl = (mark: string, from: string) => at(`/favicon.ico?v=${mark}-cache-${from}`);
+    async function cacheOf(options: Parameters<typeof browser>[0], httpCache?: 'disabled') {
+        const b = browser(options);
+        const tracker = await trackModelReuse(b.page, SITE, httpCache ? { httpCache } : {});
+        b.openWorker(); await tick();
+        return { tracker, mode: await tracker.httpCache(), repeats: tracker.cacheRepeats() };
+    }
+    it('the true status arriving after responseReceived counts the same as before it: a true 304 is the kept copy', async () => {
+        for (const extraOrder of ['before', 'after'] as const) {
+            expect((await cacheOf({ extraOrder, cacheRepeat: 'served' })).mode).toEqual({ disabled: false, by: 'probe' });
+            expect((await cacheOf({ extraOrder, cacheRepeat: 'refetched' })).mode).toEqual({ disabled: null, by: 'probe-refetched' });
+        }
+    }, 30_000);
+    it('a redirect in front of the probe file, or into it, never counts: the hop and its id are ambiguous', async () => {
+        for (const into of [false, true]) {
+            const { mode, repeats } = await cacheOf({ cacheScript: (mark, f) => {
+                for (const from of ['page', 'worker']) for (const status of [200, 304]) {
+                    const requestId = f.nextId();
+                    const first = into ? at(`/elsewhere?v=${mark}`) : cacheUrl(mark, from);
+                    const second = into ? cacheUrl(mark, from) : at(`/elsewhere?v=${mark}`);
+                    f.say(from, 'Network.requestWillBeSent', { requestId, request: { url: first, method: 'GET', headers: {} } });
+                    f.say(from, 'Network.requestWillBeSent', { requestId, request: { url: second, method: 'GET', headers: {} }, redirectResponse: { status: 301 } });
+                    f.say('page', 'Network.responseReceivedExtraInfo', { requestId, statusCode: status });
+                    f.say(from, 'Network.responseReceived', { requestId, response: { status: 200 } });
+                    f.say(from, 'Network.loadingFinished', { requestId, encodedDataLength: status === 304 ? 228 : 15_647 });
+                }
+            } });
+            expect(repeats).toEqual({ page: 'unread', worker: 'unread' });
+            expect(mode).toEqual({ disabled: null, by: 'unproven' });
+        }
+    }, 30_000);
+    it('an unrelated 304 between the two asks, for another URL or under the same id elsewhere, never turns a repeat into cache proof', async () => {
+        for (const sameId of [false, true]) {
+            const { mode } = await cacheOf({ cacheScript: (mark, f) => {
+                for (const from of ['page', 'worker']) {
+                    f.load(from, cacheUrl(mark, from), { bytes: 15_647, extra: 200, playwright: false });
+                    const requestId = f.nextId();
+                    // The second ask: its own true status is never reported.
+                    f.say(from, 'Network.requestWillBeSent', { requestId, request: { url: cacheUrl(mark, from), method: 'GET', headers: {} } });
+                    // An unrelated request answered 304: another URL with its own id, or another session reusing this very id.
+                    const other = sameId ? requestId : f.nextId();
+                    f.say(from === 'page' ? 'worker' : 'page', 'Network.requestWillBeSent', { requestId: other, request: { url: at('/unrelated.js'), method: 'GET', headers: {} } });
+                    f.say('page', 'Network.responseReceivedExtraInfo', { requestId: other, statusCode: 304 });
+                    f.say(from, 'Network.responseReceived', { requestId, response: { status: 200 } });
+                    f.say(from, 'Network.loadingFinished', { requestId, encodedDataLength: 228 });
+                }
+            } });
+            expect(mode).toEqual({ disabled: null, by: 'unproven' });
+        }
+    }, 30_000);
+    it('explicit-off: a worker\'s cacheable repeat before that worker\'s own ACK leaves off unshown; after its ACK it qualifies', async () => {
+        for (const early of [true, false]) {
+            const { mode, tracker } = await cacheOf({ lateAck: ['p'], cacheScript: async (mark, f) => {
+                // The probe's own worker: attached, asked to turn its cache off, and answering only when released.
+                f.attach('p');
+                await f.tick();
+                if (!early) { f.ackLate(); await f.tick(); }
+                f.load('p', cacheUrl(mark, 'worker'), { bytes: 15_647, extra: 200, playwright: false });
+                f.load('p', cacheUrl(mark, 'worker'), { bytes: 15_647, extra: 200, playwright: false });
+                f.load('page', cacheUrl(mark, 'page'), { bytes: 15_647, extra: 200, playwright: false });
+                f.load('page', cacheUrl(mark, 'page'), { bytes: 15_647, extra: 200, playwright: false });
+                if (early) { f.ackLate(); await f.tick(); }
+            } }, 'disabled');
+            expect(mode).toEqual(early ? { disabled: null, by: 'page-only' } : { disabled: true, by: 'witness' });
+            expect(tracker.workerCacheCounts().beforeAnswer).toBe(early ? 2 : 0);
+        }
+    }, 30_000);
+});
+
+describe('review, 25 Dec (rulings A and B): explicit-off needs the app\'s own workers\' ACKs and both repeats whole again', () => {
+    const tick = () => new Promise((r) => { setTimeout(r, 0); });
+    const cacheUrl = (mark: string, from: string) => at(`/favicon.ico?v=${mark}-cache-${from}`);
+    /** The probe's own worker ('p'), which attaches during the probe and confirms its own cache off at once. */
+    const probeWorker = (repeat: 'refetched' | 'served') => async (mark: string, f: Parameters<NonNullable<Parameters<typeof browser>[0]>['cacheScript'] & object>[1]) => {
+        f.attach('p'); await f.tick();
+        f.load('p', at(`/favicon.ico?v=${mark}-worker`), { bytes: 500, playwright: false });
+        for (const from of ['p', 'page']) {
+            const url = cacheUrl(mark, from === 'p' ? 'worker' : 'page');
+            f.load(from, url, { bytes: 15_647, extra: 200, playwright: false });
+            f.load(from, url, repeat === 'refetched' ? { bytes: 15_647, extra: 200, playwright: false } : { bytes: 228, extra: 304, playwright: false });
+        }
+    };
+    it('ruling A control: no app worker, only the probe\'s own worker ACKs: observed() then httpCache() is page-only, and two reads agree', async () => {
+        const b = browser({ probes: ['page'], cacheScript: probeWorker('refetched') });
+        const tracker = await trackModelReuse(b.page, SITE, { httpCache: 'disabled' });
+        await tracker.observed();
+        const first = await tracker.httpCache();
+        expect(first).toEqual({ disabled: null, by: 'page-only' });
+        expect(await tracker.httpCache()).toEqual(first);
+        expect(tracker.workerCacheCounts().acked).toBe(1); // the probe worker's ACK, which does not count for the app
+        // The same with httpCache() first.
+        const c = browser({ probes: ['page'], cacheScript: probeWorker('refetched') });
+        expect(await (await trackModelReuse(c.page, SITE, { httpCache: 'disabled' })).httpCache()).toEqual({ disabled: null, by: 'page-only' });
+    }, 30_000);
+    it('with an app worker that confirmed off before the probe, both repeats whole again is witness; a kept copy contradicts it', async () => {
+        for (const [repeat, mode] of [['refetched', { disabled: true, by: 'witness' }], ['served', { disabled: null, by: 'probe-contradicts-off' }]] as const) {
+            const b = browser({ probes: ['page'], cacheScript: probeWorker(repeat) });
+            const tracker = await trackModelReuse(b.page, SITE, { httpCache: 'disabled' });
+            b.openWorker(); await tick();
+            await tracker.observed();
+            expect(await tracker.httpCache()).toEqual(mode);
+            expect(await tracker.httpCache()).toEqual(mode);
+        }
+    }, 30_000);
+    it('ruling B control: explicit-off with a redirect in front of the probe file, or no true status, is unproven, never witness', async () => {
+        const redirected = browser({ cacheScript: (mark, f) => {
+            for (const from of ['page', 'worker']) for (let n = 0; n < 2; n += 1) {
+                const requestId = f.nextId();
+                f.say(from, 'Network.requestWillBeSent', { requestId, request: { url: cacheUrl(mark, from), method: 'GET', headers: {} } });
+                f.say(from, 'Network.requestWillBeSent', { requestId, request: { url: at(`/elsewhere?v=${mark}`), method: 'GET', headers: {} }, redirectResponse: { status: 301 } });
+                f.say('page', 'Network.responseReceivedExtraInfo', { requestId, statusCode: 200 });
+                f.say(from, 'Network.responseReceived', { requestId, response: { status: 200 } });
+                f.say(from, 'Network.loadingFinished', { requestId, encodedDataLength: 15_647 });
+            }
+        } });
+        const r = await trackModelReuse(redirected.page, SITE, { httpCache: 'disabled' });
+        redirected.openWorker(); await tick();
+        expect(r.cacheRepeats()).toEqual({ page: 'unread', worker: 'unread' });
+        expect(await r.httpCache()).toEqual({ disabled: null, by: 'unproven' });
+        const silent = browser({ cacheRepeat: 'no-extra' });
+        const s = await trackModelReuse(silent.page, SITE, { httpCache: 'disabled' });
+        silent.openWorker(); await tick();
+        expect(await s.httpCache()).toEqual({ disabled: null, by: 'unproven' });
+        expect(await s.result()).toMatchObject({ verdict: 'HOLD' });
+        expect((await s.result()).codes).toContain('http-cache-not-proven');
+    }, 30_000);
+});
+
+describe('review, 25 Dec: an id that turns ambiguous later can neither hide a proven model download nor qualify a repeat as reuse', () => {
+    const tick = () => new Promise((r) => { setTimeout(r, 0); });
+    const WASM = at('/assets/transformers-v2-ort/ort-wasm-simd.wasm');
+    /** A model request whose true status arrives while its id is unique; afterwards another target sends a request under that id. */
+    const laterAmbiguous = (b: ReturnType<typeof browser>, url: string, bytes: number, statusCode: number) => {
+        const requestId = `amb-${url.length}-${bytes}-${statusCode}`;
+        b.cdp.emit('Target.receivedMessageFromTarget', { sessionId: 'w', message: JSON.stringify({ method: 'Network.requestWillBeSent', params: { requestId, request: { url, method: 'GET', headers: {} } } }) });
+        b.cdp.emit('Network.responseReceivedExtraInfo', { requestId, statusCode });
+        for (const [method, params] of [['Network.responseReceived', { requestId, response: { status: 200 } }], ['Network.dataReceived', { requestId, encodedDataLength: bytes }],
+            ['Network.loadingFinished', { requestId, encodedDataLength: bytes }]] as const) {
+            b.cdp.emit('Target.receivedMessageFromTarget', { sessionId: 'w', message: JSON.stringify({ method, params }) });
+        }
+        // Another target's request under the same id, after the status was assigned (the page's own session here).
+        b.cdp.emit('Network.requestWillBeSent', { requestId, request: { url: at('/unrelated.js'), method: 'GET', headers: {} } });
+    };
+    async function switchedWith(after: (b: ReturnType<typeof browser>) => void) {
+        const b = browser();
+        const tracker = await trackModelReuse(b.page, SITE);
+        b.openWorker(); await tick();
+        b.load('worker', SPEECH); b.load('worker', MEANING);
+        tracker.startReuse(); tracker.switched('open-mic', true); tracker.switched('focus-points', true);
+        after(b);
+        return tracker.result();
+    }
+    it('a speech repeat whose 304 was assigned before its id turned ambiguous is unread (HOLD), never reuse', async () => {
+        const result = await switchedWith((b) => laterAmbiguous(b, SPEECH, 228, 304));
+        expect(result.verdict).toBe('HOLD');
+        expect(result.codes).toContain('speech-status-ambiguous');
+        expect(result.evidence.speech.reuse.answeredFromCache).toBe(0);
+    }, 30_000);
+    it('proven weights still FAIL under an ambiguous id: a 304 assigned earlier cannot hide them', async () => {
+        for (const family of [SPEECH, MEANING]) {
+            const result = await switchedWith((b) => laterAmbiguous(b, family, MB, 304));
+            expect(result.verdict).toBe('FAIL');
+            expect(result.codes[0]).toBe(family === SPEECH ? 'speech-model-downloaded-again' : 'meaning-model-downloaded-again');
+        }
+    }, 30_000);
+    it('a runtime file\'s earlier arrival under an id that turned ambiguous: a proven one makes the repeat a FAIL; an unread one HOLDs', async () => {
+        // The first arrival: whole bytes (proven), then its id turns ambiguous; the repeat after the switch is a real download.
+        const b = browser();
+        const tracker = await trackModelReuse(b.page, SITE);
+        b.openWorker(); await tick();
+        b.load('worker', SPEECH); b.load('worker', MEANING);
+        laterAmbiguous(b, WASM, MB, 200);
+        tracker.startReuse(); tracker.switched('open-mic', true); tracker.switched('focus-points', true);
+        b.load('worker', WASM);
+        expect(await tracker.result()).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'] });
+        // The first arrival had only headers' bytes under an ambiguous id: whether the file had arrived is unread.
+        const c = browser();
+        const t2 = await trackModelReuse(c.page, SITE);
+        c.openWorker(); await tick();
+        c.load('worker', SPEECH); c.load('worker', MEANING);
+        laterAmbiguous(c, WASM, 228, 304);
+        t2.startReuse(); t2.switched('open-mic', true); t2.switched('focus-points', true);
+        c.load('worker', WASM);
+        const held = await t2.result();
+        expect(held.verdict).toBe('HOLD');
+        expect(held.codes).toContain('runtime-status-ambiguous');
+    }, 30_000);
+    it('the judge alone: proven weights FAIL, unread bytes HOLD, and an ambiguous first arrival of proven weights still counts as witnessed', () => {
+        const amb = (o: Partial<ModelTransfer>): ModelTransfer => ({ family: 'speech', phase: 'reuse', weights: true, status: null, bytes: MB, finished: true, statusAmbiguous: true, ...o });
+        expect(judgeModelReuse([...FIRST, amb({})], SWITCHES).codes).toEqual(['speech-model-downloaded-again']);
+        expect(judgeModelReuse([...FIRST, amb({ bytes: 228 })], SWITCHES).codes).toEqual(['speech-status-ambiguous']);
+        expect(judgeModelReuse([amb({ phase: 'first' }), loaded('meaning')], SWITCHES).verdict).toBe('PASS');
+    });
+});
+
+describe('review, 25 Dec (diagnostic): explicit-off with missing request coverage reads page-only, not witness', () => {
+    it('a model request Playwright saw that is not on record, or none from any worker, leaves the workers\' cache mode not shown', async () => {
+        const b = browser();
+        const tracker = await trackModelReuse(b.page, SITE, { httpCache: 'disabled' });
+        b.openWorker(); await new Promise((r) => { setTimeout(r, 0); });
+        b.playwrightSees(SPEECH); // seen by Playwright, never on the CDP record
+        const seen = await tracker.observed();
+        expect(seen.faults).toContain('model-request-not-recorded');
+        expect(await tracker.httpCache()).toEqual({ disabled: null, by: 'page-only' });
+        // Control: the same watch with the request on record reads witness.
+        const c = browser();
+        const ok = await trackModelReuse(c.page, SITE, { httpCache: 'disabled' });
+        c.openWorker(); await new Promise((r) => { setTimeout(r, 0); });
+        c.load('worker', SPEECH);
+        await ok.observed();
+        expect(await ok.httpCache()).toEqual({ disabled: true, by: 'witness' });
+    }, 30_000);
 });

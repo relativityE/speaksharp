@@ -22,7 +22,7 @@ async function harness(t, playback = 'controlled-once', zeroPreroll = false) {
   const sources = [];
   const witnesses = [];
   let resumeBarrier = null;
-  let fetchBarrier = null;
+  let fetches = 0;
   let decodeBarrier = null;
   const tracks = [];
   class AudioContext {
@@ -52,22 +52,21 @@ async function harness(t, playback = 'controlled-once', zeroPreroll = false) {
   const browser = {
     sessionStorage: { getItem: (k) => state.get(k) ?? null, setItem: (k,v) => state.set(k,v) },
     AudioContext, navigator: { mediaDevices: { getUserMedia: async () => null } },
-    fetch: async () => ({ arrayBuffer: async () => {
-      if (fetchBarrier) await fetchBarrier;
-      return new ArrayBuffer(0);
-    } }),
+    // Nightly 51690450753: the fixture never travels over the network (a route turned the HTTP cache off); counted to prove it.
+    fetch: async () => { fetches += 1; throw new Error('the fixture path must not fetch'); },
     performance: { now: () => 100 }, console: { log() {} },
   };
   browser.window = browser;
   const context = createContext(browser);
+  const routes = [];
   const page = {
-    route: async () => {},
+    route: async (glob) => { routes.push(glob); },
     addInitScript: async (fn, arg) => runInContext(`(${fn.toString()})(${JSON.stringify(arg)})`, context),
     evaluate: async (fn) => runInContext(`(${fn.toString()})()`, context),
   };
   await injectAlignedFixtureAudio(page, path, { playback, zeroPreroll });
   return { page, sources, witnesses, tracks, capture: () => browser.navigator.mediaDevices.getUserMedia({ audio: true }),
-    setFetchBarrier: (value) => { fetchBarrier = value; },
+    network: () => ({ fetches, routes: [...routes] }),
     setDecodeBarrier: (value) => { decodeBarrier = value; },
     setResumeBarrier: (value) => { resumeBarrier = value; } };
 }
@@ -94,7 +93,8 @@ test('controlled fixture stays silent until capture, plays once, requires rearm,
   assert.equal((await readFixturePlaybackState(h.page)).phase, 'disposed');
 });
 
-for (const stage of ['Fetch', 'Decode']) {
+// The fixture bytes are decoded in the page, so the decode is the one asynchronous boundary left before acquisition.
+for (const stage of ['Decode']) {
   for (const action of ['dispose', 'reset']) {
     test(`${action} during pending ${stage} refuses obsolete microphone acquisition`, async (t) => {
       const h = await harness(t);
@@ -144,12 +144,12 @@ test('legacy default behavior still begins a looping source at microphone acquis
 // PR1762 legacy real-consumer controls retained verbatim alongside model controls.
 function fakePage({media=true,audio=true,webkit=false}={}) {
   const sources=[],destinations=[],fulfilled=[],routes=[],fetches=[],passthrough=[];
-  const decoded={fixture:true};
+  const decoded={fixture:true},decodedBytes=[];
   let decodes=0,resumes=0;
   class AudioContext {
     state='suspended';
     async resume(){resumes++;this.state='running';}
-    async decodeAudioData(){decodes++;return decoded;}
+    async decodeAudioData(bytes){decodes++;decodedBytes.push(Buffer.from(bytes));return decoded;}
     createMediaStreamDestination(){const dest={stream:{id:destinations.length}};destinations.push(dest);return dest;}
     createBufferSource(){
       const source={starts:[],stopped:false,connect(dest){this.dest=dest;},start(at){this.starts.push(at);},stop(){this.stopped=true;}};
@@ -166,7 +166,7 @@ function fakePage({media=true,audio=true,webkit=false}={}) {
   const page={route:async(glob,handler)=>{
     routes.push(glob);await handler({fulfill:async value=>fulfilled.push(value)});
   },addInitScript:async(fn,arg)=>evaluate(fn,arg),evaluate:async fn=>evaluate(fn)};
-  return {page,window,navigator,sources,destinations,fulfilled,routes,fetches,passthrough,original,
+  return {page,window,navigator,sources,destinations,fulfilled,routes,fetches,passthrough,original,decodedBytes,
     counts:()=>({decodes,resumes})};
 }
 
@@ -177,10 +177,9 @@ test('real helper injects exact fixture bytes and resets reused and reacquired s
   await fs.writeFile(fixture,bytes);
   const f=fakePage();
   await injectAlignedFixtureAudio(f.page,fixture);
-  assert.deepEqual(f.routes,['**/__e2e_fixture_audio__.wav']);
-  assert.equal(f.fulfilled[0].status,200);
-  assert.equal(f.fulfilled[0].contentType,'audio/wav');
-  assert.deepEqual(f.fulfilled[0].body,bytes);
+  // Nightly 51690450753: no route (it turned the HTTP cache off); the exact bytes reach the decoder through the init script.
+  assert.deepEqual(f.routes,[]);
+  assert.deepEqual(f.fulfilled,[]);
   assert.equal(await getFixtureGetUserMediaCalls(f.page),0);
   const gum=f.navigator.mediaDevices.getUserMedia;
   assert.equal(await gum({video:true}),'real-mic-sentinel');
@@ -206,9 +205,26 @@ test('real helper injects exact fixture bytes and resets reused and reacquired s
   assert.equal(f.sources[4].dest.stream,second);
   assert.ok(f.sources.every(source=>source.starts.length===1&&source.starts[0]===0));
   assert.deepEqual(f.counts(),{decodes:1,resumes:1});
-  assert.equal(f.fetches.length,1);
-  assert.equal(f.fetches[0].url,'/__e2e_fixture_audio__.wav');
-  assert.equal(f.fetches[0].options.cache,'no-store');
+  assert.equal(f.fetches.length,0);
+  assert.deepEqual(f.decodedBytes,[bytes]);
+});
+
+test('nightly 51690450753: exact bytes of a real fixture reach the decoder with no route and no fetch, for every byte value',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fixture-audio-bytes-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  // Synthetic only (the native evidence runs this file alone in a scratch copy); the real WAVs are checked in rwtRepeatFixtureFreshPageSwap.
+  const every=path.join(dir,'every.wav'),large=path.join(dir,'large.wav');
+  await fs.writeFile(every,Buffer.from(Array.from({length:259},(_,i)=>i%256)));
+  await fs.writeFile(large,Buffer.from(Array.from({length:2_000_003},(_,i)=>(i*131+7)%256)));
+  for(const file of [every,large]){
+    const f=fakePage();
+    await injectAlignedFixtureAudio(f.page,file);
+    await f.navigator.mediaDevices.getUserMedia({audio:true});
+    assert.deepEqual(f.routes,[]);
+    assert.equal(f.fetches.length,0);
+    assert.equal(f.decodedBytes.length,1);
+    assert.ok(f.decodedBytes[0].equals(await fs.readFile(file)),'decoded bytes are the file\'s exact bytes');
+  }
 });
 
 test('reset/count are safe before injection and unsupported environments preserve the real mic',async t=>{
