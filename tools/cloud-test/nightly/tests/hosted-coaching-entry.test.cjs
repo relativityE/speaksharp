@@ -163,3 +163,38 @@ test('G9: a missing J1.d receipt with J1.a\'s cleanup proven does not stop the d
     };
     assert.equal((await runHostedCoaching(g.args)).stop,true);
 });
+// Codex P2 on #2312: the same G9 case through the real browser port (makeCoachingBrowserPort → executeRunOwnedBrowser), not
+// an injected receipt map. J1.a writes its receipt with cleanup proven and stops before J1.d writes one.
+test('G9 through the real browser port: J1.a\'s receipt reaches the scorer, J1.d reads not reached, the dispatch does not stop',async t=>{
+    const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:path');
+    const {makeCoachingBrowserPort}=require('../hosted-coaching-browser.cjs');
+    const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+    const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coaching-entry-port-'));
+    t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+    const cwd=await fs.mkdtemp(path.join(dir,'checkout-'));
+    const occurrence={repo,workflow,name:'schedule',ref:'refs/heads/main',refProtected:true,attempt:1,runId:'129',
+        slot:'2026-12-11T03:00:00Z',sha:checkoutSha};
+    const run=async written=>{
+        const f=fixture('J1');
+        f.ports.launchBrowser=makeCoachingBrowserPort({cwd,occurrence,readServedSha:async()=>servedSha,verifyGrant:async()=>true,
+            clock:()=>1760000000000,jobEnv:{PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+readbackContract.host,
+                SUPABASE_SERVICE_ROLE_KEY:'not-real',LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid'},
+            launch:async()=>{
+                const out=path.join(cwd,'test-results','rwt');
+                await fs.rm(out,{recursive:true,force:true});
+                await fs.mkdir(out,{recursive:true});
+                for(const suite of written)await fs.writeFile(path.join(out,suite+'.receipt.json'),JSON.stringify({suite,
+                    release:servedSha,testStatus:'failed',rows:[{step:'receipt content-free',verdict:'PASS'},
+                        {step:'product assertion',leg:'J1.a',verdict:'FAIL'},{step:'run-owned cleanup',verdict:'PASS'}]}));
+                return {code:1,drained:true};
+            }});
+        return runHostedCoaching(f.args);
+    };
+    const r=await run(['open-mic-first-session']);
+    assert.equal(r.stop,false,r.reason);
+    assert.equal(r.legs['J1.d'],'HOLD');
+    assert.deepEqual(r.notReached,['J1.d']);
+    assert.equal(r.legs['J1.a'],'FAIL'); // scored from J1.a's own receipt, which the port now hands on
+    // Negative: with no receipt at all nothing proves the account deletion, so the dispatch stops.
+    assert.equal((await run([])).stop,true);
+});

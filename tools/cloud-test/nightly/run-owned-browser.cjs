@@ -208,9 +208,17 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             return after('run-owned-browser-receipt-unverified');
         const names = Object.keys(dispatch.suites).map(suite=>suite+'.receipt.json');
         const receipts = (await fs.readdir(dir)).filter(name=>name.endsWith('.receipt.json'));
-        if (!isDeepStrictEqual(receipts.sort(),names.sort())) return after('run-owned-browser-receipt-set-mismatch');
+        // G9 (#2312): a suite whose account and cleanup another suite's receipt owns (dispatch.cleanupBy: J1.d on J1.a) writes
+        // no receipt when it was never reached. It may be absent only while its owner's receipt is present; the scorer then
+        // reads it as not reached and the owner's cleanup row decides the stop. Every other suite's receipt is required, and
+        // nothing outside the dispatch's suites is accepted.
+        const mayBeAbsent = Object.entries(dispatch.cleanupBy ?? {})
+            .filter(([, owner])=>receipts.includes(owner+'.receipt.json')).map(([suite])=>suite+'.receipt.json');
+        const present = names.filter(name=>receipts.includes(name));
+        if (receipts.some(name=>!names.includes(name)) || names.some(name=>!receipts.includes(name) && !mayBeAbsent.includes(name)) ||
+            present.length === 0) return after('run-owned-browser-receipt-set-mismatch');
         const files = new Map();
-        for (const name of names) {
+        for (const name of present) {
             const raw = await readExactReceipt(dir,name,servedSha);
             if (!raw) return after('run-owned-browser-receipt-unverified');
             files.set(name,raw);
