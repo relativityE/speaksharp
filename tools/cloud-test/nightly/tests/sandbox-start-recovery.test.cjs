@@ -25,6 +25,7 @@ function withJob(s, job = JOB) {
         ? clone(job) : s.api(method, endpoint, body));
 }
 const env = (s, over = {}) => ({ GITHUB_RUN_ID: '51790000001', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: SHA, GITHUB_REF: 'refs/heads/main',
+    GITHUB_REPOSITORY: 'relativityE/speaksharp', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_PROTECTED: 'true',
     NIGHTLY_SANDBOX_RECOVERY_ACK: `NIGHTLY-SANDBOX-START-RECOVERY@${over.GITHUB_SHA ?? SHA}`,
     NIGHTLY_CLEANUP_BASELINE_COMMIT: s.base, NIGHTLY_CLEANUP_BASELINE_DATE: '2026-12-25', ...over });
 const go = (s, { job = JOB, log = LOG, over = {} } = {}) => M.run(env(s, over), { api: withJob(s, job), readJobLog: async () => log });
@@ -139,9 +140,14 @@ test('negative: only another leg or run can never be built, and the records name
     assert.equal(Object.isFrozen(T) && Object.isFrozen(T.legs), true);
 });
 
-test('negative: the writer authority: main, attempt 1, the exact-commit acknowledgement, not the old run, a real baseline', async () => {
+test('negative: the writer authority: this repository, a manual dispatch, protected main, attempt 1, the exact-commit acknowledgement, not the old run, a real baseline', async () => {
     const bad = [
         [{ GITHUB_REF: 'refs/heads/claude/x' }, 'sandbox-recovery-unauthorized'],
+        [{ GITHUB_REPOSITORY: 'someone/speaksharp' }, 'sandbox-recovery-unauthorized'],
+        [{ GITHUB_EVENT_NAME: 'push' }, 'sandbox-recovery-unauthorized'],
+        [{ GITHUB_EVENT_NAME: 'schedule' }, 'sandbox-recovery-unauthorized'],
+        [{ GITHUB_REF_PROTECTED: 'false' }, 'sandbox-recovery-unauthorized'],
+        [{ GITHUB_REF_PROTECTED: '' }, 'sandbox-recovery-unauthorized'],
         [{ NIGHTLY_SANDBOX_RECOVERY_ACK: `NIGHTLY-SANDBOX-START-RECOVERY@${'d'.repeat(40)}` }, 'sandbox-recovery-unauthorized'],
         [{ NIGHTLY_SANDBOX_RECOVERY_ACK: '' }, 'sandbox-recovery-unauthorized'],
         [{ GITHUB_RUN_ATTEMPT: '2' }, 'sandbox-recovery-attempt-invalid'],

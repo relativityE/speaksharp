@@ -4,7 +4,7 @@ name: Nightly sandbox start recovery (J1.f + J7.d of run 51690450753, once)
 # (tools/cloud-test/nightly/sandbox-start-recovery.cjs). It writes, once, the two recovery records the prior-cleanup gate
 # reads, only after GitHub's own record and log of that job prove the exact step contract and the pinned receipt. It holds
 # no database, Auth, Stripe or browser credential; the job's own token reads the job and writes only the nightly state ref.
-# Dispatch from main with the exact acknowledgement NIGHTLY-SANDBOX-START-RECOVERY@<this commit>; a re-run, another
+# Dispatch from protected main of this repository, as a workflow_dispatch, with the exact acknowledgement NIGHTLY-SANDBOX-START-RECOVERY@<this commit>; a re-run, another
 # branch, another commit or a second use refuses before any write.
 
 on:
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   record:
     name: Record the bound J1.f + J7.d recovery (state ref only)
-    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.ack == format('NIGHTLY-SANDBOX-START-RECOVERY@{0}', github.sha) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'relativityE/speaksharp' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1' && inputs.ack == format('NIGHTLY-SANDBOX-START-RECOVERY@{0}', github.sha) }}
     runs-on: ubuntu-24.04
     # The canonical cleanup baseline lives in the existing nightly-parent-admission environment; only its two non-secret
     # variables are read. No secret, no new environment.

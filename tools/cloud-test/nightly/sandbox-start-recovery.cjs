@@ -181,14 +181,17 @@ async function writeSandboxStartRecords({ records, api, target = SANDBOX_START_R
 }
 
 /**
- * The writer job: main, attempt 1, the exact-commit acknowledgement, the real configured baseline. Reads the state, the job
+ * The writer job: this repository, a manual dispatch, protected main, attempt 1, the exact-commit acknowledgement, the real
+ * configured baseline. Reads the state, the job
  * record and the job log; writes both records once; re-reads and reports whether the unchanged gate now admits.
  */
 async function run(env = process.env, { api, readJobLog, target = SANDBOX_START_RECOVERY_TARGET } = {}) {
     const no = (reason) => ({ written: false, reason });
     if (env.GITHUB_RUN_ATTEMPT !== '1' || !RUN.test(env.GITHUB_RUN_ID ?? '') || env.GITHUB_RUN_ID === target.runId || !SHA.test(env.GITHUB_SHA ?? ''))
         return no('sandbox-recovery-attempt-invalid');
-    if (env.GITHUB_REF !== 'refs/heads/main' || env.NIGHTLY_SANDBOX_RECOVERY_ACK !== `NIGHTLY-SANDBOX-START-RECOVERY@${env.GITHUB_SHA}`)
+    // The issuer's own guard, mirrored: this repository, a manual dispatch, protected main, the exact-commit acknowledgement.
+    if (env.GITHUB_REPOSITORY !== REPO || env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/main' ||
+        env.GITHUB_REF_PROTECTED !== 'true' || env.NIGHTLY_SANDBOX_RECOVERY_ACK !== `NIGHTLY-SANDBOX-START-RECOVERY@${env.GITHUB_SHA}`)
         return no('sandbox-recovery-unauthorized');
     if (typeof api !== 'function' || typeof readJobLog !== 'function') return no('sandbox-recovery-unbound');
     const baseline = { baselineCommit: env.NIGHTLY_CLEANUP_BASELINE_COMMIT, baselineDate: env.NIGHTLY_CLEANUP_BASELINE_DATE };
