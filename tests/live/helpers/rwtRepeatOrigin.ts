@@ -131,6 +131,8 @@ export interface RepeatObservation {
     measured: { pace: boolean; pauses: boolean; fillers: boolean } | null;
     /** The journey's linked repeat take (J1.d: B): a saved repeat is expected, so an unresolved attempt is never skipped. */
     expectedRepeat?: boolean;
+    /** With `expectedRepeat`: the original the journey selected (J1.d: A). The saved attempt must name exactly it. */
+    expectedOriginalId?: string | null;
 }
 
 export type RepeatOriginVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
@@ -203,9 +205,10 @@ export function repeatOriginVerdict(observations: ReadonlyArray<RepeatObservatio
     let compared = 0;
     let hold: RepeatOriginVerdict | null = null;
     const own: Array<RepeatOriginVerdict | null> = [];
+    let ownObservation: RepeatObservation | null = null;
     for (const o of observations) {
         const v = oneRepeat(o);
-        if (o.expectedRepeat) own.push(v);
+        if (o.expectedRepeat) { own.push(v); ownObservation = o; }
         if (!v) continue;
         seen += 1;
         if (v.status === 'FAIL') return v;
@@ -214,6 +217,12 @@ export function repeatOriginVerdict(observations: ReadonlyArray<RepeatObservatio
     }
     if (ownRepeat) {
         if (own.length !== 1) return { status: 'HOLD', reason: 'own_repeat_unobserved', detail: 'the journey\'s own repeat take was not observed exactly once' };
+        const saved = ownObservation?.saved;
+        const original = ownObservation?.expectedOriginalId;
+        if (saved && saved !== 'none') {
+            if (!original) return { status: 'HOLD', reason: 'repeat_original_unknown', detail: 'the original take the journey selected was not named, so its repeat\'s link was not judged' };
+            if (saved.originalId !== original) return { status: 'FAIL', reason: 'repeat_original_differs', detail: 'the journey\'s own repeat is saved against a take other than the original it selected' };
+        }
         const mine = own[0];
         if (!mine) return { status: 'HOLD', reason: 'own_repeat_attempt_unread', detail: 'the journey\'s own repeat take was not judged as a repeat' };
         if (mine.status === 'HOLD') return mine;

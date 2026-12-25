@@ -287,7 +287,9 @@ describe('settledRepeatSaved: the journey\'s own repeat waits (bounded) for this
     });
     it('only the journey\'s linked repeat (take B) waits; every other take is read at once', () => {
         const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../live/helpers/rwtJ1dLeg.ts'), 'utf8');
-        expect(src).toContain('repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, isLinkedRepeat(ctx, id))');
+        expect(src).toContain('repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, isLinkedRepeat(ctx, id), ctx.linkedRepeatOriginalId ?? null)');
+        const own = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../live/helpers/rwtJ1OwnAccount.ts'), 'utf8');
+        expect(own).toContain('linkedRepeatTakeId: takeB, linkedRepeatOriginalId: takeA, improvementTakeId: takeC,');
         expect(src).toContain('expectedRepeat ? await settledRepeatSaved(readSaved, (ms) => page.waitForTimeout(ms)) : await readSaved()');
     });
 });

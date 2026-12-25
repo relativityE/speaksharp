@@ -179,7 +179,7 @@ describe('the journey\'s own repeat is never skipped as "not a repeat"', () => {
 
 // Review of v1: the row rests on the journey's OWN repeat's stored comparison (J1.d: take B, the linked repeat), never on another take's.
 describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored comparison', () => {
-    const OWN = (read: ReturnType<typeof page>, over: Partial<RepeatObservation> = {}) => obs(read, { expectedRepeat: true, ...over });
+    const OWN = (read: ReturnType<typeof page>, over: Partial<RepeatObservation> = {}) => obs(read, { expectedRepeat: true, expectedOriginalId: SAVED.originalId, ...over });
     const NOT_COMPARED: Parts = { 'repeat-origin-tip': TIP_LINE, 'repeat-origin-target': 'Practice target: Pace, decrease toward 150 wpm.',
         'repeat-origin-values': 'The original and repeat values for this target are not available.' };
     const v = (o: RepeatObservation[]) => repeatOriginVerdict(o, { ownRepeat: true });
@@ -202,6 +202,19 @@ describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored com
     it('NC: no observed own repeat HOLDs, even when another take passes', () => {
         expect(v([obs(page([V6B2])), NOT_REPEAT])).toMatchObject({ status: 'HOLD', reason: 'own_repeat_unobserved' });
         expect(v([OWN(page([V6B2])), OWN(page([V6B2]))])).toMatchObject({ status: 'HOLD', reason: 'own_repeat_unobserved' });
+    });
+    // Sam's review: B must be linked to take A, the original the journey selected, not merely to another take it owns.
+    it('NC: a repeat linked to another original FAILs, whatever its page shows', () => {
+        const wrong = { saved: { ...SAVED, originalId: 'take-d' } };
+        expect(v([OWN(page([V6B2]), wrong)])).toMatchObject({ status: 'FAIL', reason: 'repeat_original_differs' });
+        expect(v([OWN(page([]), wrong)])).toMatchObject({ status: 'FAIL', reason: 'repeat_original_differs' });
+        expect(v([OWN(page([NOT_COMPARED]), wrong)])).toMatchObject({ status: 'FAIL', reason: 'repeat_original_differs' });
+        expect(v([obs(page([V6B2])), OWN(page([V6B2]), wrong)])).toMatchObject({ status: 'FAIL', reason: 'repeat_original_differs' });
+    });
+    it('NC: with no selected original named, its comparison never passes', () => {
+        for (const expectedOriginalId of [undefined, null, '']) {
+            expect(v([OWN(page([V6B2]), { expectedOriginalId })])).toMatchObject({ status: 'HOLD', reason: 'repeat_original_unknown' });
+        }
     });
     it('NC: a FAIL on any take still FAILs first', () => {
         expect(v([obs(page([V5])), OWN(page([V6B2]))])).toMatchObject({ status: 'FAIL', reason: 'clarity_shown_as_progress' });
