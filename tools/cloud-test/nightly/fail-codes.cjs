@@ -35,6 +35,10 @@ const REUSE_CODES = Object.freeze(new Set([
     'runtime-downloaded-again', 'runtime-transfer-not-finished', 'runtime-still-loading-at-switch', 'unknown-model-requested',
     'unknown-model-still-loading-at-switch', 'off-site-model-requested', 'open-mic-not-reopened', 'focus-points-not-reopened',
     'switched-product-not-ready', 'not-listening', ...WITNESS_FAULTS,
+    // Nightly 51690450753: a normal-mode HTTP cache the cacheable repeat did not show on, and a runtime repeat under it.
+    'http-cache-not-proven', 'runtime-again-cache-mode-unread',
+    // Review, 25 Dec: a repeat whose status is not its own (an id sent more than once) and whose bytes prove nothing.
+    'speech-status-ambiguous', 'meaning-status-ambiguous', 'runtime-status-ambiguous',
 ]));
 /** rwtFocusCoachingIntegrity.ts: `Focus coaching length`'s own integrity reasons (the 8 to 10 word band is advisory, never a code). */
 const INTEGRITY_REASONS = Object.freeze(new Set(['saved_pair_missing', 'over_server_ceiling', 'visible_missing', 'expected_unread',

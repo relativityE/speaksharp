@@ -1,10 +1,14 @@
 import { readFile } from 'fs/promises';
 import type { Page } from '@playwright/test';
 
-const FIXTURE_ROUTE_GLOB = '**/__e2e_fixture_audio__.wav';
-const FIXTURE_URL_PATH = '/__e2e_fixture_audio__.wav';
-const SWAP_ROUTE_GLOB = '**/__e2e_fixture_audio_swap__.wav';
-const SWAP_URL_PATH = '/__e2e_fixture_audio_swap__.wav';
+/**
+ * Nightly 51690450753 (J3.a switching-downloads-no-model-again): the fixture used to reach the page through `page.route`, and
+ * Playwright turns the browser's HTTP cache off for a routed page and its workers, unseen by the model witness. The ORT runtime,
+ * which relies on that cache, then downloaded again after each product switch. The fixture's exact bytes now travel inside the
+ * init script (and the swap's evaluate) as base64, decoded in the page; no route is registered, so the cache stays as the
+ * browser has it.
+ */
+const toBase64 = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 
 export interface FixturePlaybackState {
   phase: 'waiting-for-capture' | 'ready' | 'playing' | 'ended' | 'disposed';
@@ -43,11 +47,27 @@ export async function injectAlignedFixtureAudio(
   page: Page, fixturePath: string, options: FixtureAudioOptions = {},
 ): Promise<void> {
   const wav = await readFile(fixturePath);
-  await page.route(FIXTURE_ROUTE_GLOB, (route) =>
-    route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }),
-  );
 
-  await page.addInitScript(({ fixtureUrlPath, mode, zeroPreroll }) => {
+  await page.addInitScript(({ fixtureBase64, mode, zeroPreroll }) => {
+    // The fixture's exact bytes, decoded from base64 here (no network, no route, no page global needed). A fresh ArrayBuffer per
+    // call: decodeAudioData takes ownership of the one it is given.
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const lookup = new Int16Array(128).fill(-1);
+    for (let i = 0; i < B64.length; i += 1) lookup[B64.charCodeAt(i)] = i;
+    const fromBase64 = (text: string): ArrayBuffer => {
+      const body = text.replace(/=+$/, '');
+      const out = new Uint8Array(Math.floor((body.length * 3) / 4));
+      let value = 0, bits = 0, at = 0;
+      for (let i = 0; i < body.length; i += 1) {
+        const code = body.charCodeAt(i);
+        const digit = code < 128 ? lookup[code] : -1;
+        if (digit < 0) throw new Error('Fixture audio bytes are not base64');
+        value = ((value << 6) | digit) & 0xffffff;
+        bits += 6;
+        if (bits >= 8) { bits -= 8; out[at] = (value >> bits) & 0xff; at += 1; }
+      }
+      return out.buffer;
+    };
     const firstOnly = mode === 'cue-once-first';
     const cueLoop = mode === 'cue-loop';
     const firstFinished = '__ss_fixture_first_cue_finished__';
@@ -75,7 +95,7 @@ export async function injectAlignedFixtureAudio(
       __ss_fixturePlaybackState__?: () => FixturePlaybackState;
       __ss_disposeFixtureAudio__?: () => Promise<void>;
       __ss_finishFirstFixtureCue__?: () => void;
-      __ss_swapFixtureAudio__?: (url: string) => Promise<number>;
+      __ss_swapFixtureAudio__?: (fixtureBase64: string) => Promise<number>;
     };
     w.__ss_fixtureEntries__ = w.__ss_fixtureEntries__ ?? [];
     w.__ss_fixtureGumCalls__ = w.__ss_fixtureGumCalls__ ?? 0;
@@ -166,13 +186,12 @@ export async function injectAlignedFixtureAudio(
     // AudioContext and no capture yet, and the swap runs before the Start that acquires the mic. The swap therefore creates
     // the context itself (a context made before a gesture starts suspended; decoding works there and getUserMedia resumes
     // it), and the first capture on this document then plays the swapped recording, never the page's default fixture.
-    w.__ss_swapFixtureAudio__ = async (url: string) => {
+    w.__ss_swapFixtureAudio__ = async (swapBase64: string) => {
       if (!cueLoop) throw new Error('Fixture swap needs the cue-loop playback');
       if (phase === 'playing' || phase === 'disposed') throw new Error('Fixture swap needs an idle fixture');
       const swapGeneration = generation;
       ctx = ctx ?? new AudioCtx();
-      const bytes = await (await fetch(url, { cache: 'no-store' })).arrayBuffer();
-      const buffer = await ctx.decodeAudioData(bytes);
+      const buffer = await ctx.decodeAudioData(fromBase64(swapBase64));
       // phase can change while the decode awaits; re-read it (TS narrows it from the check above).
       const after = phase as FixturePlaybackState['phase'];
       if (after === 'playing' || after === 'disposed') throw new Error('Fixture take started during the swap');
@@ -271,9 +290,7 @@ export async function injectAlignedFixtureAudio(
       }
       assertCurrentAcquisition();
       if (!decoded) {
-        const bytes = await (await fetch(fixtureUrlPath, { cache: 'no-store' })).arrayBuffer();
-        assertCurrentAcquisition();
-        const buffer = await ctx.decodeAudioData(bytes);
+        const buffer = await ctx.decodeAudioData(fromBase64(fixtureBase64));
         assertCurrentAcquisition();
         decoded = buffer;
       }
@@ -293,7 +310,7 @@ export async function injectAlignedFixtureAudio(
         throw error;
       }
     };
-  }, { fixtureUrlPath: FIXTURE_URL_PATH, mode: options.playback, zeroPreroll: options.zeroPreroll === true });
+  }, { fixtureBase64: toBase64(wav), mode: options.playback, zeroPreroll: options.zeroPreroll === true });
 }
 
 /** Call only after the product has acknowledged capture readiness. This never presses Start or injects a transcript. */
@@ -342,13 +359,13 @@ export async function waitForFixtureAudioEnd(page: Page, timeoutMs = 120_000): P
  */
 export async function swapFixtureAudio(page: Page, fixturePath: string): Promise<number> {
   const wav = await readFile(fixturePath);
-  await page.route(SWAP_ROUTE_GLOB, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }));
-  return page.evaluate(async (url) => {
+  // No route (see the top of this file): the swap's exact bytes go to the page as base64 in this evaluate.
+  return page.evaluate(async (fixtureBase64) => {
     const swap = (window as unknown as { __ss_finishFirstFixtureCue__?: () => void;
-      __ss_swapFixtureAudio__?: (u: string) => Promise<number> }).__ss_swapFixtureAudio__;
+      __ss_swapFixtureAudio__?: (b: string) => Promise<number> }).__ss_swapFixtureAudio__;
     if (!swap) throw new Error('Fixture audio is not installed');
-    return swap(url);
-  }, SWAP_URL_PATH);
+    return swap(fixtureBase64);
+  }, toBase64(wav));
 }
 
 /** Restart the injected fixture at position 0 (call right before a recording starts). No-op if unset. */

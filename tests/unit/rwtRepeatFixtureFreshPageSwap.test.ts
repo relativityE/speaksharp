@@ -58,13 +58,9 @@ function makeDocument(routes: Map<string, (route: { fulfill: (o: { body: Buffer 
             return { duration: view.length / 32_000, label, getChannelData: () => new Float32Array(1) };
         }
     }
-    const fetchFn = async (url: string) => {
-        const handler = [...routes.entries()].find(([glob]) => url.endsWith(glob.replace('**', '')))?.[1];
-        if (!handler) throw new Error(`no route for ${url}`);
-        let body: Buffer | undefined;
-        await handler({ fulfill: ({ body: b }) => { body = b; } });
-        return { arrayBuffer: async () => body!.buffer.slice(body!.byteOffset, body!.byteOffset + body!.byteLength) };
-    };
+    // Nightly 51690450753: the fixture never travels over the network (a route turned the HTTP cache off). Any fetch fails.
+    void routes;
+    const fetchFn = async (url: string) => { throw new Error(`the fixture path must not fetch ${url}`); };
     const win: Record<string, unknown> = { AudioContext: FakeContext };
     const navigatorObj = { mediaDevices: { getUserMedia: async () => { throw new Error('real mic'); } } };
     return { win, navigatorObj, fetchFn, played, contexts };
@@ -92,6 +88,7 @@ function makePage() {
         /** The product's Start: it acquires the mic through the page's getUserMedia. */
         start: async () => { enter(); return (doc.navigatorObj.mediaDevices.getUserMedia as (c: unknown) => Promise<unknown>)({ audio: true }); },
         get doc() { return doc; },
+        routes,
     };
     return page;
 }
@@ -141,6 +138,8 @@ describe('J3.b Practice-again repeat recording on a fresh document (hosted run 4
         expect(page.doc.played.filter((p) => p.buffer?.label !== 'warm').map((p) => [p.buffer?.label, p.offset]))
             .toEqual([['repeat', 0], ['repeat', 0]]);
         expect(consent).toEqual(['saved Practice-again Start', 'rapid Retry']);
+        // No route was registered for either recording: the page's HTTP cache is left as the browser has it.
+        expect(page.routes.size).toBe(0);
     });
 
     it('a new document has no AudioContext yet, and the swap still succeeds (the hosted run threw here)', async () => {
