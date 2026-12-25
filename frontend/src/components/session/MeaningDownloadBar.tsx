@@ -1,7 +1,8 @@
 /**
  * The meaning model's download, outside the session page: in the open points form, and in the app shell on the way from the form
  * to the session page, and there while the card is off screen (`meaningBarHandover.ts`). Same words, bar and test id as the card
- * in FocusMeaningOptIn.tsx, whose code arrives only with that page. It lies over its container's top edge, takes no clicks and moves nothing.
+ * in FocusMeaningOptIn.tsx, whose code arrives only with that page. It takes no clicks and moves nothing:
+ * over the form's top edge, or just below the fixed page header, never over it.
  */
 import React, { useLayoutEffect, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
@@ -13,7 +14,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 
 export const MeaningDownloadBar: React.FC<{ status: MeaningMatcherStatus | null; className: string }> = ({ status, className }) => (
     status?.kind !== 'downloading' ? null : (
-        <div role="status" data-testid="focus-meaning-progress" className={`pointer-events-none inset-x-0 top-0 overflow-hidden bg-card ${className}`}>
+        <div role="status" data-testid="focus-meaning-progress" className={`pointer-events-none inset-x-0 overflow-hidden bg-card ${className}`}>
             <div
                 role="progressbar"
                 aria-label="Meaning-based detection download"
@@ -41,5 +42,5 @@ export const MeaningDownloadHandover: React.FC = () => {
     useLayoutEffect(() => { if (carriedMeaningBrief() !== activeBriefId) endMeaningHandover(); }, [activeBriefId]);
     const onTheWay = carried !== null && carried === activeBriefId;
     if (formOpen || !(onTheWay || cardOutOfView) || !isFocusMeaningMatcherEnabled()) return null;
-    return <MeaningDownloadBar status={status} className="fixed z-[60] pb-1 shadow" />;
+    return <MeaningDownloadBar status={status} className="fixed top-[calc(var(--header-height)+1px)] z-30 pb-1 shadow" />;
 };

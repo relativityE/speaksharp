@@ -50,7 +50,7 @@ export function ObjectiveSetupDialog({
                 <DialogTitle className="sr-only">Set your {PRODUCT_NAMES.objective}</DialogTitle>
                 <ObjectiveSetupForm onReady={onReady} initial={initial} />
                 {/* That download shows here, over the card's own top padding, until the session page can show it. */}
-                <MeaningDownloadBar status={meaning} className="absolute rounded-t-2xl" />
+                <MeaningDownloadBar status={meaning} className="absolute top-0 rounded-t-2xl" />
             </DialogContent>
         </Dialog>
     );
