@@ -36,6 +36,7 @@ import {
     type ObjectivePointCoverage,
     type TranscriptSegment,
 } from './objectiveCoverage';
+import { judgedByMeaning, transcriptIdentity } from './localMeaningEvaluation';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 
 export interface FinalizeObjectiveInput {
@@ -132,6 +133,12 @@ async function coverageForFinalize(
     };
 }
 
+/** What decided every point of this take; undefined when it isn't known or there were no words to judge. */
+function decidedBy(check: CoverageForFinalize, segments: TranscriptSegment[]): CoverageEngine | undefined {
+    if (check.engine === undefined || transcriptIdentity(segments) === null) return undefined;
+    return judgedByMeaning(check, segments) ? 'nli' : 'keyword';
+}
+
 export async function finalizeObjectiveSessionOnSave(
     input: FinalizeObjectiveInput,
 ): Promise<FinalizeObjectiveResult> {
@@ -155,9 +162,12 @@ export async function finalizeObjectiveSessionOnSave(
 
         // Flag off: the keyword matcher, exactly as before. Flag on: the meaning matcher if (and only if) it is
         // already ready, capped at MEANING_MATCH_TIMEOUT_MS, else the keyword verdict with the reason.
-        const { coverage, signals, engine, engineFallback } = await coverageForFinalize(points, input.segments, input.durationSeconds);
+        const check = await coverageForFinalize(points, input.segments, input.durationSeconds);
+        const { coverage, signals, engine, engineFallback } = check;
 
-        const evidenceCount = await finalizeObjectiveEvidence(started.sessionId, signals);
+        // Saved with the verdicts, in the same write, so a reopened take can say what the review said after Stop.
+        const decided = decidedBy(check, input.segments);
+        const evidenceCount = await finalizeObjectiveEvidence(started.sessionId, decided ? signals.map((s) => ({ ...s, decided_by: decided })) : signals);
         if (evidenceCount === null) return { ok: false, stage: 'finalize', reason: 'error', registered };
 
         return {

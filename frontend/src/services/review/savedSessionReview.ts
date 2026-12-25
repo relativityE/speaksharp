@@ -19,6 +19,7 @@ import logger from '@/lib/logger';
 import { readSavedReview, savedReviewVersion, type SavedReview } from '@/components/practice/lastSessionFix';
 import { loadSavedFocusPointsCoverage, type SavedFocusBrief } from '@/services/objective/savedFocusPointsCoverage';
 import { focusPointsEvidence, openMicEvidence } from './sessionEvidence';
+import { savedFocusReview, type FocusMeaningReview } from './focusMeaningReview';
 import { focusNextAction, openMicNextAction, type SavedNextAction } from './savedNextAction';
 
 /** Shown for a Focus Points take whose point results were not saved (the marker or a source row proves it was Focus). */
@@ -42,6 +43,12 @@ export interface SavedSessionReview {
     product: 'open_mic' | 'focus_points' | 'unknown';
     /** "From this session" lines; empty when nothing truthful was saved. */
     evidence: string[];
+    /**
+     * A Focus take whose saved results say the meaning check decided every point: what the review said after Stop, for a reopened
+     * take. The page right after Stop reads the check that finished there instead, so it takes `neutralEvidence`, never these findings.
+     */
+    focusReview?: FocusMeaningReview;
+    neutralEvidence?: string[];
     /** The saved point set (brief + labels in order), for the practice action on a Focus Points session. */
     focusBrief: SavedFocusBrief | null;
     focusPoints: string[];
@@ -136,9 +143,13 @@ async function readSavedSessionReview(sessionId: string, seen: Seen): Promise<Sa
         }
         if (focus.kind === 'coverage') {
             seen.nextAction = focusNextAction(focus.points);
+            const focusReview = savedFocusReview(focus.points);
+            // One result for the whole take: unless the meaning check decided every point, none is listed as a finding.
+            const neutralEvidence = focusPointsEvidence(focus.points.map((p) => ({ ...p, meaningVerified: false })), duration);
             return {
-                coaching: focusCoaching, product: 'focus_points', evidence: focusPointsEvidence(focus.points, duration),
+                coaching: focusCoaching, product: 'focus_points', evidence: focusReview ? focusPointsEvidence(focus.points, duration) : neutralEvidence,
                 focusBrief: focus.brief, focusPoints: focus.points.map((p) => p.label),
+                ...(focusReview ? { focusReview, neutralEvidence } : {}),
                 // #1535 Codex P2 r4116626850: the results render, but the point set failed to READ — the practice action
                 // re-reads (the same retry/no-launch state as a failed results read), never generic Focus setup.
                 ...(focus.briefReadFailed ? { focusReadFailed: true as const } : {}),

@@ -128,23 +128,50 @@ describe('loadSavedFocusPointsCoverage', () => {
         expect(result.kind === 'coverage' ? result.points.map((p) => [p.status, p.partial]) : []).toEqual([
             ['detected', true], ['detected', false], ['not_detected', false], ['unavailable', false]]);
         expect(result.kind === 'coverage' && result.detected).toBe(2);
-        expect(calls.find((c) => c.table === 'objective_evidence' && c.op === 'select')?.args[0]).toBe('brief_point_id, verdict, detected_at_seconds, coverage');
+        expect(calls.find((c) => c.table === 'objective_evidence' && c.op === 'select')?.args[0]).toBe('brief_point_id, verdict, detected_at_seconds, coverage, decided_by');
     });
 
-    it('before the migration reaches a database (undefined column), falls back to the original read instead of failing', async () => {
-        let first = true;
-        const legacy = { data: [{ brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 5 }], error: null };
-        Object.defineProperty(tables, 'objective_evidence', { configurable: true, get: () => {
-            if (first) { first = false; return { data: null, error: { code: '42703', message: 'column objective_evidence.coverage does not exist' } }; }
-            return legacy;
-        } });
+    it.each([
+        ['the deciding check', 1, { code: '42703', message: 'column objective_evidence.decided_by does not exist' }, 'partial', true],
+        ['partial coverage', 2, { code: 'PGRST204', message: 'schema cache' }, undefined, false],
+    ])('before the migration for %s reaches a database, reads the columns it has instead of failing, and verifies nothing', async (_label, refusals, error, coverage, partial) => {
+        const columns = ['brief_point_id, verdict, detected_at_seconds, coverage, decided_by', 'brief_point_id, verdict, detected_at_seconds, coverage',
+            'brief_point_id, verdict, detected_at_seconds'];
+        let left = refusals;
+        const older = { data: [{ brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 5, coverage }], error: null };
+        Object.defineProperty(tables, 'objective_evidence', { configurable: true, get: () => (left-- > 0 ? { data: null, error } : older) });
         try {
             const result = await loadSavedFocusPointsCoverage('s1');
             expect(result.kind).toBe('coverage');
-            expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial: false, meaningVerified: false });
-            expect(calls.filter((c) => c.table === 'objective_evidence' && c.op === 'select').map((c) => c.args[0]))
-                .toEqual(['brief_point_id, verdict, detected_at_seconds, coverage', 'brief_point_id, verdict, detected_at_seconds']);
+            expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial, meaningVerified: false });
+            expect(calls.filter((c) => c.table === 'objective_evidence' && c.op === 'select').map((c) => c.args[0])).toEqual(columns.slice(0, refusals + 1));
         } finally { delete (tables as Record<string, unknown>).objective_evidence; }
+    });
+
+    it('reopens as verified exactly the points the saved row says the meaning check decided', async () => {
+        tables.objective_evidence = { data: [
+            { brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 5, coverage: 'covered', decided_by: 'nli' },
+            { brief_point_id: 'p2', verdict: 'detected', detected_at_seconds: 14, coverage: 'partial', decided_by: 'nli' },
+            { brief_point_id: 'p3', verdict: 'not_detected', detected_at_seconds: null, coverage: null, decided_by: 'nli' },
+            { brief_point_id: 'p4', verdict: 'not_detected', detected_at_seconds: null, coverage: null, decided_by: 'nli' },
+        ], error: null };
+        const result = await loadSavedFocusPointsCoverage('s1');
+        if (result.kind !== 'coverage') throw new Error('fixture');
+        expect(result.points.map((p) => [p.status, p.partial, p.meaningVerified])).toEqual([
+            ['detected', false, true], ['detected', true, true], ['not_detected', false, true], ['not_detected', false, true]]);
+        expect([result.verifiedDetected, result.verifiedCovered]).toEqual([2, 1]);
+    });
+
+    it.each([
+        ['keywords decided it', { decided_by: 'keyword' }], ['an older row', { decided_by: null }], ['no field at all', {}],
+        ['an unknown value', { decided_by: 'meaning' }], ['a true-like value', { decided_by: true }],
+        ['an unavailable point', { decided_by: 'nli', verdict: 'unavailable' }], ['an unknown verdict', { decided_by: 'nli', verdict: 'maybe' }],
+    ])('NC: %s is never shown as checked by meaning', async (_label, extra) => {
+        tables.objective_evidence = { data: POINTS.map((p) => ({ brief_point_id: p.id, verdict: 'detected', detected_at_seconds: 5, coverage: 'covered', ...extra })), error: null };
+        const result = await loadSavedFocusPointsCoverage('s1');
+        if (result.kind !== 'coverage') throw new Error('fixture');
+        expect(result.points.map((p) => p.meaningVerified)).toEqual([false, false, false, false]);
+        expect([result.verifiedDetected, result.verifiedCovered]).toEqual([null, null]);
     });
 
     it('CONTROL: an unrelated evidence read failure is still an error, not silently retried', async () => {

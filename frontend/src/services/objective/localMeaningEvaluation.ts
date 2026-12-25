@@ -1,9 +1,9 @@
 /**
  * #13/#15/#16 (PO 2026-12-23, item 7) — the meaning check of THIS take, on THIS device, in memory only.
  *
- * The saved rows record a verdict but not which engine decided it, so a saved read can never say "verified". This holds the
- * one thing that can: the result of a meaning model that actually finished on this exact take. It is never saved or sent,
- * never merged into the saved rows, and shown under its own label (`LOCAL_MEANING_LABEL`, focusMeaningReview.ts).
+ * This holds the result of a meaning model that actually finished on this exact take, for the review right after Stop. It is
+ * never saved or sent, never merged into the saved rows, and shown under its own label (`LOCAL_MEANING_LABEL`,
+ * focusMeaningReview.ts). The saved rows separately record which check decided each point, for a reopened take.
  *
  * It is bound to the saved session, the person, their login, the ordered point set and the exact final words. A reader
  * that differs in any of these gets null. A new take, an identity change, expiry (no readable words) and a reload clear it.
@@ -54,6 +54,16 @@ export function transcriptIdentity(text: string | readonly TranscriptSegment[] |
         b = Math.imul(b ^ code, 1597334677);
     }
     return `${words.length}:${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`;
+}
+
+/**
+ * Did the meaning model itself judge these words? Not when keywords decided, or stood in for it, and not for a take with no words
+ * to judge: the rules call every point missing without asking the model. The page after Stop and the saved result both ask this.
+ */
+export function judgedByMeaning(
+    check: { engine?: CoverageEngine; engineFallback?: MeaningFallbackReason }, segments: readonly TranscriptSegment[],
+): boolean {
+    return check.engine === 'nli' && check.engineFallback === undefined && transcriptIdentity(segments) !== null;
 }
 
 /** Take this BEFORE starting a check and hand it to `publishLocalMeaning`. */

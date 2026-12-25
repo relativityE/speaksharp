@@ -4,6 +4,7 @@
  * "What went well" all read the same statuses, so they cannot contradict each other. Pure.
  */
 import type { LocalMeaningEvaluation } from '@/services/objective/localMeaningEvaluation';
+import type { SavedFocusPoint } from '@/services/objective/savedFocusPointsCoverage';
 import { focusNextAction, type SavedNextAction } from './savedNextAction';
 
 export const LOCAL_MEANING_LABEL = 'Meaning checked on this device for this take';
@@ -30,7 +31,7 @@ const quote = (labels: readonly string[]): string => {
     return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
 };
 
-export function focusMeaningReview(evaluation: Pick<LocalMeaningEvaluation, 'points'>): FocusMeaningReview {
+export function focusMeaningReview(evaluation: { points: readonly Pick<LocalMeaningEvaluation['points'][number], 'label' | 'status'>[] }): FocusMeaningReview {
     const { points } = evaluation;
     const made = points.filter((p) => p.status === 'covered').map((p) => p.label);
     const partly = points.filter((p) => p.status === 'partial').map((p) => p.label);
@@ -49,7 +50,18 @@ export function focusMeaningReview(evaluation: Pick<LocalMeaningEvaluation, 'poi
     };
 }
 
-/** "What went well" when no finished meaning check stands behind this take's points (keywords only, or a reopened take). */
+/**
+ * The same review for a reopened take, from its saved results. Only when the saved rows say the meaning check decided every
+ * point; otherwise null, and the take stays unverified.
+ */
+export function savedFocusReview(points: readonly SavedFocusPoint[]): FocusMeaningReview | null {
+    if (points.length === 0 || !points.every((p) => p.meaningVerified === true && p.status !== 'unavailable')) return null;
+    return focusMeaningReview({ points: points.map((p) => ({
+        label: p.label, status: p.status === 'not_detected' ? 'missing' as const : p.partial === true ? 'partial' as const : 'covered' as const,
+    })) });
+}
+
+/** "What went well" when no finished meaning check stands behind this take's points (keywords only, or a take saved without one). */
 export const POINTS_NOT_CREDITED = 'You finished the take. Its points weren’t confirmed by meaning, so none are credited here.';
 
 /**

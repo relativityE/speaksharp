@@ -108,6 +108,18 @@ describe('PO 2026-12-23 (item 7): the Focus action, its evidence and "What went 
         expect(screen.getByTestId('review-evidence')).not.toHaveTextContent('unverified');
     });
 
+    it.each([['with its own check', checked(), /^From this sessionMeaning checked on this device for this take\.Recorded for 1:00\.$/],
+        ['while it has no check of the words shown', { evaluation: null, keywordsOnly: false, recheckPending: false }, /^From this sessionMeaning unverified for this take’s points\.Recorded for 1:00\.$/],
+    ])('right after Stop, %s, the page never takes findings, credit or an action from the saved results', async (_label, takeMeaning, evidence) => {
+        reads[F] = { ...reads[F],
+            evidence: ['Detected: “Hiring plan” at 0:09.', 'Recorded for 1:00.'], neutralEvidence: ['Meaning unverified for this take’s points.', 'Recorded for 1:00.'],
+            focusReview: { action: null, evidence: [], strength: 'You made all 2 of your points.', allMade: true } };
+        render(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={CREDITS_MISSED} takeMeaning={takeMeaning} />);
+        await waitFor(() => expect(screen.getByTestId('review-evidence').textContent).toMatch(evidence));
+        expect(screen.queryByText('You made all 2 of your points.')).toBeNull();
+        expect(screen.queryByText(CREDITS_MISSED.what_worked)).toBeNull();
+    });
+
     it('keywords only: no action, and a plain note says why and that it will be checked again', async () => {
         render(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={CREDITS_MISSED}
             takeMeaning={{ evaluation: null, keywordsOnly: true, recheckPending: true }} />);

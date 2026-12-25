@@ -43,6 +43,8 @@ export interface ObjectiveFinalizeSignal {
     detected_at_seconds: number | null;
     /** With a detection only: whether the point was fully made or only partly (migration 20261127210000). */
     coverage?: 'covered' | 'partial';
+    /** Which check decided this point (migration 20261225140000). Absent when that isn't known; the server keeps it as unknown. */
+    decided_by?: CoverageEngine;
 }
 
 /** Per-point coverage for the UI rail, carrying the brief_point_id alongside the matcher result. */

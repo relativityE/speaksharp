@@ -470,13 +470,13 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
       // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
-      if (active) setEvidenceFor({ sessionId, lines: saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
+      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
     });
     return () => { active = false; };
   }, [sessionId, savedReadable]);
   const savedLines = evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.lines : [];
   // Item 7: a Focus take's points are judged by one result, the meaning check that finished here for exactly this take. The
-  // saved rows don't say what decided them, so they never supply an action, and without that check there is none.
+  // saved rows never stand in for it here: this page may have checked the words it shows again, so it reads only its own check.
   const focusReview = product === 'focus_points' && takeMeaning?.evaluation && takeMeaning.evaluation.sessionId === sessionId
     ? focusMeaningReview(takeMeaning.evaluation) : null;
   const evidence = focusReview ? [...focusReview.evidence, ...savedLines.filter((line) => line !== FOCUS_MEANING_UNVERIFIED)] : savedLines;
