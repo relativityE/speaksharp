@@ -198,7 +198,7 @@ const validOwnStackRows = (rows) => rows !== null && typeof rows === 'object' &&
 
 /**
  * A leg's questions for a person that are still open, as reviewed ids, from its re-checked row diagnostics. Shown beside the automated
- * rows and never counted with them; they hold the leg until a person answers.
+ * rows and never counted with them; a required one holds the leg until a person answers. The one optional question does not (OPTIONAL_ID).
  */
 const humanOpen = (leg, diagnostics) => (diagnostics?.byOwner?.[leg]?.notPassing ?? []).filter((r) => r.verdict === 'HUMAN').map((r) => r.id);
 const HUMAN_IDS = new Set([...ROW_ALLOWLIST.values()].flatMap((steps) => [...steps].filter(([step]) => isHumanStep(step)).map(([, { id }]) => id)));
@@ -246,6 +246,9 @@ function validPlannedRows(leg, rows) {
         && Object.values(rows).every((r) => (r?.result === PASS ? r.reason === undefined : RESULTS.includes(r?.result) && REASON_SET.has(r.reason)));
 }
 const plannedRowsOf = (leg, results) => Object.fromEntries(rowsForLeg(leg).map((row, i) => [row, results[i]]));
+// The one question that may stay unanswered: it reads OPTIONAL NOT OBSERVED and holds nothing.
+const { OPTIONAL_HUMAN_ROW } = require('./human-review-evidence.cjs');
+const OPTIONAL_ID = ROW_ALLOWLIST.get(OPTIONAL_HUMAN_ROW.suite).get(OPTIONAL_HUMAN_ROW.step).id;
 /** The report's lines, printing only planned rows, listed results and reasons, and reviewed ids. */
 function plannedCheckLines(report) {
     const shown = LEGS.filter((leg) => report?.legs && Object.hasOwn(report.legs, leg));
@@ -262,7 +265,9 @@ function plannedCheckLines(report) {
     });
     const questions = shown.flatMap((leg) => {
         const ids = (report.humanOpen?.[leg] ?? []).filter((id) => HUMAN_IDS.has(id));
-        return ids.length ? [`- **${leg}, for a person to answer**: ${ids.join(', ')}. Open, not in the counts above, and never a pass.`] : [];
+        const required = ids.filter((id) => id !== OPTIONAL_ID);
+        return [...(required.length ? [`- **${leg}, for a person to answer**: ${required.join(', ')}. Open, not in the counts above, and never a pass.`] : []),
+            ...(ids.includes(OPTIONAL_ID) ? [`- **${leg}, OPTIONAL NOT OBSERVED**: ${OPTIONAL_ID}. It does not hold the leg, is not in the counts above, and is never a pass.`] : [])];
     });
     return ['', '### Planned checks, one by one', '',
         `${tally[PASS]} of ${tally.planned} passed on their own checks, ${tally[FAIL]} failed, ${tally[NOT_PROVEN]} not proven. A leg never passes on these alone.`, ...lines, ...questions];

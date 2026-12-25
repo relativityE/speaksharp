@@ -136,6 +136,11 @@ const isHuman=r=>typeof r.evidence?.observationId==='string';
 /** The one "optional" question (rwtAcceptance.ts OPTIONAL_HUMAN_OBSERVATIONS) that these suites ask. */
 const OPTIONAL='open_mic_uh_detected';
 /**
+ * Its receipt row, named whole. Only this row may stay unanswered without holding the suite: it is then "optional, not observed", never a
+ * PASS. A row under another suite, step or observation id is an ordinary question and holds.
+ */
+const OPTIONAL_HUMAN_ROW=Object.freeze({suite:REVIEW_SUITES.J1,step:'human: spoken "uh" detected and saved (human speech)',observationId:OPTIONAL});
+/**
  * The exact unsigned worksheet `humanWorksheet` (rwtAcceptance.ts) writes for this projected receipt. The test's file must equal it byte
  * for byte, so nothing can be added to any line. A run whose coaching was unavailable has another wording and no result to sign: refused.
  */
@@ -223,4 +228,4 @@ async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
         return {kept:true,reason:'kept'};
     }catch{return refuse('unreadable');}
 }
-module.exports={REVIEW_SUITES,keepHumanReviewEvidence,projectReceipt,reviewDir};
+module.exports={OPTIONAL_HUMAN_ROW,REVIEW_SUITES,keepHumanReviewEvidence,projectReceipt,reviewDir};

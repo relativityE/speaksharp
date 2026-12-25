@@ -640,6 +640,96 @@ describe('diagnostic scope is not a journey verdict', () => {
     }
 });
 
+// The one optional question for a person (the spoken "uh") may stay unanswered: it reads OPTIONAL NOT OBSERVED, never PASS, and holds
+// neither J1.a nor J1.b. A required question left open, an answered FAIL and every other row are scored as before.
+describe('the optional "uh" question left unanswered does not hold J1', () => {
+    const d = byId('J1');
+    const suite = 'open-mic-first-session';
+    const J1 = ['J1.a', 'J1.b'];
+    const UH = 'human: spoken "uh" detected and saved (human speech)';
+    const sha = (t) => createHash('sha256').update(t).digest('hex');
+    const asked = (step, observationId, verdict = 'HUMAN') => ({ step, verdict, detail: 'pending', evidence: { observationId, runbookRow: 'row', passCriterion: 'c', recorded: 'pending' } });
+    const uh = (verdict) => asked(UH, 'open_mic_uh_detected', verdict);
+    const relevant = (verdict) => asked('human: coaching is about this speech', 'open_mic_coaching_relevant', verdict);
+    const files = (rows, { settled = true } = {}) => artifact(d, { [suite]: { ...receipt(suite, { rows }), meta: { runScope: 'diagnostic' } } }, { settled });
+    const score = (f) => {
+        const s = run.scoreDispatch(d, f, SHA);
+        expect(s.stop).toBe(null);
+        return { ...s.suites.find((x) => x.suite === suite), outcomes: J1.map((leg) => s.legs.get(leg).outcome) };
+    };
+    /** The bound final result `pnpm rwt:finalize` writes for a diagnostic run, with these answers. */
+    const finalized = (rows, humanObservations, final = {}) => {
+        const f = files(rows);
+        f.set(`${suite}.final.json`, JSON.stringify({ suite, release: SHA, receiptSha256: sha(f.get(`${suite}.receipt.json`)), readbackSha256: sha(f.get(`${suite}.readback-verdicts.json`)),
+            status: 'final', finalAcceptance: 'INCOMPLETE', automatedRowsAllPass: true, external: [], successfulCoachingOutstanding: false, humanObservations, errors: [], ...final }));
+        return score(f);
+    };
+    const answer = (id, result) => ({ id, runbookRow: 'row', result });
+    const NOTE = 'OPTIONAL NOT OBSERVED: human: spoken "uh"';
+
+    it('unanswered, it holds neither leg, is in no count, and is never reported as a PASS', () => {
+        const without = score(files([])), s = score(files([uh()]));
+        expect(s.outcomes).toEqual(['PASS', 'PASS']);
+        expect(s.checks).toEqual(without.checks);
+        expect(s.notes.join(' ')).toContain(NOTE);
+        expect(s.assertions.find((a) => a.assertion === UH).verdict).toBe('HUMAN');
+        expect(without.notes.join(' ')).not.toContain('OPTIONAL');
+    });
+    it('a required question left open still holds both legs, alone or beside it', () => {
+        for (const rows of [[relevant()], [relevant(), uh()]]) {
+            const s = score(files(rows));
+            expect(s.outcomes).toEqual(['HOLD', 'HOLD']);
+            expect(s.notes.join(' ')).toContain('1 human check(s) open (human: coaching is about this speech)');
+        }
+    });
+    it('answered FAIL, it is scored as before: FAIL in the rows, HOLD in a finalized diagnostic run', () => {
+        expect(run.foldRows({ suite, rows: [uh('FAIL')] }).outcome).toBe('FAIL');
+        const s = finalized([relevant(), uh()], [answer('open_mic_coaching_relevant', 'PASS'), answer('open_mic_uh_detected', 'FAIL')]);
+        expect(s.outcomes).toEqual(['HOLD', 'HOLD']);
+        expect(s.notes.join(' ')).not.toContain('OPTIONAL');
+    });
+    it('finalized with the required answer PASS and it left blank, both legs pass and the report says it was not observed', () => {
+        const s = finalized([relevant(), uh()], [answer('open_mic_coaching_relevant', 'PASS'), answer('open_mic_uh_detected', 'optional_not_observed')]);
+        expect(s.outcomes).toEqual(['PASS', 'PASS']);
+        expect(s.reason).toContain('required human check passed; the optional one was not observed');
+        expect(s.notes.join(' ')).toContain(NOTE);
+        const both = finalized([relevant(), uh()], [answer('open_mic_coaching_relevant', 'PASS'), answer('open_mic_uh_detected', 'PASS')]);
+        expect(both.outcomes).toEqual(['PASS', 'PASS']);
+        expect(both.notes.join(' ')).not.toContain('OPTIONAL');
+    });
+    it('finalized with the required answer blank, FAIL or itself "optional", or an automated row not passing, it changes nothing', () => {
+        const blankUh = answer('open_mic_uh_detected', 'optional_not_observed');
+        for (const [humans, final, want] of [
+            [[answer('open_mic_coaching_relevant', 'pending'), blankUh], { status: 'binding_error', errors: ['no result'] }, 'HOLD'],
+            [[answer('open_mic_coaching_relevant', 'pending'), blankUh], {}, 'HOLD'],
+            [[answer('open_mic_coaching_relevant', 'optional_not_observed'), blankUh], {}, 'HOLD'],
+            [[answer('open_mic_coaching_relevant', 'FAIL'), blankUh], { finalAcceptance: 'FAIL' }, 'FAIL'],
+            [[answer('open_mic_coaching_relevant', 'PASS'), blankUh], { automatedRowsAllPass: false }, 'HOLD'],
+        ]) expect(finalized([relevant(), uh()], humans, final).outcomes).toEqual([want, want]);
+        expect(finalized([relevant()], [answer('open_mic_coaching_relevant', 'PASS'), blankUh]).outcomes).toEqual(['HOLD', 'HOLD']); // the receipt never asked it
+    });
+    it('nothing else counts as optional: another id, step or suite, a repeat, a HOLD on it, or any other open row', () => {
+        const hold = (rows, s = suite) => expect(run.foldRows({ suite: s, rows }).outcome).toBe('HOLD');
+        expect(run.foldRows({ suite, rows: [uh()] })).toEqual({ outcome: 'PASS', pass: 0, total: 0, human: [], optional: [UH], external: [], notPassing: [], firstError: null });
+        hold([asked(UH, 'open_mic_coaching_relevant')]);
+        hold([asked('human: another question', 'open_mic_uh_detected')]);
+        hold([{ step: UH, verdict: 'HUMAN', detail: '' }]);
+        hold([uh()], 'focus-points-session');
+        hold([uh()], null);
+        hold([uh(), uh()]);
+        hold([uh('HOLD')]);
+        hold([uh('EXTERNAL')]);
+        hold([uh(), { step: 'product step', verdict: 'HOLD', detail: '' }]);
+        expect(run.foldRows({ suite: 'focus-points-session', rows: [asked('human: Focus coaching helps cover the chosen points', 'focus_coaching_covers_points')] }).outcome).toBe('HOLD');
+    });
+    it('a raw receipt with no settlement stays held, so a receipt that lost its required question cannot pass', () => {
+        expect(score(files([uh()], { settled: false })).outcomes).toEqual(['HOLD', 'HOLD']);
+        const f = files([uh()]), key = `${suite}.automated.json`; // the settlement of such a receipt names the missing question as an error
+        f.set(key, JSON.stringify({ ...JSON.parse(f.get(key)), errors: ['receipt is missing the required human observation open_mic_coaching_relevant'] }));
+        expect(score(f).outcomes).toEqual(['HOLD', 'HOLD']);
+    });
+});
+
 // Codex P2 on 91d82517: the RWT finalizer does not register J1.d's receipt contract (requiredHumanObservations has no
 // returning-signout-j1d case), so finalizing it always writes a binding_error. J1.d has no human check and no readback; its
 // raw content-free receipt is scored (G10: with its own cleanup row), and any final.json or automated settlement is ignored.
