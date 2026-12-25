@@ -192,7 +192,7 @@ describe('authority (#1580 P1 4237980480): default branch, HEAD = dispatch SHA, 
         expect(guardAt).toBeLessThan(dastAt);
         const guard = wf.slice(guardAt, dastAt);
         // The same guard also covers the single-target nightly leg recovery, which deletes under the same acknowledgement.
-        expect(guard).toContain("if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-j1e-recovery.live.spec.ts' }}");
+        expect(guard).toContain("if: ${{ github.event.inputs.diagnostic_dast_spec == 'tests/live/interrupted-run-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-leg-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-j1e-recovery.live.spec.ts' || github.event.inputs.diagnostic_dast_spec == 'tests/live/nightly-j1-recovery.live.spec.ts' }}");
         expect(guard).not.toMatch(/secrets\.|SERVICE_ROLE|SUPABASE_URL/);
         expect(guard).toContain('[ "$GITHUB_REF" != "refs/heads/main" ]');
         // Code P1 4238920090: the guard refuses any re-run first, before the ref / HEAD / ack checks.

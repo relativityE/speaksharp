@@ -164,6 +164,7 @@ export const SOURCE_CONTRACTS=Object.freeze([
   // Single-target nightly leg recovery: entry-point wiring only. Never executed here; no account is read or removed.
   'tests/live/nightly-leg-recovery.live.spec.ts',
   'tests/live/nightly-j1e-recovery.live.spec.ts',
+  'tests/live/nightly-j1-recovery.live.spec.ts',
   // G10 (Dec 25): J1.c and J1.d on their own run-owned accounts: entry-point wiring only. Never executed here; the journeys run in
   // the protected nightly, and their helpers' pure verdicts run in tests/unit/rwtJ1OwnAccount.test.ts.
   'tests/live/rwt-j1-own-account.live.spec.ts',
@@ -314,6 +315,7 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/helpers/rwtAdverseJourney.ts':{module:'./rwtAdverseRecovery',names:['recoverySavedVerdict','reviewReopenVerdict']},
   "tests/live/auth.live.spec.ts":{module:"./helpers/servedReleaseBinding",names:["requiresReleaseBinding","servedReleaseVerdict"]},
   'tests/live/nightly-j1e-recovery.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['runInventoryTokenVerdict']},
+  'tests/live/nightly-j1-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['j1abRecoveryInput','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg','stateWriterReport']},
   'tests/live/rwt-j1-own-account.live.spec.ts':{module:'./helpers/rwtJ1OwnAccount',names:['finalizer','fixture','runJ1cOwnAccount','runJ1dOwnAccount']},
   'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['j7cRepairInput','legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
   'tests/live/nightly-run-inventory.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict','runInventoryReportLine','runInventoryTokenVerdict','runInventoryVerdict']},
@@ -607,6 +609,15 @@ const wiring={
     "if (!occurrenceKey || !verifyClaimReceipt(receipt, dispatch, J1E_RECOVERY_TARGET).ok) throw new Error('HOLD: J1.e recovery claim mismatch');",
     "const recovered = await collectRunOwnedStartRecoveryFromAdmin({ admin, pin, target: J1E_RECOVERY_TARGET, occurrenceKey });",
     "expect(recovered.cleared, line).toBe(true);",
+  ],
+  // Run 51804393186's J1 recovery: its own protected pin, refusal before any credential, the one target, CLEARED only.
+  'tests/live/nightly-j1-recovery.live.spec.ts':[
+    "pin: process.env.NIGHTLY_J1AB_ACCOUNT_DIGEST, reportFile: process.env.NIGHTLY_RECOVERY_REPORT_FILE,",
+    "if (!input.ok) throw new Error(input.message);",
+    "if (!claimIsTarget(claim, J1AB_RECOVERY_TARGET)) throw new Error('HOLD: the nightly state claim is not run 51804393186; no credential was used');",
+    "accountDigest: input.pin, target: J1AB_RECOVERY_TARGET,",
+    "expect(verdict.ok, verdict.message).toBe(true);",
+    "writeFileSync(input.reportFile, `${JSON.stringify(stateWriterReport(report))}\\n`, { flag: 'wx', mode: 0o600 });",
   ],
   'tests/live/nightly-leg-recovery.live.spec.ts':[
     "const ACK = process.env.RWT_WRITES_ACK ?? '';",
