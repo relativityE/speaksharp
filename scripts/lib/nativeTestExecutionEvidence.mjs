@@ -30,6 +30,10 @@ export const SQL_CONTRACTS=Object.freeze([
     files:Object.freeze(['backend/supabase/migrations/20261224025117_goal_sync_weekly_column_grant_29.sql',
       'backend/supabase/rollbacks/20261224025117_goal_sync_weekly_column_grant_29.rollback.sql',
       'scripts/goal-sync-db-preflight.sql','scripts/goal-sync-db-postflight.sql'])}),
+  // #29 on fresh disposable stacks (nightly 51690450753): the exact test baseline executed in PGlite over the #29 fixture; the
+  // native PostgreSQL replay and the fresh-stack CI step prove the real chain. No live database.
+  Object.freeze({consumer:'tests/unit/goalSyncTestBaseline.test.js',
+    files:Object.freeze(['scripts/goal-sync-test-baseline.sql'])}),
   // J6: execute the exact migration and the read-only catalog postflight in PGlite, not a live database.
   Object.freeze({consumer:'tests/unit/appInstanceReloadGraceMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261215170000_app_instance_reload_grace_j6.sql',

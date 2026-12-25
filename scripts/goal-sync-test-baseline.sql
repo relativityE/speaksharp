@@ -10,8 +10,9 @@ SET LOCAL statement_timeout='10s';
 SET LOCAL search_path=public,pg_temp;
 DO $$
 BEGIN
-  IF to_regclass('supabase_migrations.schema_migrations') IS NULL
-    OR EXISTS(SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='20261224025117')
+  -- Two checks in order: an expression naming a missing ledger fails to plan, so the ledger is read only once it exists.
+  IF to_regclass('supabase_migrations.schema_migrations') IS NULL THEN RAISE EXCEPTION 'GOAL_SYNC_TEST_BASELINE_REFUSED'; END IF;
+  IF EXISTS(SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='20261224025117')
     THEN RAISE EXCEPTION 'GOAL_SYNC_TEST_BASELINE_REFUSED'; END IF;
 END $$;
 REVOKE ALL ON TABLE public.user_goals FROM anon, authenticated;
