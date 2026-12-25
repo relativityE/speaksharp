@@ -140,6 +140,13 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         assert.doesNotMatch(keptText,/free sentence|bot opinion|a label|does not name/,'only the closed fields are kept');
         const keptRows=JSON.parse(await fs.readFile(path.join(out,suite+'.receipt.json'),'utf8')).rows;
         assert.deepEqual(keptRows.map(r=>r.verdict),['PASS','FAIL','PASS','HOLD','HUMAN'],'no verdict is dropped or changed');
+        // The test's own result is kept only as the receipt has it: a missing or unknown one is left out, never filled in.
+        assert.equal('testStatus' in JSON.parse(await fs.readFile(path.join(out,suite+'.receipt.json'),'utf8')),false);
+        for(const [testStatus,kept] of [['passed','passed'],['failed','failed'],['timedOut','timedOut'],['interrupted','interrupted'],['skipped','skipped'],
+            [null,undefined],['PASS',undefined],['a free sentence',undefined],[true,undefined]]){
+            const edited=await run(dispatch,{receipt:{testStatus}});
+            assert.equal(JSON.parse(await fs.readFile(path.join(edited.out,suite+'.receipt.json'),'utf8')).testStatus,kept,String(testStatus));
+        }
         assert.deepEqual(keptRows[1],{step:'(unnamed check)',verdict:'FAIL',detail:'',evidence:{}});
         assert.equal(m.pairSha256,sha(Object.keys(m.files).sort().map(x=>x+':'+m.files[x]+'\n').join('')));
     }

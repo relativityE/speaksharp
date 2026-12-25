@@ -90,6 +90,8 @@ const HUMAN=Object.freeze({
 const pick=(from,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(from,k)).map(k=>[k,from[k]]));
 const READBACK=shape({journeys:list(shape({journeyId:word,stages:list(word,20),'attemptIds?':list(word,20),'firstDownload?':bool}),16),missingBindings:list(code,20),
     reportedJourneyIds:list(word,60),'trafficType?':nul(word),'trafficTypes?':list(word,4),'userStageJourneyIds?':list(word,60)});
+/** How the test itself ended, as Playwright recorded it (rwtJourney.ts). Kept word for word when it is one of these, and left out otherwise. */
+const TEST_STATUS=one('passed','failed','timedOut','skipped','interrupted');
 /**
  * The kept copy of a receipt: every row's step and verdict, and only the closed fields the finalizer reads. A step the finalizer's own
  * source does not name is kept as an unnamed row with its verdict, so a FAIL can never disappear. Null when a kept value is not closed.
@@ -111,7 +113,8 @@ function projectReceipt(receipt,contract){
     const meta=pick(receipt.meta,META),rows=receipt.rows.map(row);
     const asked=rows.filter(r=>r&&isHuman(r)).map(r=>r.evidence.observationId);
     if(asked.length===0||new Set(asked).size!==asked.length||rows.includes(null)||!Object.values(meta).every(scalar))return null;
-    return {suite:receipt.suite,release:receipt.release,meta,rows,readback:receipt.readback};
+    // Never filled in: a receipt without its test's own result keeps none, and the scorer (regression-run.cjs) holds it.
+    return {suite:receipt.suite,release:receipt.release,meta,rows,readback:receipt.readback,...(TEST_STATUS(receipt.testStatus)?{testStatus:receipt.testStatus}:{})};
 }
 const projectPacket=packet=>{const {scored:_s,verdicts:_v,...kept}=packet;return kept;};
 /**
