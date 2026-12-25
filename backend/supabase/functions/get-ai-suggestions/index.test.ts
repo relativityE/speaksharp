@@ -1338,6 +1338,27 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     });
   });
 
+  await t.step('CR-3: the save names the day the database charged, not the day the answer came back', async () => {
+    resetProvider();
+    // Charged on another UTC day than the handler's clock now shows: exactly a request that crossed 00:00 UTC.
+    const crossed = mockSupabase({ quota: { allowed: true, remaining: 0, limit: 20, used: 20, usage_date: '2026-12-24' } });
+    assertEquals((await handler(request(), crossed.create)).status, 200);
+    assertEquals(crossed.state.authorityArgs?.p_quota_utc_date, '2026-12-24');
+    assertEquals(crossed.state.authorityArgs?.p_quota_request_number, 20);
+    assertEquals(crossed.state.quotaCount, 1);
+  });
+
+  await t.step('CR-3: a charge that does not name a real day is refused before any model is paid', async () => {
+    for (const usage_date of [null, '', 'today', '2026-02-30', '2026-12-24T23:59:59Z', 20261224]) {
+      resetProvider();
+      const malformed = mockSupabase({ quota: { allowed: true, remaining: 19, limit: 20, used: 1, usage_date } as never });
+      const res = await handler(request(), malformed.create);
+      assertEquals([res.status, (await res.json()).code], [503, 'authority_unverified'], String(usage_date));
+      assertEquals(fetchCount, 0, String(usage_date));
+      assertEquals(malformed.state.authorityRpcCount, 0, String(usage_date));
+    }
+  });
+
   await t.step('fails closed when the admitted persistence RPC is unavailable, without a legacy write', async () => {
     resetProvider();
     const skewed = mockSupabase({ updateError: { code: 'PGRST202', message: 'function not in schema cache' } });
