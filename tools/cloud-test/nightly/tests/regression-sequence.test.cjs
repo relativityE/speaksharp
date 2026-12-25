@@ -848,8 +848,9 @@ describe('receipt-backed execution metrics', () => {
         const j1 = run.executionEvidence(res).rows[0];
         // G10: J1's shared receipt, plus J1.c's and J1.d's own receipts from their own dispatches.
         expect(j1.suites).toHaveLength(3);
-        // One shared product row in J1's receipt; J1.c's and J1.d's own receipts each carry their whole contract (3 and 23 rows).
-        expect(j1.assertions).toEqual({ executed: 29, reported: 29 });
+        // One shared product row in J1's receipt; J1.c's and J1.d's own receipts each carry their whole contract (8 and 27 rows,
+        // G10: the owner-bound, Start-press, no-Cloud-STT and pages-closed rows on both, and J1.c's probe isolation).
+        expect(j1.assertions).toEqual({ executed: 38, reported: 38 });
         expect(j1.subtests.filter((s) => s.executed).map((s) => s.leg)).toEqual(['J1.c', 'J1.d']);
         expect(j1.subtests.find((s) => s.leg === 'J1.e').executed).toBe(false);
     });
@@ -882,7 +883,7 @@ describe('receipt-backed execution metrics', () => {
         const res = await run.runSequence({ mode: 'rehearsal', expectedSha: SHA, claudeGrant: GRANT, executor: executor({ files }) });
         expect(legOutcome(res, 'J1.a')).toBe('FAIL');
         expect(run.executionEvidence(res).rows[0].subtests.find((s) => s.leg === 'J1.c'))
-            .toMatchObject({ executed: true, witnessedVerdict: 'PASS', witnessedAssertions: 3, outcome: 'PASS' });
+            .toMatchObject({ executed: true, witnessedVerdict: 'PASS', witnessedAssertions: 8, outcome: 'PASS' });
     });
 });
 

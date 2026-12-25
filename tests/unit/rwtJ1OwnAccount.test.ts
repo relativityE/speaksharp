@@ -6,8 +6,10 @@ import { resolve as resolvePath } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     J1C_FIXTURE_ROW, J1C_OWN_SUITE, J1C_START_PRESS_BUDGET, J1D_FIXTURE_ROW, J1D_OWN_DESIGNED_SAVES, J1D_OWN_SUITE, J1D_START_PRESS_BUDGET,
-    OWN_ACCOUNT_CONSENT_MODE, firstTakeVerdict, j1dFixtureVerdict, j1dRowsNotReached,
+    J1C_DESIGNED_SAVES, J1C_DESIGNED_TAKES, OWNER_BOUND_ROW, OWN_ACCOUNT_CONSENT_MODE, PROBE_ISOLATION_ROW, firstTakeVerdict, j1cProbeOf,
+    j1dFixtureVerdict, j1dRowsNotReached, ownerBoundVerdict,
 } from '../live/helpers/rwtJ1OwnAccount';
+import { createRequire } from 'node:module';
 import { J1D_ROWS, J1D_SUITE } from '../live/helpers/rwtJ1dJourney';
 import { coachingMaximumForConsent } from '../live/helpers/rwtPracticeConsent';
 
@@ -94,5 +96,57 @@ describe('G10: a fixture that did not complete is named, never a pass', () => {
         expect(HELPER).toContain(`j.receipt.row(J1D_FIXTURE_ROW, fx.status, fx.detail, { leg: J1D_LEG, reason: fx.reason })`);
         expect(J1C_FIXTURE_ROW).toMatch(/^J1\.c fixture: /);
         expect(J1D_FIXTURE_ROW).toMatch(/^J1\.d fixture: /);
+    });
+});
+
+describe('G10: the rows J1.c and J1.d had to show in J1 are recorded on their own receipts and stay required', () => {
+    const allowlist = createRequire(import.meta.url)(resolvePath(ROOT, 'tools/cloud-test/nightly/coaching-row-allowlist.cjs')) as {
+        REQUIRED_PRODUCT_STEPS: Map<string, readonly string[]>; REQUIRED_PRODUCT_IDS: Map<string, readonly string[]>;
+    };
+    const INVARIANT_STEPS = [OWNER_BOUND_ROW, 'Start presses within budget', 'no Cloud speech-to-text request', 'owned pages closed'];
+
+    it('both suites require owner-bound, start-press-budget, no-cloud-stt and owned-pages-closed; J1.c also probe-save-isolation', () => {
+        for (const suite of [J1C_OWN_SUITE, J1D_OWN_SUITE]) {
+            expect(INVARIANT_STEPS.filter((s) => !allowlist.REQUIRED_PRODUCT_STEPS.get(suite)!.includes(s))).toEqual([]);
+            expect(['owner-bound', 'start-press-budget', 'no-cloud-stt', 'owned-pages-closed', 'no-cloud-stt-request']
+                .filter((id) => !allowlist.REQUIRED_PRODUCT_IDS.get(suite)!.includes(id))).toEqual([]);
+        }
+        expect(allowlist.REQUIRED_PRODUCT_STEPS.get(J1C_OWN_SUITE)).toContain(PROBE_ISOLATION_ROW);
+        expect(allowlist.REQUIRED_PRODUCT_IDS.get(J1C_OWN_SUITE)).toContain('probe-saves-isolated');
+        expect(allowlist.REQUIRED_PRODUCT_STEPS.get(J1D_OWN_SUITE)).not.toContain(PROBE_ISOLATION_ROW);
+    });
+
+    it('the shared finalization writes each row with J1\'s own writers, before the owned deletion', () => {
+        const at = (needle: string) => { const i = HELPER.indexOf(needle); expect(i).toBeGreaterThan(-1); return i; };
+        const cleanup = at('finalizeOwnedCleanup(steps');
+        for (const writer of ['j.parity.noCloudSttRow(', 'j.parity.startPressRow(', 'j.parity.ownedPagesClosedRow(',
+            "steps.step('probe saves isolated'", 'probeSaveIsolationRow(sink, admin as never, j.owner.uid, [probe.captured]', "steps.step('owner bound'"])
+            expect(at(writer)).toBeLessThan(cleanup);
+        // The isolation and owner reads come after every owned page closed, so no write can still land.
+        expect(at("steps.step('owned pages closed'")).toBeLessThan(at("steps.step('probe saves isolated'"));
+        expect(at("steps.step('owned pages closed'")).toBeLessThan(at("steps.step('owner bound'"));
+        expect(J1C_DESIGNED_TAKES).toBe(2);
+        expect(J1C_DESIGNED_SAVES).toEqual(['saved', 'probe']);
+        expect(HELPER).toContain('j.probe = j1cProbeOf(first.savedId, shortStopTakeOf(obs));');
+    });
+
+    it('owner-bound: PASS only on a run-owned account with its claim whose every saved take reads back as its own', () => {
+        const ok = { signup: 'PASS', canaryClaim: 'PASS', ownerUid: 'u', takes: ['a', 'b'], ownerRows: [{ id: 'a', status: 'completed' }, { id: 'b', status: 'expired' }] };
+        expect(ownerBoundVerdict(ok)).toMatchObject({ status: 'PASS', reason: 'saved-takes-owner-bound' });
+        expect(ownerBoundVerdict({ ...ok, ownerRows: [{ id: 'a', status: 'completed' }] })).toMatchObject({ status: 'FAIL', reason: 'saved-take-not-owners' });
+        expect(ownerBoundVerdict({ ...ok, canaryClaim: 'FAIL' })).toMatchObject({ status: 'FAIL', reason: 'account-not-run-owned' });
+        expect(ownerBoundVerdict({ ...ok, signup: 'FAIL' })).toMatchObject({ status: 'FAIL', reason: 'account-not-run-owned' });
+        expect(ownerBoundVerdict({ ...ok, canaryClaim: null })).toMatchObject({ status: 'HOLD', reason: 'owner-unproven' });
+        expect(ownerBoundVerdict({ ...ok, ownerUid: '' })).toMatchObject({ status: 'HOLD', reason: 'owner-unproven' });
+        expect(ownerBoundVerdict({ ...ok, takes: [] })).toMatchObject({ status: 'HOLD', reason: 'no-saved-take' });
+        expect(ownerBoundVerdict({ ...ok, ownerRows: null })).toMatchObject({ status: 'HOLD', reason: 'owner-rows-unread' });
+    });
+
+    it('probe-save-isolation is judged only on a saved first take followed by a short-Stop probe; anything else is HOLD', () => {
+        expect(j1cProbeOf('a', 'probe')).toEqual({ captured: 'a' });
+        expect('hold' in j1cProbeOf(null, 'probe')).toBe(true);
+        expect('hold' in j1cProbeOf('a', 'unknown')).toBe(true);
+        expect('hold' in j1cProbeOf('a', 'not-started')).toBe(true);
+        expect('hold' in j1cProbeOf('a', 'not-reached')).toBe(true);
     });
 });

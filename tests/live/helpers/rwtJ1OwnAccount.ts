@@ -43,8 +43,8 @@ import { openProductsItem } from './productsMenu';
 import { preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecording, stopBenchmarkRecording, waitForPrivateEngineReady } from './benchmark-utils';
 import { noCloudVerdict } from './rwtAbandonTakeover';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './rwtWatchdog';
-import { HarnessParityTap, type StartPressBudget } from './rwtHarnessParity';
-import { J1C_LEG, J1C_ROW, sessionRowsReader, shortStopRow } from './rwtShortStop';
+import { HarnessParityTap, probeSaveIsolationRow, type StartPressBudget, type TakeSaveExpectation } from './rwtHarnessParity';
+import { J1C_LEG, J1C_ROW, type SessionRow, sessionRowsReader, shortStopRow, shortStopTakeOf } from './rwtShortStop';
 import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dVerdicts, readSavedTakeFacts } from './rwtJ1dJourney';
 import { runJ1dLeg } from './rwtJ1dLeg';
 import { type AfterRecordingImprovement, readAfterRecordingImprovement } from './rwtSessionImprovementShown';
@@ -64,8 +64,52 @@ export const J1D_OWN_DESIGNED_SAVES = 3;
 export const J1C_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };
 /** J1.d: the first take, the Practice-again save take (`mic-start`) and the review's repeat (`verdict-practice-again`). */
 export const J1D_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-start': 2, 'verdict-practice-again': 1 } };
+/**
+ * G10 (Dec 25; no test is watered down and no assertion weakened): the rows J1.c and J1.d were required to show while
+ * they ran in J1 (catalog AHT-01 `owner-bound`, `start-press-budget`, `no-cloud-stt`, `owned-pages-closed` and the four
+ * `invariant:*` rows; on J1.c also AHT-01 `probe-save-isolation`) are recorded here, on each leg's own receipt, by the same
+ * writers J1 uses (HarnessParityTap's three rows, `probeSaveIsolationRow`), plus `owner bound` below, and stay required
+ * (coaching-row-allowlist.cjs J1C_OWN, J1D_OWN).
+ */
+export const OWNER_BOUND_ROW = 'owner bound';
+export const PROBE_ISOLATION_ROW = 'probe saves isolated';
+/** J1.c's designed takes for probe-save-isolation: its normal first take (saved, captured), then the short Stop (a no-save probe). */
+export const J1C_DESIGNED_TAKES = 2;
+export const J1C_DESIGNED_SAVES: readonly TakeSaveExpectation[] = Object.freeze(['saved', 'probe'] as const);
+
+type RowVerdict = 'PASS' | 'FAIL' | 'HOLD';
+/**
+ * owner-bound on a run-owned account (the J8 receipt mapping's ACCOUNT evidence, `run-owned signup` + `canary claim in fresh
+ * login`, plus the saved takes themselves): PASS only when the account is this run's own fresh account with the canary claim in
+ * its login AND every take this journey saved is read back under that owner's id. FAIL when the claim or signup failed, or a
+ * saved take is not this owner's on a successful read. Anything unread or not reached is HOLD with a closed reason.
+ */
+export function ownerBoundVerdict(o: { signup: string | null; canaryClaim: string | null; ownerUid: string; takes: readonly string[];
+    ownerRows: readonly SessionRow[] | null }): { status: RowVerdict; reason: string; detail: string } {
+    if (o.signup === 'FAIL' || o.canaryClaim === 'FAIL') return { status: 'FAIL', reason: 'account-not-run-owned', detail: 'the run-owned signup or the canary claim in its fresh login failed' };
+    if (o.signup !== 'PASS' || o.canaryClaim !== 'PASS' || !o.ownerUid) return { status: 'HOLD', reason: 'owner-unproven', detail: 'the run-owned signup and its canary claim were not both proven' };
+    if (o.takes.length === 0) return { status: 'HOLD', reason: 'no-saved-take', detail: 'the journey saved no take, so no take can be shown to be this owner\'s' };
+    if (o.ownerRows === null) return { status: 'HOLD', reason: 'owner-rows-unread', detail: 'the owner\'s session rows could not be read' };
+    const missing = o.takes.filter((id) => !o.ownerRows!.some((r) => r.id === id)).length;
+    return missing === 0
+        ? { status: 'PASS', reason: 'saved-takes-owner-bound', detail: 'every take this journey saved is read back under its own run-owned account' }
+        : { status: 'FAIL', reason: 'saved-take-not-owners', detail: 'a take this journey saved is not read back under its own run-owned account' };
+}
+
+/** What J1.c's finalization judges probe-save-isolation on: its captured first take, or why the probe pair was not reached. */
+export type J1cProbe = { captured: string } | { hold: string };
+/** The probe-save-isolation input from what J1.c observed: the pair exists only when the first take saved and the short Stop was a probe. */
+export function j1cProbeOf(firstSavedId: string | null, shortStop: ReturnType<typeof shortStopTakeOf> | 'not-reached'): J1cProbe {
+    if (!firstSavedId) return { hold: 'J1.c\'s first take did not save, so its probe pair was not reached' };
+    if (shortStop === 'probe') return { captured: firstSavedId };
+    return { hold: shortStop === 'not-started' || shortStop === 'not-reached' ? 'J1.c\'s short Stop was not reached, so its probe pair is incomplete'
+        : 'J1.c\'s short Stop was not exercised, so whether its take may save is unknown' };
+}
+
 /** The page-close step's own bound (each close is bounded at 15 s inside it), as in the other ordinary journeys. */
 const PARITY_CLOSE_STEP_MS = 60_000;
+/** G10: each of the two owner reads in finalization (probe isolation, owner bound): one sessions read (10 s bound) plus margin. */
+const OWNER_READ_STEP_MS = 20_000;
 /** The first take records the fixture's speech plus this margin before its Stop (as rwtAdverseJourney's recovery take). */
 const TAKE_TAIL_MS = 4_000;
 
@@ -123,6 +167,8 @@ export const finalizer = new JourneyFinalizer();
 interface OwnJourney {
     receipt: RwtReceipt; tap: AnalyticsTap; generations: CoachingGenerationTap; parity: HarnessParityTap;
     cloud: { requests: number }; owner: RunOwner; claimed: boolean; takes: string[];
+    /** J1.c only: the probe pair probe-save-isolation judges (null on J1.d, which has no designed probe). */
+    probe: J1cProbe | null;
 }
 
 /**
@@ -147,6 +193,24 @@ function finalizeOwnJourney(j: OwnJourney, testInfo: TestInfo, budget: StartPres
             j.parity.startPressRow(aliveReceipt(j.receipt, alive), budget);
         });
         await steps.step('owned pages closed', (alive) => j.parity.ownedPagesClosedRow(aliveReceipt(j.receipt, alive)), PARITY_CLOSE_STEP_MS);
+        // G10: probe-save-isolation (J1.c) and owner-bound, after every owned page closed (no write can still land) and before the
+        // owned deletion (both read the owner's sessions), as J1 orders its own isolation read.
+        const probe = j.probe;
+        if (probe) {
+            await steps.step('probe saves isolated', async (alive) => {
+                const sink = aliveReceipt(j.receipt, alive);
+                if (!admin) sink.row(PROBE_ISOLATION_ROW, 'HOLD', 'no server read is available in this run');
+                else if ('hold' in probe) sink.row(PROBE_ISOLATION_ROW, 'HOLD', probe.hold);
+                else await probeSaveIsolationRow(sink, admin as never, j.owner.uid, [probe.captured], j.parity.takeBindings(), j.parity.leaseIds,
+                    J1C_DESIGNED_TAKES, J1C_DESIGNED_SAVES);
+            }, OWNER_READ_STEP_MS);
+        }
+        await steps.step('owner bound', async (alive) => {
+            const verdictOf = (step: string) => j.receipt.rows.find((r) => r.step === step)?.verdict ?? null;
+            const v = ownerBoundVerdict({ signup: verdictOf('run-owned signup'), canaryClaim: verdictOf('canary claim in fresh login'),
+                ownerUid: j.owner.uid, takes: j.takes, ownerRows: j.takes.length ? await sessionRowsReader(admin as never, j.owner.uid)() : null });
+            aliveReceipt(j.receipt, alive).row(OWNER_BOUND_ROW, v.status, v.detail, { reason: v.reason, savedTakes: j.takes.length });
+        }, OWNER_READ_STEP_MS);
         // A signup that died before its uid was read is still found by its created email. ONE owned deletion; its own settlement
         // decides this journey's `run-owned cleanup` row (#1662 review), exactly as the other ordinary journeys.
         if (j.owner.uid || j.owner.email) {
@@ -207,7 +271,8 @@ async function firstTake(page: Page, gate: CaptureConsentGate, label: string): P
 
 function newJourney(suite: string, page: Page): OwnJourney {
     const j: OwnJourney = { receipt: new RwtReceipt(suite), tap: new AnalyticsTap(), generations: new CoachingGenerationTap(),
-        parity: new HarnessParityTap(), cloud: { requests: 0 }, owner: { email: '', uid: '' }, claimed: false, takes: [] };
+        parity: new HarnessParityTap(), cloud: { requests: 0 }, owner: { email: '', uid: '' }, claimed: false, takes: [],
+        probe: suite === J1C_OWN_SUITE ? { hold: 'J1.c\'s first take was not reached, so its probe pair was not reached' } : null };
     j.tap.attach(page); j.generations.attach(page); observeCloudStt(page, j.cloud);
     return j;
 }
@@ -225,14 +290,17 @@ export async function runJ1cOwnAccount(page: Page, testInfo: TestInfo): Promise<
         if (first.savedId) j.takes.push(first.savedId);
         j.receipt.row(J1C_FIXTURE_ROW, first.status, first.detail, { leg: J1C_LEG, reason: first.reason });
         if (first.status !== 'PASS') {
+            j.probe = j1cProbeOf(null, 'not-reached');
             j.receipt.row(J1C_ROW, 'HOLD', `the J1.c short Stop was not reached on its own account (${first.reason})`, { leg: J1C_LEG, reason: first.reason });
             return;
         }
         try {
             const obs = await shortStopEvidence(page, `${J1C_OWN_SUITE}-short-stop`, sessionRowsReader(admin as never, j.owner.uid),
                 () => gate.confirm(), j.tap);
+            j.probe = j1cProbeOf(first.savedId, shortStopTakeOf(obs));
             shortStopRow(j.receipt, obs);
         } catch (error) {
+            j.probe = j1cProbeOf(first.savedId, 'unknown');
             j.receipt.row(J1C_ROW, 'HOLD', `the J1.c short Stop did not complete (${errorClass(error)})`, { leg: J1C_LEG });
             if (isConsentStop(error)) throw error;
         }

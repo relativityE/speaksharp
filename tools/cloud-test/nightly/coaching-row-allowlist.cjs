@@ -13,7 +13,8 @@ const { publishedFailCodes } = require('./fail-codes.cjs');
 // reopen and PDF on J1.a; same-target repeat, repeat gates and next Start on J1.b; short Stop and probe isolation on J1.c).
 // Rows the catalog does not home are placed by where the journey runs them (first take: J1.a; repeat and next take:
 // J1.b). Anything cross-cutting or ambiguous is `shared`. G10 (Dec 25): J1.c's leg now has its own suite and account, so J1's
-// in-journey short Stop and probe isolation (AHT-01's take 5) are J1.a's rows in this map.
+// in-journey short Stop and probe isolation (AHT-01's take 5) are J1.a's rows in this map; J1.c's own receipt proves and requires
+// both for J1.c (J1C_OWN).
 const SHARED = 'shared';
 const FILLERS = Object.freeze([['um', 'um'], ['uh', 'uh'], ['ah', 'ah'], ['you know', 'you-know']]);
 
@@ -90,7 +91,8 @@ const OPEN_MIC = [
     ['repeat result names the measured metric', 'repeat-names-metric', 'J1.b'],
     ['saved and displayed comparison numbers match', 'comparison-numbers-match', 'J1.b'],
     // G10 (Dec 25): J1.c's LEG runs on its own account (short-stop-own-account-j1c). In J1 this short Stop is AHT-01's designed
-    // take 5, the probe J1.a's probe-save-isolation row judges, so both rows are J1.a's here.
+    // take 5, judged by J1's own probe-save-isolation row, so both rows are J1.a's diagnostics here; J1.c's REQUIRED
+    // short-stop-no-save and probe-saves-isolated come from its own receipt (J1C_OWN below).
     ['short-stop-no-save', 'short-stop-no-save', 'J1.a'],
     ['probe saves isolated', 'probe-saves-isolated', 'J1.a'],
     ['fail-early watchdog', 'fail-early-watchdog', SHARED],
@@ -127,15 +129,28 @@ const J1D = ['history-preserved', 'switches-mic-off', 'signed-out', 'return-owne
 
 // G10 (Dec 25): J1.c and J1.d on their own run-owned account (rwt-j1-own-account.live.spec.ts, helpers/rwtJ1OwnAccount.ts) are
 // ordinary (zero-coaching) dispatches, each proving ONE leg. The fixture row says whether the takes the leg needs were saved.
+// G10 (Dec 25; no test is watered down): the rows each leg had to show while it ran in J1 stay REQUIRED here: catalog
+// AHT-01's and the invariants' owner-bound, start-press-budget, no-cloud-stt and owned-pages-closed (one receipt row each, as J4.b
+// requires them), and on J1.c AHT-01's probe-save-isolation (its normal take saved, its short-Stop probe saved nothing). The
+// mapping from the old plan ids is pinned by tests/plan-subtests-retained.test.cjs.
+const OWN_ACCOUNT_INVARIANTS = Object.freeze([
+    ['owner bound', 'owner-bound'],
+    ['Start presses within budget', 'start-press-budget'],
+    ['no Cloud speech-to-text request', 'no-cloud-stt'],
+    ['owned pages closed', 'owned-pages-closed'],
+]);
 const J1C_OWN = Object.freeze([
     ['J1.c fixture: a normal take saved before the short Stop', 'j1c-fixture-first-take-saved'],
     ['short-stop-no-save', 'short-stop-no-save'],
+    ['probe saves isolated', 'probe-saves-isolated'],
     ['no Cloud STT request', 'no-cloud-stt-request'],
+    ...OWN_ACCOUNT_INVARIANTS,
 ]);
 const J1D_OWN = Object.freeze([
     ['J1.d fixture: its own three takes saved', 'j1d-fixture-three-takes-saved'],
     ...J1D.map(([step, id]) => [step, id]),
     ['no Cloud STT request', 'no-cloud-stt-request'],
+    ...OWN_ACCOUNT_INVARIANTS,
 ]);
 
 function freezeSuite(rows) {

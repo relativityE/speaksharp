@@ -89,7 +89,8 @@ const JOURNEYS = Object.freeze([
             leg('J1.a', 'sign up, trial length, first Open Mic take', { coachingRequests: 4 }),
             leg('J1.b', 'coaching, review, PDF, same-target repeat', { needs: ['J1.a'], needsCoaching: true, coachingRequests: 0 }),
             // G10 (Dec 25): J1.c and J1.d each run on their own run-owned account and takes (rwt-j1-own-account.live.spec.ts), so
-            // neither needs J1.a any more; J1.b still does (it is J1.a's take's coaching, review and repeat).
+            // neither needs J1.a any more; J1.b still does (it is J1.a's take's coaching, review and repeat). G10: J1.c's own journey
+            // makes both halves of its title: its short Stop and the probe save isolation of its own saved take and no-save probe.
             leg('J1.c', 'short Stop saves nothing; probe save isolation', { coachingRequests: 0 }),
             leg('J1.d', 'sign out and return, deep link, history preserved'),
             // J1.e sends one coaching request with the expired account's token, which the server must refuse before any

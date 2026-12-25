@@ -21,8 +21,9 @@ const STARTUP_SLACK_MS = 120_000; // Playwright start-up, browser launch and rec
 /** Each leg's spec timeout and its declared worst-case finalization (summed over the finalizer source files). */
 const LEGS = Object.freeze({
     // G10 (Dec 25): J1.c and J1.d on their own run-owned accounts; one shared finalization (helpers/rwtJ1OwnAccount.ts).
-    'J1.c': Object.freeze({ specTimeoutMs: 1_200_000, finalizerMs: 675_000 }),   // rwt-j1-own-account.live.spec.ts
-    'J1.d': Object.freeze({ specTimeoutMs: 1_200_000, finalizerMs: 675_000 }),   // rwt-j1-own-account.live.spec.ts
+    // G10: + two 20 s owner reads (probe-save-isolation, owner bound) before the owned deletion.
+    'J1.c': Object.freeze({ specTimeoutMs: 1_200_000, finalizerMs: 715_000 }),   // rwt-j1-own-account.live.spec.ts
+    'J1.d': Object.freeze({ specTimeoutMs: 1_200_000, finalizerMs: 715_000 }),   // rwt-j1-own-account.live.spec.ts
     'J4.a': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 900_000 }),   // rwt-save-retry-recovery.live.spec.ts
     'J4.b': Object.freeze({ specTimeoutMs: 1_800_000, finalizerMs: 900_000 }),   // rwt-save-retry-recovery.live.spec.ts
     'J5.a': Object.freeze({ specTimeoutMs: 2_400_000, finalizerMs: 615_000 }),   // rwt-pending-start-navigation.live.spec.ts

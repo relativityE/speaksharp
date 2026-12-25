@@ -184,7 +184,7 @@ test('the full timeout stack holds for every launchable ordinary leg, re-derived
     assert.deepEqual(budgetGaps(m),[]);
     // The values the PR description states (unchanged: M6 is OUT, so the 60 s 'no cloud row' steps stay). G10: J1.c and J1.d's
     // 20-minute test plus their one shared finalization (6 default steps, the page close, the coaching settle, one owned deletion).
-    const stated={'J1.c':2_295_000,'J1.d':2_295_000,'J4.a':3_120_000,'J4.b':3_120_000,'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,
+    const stated={'J1.c':2_335_000,'J1.d':2_335_000,'J4.a':3_120_000,'J4.b':3_120_000,'J5.a':3_435_000,'J5.b':4_006_500,'J5.c':4_006_500,'J6':4_006_500,
         'J7.a':3_191_000,'J7.b':3_191_000,'J7.c':3_191_000};
     assert.deepEqual(Object.fromEntries(m.legs.map(l=>[l.id,m.budget(l.id)])),stated);
     // Each stated value is exactly the stack re-derived from source (spec timeout + declared finalization + worker cleanup +
