@@ -17,7 +17,8 @@ import { watchTargets, type Message, type Send, type WorkerCache } from './priva
  *   - a first load not over at the switch (its later bytes could hide a second download), or a transfer that never finished,
  *     a worker not watched, a lost record, a second page at any time or a service worker: HOLD;
  *   - at the end a request of our own, from the page and from a worker, must appear in the record with its bytes: else HOLD;
- *   - every model request Playwright itself saw must be on the record in the same phase (before or after the switch), and with app
+ *   - every model request Playwright itself saw must be on the record in the same phase (before or after the switch), or be settled
+ *     by Playwright's own record and the browser's own cache word for it (unrecorded(): bytes FAIL, no proof of a kept copy holds), and with app
  *     workers attached and model files fetched (seen by Playwright or on the record), at least one model request must be on record
  *     from a worker; model requests on the record that Playwright never saw mean its listener is broken: else HOLD;
  *   - every switch must reach ready, and both products must have been opened after the first load: else HOLD.
@@ -118,6 +119,49 @@ const TIME_LATE_MAX_MS = 10_000;
 export const believedAt = (at: unknown, arrived: number): at is number => typeof at === 'number' && Number.isFinite(at) && at <= arrived && arrived - at <= TIME_LATE_MAX_MS;
 /** A browser clock's fraction of a millisecond, put on Date.now()'s whole ones: rounded late, and never past a prompt arrival's own. */
 const wholeMs = (ms: number, arrived: number): number => (ms < arrived + 1 ? Math.min(Math.ceil(ms - 0.01), arrived) : NaN);
+/** What Playwright's own watch of a finished request can say (Request.sizes). Structural: a fake may lack it. */
+type SeenRequest = { url(): string; failure?(): unknown; timing?(): { startTime: number };
+  sizes?(): Promise<{ responseBodySize: number; responseHeadersSize: number }>;
+  response?(): Promise<{ status(): number; fromServiceWorker?(): boolean } | null> };
+/** More than any answer's headers: this many network bytes are a body, whole or in part. */
+const MORE_THAN_HEADERS = 16_384;
+/**
+ * One finished request by Playwright's own record, with the status it reports: `loaded` when a body crossed the network, whole or in
+ * part; `kept` only for a true 304 with no body. A 200 with no body, too little to tell from headers, or a size that is missing or
+ * negative is `unsaid`: never reuse by itself. Null: failed, another status, a service worker's, or not readable.
+ */
+type Answer = { said: 'loaded' | 'kept' | 'unsaid'; status: number; bytes: number };
+async function answerOf(request: SeenRequest): Promise<Answer | null> {
+  // A failed request's sizes are guessed from its headers, not counted.
+  if (!request.sizes || !request.response || !request.failure || request.failure() !== null) return null;
+  const [sizes, response] = await Promise.all([request.sizes().catch(() => null), request.response()]);
+  const status = response?.status() ?? 0;
+  if (!response || response.fromServiceWorker?.() || ![200, 304].includes(status)) return null;
+  const body = Number(sizes?.responseBodySize ?? NaN), bytes = body + Number(sizes?.responseHeadersSize ?? NaN);
+  if (bytes >= MORE_THAN_HEADERS) return { said: 'loaded', status, bytes };
+  return { said: status === 304 && body === 0 ? 'kept' : 'unsaid', status, bytes: 0 };
+}
+/**
+ * How far apart, at most, one request's start is on Playwright's record (timing().startTime) and in the browser's own timing of it
+ * (fetchStart). Both are the browser's one start of that load, so a busy computer moves neither; only their wall clocks are set up apart.
+ */
+const SAME_START_MS = 100;
+/**
+ * One answer in the requester's own Resource Timing: when it was asked (wall-clock ms), the browser's transfer and body sizes, and
+ * when the document or worker that holds it began, so a later document in the same page is another place.
+ */
+type Timing = { at: number; transfer: number; encoded: number; began: number };
+/** IN THE PAGE OR A WORKER (serialised by evaluate, so self-contained). Reads what the browser recorded for one address; asks for nothing. */
+const timingsOf = (url: string): Timing[] => (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((e) => e.name === url)
+  .map((e) => ({ at: performance.timeOrigin + e.fetchStart, transfer: e.transferSize, encoded: e.encodedBodySize, began: performance.timeOrigin }));
+/**
+ * The browser's own cache word, by the Resource Timing standard: a transfer size of 0 with a body is a copy from its cache, exactly 300
+ * is a copy the server confirmed (a 304), and an answer over the network is 300 plus its body. Null: none of these.
+ */
+function cacheWord({ transfer, encoded }: Timing): 'kept' | 'loaded' | null {
+  if (!(encoded > 0)) return null;
+  return transfer === 0 || transfer === 300 ? 'kept' : transfer === encoded + 300 ? 'loaded' : null;
+}
 /** One request's own clock pair (Network.requestWillBeSent carries both): when it was asked, and wall-clock ms minus event clock. */
 type RequestClock = { askedAt: number; wallMinusEvent: number } | null;
 function requestClock({ wallTime, timestamp }: Record<string, unknown>, arrived: number): RequestClock {
@@ -140,6 +184,8 @@ const EVENTS = ['Network.requestWillBeSent', 'Network.requestServedFromCache', '
 const SETTLE_MS = 5_000;
 /** How long one read of the browser itself (its command line) may take before it counts as not read. */
 const CDP_READ_MS = 5_000;
+/** When a file's timings are read a second time after its request finished: the browser writes the entry once the body is read. */
+const TIMING_AGAIN_MS = 500;
 /** The command's answer, or null once `ms` pass or it fails: a browser that never answers is a line not read, never a wait without end. */
 async function answerWithin(asked: Promise<unknown>, ms: number): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -267,10 +313,50 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   const sentIds = new Map<string, number>();
   let beforeAnswer = 0;
   /** Every model request Playwright saw, by address: it turns a worker's network events on before it lets the worker run. */
-  const playwrightSaw: Array<{ url: string; phase: Row['phase'] }> = [];
-  const onRequest = (request: { url(): string }) => {
+  const playwrightSaw: Array<{ url: string; phase: Row['phase']; request: SeenRequest; /** The phase it finished in; absent while it runs, or when it failed. */ finishedIn?: Row['phase'] }> = [];
+  /** The browser's own timings of the files a request is missing for here, each entry once however often it is read (`readTimings`). */
+  const timed = new Map<string, Map<string, Timing>>();
+  /** A number for the page and for each worker whose timings were read. */
+  const askers = new Map<unknown, number>();
+  const watchedFrom = Date.now();
+  /** Requests only Playwright saw, as settled by `unrecorded`. */
+  let settledByPlaywright: ModelTransfer[] = [];
+  /** Files one of those brought before the switch: a later row of the same file is that file again. */
+  let settledFirst: ReadonlySet<string> = new Set();
+  const onRequest = (request: SeenRequest) => {
     const url = request.url();
-    if (modelFamilyOf(url, site)) playwrightSaw.push({ url, phase });
+    if (modelFamilyOf(url, site)) playwrightSaw.push({ url, phase, request });
+  };
+  const onRequestFinished = (request: SeenRequest) => {
+    const entry = playwrightSaw.find((r) => r.request === request);
+    if (!entry) return;
+    entry.finishedIn = phase;
+    // Not on this record: ask now, while the worker that asked is still there, and once more in case the browser's entry comes later.
+    if (short(entry.url, phase) > 0) { void readTimings(entry.url); setTimeout(() => { void readTimings(entry.url); }, TIMING_AGAIN_MS).unref?.(); }
+  };
+  /** How many of Playwright's requests for that file and phase this record has no row for. */
+  const short = (url: string, when: Row['phase']) => playwrightSaw.filter((r) => r.url === url && r.phase === when).length - rows.filter((r) => r.url === url && r.phase === when).length;
+  /**
+   * Reads the page's and every live worker's own timings of one file. One that cannot answer adds nothing. An entry is known by who
+   * holds it, what it says and which of several equal ones there it is: read again it is the same one, but equal entries of the
+   * page and a worker, of two workers, or twice in one place are different answers and stay apart.
+   */
+  const readTimings = async (url: string) => {
+    const seen = timed.get(url) ?? new Map<string, Timing>();
+    timed.set(url, seen);
+    await answerWithin(Promise.all([page, ...(page.workers?.() ?? [])].map((asker) => {
+      const who = askers.get(asker) ?? askers.size;
+      askers.set(asker, who);
+      return (asker.evaluate(timingsOf, url) as Promise<Timing[]>).then((list) => {
+        const equal = new Map<string, number>();
+        for (const t of list) {
+          const entry = `${who} ${t.began} ${t.at} ${t.transfer} ${t.encoded}`;
+          const nth = (equal.get(entry) ?? 0) + 1;
+          equal.set(entry, nth);
+          seen.set(`${entry} ${nth}`, t);
+        }
+      }).catch(() => undefined);
+    })), CDP_READ_MS);
   };
   const cacheIn = (...states: WorkerCache[]) => [...workerCache.values()].filter((v) => states.includes(v)).length;
   /** Workers attached to, in either cache mode; `appWorkers` is that count when the live probe started (the probe's own worker is not the app's). */
@@ -358,6 +444,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   context.on('page', onPage);
   context.on('serviceworker', onServiceWorker);
   page.on('request', onRequest);
+  page.on('requestfinished', onRequestFinished);
 
   const cdp = await context.newCDPSession(page).catch(() => null);
   if (!cdp) faults.add('not-started');
@@ -454,7 +541,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     if (family === null || had?.length === 0) return [];
     const bytes = had ? had.reduce((most, h) => Math.max(most, h.bytes), 0) : row.bytes;
     const earlier = rows.slice(0, i).filter((r) => r.url === row.url);
-    const again = earlier.some(arrived);
+    const again = earlier.some(arrived) || (started === 'reuse' && settledFirst.has(row.url));
     const ambiguous = ambiguousRow(row);
     const againUnknown = !again && earlier.some((r) => r.finished && ambiguousRow(r) && r.bytes > 0 && r.bytes < WEIGHTS_MIN_BYTES);
     return [{ family, phase: started, weights, status: ambiguous ? null : row.status, bytes, finished, again, from: by === 1 ? 'page' : 'worker',
@@ -462,6 +549,67 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       ...(ambiguous ? { statusAmbiguous: true as const } : {}), ...(againUnknown ? { againUnknown: true as const } : {}),
       ...(atSwitch === undefined ? {} : { acrossSwitch: { bytes: bytes - atSwitch, again } }) }];
   });
+  /**
+   * Nightly 51804393186 (J3.a, J3.b): a worker's first request can go out before this watch hears that worker, because Playwright
+   * attaches to it too and lets it run. Playwright turned that worker's network events on first, so it holds the request. For each file
+   * and phase with fewer rows than Playwright saw, how many of those requests brought a body is counted, never which one was missed:
+   *   - more bodies than the rows account for: a download this record missed, added as one, whatever else is unknown;
+   *   - the rest are kept copies only when each of the group's requests is told by itself: by its own true 304 with no body, or by
+   *     the one browser timing that started when it did (`wordFor`), both within this watch. A timing of any other start, such as one
+   *     from before this watch or of another request, proves nothing for it, and one within this watch that belongs to no request holds.
+   * False when that is not so: the row then holds, as it did.
+   */
+  /** Of one file, each request's own browser timing: the only one that started when it did, and that started with no other request. */
+  const wordFor = (url: string) => {
+    const timings = [...(timed.get(url)?.values() ?? [])];
+    const asked = playwrightSaw.filter((r) => r.url === url).map(({ request }) => ({ request, start: request.timing?.().startTime ?? NaN }));
+    const together = (start: number, t: Timing) => Math.abs(t.at - start) <= SAME_START_MS;
+    const own = new Map(asked.map(({ request, start }) => {
+      if (!(start >= watchedFrom)) return [request, null]; // no start, or one before this watch
+      const mine = timings.filter((t) => together(start, t)); // one from before this watch is never proof, and still makes two
+      return [request, mine.length === 1 && mine[0].at >= watchedFrom && asked.filter((a) => together(a.start, mine[0])).length === 1 ? mine[0] : null];
+    }));
+    const stray = timings.some((t) => t.at >= watchedFrom && ![...own.values()].includes(t));
+    return { own, stray };
+  };
+  const unrecorded = async (): Promise<boolean> => {
+    const added: ModelTransfer[] = [];
+    const arrivedFirst = new Set<string>();
+    let settled = true;
+    const groups = new Map(playwrightSaw.map(({ url, phase: when }) => [`${when} ${url}`, { url, when }]));
+    for (const { url, when } of groups.values()) {
+      const missing = short(url, when);
+      if (missing <= 0) continue;
+      const seen = playwrightSaw.filter((r) => r.url === url && r.phase === when);
+      const mine = rows.filter((r) => r.url === url && r.phase === when);
+      await readTimings(url);
+      // One still running, failed, or over only after the switch: when its bytes came is not known.
+      const answers = seen.some((r) => r.finishedIn !== when) ? null
+        : (await answerWithin(Promise.all(seen.map(({ request }) => answerOf(request))), CDP_READ_MS)) as (Answer | null)[] | null;
+      if (!answers || answers.some((a) => a === null) || mine.some((r) => !r.finished || ambiguousRow(r))) { settled = false; continue; }
+      const { own, stray } = wordFor(url);
+      const told = seen.map(({ request }, i): 'kept' | 'loaded' | null => {
+        const timing = own.get(request);
+        const word = timing ? cacheWord(timing) : null;
+        if (answers[i]!.said === 'loaded' || word === 'loaded') return 'loaded';
+        return answers[i]!.said === 'kept' ? 'kept' : word;
+      });
+      const loads = seen.flatMap(({ request }, i) => (told[i] === 'loaded' ? [answers[i]!.bytes || own.get(request)!.transfer] : [])).sort((a, b) => b - a);
+      const more = loads.length - mine.filter(downloaded).length;
+      const allTold = !stray && !told.includes(null);
+      if (!allTold || more < 0 || more > missing) settled = false;
+      const family = modelFamilyOf(url, site)!;
+      const before = rows.some((r) => r.url === url && r.phase === 'first' && arrived(r)) || arrivedFirst.has(url);
+      if (when === 'first' && loads.length > 0) arrivedFirst.add(url);
+      const row = (status: number, bytes: number) => added.push({ family, phase: when, weights: WEIGHTS.test(new URL(url).pathname), status, bytes, finished: true,
+        again: (when === 'reuse' && before) || loads.length > 1 });
+      for (let n = 0; n < Math.min(more, missing); n += 1) row(200, loads[n]);
+      if (allTold) for (let n = Math.max(0, more); n < missing; n += 1) row(answers.find((a) => a!.said !== 'loaded')?.status ?? 200, 0);
+    }
+    settledByPlaywright = added;
+    settledFirst = arrivedFirst;
+    return settled;
+  };
   let proven = false;
   /** The record so far, after the live probe has been read back once (its fault, if any, is in `faults`). */
   const observed = async () => {
@@ -470,7 +618,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     // Sam, Dec 24 (4): judged within each phase, before the switch and after it, so a row in one phase never stands in for the other.
     const count = (list: ReadonlyArray<{ url: string; phase: Row['phase'] }>, url: string, phase: Row['phase']) =>
       list.filter((r) => r.url === url && r.phase === phase).length;
-    if (playwrightSaw.some(({ url, phase: when }) => count(rows, url, when) < count(playwrightSaw, url, when))) faults.add('model-request-not-recorded');
+    if (playwrightSaw.some(({ url, phase: when }) => count(rows, url, when) < count(playwrightSaw, url, when)) && !await unrecorded()) faults.add('model-request-not-recorded');
     // Workers were there and model files were fetched, yet no model request is on record from any worker: the worker watch is not shown.
     // Sam, Dec 24 (0034, 5b): model traffic is known from EITHER record (Playwright's listener, or the CDP record's page rows), so a
     // broken Playwright listener cannot hide a page-only record while app workers are attached.
@@ -479,7 +627,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     if ((appWorkers ?? workersSeen) > 0 && playwrightSaw.length + modelRows.length > 0 && fromWorkers === 0) faults.add('worker-requests-not-covered');
     // The CDP record saw model requests and Playwright saw none: the listener every request is checked against is not working.
     if (modelRows.length > 0 && playwrightSaw.length === 0) faults.add('playwright-saw-no-model-request');
-    return { transfers: transfersNow(), switches: [...switches], faults: [...faults] };
+    return { transfers: [...transfersNow(), ...settledByPlaywright], switches: [...switches], faults: [...faults] };
   };
 
   return {
@@ -546,7 +694,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       const seen = await observed();
       return judgeModelReuse(seen.transfers, seen.switches, seen.faults, await this.httpCache());
     },
-    async stop() { stopping = true; context.off('page', onPage); context.off('serviceworker', onServiceWorker); page.off('request', onRequest); await cdp?.detach().catch(() => undefined); },
+    async stop() { stopping = true; context.off('page', onPage); context.off('serviceworker', onServiceWorker); page.off('request', onRequest); page.off('requestfinished', onRequestFinished); await cdp?.detach().catch(() => undefined); },
   };
 }
 
