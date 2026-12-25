@@ -15,7 +15,17 @@ const {isDeepStrictEqual}=require('node:util');
 const HASH=/^[a-f0-9]{64}$/;
 const SHA=/^[a-f0-9]{40}$/;
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-const refuse=reason=>({admitted:false,executed:false,stop:true,reason});
+const RUN=/^[1-9]\d{0,15}$/;
+// G8 (NOT-RUN-GATES.md): every refusal here comes before runHostedCoaching reserves or launches anything, so it carries the
+// pre-launch marker and, when the job's own identity is readable, this run's binding. leg-proof.cjs scores only a bound one as
+// no-effects; an unbindable refusal stays unsafe (unknown means stop).
+const jobBinding=env=>RUN.test(env?.GITHUB_RUN_ID??'')&&env.GITHUB_RUN_ATTEMPT==='1'&&SHA.test(env.NIGHTLY_ORCHESTRATION_SHA??'')&&
+    SHA.test(env.NIGHTLY_SERVED_SHA??'')?{runId:env.GITHUB_RUN_ID,attempt:1,orchestrationSha:env.NIGHTLY_ORCHESTRATION_SHA,
+        servedSha:env.NIGHTLY_SERVED_SHA}:undefined;
+const refuse=(reason,env)=>{
+    const binding=jobBinding(env);
+    return {admitted:false,executed:false,stop:true,reason,refusedBeforeLaunch:true,...(binding?{binding}:{})};
+};
 
 async function readManifest(env){
     if(!path.isAbsolute(env.RUNNER_TEMP??'')||!HASH.test(env.NIGHTLY_ADDITIONAL_SCOPE_SHA256??''))return null;
@@ -31,40 +41,42 @@ async function readManifest(env){
 }
 
 async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,inject={}}={}){
+    const no=reason=>refuse(reason,env);
+    let started=false;
     if(!env.GH_TOKEN||!SHA.test(env.NIGHTLY_SERVED_SHA??'')||!SHA.test(env.NIGHTLY_ORCHESTRATION_SHA??''))
-        return refuse('j8-protected-job-inputs-missing');
+        return no('j8-protected-job-inputs-missing');
     try{
         const exec=(args)=>execFileSync('git',args,{cwd,timeout:10000,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
         const checkoutSha=env.NIGHTLY_ORCHESTRATION_SHA;
         const servedSha=env.NIGHTLY_SERVED_SHA;
-        if((inject.checkout??(()=>exec(['rev-parse','HEAD'])))()!==checkoutSha)return refuse('j8-exact-checkout-moved');
+        if((inject.checkout??(()=>exec(['rev-parse','HEAD'])))()!==checkoutSha)return no('j8-exact-checkout-moved');
         const release=inject.release??await import('../../../scripts/production-release-policy.mjs');
         const occurrence=await readHostedOccurrence({env,checkoutSha,readGithub:release.readGithub});
-        if(!occurrence.admitted)return refuse(occurrence.reason);
+        if(!occurrence.admitted)return no(occurrence.reason);
         const dispatch=env.NIGHTLY_COACHING_DISPATCH??'J8';
         const manifest=await (inject.readManifest??readManifest)(env);
         const common={occurrence:occurrence.occurrence,servedSha,manifest,manifestDigest:env.NIGHTLY_ADDITIONAL_SCOPE_SHA256};
         const anchor=bindAdditionalCoachingChild({...common,dispatch:'J8'});
         if(!anchor||env.NIGHTLY_INTERRUPTED_RECOVERY_VERIFIED!=='reviewed')
-            return refuse('j8-reviewed-authority-or-recovery-not-installed');
+            return no('j8-reviewed-authority-or-recovery-not-installed');
         const ancestor=inject.isAncestor??((a,b)=>{
             try{exec(['merge-base','--is-ancestor',a,b]);return true;}catch{return false;}
         });
         const observed=await release.discoverServedRelease();
         if(observed?.allowed!==true||observed.state!=='SERVED'||observed.releaseSha!==servedSha||await ancestor(servedSha,checkoutSha)!==true)
-            return refuse('j8-served-build-unverified');
+            return no('j8-served-build-unverified');
         const binding={runId:env.GITHUB_RUN_ID,attempt:1,orchestrationSha:checkoutSha,servedSha};
         if(preflight){
             const reviewed=inspectAdditionalCoachingChild({...common,dispatch});
             if(!reviewed)
-                return refuse('coaching-exact-reviewed-test-missing');
+                return no('coaching-exact-reviewed-test-missing');
             return {admitted:true,executed:false,stop:false,binding,reason:'protected-authentication-preflight-only',
                 coachingRoute:reviewed.plan.provider};
         }
         const exact=bindAdditionalCoachingChild({...common,dispatch,providerGrant:env.NIGHTLY_COACHING_PROVIDER_GRANT||null});
-        if(!exact)return refuse('coaching-protected-grant-mismatch');
+        if(!exact)return no('coaching-protected-grant-mismatch');
         const fallback=bindFallbackGrant({...common,dispatch,fallbackGrant:env.NIGHTLY_COACHING_FALLBACK_GRANT||null});
-        if(!fallback)return refuse('coaching-fallback-grant-mismatch');
+        if(!fallback)return no('coaching-fallback-grant-mismatch');
         const launchJ8=(inject.makeJ8Port??createJ8LaunchPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,verifyRecovery:async()=>true,
             fallbackGrant:dispatch==='J8'?fallback.grant:null});
         const bytes=Buffer.from(JSON.stringify(exact.reservation));
@@ -95,9 +107,15 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
                     return settled;
                 },
         };
+        // From here runHostedCoaching may reserve and launch: a throw past this line is never a pre-launch refusal.
+        started=true;
         const report=await runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports});
         return {...report,binding,coachingRoute:exact.plan.provider};
-    }catch{return refuse('j8-protected-runtime-unavailable');}
+    }catch{
+        if(!started)return no('j8-protected-runtime-unavailable');
+        const binding=jobBinding(env);
+        return {admitted:true,executed:false,stop:true,reason:'j8-protected-runtime-unavailable',...(binding?{binding}:{})};
+    }
 }
 if(require.main===module){
     const arg=process.argv.slice(2);

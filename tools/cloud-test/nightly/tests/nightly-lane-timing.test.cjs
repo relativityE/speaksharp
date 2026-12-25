@@ -19,15 +19,16 @@ test('each lane starts at its first job and ends at its last; skipped jobs never
         job('coaching-j3-a / coaching', 17, 27), job('coaching-j3-b / coaching', 27, 35), job('coaching-j8 / coaching', 35, 46),
         job('ordinary-j4-a / ordinary', 17, 24), job('ordinary-j7-c / ordinary', 45, 49),
         job('sandbox-deletion / stack', 17, 21), job('sandbox-j9-a / stack', 28, 32),
-        job('ordinary-j6 / ordinary', 49, 51), job('nightly-journey-report', 51, 52),
+        job('ordinary-j6 / ordinary', 46, 48), job('nightly-journey-report', 49, 50),
     ] });
     const by = Object.fromEntries(t.lanes.map(l => [l.lane, l]));
-    assert.deepEqual(Object.keys(by), ['J1 then J1.e', 'coaching lane', 'ordinary lane', 'stripe lane', 'J6 alone']);
+    // PO 12-25 (60-minute limit): J6 runs at the end of the coaching lane, not alone after every lane.
+    assert.deepEqual(Object.keys(by), ['J1 then J1.e', 'coaching lane', 'ordinary lane', 'stripe lane']);
     assert.deepEqual([by['J1 then J1.e'].start, by['J1 then J1.e'].end, by['J1 then J1.e'].ran], [at(1), at(17), 2]);
-    assert.deepEqual([by['coaching lane'].start, by['coaching lane'].end, by['coaching lane'].minutes], [at(17), at(46), 29]);
+    assert.deepEqual([by['coaching lane'].start, by['coaching lane'].end, by['coaching lane'].minutes, by['coaching lane'].ran],
+        [at(17), at(48), 31, 4]);
     assert.deepEqual([by['ordinary lane'].start, by['ordinary lane'].end], [at(17), at(49)]);
     assert.deepEqual([by['stripe lane'].start, by['stripe lane'].end, by['stripe lane'].ran], [at(17), at(32), 2]);
-    assert.deepEqual([by['J6 alone'].start, by['J6 alone'].end], [at(49), at(51)]);
 });
 
 test('coaching peak per minute: the busiest whole minute, earliest on a tie; no list reads as unavailable', () => {

@@ -989,3 +989,33 @@ describe('a raw receipt alone never passes a suite with a registered required-ro
         expect(run.scoreDispatch(d, artifact(d, { 'focus-points-session': receipt('focus-points-session', { cleanup: 'FAIL' }) }, { settled: false }), SHA).stop).toContain('cleanup not proven');
     });
 });
+
+// G9 (NOT-RUN-GATES.md): J1.d runs only on J1.a's account, sign-in and saved takes (a true setup dependency), and writes its
+// receipt only inside its own step. When J1.a stops before that step, J1.d's receipt is absent. That is J1.d not reached, not
+// an unprovable cleanup: J1.a's receipt owns the account deletion. It no longer stops the run; a missing owner receipt or an
+// unproven owner cleanup still does.
+describe('G9: a J1.d receipt missing because J1.a stopped before it', () => {
+    const d = byId('J1');
+    it('is J1.d HOLD not-reached with no stop when J1.a\'s receipt proves the cleanup', () => {
+        const s = run.scoreDispatch(d, artifact(d, { 'returning-signout-j1d': null }), SHA);
+        expect(s.stop).toBe(null);
+        expect(s.legs.get('J1.d').outcome).toBe('HOLD');
+        expect(s.legs.get('J1.d').notReached).toBe(true);
+        expect(s.legs.get('J1.d').reason).toContain('not reached');
+        expect(s.legs.get('J1.a').outcome).toBe('PASS');
+    });
+    it('keeps J1.a\'s observed FAIL and still stops when J1.a\'s own cleanup is unproven', () => {
+        const s = run.scoreDispatch(d, artifact(d, { 'open-mic-first-session': receipt('open-mic-first-session', { cleanup: 'FAIL' }),
+            'returning-signout-j1d': null }), SHA);
+        expect(s.stop).toContain('cleanup not proven');
+        expect(s.legs.get('J1.d').outcome).toBe('HOLD');
+    });
+    it('still stops when the owner receipt itself is missing (nothing proves the account is gone)', () => {
+        const s = run.scoreDispatch(d, artifact(d, { 'open-mic-first-session': null, 'returning-signout-j1d': null }), SHA);
+        expect(s.stop).toContain('no receipt');
+    });
+    it('an untrusted J1.d receipt that IS present still stops at once', () => {
+        const s = run.scoreDispatch(d, artifact(d, { 'returning-signout-j1d': receipt('returning-signout-j1d', { release: OTHER }) }), SHA);
+        expect(s.stop).toContain('release drift');
+    });
+});

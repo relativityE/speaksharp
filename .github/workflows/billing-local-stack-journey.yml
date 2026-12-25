@@ -42,6 +42,9 @@ on:
       test_step:
         description: "The credentialed stack step's own outcome, so the parent's cleanup writer can rerun legProof on the same receipt"
         value: ${{ format('{0}{1}', jobs.journey.outputs.test_step, jobs.deletion.outputs.test_step) }}
+      stripe_clean:
+        description: "'true' only when this nightly sandbox leg proved it left the shared Stripe test account clean (or never started its stack); the next Stripe leg gates on it"
+        value: ${{ format('{0}{1}', jobs.journey.outputs.stripe_clean, jobs.deletion.outputs.stripe_clean) }}
     # A called workflow receives no caller secret unless passed: nightly-node.yml maps each leg exactly what it reads.
     secrets:
       STRIPE_TEST_SECRET_KEY:
@@ -100,6 +103,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      stripe_clean: ${{ steps.next-safe.outputs.stripe_clean }}
       test_step: ${{ steps.stack_start.outcome }}
     # The paid loop records audio and waits on coaching; the billing journeys keep their 60 minutes.
     timeout-minutes: ${{ inputs.journey == 'paid_value_loop' && 90 || 60 }}
@@ -657,7 +661,7 @@ jobs:
         env:
           NIGHTLY_ORCHESTRATION_SHA: ${{ inputs.commit_sha }}
           NIGHTLY_SANDBOX_JOURNEY: ${{ inputs.journey }}
-        run: node tools/cloud-test/nightly/next-safe-cli.cjs sandbox-billing "$GITHUB_WORKSPACE/billing-local-stack-combined.json" "${{ steps.stack_start.outcome }}"
+        run: node tools/cloud-test/nightly/next-safe-cli.cjs sandbox-billing "$GITHUB_WORKSPACE/billing-local-stack-combined.json" "${{ steps.stack_start.outcome }}" "${{ steps.stripe_account.outcome }}"
 
   deletion:
     if: ${{ inputs.lane == 'account_deletion' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') || (inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly_kickoff_mode == 'full-once' && inputs.nightly_manual_state_commit != '')) && github.run_attempt == '1')) }}
@@ -670,6 +674,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      stripe_clean: ${{ steps.next-safe.outputs.stripe_clean }}
       test_step: ${{ steps.stack_start.outcome }}
     timeout-minutes: 45
     env:
@@ -1020,7 +1025,7 @@ jobs:
         if: ${{ !cancelled() && inputs.nightly_sandbox_scope != '' }}
         env:
           NIGHTLY_ORCHESTRATION_SHA: ${{ inputs.commit_sha }}
-        run: node tools/cloud-test/nightly/next-safe-cli.cjs sandbox-deletion "$GITHUB_WORKSPACE/account-deletion-combined.json" "${{ steps.stack_start.outcome }}"
+        run: node tools/cloud-test/nightly/next-safe-cli.cjs sandbox-deletion "$GITHUB_WORKSPACE/account-deletion-combined.json" "${{ steps.stack_start.outcome }}" "${{ steps.stripe_account.outcome }}"
 
   qualify:
     if: ${{ inputs.lane == 'commercial_lifecycle' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '') }}

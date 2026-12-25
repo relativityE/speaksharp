@@ -236,3 +236,15 @@ test('a manual run writes its cleanup beside its own run-keyed claim, never onto
     assert.deepEqual(await writeCleanupRecord({ claim, record: record(), api: again.api }),
         { written: false, reason: 'nightly-cleanup-record-already-written' });
 });
+
+test('G8: a bound coaching refusal before launch is recorded no-effects, so it never blocks the next night', () => {
+    const early = { admitted: false, executed: false, qualification: 'nightly-only', reason: 'coaching-run-grant-unverified',
+        refusedBeforeLaunch: true, binding };
+    const rec = buildCleanupRecord({ claim, jobs: withJob('J3.a', { kind: 'coaching', binding: { ...binding, dispatchId: 'J3.a' },
+        jobResult: 'failure', testStep: 'failure', bytes: bytes(early) }) });
+    assert.deepEqual(legOf(rec, 'J3.a'), { mayHaveLaunched: true, cleanup: 'no-effects' });
+    // Without the marker the same refusal stays unproven.
+    const bare = buildCleanupRecord({ claim, jobs: withJob('J3.a', { kind: 'coaching', binding: { ...binding, dispatchId: 'J3.a' },
+        jobResult: 'failure', testStep: 'failure', bytes: bytes({ ...early, refusedBeforeLaunch: undefined }) }) });
+    assert.deepEqual(legOf(bare, 'J3.a'), { mayHaveLaunched: true, cleanup: 'unproven' });
+});

@@ -160,8 +160,8 @@ test('the verdict line gives planned counts; what happened, required rows, rows 
     const text = renderHostedNightlySummary(green);
     assert.match(text.split('\n').find(l => l.startsWith('**Nightly verdict:')),
         /^\*\*Nightly verdict: PASS\*\* \(full plan: [^)]+\) — planned: 19 on the served app, 4 in the Stripe test-mode sandbox \(J1\.f, J2, J7\.d, J9\.a\)$/);
-    assert.match(text, /^Served app, actual: PASS 19, FAIL 0, HOLD 0, NOT RUN 0 \(of 19 planned legs\)\.$/m);
-    assert.match(text, /^Stripe test-mode sandbox \(not the served app\), actual: PASS 4, FAIL 0, HOLD 0, NOT RUN 0 \(of 4 planned legs\)\.$/m);
+    assert.match(text, /^Served app, actual: PASS 19, FAIL 0, HOLD 0, NOT EXECUTED 0 \(of 19 planned legs\)\.$/m);
+    assert.match(text, /^Stripe test-mode sandbox \(not the served app\), actual: PASS 4, FAIL 0, HOLD 0, NOT EXECUTED 0 \(of 4 planned legs\)\.$/m);
     assert.match(text, new RegExp(`^Required rows of the ordinary browser legs: ${requiredCount} of ${requiredCount} PASS\\.$`, 'm'));
     assert.match(text, new RegExp(`^Not judged row by row in this run: ${g.tally.checkedInsideLegVerdict} rows of legs that report only a whole-leg verdict, and ${g.tally.designRowsWithoutReceiptRow} design rows with no receipt row\\. None of them is a pass, and some have no check at all\\.$`, 'm'));
     assert.doesNotMatch(text, /no result|not fully proven|missing \(/);
@@ -208,11 +208,14 @@ test('the verdict line gives planned counts; what happened, required rows, rows 
         { [jobOf('J9.a')]: 'skipped', [jobOf('J4.a')]: 'success' });
     const u = unlaunched.selection;
     assert.deepEqual([u.tally.sandbox.neverLaunched, u.tally.sandbox.PASS, u.tally.served.NOT_SET, u.tally.served.PASS], [1, 3, 1, 18]);
-    assert.equal(u.verdict, 'NOT_SET');
+    // PO 12-25: a leg that did not execute makes the run INVALID, each one named with why (never a quiet NOT RUN).
+    assert.equal(u.verdict, 'INVALID');
+    assert.deepEqual(u.invalid, [{ leg: 'J4.a', reason: 'launched-no-execution-receipt' }, { leg: 'J9.a', reason: 'job-skipped' }]);
     const ut = renderHostedNightlySummary(unlaunched);
+    assert.match(ut, /^- J9\.a: not executed — job-skipped$/m);
     assert.match(ut, /— planned: 19 on the served app, 4 in the Stripe test-mode sandbox/);
-    assert.match(ut, /^Stripe test-mode sandbox \(not the served app\), actual: PASS 3, FAIL 0, HOLD 0, NOT RUN 1 \(of 4 planned legs\)\.$/m);
-    assert.match(ut, /^Served app, actual: PASS 18, FAIL 0, HOLD 1, NOT RUN 0 \(of 19 planned legs\)\.$/m);
+    assert.match(ut, /^Stripe test-mode sandbox \(not the served app\), actual: PASS 3, FAIL 0, HOLD 0, NOT EXECUTED 1 \(of 4 planned legs\)\.$/m);
+    assert.match(ut, /^Served app, actual: PASS 18, FAIL 0, HOLD 1, NOT EXECUTED 0 \(of 19 planned legs\)\.$/m);
     // No plan: the strict NOT_SET line, no counts, and the real-voice line is still there.
     const noPlan = renderHostedNightlySummary(buildHostedNightlyReport({ binding: pins, receipts: [] }));
     assert.match(noPlan, /^\*\*Nightly verdict: NOT_SET\*\* — nightly-plan-missing$/m);
