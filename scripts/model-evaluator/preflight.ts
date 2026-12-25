@@ -13,8 +13,11 @@ import { verifyProjectRuntimeBindings } from './runtime-bindings.mjs';
 
 export interface ModelFile { path: string; url: string; bytes: number; sha256: string }
 export interface LocalModel { assetDirectory: string; files: ModelFile[] }
-/** A file this run created, by identity: a file put in its place by anyone else is not ours. */
-export interface OwnedFile { path: string; dev: bigint; ino: bigint }
+/**
+ * A file this run created: a file put in its place by anyone else is not ours. Linux reuses a deleted file's `ino` at once, so its size and last write, read just before it is
+ * closed, are part of its identity too. Without them it is never removed, only reported.
+ */
+export interface OwnedFile { path: string; dev: bigint; ino: bigint; written?: { size: bigint; mtimeNs: bigint } }
 type Log = (line: string) => void;
 const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`;
 const SPACE_CHECK_BYTES = 8 * 1024 * 1024;
@@ -137,11 +140,14 @@ async function fetchModelFile(root: string, target: string, file: ModelFile, { f
         await handle.writeFile(chunk);
       }
       signal?.throwIfAborted();
-    } finally { await handle.close(); }
+    } finally {
+      try { const { size: stored, mtimeNs } = await handle.stat({ bigint: true }); mine.written = { size: stored, mtimeNs }; }
+      finally { await handle.close(); }
+    }
     if (!isReviewed(size, hash.digest('hex'), file)) throw new Error(`PREFLIGHT_DOWNLOAD_MISMATCH: ${file.path} is not the reviewed file, so it was not used.`);
     // Unlike a rename, a link never replaces a file that appeared meanwhile.
     await link(partial, target);
-    owned.push({ path: target, dev, ino });
+    owned.push({ ...mine, path: target });
   } finally { await removeOwnedFiles(root, [mine]); }
 }
 /** Removes the files this run created, and nothing that has since taken their place or their folder's. Every file is tried. */
@@ -151,7 +157,9 @@ export async function removeOwnedFiles(root: string, owned: readonly OwnedFile[]
     try {
       await assertPlainFolders(root, dirname(file.path));
       const found = await lstat(file.path, { bigint: true }).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
-      if (found?.isFile() && found.dev === file.dev && found.ino === file.ino) await rm(file.path);
+      if (!found?.isFile() || found.dev !== file.dev || found.ino !== file.ino) continue;
+      if (!file.written) throw new Error("could not be confirmed as this run's, so it was left alone");
+      if (found.size === file.written.size && found.mtimeNs === file.written.mtimeNs) await rm(file.path);
     } catch (error) { failed.push(`${file.path}: ${(error as Error).message}`); }
   }
   if (failed.length) throw new Error(`CLEANUP_FAILED: ${failed.join('; ')}`);

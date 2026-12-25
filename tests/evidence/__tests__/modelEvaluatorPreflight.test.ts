@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ensureModelFiles, ensureRuntimes, removeOwnedFiles, type LocalModel, type OwnedFile } from '../../../scripts/model-evaluator/preflight';
@@ -151,9 +152,24 @@ describe('model files', () => {
     expect([files(root), readFileSync(target, 'utf8')]).toEqual([['a.onnx'], 'theirs']);
     rmSync(target);
     await ensureModelFiles(root, model(), ask({ owned }));
-    const held = join(root, '.cache/m/held'); writeFileSync(held, 'x'); rmSync(target); writeFileSync(target, 'theirs again');
-    await removeOwnedFiles(root, owned);
+    // Linux gives a deleted file's number to the next new file, so a number alone never proves a file is ours.
+    rmSync(target); writeFileSync(target, 'theirs again');
+    const { ino } = lstatSync(target, { bigint: true });
+    await removeOwnedFiles(root, owned.map(file => ({ ...file, ino })));
     expect(readFileSync(target, 'utf8')).toBe('theirs again');
+  });
+  it('keeps and reports a file whose finished size and last write could not be read', async () => {
+    const root = folder(), owned = mine(), probe = await open(join(folder(), 'probe'), 'w');
+    const handles = Object.getPrototypeOf(probe) as typeof probe; await probe.close();
+    const read = handles.stat; let reads = 0;
+    const stat = vi.spyOn(handles, 'stat').mockImplementation(function (this: typeof probe, ...args: unknown[]) {
+      return ++reads === 2 ? Promise.reject(new Error('EIO')) : Reflect.apply(read, this, args) as never;
+    });
+    try { await expect(ensureModelFiles(root, model(), ask({ owned }))).rejects.toThrow(/CLEANUP_FAILED.*could not be confirmed as this run's, so it was left alone/); } finally { stat.mockRestore(); }
+    expect(reads).toBe(2);
+    expect(files(root)).toEqual([expect.stringMatching(/^a\.onnx\..+\.partial$/)]);
+    await expect(removeOwnedFiles(root, owned)).rejects.toThrow('CLEANUP_FAILED');
+    expect(files(root)).toHaveLength(1);
   });
   it('removes nothing through a folder that was replaced by a link, and says so', async () => {
     const root = folder(), elsewhere = folder(), owned = mine();
