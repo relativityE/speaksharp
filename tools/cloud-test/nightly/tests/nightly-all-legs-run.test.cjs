@@ -1,0 +1,155 @@
+"use strict";
+// PO 12-25 09:29Z: "ALL NIGHTLY TESTS MUST RUN" — no intentional NOT RUN, no skipped required leg, no fake PASS. If a leg
+// truly cannot start, the whole run reads INVALID with the leg and the reason. review (binding): fail closed and mark the run
+// INVALID, never PASS, when a prior leg cannot prove cleanup; negative controls for both an ordinary failure (the independent
+// leg executes) and an unsafe cleanup (refused, and the report says INVALID).
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { buildHostedNightlyReport, renderHostedNightlySummary } = require('../hosted-nightly-report.cjs');
+const { selectionRecord } = require('../nightly-plan.cjs');
+const { receiptRowsForLeg } = require('../receipt-subtests.cjs');
+const { refusedBy, LEG_JOBS } = require('../nightly-job-gates.cjs');
+
+const sha = (c) => c.repeat(40);
+const SOURCE = sha('c'), SERVED = sha('b');
+const binding = { runId: '911', attempt: 1, orchestrationSha: SOURCE, servedSha: SERVED };
+const fullPlan = () => {
+    const r = selectionRecord({ binding: { state: 'MATCH', servedSha: SERVED }, checkoutSha: SOURCE, input: { runId: '911', attempt: 1 } });
+    assert.equal(r.state, 'PLANNED', r.reason);
+    return r.plan;
+};
+const SANDBOX = new Set(['J1.f', 'J2', 'J7.d', 'J9.a']);
+const pass = (id, extra = {}) => ({ binding, id, scope: SANDBOX.has(id) ? 'stripe-test-mode-sandbox' : 'deployed-product', executed: true,
+    outcome: 'PASS', cleanupVerified: true, reason: 'named-browser-check-observed', product: 'PASS', telemetry: 'verified',
+    ...(receiptRowsForLeg(id) ? { rows: Object.fromEntries(receiptRowsForLeg(id).map(r => [r, 'PASS'])) } : {}), ...extra });
+const jobOf = leg => LEG_JOBS.find(j => j.legs.includes(leg)).job;
+const report = (receipts, { jobResults, execution } = {}) =>
+    buildHostedNightlyReport({ binding, receipts, plan: fullPlan(), jobResults, execution });
+
+test('control: every leg executed with verified cleanup and every check passed → PASS, nothing invalid', () => {
+    const plan = fullPlan();
+    const sel = report(plan.legs.map(id => pass(id))).selection;
+    assert.deepEqual([sel.verdict, sel.invalid], ['PASS', []]);
+});
+
+test('a leg whose job GitHub skipped makes the run INVALID, naming the predecessor that refused it', () => {
+    const plan = fullPlan();
+    const receipts = plan.legs.filter(id => !['J2', 'J9.a', 'J6'].includes(id)).map(id => pass(id));
+    const nextSafe = Object.fromEntries(LEG_JOBS.map(j => [j.job, 'true']));
+    nextSafe['sandbox-deletion'] = 'false';
+    delete nextSafe['sandbox-j2']; delete nextSafe['sandbox-j9-a']; delete nextSafe['ordinary-j6'];
+    const jobResults = Object.fromEntries(LEG_JOBS.map(j => [j.job, 'success']));
+    for (const j of ['sandbox-j2', 'sandbox-j9-a', 'ordinary-j6']) jobResults[j] = 'skipped';
+    const r = report(receipts, { jobResults, execution: { nextSafe } });
+    const sel = r.selection;
+    assert.equal(sel.verdict, 'INVALID');
+    assert.deepEqual(sel.invalid, [
+        { leg: 'J2', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion'] },
+        { leg: 'J6', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a'] },
+        { leg: 'J9.a', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2'] },
+    ]);
+    const text = renderHostedNightlySummary(r);
+    assert.match(text, /\*\*Nightly verdict: INVALID\*\*/);
+    assert.match(text, /J2: not executed — refused-predecessor-not-proven-safe \(sandbox-deletion\)/);
+    assert.doesNotMatch(text, /\| J2 \| NOT RUN \|/, 'never a quiet NOT RUN for a journey');
+    assert.match(text, /\| J2 \| INVALID \|/);
+});
+
+test('a leg that launched but left no execution receipt, or whose cleanup is unproven, makes the run INVALID; a FAIL stays listed', () => {
+    const plan = fullPlan();
+    const receipts = plan.legs.filter(id => id !== 'J4.b').map(id => id === 'J5.a' ? pass(id, { cleanupVerified: false })
+        : id === 'J3.a' ? pass(id, { outcome: 'FAIL', product: 'FAIL' }) : pass(id));
+    const sel = report(receipts, { jobResults: { [jobOf('J4.b')]: 'failure' } }).selection;
+    assert.equal(sel.verdict, 'INVALID');
+    assert.deepEqual(sel.failed, ['J3.a']);
+    assert.deepEqual(sel.invalid, [{ leg: 'J4.b', reason: 'launched-no-execution-receipt' }, { leg: 'J5.a', reason: 'cleanup-unproven' }]);
+    // Without a known job result it is still a leg that did not execute.
+    const unknown = report(plan.legs.filter(id => id !== 'J4.b').map(id => pass(id))).selection;
+    assert.deepEqual([unknown.verdict, unknown.invalid], ['INVALID', [{ leg: 'J4.b', reason: 'no-execution-receipt' }]]);
+});
+
+test('named not-executed reasons and checks that did not run are carried from a closed set only', () => {
+    const plan = fullPlan();
+    const receipts = plan.legs.filter(id => !['J1.d', 'J1.e'].includes(id)).map(id => pass(id));
+    const sel = report(receipts, { jobResults: { 'coaching-j1': 'success', 'trial-j1-e': 'failure' }, execution: {
+        notExecuted: { 'J1.d': 'not-reached-setup-dependency', 'J1.e': 'made-up-free-text' },
+        checksNotRun: [{ leg: 'J5.c', reason: 'isolated-checks-not-run' }, { leg: 'J5.c', reason: 'free text' }, { leg: 'J9.b', reason: 'isolated-checks-not-run' }],
+    } }).selection;
+    assert.deepEqual(sel.invalid, [
+        { leg: 'J1.d', reason: 'not-reached-setup-dependency' },
+        { leg: 'J1.e', reason: 'launched-no-execution-receipt' },
+        { leg: 'J5.c', reason: 'isolated-checks-not-run' },
+    ]);
+    assert.equal(sel.verdict, 'INVALID');
+});
+
+test('refusedBy uses the same terms as the generated gate: unselected predecessors never refuse, a blank output always does', () => {
+    const all = fullPlan().legs;
+    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, nextSafe: { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'sandbox-deletion': 'true' } }), []);
+    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, nextSafe: { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'sandbox-deletion': '' } }), ['sandbox-deletion']);
+    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: ['J2'], nextSafe: {} }), []);
+    assert.deepEqual(refusedBy('coaching-j1', { planLegs: all, nextSafe: {} }), []);
+    assert.equal(refusedBy('nightly-journey-report', { planLegs: all }), null);
+});
+
+// ---- The report CLI: the named reasons come from the same-run artifacts and GitHub's own job outputs ----
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { reportFromHostedArtifacts } = require('../hosted-nightly-report-cli.cjs');
+async function artifacts(t) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nightly-all-legs-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const write = async (artifact, file, body) => {
+        await fs.mkdir(path.join(root, artifact), { recursive: true });
+        await fs.writeFile(path.join(root, artifact, file), JSON.stringify(body));
+    };
+    const plan = fullPlan();
+    await write('nightly-plan-911-1', 'nightly-plan.json', plan);
+    return { root, write, plan };
+}
+const coaching = (owned, edit) => ({ binding, admitted: true, executed: true, qualification: 'nightly-only', stop: false,
+    executedLegs: owned, legs: Object.fromEntries(owned.map(id => [id, 'PASS'])), ...edit });
+
+test('CLI: J1.d not reached (J1.a stopped first) and a coaching refusal before launch are named; nothing reads NOT RUN quietly', async t => {
+    const f = await artifacts(t);
+    await f.write('nightly-coaching-J1-911-1', 'nightly-coaching-disposition.json', coaching(['J1.a', 'J1.b', 'J1.c'],
+        { legs: { 'J1.a': 'FAIL', 'J1.b': 'FAIL', 'J1.c': 'FAIL', 'J1.d': 'HOLD' }, notReached: ['J1.d'] }));
+    await f.write('nightly-coaching-J3.a-911-1', 'nightly-coaching-disposition.json', { binding, admitted: false, executed: false,
+        stop: true, qualification: 'nightly-only', reason: 'coaching-run-grant-unverified', refusedBeforeLaunch: true });
+    // The same refusal from another run names nothing (it is not this run's evidence).
+    await f.write('nightly-coaching-J3.b-911-1', 'nightly-coaching-disposition.json', { binding: { ...binding, runId: '1' }, admitted: false,
+        executed: false, stop: true, reason: 'x', refusedBeforeLaunch: true });
+    const nextSafe = { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'coaching-j3-a': 'true' };
+    const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest,
+        jobResults: { 'coaching-j1': 'failure', 'coaching-j3-a': 'failure', 'coaching-j3-b': 'failure', 'coaching-j8': 'success' }, jobNextSafe: nextSafe });
+    const why = Object.fromEntries(v.selection.invalid.map(x => [x.leg, x.reason]));
+    assert.equal(v.selection.verdict, 'INVALID');
+    assert.equal(why['J1.d'], 'not-reached-setup-dependency');
+    assert.equal(why['J3.a'], 'coaching-refused-before-launch');
+    assert.equal(why['J3.b'], 'launched-no-execution-receipt');
+    assert.deepEqual(v.selection.failed.filter(id => id.startsWith('J1.')), ['J1.a', 'J1.b', 'J1.c']);
+    assert.match(renderHostedNightlySummary(v), /- J1\.d: not executed — not-reached-setup-dependency/);
+});
+
+test('CLI: J5.c\'s isolated checks not run (J2 never ran) make the run INVALID for J5.c, and J1.e unwitnessed is named', async t => {
+    const f = await artifacts(t);
+    await f.write('nightly-trial-J1e-911-1', 'nightly-trial-browser-disposition.json', { binding, admitted: true, executed: true,
+        cleanupVerified: true, rows: { crossing: 'NOT RUN', openSession: 'NOT RUN', freshSignIn: 'PASS', cleanup: 'PASS' } });
+    const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest });
+    const why = Object.fromEntries(v.selection.invalid.map(x => [x.leg, x.reason]));
+    assert.equal(why['J1.e'], 'trial-crossing-not-reached');
+    assert.equal(why['J5.c'], 'no-execution-receipt', 'no live J5.c either: the leg itself is named first');
+    assert.deepEqual(v.supplemental.closedTabRetention.map(c => c.outcome), ['NOT RUN', 'NOT RUN']);
+});
+
+test('CLI: a live J5.c with its two isolated checks not run is INVALID for exactly that reason', async t => {
+    const f = await artifacts(t);
+    await f.write('nightly-disposition-J5.c-911-1', 'nightly-disposition.json', { admitted: true, executed: true, qualification: 'nightly-only',
+        identity: { ...binding, dispatchId: 'J5.c' }, cleanup: 'verified', reason: 'independent-telemetry-readback-not-proven',
+        legs: { 'J5.c': 'HOLD' }, product: { 'J5.c': 'PASS' }, telemetry: 'not-declared' });
+    const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest });
+    assert.ok(v.journeys.find(j => j.journey === 'J5').subtests.find(l => l.id === 'J5.c').executed, 'the live J5.c ran');
+    const j5c = v.selection.invalid.find(x => x.leg === 'J5.c');
+    assert.deepEqual(j5c, { leg: 'J5.c', reason: 'isolated-checks-not-run' });
+});

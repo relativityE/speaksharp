@@ -163,7 +163,8 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     for (const edit of [{ telemetry: 'unverified' }, { product: 'HOLD' }, { cleanupVerified: false }, { product: undefined }]) {
         const r = v([good[0], row('J6', edit), good[2], good[3]]);
         assert.equal(r.parents.J6.status, 'NOT_SET', JSON.stringify(edit));
-        assert.equal(r.verdict, 'NOT_SET');
+        // PO 12-25 / review: an executed leg whose cleanup is unproven makes the whole run INVALID, never PASS.
+        assert.equal(r.verdict, edit.cleanupVerified === false ? 'INVALID' : 'NOT_SET');
     }
     // An observed product FAIL is FAIL even though the strict verdict was HOLD.
     assert.equal(v([good[0], row('J6', { product: 'FAIL' }), good[2], good[3]]).verdict, 'FAIL');
@@ -180,7 +181,10 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     assert.equal(strict.qualification, 'nightly-full');
     assert.deepEqual(Object.keys(strict.parents).filter(id => strict.parents[id].status === 'PASS').sort(), [...NO_READBACK_STAGE_LEGS]);
     assert.equal(strict.telemetry.J6, 'not-declared', 'never verified');
-    assert.deepEqual([strict.verdict, strict.fullPass], ['NOT_SET', false]);
+    // These receipts claim the served app for the four Stripe test-mode legs too, so those carry no usable receipt and the run
+    // is INVALID for them (PO 12-25: a leg that did not execute is never a quiet NOT RUN).
+    assert.deepEqual([strict.verdict, strict.fullPass], ['INVALID', false]);
+    assert.deepEqual(strict.invalid.map(x => [x.leg, x.reason]).sort(), ['J1.f', 'J2', 'J7.d', 'J9.a'].map(id => [id, 'no-execution-receipt']));
     const j6Row = fullReport.journeys.find(j => j.journey === 'J6').subtests[0];
     assert.deepEqual([j6Row.outcome, j6Row.reason], ['PASS', 'product-proven-telemetry-not-applicable']);
     assert.match(renderHostedNightlySummary(fullReport), /\| J6 \| PASS \| evaluated-pass \| yes \| PASS \| not applicable \|/);
@@ -246,7 +250,7 @@ test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J
     const bare = buildHostedNightlyReport({ binding: identity, receipts: gapReceipts.map(r => {
         const { telemetryRefusal: _r, telemetryReadbackCause: _c, telemetryReadbackCodes: _k, ...rest } = r; return rest; }), plan: full });
     assert.deepEqual(strip(labelled), strip(bare));
-    assert.deepEqual([leg(labelled, 'J6').outcome, leg(labelled, 'J4.a').outcome, labelled.selection.verdict], ['HOLD', 'HOLD', 'NOT_SET']);
+    assert.deepEqual([leg(labelled, 'J6').outcome, leg(labelled, 'J4.a').outcome, labelled.selection.verdict], ['HOLD', 'HOLD', 'INVALID']);
     // A leg that meets its contract, a PASS leg, an unlisted label, or a subset plan publishes none.
     assert.equal('contractGap' in leg(fullReport, 'J6'), false);
     const junk = buildHostedNightlyReport({ binding: identity, receipts: full.legs.map(id => id === 'J4.a'

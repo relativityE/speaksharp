@@ -77,3 +77,19 @@ function gateFor(job) {
 }
 
 module.exports = { ISSUER, LEG_JOBS, LAYOUT, LAYOUT_JOBS, laneOf, waitsOn, needsFor, gateFor, selected };
+
+/**
+ * The selected jobs that refused `job` under its own gate (gateFor): every job it waits on that the plan selected and whose
+ * next_safe is not exactly 'true'. Pure, and the same terms as gateFor, so the report can name WHY a leg did not run
+ * instead of a quiet NOT RUN. `nextSafe`: job name → its next_safe output as GitHub gives it (absent or '' when the job was
+ * skipped or never wrote it). Empty when the job's predecessors did not stop it; null for a job that is not a leg job.
+ */
+function refusedBy(job, { planLegs, nextSafe } = {}) {
+    const before = waitsOn(job);
+    if (before === null) return null;
+    const plan = Array.isArray(planLegs) ? planLegs : [];
+    return before.filter(e => plan.includes(legOf(e)) && (nextSafe?.[e] ?? '') !== 'true');
+}
+
+module.exports.refusedBy = refusedBy;
+module.exports.legOf = legOf;

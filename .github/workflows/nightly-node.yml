@@ -746,12 +746,19 @@ jobs:
           retention-days: 14
       # PO 12-17: a nightly with an observed FAIL is never green. Published first (above); judged last. Green only on PASS:
       # an observed FAIL fails the run as FAIL, and HOLD or a missing result fails it as inconclusive, never as a pass.
+      # PO 12-25 ("ALL NIGHTLY TESTS MUST RUN"): a leg that did not execute, or executed without proven cleanup, makes the run
+      # INVALID, and every such leg is named with its closed reason here, never a quiet NOT RUN.
       # The cleanup writer gates only on the issuer, so this verdict never stops cleanup from running and recording.
       - name: Nightly verdict for the selected checks
         run: |
           set -euo pipefail
-          verdict="$(jq -er '.selection.verdict | select(. == "PASS" or . == "FAIL" or . == "NOT_SET")' nightly-journey-report.json || echo NOT_SET)"
+          verdict="$(jq -er '.selection.verdict | select(. == "PASS" or . == "FAIL" or . == "NOT_SET" or . == "INVALID")' nightly-journey-report.json || echo NOT_SET)"
           echo "### Nightly verdict: ${verdict}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$verdict" = "INVALID" ]; then
+            jq -r '.selection.invalid[] | select((.leg | test("^J[1-9](\\.[a-z])?$")) and (.reason | test("^[a-z][a-z0-9-]{0,79}$")))
+              | "- \(.leg): \(.reason)\(if (.blockedBy // []) | length > 0 then " (" + (.blockedBy | join(", ")) + ")" else "" end)"' \
+              nightly-journey-report.json >> "$GITHUB_STEP_SUMMARY" || true
+          fi
           # Reported beside the verdict: whether every required row of the ordinary browser legs was an evaluated PASS.
           proof="$(jq -er '.selection.proof | select(. == "required-rows-proven" or . == "required-rows-not-proven")' nightly-journey-report.json || echo required-rows-not-proven)"
           echo "Required rows: ${proof}" >> "$GITHUB_STEP_SUMMARY"

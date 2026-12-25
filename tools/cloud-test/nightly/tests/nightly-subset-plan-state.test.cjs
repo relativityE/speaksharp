@@ -206,7 +206,8 @@ test('report status contract (PO 12-17) on exact evaluated rows (Sam 20:02/20:03
     // A failed leg with no evaluated rows is FAIL at the parent; its rows stay NOT_SET (never guessed).
     for (const fail of [row({ outcome: 'FAIL', rows: undefined }), row({ outcome: 'FAIL', rows: undefined, cleanupVerified: false })]) {
         const f = v([fail]);
-        assert.deepEqual([f.verdict, f.parents['J4.a'].status, f.failed], ['FAIL', 'FAIL', ['J4.a']]);
+        // PO 12-25 / review: unproven cleanup makes the run INVALID; the observed FAIL stays the leg's and stays listed.
+        assert.deepEqual([f.verdict, f.parents['J4.a'].status, f.failed], [fail.cleanupVerified ? 'FAIL' : 'INVALID', 'FAIL', ['J4.a']]);
         assert.deepEqual(statuses(f), ['NOT_SET']);
     }
     // Ids the run returns but the plan never bound are ignored, never added as subtests.
@@ -215,13 +216,15 @@ test('report status contract (PO 12-17) on exact evaluated rows (Sam 20:02/20:03
     assert.equal(extra.verdict, 'PASS');
     // Skipped: NOT_SET, not launched. Ran without a receipt: NOT_SET, launched. Unknown job result: NOT_SET, launched null.
     const skipped = v([], plan, { 'ordinary-j4-a': 'skipped' });
-    assert.equal(skipped.verdict, 'NOT_SET');
+    assert.equal(skipped.verdict, 'INVALID');
+    assert.deepEqual(skipped.invalid, [{ leg: 'J4.a', reason: 'job-skipped' }]);
     assert.deepEqual(skipped.parents['J4.a'], { status: 'NOT_SET', reason: 'job-skipped', launched: false });
     assert.deepEqual(statuses(skipped), ['NOT_SET']);
     for (const [jobResults, launched] of [[{ 'ordinary-j4-a': 'failure' }, true], [{ 'ordinary-j4-a': 'success' }, true],
         [{ 'ordinary-j4-a': 'cancelled' }, true], [undefined, null]]) {
         const ran = v([], plan, jobResults);
-        assert.equal(ran.verdict, 'NOT_SET');
+        assert.equal(ran.verdict, 'INVALID');
+        assert.deepEqual(ran.invalid, [{ leg: 'J4.a', reason: launched ? 'launched-no-execution-receipt' : 'no-execution-receipt' }]);
         assert.deepEqual(ran.parents['J4.a'], { status: 'NOT_SET', reason: 'no-receipt', launched }, JSON.stringify(jobResults));
         assert.ok(Object.values(ran.subtests).every(x => x.status === 'NOT_SET' && x.reason === 'no-receipt' && x.launched === launched));
     }

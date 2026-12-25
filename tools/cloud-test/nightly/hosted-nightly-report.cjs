@@ -17,6 +17,18 @@ const TELEMETRY=new Set(['verified','not-declared','unverified']);
 const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadbackContractGap}=require('./no-readback-stage.cjs');
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
+const {refusedBy}=require('./nightly-job-gates.cjs');
+/**
+ * PO 12-25 09:29Z ("ALL NIGHTLY TESTS MUST RUN"; NOT RUN is banned) and review (fail closed, never PASS): every leg the plan
+ * launches must execute with verified cleanup, and every check it carries must run, or the run is INVALID with the leg and a
+ * closed reason. These are the only reasons a report may carry; a producer-supplied reason outside them is replaced by the
+ * generic one, so no free text reaches the report.
+ */
+const NOT_EXECUTED_REASONS=new Set(['refused-predecessor-not-proven-safe','job-skipped','launched-no-execution-receipt',
+    'no-execution-receipt','coaching-refused-before-launch','not-reached-setup-dependency','no-own-evaluated-row',
+    'trial-crossing-not-reached','sandbox-leg-entry-not-reached','duplicate-same-attempt-receipts']);
+const CHECK_NOT_RUN_REASONS=new Set(['isolated-checks-not-run','isolated-checks-cleanup-unproven']);
+const INVALID='INVALID';
 
 /** Project rows from the trusted same-attempt receipt reader. A fixture/sandbox verdict never proves a deployed run. */
 /**
@@ -52,7 +64,36 @@ function planProblem(plan,pins){
     const cat=selectionCatalog();
     return !cat.ok||plan.catalogDigest!==cat.catalog.digest?'nightly-plan-catalog-unverified':null;
 }
-function selectionVerdict({plan,pins,plannedFor,jobResults}){
+/**
+ * The legs of `plan` that make the run INVALID, in plan order, each once: a leg with no executed receipt (why: the gate that
+ * refused its job, a named closed reason, or no receipt), a leg that executed without proven cleanup, and a leg whose own
+ * checks did not run (J5.c's isolated checks). `execution.nextSafe`: job → next_safe output (toJSON(needs)), read only to
+ * name the predecessor that refused a skipped job, with the generator's own gate terms (nightly-job-gates.cjs refusedBy).
+ */
+function invalidLegs({plan,plannedFor,jobResults,execution,jobOf}){
+    const out=[];
+    const given=execution?.notExecuted&&typeof execution.notExecuted==='object'?execution.notExecuted:{};
+    for(const leg of plan.legs){
+        const p=plannedFor(leg);
+        if(p){if(!p.cleanupVerified)out.push({leg,reason:'cleanup-unproven'});continue;}
+        const job=jobOf(leg);
+        const result=jobResults?.[job];
+        if(result==='skipped'){
+            // Named only from GitHub's own outputs: with none known, the job is just skipped (never a guessed predecessor).
+            const known=execution?.nextSafe&&typeof execution.nextSafe==='object';
+            const by=known?refusedBy(job,{planLegs:plan.legs,nextSafe:execution.nextSafe})??[]:[];
+            out.push(by.length?{leg,reason:'refused-predecessor-not-proven-safe',blockedBy:by}:{leg,reason:'job-skipped'});
+            continue;
+        }
+        const named=NOT_EXECUTED_REASONS.has(given[leg])&&given[leg]!=='refused-predecessor-not-proven-safe'?given[leg]:null;
+        out.push({leg,reason:named??(typeof result==='string'?'launched-no-execution-receipt':'no-execution-receipt')});
+    }
+    for(const c of Array.isArray(execution?.checksNotRun)?execution.checksNotRun:[])
+        if(plan.legs.includes(c?.leg)&&CHECK_NOT_RUN_REASONS.has(c.reason)&&!out.some(x=>x.leg===c.leg))out.push({leg:c.leg,reason:c.reason});
+    const order=leg=>plan.legs.indexOf(leg);
+    return out.sort((a,b)=>order(a.leg)-order(b.leg));
+}
+function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
     const problem=planProblem(plan,pins);
     if(problem)return {verdict:NOT_SET,reason:problem};
     const jobOf=leg=>plan.runs.find(r=>r.legs.includes(leg))?.job;
@@ -132,7 +173,10 @@ function selectionVerdict({plan,pins,plannedFor,jobResults}){
     }));
     const failed=plan.requestedLegs.filter(id=>parents[id].status==='FAIL');
     const allPass=plan.requestedLegs.every(id=>parents[id].status==='PASS');
-    const verdict=failed.length?'FAIL':allPass&&r.outcome==='PASS'?'PASS':NOT_SET;
+    // Every launched leg that did not execute, or executed without proven cleanup, and every check that did not run, by name.
+    // Any one makes the run INVALID: never PASS, never a quiet NOT RUN. An observed FAIL stays listed in `failed` beside it.
+    const invalid=invalidLegs({plan,plannedFor,jobResults,execution,jobOf});
+    const verdict=invalid.length?INVALID:failed.length?'FAIL':allPass&&r.outcome==='PASS'?'PASS':NOT_SET;
     const uncovered=Object.fromEntries(plan.requestedLegs.map(id=>[id,uncoveredDesignRows(id)]).filter(([,rows])=>rows.length));
     // Reported beside the verdict, never read by it: the legs planned on the served app and in the Stripe test-mode sandbox,
     // each side's actual PASS, FAIL, NOT_SET after launch (held) and never launched (a job GitHub skipped); and the planned
@@ -158,7 +202,8 @@ function selectionVerdict({plan,pins,plannedFor,jobResults}){
     const proof=requiredProven===requiredRows.length?'required-rows-proven':'required-rows-not-proven';
     return {planDigest:plan.digest,scope:plan.scope,legs:[...plan.legs],requestedLegs:[...plan.requestedLegs],
         // A subset never counts as full-nightly or release evidence.
-        qualification:subset?'subset-only':'nightly-full',verdict,
+        qualification:subset?'subset-only':'nightly-full',verdict,invalid,
+        ...(verdict===INVALID?{reason:'leg-not-executed-or-cleanup-unproven'}:{}),
         ...(verdict===NOT_SET?{reason:allPass?'incidental-leg-or-cleanup-not-cleared':'required-subtest-not-set'}:{}),
         // The reconciliation still inherits each leg's whole-leg PASS, so a full pass also needs every required row proven.
         fullPass:r.fullPass&&proof==='required-rows-proven',failed,parents,subtests,product,telemetry,tally,proof,
@@ -171,7 +216,7 @@ function selectionVerdict({plan,pins,plannedFor,jobResults}){
         anomalies:r.anomalies.map(({kind,leg})=>({kind,leg}))};
 }
 
-function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
+function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution}={}){
     if(typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||binding.attempt!==1||
         !SHA.test(binding.orchestrationSha??'')||!SHA.test(binding.servedSha??'')||
         !Array.isArray(receipts)||receipts.length>2*REQUIRED.length)return null;
@@ -247,7 +292,7 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
         cleanupComplete:REQUIRED.every(id=>plannedFor(id)?.cleanupVerified===true),deployed,testMode};
     return {binding:pins,required:REQUIRED.length,executed,executionComplete:executed===REQUIRED.length,
         cleanupComplete:legs.filter(l=>l.required).every(l=>l.cleanupVerified===true),journeys,plannedExecution,
-        selection:selectionVerdict({plan,pins,plannedFor,jobResults})};
+        selection:selectionVerdict({plan,pins,plannedFor,jobResults,execution})};
 }
 const RETENTION_LABEL={late_retry_save:'Retry Save after the one-hour keep saves the take once',
     never_return:'A take nobody comes back to keeps nothing past its keep'};
@@ -269,7 +314,11 @@ function renderHostedNightlySummary(report){
         t.sandbox.ids.length?` (${t.sandbox.ids.join(', ')})`:''}`:'';
     const verdictLine=sel?`**Nightly verdict: ${sel.verdict}**${sel.scope?` (${sel.scope} plan: ${sel.legs.join(', ')})`:''}`+
         `${sel.failed?.length?` — FAIL: ${sel.failed.join(', ')}`:''}${sel.reason?` — ${sel.reason}`:''}${split}`:'**Nightly verdict: NOT_SET**';
-    const counted=c=>`PASS ${c.PASS}, FAIL ${c.FAIL}, HOLD ${c[NOT_SET]}, NOT RUN ${c.neverLaunched}`;
+    // PO 12-25: a leg that did not execute is never a quiet NOT RUN. Each one is named, with why, right under the verdict.
+    const invalidLines=sel?.invalid?.length?['',`### Run INVALID: ${sel.invalid.length} leg(s) did not execute with proven cleanup, or a check did not run`,
+        ...sel.invalid.map(x=>`- ${x.leg}: ${x.reason==='cleanup-unproven'||CHECK_NOT_RUN_REASONS.has(x.reason)?'':'not executed — '}${x.reason}${
+            x.blockedBy?.length?` (${x.blockedBy.join(', ')})`:''}`)]:[];
+    const counted=c=>`PASS ${c.PASS}, FAIL ${c.FAIL}, HOLD ${c[NOT_SET]}, NOT EXECUTED ${c.neverLaunched}`;
     const r=t?.requiredRows;
     const tallyLines=t?['',`Served app, actual: ${counted(t.served)} (of ${t.served.planned} planned legs).`,
         `Stripe test-mode sandbox (not the served app), actual: ${counted(t.sandbox)} (of ${t.sandbox.planned} planned legs).`,
@@ -283,6 +332,7 @@ function renderHostedNightlySummary(report){
     // of them is not PASS there (a strict PASS can be held, for example for a missing required row). Otherwise, including NOT RUN
     // and partial execution, the row reads as before. The report's own fields are unchanged.
     const journeyShown=j=>{
+        if(sel?.invalid?.some(x=>j.subtests.some(l=>l.id===x.leg)))return INVALID;
         if(sel?.scope!=='full'||!sel.parents)return j.plannedOutcome;
         const own=j.subtests.filter(l=>l.required&&sel.parents[l.id]).map(l=>sel.parents[l.id].status);
         if(own.includes('FAIL'))return 'FAIL';
@@ -300,7 +350,7 @@ function renderHostedNightlySummary(report){
         ...Object.entries(sel.evidence??{}).filter(([,e])=>e.reopen).map(([id,e])=>`\n${id} review reopen: ${
             REOPEN_FIELDS.map(k=>`${k} ${e.reopen[k]?'yes':'no'}`).join(', ')}`),
         ...(sel.qualification==='subset-only'?['','Subset run: not full-nightly or release evidence.']:[])]:[];
-    return [header,'',verdictLine,...tallyLines,...notCovered,...legLines,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
+    return [header,'',verdictLine,...invalidLines,...tallyLines,...notCovered,...legLines,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
         ...journeys.map(j=>`| ${j.journey} | ${journeyShown(j)} | ${j.plannedExecuted}/${j.required} |`),
         '', '### J1.e — trial expires during a take',
         ...details.map(([key,label])=>`- ${label}: ${['PASS','FAIL'].includes(trial?.[key])?trial[key]:'NOT RUN'}`),
