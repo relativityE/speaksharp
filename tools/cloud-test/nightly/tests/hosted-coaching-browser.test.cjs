@@ -121,3 +121,11 @@ test('negative: no receipt at all, or a dispatch\'s one receipt missing, still r
     const j3a=await fixture(t,'J3.a',true,occurrence,false,null,Object.keys(DISPATCHES.find(x=>x.id==='J3.a').suites));
     assert.equal((await j3a.port(j3a)).reason,'run-owned-browser-receipt-set-mismatch');
 });
+// G10: the G9 absent-receipt exception (cleanupBy, run-owned-browser.cjs and hosted-coaching-entry.cjs) covered only J1.d on
+// J1.a's account. J1.d is its own dispatch now, and no dispatch declares cleanupBy, so the exception cannot fire for any leg:
+// every dispatch must hand on its exact receipt set. A dispatch that declares cleanupBy again fails here until it is reviewed.
+test('G10: no dispatch declares cleanupBy, so every dispatch needs its exact receipt set at the browser boundary',()=>{
+    assert.deepEqual(DISPATCHES.filter(d=>Object.keys(d.cleanupBy??{}).length>0).map(d=>d.id),[]);
+    assert.deepEqual(Object.keys(DISPATCHES.find(d=>d.id==='J1').suites),['open-mic-first-session']);
+    assert.deepEqual(Object.keys(DISPATCHES.find(d=>d.id==='J1.d').suites),['returning-signout-j1d']);
+});
