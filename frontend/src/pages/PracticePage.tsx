@@ -27,6 +27,7 @@ import { usePracticeSurface } from '@/components/practice/PracticeSurfaceContext
 import { AuthenticatedHome } from '@/components/practice/AuthenticatedHome';
 import { useHomeStreak } from '@/components/practice/useHomeStreak';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
+import { startMeaningHandover } from '@/services/objective/meaning/meaningBarHandover';
 import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
 import { useRecentPracticeSummary } from '@/hooks/useRecentPracticeSummary';
 import type { PracticeSurface } from '@/services/pageContext';
@@ -151,6 +152,8 @@ export default function PracticePage() {
   const handleObjectiveReady = ({ briefId, projectId, points, topic, paceGuideSecPerPoint }: { briefId: string; projectId: string; points: string[]; topic: string; paceGuideSecPerPoint: number | null }) => {
     // Mid-take, the choice is deferred to the next take rather than relabelling the one in flight.
     chooseFocusPoints({ projectId, briefId, points, topic, paceGuideSecPerPoint });
+    // The form's download bar goes with these points until the session page shows it.
+    startMeaningHandover(briefId);
     setObjectiveSetupOpen(false);
     // #1258 PM RETURN 5901196048: saving COMPLETES the url-held intent. One navigation that REPLACES the
     // ?product=focus-points entry, so Back from the session never reopens a blank setup for a brief already saved. The

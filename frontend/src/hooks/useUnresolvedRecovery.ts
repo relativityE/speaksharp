@@ -39,6 +39,9 @@ export function useUnresolvedRecovery({
 }: UseUnresolvedRecoveryArgs) {
     const [recoveryDraft, setRecoveryDraft] = React.useState<SessionRecoveryDraft | null>(null);
     const setRecoveredStatus = useSessionStore((s) => s.setSTTStatus);
+    /** Between Stop and the save's answer this take's own draft has no outcome to report yet. Any other draft still does. */
+    const finishingSessionId = useSessionStore((s) => (s.isTranscriptFinalizing || s.runtimeState === 'STOPPING')
+        && authUserId !== null && s.finishingTake?.ownerId === authUserId ? s.finishingTake.sessionId : null);
     const { closedTabSaved, dismissClosedTabSaved, settledFor } = useClosedTabSettlement(authUserId, (_owner, ids) => {
         setRecoveryDraft((shown) => (shown?.recoveryState === 'active_interrupted' && ids.includes(shown.sessionId) ? null : shown));
     });
@@ -92,7 +95,8 @@ export function useUnresolvedRecovery({
             setRecoveryDraft(null);
             return;
         }
-        const draft = getRecoverableDraftForUser(authUserId);
+        const owned = getRecoverableDraftForUser(authUserId);
+        const draft = owned?.sessionId === finishingSessionId ? null : owned;
         setRecoveryDraft(draft);
         if (!draft || transcriptContent.trim()) return;
         // A1-2: after a reload the transcript is always empty (#1306), so an interrupted take used to be acknowledged
@@ -100,7 +104,7 @@ export function useUnresolvedRecovery({
         // was deleted — the take vanished without a word. Keep it for the persistent banner until the person dismisses it.
         if (draft.recoveryState === 'active_interrupted') return;
         acknowledgeRecoveryDraft(draft);
-    }, [isListening, sessionSaved, acknowledgeRecoveryDraft, transcriptContent, authUserId]);
+    }, [isListening, sessionSaved, finishingSessionId, acknowledgeRecoveryDraft, transcriptContent, authUserId]);
 
     // A5 + A6 in ONE effect (avoids cross-effect ordering fragility between the rehydrate-dedup and the
     // account-change reset): whenever the resolved owner CHANGES to a new value we have not yet

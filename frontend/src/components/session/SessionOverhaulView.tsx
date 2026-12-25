@@ -631,6 +631,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const effectiveReview: TranscriptView = inAfter
         ? (reviewTranscript ?? { kind: 'unavailable' })
         : { kind: 'unavailable' };
+    /** The count comes from the finished transcript. Until that has arrived or failed, fillers are "not counted yet", never "unavailable". */
+    const countPending = inAfter && (Boolean(isFinalizing) || (reviewStillSettling && effectiveReview.kind !== 'available'));
     const reviewText = inAfter && effectiveReview.kind === 'available' ? effectiveReview.text : null;
     /**
      * ONE source of transcript truth for the whole state, and every derivation reads it.
@@ -1291,6 +1293,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     // Neither exposes a transport — there is no audio to play (S-11).
                     fillerBars: isObjective || confidencePostPending ? [] : fillerBars,
                     fillerCount: confidencePostPending ? null : reviewFillerCount,
+                    counting: countPending,
                     showFillerLegend: !isObjective,
                     // The mic starts the next run of the SAME product through its telemetry-wrapped handler:
                     // Focus Points rebinds the completed brief (raw start would open Open Mic), and Open Mic
@@ -1346,7 +1349,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                         </div>
                         : <ReviewTranscriptNotice view={effectiveReview} isFinalizing={reviewStillSettling} onRetry={onRetryReviewTranscript} />
                     : undefined}
-                fillerFooter={confidencePostPending ? null : isObjective
+                fillerFooter={confidencePostPending || (countPending && !isObjective) ? null : isObjective
                     ? (coverage && coverage.coveredQuotes.length > 0
                         ? <span data-testid="coverage-footer">Highlights show where each point landed.</span>
                         : null)

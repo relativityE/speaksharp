@@ -19,6 +19,7 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 import { JourneyRouteTelemetry } from '@/components/JourneyRouteTelemetry';
 import { StaleChunkBootClear } from '@/components/StaleChunkBootClear';
 import SttIdentityBadge from '@/components/SttIdentityBadge';
+import { MeaningDownloadHandover } from '@/components/session/MeaningDownloadBar';
 import { motion } from 'framer-motion';
 import { PageTransition } from './components/ui/PageTransition';
 import { useReadinessStore } from '@/stores/useReadinessStore';
@@ -445,6 +446,7 @@ const App: React.FC = () => {
       )}
       {/* STT-IDENTITY-DIAG: dev/test-only; self-gates on the debug flag (renders null otherwise). */}
       <SttIdentityBadge />
+      <MeaningDownloadHandover />
       <Toaster
         position={isMobileViewport ? "top-center" : (isSessionRoute ? "bottom-right" : "top-right")}
         expand={false}

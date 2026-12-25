@@ -26,6 +26,7 @@ const initialState: SessionState = {
     chunks: [],
     frozenTranscriptAtStop: null,
     isTranscriptFinalizing: false,
+    finishingTake: null,
     captureLimitReached: null,
     completedSessionDurationSeconds: null,
     completedSessionId: null,

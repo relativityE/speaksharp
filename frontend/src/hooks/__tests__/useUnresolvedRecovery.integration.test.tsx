@@ -172,3 +172,73 @@ describe('#1033 A5/A6 — same-user recovery + cross-account isolation (integrat
         expect(getSessionRecoveryDraft()).toBeNull();
     });
 });
+
+describe('a take this page just stopped is still being saved (local walk, 2026-12-25)', () => {
+    type P = Parameters<typeof useUnresolvedRecovery>[0];
+    const NEXT = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 170, comparator: 'above_target', templateVersion: 'rec_v1' } as const;
+    const draftOf = (userId: string, sessionId: string, recoveryState: SessionRecoveryDraft['recoveryState']) => saveSessionRecoveryDraft({
+        sessionId, userId, recoveryState, durationSeconds: 30, mode: 'private',
+        metrics: { totalWords: 40, clarityScore: 80, wpm: 170, fillerCounts: {}, pauseMetrics: {} }, nextActionSignal: NEXT,
+    });
+    const finishing = { finishingTake: { sessionId: 'sess-now', ownerId: USER_A }, isTranscriptFinalizing: true };
+    const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    /** USER_A records, then stops: exactly what the page and the runtime do, with the save still unanswered. */
+    const stopped = async (during: Partial<ReturnType<typeof useSessionStore.getState>> = finishing) => {
+        const hook = renderHook((p: P) => useUnresolvedRecovery(p), { initialProps: args({ authUserId: USER_A, isListening: true }) });
+        await settle();
+        act(() => useSessionStore.setState(during));
+        return hook;
+    };
+    afterEach(() => { useSessionStore.setState({ isTranscriptFinalizing: false, finishingTake: null, runtimeState: 'IDLE' }); });
+
+    it.each([
+        ['finalizing its transcript', 'active_interrupted', finishing],
+        ['stopping', 'active_interrupted', { ...finishing, isTranscriptFinalizing: false, runtimeState: 'STOPPING' }],
+        ['sending its finished measurements', 'finalized_pending_save', finishing],
+    ] as const)('while it is %s its own draft is never reported, and a saved take ends with no notice', async (_name, recoveryState, during) => {
+        const { result, rerender } = await stopped(during);
+        draftOf(USER_A, 'sess-now', recoveryState);
+        // Both with words on screen and after the transcript is cleared, when a finalized draft reports itself by status.
+        for (const transcriptContent of ['words', '']) {
+            rerender(args({ authUserId: USER_A, transcriptContent }));
+            await settle();
+            expect(result.current.recoveryDraft).toBeNull();
+        }
+        rerender(args({ authUserId: USER_A, sessionSaved: true }));
+        act(() => useSessionStore.setState({ isTranscriptFinalizing: false, runtimeState: 'READY' }));
+        expect(result.current.recoveryDraft).toBeNull();
+        expect(statusSpy).not.toHaveBeenCalled();
+        expect(getSessionRecoveryDraft()).toBeNull();
+    });
+
+    it.each(['active_interrupted', 'finalized_pending_save'] as const)('once the save ends unconfirmed, its %s draft is reported at once', async (recoveryState) => {
+        const { result, rerender } = await stopped();
+        draftOf(USER_A, 'sess-now', recoveryState);
+        rerender(args({ authUserId: USER_A, transcriptContent: 'words' }));
+        await settle();
+        expect(result.current.recoveryDraft).toBeNull();
+        act(() => useSessionStore.setState({ isTranscriptFinalizing: false, runtimeState: 'READY' }));
+        expect(result.current.recoveryDraft).toMatchObject({ sessionId: 'sess-now', recoveryState });
+        expect(getSessionRecoveryDraft()?.sessionId).toBe('sess-now');
+    });
+
+    it.each(['active_interrupted', 'finalized_pending_save'] as const)('a DIFFERENT take of the same account still reports its %s draft meanwhile', async (recoveryState) => {
+        const { result, rerender } = await stopped();
+        draftOf(USER_A, 'sess-earlier', recoveryState);
+        rerender(args({ authUserId: USER_A, transcriptContent: 'words' }));
+        await waitFor(() => expect(result.current.recoveryDraft).toMatchObject({ sessionId: 'sess-earlier', recoveryState }));
+    });
+
+    it('an account that signs in while the previous one is still saving sees its OWN draft, and the other one is kept', async () => {
+        const { result, rerender } = await stopped();
+        draftOf(USER_B, 'sess-B', 'active_interrupted');
+        rerender(args({ authUserId: null, transcriptContent: 'words' })); // signed out in between, as the app does
+        await settle();
+        rerender(args({ authUserId: USER_B, transcriptContent: 'words' }));
+        await waitFor(() => expect(result.current.recoveryDraft?.sessionId).toBe('sess-B'));
+        rerender(args({ authUserId: USER_A, transcriptContent: 'words' }));
+        await settle();
+        expect(result.current.recoveryDraft).toBeNull();
+        expect(getSessionRecoveryDraft()?.sessionId).toBe('sess-B');
+    });
+});

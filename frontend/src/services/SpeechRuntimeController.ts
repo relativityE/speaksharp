@@ -4234,6 +4234,11 @@ export class SpeechRuntimeController {
         this.resetTranscriptLifecycle();
     }
 
+    /** Names the take whose save is in flight, so only ITS recovery draft waits for the answer. */
+    private publishFinishingTake(sessionId: string | null, ownerId: string | null): void {
+        useSessionStore.setState({ finishingTake: sessionId && ownerId ? { sessionId, ownerId } : null });
+    }
+
     private freezeTranscriptLifecycleAtStop(): string {
         this.syncTranscriptLifecycleFromStore();
         const frozen =
@@ -4245,6 +4250,7 @@ export class SpeechRuntimeController {
         this.transcriptLifecycle.lastVisibleTranscriptAtStop = frozen || null;
         const store = useSessionStore.getState();
         store.freezeTranscriptAtStop(frozen || null);
+        this.publishFinishingTake(this.sessionId, this.capturedUserId);
         store.setTranscriptFinalizing(true);
         // The take arming the latch owns it until it is cleared. See `finalizingOwnerVersion`.
         this.finalizingOwnerVersion = this.lifecycleVersion;
@@ -6378,6 +6384,7 @@ export class SpeechRuntimeController {
                                 if (startTime) this.rememberTakeStart(sessionId, new Date(startTime).toISOString());
                                 this.publishIfStopOwner(stopAuthority, token, 'late_session_id', () => {
                                     this.sessionId = sessionId;
+                                    this.publishFinishingTake(sessionId, stopOwnerId);
                                     this.applyPrivateTelemetryContext();
                                 });
                                 service.setSessionId?.(sessionId);

@@ -15,6 +15,7 @@ import React, { useEffect } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import { setUpMeaningDetection } from '@/services/objective/meaning/setUpMeaningDetection';
 import { useMeaningMatcherStatus } from '@/services/objective/meaning/useMeaningMatcherStatus';
+import { useMeaningCardPlace } from '@/services/objective/meaning/meaningBarHandover';
 import { meaningProgressCopy } from '@/services/objective/meaning/meaningReadiness';
 
 export const MEANING_PREPARING_COPY = 'Preparing meaning-based detection…';
@@ -24,6 +25,7 @@ export const MEANING_ABOUT_COPY = 'Checks your points by meaning as you speak, o
 
 const FocusMeaningOptInControl: React.FC = () => {
     const status = useMeaningMatcherStatus();
+    const { place, showsBar } = useMeaningCardPlace();
 
     // On by default: set up once on mount (cache first, else one download). A failure waits for the user's Try again — a remount
     // never restarts it.
@@ -37,12 +39,14 @@ const FocusMeaningOptInControl: React.FC = () => {
             aria-label="Meaning-based detection"
             className="mt-3 rounded-2xl border border-neutral-border-strong bg-card p-4"
         >
+            {/* Where the bar goes. Off screen, the app shell shows it instead (meaningBarHandover.ts): one bar, always visible. */}
+            <div ref={place} aria-hidden="true" className="h-px" />
             {(status.kind === 'absent' || status.kind === 'consented') && (
                 <p role="status" data-testid="focus-meaning-preparing" className="text-[13px] font-semibold text-neutral-body">
                     {MEANING_PREPARING_COPY}
                 </p>
             )}
-            {status.kind === 'downloading' && (
+            {status.kind === 'downloading' && showsBar && (
                 <div role="status" data-testid="focus-meaning-progress">
                     <p className="text-[13px] font-semibold text-neutral-body">
                         {meaningProgressCopy(status)}
