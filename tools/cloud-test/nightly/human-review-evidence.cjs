@@ -44,9 +44,10 @@ const PACKET=shape({
     output:shape({shown:one(true)}),
     review:nul(shape({promptInputsStatus:word,recomputedPromptSha256:nul(hash),preGuard:nul(PHRASES),preGuardStatus:word,providerAnswered:bool,
         promptInputs:nul(shape({transcript:text(8000),
-            metrics:nul(shape({'wpm?':nul(num),'duration?':nul(num),'total_words?':nul(num),'clarity_score?':nul(num),
+            // readSavedPromptObservation also retains the Boolean pace eligibility; not forwarded as provider text.
+            metrics:nul(shape({'wpm?':nul(num),'duration?':nul(num),'total_words?':nul(num),'clarity_score?':nul(num),'pace_action_words_verified?':bool,
                 'pause_metrics?':nul(shape({'totalPauses?':seconds,'averagePauseDuration?':seconds,'longestPause?':seconds,'pausesPerMinute?':seconds,
-                    'silencePercentage?':seconds,'transitionPauses?':seconds,'extendedPauses?':seconds})),
+                    'silencePercentage?':seconds,'transitionPauses?':seconds,'extendedPauses?':seconds,'fillerPass?':one(1)})),
                 'filler_counts?':nul(counts),'filler_words?':nul(counts),'next_action_signal?':nul(shape({'actionCode?':nul(word),'comparator?':nul(word),
                 'metric?':nul(word),'reasonCode?':nul(word),'templateVersion?':nul(v=>word(v)||num(v)),'value?':nul(num)}))})),
             promptContext:nul(shape({'transcriptState?':nul(word),'focusContext?':nul(shape({kind:word,'topic?':nul(text(300)),
@@ -197,7 +198,11 @@ async function keepHumanReviewEvidence({cwd,env,dispatch,binding,files}={}){
             ||packet.fixture!==fixture.key)return refuse('fixture-not-synthetic');
         const contract=await fs.readFile(path.join(__dirname,'..','..','..','tests','live','helpers','rwtAcceptance.ts'),'utf8');
         const closed=projectReceipt(receipt,contract);
-        if(!closed||!VERDICTS(verdicts)||!PACKET(packet)||texts[2]!==canonicalWorksheet(closed,suite))return refuse('unexpected-content');
+        // Retain nothing on any refusal. Distinguish only fixed, content-free stages so a lost packet is diagnosable.
+        if(!closed)return refuse('receipt-projection-unverified');
+        if(!VERDICTS(verdicts))return refuse('readback-verdicts-unverified');
+        if(!PACKET(packet))return refuse('packet-schema-unverified');
+        if(texts[2]!==canonicalWorksheet(closed,suite))return refuse('worksheet-mismatch');
         if(!sameTake({packet,packetText:texts[3],receipt,verdicts,binding}))return refuse('not-the-same-take');
         const sources=Object.fromEntries(Object.entries(kept).map(([name,text])=>[name,sha(text)]));
         kept[suite+'.receipt.json']=JSON.stringify(closed);

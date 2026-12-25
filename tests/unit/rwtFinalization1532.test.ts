@@ -16,7 +16,8 @@ import {
     finalizeReceipt, humanWorksheet, NON_GATING_ROWS, parseHumanWorksheet, receiptAcceptance, recordRunOwnedCleanup, requiredAutomatedRows, type ReceiptRow,
 } from '../live/helpers/rwtAcceptance';
 import { coachingReviewRecord, REVIEW_ONLY_RUBRIC, writeCoachingReview } from '../live/helpers/rwtCoachingJudge';
-import { exchangeTimeline } from '../live/helpers/rwtCoachingCollector';
+import { exchangeTimeline, readSavedPromptObservation } from '../live/helpers/rwtCoachingCollector';
+import { FILLER_PASS_KEY, FILLER_PASS_VERSION } from '../../frontend/src/contracts/fillerMethod';
 import { QUALIFICATION_STAGES } from '../../frontend/src/services/telemetry/completenessGate';
 import { type Page } from '@playwright/test';
 import { COLD_SWITCH_ROW, COLD_SWITCH_ROW_ID, FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY, J1_END_BRIEF_WRITE_ALLOWED, MEANING_CACHE_NAME, SPEECH_V2_CACHE_NAME, runtimeRedownloadIsEvidenceOnly, BRIEF_WRITE_TABLES, READY_HOLD_READS, briefWriteVerdict, cacheMarkerOf, judgeColdSwitch, pinnedModelCaches, readOwnedBriefRows, readFocusInPage, readModelCachesInPage, runColdSwitch, seenAcross, signedInAs, type CacheMarker, type CacheRead, type FocusRead, type OwnedBriefRows, type PinnedCaches, type StoredFile } from '../live/helpers/rwtColdSwitch';
@@ -495,8 +496,32 @@ describe('human-review evidence: the kept copies finalize like the originals, an
         const meta: Record<string, string | number | boolean | null> = { fixture, fixtureKind: 'synthetic', fixtureSha256: entryOf(fixture).sha256, runScope: 'full-gate' };
         const provenance = { requestProduct: product, httpStatus: 200, configuredModel: 'model-a', observedModel: 'model-a', promptSha256: digest('p'), attempts: 'gemini success',
             answerSource: 'fresh', provider: 'google_gemini', ...ids(packetTake), guardDecision: 'kept', preGuardSha256: null } as const;
+        // Use the actual saved-input producer, not a hand-built packet metric shape. The query port is a synthetic fixture;
+        // both the closed pace flag and the filler method version must survive this real writer/keeper boundary.
+        const owner = 'fixture-owner', sessionId = 'fixture-session';
+        const data: Record<string, unknown> = {
+            sessions: { id: sessionId, user_id: owner, product, transcript: 'Here is our plan.', transcript_state: 'available',
+                total_words: 4, wpm: 120, duration: 2, pause_metrics: { totalPauses: 2, [FILLER_PASS_KEY]: FILLER_PASS_VERSION } },
+            objective_session: { id: 'fixture-objective', brief_id: 'fixture-brief' },
+            objective_brief: { event_goal: 'Plan' },
+            objective_brief_point: [{ id: 'fixture-point', label: 'Open with the plan' }],
+            objective_evidence: [{ brief_point_id: 'fixture-point', verdict: 'detected', detected_at_seconds: 1 }],
+        };
+        const from = (table: string) => {
+            const result = { data: data[table], error: null };
+            const q = { select: () => q, eq: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve(result),
+                then: (resolve: (v: typeof result) => unknown) => Promise.resolve(result).then(resolve) };
+            return q;
+        };
+        const observed = await readSavedPromptObservation({ from } as never, owner, sessionId, product);
+        expect(observed.state).toBe('available');
+        if (observed.state !== 'available') throw Error('synthetic saved-input fixture failed');
+        expect(observed.saved.metrics).toHaveProperty('pace_action_words_verified', true);
+        expect(observed.saved.metrics.pause_metrics).toMatchObject({ [FILLER_PASS_KEY]: FILLER_PASS_VERSION });
+        const review = { promptInputs: observed.saved, promptInputsStatus: 'unverified' as const, recomputedPromptSha256: null,
+            preGuard: null, preGuardStatus: 'none' as const, providerAnswered: false };
         writeCoachingReview(reviewDir(env), coachingReviewRecord({ suite, release: SHA, fixture, rubric: REVIEW_ONLY_RUBRIC, questions: { none: true }, scores: null, rows: [], stage: 'base',
-            input: { well: 'You opened with the plan.', next: 'Pause after it.', labels: [], statuses: [], omission: 'PASS', transcript: 'Here is our plan.', transcriptStatus: 'read', provenance } }),
+            input: { well: 'You opened with the plan.', next: 'Pause after it.', labels: [], statuses: [], omission: 'PASS', transcript: 'Here is our plan.', transcriptStatus: 'read', provenance, review } }),
         (file, text) => writeFileSync(file, text, { mode: 0o600 }), () => {}, meta);
         vi.unstubAllEnvs();
         const expected = { requestSha256: digest(ids(1).requestId), attemptSha256: digest(ids(1).attemptId), product, configuredModel: 'model-a', outcome: 'success' };
@@ -545,7 +570,7 @@ describe('human-review evidence: the kept copies finalize like the originals, an
             edits.push((l) => [...l, 'planted'], (l) => l.slice(0, -2), (l) => l.filter((x) => !x.startsWith('passes')), (l) => l.map((x) => x.replace('|  |  |', '| PASS |  |')));
             for (const edit of edits) {
                 const k = await keep(dispatch, 1, (md) => edit(md.split('\n')).join('\n'));
-                try { expect([k.result, existsSync(k.out)]).toEqual([{ kept: false, reason: 'unexpected-content' }, false]); } finally { rmSync(k.root, { recursive: true, force: true }); }
+                try { expect([k.result, existsSync(k.out)]).toEqual([{ kept: false, reason: 'worksheet-mismatch' }, false]); } finally { rmSync(k.root, { recursive: true, force: true }); }
             }
         });
         it(`${dispatch}: another take of the same run and release keeps nothing`, async () => {

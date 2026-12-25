@@ -5,6 +5,7 @@ import {
 } from '../../../frontend/src/services/review/focusMeaningReview';
 import { verifiedAiActionTitle } from '../../../frontend/src/services/review/verifiedAiAction';
 import type { CoachingPair, RenderedCoaching, RenderedNextStep, RenderedView } from './rwtCoachingEvidence';
+import { savedVerdictsByPosition, type SavedPointRow } from './rwtFocusDecidedEvent';
 
 /**
  * PO 2026-12-23 (#40): a review shows ONE next step.
@@ -81,6 +82,17 @@ const SAVED_RESULTS: ReadonlySet<string> = new Set(['detected', 'partial', 'not_
 export function expectedFocusNext(verdicts: readonly (string | null)[] | null | undefined): ExpectedNext {
     if (!verdicts || verdicts.length === 0 || verdicts.some((v) => v !== null && !SAVED_RESULTS.has(v))) return 'unread';
     return focusNextAction(verdicts.map((v) => ({ label: '', status: v === null ? 'unavailable' as const : v === 'not_detected' ? v : 'detected' as const, meaningVerified: false })));
+}
+
+/** A coaching comparison must use the durable coverage, not verdict alone (detected can mean partial).
+ * Reuse the existing position-bound saved-evidence decoder, with exact expected labels and no invented result.
+ */
+export function savedFocusCoachingVerdicts(points: readonly { id: string; label: string; sort_order: number }[],
+    rows: readonly SavedPointRow[], expectedLabels: readonly string[]): (string | null)[] | null {
+    const ordered = [...points].sort((a, b) => a.sort_order - b.sort_order);
+    if (ordered.length !== expectedLabels.length || !ordered.every((p, i) => p.label === expectedLabels[i])
+        || new Set(ordered.map(p => p.id)).size !== ordered.length || new Set(ordered.map(p => p.sort_order)).size !== ordered.length) return null;
+    return savedVerdictsByPosition(ordered, rows)?.map(v => v === 'covered' ? 'detected' : v === 'missing' ? 'not_detected' : v) ?? null;
 }
 
 export interface LiveFocusPoint { label: string; verdict: string | null }

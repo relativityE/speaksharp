@@ -55,6 +55,32 @@ export function readProgressOverviewInPage(doc?: Pick<Document, 'querySelector' 
     };
 }
 
+/** The overview's existing page-readiness budget: its cards, and (below) its header, must render within this, from one start. */
+export const OVERVIEW_READY_MS = 15_000;
+/** The few page calls the bounded read needs (Playwright's Page; a unit test's fake). */
+export interface OverviewPage {
+    getByTestId(id: string): { first(): { waitFor(o: { state: 'visible'; timeout: number }): Promise<unknown> } };
+    evaluate<T>(fn: () => T, arg?: undefined): Promise<T>;
+}
+/**
+ * The overview once its card has rendered, and, with `header`, once the header's count line and latest line have rendered too,
+ * all inside ONE `budgetMs` window from the start (run 51690450753: the count and the oldest date are separate loads, so the
+ * card could render first and the header be read before it said anything). Condition-based: it returns as soon as each is
+ * shown, and never sleeps for a fixed time. At the end of the window the page is read as it is, so a header still missing, or
+ * one with the wrong count, is judged exactly as before (`header_count_missing`, `header_count_not_saved`).
+ */
+export async function readOverviewWhenReady(page: OverviewPage, card: string,
+    { header = false, budgetMs = OVERVIEW_READY_MS, now = Date.now }: { header?: boolean; budgetMs?: number; now?: () => number } = {}): Promise<ProgressOverviewRead | null> {
+    const end = now() + budgetMs;
+    const shown = async (id: string) => {
+        const left = end - now();
+        if (left > 0) await page.getByTestId(id).first().waitFor({ state: 'visible', timeout: left }).catch(() => undefined);
+    };
+    await shown(`stat-card-${card}`);
+    if (header) { await shown('progress-header-line'); await shown('progress-header-latest'); }
+    return page.evaluate(readProgressOverviewInPage, undefined).catch(() => null);
+}
+
 /** The same card set, whatever the order: the page shows them in STAT_CARD_OPTIONS order, not the focus's own list order. */
 export const sameCardSet = (shown: readonly string[] | null | undefined, want: readonly string[]): boolean =>
     !!shown && shown.length === want.length && new Set(shown).size === shown.length && want.every((id) => shown.includes(id));

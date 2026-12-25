@@ -314,13 +314,16 @@ jobs:
           ) &
           sampler=$!
           start_status=0
-          supabase start --workdir "$SUPABASE_WORKDIR" -x studio,imgproxy,vector,logflare || start_status=$?
+          bash scripts/ci/local-stack-start.sh -x studio,imgproxy,vector,logflare || start_status=$?
           kill "$sampler" 2>/dev/null || true
           wait "$sampler" 2>/dev/null || true
           if [ "$start_status" != '0' ]; then
             echo '::group::Container health while the stack was starting (this run only)'
             cat "$health_log"
             echo '::endgroup::'
+            # Before any stop: what the partial start left, so teardown can still be proven (no file = unproven).
+            node tests/billing/user-journey/localStackResources.mjs capture-partial "$LOCAL_STACK_PROJECT" \
+              > billing-local-stack-identity.json || rm -f billing-local-stack-identity.json
             echo "::error::The disposable stack did not start (supabase start exit $start_status); container health above."
             exit "$start_status"
           fi
@@ -819,7 +822,15 @@ jobs:
           port = 54324
           TOML
           supabase --version
-          supabase start --workdir "$SUPABASE_WORKDIR" -x studio,imgproxy,vector,logflare
+          start_status=0
+          bash scripts/ci/local-stack-start.sh -x studio,imgproxy,vector,logflare || start_status=$?
+          if [ "$start_status" != '0' ]; then
+            # Before any stop: what the partial start left, so teardown can still be proven (no file = unproven).
+            node tests/billing/user-journey/localStackResources.mjs capture-partial "$LOCAL_STACK_PROJECT" \
+              > billing-local-stack-identity.json || rm -f billing-local-stack-identity.json
+            echo "::error::The disposable stack did not start (local-stack-start exit $start_status)."
+            exit "$start_status"
+          fi
           status="$(supabase status --workdir "$SUPABASE_WORKDIR" -o json)"
           [ "$(jq -r '.API_URL' <<<"$status")" = "$LOCAL_API_URL" ] || { echo '::error::Unexpected local API URL.'; exit 1; }
           anon="$(jq -r '.ANON_KEY' <<<"$status")"; service="$(jq -r '.SERVICE_ROLE_KEY' <<<"$status")"; db="$(jq -r '.DB_URL' <<<"$status")"

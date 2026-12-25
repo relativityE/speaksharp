@@ -83,7 +83,10 @@ describe('shortStopRow: the real oracle on what the step observed', () => {
         expect(row.detail).toBe('the page did not settle after Stop; the short-Stop take could not be stopped');
         const all = judge(good());
         expect(all.evidence).toMatchObject({ leg: J1C_LEG, rowsBefore: 4, rowsAfter: 5, acceptedFailedMarks: 1, startToStopMs: 1_800 });
-        expect(Object.values(all.evidence ?? {}).every((v) => v === null || typeof v === 'number' || typeof v === 'boolean' || v === J1C_LEG)).toBe(true);
+        // Counts, booleans and the leg; `codes` is the oracle's own fixed codes only (run 51690450753).
+        const { codes, ...facts } = all.evidence ?? {};
+        expect(Object.values(facts).every((v) => v === null || typeof v === 'number' || typeof v === 'boolean' || v === J1C_LEG)).toBe(true);
+        expect(codes).toMatch(/^(?:[a-z][a-z-]{0,47}(?:,[a-z][a-z-]{0,47})*)?$/);
         expect(JSON.stringify(all)).not.toMatch(/"s1"|"probe"/);
     });
     it('a verdict outside PASS/FAIL/HOLD, or none, is a HOLD', () => {

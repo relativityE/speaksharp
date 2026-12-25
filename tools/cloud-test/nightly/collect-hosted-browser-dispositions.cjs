@@ -5,7 +5,7 @@ const {DISPATCHES} = require('./regression-sequence.cjs');
 const {cleanupProven} = require('./leg-proof.cjs');
 const {BLOCKED_CLAIMS, BLOCKED_PHASE_LEGS, RECONNECT_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
 const {REQUIRED_PRODUCT_IDS} = require('./coaching-row-allowlist.cjs');
-const {TELEMETRY_REFUSALS, READBACK_CAUSES} = require('./telemetry-refusals.cjs');
+const {TELEMETRY_REFUSALS, READBACK_CAUSES, readbackCodes} = require('./telemetry-refusals.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
 const run = /^[1-9]\d{0,15}$/;
@@ -91,7 +91,8 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
         // unverified readback, and never read by any outcome here or in the report.
         const refusal = !pass && telemetry !== 'verified' && TELEMETRY_REFUSALS.includes(parsed.telemetryRefusal)
             ? {telemetryRefusal:parsed.telemetryRefusal, ...(parsed.telemetryRefusal === 'readback-not-qualified'
-                && READBACK_CAUSES.includes(parsed.telemetryReadbackCause) ? {telemetryReadbackCause:parsed.telemetryReadbackCause} : {})}
+                && READBACK_CAUSES.includes(parsed.telemetryReadbackCause) ? {telemetryReadbackCause:parsed.telemetryReadbackCause,
+                    ...(readbackCodes(parsed.telemetryReadbackCodes) ? {telemetryReadbackCodes:readbackCodes(parsed.telemetryReadbackCodes)} : {})} : {})}
             : {};
         rows.push({id, executed:true, cleanup, rows:evaluated, ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), ...refusal, product:productFail?'FAIL':productPass?'PASS':'HOLD',
             telemetry:pass ? 'verified' : telemetry === 'verified' ? 'unverified' : telemetry,

@@ -16,6 +16,7 @@ const {BLOCKED_CLAIMS,BLOCKED_PHASE_LEGS,RECONNECT_LEGS,WITNESS_LABELS,WITNESS_R
 /** The reasons only a verified witness carries (ordinary-take-witness.cjs VERIFIED_REASONS); a refusal naming one is malformed. */
 const VERIFIED_CLAIMS=Object.freeze(['one_saved_take','no_take_while_blocked','held_lease_while_offline','lease_cleared_online']);
 const {ordinaryReadback}=require('./ordinary-readback.cjs');
+const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
@@ -195,6 +196,17 @@ function productRowsProven(rows, dispatchId) {
  * `assertion` and `verdict` alone, so nothing a receipt or an upstream result carries can reach the upload. It is
  * diagnostics only: `legs`, `cleanup`, `reason`, the exit code and the next-leg decision never read it.
  */
+/**
+ * Run 51690450753 (review, 25 Dec; evidence only): why the readback did not verify, as the entry's closed labels, re-reduced at
+ * the upload boundary. Only beside an executed, unverified readback that declared one; never beside `verified` or `not-declared`,
+ * and never read by any verdict here. The cause (and its stage and family codes) only beside `readback-not-qualified`.
+ */
+function publishedRefusal(result,telemetry) {
+    if (result?.executed!==true||telemetry!=='unverified'||result.telemetryVerified===true||!TELEMETRY_REFUSALS.includes(result.telemetryRefusal)) return {};
+    const cause=result.telemetryRefusal==='readback-not-qualified'&&READBACK_CAUSES.includes(result.telemetryReadbackCause)?result.telemetryReadbackCause:null;
+    const codes=cause?readbackCodes(result.telemetryReadbackCodes):null;
+    return {telemetryRefusal:result.telemetryRefusal,...(cause?{telemetryReadbackCause:cause}:{}),...(codes?{telemetryReadbackCodes:codes}:{})};
+}
 function publishOrdinary(result,dispatchId) {
     const cleanup = !result.executed ? 'not-run'
         : result.stop === null && Object.keys(result.legs??{}).length > 0 ? 'verified' : 'unverified';
@@ -234,6 +246,7 @@ function publishOrdinary(result,dispatchId) {
             :witnessBlocked?'saved-take-witness-not-verified'
             :readbackVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'),legs,
         ...(result.executed === true ? {product,telemetry,rows} : {}),
+        ...publishedRefusal(result,telemetry),
         // Sam 12-17 19:52: J7.b's five review-reopen booleans, re-reduced here to exactly those booleans. Evidence only.
         ...(publishedReopen(result,dispatchId)),
         ...(hasDiagnostics(diagnostics) ? {diagnostics} : {}),

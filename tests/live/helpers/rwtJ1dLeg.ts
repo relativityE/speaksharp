@@ -21,8 +21,8 @@ import { type CompareObservation, GOAL_RESTORED, GOAL_TARGET, type GoalBarRead, 
     readRuleMethodInPage, type RuleMethodRead } from './rwtProgressPageChecks';
 import { type AfterRecordingImprovement, expectedSessionImprovement, type ImprovementAdmin, readImprovementScreen,
     SAVED_IMPROVEMENT } from './rwtSessionImprovementShown';
-import { routeOf, SignOutRecorder } from './rwtSignOutRecorder';
-import { chooseTrackProgress, type ControlsPage, exerciseProgressControls, type ProgressOverviewRead, readProgressOverviewInPage } from './rwtProgressOverview';
+import { CLOSE_APP_INSTANCE_PATH, routeOf, SignOutRecorder } from './rwtSignOutRecorder';
+import { chooseTrackProgress, type ControlsPage, exerciseProgressControls, type OverviewPage, type ProgressOverviewRead, readOverviewWhenReady } from './rwtProgressOverview';
 import { fillerMapSaved, readRepeatSavedInPage, REPEAT_SIGNAL_TESTIDS, type RepeatObservation, repeatOriginInPage } from './rwtRepeatOrigin';
 
 export interface J1dLegContext {
@@ -215,10 +215,9 @@ export async function goalRoundTrip(page: Page, at: GoalAccount): Promise<GoalRo
     return trip;
 }
 
-/** The overview once its cards have rendered (bounded; returns at once when they have). */
-async function overviewRead(page: Page, card: string): Promise<ProgressOverviewRead | null> {
-    await page.getByTestId(`stat-card-${card}`).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined);
-    return page.evaluate(readProgressOverviewInPage, undefined).catch(() => null);
+/** The overview once its cards (and, with `header`, its header lines) have rendered, in one bounded window; at once when they have. */
+async function overviewRead(page: Page, card: string, header = false): Promise<ProgressOverviewRead | null> {
+    return readOverviewWhenReady(page as unknown as OverviewPage, card, { header });
 }
 
 /**
@@ -303,9 +302,14 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
     /** The final sign-out's own logout answer (the recorder's window is closed by then). */
     let finalPhase = false;
     let finalLogoutStatus: number | null = null;
-    const onResponse = (res: { request(): Request; status(): number }) => {
+    const onResponse = (res: { request(): Request; status(): number; text(): Promise<string> }) => {
         recorder.onResponse(res.request(), res.status());
         const r = res.request();
+        // The product's instance close: only its answer's shape is kept (the bare boolean or not), never its text.
+        try {
+            const u = new URL(r.url());
+            if (u.origin === backendOrigin && r.method() === 'POST' && u.pathname === CLOSE_APP_INSTANCE_PATH) recorder.onCloseAnswer(r, res.text().catch(() => null));
+        } catch { /* not a URL */ }
         let path = '';
         try { path = routeOf(new URL(r.url()).pathname); } catch { /* not a URL */ }
         if (finalPhase && r.method() === 'POST' && path === '/auth/v1/logout' && finalLogoutStatus === null) finalLogoutStatus = res.status();
@@ -455,9 +459,10 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             const recent = historyIds.slice(0, RECENT_SESSIONS_SHOWN);
             if (recent.length === 2 && recent.every((id) => listed.includes(digestOf(id)))) obs.compare = await compareRecentRows(page, [recent[0], recent[1]]);
         }
-        // Nightly audit Dec 24 (M7, #19): the overview's header, focus and cards as shown, one page read (no wait); then (#21/#22/
+        // Nightly audit Dec 24 (M7, #19): the overview's header, focus and cards as shown, one page read (after the bounded readiness wait); then (#21/#22/
         // #41) each control pressed once, bounded, ending on the menu's own "Reset to default". Nothing is written to the account.
-        obs.progressOverview = await overviewRead(page, 'session_improvement');
+        // Run 51690450753: this read feeds the header row, so it also waits (same window) for the header's own lines.
+        obs.progressOverview = await overviewRead(page, 'session_improvement', true);
         obs.progressControls = obs.progressOverview ? await exerciseProgressControls(page as unknown as ControlsPage).catch(() => null) : null;
         await countAcquisitions();
         const reopened: Record<string, boolean> = {};

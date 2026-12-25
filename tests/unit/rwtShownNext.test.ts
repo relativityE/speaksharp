@@ -69,6 +69,36 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
     });
     const POINTS = [['Costs fell', 'detected'], ['Hiring plan', 'not_detected'], ['Launch date', 'partial']].map(([label, verdict]) => ({ label, verdict }));
     const FOUND: ShownNext = { kind: 'all_points_found' }, KEYWORDS: ShownNext = { kind: 'keywords_only' };
+    it('uses the actual J3.b durable coverage field: two covered, one partial, one missing', async () => {
+        const { savedFocusCoachingVerdicts } = await import('../live/helpers/rwtShownNext');
+        const { focusCoachingIntegrityVerdict } = await import('../live/helpers/rwtFocusCoachingIntegrity');
+        const labels = ['First', 'Second', 'Third', 'Fourth'];
+        const points = labels.map((label, i) => ({ id: `p${i}`, label, sort_order: i }));
+        const saved = [
+            { brief_point_id: 'p0', verdict: 'detected', coverage: 'covered' },
+            { brief_point_id: 'p1', verdict: 'detected', coverage: 'covered' },
+            { brief_point_id: 'p2', verdict: 'detected', coverage: 'partial' },
+            { brief_point_id: 'p3', verdict: 'not_detected', coverage: null },
+        ];
+        const v = savedFocusCoachingVerdicts(points, saved, labels);
+        expect(v).toEqual(['detected', 'detected', 'partial', 'not_detected']);
+        const livePoints = labels.map((label, i) => ({ label, verdict: v?.[i] ?? null }));
+        const well = expectedLiveFocusWell(livePoints, 'Good delivery.');
+        expect(well).toBe('You made “First” and “Second”.');
+        const observation = { shownWell: well!, shownNext: '', actionShown: false, expectedWell: well, clip: { well: false, next: null },
+            savedWell: 'Good delivery.', savedNext: 'Pause briefly.', ceiling: { what_worked: 240, what_to_try_next: 240 } };
+        expect(focusCoachingIntegrityVerdict(observation).status).toBe('PASS');
+        const wronglyCredited = 'You made “First”, “Second” and “Third”.';
+        expect(focusCoachingIntegrityVerdict({ ...observation, shownWell: wronglyCredited }).status).toBe('FAIL');
+        expect(expectedLiveFocusWell(labels.map((label, i) => ({ label, verdict: saved[i].verdict })), 'Good delivery.')).toBe(wronglyCredited);
+        expect(savedFocusCoachingVerdicts(points, saved, [...labels].reverse())).toBeNull();
+        expect(savedFocusCoachingVerdicts(points, [...saved, saved[2]], labels)?.[2]).toBeNull();
+        expect(savedFocusCoachingVerdicts(points, saved.map((r, i) => i === 2 ? { ...r, coverage: null } : r), labels)?.[2]).toBeNull();
+        const journey = readFileSync(path.join(__dirname, '../live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
+        expect(journey.includes("select('brief_point_id,verdict,coverage')")).toBe(true);
+        expect(journey.includes('savedFocusCoachingVerdicts(')).toBe(true);
+        expect(journey.includes('saved.coachingVerdicts')).toBe(true);
+    });
     it('Focus right after the take names the points its check missed, and never the AI tip', () => {
         const focus = expectedLiveFocusNext(POINTS);
         const step = (title: string) => shown({ actionKind: 'focus_coverage', title, measure: 'This take: 2 of 3 points detected.' });

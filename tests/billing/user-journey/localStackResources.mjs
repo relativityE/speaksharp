@@ -14,6 +14,8 @@ import { pathToFileURL } from 'node:url';
 import { LOCAL_STACK_JOURNEYS, REQUIRED_STEPS } from './journeySteps.mjs';
 
 export const IDENTITY_SCHEMA = 'billing-local-stack-identity/v1';
+// A start that failed part-way (nightly run 51690450753: a migration refused inside `supabase start`).
+export const PARTIAL_IDENTITY_SCHEMA = 'billing-local-stack-identity/partial-v1';
 export const DESTROYED_SCHEMA = 'billing-local-stack-destroyed/v2';
 export const PROJECT_PATTERN = /^billing-local-stack-[0-9]{1,20}-[0-9]{1,6}$/;
 const LABEL = 'com.supabase.cli.project';
@@ -59,13 +61,8 @@ function requireProject(project) {
   if (typeof project !== 'string' || !PROJECT_PATTERN.test(project)) fail('project_invalid');
 }
 
-/**
- * After `supabase start`: what this run created. Each kind is read by label and by name, independently
- * checked, and the two selectors must agree and be non-empty. Every container must carry this run's label,
- * the database container and its data volume must be among them, and the database must answer with its
- * own system identifier, so a selector pointing at the wrong thing, or at nothing, fails here.
- */
-export function captureStackIdentity(project, docker = runDocker) {
+/** The checked resource reads both captures share (the #1813 rules (a) and (b)). */
+function captureResources(project, docker) {
   requireProject(project);
   const { label, name } = selectors(project);
   /** @type {Record<string, string[]>} */
@@ -89,6 +86,17 @@ export function captureStackIdentity(project, docker = runDocker) {
     if (`${owner.stdout}`.trim() !== project) fail('container_not_this_run');
   }
   if (!found.volume.includes(`supabase_db_${project}`)) fail('database_volume_not_captured');
+  return { found, dbId, dbName };
+}
+
+/**
+ * After `supabase start`: what this run created. Each kind is read by label and by name, independently
+ * checked, and the two selectors must agree and be non-empty. Every container must carry this run's label,
+ * the database container and its data volume must be among them, and the database must answer with its
+ * own system identifier, so a selector pointing at the wrong thing, or at nothing, fails here.
+ */
+export function captureStackIdentity(project, docker = runDocker) {
+  const { found, dbId, dbName } = captureResources(project, docker);
   const sysid = docker(['exec', dbName, 'psql', '-U', 'postgres', '-tAc', 'select system_identifier from pg_control_system()']);
   if (!sysid || sysid.code !== 0) fail('database_identity_unreadable');
   const systemIdentifier = `${sysid.stdout}`.trim();
@@ -97,12 +105,30 @@ export function captureStackIdentity(project, docker = runDocker) {
     containers: found.container, volumes: found.volume, networks: found.network };
 }
 
+/**
+ * After a FAILED `supabase start` and before any stop (review, 25 Dec: "verify destruction of the exact owned stack even on
+ * partial startup; absence of an identity alone is not proof"). The same checked reads as a full capture: both selectors
+ * agree and are non-empty for every kind, every container is this run's, and this run's database container and data
+ * volume are among them. The database may not answer, so no system identifier is claimed and the identity says partial.
+ * A start that left nothing findable fails here, so it stays unproven: no file is no proof.
+ */
+export function capturePartialStackIdentity(project, docker = runDocker) {
+  const { found, dbId } = captureResources(project, docker);
+  return { schema: PARTIAL_IDENTITY_SCHEMA, project, startup: 'partial',
+    database: { container: dbId, volume: `supabase_db_${project}`, systemIdentifier: null },
+    containers: found.container, volumes: found.volume, networks: found.network };
+}
+
+const isPartial = identity => identity?.schema === PARTIAL_IDENTITY_SCHEMA;
+
 export function assertIdentityShape(identity, project) {
   requireProject(project);
-  const keys = ['schema', 'project', 'database', 'containers', 'volumes', 'networks'];
   if (!identity || typeof identity !== 'object' || Array.isArray(identity)) fail('identity_missing');
+  const partial = isPartial(identity);
+  const keys = ['schema', 'project', 'database', 'containers', 'volumes', 'networks', ...(partial ? ['startup'] : [])];
   if (Object.keys(identity).sort().join(',') !== [...keys].sort().join(',')) fail('identity_shape');
-  if (identity.schema !== IDENTITY_SCHEMA || identity.project !== project) fail('identity_not_this_run');
+  if (![IDENTITY_SCHEMA, PARTIAL_IDENTITY_SCHEMA].includes(identity.schema) || identity.project !== project) fail('identity_not_this_run');
+  if (partial && identity.startup !== 'partial') fail('identity_shape');
   for (const field of ['containers', 'volumes', 'networks']) {
     const ids = identity[field];
     if (!Array.isArray(ids) || ids.length === 0 || ids.some(id => typeof id !== 'string' || !id)) fail(`identity_${field}`);
@@ -110,7 +136,7 @@ export function assertIdentityShape(identity, project) {
   const db = identity.database;
   if (!db || typeof db !== 'object' || !identity.containers.includes(db.container)
     || db.volume !== `supabase_db_${project}` || !identity.volumes.includes(db.volume)
-    || !/^[0-9]{1,20}$/.test(`${db.systemIdentifier ?? ''}`)) fail('identity_database');
+    || (partial ? db.systemIdentifier !== null : !/^[0-9]{1,20}$/.test(`${db.systemIdentifier ?? ''}`))) fail('identity_database');
 }
 
 /**
@@ -121,9 +147,9 @@ export function assertIdentityShape(identity, project) {
 export function stackIdentitySha256(identity, project) {
   assertIdentityShape(identity, project);
   const canonical = {
-    schema: identity.schema, project: identity.project,
+    schema: identity.schema, project: identity.project, ...(isPartial(identity) ? { startup: 'partial' } : {}),
     database: { container: identity.database.container, volume: identity.database.volume,
-      systemIdentifier: `${identity.database.systemIdentifier}` },
+      systemIdentifier: isPartial(identity) ? null : `${identity.database.systemIdentifier}` },
     containers: [...identity.containers].sort(), volumes: [...identity.volumes].sort(), networks: [...identity.networks].sort(),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
@@ -149,7 +175,8 @@ export function verifyStackDestroyed(identity, project, docker = runDocker) {
     }
   }
   // The proof names the exact baseline it was checked against, so it cannot be paired with another list.
-  return { schema: DESTROYED_SCHEMA, project, databaseSystemIdentifier: identity.database.systemIdentifier,
+  return { schema: DESTROYED_SCHEMA, project, ...(isPartial(identity) ? { startup: 'partial' } : {}),
+    databaseSystemIdentifier: identity.database.systemIdentifier,
     identitySha256: stackIdentitySha256(identity, project),
     containers: identity.containers.length, volumes: identity.volumes.length, networks: identity.networks.length, destroyed: true };
 }
@@ -287,6 +314,7 @@ export function witnessCleanupRefusal(evidence, identity, project, docker = runD
   assertReceiptIsThisRun(evidence, project);
   const digest = assertOwnerBinding(evidence?.binding, project);
   assertIdentityShape(identity, project);
+  if (isPartial(identity)) fail('witness_identity_partial'); // A failed start never witnesses an Auth-refused cleanup.
   const db = recordedContainer(docker, identity, project, 'db');
   if (db !== identity.database.container) fail('witness_database_not_recorded');
   const answer = docker(['exec', '-e', PGOPTIONS, db, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-tAc', witnessSql(project, digest)]);
@@ -320,6 +348,7 @@ export function witnessCleanupRefusal(evidence, identity, project, docker = runD
 
 // CLI:
 //   node localStackResources.mjs capture <project>                > identity.json
+//   node localStackResources.mjs capture-partial <project>        > identity.json   (only after a failed start)
 //   node localStackResources.mjs verify  <project> <identity.json>
 //   node localStackResources.mjs witness <project> <identity.json> <receipt.json> <receipt.sha256> <binding.json> <journey> <release>
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
@@ -327,6 +356,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     if (command === 'capture') {
       process.stdout.write(`${JSON.stringify(captureStackIdentity(project), null, 2)}\n`);
+    } else if (command === 'capture-partial') {
+      process.stdout.write(`${JSON.stringify(capturePartialStackIdentity(project), null, 2)}\n`);
     } else if (command === 'verify') {
       let identity = null;
       try { identity = JSON.parse(readFileSync(file ?? '', 'utf8')); } catch { identity = null; }

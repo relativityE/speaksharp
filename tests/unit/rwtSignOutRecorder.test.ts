@@ -13,7 +13,7 @@ const DENIED: SignOutProbe = { status: 403, dataRows: null };
 
 /** A clock the tests move; the recorder reads it at logout completion and window end. */
 let clock = 0;
-const recorder = (origin = ORIGIN) => new SignOutRecorder<object>(origin, () => clock);
+const recorder = (origin = ORIGIN, closeAnswerReadMs?: number) => new SignOutRecorder<object>(origin, () => clock, closeAnswerReadMs);
 
 /** A numeric status answers the headers and finishes the body at once; 'headers' answers 200 with the body still downloading. */
 function answer(rec: SignOutRecorder<object>, r: object, status: number | 'failed' | 'pending' | 'headers') {
@@ -29,8 +29,8 @@ function send(rec: SignOutRecorder<object>, path: string, bearer: string, status
 }
 
 /** Before the click: one authenticated read with SESSION, one anon request, and a request to another origin. */
-function armed() {
-    const rec = recorder();
+function armed(closeAnswerReadMs?: number) {
+    const rec = recorder(ORIGIN, closeAnswerReadMs);
     send(rec, '/rest/v1/sessions?select=id', SESSION, 200);
     send(rec, '/rest/v1/plans', ANON, 200);
     rec.onRequest({}, 'https://elsewhere.example/rest/v1/sessions', 'GET', headers(SESSION));
@@ -374,5 +374,118 @@ describe('Codex #1883: late data is judged by body completion, not the header ev
         signedOut(rec);
         rec.onFinished(r);
         expect(signOutStaleRequestVerdict(closed(rec).snapshot()).status).toBe('PASS');
+    });
+});
+
+/**
+ * AuthProvider.signOut sends close_app_instance and the logout together. When the close is answered after the logout, the old
+ * lateData counted it as data reaching the signed-out page. Review, 25 Dec: exempt only that exact close, sent after the click and
+ * before the logout completed, whose answer is the bare boolean; HOLD when that answer was not read; everything else still FAILs.
+ */
+describe('J1.d: the product\'s own instance close answered after the logout', () => {
+    const CLOSE = '/rest/v1/rpc/close_app_instance';
+    const read = (rec: SignOutRecorder<object>) => signOutUnauthorizedReadVerdict(rec.snapshot());
+    /** The click, the close sent with the old session, then the logout completes, then the close's answer (status + body). */
+    function closeAfterLogout(body: string | null | 'not-given', { path = CLOSE, method = 'POST', status = 200, sendBeforeClick = false } = {}) {
+        const rec = armed();
+        let close: object | null = null;
+        const sendClose = () => { close = {}; rec.onRequest(close, `${ORIGIN}${path}`, method, headers(SESSION)); };
+        if (sendBeforeClick) sendClose();
+        rec.markClick();
+        if (!sendBeforeClick) sendClose();
+        send(rec, '/auth/v1/logout?scope=global', SESSION, 204, 'POST');
+        rec.onResponse(close!, status);
+        if (body !== 'not-given') rec.onCloseAnswer(close!, body);
+        rec.onFinished(close!);
+        return closed(rec);
+    }
+    it('reproduction: the close answered `true` after the logout is not data reaching the page (PASS, counted as exempt)', () => {
+        const v = read(closeAfterLogout('true'));
+        expect(v.status).toBe('PASS');
+        expect(v.evidence).toMatchObject({ lateDataAfterSignOut: 0, lateCloseExempt: 1, lateCloseUnverified: 0, reason: null });
+        expect(read(closeAfterLogout('false')).status).toBe('PASS');
+    });
+    it('CONTROL: the close answered before the logout passes, as before', () => {
+        const rec = armed();
+        rec.markClick();
+        send(rec, CLOSE, SESSION, 200, 'POST');
+        send(rec, '/auth/v1/logout?scope=global', SESSION, 204, 'POST');
+        expect(read(closed(rec)).status).toBe('PASS');
+    });
+    it('the close\'s answer was not read: HOLD, never PASS', () => {
+        const v = read(closeAfterLogout('not-given'));
+        expect(v.status).toBe('HOLD');
+        expect(v.evidence.reason).toBe('late-close-answer-unverified');
+        expect(read(closeAfterLogout(null)).status).toBe('HOLD');
+    });
+    it('negative controls: an answer carrying anything but the bare boolean, another RPC, a GET, a close before the click: FAIL', () => {
+        for (const [label, body, options] of [
+            ['an account row in the close answer', '{"user_id":"u1","active":true}', {}],
+            ['a quoted boolean', '"true"', {}],
+            ['an array', '[true]', {}],
+            ['another late RPC', 'true', { path: '/rest/v1/rpc/renew_app_instance' }],
+            ['a near name', 'true', { path: '/rest/v1/rpc/close_app_instance_v2' }],
+            ['a late GET on the close path', 'true', { method: 'GET' }],
+            ['a close sent before the sign-out click', 'true', { sendBeforeClick: true }],
+        ] as const) {
+            const v = read(closeAfterLogout(body, options));
+            expect([label, v.status, v.evidence.reason]).toEqual([label, 'FAIL', 'late-data-after-signout']);
+        }
+    });
+    it('negative control: a close SENT after the logout completed is a signed-out read and a stale request', () => {
+        const rec = signedOut(armed());
+        const r = send(rec, CLOSE, SESSION, 200, 'POST');
+        rec.onCloseAnswer(r, 'true');
+        const o = closed(rec).snapshot();
+        expect(signOutUnauthorizedReadVerdict(o).status).toBe('FAIL');
+        expect(signOutStaleRequestVerdict(o).status).toBe('FAIL');
+    });
+    describe('review, 25 Dec: the body read is bounded by the observation deadline', () => {
+        /** The close answered after the logout, its body given as a promise; `settled()` must end within the bound. */
+        async function pendingBody(body: Promise<string | null>, readMs = 30) {
+            const rec = armed(readMs);
+            rec.markClick();
+            const close = {};
+            rec.onRequest(close, `${ORIGIN}${CLOSE}`, 'POST', headers(SESSION));
+            send(rec, '/auth/v1/logout?scope=global', SESSION, 204, 'POST');
+            rec.onResponse(close, 200);
+            rec.onCloseAnswer(close, body);
+            rec.onFinished(close);
+            const t0 = Date.now();
+            await rec.settled();
+            return { rec: closed(rec), waitedMs: Date.now() - t0 };
+        }
+        it('negative: a read that never resolves settles at the deadline to HOLD, never holding the journey up', async () => {
+            const { rec, waitedMs } = await pendingBody(new Promise<string | null>(() => {}));
+            expect(waitedMs).toBeLessThan(2_000);
+            const v = read(rec);
+            expect([v.status, v.evidence.reason]).toEqual(['HOLD', 'late-close-answer-unverified']);
+        });
+        it('negative: a read that fails settles to HOLD', async () => {
+            const { rec } = await pendingBody(Promise.reject(new Error('body gone')));
+            expect([read(rec).status, read(rec).evidence.reason]).toEqual(['HOLD', 'late-close-answer-unverified']);
+        });
+        it('negative: the bare boolean arriving only after the deadline stays HOLD', async () => {
+            const late = new Promise<string>((resolve) => { setTimeout(() => resolve('true'), 200); });
+            const { rec } = await pendingBody(late);
+            await late;
+            expect(read(rec).status).toBe('HOLD');
+        });
+        it('control: the bare boolean read within the deadline is exempt (PASS)', async () => {
+            const { rec } = await pendingBody(Promise.resolve('true'), 5_000);
+            expect(read(rec).status).toBe('PASS');
+            expect(read(rec).evidence).toMatchObject({ lateCloseExempt: 1, lateCloseUnverified: 0 });
+        });
+    });
+    it('a late GET of account data still FAILs beside an exempt close', () => {
+        const rec = armed();
+        const data = send(rec, '/rest/v1/sessions', SESSION, 'headers');
+        rec.markClick();
+        const close = {};
+        rec.onRequest(close, `${ORIGIN}${CLOSE}`, 'POST', headers(SESSION));
+        send(rec, '/auth/v1/logout?scope=global', SESSION, 204, 'POST');
+        rec.onResponse(close, 200); rec.onCloseAnswer(close, 'true'); rec.onFinished(close);
+        rec.onFinished(data);
+        expect(read(closed(rec)).status).toBe('FAIL');
     });
 });
