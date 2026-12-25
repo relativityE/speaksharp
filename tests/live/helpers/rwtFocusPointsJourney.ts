@@ -120,6 +120,7 @@ import { PARAPHRASED_POINT, armMeaningHold, briefPointsFor, focusDecidedPointRec
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
 // #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
 import { FOCUS_DECIDED_CONTRACT, FOCUS_DECIDED_ROW, focusDecidedDetail, focusDecidedEventVerdict, focusDecidedEvidence, savedVerdictsByPosition, type FocusDecidedInput } from './rwtFocusDecidedEvent';
+import { savedFocusCoachingVerdicts } from './rwtShownNext';
 
 /** #1811: each fence step is two or three service-role RPCs; bounded tightly so the declared finalizer worst case stays in budget. */
 const FEEDBACK_FENCE_STEP_MS = 10_000;
@@ -384,7 +385,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     };
     // The product's own Focus set for a saved take (savedFocusPointsCoverage.ts): newest objective session, its brief and points,
     // and (R3 #2187) each point's saved verdict, read here independently so the oracle derives the saved action itself.
-    const readFocusSet = async (id: string): Promise<FocusSet | null | 'error'> => {
+    const readFocusSet = async (id: string, coachingLabels?: readonly string[]): Promise<(FocusSet & { coachingVerdicts: readonly (string | null)[] | null }) | null | 'error'> => {
         if (!admin) return 'error';
         try {
             const { data: os, error: osErr } = await admin.from('objective_session').select('id,brief_id').eq('source_session_id', id).eq('user_id', owner.uid)
@@ -395,12 +396,16 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const [{ data: brief, error: bErr }, { data: pts, error: pErr }, { data: ev, error: eErr }] = await Promise.all([
                 admin.from('objective_brief').select('project_id,event_goal').eq('id', briefId).eq('user_id', owner.uid).maybeSingle(),
                 admin.from('objective_brief_point').select('id,label,sort_order').eq('brief_id', briefId).eq('user_id', owner.uid).order('sort_order', { ascending: true }),
-                admin.from('objective_evidence').select('brief_point_id,verdict').eq('session_id', os.id as string).eq('user_id', owner.uid),
+                admin.from('objective_evidence').select('brief_point_id,verdict,coverage').eq('session_id', os.id as string).eq('user_id', owner.uid),
             ]);
             if (bErr || pErr || eErr || !brief || typeof brief.project_id !== 'string' || typeof brief.event_goal !== 'string') return 'error';
             const verdictOf = new Map((ev ?? []).map((r) => [r.brief_point_id as string, r.verdict as string]));
             return { briefId, projectId: brief.project_id, topic: brief.event_goal, labels: (pts ?? []).map((p) => p.label as string),
-                verdicts: (pts ?? []).map((p) => verdictOf.get(p.id as string) ?? null) };
+                verdicts: (pts ?? []).map((p) => verdictOf.get(p.id as string) ?? null),
+                coachingVerdicts: coachingLabels ? savedFocusCoachingVerdicts(
+                    (pts ?? []).map(p => ({ id: p.id as string, label: p.label as string, sort_order: p.sort_order as number })),
+                    (ev ?? []).map(r => ({ brief_point_id: r.brief_point_id as string, verdict: r.verdict as string, coverage: r.coverage as string | null })),
+                    coachingLabels) : null };
         } catch { return 'error'; }
     };
     let claimed = false;
@@ -1150,8 +1155,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             coaching.openPoints = { labels: points, statuses: firstTakeRail };
             const coachedTake = persistedId;
             coaching.savedVerdicts = async () => {
-                const saved = await readFocusSet(coachedTake);
-                return saved && saved !== 'error' ? saved.verdicts : null;
+                const saved = await readFocusSet(coachedTake, points);
+                return saved && saved !== 'error' ? saved.coachingVerdicts : null;
             };
             savedCoaching = await focusCoachingRows(page, receipt, admin as never, persistedId, owner.uid, coaching);
         });
