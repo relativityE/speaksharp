@@ -1456,10 +1456,10 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             };
             const audioCalls = () => mocks.transcribe.mock.calls.map((c) => ({ audio: c[0] as Float32Array, final: (c[1] as { final?: boolean } | undefined)?.final === true }));
 
-            it('cuts a voiced piece at the gap between words and decodes the rest first in the next piece, nothing lost or repeated', async () => {
+            it.each([0.25, 1.2])('cuts a voiced piece at the gap between words %s s before its end and decodes the rest first in the next piece, nothing lost or repeated', async (beforeEnd) => {
                 await begin(0);
                 scripted([], () => 0);
-                const a = gapped(); const b = batch();
+                const a = gapped(beforeEnd); const b = batch();
                 frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 frame?.(b); await vi.advanceTimersByTimeAsync(1000);
                 const live = audioCalls().filter((c) => !c.final);

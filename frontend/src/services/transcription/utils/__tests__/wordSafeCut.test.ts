@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PRIV_CLOUD_AUDIO, PRIV_STT_DERIVED } from '../../sttConstants';
+import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED } from '../../sttConstants';
 import { WORD_SAFE_SEARCH_SECONDS, wordSafeCutIndex } from '../wordSafeCut';
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
@@ -23,12 +23,20 @@ describe('J3.b word-safe live cut', () => {
     expect(audio[cut!]).toBe(0);
   });
 
-  it('cuts at the latest pause when there are two, so the fewest words wait', () => {
-    const audio = piece({ start: 2.22, end: 2.32 });
-    audio.fill(0, at(2.38), at(2.44));
+  it('cuts at the longest pause, not the latest one: a long word can hold a short quiet stretch, sentences sit a longer one apart', () => {
+    const audio = piece({ start: 1.4, end: 1.55 });
+    audio.fill(0, at(2.3), at(2.36));
     const cut = wordSafeCutIndex(audio, MIN_KEEP)!;
-    expect(cut).toBeGreaterThanOrEqual(at(2.38));
-    expect(cut).toBeLessThan(at(2.44));
+    expect(cut).toBeGreaterThanOrEqual(at(1.4));
+    expect(cut).toBeLessThan(at(1.55));
+  });
+
+  it('cuts at the later of two equally long pauses, so the fewest words wait', () => {
+    const audio = piece({ start: 1.4, end: 1.5 });
+    audio.fill(0, at(2.2), at(2.3));
+    const cut = wordSafeCutIndex(audio, MIN_KEEP)!;
+    expect(cut).toBeGreaterThanOrEqual(at(2.2));
+    expect(cut).toBeLessThan(at(2.3));
   });
 
   it('decodes the piece whole when it has no clear dip (continuous speech is never held back)', () => {
@@ -43,12 +51,27 @@ describe('J3.b word-safe live cut', () => {
     expect(wordSafeCutIndex(piece({ start: 2.2, end: 2.5 }), MIN_KEEP)).toBeNull();
   });
 
-  it('only looks in the last 0.3 s, so at most 0.3 s of audio waits for the next decode', () => {
-    // A gap 0.5 s before the end is too early: the piece is decoded whole.
-    expect(wordSafeCutIndex(piece({ start: 1.92, end: 2.0 }), MIN_KEEP)).toBeNull();
-    const audio = piece({ start: 2.21, end: 2.29 });
+  it('only looks in its search window, so at most that much audio waits for the next decode', () => {
+    const seconds = 4.5;
+    const oldest = seconds - WORD_SAFE_SEARCH_SECONDS;
+    // A pause just before the window is too early: the piece is decoded whole.
+    expect(wordSafeCutIndex(piece({ start: oldest - 0.2, end: oldest - 0.1 }, seconds), MIN_KEEP)).toBeNull();
+    const audio = piece({ start: oldest + 0.05, end: oldest + 0.15 }, seconds);
     const cut = wordSafeCutIndex(audio, MIN_KEEP)!;
+    expect(cut).toBeGreaterThanOrEqual(at(oldest));
     expect(audio.length - cut).toBeLessThanOrEqual(at(WORD_SAFE_SEARCH_SECONDS));
+  });
+
+  it('holds back no more than the room left under the live decode cap, so a slow device never drops what was held back', () => {
+    // 6.5 s gathered leaves 1.5 s: the long pause 2.5 s before the end is passed over for the shorter one inside that room.
+    const audio = piece({ start: 3.9, end: 4.1 }, 6.5);
+    audio.fill(0, at(5.6), at(5.7));
+    const cut = wordSafeCutIndex(audio, MIN_KEEP)!;
+    expect(cut).toBeGreaterThanOrEqual(at(5.6));
+    expect((audio.length - cut) / SR + 6.5).toBeLessThanOrEqual(PRIV_STT.LIVE_DECODE_CATCHUP_MAX_SECONDS);
+    // At the cap there is no room left; only the last 0.3 s is searched, as it always was.
+    expect(wordSafeCutIndex(piece({ start: 7.3, end: 7.5 }, 8), MIN_KEEP)).toBeNull();
+    expect(wordSafeCutIndex(piece({ start: 7.75, end: 7.85 }, 8), MIN_KEEP)).not.toBeNull();
   });
 
   it('never cuts below the least audio a decode must hold', () => {
