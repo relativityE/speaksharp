@@ -107,4 +107,54 @@ describe('#1565 paired model evaluator', () => {
     expect(report.verdict).toBe('HOLD');
     expect(report.reasons).toContain('missing_or_invalid_predeclared_policy');
   });
+
+  describe('a muted clip has no speech, so writing nothing is the right answer', () => {
+    const speech = clips.map((clip) => ({ ...clip, slices: ['all'] }));
+    const muted: CorpusClip = { id: 'muted', clusterId: 'speaker-1', sha256: '4'.repeat(64), reference: 'one two three four', slices: ['mute'], control: { kind: 'mute' } };
+    const corpus = [...speech, muted];
+    const run = (onMuted: string | null, error?: string): ModelArm => ({
+      manifest: identity, observed: identity,
+      results: corpus.flatMap((clip) => [0, 1].map((trial) => ({
+        clipId: clip.id, trial, inputSha256: clip.sha256, finalLatencyMs: 50,
+        transcript: clip.id === 'muted' ? onMuted : clip.reference, ...(clip.id === 'muted' && error ? { error } : {}),
+      }))),
+    });
+
+    it('passes a model that writes nothing, and keeps the clip out of the word error rate', () => {
+      const report = compareModelArms(corpus, run(''), run('  '), policy);
+      expect(report).toMatchObject({ verdict: 'PASS', reasons: [], silence: { baseline: { results: 2, withText: 0 }, candidate: { results: 2, withText: 0 } } });
+      expect(report.candidate).toEqual(compareModelArms(speech, arm((id) => clips.find((c) => c.id === id)!.reference), arm((id) => clips.find((c) => c.id === id)!.reference), policy).candidate);
+      expect(Object.keys(report.slices)).toEqual(['all']);
+    });
+
+    it('fails a candidate that invents words, even the words the clip had before it was muted', () => {
+      for (const invented of ['thank you', muted.reference]) {
+        const report = compareModelArms(corpus, run(''), run(invented), policy);
+        expect(report.verdict).toBe('FAIL');
+        expect(report.reasons).toEqual(['candidate_text_on_silence:muted:0', 'candidate_text_on_silence:muted:1']);
+      }
+    });
+
+    it("records invented words from today's model without failing the candidate for them", () => {
+      const report = compareModelArms(corpus, run('thank you'), run(''), policy);
+      expect(report).toMatchObject({ verdict: 'PASS', silence: { baseline: { withText: 2 }, candidate: { withText: 0 } } });
+    });
+
+    it('CONTROL: no answer at all, or an error, is not a clean silence', () => {
+      expect(compareModelArms(corpus, run(''), run(null), policy).reasons).toContain('candidate_no_answer_on_silence:muted:0');
+      expect(compareModelArms(corpus, run(''), run('', 'crashed'), policy)).toMatchObject({ verdict: 'FAIL' });
+    });
+
+    it('CONTROL: an empty answer to real speech, or a clip shortened to a prefix, still fails', () => {
+      const blank = run(''); blank.results[0].transcript = '';
+      expect(compareModelArms(corpus, run(''), blank, policy).reasons).toContain('candidate_unscoreable:incomplete_corpus');
+      const shortened = corpus.map((clip) => clip.id === 'muted' ? { ...clip, control: { kind: 'prefix-250ms' } } : clip);
+      expect(compareModelArms(shortened, run(''), run(''), policy).reasons).toContain('candidate_unscoreable:incomplete_corpus');
+    });
+
+    it('CONTROL: a corpus of only muted clips proves nothing about speech', () => {
+      const only = (text: string): ModelArm => ({ ...run(text), results: run(text).results.filter((r) => r.clipId === 'muted') });
+      expect(compareModelArms([muted], only(''), only(''), policy)).toMatchObject({ verdict: 'FAIL', reasons: expect.arrayContaining(['no_speech_clips']) });
+    });
+  });
 });

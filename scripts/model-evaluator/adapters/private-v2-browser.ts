@@ -6,6 +6,7 @@ import { join, relative } from 'node:path';
 import type { AdapterContext, ModelAdapter } from '../adapter';
 import type { ModelIdentity } from '../../../tests/evidence/modelEvaluator';
 import { AssetTransferRecorder } from '../asset-transfer';
+import { closeBrowser, launchOwned } from '../browser-close';
 
 const require = createRequire(import.meta.url);
 
@@ -31,7 +32,8 @@ async function assetDigest(root: string): Promise<string> {
 
 /** Real shipping v2 worker through the existing PCM drop-in, without microphone timing. */
 export function createAdapter(context: AdapterContext): ModelAdapter {
-  let browser: Browser | null = null;
+  let launching: Promise<Browser> | null = null;
+  let closed = false;
   let page: Page | null = null;
   let pending: { transcript: string; inputSha256: string } | null = null;
   const transfer = new AssetTransferRecorder();
@@ -40,7 +42,9 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
       const source = join(context.repositoryRoot, 'frontend/public/models/whisper-base.en');
       const digest = await assetDigest(source);
       const installed = require('@xenova/transformers/package.json') as { version: string };
-      browser = await chromium.launch({ headless: context.headless });
+      if (closed) throw new Error('adapter_closed');
+      launching = launchOwned(chromium, { headless: context.headless });
+      const browser = await launching;
       page = await browser.newPage();
       page.setDefaultTimeout(180_000);
       await transfer.attach(page);
@@ -85,8 +89,9 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
     },
     assetTransfer: () => transfer.snapshot(),
     async dispose() {
-      await browser?.close();
-      browser = null; page = null; pending = null;
+      closed = true;
+      await closeBrowser(launching, null);
+      page = null; pending = null;
     },
   };
 }

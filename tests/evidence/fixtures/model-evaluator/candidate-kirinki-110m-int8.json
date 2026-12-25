@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "identity": {
+    "engine": "nemo-tdt-onnx",
+    "modelId": "FeanorLabs/Kirinki-110M",
+    "revision": "1235d822bffaca1bba101d70e9e6ca458c9191cf",
+    "assetDigest": "4a5b7ef5da52867ffda75a5149fd4cde4138a66518a395b9946ea054ba6221a3",
+    "runtime": "onnxruntime-node@1.30.0",
+    "backend": "node-cpu"
+  },
+  "adapterModule": "./scripts/model-evaluator/adapters/nemo-tdt-onnx.ts",
+  "adapterOptions": {
+    "assetDirectory": ".cache/model-evaluator/kirinki-110m-int8",
+    "files": [
+      {
+        "role": "encoder",
+        "path": "encoder.int8.onnx",
+        "url": "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/1235d822bffaca1bba101d70e9e6ca458c9191cf/onnx/encoder.int8.onnx",
+        "bytes": 171686198,
+        "sha256": "7d5d22f4701e9fe4d583f43d76e3c264f3b0d2df521e55c23d1b62cc30bfc749"
+      },
+      {
+        "role": "decoder",
+        "path": "decoder.onnx",
+        "url": "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/1235d822bffaca1bba101d70e9e6ca458c9191cf/onnx/decoder.onnx",
+        "bytes": 15752956,
+        "sha256": "dbae2589277970ed042b78ba9bf7f53d7f6f9564093822d720e2d075d8c2068a"
+      },
+      {
+        "role": "joint",
+        "path": "joint_decision.onnx",
+        "url": "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/1235d822bffaca1bba101d70e9e6ca458c9191cf/onnx/joint_decision.onnx",
+        "bytes": 5598716,
+        "sha256": "9d3506b033dd8b77f6ebc9f036da730952f9660130607a3cc5b5fd13deaae8bc"
+      },
+      {
+        "role": "vocabulary",
+        "path": "parakeet_vocab.json",
+        "url": "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/1235d822bffaca1bba101d70e9e6ca458c9191cf/onnx/parakeet_vocab.json",
+        "bytes": 11054,
+        "sha256": "e98fcf64e05e1e2d67941a35e8034034b672773f33a28e6d1414a304ced5ecad"
+      }
+    ],
+    "blankId": 1024,
+    "windowSeconds": 15,
+    "overlapSeconds": 2,
+    "decoder": {
+      "targets": "targets",
+      "hidden": "h_in",
+      "cell": "c_in",
+      "output": "decoder",
+      "hiddenOut": "h_out",
+      "cellOut": "c_out"
+    },
+    "joint": {
+      "kind": "decision",
+      "encoder": "encoder_step",
+      "decoder": "decoder_step",
+      "token": "token_id",
+      "duration": "duration"
+    }
+  }
+}

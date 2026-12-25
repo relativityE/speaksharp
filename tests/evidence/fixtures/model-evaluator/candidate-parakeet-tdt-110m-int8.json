@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "identity": {
+    "engine": "nemo-tdt-onnx",
+    "modelId": "akm9191/sherpa-onnx-parakeet-tdt-110m-int8",
+    "revision": "c15c8bf5d4d9b189fb45b423b285a2dffae39064",
+    "assetDigest": "0c7ba92dd2fa870feb1f51c5cc186893820d85730815a12e9c46d6f7bce5b0fa",
+    "runtime": "onnxruntime-node@1.30.0",
+    "backend": "node-cpu"
+  },
+  "adapterModule": "./scripts/model-evaluator/adapters/nemo-tdt-onnx.ts",
+  "adapterOptions": {
+    "assetDirectory": ".cache/model-evaluator/parakeet-tdt-110m-int8",
+    "files": [
+      {
+        "role": "encoder",
+        "path": "encoder.int8.onnx",
+        "url": "https://huggingface.co/akm9191/sherpa-onnx-parakeet-tdt-110m-int8/resolve/c15c8bf5d4d9b189fb45b423b285a2dffae39064/encoder.int8.onnx",
+        "bytes": 131113202,
+        "sha256": "0f35509ddeb9b39002fb077d979a9fe74f06eb0bc4dd5c34f512f82e5111d657"
+      },
+      {
+        "role": "decoder",
+        "path": "decoder.int8.onnx",
+        "url": "https://huggingface.co/akm9191/sherpa-onnx-parakeet-tdt-110m-int8/resolve/c15c8bf5d4d9b189fb45b423b285a2dffae39064/decoder.int8.onnx",
+        "bytes": 3955863,
+        "sha256": "f7c331c5504c2e593c76ed22b728e3f554af6c4a383dde862e719ced08b1da19"
+      },
+      {
+        "role": "joint",
+        "path": "joiner.int8.onnx",
+        "url": "https://huggingface.co/akm9191/sherpa-onnx-parakeet-tdt-110m-int8/resolve/c15c8bf5d4d9b189fb45b423b285a2dffae39064/joiner.int8.onnx",
+        "bytes": 1411403,
+        "sha256": "bf7dff69e9f2cdbe9943d70da358f38b361c115ba0105bae7e908e0d6ec782f6"
+      },
+      {
+        "role": "vocabulary",
+        "path": "tokens.txt",
+        "url": "https://huggingface.co/akm9191/sherpa-onnx-parakeet-tdt-110m-int8/resolve/c15c8bf5d4d9b189fb45b423b285a2dffae39064/tokens.txt",
+        "bytes": 9953,
+        "sha256": "450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10"
+      }
+    ],
+    "blankId": 1024,
+    "windowSeconds": 15,
+    "overlapSeconds": 2,
+    "decoder": {
+      "targets": "targets",
+      "targetLength": "target_length",
+      "hidden": "states.1",
+      "cell": "onnx::LSTM_3",
+      "output": "outputs",
+      "hiddenOut": "states",
+      "cellOut": "74"
+    },
+    "joint": {
+      "kind": "logits",
+      "encoder": "encoder_outputs",
+      "decoder": "decoder_outputs",
+      "output": "outputs",
+      "durations": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  }
+}

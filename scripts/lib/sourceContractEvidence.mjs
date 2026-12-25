@@ -143,6 +143,8 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/evidence/fixtures/model-evaluator/baseline-shared-v2.json',
   'tests/evidence/fixtures/model-evaluator/candidate-parakeet-tdt-v3.json',
   'tests/evidence/fixtures/model-evaluator/candidate-granite-turboctc.json',
+  'tests/evidence/fixtures/model-evaluator/candidate-kirinki-110m-int8.json',
+  'tests/evidence/fixtures/model-evaluator/candidate-parakeet-tdt-110m-int8.json',
   'tests/evidence/fixtures/model-evaluator/device-local-registered.json',
   'tests/evidence/fixtures/model-evaluator/corpus-synthetic-degraded.json',
   'tests/evidence/fixtures/model-evaluator/corpus-fixture-001-paired.json',
@@ -178,6 +180,11 @@ const arm=(candidateId,engine,modelId,assetDigest,runtime,backend)=>Object.freez
   [['version'],1],[['adapterModule'],MODEL_ADAPTER],[['adapterOptions','candidateId'],candidateId],
   [['adapterOptions','consentToDownload'],false],[['identity','engine'],engine],[['identity','modelId'],modelId],
   [['identity','assetDigest'],assetDigest],[['identity','runtime'],runtime],[['identity','backend'],backend]]});
+// A model the evaluator runs under Node: its files are fetched on request, so the manifest's own inventory digest is the pin.
+const nodeArm=(modelId,revision,assetDigest,assetDirectory)=>Object.freeze({kind:'json',pins:[
+  [['version'],1],[['adapterModule'],'./scripts/model-evaluator/adapters/nemo-tdt-onnx.ts'],[['identity','engine'],'nemo-tdt-onnx'],
+  [['identity','modelId'],modelId],[['identity','revision'],revision],[['identity','assetDigest'],assetDigest],
+  [['identity','runtime'],'onnxruntime-node@1.30.0'],[['identity','backend'],'node-cpu'],[['adapterOptions','assetDirectory'],assetDirectory]]});
 const WAV={'fixture-001':'500dc7ab81937cab98f6b3ef4da9b29ee1093b583e1a677840ea8458b92ef247'};
 // Pinned evaluator inputs: every pin must hold exactly, and a corpus consumes each referenced WAV by digest (as the evaluator does).
 const DATA_CONTRACTS=Object.freeze({
@@ -189,6 +196,10 @@ const DATA_CONTRACTS=Object.freeze({
     'a4646f1dac9191a8b65634526bda1c6619e148d1e1b58e2c60b1522fba7536fe','parakeet.js@1.4.4','wasm'),
   'tests/evidence/fixtures/model-evaluator/candidate-granite-turboctc.json':arm('granite:turboctc-q4f16','granite-ctc',
     'ibm-granite/granite-speech-5.0-470m-turboctc','3d20c877a2764c504ed79c38598579f47cdb1f57b004af4b76ee0b4af3944d62','onnxruntime-web@1.26.0','webgpu'),
+  'tests/evidence/fixtures/model-evaluator/candidate-kirinki-110m-int8.json':nodeArm('FeanorLabs/Kirinki-110M','1235d822bffaca1bba101d70e9e6ca458c9191cf',
+    '4a5b7ef5da52867ffda75a5149fd4cde4138a66518a395b9946ea054ba6221a3','.cache/model-evaluator/kirinki-110m-int8'),
+  'tests/evidence/fixtures/model-evaluator/candidate-parakeet-tdt-110m-int8.json':nodeArm('akm9191/sherpa-onnx-parakeet-tdt-110m-int8','c15c8bf5d4d9b189fb45b423b285a2dffae39064',
+    '0c7ba92dd2fa870feb1f51c5cc186893820d85730815a12e9c46d6f7bce5b0fa','.cache/model-evaluator/parakeet-tdt-110m-int8'),
   'tests/evidence/fixtures/model-evaluator/device-local-registered.json':Object.freeze({kind:'json',pins:[[['version'],1],
     [['baseUrl'],'http://127.0.0.1:5173'],[['backend'],'registered'],[['headless'],false],[['expectedGpuVendor'],'apple']]}),
   'tests/evidence/fixtures/model-evaluator/corpus-synthetic-degraded.json':Object.freeze({kind:'json',corpus:true,pins:[[['version'],1],[['trials'],2],

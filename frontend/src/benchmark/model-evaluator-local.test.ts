@@ -9,7 +9,7 @@ type FacadeDouble = {
   grantModelConsent: () => void;
   init: () => Promise<InitResult>;
   terminate: () => Promise<void>;
-  transcribe: (audio: Float32Array, options: { final: boolean }) => Promise<DecodeResult>;
+  transcribe: (audio: Float32Array, options: { final: boolean; spokenFillers?: boolean }) => Promise<DecodeResult>;
   getMetadata: () => { candidateId: CandidateId };
   getExecutionEvidence: () => { runtime: unknown; workerAcquisition: null };
 };
@@ -115,7 +115,7 @@ describe('model evaluator operation ownership', () => {
     expect(await harness.initialize(FIRST, 'wasm')).toMatchObject({ candidateId: FIRST, decodedCount: 0 });
     expect(first.engine.grantModelConsent).not.toHaveBeenCalled();
     expect(await harness.decodePcmBase64(PCM)).toEqual({ transcript: FIRST, inputSha256: '0'.repeat(64) });
-    expect(first.engine.transcribe).toHaveBeenCalledWith(new Float32Array([0.25]), { final: true });
+    expect(first.engine.transcribe).toHaveBeenCalledWith(new Float32Array([0.25]), { final: true, spokenFillers: true });
     expect(harness.state).toMatchObject({ candidateId: FIRST, decodedCount: 1, lastTranscript: FIRST });
     await harness.dispose();
     expect(first.engine.terminate).toHaveBeenCalledTimes(1);
