@@ -74,9 +74,9 @@ export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scop
 export interface VerifiedLibraryLoader {
     fetch: typeof fetch;
     cache: { match(key: string): Promise<Response | undefined>; put(key: string, response: Response): Promise<void> };
+    /** The first file refused, or null. The library reports any failed model as an unsupported one, so the reason is kept here. */
+    refusal(): unknown;
 }
-/** The library treats a thrown read as "no such file" and carries on without an optional one. A body that fails cannot be skipped. */
-const failedBody = (error: unknown) => new Response(new ReadableStream({ start: controller => controller.error(error) }), { headers: { 'content-length': '0' } });
 /**
  * CR-1: the library reuses whatever is stored under a file's URL, so one wrong response would fail every later load.
  * Every stored or downloaded body is checked against its pin, and the bytes that were checked are the bytes handed over.
@@ -89,7 +89,14 @@ export function createVerifiedLibraryLoader(pins: readonly AssetResponsePin[], s
     const inventory = new Map(pins.map(pin=>[pin.url,pin]));
     const pinFor = (key: string) => inventory.get(new URL(key,globalThis.location?.href).href);
     const download = createVerifiedAssetFetch(pins,scopes,upstream,null,onBytes);
+    let refused: unknown = null;
+    // The library treats a thrown read as "no such file" and carries on without an optional one. A body that fails cannot be skipped.
+    const failedBody = (error: unknown) => {
+        refused??=error;
+        return new Response(new ReadableStream({ start: controller => controller.error(error) }), { headers: { 'content-length': '0' } });
+    };
     return {
+        refusal: () => refused,
         fetch: async (input, init) => {
             try { return await download(input,init); }
             catch (error) { if(pinFor(input instanceof Request?input.url:input.toString()))return failedBody(error); throw error; }
@@ -132,7 +139,7 @@ export const installVerifiedAssetFetch = (pins: readonly AssetResponsePin[], sco
 /** The same loader for the page itself, where the browser has no worker. */
 export function installVerifiedLibraryLoader(pins: readonly AssetResponsePin[], scopes: readonly string[],
     onBytes?: (url: string, loaded: number) => void) {
-    let cache!: VerifiedLibraryLoader['cache'];
-    const release=installFetch(upstream=>{const loader=createVerifiedLibraryLoader(pins,scopes,upstream,onBytes);cache=loader.cache;return loader.fetch;});
-    return { cache, release };
+    let loader!: VerifiedLibraryLoader;
+    const release=installFetch(upstream=>(loader=createVerifiedLibraryLoader(pins,scopes,upstream,onBytes)).fetch);
+    return { cache: loader.cache, refusal: loader.refusal, release };
 }

@@ -439,7 +439,8 @@ export class TransformersJSEngine extends STTEngine {
                         progress_callback
                     }
                 );
-            } catch (localError) {
+            } catch (error) {
+                const localError = libraryLoader?.refusal() ?? error;
                 // STRICT NO-HF: do NOT fall back to Hugging Face. Keep allowRemoteModels=false and fail
                 // loudly with a clear, actionable local-model-unavailable error, so the no-HF/self-host
                 // guarantee holds even when the worker path is unavailable (this main-thread fallback).

@@ -281,7 +281,8 @@ async function init(
     } catch (loadError) {
         // Fail-fast with a NAMED, attributable error so the harness/mic isn't left hanging.
         // The worker's onmessage handler catches this and posts a single type:'error'.
-        const detail = loadError instanceof Error ? loadError.message : String(loadError);
+        const cause = libraryLoader?.refusal() ?? loadError;
+        const detail = cause instanceof Error ? cause.message : String(cause);
         throw new Error(`MODEL_LOAD_FAILED [${loadedModelKey} local /models/${localModelId}]: ${detail}`);
     } finally {
         if (loaderFetch && self.fetch === loaderFetch) self.fetch = previousFetch;

@@ -120,7 +120,7 @@ describe('TransformersJSEngine (Unit)', () => {
                 const env = mockEnv as typeof mockEnv & { useCustomCache?: boolean; customCache?: { match(key: string): Promise<Response | undefined> } };
                 expect([env.useBrowserCache, env.useCustomCache]).toEqual([false, true]);
                 const body = await env.customCache!.match(path) ?? await globalThis.fetch(path);
-                await body.body!.getReader().read();
+                await body.body!.getReader().read().catch(() => { throw new Error('Unsupported model type: whisper'); });
                 return async () => ({ text: '' });
             });
             const onReady = vi.fn();

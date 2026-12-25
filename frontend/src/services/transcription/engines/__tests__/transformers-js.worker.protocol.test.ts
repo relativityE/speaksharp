@@ -433,7 +433,9 @@ describe('transformers-js.worker protocol contract', () => {
             const used = vi.fn();
             const env: { useBrowserCache: boolean; useCustomCache?: boolean; customCache?: typeof cache } = { useBrowserCache: true };
             vi.doMock('@xenova/transformers', () => ({ env, pipeline: async () => {
-                used(await read(REQUIRED, true), await read(OPTIONAL, false));
+                // As the real library does (seen in Chrome): it tries each model class, and reports the last one's reason, not the file's.
+                const files = await Promise.all([read(REQUIRED, true), read(OPTIONAL, false)]).catch(() => { throw new Error('Unsupported model type: whisper'); });
+                used(...files);
                 return vi.fn();
             } }));
             await loadWorkerModule();
