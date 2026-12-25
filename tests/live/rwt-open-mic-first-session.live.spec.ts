@@ -126,6 +126,7 @@ import {
     backFromProgressRows,
     firstTakeSavedExactlyOnce,
     coachingWordsAbsent,
+    readCoachingPhrase,
     openMicCoachingRenderedRow,
     JOURNEY_STOPPED_ROW,
     RwtJourneyStopped,
@@ -197,11 +198,6 @@ const JOURNEY = 'open_mic';
 const COACHING_WORD_TARGET = 10;
 /** #1258 (Codex r4188372867): ABOUT 8-10 words — a shorter phrase is not within the target. */
 const COACHING_WORD_TARGET_MIN = 8;
-/**
- * The strength's heading. The next step is read by test id (`readShownNext`), not by heading: it is this take's saved action
- * under "What to improve", or the "no measured next step" sentence.
- */
-const WELL_HEADINGS = ['What went well'] as const;
 /** Same phrase, ignoring case, spacing and trailing punctuation. */
 const samePhrase = (a: string, b: string): boolean =>
     normalisePhraseText(a) !== '' && normalisePhraseText(a) === normalisePhraseText(b);
@@ -881,16 +877,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const state = await card.getAttribute('data-review-state', { timeout: LIVE_READ_TIMEOUT_MS }).catch(() => null);
                 const coachingMs = Date.now() - stoppedAt;
                 // The text is held in memory for the Node-side comparisons below and never written to the receipt.
-                const phrase = async (headings: readonly string[]): Promise<string> => {
-                    for (const heading of headings) {
-                        const title = page.getByRole('heading', { name: heading, exact: true });
-                        if ((await title.count()) === 0) continue;
-                        const block = card.locator('div', { has: title }).last();
-                        return (await block.locator('p').first().innerText({ timeout: LIVE_READ_TIMEOUT_MS }).catch(() => '')).trim();
-                    }
-                    return '';
-                };
-                shownWell = await phrase(WELL_HEADINGS);
+                shownWell = await readCoachingPhrase(card, 'review-what-went-well');
                 // PO 2026-12-23 (#40): ONE next step is shown: this take's own saved action, or the "no measured next step"
                 // sentence. Judged against the saved row below, never by its own markers.
                 shownNextState = await readShownNext(card);
@@ -943,7 +930,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                     const pressed = await card.getByTestId('ai-suggestions-retry').first().click({ timeout: LIVE_READ_TIMEOUT_MS }).then(() => true, () => false);
                     const ready = pressed && await expect.poll(async () => card.getAttribute('data-review-state', { timeout: LIVE_READ_TIMEOUT_MS }).catch(() => null), { timeout: 180_000 })
                         .toBe('ready').then(() => true, () => false);
-                    const retryWell = ready ? await phrase(WELL_HEADINGS) : '';
+                    const retryWell = ready ? await readCoachingPhrase(card, 'review-what-went-well') : '';
                     const retryNextState = ready ? await readShownNext(card) : ({ kind: 'none' } as ShownNext);
                     const { data: retrySaved, error: retrySavedErr } = await admin!.from('sessions').select('ai_suggestions,next_action_signal')
                         .eq('id', persistedId).eq('user_id', capturedUid).single();
