@@ -46,6 +46,25 @@ const J1E_RECOVERY_TARGET = Object.freeze({
 });
 const J1E_RECOVERY_SPEC = 'tests/live/nightly-j1e-recovery.live.spec.ts';
 
+// Run 51804393186 (full run on 21ee29d3): the J1 coaching job (J1.a, then J1.b on the same account) ended with its run-owned
+// cleanup unverified. The account's last take was still active, anchored to its lease, with an admitted save obligation, so the
+// ordinary guarded delete was refused. This target is removed only through the single-target leg route, which closes that one
+// take as a synthetic discard (never a save) inside the existing recovery cleanup and then deletes as usual. One account
+// carries both legs, so one cleared recovery writes a record for each of them.
+const J1AB_RECOVERY_TARGET = Object.freeze({
+    slot: '2026-12-25T03:00:00Z', runId: '51804393186', attempt: 1, leg: 'J1.a',
+    sourceSha: '21ee29d367cdcf2afce61e55fd73b4e5fd14e13c',
+    servedSha: '21ee29d367cdcf2afce61e55fd73b4e5fd14e13c',
+    /** rwtJourney.ts newDisposableEmail: the coaching journey's account is `rwt-journey-open-mic-<ms>-<run>@<domain>`. */
+    accountLabel: 'open-mic', manual: true,
+    /** The one stopped take of the ended run is closed as a synthetic discard before the guarded delete. */
+    stoppedTake: 'synthetic-discard',
+    /** The stopped take's expiry as the audit read it (to the microsecond, UTC). Only that exact, unextended expiry is discarded. */
+    auditedExpiresAt: '2026-12-25T15:22:55.363970Z',
+    legs: Object.freeze(['J1.a', 'J1.b']),
+});
+const J1AB_RECOVERY_SPEC = 'tests/live/nightly-j1-recovery.live.spec.ts';
+
 /** The one state-ref key the target may be bound under: a manual target's own run key, a scheduled target's date key. */
 const targetKey = (target = NIGHTLY_LEG_RECOVERY_TARGET) =>
     occurrenceKey({ slot: target?.slot, runId: target?.runId, manual: target?.manual === true });
@@ -86,6 +105,17 @@ function buildRecoveryRecord({ claim, report, recovery, target = NIGHTLY_LEG_REC
         sourceSha: claim.sourceSha, servedSha: claim.servedSha, leg: target.leg, outcome: 'cleared',
         evidence: { found: 1, deleted: 1, remaining: 0 },
         recovery: { runId: recovery.runId, attempt: 1, sha: recovery.sha } };
+}
+
+/**
+ * The J1.a and J1.b records of the one J1 recovery: both or neither. The report is the route's own CLEARED report for J1.a;
+ * J1.b's record is the same proof for the same account under J1.b's leg.
+ */
+function buildJ1abRecoveryRecords({ claim, report, recovery } = {}) {
+    const t = J1AB_RECOVERY_TARGET;
+    if (report === null || typeof report !== 'object' || report.leg !== t.leg) return null;
+    const records = t.legs.map((leg) => buildRecoveryRecord({ claim, report: { ...report, leg }, recovery, target: { ...t, leg } }));
+    return records.every((r) => r !== null) ? records : null;
 }
 
 const GIT = `/repos/${REPO}/git`;
@@ -167,4 +197,4 @@ async function writeRecoveryRecord({ claim, record, api, target = NIGHTLY_LEG_RE
     }
 }
 
-module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, J1E_RECOVERY_TARGET, J1E_RECOVERY_SPEC, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord, clearsLeg, readJsonBlob };
+module.exports = { NIGHTLY_LEG_RECOVERY_TARGET, J1E_RECOVERY_TARGET, J1E_RECOVERY_SPEC, J1AB_RECOVERY_TARGET, J1AB_RECOVERY_SPEC, buildJ1abRecoveryRecords, targetKey, claimIsTarget, legAccountDigest, buildRecoveryRecord, writeRecoveryRecord, clearsLeg, readJsonBlob };

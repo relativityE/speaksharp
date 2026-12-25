@@ -28,6 +28,7 @@ import { expect } from '@playwright/test';
 import { isNotFoundError, pollForRecoveryUid } from './proofAuthority';
 import { currentRunBinding, sameRunBinding, type RunBinding } from './runBinding';
 import { isNightlyRecoveryBinding, nightlyAttemptIsTerminal } from '../../../tools/cloud-test/nightly/nightly-recovery-readback.cjs';
+import { J1AB_RECOVERY_TARGET, legAccountDigest } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import {
     canonicalRunKey, journalDenialSettledVerdict, SAVE_JOURNAL_SWEEP_DENIAL_CODE, type FreshJournalReadback, type JournalDenialScope,
     type JournalOwnerResidueRead, type ProvenJournalOwnerDeletion,
@@ -75,7 +76,7 @@ type AdminClient = {
 };
 
 /** A supabase-js filter chain: every `.eq()` narrows it; `.select()` returns the changed rows, and awaiting it runs the write. */
-type UpdateFilter = { eq: (column: string, value: unknown) => UpdateFilter; select: (columns: string) => PromiseLike<{ data: unknown; error: { message: string } | null }> };
+type UpdateFilter = { eq: (column: string, value: unknown) => UpdateFilter; is?: (column: string, value: null) => UpdateFilter; select: (columns: string) => PromiseLike<{ data: unknown; error: { message: string } | null }> };
 
 /**
  * COMPLETE `auth.users` FK INVENTORY (derived from the migration history, not assumed).
@@ -499,6 +500,96 @@ export async function settleRunOwnedTakes(admin: AdminClient, uid: string,
 }
 
 /**
+ * Run 51804393186 (J1.a/J1.b): the ended J1 coaching job left ONE take active, anchored to its lease, with an admitted save
+ * obligation, so the ordinary guarded delete refuses the account. This is NOT the ordinary stopped-writer settlement: it asserts
+ * no writer-stop or answered-save evidence. It is a distinct synthetic discard, authorized only through the reviewed single-target
+ * leg route for J1AB_RECOVERY_TARGET with its protected pin, after the recovery authority, the terminal original attempt, the age
+ * floor, the fresh identity re-read and the pin re-check have all passed.
+ *
+ * It re-reads, at mutation time, the exact shape the audit found, as far as the service role can read it: exactly 3 completed,
+ * 1 failed and 1 active take, the active one anchored to its lease and unfenced; no live recording lease; a save journal of
+ * exactly 5 rows (4 completed and the 1 admitted for the active take, by count); and a profile with no billing customer.
+ * Anything else closes nothing and holds. Then ONE guarded update closes exactly that row, only while it is still `active`:
+ * the database serializes it against a late save (a save that commits first wins and the update changes nothing; a save after
+ * it is refused with lease_revoked), proven on real Postgres in tests/db/run-owned-take-close-recovery-realpg.test.mjs. Only
+ * exactly one changed row, read back as `failed` with every other take unchanged, lets the guarded delete go on. The take is
+ * reported as a synthetic discard, never as a save.
+ */
+/** The one account the synthetic discard may touch: the pinned run's exact binding, address and protected pin. Pure. */
+export function syntheticDiscardTargetHolds(proof: { accountDigest: unknown }, uid: string, email: string, original: RunBinding): boolean {
+    const t = J1AB_RECOVERY_TARGET;
+    const binding: RunBinding = { repository: 'relativityE/speaksharp', workflow: 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main',
+        runId: t.runId, runAttempt: String(t.attempt), role: 'rwt-journey' };
+    const pin = typeof proof?.accountDigest === 'string' && /^[a-f0-9]{64}$/.test(proof.accountDigest) ? proof.accountDigest : null;
+    const exact = new RegExp(`^rwt-journey-${t.accountLabel}-\\d{13}-${t.runId}@`);
+    return pin !== null && sameRunBinding({ ct_run: original }, binding) && exact.test(email.toLowerCase()) && legAccountDigest(uid, t) === pin;
+}
+export const SYNTHETIC_DISCARD_SHAPE = Object.freeze({ completed: 3, failed: 1, active: 1, journalRows: 5 });
+export const SYNTHETIC_DISCARD_LINE = 'RUN_TAKE_SYNTHETIC_DISCARD discarded=1 saved=0';
+type DiscardTake = { id: string; status: string; lease_id: string | null; recording_fenced_at: string | null; expires_at: string | null };
+const isDiscardTake = (r: unknown): r is DiscardTake => {
+    const o = r as Record<string, unknown> | null;
+    return !!o && typeof o.id === 'string' && typeof o.status === 'string'
+        && (o.lease_id === null || typeof o.lease_id === 'string') && (o.recording_fenced_at === null || typeof o.recording_fenced_at === 'string')
+        && (o.expires_at === null || typeof o.expires_at === 'string');
+};
+/**
+ * A timestamptz as the database returned it, to the microsecond, in one canonical UTC form; null for anything else (another offset,
+ * more than six fractional digits, no seconds). Never through Date, which drops the microseconds.
+ */
+export function canonicalUtcMicros(v: unknown): string | null {
+    if (typeof v !== 'string') return null;
+    const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|\+00(?::?00)?)$/.exec(v);
+    return m ? `${m[1]}T${m[2]}.${(m[3] ?? '').padEnd(6, '0')}Z` : null;
+}
+export async function syntheticDiscardStoppedTake(admin: AdminClient, uid: string): Promise<TakeSettlement> {
+    const hold = (): never => { throw new Error('cleanup_recovery_eligibility_unproven (HOLD)'); };
+    const readShape = async (): Promise<DiscardTake[]> => {
+        const { data, error } = await admin.from('sessions').select('id,status,lease_id,recording_fenced_at,expires_at').eq('user_id', uid);
+        if (error || !Array.isArray(data) || !data.every(isDiscardTake)) hold();
+        return data as DiscardTake[];
+    };
+    const count = (rows: DiscardTake[], status: string) => rows.filter((r) => r.status === status).length;
+    const rows = await readShape();
+    const open = rows.filter((r) => r.status === 'active');
+    if (rows.length !== 5 || count(rows, 'completed') !== SYNTHETIC_DISCARD_SHAPE.completed || count(rows, 'failed') !== SYNTHETIC_DISCARD_SHAPE.failed
+        || open.length !== SYNTHETIC_DISCARD_SHAPE.active) hold();
+    const [take] = open;
+    if (typeof take.lease_id !== 'string' || take.lease_id === '' || take.recording_fenced_at !== null) hold();
+    // The product's own expiry rule, pinned: the take's expiry must be exactly the audited one, to the microsecond. Any heartbeat
+    // since the audit moved it (heartbeat_session sets now() + 5 minutes) and no clock can make a moved expiry match again.
+    if (canonicalUtcMicros(take.expires_at) !== J1AB_RECOVERY_TARGET.auditedExpiresAt) hold();
+    const readExpiry = take.expires_at as string;
+    const { data: leases, error: leaseErr } = await admin.from('active_recording_lease').select('lease_id').eq('user_id', uid);
+    if (leaseErr || !Array.isArray(leases) || leases.length !== 0) hold();
+    const rpc = admin.rpc;
+    if (typeof rpc !== 'function') return hold();
+    const { data: journalRows, error: journalErr } = await rpc.call(admin, SAVE_JOURNAL_COUNT_FN, { p_user_id: uid });
+    if (journalErr || journalRows !== SYNTHETIC_DISCARD_SHAPE.journalRows) hold();
+    const { data: profiles, error: profileErr } = await admin.from('user_profiles').select('id,stripe_customer_id').eq('id', uid);
+    if (profileErr || !Array.isArray(profiles) || profiles.length !== 1) hold();
+    const profile = (profiles as Array<Record<string, unknown>>)[0];
+    if (profile.id !== uid || profile.stripe_customer_id !== null) hold();
+
+    const sessions = admin.from('sessions');
+    if (typeof sessions.update !== 'function') return hold();
+    const filtered = sessions.update({ status: 'failed' }).eq('id', take.id).eq('user_id', uid).eq('lease_id', take.lease_id).eq('status', 'active')
+        .eq('expires_at', readExpiry);
+    if (typeof filtered.is !== 'function') return hold();
+    // The same row as the read, enforced by the database in the one update: same owner, session and lease, still active, still
+    // unfenced and still the exact audited expiry (the string the database returned, never re-serialised). A save, a fence or a
+    // heartbeat between the read and here leaves the row unmatched, and nothing changes.
+    const { data: changed, error: upErr } = await filtered.is('recording_fenced_at', null).select('id');
+    if (upErr || !Array.isArray(changed) || changed.length !== 1) hold();
+    const after = await readShape();
+    const others = (list: DiscardTake[]) => list.filter((r) => r.id !== take.id).map((r) => `${r.id}:${r.status}`).sort().join();
+    if (after.length !== 5 || after.find((r) => r.id === take.id)?.status !== 'failed' || others(after) !== others(rows)) hold();
+    // Counts only: the one take was discarded unsaved; nothing was saved for it.
+    console.log(SYNTHETIC_DISCARD_LINE);
+    return { closed: 1, unsettleable: 0, leaseOnly: 0, notStopped: 0 };
+}
+
+/**
  * The run that owns a run-bound resource has STOPPED: both its exact owning attempt and its latest attempt read back from GitHub as
  * the same completed attempt (id, attempt number, repository, supported workflow, `completed` with a conclusion). Age is not proof
  * that writers stopped, and a completed old attempt must never authorize touching a rerun's resources. Public repository read,
@@ -807,7 +898,12 @@ export async function cleanupRunOwnedAccount(params: {
     /** Email prefix this proof owns, e.g. 'retention-proof-'. Anything else is refused. */
     runOwnedPrefix: string;
     /** Only the separately SHA-acknowledged recovery path supplies the original, validated binding. */
-    recovery?: { originalBinding: RunBinding; dispatchSha: string; deleteAck: string; minAgeMs: number };
+    recovery?: { originalBinding: RunBinding; dispatchSha: string; deleteAck: string; minAgeMs: number;
+        /**
+         * Run 51804393186 (J1.a/J1.b), only from the reviewed single-target leg route with J1AB_RECOVERY_TARGET's protected pin:
+         * the one take its ended run left active is discarded (never saved) before the guarded delete. See syntheticDiscardStoppedTake.
+         */
+        syntheticDiscard?: { accountDigest: string } };
     /** RWT synthetic journeys only: the harness's proof that every page that could write for this account has closed. */
     stoppedTakes?: StoppedTakeProof;
 }): Promise<string> {
@@ -890,6 +986,10 @@ export async function cleanupRunOwnedAccount(params: {
             if (error || user?.email?.toLowerCase() !== createdEmail.toLowerCase()
                 || !sameRunBinding(user?.app_metadata, original) || !Number.isFinite(created)
                 || created > now || now - created < minAgeMs) throw new Error('account changed');
+            // The synthetic discard is for exactly one account of one run: J1AB_RECOVERY_TARGET's binding, its exact address and
+            // the protected pin of the audited id, re-checked here against the fresh id, never derived from it.
+            if (params.recovery.syntheticDiscard !== undefined && !syntheticDiscardTargetHolds(params.recovery.syntheticDiscard,
+                capturedUid, createdEmail, original)) throw new Error('not the pinned account');
         } catch {
             throw new Error('cleanup_recovery_eligibility_unproven (HOLD)');
         }
@@ -904,7 +1004,9 @@ export async function cleanupRunOwnedAccount(params: {
     // Only an account bound to THIS run (never an unbound local one, never the recovery path) may have a take closed. A
     // caller that closes nothing only reads, to name a refused deletion: its read failing never blocks the deletion.
     let takes: TakeSettlement | null = null;
-    if (params.stoppedTakes) {
+    if (params.recovery?.syntheticDiscard !== undefined) {
+        takes = await syntheticDiscardStoppedTake(admin, capturedUid);
+    } else if (params.stoppedTakes) {
         takes = await settleRunOwnedTakes(admin, capturedUid, { runBound: !params.recovery && ctRun !== undefined, stopped: params.stoppedTakes });
     } else {
         takes = await settleRunOwnedTakes(admin, capturedUid).catch(() => null);

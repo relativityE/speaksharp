@@ -26,7 +26,9 @@
  * The report is content-safe: the public run id, attempt and leg, counts and a status. Never an account id or address.
  */
 import { isNightlyRecoveryBinding } from '../../../tools/cloud-test/nightly/nightly-recovery-readback.cjs';
-import { NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, targetKey, type NightlyLegRecoveryTarget } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
+import { createHash } from 'node:crypto';
+import { DEC25_CLEANUP_BASE_BYTES, DEC25_CLEANUP_BASE_SHA256 } from '../../../tools/cloud-test/nightly/nightly-recovery-converge.cjs';
+import { J1AB_RECOVERY_TARGET, NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, targetKey, type NightlyLegRecoveryTarget } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import { isNotFoundError } from './proofAuthority';
 import { sameRunBinding, type RunBinding } from './runBinding';
 import { cleanupRunOwnedAccount, readSaveJournalInventory, runAttemptsTerminal } from './runOwnedCleanup';
@@ -110,7 +112,7 @@ export function selectNightlyLegTarget(users: readonly AuthUserLike[], p: {
 }
 
 export type LegRecoveryStatus = Exclude<LegSelection['status'], 'ONE'> | 'HOLD_CLAIM_MISMATCH' | 'HOLD_INCOMPLETE_LISTING'
-    | 'HOLD_RUN_RESIDUE' | 'HOLD_RESIDUE_UNREADABLE' | 'HOLD_NO_ACK' | 'HOLD_ACTIVE_RUN' | 'HOLD_WRITER_UNSETTLED' | 'HOLD_RECOVERY_ELIGIBILITY' | 'FAILED'
+    | 'HOLD_RUN_RESIDUE' | 'HOLD_RESIDUE_UNREADABLE' | 'HOLD_NO_ACK' | 'HOLD_ACTIVE_RUN' | 'HOLD_WRITER_UNSETTLED' | 'HOLD_RECOVERY_ELIGIBILITY' | 'HOLD_CLEANUP_RECORD_MISMATCH' | 'FAILED'
     | 'DELETED_READBACK_UNPROVEN' | 'CLEARED';
 
 /**
@@ -167,7 +169,7 @@ const isCompleteBinding = (v: unknown): boolean => isRow(v) && Object.keys(v).le
  * run only for claims of deleted accounts, so before the delete any claim on a live account is unattributable: unreadable too.
  * After the delete the target is no longer live, so a claim of its own would be listed under its run.
  */
-async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phase: 'before' | 'after'): Promise<RunResidue> {
+async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phase: 'before' | 'after', ownLiveClaim = false): Promise<RunResidue> {
     if (typeof admin.rpc !== 'function') return unreadable('fences_error');
     let fences: { data: unknown; error: unknown };
     try {
@@ -184,6 +186,10 @@ async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phas
     if (!journal.inventory.runs.every((run) => isCompleteBinding(run.binding))) return unreadable('journal_binding');
     if ((fences.data as Array<{ binding: unknown }>).some((row) => sameRunBinding({ ct_run: row.binding }, binding))
         || journal.inventory.runs.some((run) => sameRunBinding({ ct_run: run.binding }, binding))) return { state: 'present' };
+    // The stopped-take target's own account is still live before the delete and holds its ended cleanup's one claim: exactly one
+    // live claim then, and none after the delete, or the claim was not its own.
+    if (ownLiveClaim && phase === 'before') return journal.inventory.live === 1 ? { state: 'none' } : unreadable('live_claims');
+    if (ownLiveClaim) return journal.inventory.live === 0 ? { state: 'none' } : { state: 'present' };
     return phase === 'before' && journal.inventory.live !== 0 ? unreadable('live_claims') : { state: 'none' };
 }
 
@@ -192,7 +198,7 @@ async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phas
  * still land work (a terminal or fenced settlement); `active` when its server state shows a writer still open; `unverifiable`
  * otherwise.
  */
-export type WriterSettlement = 'settled' | 'active' | 'unverifiable';
+export type WriterSettlement = 'settled' | 'active' | 'unverifiable' | 'closable';
 export type WriterSettlementReader = (owner: { id: string; binding: RunBinding }) => Promise<WriterSettlement>;
 const TERMINAL_TAKE = new Set(['completed', 'failed']);
 
@@ -222,6 +228,33 @@ export function ownerWriterSettlement(admin: object): WriterSettlementReader {
 }
 
 /**
+ * The reader for a target whose ended run left ONE stopped take (J1AB_RECOVERY_TARGET only). Read only, counts only. It never
+ * answers `settled`: `closable` means no recording lease is held and exactly one take is still `active`, anchored to its lease
+ * or fence, with every other take terminal. That is the one shape the recovery cleanup may close as a synthetic discard, after
+ * it has proven the original attempt ended and no writer after that end. A held lease is `active`; anything else `unverifiable`.
+ */
+export function stoppedTakeSettlement(admin: object): WriterSettlementReader {
+    return async ({ id }) => {
+        try {
+            const from = (admin as { from?: unknown }).from as ((table: string) => { select: (c: string) => { eq: (k: string, v: string) => Promise<{ data: unknown; error: unknown }> } }) | undefined;
+            if (typeof from !== 'function') return 'unverifiable';
+            const leases = await from.call(admin, 'active_recording_lease').select('lease_id').eq('user_id', id);
+            if (leases.error || !Array.isArray(leases.data)) return 'unverifiable';
+            if (leases.data.length !== 0) return 'active';
+            const takes = await from.call(admin, 'sessions').select('id,status,lease_id,recording_fenced_at').eq('user_id', id);
+            if (takes.error || !Array.isArray(takes.data) || !takes.data.every((r) => isRow(r) && typeof r.status === 'string')) return 'unverifiable';
+            const rows = takes.data as Array<{ status: string; lease_id?: unknown; recording_fenced_at?: unknown }>;
+            const open = rows.filter((r) => !TERMINAL_TAKE.has(r.status));
+            const anchored = (r: { lease_id?: unknown; recording_fenced_at?: unknown }) =>
+                (typeof r.lease_id === 'string' && r.lease_id !== '') || (typeof r.recording_fenced_at === 'string' && r.recording_fenced_at !== '');
+            return open.length === 1 && open[0].status === 'active' && anchored(open[0]) ? 'closable' : 'unverifiable';
+        } catch {
+            return 'unverifiable';
+        }
+    };
+}
+
+/**
  * Detect, then (only with the delete acknowledgement bound to `sha`) remove the one target account and prove it gone. The
  * caller runs `recoveryAuthority` and reads `claim` from the state ref first, before any credential exists.
  */
@@ -234,6 +267,8 @@ export async function recoverNightlyLeg(params: {
     target?: NightlyLegRecoveryTarget; cleanup?: Cleanup; runState?: RunAttemptStateReader; minAgeMs?: number; perPage?: number; maxPages?: number;
     /** Proof the selected owner's writer has settled. Defaults to ownerWriterSettlement, which never answers `settled`. */
     writerSettlement?: WriterSettlementReader;
+    /** The stored cleanup record's exact text from the state ref (stopped-take target only); defaults to the public read. */
+    storedCleanup?: (target: NightlyLegRecoveryTarget) => Promise<unknown>;
 }): Promise<LegRecoveryReport> {
     const target = params.target ?? NIGHTLY_LEG_RECOVERY_TARGET;
     const minAgeMs = legAgeFloorMs(params.minAgeMs);
@@ -255,7 +290,10 @@ export async function recoverNightlyLeg(params: {
     counts.found = 1;
 
     // Nothing of this run that cannot be attributed to this one leg is finished here: it holds for the governed recovery.
-    const before = await readRunResidue(params.admin, binding, 'before');
+    const stoppedTake = target.stoppedTake === 'synthetic-discard';
+    // A stopped-take target attributes the one live claim to its own account only when no other account of the run is live.
+    if (stoppedTake && selected.otherLegs !== 0) return report('HOLD_RUN_RESIDUE');
+    const before = await readRunResidue(params.admin, binding, 'before', stoppedTake);
     if (before.state === 'unreadable') return report('HOLD_RESIDUE_UNREADABLE', before.reason);
     if (before.state === 'present') return report('HOLD_RUN_RESIDUE');
 
@@ -268,14 +306,23 @@ export async function recoverNightlyLeg(params: {
     // settled lets the delete go on. Anything else, including a reader that throws or answers off the list, holds.
     let settlement: unknown;
     try {
-        settlement = await (params.writerSettlement ?? ownerWriterSettlement(params.admin))({ id, binding });
+        settlement = await (params.writerSettlement ?? (stoppedTake ? stoppedTakeSettlement(params.admin) : ownerWriterSettlement(params.admin)))({ id, binding });
     } catch {
         settlement = 'unverifiable';
     }
-    if (settlement !== 'settled') return report('HOLD_WRITER_UNSETTLED');
+    // `closable` counts only for the stopped-take target, and only through the cleanup's own synthetic discard below.
+    const syntheticDiscard = stoppedTake && settlement === 'closable';
+    if (settlement !== 'settled' && !syntheticDiscard) return report('HOLD_WRITER_UNSETTLED');
+    // Immediately before anything destructive: the run's stored cleanup record must still be exactly the pinned base bytes.
+    if (stoppedTake) {
+        let stored: unknown = null;
+        try { stored = await (params.storedCleanup ?? ((t) => readNightlyCleanupRecord(fetch, t)))(target); } catch { stored = null; }
+        if (!storedCleanupIsPinned(stored, target)) return report('HOLD_CLEANUP_RECORD_MISMATCH');
+    }
     try {
         await (params.cleanup ?? cleanupRunOwnedAccount)({ admin: params.admin as never, capturedUid: id, createdEmail: email, runOwnedPrefix: legAccountPrefix(target),
-            recovery: { originalBinding: binding, dispatchSha: params.sha, deleteAck: params.ack, minAgeMs } });
+            recovery: { originalBinding: binding, dispatchSha: params.sha, deleteAck: params.ack, minAgeMs,
+                ...(syntheticDiscard ? { syntheticDiscard: { accountDigest: params.accountDigest as string } } : {}) } });
     } catch (error) {
         return report(error instanceof Error && error.message === 'cleanup_recovery_eligibility_unproven (HOLD)' ? 'HOLD_RECOVERY_ELIGIBILITY' : 'FAILED');
     }
@@ -295,7 +342,7 @@ export async function recoverNightlyLeg(params: {
             || (typeof u.email === 'string' && u.email.toLowerCase() === email)).length;
         const remaining = sameIdentity + (again.status === 'NOTHING_FOUND' ? 0 : 1) + again.nearMiss;
         if (remaining !== 0) { counts.remaining = remaining; return report('FAILED'); }
-        const residue = await readRunResidue(params.admin, binding, 'after');
+        const residue = await readRunResidue(params.admin, binding, 'after', stoppedTake);
         if (residue.state === 'present') { counts.remaining = 1; return report('FAILED'); }
         if (residue.state === 'unreadable') return report('DELETED_READBACK_UNPROVEN', residue.reason);
         counts.remaining = 0;
@@ -330,6 +377,27 @@ export function legCredentialVerdict(p: { deleteAuthorized: boolean; hasUrl: boo
         ? { action: 'skip', message: 'HOLD: SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured for this detect-only run' }
         : { action: 'fail', message: 'NOT RECOVERED: the delete was acknowledged but SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured; nothing was read or removed' };
 }
+
+/**
+ * Run 51804393186's J1 recovery (nightly-j1-recovery.live.spec.ts) may go on only with the SHA-bound delete acknowledgement, its
+ * own protected single-target pin (64 lower-case hex characters, never either existing leg pin), the state writer's report file
+ * and both credentials. Anything missing refuses before the claim read, any client or any credential use. There is no detect
+ * mode. Takes presence and the pin's shape only; never echoes a value.
+ */
+export function j1abRecoveryInput(p: { authorityOk: boolean; deleteAuthorized: boolean; pin: unknown; reportFile: unknown; hasUrl: boolean; hasServiceRole: boolean }):
+    { ok: true; pin: string; reportFile: string } | { ok: false; message: string } {
+    const refuse = (why: string) => ({ ok: false as const, message: `HOLD: J1 recovery ${why}; no credential was used` });
+    if (p.authorityOk !== true) return refuse('authority refused');
+    if (p.deleteAuthorized !== true) return refuse('needs the delete acknowledgement bound to this commit');
+    if (typeof p.pin !== 'string' || !/^[a-f0-9]{64}$/.test(p.pin)) return refuse('protected single-target pin missing or malformed');
+    if (typeof p.reportFile !== 'string' || p.reportFile === '') return refuse('report file for the state writer missing');
+    if (p.hasUrl !== true || p.hasServiceRole !== true) return refuse('credentials missing');
+    return { ok: true, pin: p.pin, reportFile: p.reportFile };
+}
+
+/** The content-free 8-key report the protected state writer takes (nightly-recovery-converge-cli.cjs REPORT_KEYS), and nothing more. */
+export const stateWriterReport = (r: LegRecoveryReport) => ({ attempt: r.attempt, deleted: r.deleted, found: r.found, leg: r.leg, mode: r.mode,
+    remaining: r.remaining, runId: r.runId, status: r.status });
 
 /**
  * The one J7.c pin repair (20261217140000): an acknowledged delete sends the shared leg pin ONLY as the repair's `from` (the
@@ -378,4 +446,32 @@ export async function readNightlyClaim(fetchImpl: typeof fetch = fetch, target: 
     } catch {
         return null;
     }
+}
+
+/**
+ * Read-only, credential-free: the exact text of the target's stored cleanup record on the public nightly state ref (fixed API
+ * origin, no redirects, bounded size), under the target's own key only. Null on any doubt, which the caller treats as a mismatch.
+ */
+export async function readNightlyCleanupRecord(fetchImpl: typeof fetch = fetch, target: NightlyLegRecoveryTarget = NIGHTLY_LEG_RECOVERY_TARGET): Promise<string | null> {
+    try {
+        const key = targetKey(target);
+        if (key === null) return null;
+        const response = await fetchImpl(`https://api.github.com/repos/${REPOSITORY}/contents/cleanup/${key}.json?ref=${STATE_REF}`,
+            { headers: { Accept: 'application/vnd.github+json' }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+        if (!response.ok) return null;
+        const file = await response.json() as { type?: unknown; encoding?: unknown; size?: unknown; content?: unknown };
+        if (file?.type !== 'file' || file.encoding !== 'base64' || !Number.isSafeInteger(file.size) || (file.size as number) < 1
+            || (file.size as number) > MAX_CLAIM_BYTES || typeof file.content !== 'string' || file.content.length > MAX_CLAIM_BYTES * 2) return null;
+        const bytes = Buffer.from(file.content, 'base64');
+        return bytes.length === file.size ? bytes.toString('utf8') : null;
+    } catch {
+        return null;
+    }
+}
+
+/** The stored cleanup record is byte-for-byte the pinned base of the J1 target (DEC25_CLEANUP_BASE_BYTES, by SHA-256). Pure. */
+export function storedCleanupIsPinned(stored: unknown, target: NightlyLegRecoveryTarget): boolean {
+    return target?.stoppedTake === 'synthetic-discard' && targetKey(target) === targetKey(J1AB_RECOVERY_TARGET) && target.leg === J1AB_RECOVERY_TARGET.leg
+        && typeof stored === 'string'
+        && createHash('sha256').update(stored, 'utf8').digest('hex') === DEC25_CLEANUP_BASE_SHA256 && stored === DEC25_CLEANUP_BASE_BYTES;
 }
