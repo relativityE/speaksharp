@@ -153,13 +153,15 @@ export function savedFocusIdentityVerdict(input: SavedFocusIdentityObservation):
     }
     if (input.evidence.length === 0) errors.push('no saved evidence rows');
 
-    const verified = meaningDecidedEveryPoint(input.evidence, expectedCount);
     if (input.visiblePanel === undefined) {
-        errors.push(...(verified ? reopenedFindingErrors(input.visibleEvidence, input.expected) : reopenedEvidenceErrors(input.visibleEvidence)));
+        errors.push(...(meaningDecidedEveryPoint(input.evidence, expectedCount) ? reopenedFindingErrors(input.visibleEvidence, input.expected) : reopenedEvidenceErrors(input.visibleEvidence)));
     } else {
         if (input.visiblePanel.length !== expectedCount) errors.push('visible point count mismatch');
         input.visiblePanel.forEach((row, index) => {
             if (row.ordinal !== index + 1 || row.label !== input.expected[index]?.label) failAt(index, 'visible point label or order differs');
+            // The panel marks point by point: a point meaning decided keeps its own mark even when another point is unverified.
+            const saved = evidenceById.get(ordered[index]?.id ?? '') ?? [];
+            const verified = saved.length === 1 && saved[0].decided_by === 'nli' && saved[0].verdict !== 'unavailable';
             if (verified ? row.status !== input.expected[index]?.railStatus : row.status !== 'unverified') {
                 failAt(index, verified ? 'the reopened panel shows another result for this point' : 'the reopened panel presents a point result as verified');
             }

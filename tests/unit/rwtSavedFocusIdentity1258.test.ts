@@ -167,6 +167,14 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
             expect(judged({ visiblePanel }).verdict).toBe('PASS');
             expect(judged({ visiblePanel: visiblePanel.map((r) => ({ ...r, status: 'unverified' })) }).mismatchedOrdinals).toEqual([1, 2, 3]);
             expect(judged({ visiblePanel: visiblePanel.map((r, i) => (i === 1 ? { ...r, status: 'covered' } : r)) }).mismatchedOrdinals).toEqual([2]);
+            // Mixed take: only the keyword point reads unverified; the page's evidence line stays neutral for the whole take.
+            const evidence = mixed.evidence.map((r, i) => (i === 1 ? { ...r, decided_by: 'keyword' } : r));
+            const oneUnverified = visiblePanel.map((r, i) => (i === 1 ? { ...r, status: 'unverified' } : r));
+            expect(judged({ evidence, visiblePanel: oneUnverified }).verdict).toBe('PASS');
+            expect(judged({ evidence, visiblePanel }).mismatchedOrdinals).toEqual([2]);
+            expect(judged({ evidence, visiblePanel: visiblePanel.map((r) => ({ ...r, status: 'unverified' })) }).mismatchedOrdinals).toEqual([1, 3]);
+            expect(judged({ evidence }).verdict).toBe('FAIL');
+            expect(judged({ evidence, visibleEvidence: full.visibleEvidence }).verdict).toBe('PASS');
         });
 
         it('one keyword, unknown, older or unavailable row keeps the whole take unverified', () => {
