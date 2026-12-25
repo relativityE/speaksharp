@@ -2,8 +2,9 @@
 // Final always() step of every nightly child job:
 //   node tools/cloud-test/nightly/next-safe-cli.cjs <kind> <disposition-file> <credentialed-step-outcome>
 // Writes next_safe=true|false and a content-free next_safe_reason to $GITHUB_OUTPUT. It never fails the job:
-// the leg's own result stays whatever its test produced. If this step cannot write, the output is absent and
-// the successor's `needs.<leg>.outputs.next_safe == 'true'` is false, so the chain stops.
+// the leg's own result stays whatever its test produced. If this step cannot write, the output is absent: a job whose
+// gate reads it (only the Stripe lane's shared-account terms, nightly-job-gates.cjs CONTAINMENT) refuses, and the
+// cleanup writer re-reads the same proof and records the leg unproven, which refuses the next night (G19).
 const fs=require('node:fs');
 const path=require('node:path');
 const {constants}=require('node:fs');

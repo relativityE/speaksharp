@@ -32,7 +32,7 @@ test('control: every leg executed with verified cleanup and every check passed â
     assert.deepEqual([sel.verdict, sel.invalid], ['PASS', []]);
 });
 
-test('a leg whose job GitHub skipped makes the run INVALID, naming the predecessor that refused it', () => {
+test('a leg whose job GitHub skipped makes the run INVALID, naming the job whose shared-resource proof refused it', () => {
     const plan = fullPlan();
     const receipts = plan.legs.filter(id => !['J2', 'J9.a', 'J6'].includes(id)).map(id => pass(id));
     const nextSafe = Object.fromEntries(LEG_JOBS.map(j => [j.job, 'true']));
@@ -43,9 +43,10 @@ test('a leg whose job GitHub skipped makes the run INVALID, naming the predecess
     const r = report(receipts, { jobResults, execution: { nextSafe } });
     const sel = r.selection;
     assert.equal(sel.verdict, 'INVALID');
+    // J6 waits on no leg's proof any more, so a skipped J6 is named as skipped, never pinned on a neighbour.
     assert.deepEqual(sel.invalid, [
         { leg: 'J2', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion'] },
-        { leg: 'J6', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a'] },
+        { leg: 'J6', reason: 'job-skipped' },
         { leg: 'J9.a', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2'] },
     ]);
     const text = renderHostedNightlySummary(r);
@@ -89,6 +90,11 @@ test('refusedBy uses the same terms as the generated gate: unselected predecesso
     assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, nextSafe: { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'sandbox-deletion': '' } }), ['sandbox-deletion']);
     assert.deepEqual(refusedBy('sandbox-j2', { planLegs: ['J2'], nextSafe: {} }), []);
     assert.deepEqual(refusedBy('coaching-j1', { planLegs: all, nextSafe: {} }), []);
+    // No production leg is refused by another leg's proof (PO 12-25): blank outputs everywhere still name nobody.
+    for (const job of LEG_JOBS.map(j => j.job).filter(j => !j.startsWith('sandbox-')))
+        assert.deepEqual(refusedBy(job, { planLegs: all, nextSafe: {} }), [], job);
+    // The same terms through the outputs shape GitHub gives (toJSON(needs)).
+    assert.deepEqual(refusedBy('sandbox-j9-a', { planLegs: all, outputs: { 'sandbox-deletion': { next_safe: 'true' }, 'sandbox-j2': { next_safe: 'false' } } }), ['sandbox-j2']);
     assert.equal(refusedBy('nightly-journey-report', { planLegs: all }), null);
 });
 

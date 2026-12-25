@@ -118,8 +118,11 @@ test('default CLI refuses and the child requires full-once admission with no dir
     const previous={'ordinary-j4-a':'trial-j1-e','ordinary-j4-b':'ordinary-j4-a','ordinary-j5-a':'ordinary-j4-b',
         'ordinary-j5-b':'ordinary-j5-a','ordinary-j5-c':'ordinary-j5-b','ordinary-j6':'ordinary-j7-c',
         'ordinary-j7-a':'ordinary-j5-c','ordinary-j7-b':'ordinary-j7-a','ordinary-j7-c':'ordinary-j7-b'};
-    for(const job of sequence)
-        assert.ok(gateFor(job).includes(`needs.${previous[job]}.outputs.next_safe == 'true'`),job);
+    // PO 12-25: the order stays (needs), but no ordinary leg waits on another leg's proof: each owns its own account.
+    for(const job of sequence){
+        assert.ok(needsFor(job).includes(previous[job]),job);
+        assert.doesNotMatch(gateFor(job),/needs\.(?!reviewed-browser-issuer\.)[\w-]+\.outputs\./,job);
+    }
     assert.match(p,/^        default: preflight$/m);
     // The only schedule is the daily 03:00 UTC cron, and the issuer admits it only when NIGHTLY_SCHEDULE_RUN is enabled.
     assert.deepEqual([...p.matchAll(/^\s*- cron: '([^']+)'$/gm)].map(m => m[1]), ['0 3 * * *']);

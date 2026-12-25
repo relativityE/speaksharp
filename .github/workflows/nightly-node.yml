@@ -237,7 +237,7 @@ jobs:
 
   trial-j1-e:
     # Kept off until the full expiry proof, including server refusals, is ready for hosted review.
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') }}
     needs: [reviewed-browser-issuer, coaching-j1]
     runs-on: ubuntu-24.04
     timeout-minutes: 22
@@ -299,7 +299,7 @@ jobs:
         run: node tools/cloud-test/nightly/next-safe-cli.cjs trial "$RUNNER_TEMP/nightly-trial-browser-disposition.json" "${{ steps.test.outcome }}"
 
   sandbox-deletion:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e]
     permissions:
       contents: read
@@ -320,7 +320,7 @@ jobs:
       STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
   sandbox-j2:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion]
     permissions:
       contents: read
@@ -341,7 +341,7 @@ jobs:
       STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
   coaching-j3-a:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.a') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e]
     permissions:
       contents: read
@@ -362,7 +362,7 @@ jobs:
       NIGHTLY_J3A_CLAUDE_FALLBACK_GRANT: ${{ secrets.NIGHTLY_J3A_CLAUDE_FALLBACK_GRANT }}
 
   coaching-j3-b:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.b') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.a') || needs.coaching-j3-a.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.b') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, coaching-j3-a]
     permissions:
       contents: read
@@ -385,7 +385,7 @@ jobs:
 
   ordinary-j4-a:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') }}
     permissions:
       contents: read
       actions: read
@@ -406,7 +406,7 @@ jobs:
 
   ordinary-j4-b:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, ordinary-j4-a]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') }}
     permissions:
       contents: read
       actions: read
@@ -427,7 +427,7 @@ jobs:
 
   ordinary-j5-a:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, ordinary-j4-a, ordinary-j4-b]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') || needs.ordinary-j4-b.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') }}
     permissions:
       contents: read
       actions: read
@@ -448,7 +448,7 @@ jobs:
 
   ordinary-j5-b:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, ordinary-j4-a, ordinary-j4-b, ordinary-j5-a]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.b') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') || needs.ordinary-j4-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') || needs.ordinary-j5-a.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.b') }}
     permissions:
       contents: read
       actions: read
@@ -469,7 +469,7 @@ jobs:
 
   ordinary-j5-c:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, ordinary-j4-a, ordinary-j4-b, ordinary-j5-a, ordinary-j5-b]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.c') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') || needs.ordinary-j4-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') || needs.ordinary-j5-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.b') || needs.ordinary-j5-b.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.c') }}
     permissions:
       contents: read
       actions: read
@@ -490,7 +490,7 @@ jobs:
 
   ordinary-j6:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, coaching-j3-a, coaching-j3-b, coaching-j8, ordinary-j4-a, ordinary-j4-b, ordinary-j5-a, ordinary-j5-b, ordinary-j5-c, ordinary-j7-a, ordinary-j7-b, ordinary-j7-c, sandbox-deletion, sandbox-j2, sandbox-j9-a]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J6') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.a') || needs.coaching-j3-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.b') || needs.coaching-j3-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J8.a') || needs.coaching-j8.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') || needs.ordinary-j4-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') || needs.ordinary-j5-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.b') || needs.ordinary-j5-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.c') || needs.ordinary-j5-c.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.a') || needs.ordinary-j7-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.b') || needs.ordinary-j7-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.c') || needs.ordinary-j7-c.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') || needs.sandbox-j2.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J9.a') || needs.sandbox-j9-a.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J6') }}
     permissions:
       contents: read
       actions: read
@@ -511,7 +511,7 @@ jobs:
 
   ordinary-j7-a:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, ordinary-j4-a, ordinary-j4-b, ordinary-j5-a, ordinary-j5-b, ordinary-j5-c]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') || needs.ordinary-j4-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') || needs.ordinary-j5-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.b') || needs.ordinary-j5-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.c') || needs.ordinary-j5-c.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.a') }}
     permissions:
       contents: read
       actions: read
@@ -532,7 +532,7 @@ jobs:
 
   ordinary-j7-b:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, ordinary-j4-a, ordinary-j4-b, ordinary-j5-a, ordinary-j5-b, ordinary-j5-c, ordinary-j7-a]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.b') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') || needs.ordinary-j4-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') || needs.ordinary-j5-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.b') || needs.ordinary-j5-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.c') || needs.ordinary-j5-c.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.a') || needs.ordinary-j7-a.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.b') }}
     permissions:
       contents: read
       actions: read
@@ -553,7 +553,7 @@ jobs:
 
   ordinary-j7-c:
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, ordinary-j4-a, ordinary-j4-b, ordinary-j5-a, ordinary-j5-b, ordinary-j5-c, ordinary-j7-a, ordinary-j7-b]
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.c') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.a') || needs.ordinary-j4-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J4.b') || needs.ordinary-j4-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.a') || needs.ordinary-j5-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.b') || needs.ordinary-j5-b.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.c') || needs.ordinary-j5-c.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.a') || needs.ordinary-j7-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.b') || needs.ordinary-j7-b.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.c') }}
     permissions:
       contents: read
       actions: read
@@ -575,7 +575,7 @@ jobs:
 
   coaching-j8:
     # This job is wired but cannot run before the approved schedule, recovery scope, and credentials are installed.
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J8.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.a') || needs.coaching-j3-a.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J3.b') || needs.coaching-j3-b.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J8.a') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, coaching-j3-a, coaching-j3-b]
     runs-on: ubuntu-24.04
     timeout-minutes: 105
@@ -645,7 +645,7 @@ jobs:
         run: node tools/cloud-test/nightly/next-safe-cli.cjs coaching "$RUNNER_TEMP/nightly-j8-disposition.json" "${{ steps.test.outcome }}"
 
   sandbox-j9-a:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J9.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.a') || needs.coaching-j1.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.e') || needs.trial-j1-e.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') || needs.sandbox-j2.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J9.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') || needs.sandbox-j2.outputs.next_safe == 'true') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion, sandbox-j2]
     permissions:
       contents: read

@@ -56,7 +56,7 @@ async function readPlan(root,runId,digest){
     }catch{return null;}
 }
 
-async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe}={}){
+async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe,jobOutputs}={}){
     if(!path.isAbsolute(root??'')||typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||
         binding.attempt!==1||!SHA.test(binding.servedSha??'')||!SHA.test(binding.orchestrationSha??''))return null;
     const suffix=binding.runId+'-1';
@@ -239,25 +239,30 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         }
     }
     const plan=await readPlan(root,binding.runId,planDigest);
-    const execution={notExecuted,checksNotRun,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{})};
+    const execution={notExecuted,checksNotRun,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
+        ...(jobOutputs&&typeof jobOutputs==='object'?{outputs:jobOutputs}:{})};
     return {...buildHostedNightlyReport({binding,receipts:rows,plan,jobResults,execution}),supplemental:{trialBrowser,sandboxRows,closedTabRetention,...(j8Telemetry?{j8Telemetry}:{})}};
 }
+// The proof outputs a leg job's gate reads (nightly-job-gates.cjs CONTAINMENT), and next_safe.
+const PROOF_OUTPUTS=require('./nightly-job-gates.cjs').PROOF_OUTPUTS;
 if(require.main===module){
     const root=process.env.NIGHTLY_DISPOSITIONS_DIRECTORY;
     const binding={runId:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT==='1'?1:null,
         orchestrationSha:process.env.GITHUB_SHA,servedSha:process.env.NIGHTLY_SERVED_SHA};
     // GitHub's own result per job (toJSON(needs)): only a 'skipped' job is never-launched. Unreadable means none known.
-    let jobResults,jobNextSafe;
+    let jobResults,jobNextSafe,jobOutputs;
     try{
         const needs=JSON.parse(process.env.NIGHTLY_NEEDS??'');
         if(needs&&typeof needs==='object'&&!Array.isArray(needs)){
             jobResults=Object.fromEntries(Object.entries(needs).filter(([,v])=>typeof v?.result==='string').map(([k,v])=>[k,v.result]));
-            // Each leg job's next_safe output, read only to name the predecessor that refused a skipped job (never a verdict input).
+            // Each leg job's proof outputs, read only to name the job whose proof refused a skipped job (never a verdict input).
             jobNextSafe=Object.fromEntries(Object.entries(needs).filter(([,v])=>typeof v?.outputs?.next_safe==='string')
                 .map(([k,v])=>[k,v.outputs.next_safe]));
+            jobOutputs=Object.fromEntries(Object.entries(needs).filter(([,v])=>v?.outputs&&typeof v.outputs==='object')
+                .map(([k,v])=>[k,Object.fromEntries(PROOF_OUTPUTS.filter(o=>typeof v.outputs[o]==='string').map(o=>[o,v.outputs[o]]))]));
         }
-    }catch{jobResults=undefined;jobNextSafe=undefined;}
-    reportFromHostedArtifacts({root,binding,planDigest:process.env.NIGHTLY_PLAN_DIGEST,jobResults,jobNextSafe}).then(r=>{
+    }catch{jobResults=undefined;jobNextSafe=undefined;jobOutputs=undefined;}
+    reportFromHostedArtifacts({root,binding,planDigest:process.env.NIGHTLY_PLAN_DIGEST,jobResults,jobNextSafe,jobOutputs}).then(r=>{
         process.stdout.write(JSON.stringify(r??{reason:'nightly-report-binding-unavailable'})+'\n');
         process.exitCode=r?0:78;
     });

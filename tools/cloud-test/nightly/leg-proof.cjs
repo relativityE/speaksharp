@@ -2,8 +2,10 @@
 // One shared answer to "may the next nightly leg start?" (the next_safe contract, pulled forward from #2154).
 //
 // Every nightly child already writes a content-free disposition and proves its own run-owned cleanup. This
-// module is the single place that reads those proofs. The hosted report and the job-graph gate both use it,
-// so a leg can never count as cleaned up in one place and as unsafe in the other.
+// module is the single place that reads those proofs. The hosted report, the cleanup record and the job-graph gate all use
+// it, so a leg can never count as cleaned up in one place and as unsafe in the other. Since PO 12-25 a production leg's
+// next_safe no longer stops another leg (each owns its account by construction, nightly-job-gates.cjs); it decides the
+// leg's own cleanup record (the next night) and, for the Stripe lane's shared test account, the next Stripe leg.
 //
 // next_safe is true only when (a) the credentialed test step never started, so nothing could have been
 // created, or (b) the leg's own disposition is bound to this exact run, attempt and build and proves its

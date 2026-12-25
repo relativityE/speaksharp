@@ -67,8 +67,9 @@ function planProblem(plan,pins){
 /**
  * The legs of `plan` that make the run INVALID, in plan order, each once: a leg with no executed receipt (why: the gate that
  * refused its job, a named closed reason, or no receipt), a leg that executed without proven cleanup, and a leg whose own
- * checks did not run (J5.c's isolated checks). `execution.nextSafe`: job → next_safe output (toJSON(needs)), read only to
- * name the predecessor that refused a skipped job, with the generator's own gate terms (nightly-job-gates.cjs refusedBy).
+ * checks did not run (J5.c's isolated checks). `execution.outputs` (job → its proof outputs) or `execution.nextSafe` (job →
+ * next_safe), from toJSON(needs), are read only to name the job whose shared-resource proof refused a skipped job, with the
+ * generator's own gate terms (nightly-job-gates.cjs refusedBy).
  */
 function invalidLegs({plan,plannedFor,jobResults,execution,jobOf}){
     const out=[];
@@ -80,8 +81,8 @@ function invalidLegs({plan,plannedFor,jobResults,execution,jobOf}){
         const result=jobResults?.[job];
         if(result==='skipped'){
             // Named only from GitHub's own outputs: with none known, the job is just skipped (never a guessed predecessor).
-            const known=execution?.nextSafe&&typeof execution.nextSafe==='object';
-            const by=known?refusedBy(job,{planLegs:plan.legs,nextSafe:execution.nextSafe})??[]:[];
+            const known=(execution?.nextSafe&&typeof execution.nextSafe==='object')||(execution?.outputs&&typeof execution.outputs==='object');
+            const by=known?refusedBy(job,{planLegs:plan.legs,nextSafe:execution.nextSafe,outputs:execution.outputs})??[]:[];
             out.push(by.length?{leg,reason:'refused-predecessor-not-proven-safe',blockedBy:by}:{leg,reason:'job-skipped'});
             continue;
         }
