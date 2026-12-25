@@ -1,7 +1,9 @@
 /**
  * #1258 saved Focus identity oracle.
- * Bind the rail's ordered labels/statuses to the saved brief points and evidence rows. PO 2026-12-23 (item 7): a saved row does not
- * record what judged it, so the reopened review must say so once and never present a point as detected, missed or timed.
+ * Bind the rail's ordered labels/statuses to the saved brief points and evidence rows. PO 2026-12-25: each saved row now records
+ * what decided it (migration 20261225140000). When the meaning check decided every point, the reopened review must show exactly
+ * those results. Otherwise (keywords, an older row, a point with no result) it must say once that meaning is unverified and never
+ * present a point as detected, missed or timed (PO 2026-12-23, item 7).
  * Pure and content-free: callers keep labels and IDs local; diagnostics return only affected ordinal numbers.
  */
 export type FocusRailStatus = 'pending' | 'partial' | 'covered' | 'missing' | 'unverified' | 'unavailable' | null;
@@ -24,6 +26,8 @@ export interface SavedFocusPointIdentity {
 export interface SavedFocusEvidenceRow {
     brief_point_id: string;
     verdict: SavedEvidenceVerdict;
+    /** 'nli' when the meaning check decided this point; anything else, or absent, is unverified. */
+    decided_by?: string | null;
 }
 
 export interface SavedFocusIdentityObservation {
@@ -46,7 +50,39 @@ export interface SavedFocusIdentityResult {
 const expectedVerdict = (status: FocusRailStatus): 'detected' | 'not_detected' | null =>
     status === 'covered' || status === 'partial' ? 'detected' : status === 'missing' ? 'not_detected' : null;
 
-/** What is wrong with a reopened review's visible point evidence: exactly the neutral line, plus an optional heading and length. */
+/** The reopened take shows findings only when the meaning check decided EVERY point: one saved row each, all 'nli', none unavailable. */
+export function meaningDecidedEveryPoint(rows: readonly SavedFocusEvidenceRow[], pointCount: number): boolean {
+    return pointCount > 0 && rows.length === pointCount && new Set(rows.map((r) => r.brief_point_id)).size === pointCount
+        && rows.every((r) => r.decided_by === 'nli' && (r.verdict === 'detected' || r.verdict === 'not_detected'));
+}
+
+type EvidenceRead<R> = PromiseLike<{ data: R; error: { code?: string } | null }>;
+/** Saved rows with `decided_by`; a database without that column yet is read without it, so its rows stay unverified. */
+export async function withDecidedBy<R>(columns: string, read: (columns: string) => EvidenceRead<R>): Promise<{ data: R; error: { code?: string } | null }> {
+    const result = await read(`${columns}, decided_by`);
+    return result.error?.code === '42703' ? read(columns) : result;
+}
+
+const FINDINGS = [['covered', 'Detected'], ['partial', 'Partly detected'], ['missing', 'Not detected']] as const;
+const spoken = (label: string) => `“${label.trim().replace(/[.,;:]+$/, '')}”`;
+
+/** What is wrong with the findings a verified reopened take shows: each result line, in point order, names exactly its own points. */
+export function reopenedFindingErrors(lines: readonly string[], expected: readonly ExpectedFocusPoint[]): string[] {
+    const wanted = FINDINGS.map(([status, word]) => ({ word, labels: expected.filter((p) => p.railStatus === status).map((p) => spoken(p.label)) }))
+        .filter((w) => w.labels.length > 0).map((w) => `${w.word}: ${w.labels.join(', ')}.`);
+    const shown = lines.flatMap((l) => l.split(/\r?\n/)).map((l) => l.trim()).filter((l) => l !== '' && !/^From this session$/i.test(l));
+    const durations = shown.filter((l) => /^Recorded for \d+:[0-5]\d\.$/.test(l)).length;
+    // Only a fully made point may carry its time; a time on any other line is left in place and fails the comparison.
+    const results = shown.filter((l) => !/^Recorded for \d+:[0-5]\d\.$/.test(l))
+        .map((l) => (l.startsWith('Detected: ') ? l.replace(/” at \d+:[0-5]\d(?=[,.])/g, '”') : l));
+    const errors: string[] = [];
+    if (results.includes(REOPENED_UNVERIFIED_LINE)) errors.push('the reopened review lost results its meaning check gave');
+    if (results.length !== wanted.length || results.some((l, i) => l !== wanted[i])) errors.push('the reopened results differ from the take\'s own');
+    if (durations > 1) errors.push('duplicate duration line');
+    return errors;
+}
+
+/** What is wrong with an unverified take's visible point evidence: exactly the neutral line, plus an optional heading and length. */
 export function reopenedEvidenceErrors(lines: readonly string[]): string[] {
     const errors: string[] = [];
     let neutral = 0;
@@ -63,7 +99,8 @@ export function reopenedEvidenceErrors(lines: readonly string[]): string[] {
 }
 
 /**
- * Strictly compare one saved Focus take against the exact in-memory rail observation, and require the reopened page to be neutral.
+ * Strictly compare one saved Focus take against the exact in-memory rail observation, and require the reopened page to show those
+ * results when the meaning check decided every point, or to be neutral when it did not.
  * `sort_order` is zero-based. Covered/partial both persist as `detected`; missing persists as `not_detected`.
  */
 export function savedFocusIdentityVerdict(input: SavedFocusIdentityObservation): SavedFocusIdentityResult {
@@ -116,13 +153,16 @@ export function savedFocusIdentityVerdict(input: SavedFocusIdentityObservation):
     }
     if (input.evidence.length === 0) errors.push('no saved evidence rows');
 
+    const verified = meaningDecidedEveryPoint(input.evidence, expectedCount);
     if (input.visiblePanel === undefined) {
-        errors.push(...reopenedEvidenceErrors(input.visibleEvidence));
+        errors.push(...(verified ? reopenedFindingErrors(input.visibleEvidence, input.expected) : reopenedEvidenceErrors(input.visibleEvidence)));
     } else {
         if (input.visiblePanel.length !== expectedCount) errors.push('visible point count mismatch');
         input.visiblePanel.forEach((row, index) => {
             if (row.ordinal !== index + 1 || row.label !== input.expected[index]?.label) failAt(index, 'visible point label or order differs');
-            if (row.status !== 'unverified') failAt(index, 'the reopened panel presents a point result as verified');
+            if (verified ? row.status !== input.expected[index]?.railStatus : row.status !== 'unverified') {
+                failAt(index, verified ? 'the reopened panel shows another result for this point' : 'the reopened panel presents a point result as verified');
+            }
         });
     }
     return { verdict: errors.length === 0 ? 'PASS' : 'FAIL', mismatchedOrdinals: [...mismatched].sort((a, b) => a - b), errors };

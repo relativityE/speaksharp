@@ -77,7 +77,7 @@ import { FOCUS_COACHING_INTEGRITY_ROW, focusCoachingIntegrityVerdict, readCoachi
 import { FOCUS_UNDETECTED_PRAISE_ROW, undetectedPraiseVerdict } from './rwtJ3Strengthen';
 import { finalRailByEngineVerdict, legendBeforeVerdict } from './rwtRailByEngine';
 import { coachingFallbackRow } from './rwtCoachingFallback';
-import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedReopenedFocusWell, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
+import { expectedLiveFocusNext, expectedLiveFocusWell, expectedReopenedFocus, nextStepShownFor, readShownNext, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * #1258 (Codex r4188372882 / r4188372897) — read a failed coaching response's closed reason as a PROMISE the spec
@@ -2968,6 +2968,8 @@ export async function focusCoachingRows(
         openPoints?: { labels: readonly string[]; statuses: readonly (string | null)[] };
         /** The take's saved per-point results in set order, read from its own rows; null when unread. */
         savedVerdicts?: () => Promise<readonly (string | null)[] | null>;
+        /** After `savedVerdicts`: whether its rows say the meaning check decided every point; null = not read. */
+        savedByMeaning?: () => boolean | null;
         /**
          * J3.b (PO 2026-11-29): a fixture with a versioned coaching rubric is judged by the bot, not a named human. The pair
          * is handed over in memory and the judged rows are written after the timing-sensitive steps.
@@ -3074,13 +3076,13 @@ export async function focusCoachingRows(
     const well = savedWell;
     const next = savedNext;
     // What this take's own saved per-point results require (unread never agrees): right after the take, the points its meaning
-    // check missed, by name; the same take reopened later (returned as `nextStep`) shows no step.
+    // check missed, by name. The same take reopened later shows the same when its saved rows say meaning decided every point.
     const verdicts = await request.savedVerdicts?.().catch(() => null);
     const labels = request.openPoints?.labels;
     const livePoints = verdicts && labels && verdicts.length === labels.length ? labels.map((label, i) => ({ label, verdict: verdicts[i] })) : null;
     const liveNext = expectedLiveFocusNext(livePoints);
     const liveWell = expectedLiveFocusWell(livePoints, savedWell);
-    const nextStep = expectedFocusNext(verdicts);
+    const reopened = expectedReopenedFocus(livePoints, request.savedByMeaning?.() ?? null, savedWell);
     const inTarget = (n: number) => n >= COACHING_PHRASE_TARGET_MIN_WORDS && n <= COACHING_PHRASE_TARGET_WORDS;
     const withinTarget = inTarget(countWords(well)) && inTarget(countWords(next));
     // P1 (nightly audit Dec 23, PM): this row was always PASS. It is now coaching integrity: what What went well shows is the
@@ -3165,8 +3167,7 @@ export async function focusCoachingRows(
     if (aErr) throw new Error(`coaching receipt query failed (fail closed): ${aErr.code ?? 'unknown'}`);
     receipt.row('Focus coaching server receipt', authority?.provider_request_made ? 'PASS' : 'FAIL',
         authority ? 'the server recorded the provider request for this session' : 'no server receipt for this session');
-    const reopenedWell = expectedReopenedFocusWell(savedWell);
-    return reopenedWell !== null && savedNext !== '' ? { well: reopenedWell, next: savedNext, nextStep } : null;
+    return savedWell !== '' && savedNext !== '' ? { well: reopened.well ?? '', next: savedNext, nextStep: reopened.next } : null;
 }
 
 /**

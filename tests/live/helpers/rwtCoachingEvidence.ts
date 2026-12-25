@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expectedFocusNext, expectedLiveFocusNext, expectedLiveFocusWell, expectedOpenMicNext, expectedReopenedFocusWell, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
+import { expectedLiveFocusNext, expectedLiveFocusWell, expectedOpenMicNext, expectedReopenedFocus, shownNextAgrees, type ExpectedNext } from './rwtShownNext';
 
 /**
  * The pinned active coaching contract, read at RUNTIME rather than imported: a TS module import would pull the Deno Edge
@@ -194,6 +194,8 @@ export interface RwtCoachingTakeEvidence {
     product: 'open_mic' | 'focus_points';
     transcript: string;
     metrics: Record<string, JsonValue>;
+    /** Focus Points: the saved rows say the meaning check decided every point. Comparison-only. */
+    meaningDecided?: boolean;
     promptContext?: PromptContextReadback;
   };
   configuredModel: string;
@@ -278,8 +280,8 @@ const exactRendered = (value: unknown): value is RenderedCoaching => {
 
 /**
  * What this take's authenticated saved inputs require on screen: "What went well" and the one next step. Focus Points right after
- * the take names the points its meaning check missed, and its "What went well" never credits one of them; reopened, there is no
- * step and no point is credited, because the saved results don't say what decided them. Null `well` = the results could not be read.
+ * the take names the points its meaning check missed, and its "What went well" never credits one of them. Reopened, it shows the
+ * same when the saved rows say meaning decided every point; otherwise no step and no credit. Null `well` = results not read.
  */
 function requiredReview(take: RwtCoachingTakeEvidence, view: RenderedView): { well: string | null; next: ExpectedNext } {
   const saved = take.authorityReceipt.ai_suggestions.what_worked;
@@ -287,7 +289,7 @@ function requiredReview(take: RwtCoachingTakeEvidence, view: RenderedView): { we
   const focus = take.savedInputReadback.promptContext?.focusContext;
   if (focus?.kind !== 'focus') return { well: null, next: 'unread' };
   return view === 'live' ? { well: expectedLiveFocusWell(focus.points, saved), next: expectedLiveFocusNext(focus.points) }
-    : { well: expectedReopenedFocusWell(saved), next: expectedFocusNext(focus.points.map((p) => p.verdict)) };
+    : expectedReopenedFocus(focus.points, take.savedInputReadback.meaningDecided === true, saved);
 }
 
 const exactPair = (value: unknown): value is CoachingPair => {
@@ -687,7 +689,7 @@ function validateTake(take: RwtCoachingTakeEvidence, releaseSha: string, label: 
   if (take.product !== 'open_mic' && take.product !== 'focus_points') throw new Error(`${label}: product is invalid`);
   if (take.source !== 'fresh' && take.source !== 'cache') throw new Error(`${label}: source is invalid`);
   exactKeys(take.runOwnedBinding, ['verified', 'runId', 'sessionId', 'userId', 'fixtureSha256'], [], `${label}.runOwnedBinding`);
-  exactKeys(take.savedInputReadback, ['sessionId', 'userId', 'product', 'transcript', 'metrics'], ['promptContext'], `${label}.savedInputReadback`);
+  exactKeys(take.savedInputReadback, ['sessionId', 'userId', 'product', 'transcript', 'metrics'], ['promptContext', 'meaningDecided'], `${label}.savedInputReadback`);
   exactKeys(take.authorityReceipt,
     ['session_id', 'user_id', 'provider', 'model', 'provider_request_made', 'receipt_suggestion_sha256', 'current_suggestion_sha256', 'ai_suggestions'],
     ['cache_read_count'], `${label}.authorityReceipt`);

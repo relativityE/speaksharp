@@ -21,6 +21,7 @@ import type { CoachingExchange, CoachingSentRequest, CoachingSuggestionPair } fr
 import { AUTO_FALLBACK_RESPONSE_KEYS, EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
 import { classifyShownNext, readShownNext, renderedCoachingOf, type ShownNextRaw } from './rwtShownNext';
 import { takesDifferVerdict } from './rwtCoachingConsistency';
+import { meaningDecidedEveryPoint, withDecidedBy } from './rwtSavedFocusIdentity';
 
 type Verdict = 'PASS' | 'FAIL' | 'HOLD';
 type Product = 'open_mic' | 'focus_points';
@@ -113,6 +114,8 @@ export function assembleTake(input: {
     identity: TakeIdentity;
     exchanges: readonly CoachingExchange[];
     saved: SavedPromptInputs | null;
+    /** Focus Points only: the meaning check decided every saved point. Comparison-only, kept apart from the prompt's inputs. */
+    meaningDecided?: boolean;
     authority: AuthorityReadback | null;
     rendered: RenderedCoaching | null;
 }): { take: RwtCoachingTakeEvidence } | { hold: string } {
@@ -150,6 +153,7 @@ export function assembleTake(input: {
         savedInputReadback: {
             sessionId: identity.sessionId, userId: identity.userId, product: identity.product,
             transcript: saved.transcript, metrics: saved.metrics, promptContext: saved.promptContext as never,
+            ...(input.meaningDecided === undefined ? {} : { meaningDecided: input.meaningDecided }),
         },
         configuredModel: String(d.configured_model ?? ''),
         diagnosticRequestId: String(d.request_id ?? ''),
@@ -196,16 +200,13 @@ export interface AdminClient {
 const PROMPT_METRIC_KEYS = ['wpm', 'duration', 'filler_counts', 'pause_metrics', 'filler_words', 'next_action_signal'] as const;
 
 export type SavedPromptObservation =
-    | { state: 'available'; saved: SavedPromptInputs; totalWords: number | null }
+    | { state: 'available'; saved: SavedPromptInputs; totalWords: number | null; meaningDecided?: boolean }
     | { state: 'query_error' | 'missing' | 'expired' | 'malformed' | 'identity_mismatch' };
 
-/** The saved inputs the Edge function builds its prompt from, scoped to the run-owned account and session. */
-export async function readSavedPromptInputs(admin: AdminClient, userId: string, sessionId: string, product: Product): Promise<SavedPromptInputs | null> {
-    const observed = await readSavedPromptObservation(admin, userId, sessionId, product);
-    return observed.state === 'available' ? observed.saved : null;
-}
-
-/** Expiry is an explicit state, never evidence that inputs or coaching were previously saved. */
+/**
+ * The saved inputs the Edge function builds its prompt from, scoped to the run-owned account and session.
+ * Expiry is an explicit state, never evidence that inputs or coaching were previously saved.
+ */
 export async function readSavedPromptObservation(admin: AdminClient, userId: string, sessionId: string, product: Product, isActive = () => true): Promise<SavedPromptObservation> {
     const { data: row, error } = await admin.from('sessions').select(`id, user_id, product, transcript, transcript_state, total_words, ${PROMPT_METRIC_KEYS.join(', ')}`)
         .eq('id', sessionId).eq('user_id', userId).maybeSingle();
@@ -232,18 +233,19 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
     const [brief, points, evidence] = await Promise.all([
         admin.from('objective_brief').select('event_goal').eq('id', objective.brief_id).eq('user_id', userId).maybeSingle(),
         admin.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', objective.brief_id).eq('user_id', userId).order('sort_order', { ascending: true }),
-        admin.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objective.id).eq('user_id', userId),
+        withDecidedBy('brief_point_id, verdict, detected_at_seconds, coverage', (columns) =>
+            admin.from('objective_evidence').select(columns).eq('session_id', objective.id).eq('user_id', userId) as PromiseLike<{ data: unknown; error: { code?: string } | null }>),
     ] as const);
     if (brief.error || points.error || evidence.error) return { state: 'query_error' };
     const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
+    const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null; decided_by?: string | null }>;
     if (!brief.data || pointRows.length === 0 || evidenceRows.length !== pointRows.length) return { state: 'malformed' };
     const byPoint = new Map(evidenceRows.map((r) => [r.brief_point_id, r]));
     const verdicts = new Set(['detected', 'not_detected', 'unavailable']);
     if (byPoint.size !== pointRows.length || pointRows.some((p) => typeof p.label !== 'string' || !verdicts.has(byPoint.get(p.id)?.verdict ?? ''))) return { state: 'malformed' };
     const goal = brief.data?.event_goal;
     const topic = typeof goal === 'string' ? goal : null;
-    return { state: 'available', totalWords, saved: {
+    return { state: 'available', totalWords, meaningDecided: meaningDecidedEveryPoint(evidenceRows, pointRows.length), saved: {
         transcript, metrics,
         promptContext: {
             transcriptState,
@@ -296,7 +298,7 @@ export function captureCoachingTake(input: {
 }): CapturedCoachingTake {
     if (input.observed.state === 'identity_mismatch') return { fail: 'saved_identity_mismatch' };
     if (input.observed.state !== 'available') return { hold: `saved_inputs_${input.observed.state}` };
-    const assembled = assembleTake({ ...input, saved: input.observed.saved });
+    const assembled = assembleTake({ ...input, saved: input.observed.saved, meaningDecided: input.observed.meaningDecided });
     return immutableCopy('take' in assembled ? { ...assembled, totalWords: input.observed.totalWords } : assembled);
 }
 
@@ -708,10 +710,12 @@ export async function coachingPromptBindingRow(input: {
     const takeFor = async (sessionId: string | null, rendered: RenderedCoaching | null, missing: string,
         fixture: { key: string; sha256?: string }): Promise<ReturnType<typeof assembleTake>> => {
         if (!sessionId) return { hold: missing };
+        const observed = await readSavedPromptObservation(admin, userId, sessionId, product);
+        const readable = observed.state === 'available' ? observed : null;
         return assembleTake({
             identity: { runId, suiteId: input.suiteId, product, fixtureName: fixture.key, fixtureSha256: fixture.sha256!, sessionId, userId },
             exchanges: input.exchanges,
-            saved: await readSavedPromptInputs(admin, userId, sessionId, product),
+            saved: readable?.saved ?? null, meaningDecided: readable?.meaningDecided,
             authority: await readAuthority(admin, userId, sessionId),
             rendered: rendered ?? await renderedFromAnalytics(sessionId),
         });

@@ -165,6 +165,11 @@ describe('Focus Points: what the review must show right after the take, and when
     expect(verdict((v) => setWell(v, praise, 'You made “Customer impact”.'))).toBe('PASS');
     expect(verdict((v) => setWell(v, praise)), 'the contradiction itself').toBe('FAIL');
   });
+  it('reopened after meaning decided every point: the same results and step as after Stop, and the neutral review FAILs', () => {
+    const reopen = (v: RwtCoachingTakeEvidence) => { v.savedInputReadback.meaningDecided = true; v.renderedSuggestions.view = 'saved'; };
+    expect(verdict(reopen)).toBe('PASS');
+    expect(verdict((v) => { reopen(v); v.renderedSuggestions.next_step = { kind: 'no_measured_step' }; v.renderedSuggestions.what_worked = POINTS_NOT_CREDITED; })).toBe('FAIL');
+  });
   it.each<[string, (v: RwtCoachingTakeEvidence) => void]>([
     ['no step right after the take', (v) => { v.renderedSuggestions.next_step = { kind: 'no_measured_step' }; }],
     ['only keywords were checked', (v) => { v.renderedSuggestions.next_step = { kind: 'keywords_only' }; }],
