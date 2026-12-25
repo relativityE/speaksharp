@@ -1806,7 +1806,13 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // instead of guessing -- and guessing closed the session stream on the first live decode.
       this.pcmReceiptCapture?.decode(processedAudio, force);
       const mainDecodeStartedAtMs = performance.now();
-      const result = await this.privateSTT.transcribe(processedAudio, { final: force });
+      const takeStats = this.focusDetectStats; // this take's own: a pass that outlives its take never touches the next one's
+      if (this.focusDetectEnabled && !force) { takeStats.mainRunningSinceMs = Date.now(); this.publishFocusDetectStats(); }
+      const result = await this.privateSTT.transcribe(processedAudio, { final: force }).finally(() => {
+        if (takeStats.mainRunningSinceMs === null || force) return;
+        takeStats.mainRunningSinceMs = null;
+        if (takeStats === this.focusDetectStats) this.publishFocusDetectStats();
+      });
       const mainDecodeMs = performance.now() - mainDecodeStartedAtMs;
       if (this.status !== 'transcribing' || liveTakeSeq !== this.finalizeTakeSeq) {
         pushPrivateTimeline(liveTakeSeq !== this.finalizeTakeSeq ? 'model_inference_result_ignored_stale_take' : 'model_inference_result_ignored_after_stop', {
@@ -1815,6 +1821,13 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           ok: result.isOk,
         });
         return;
+      }
+      if (this.focusDetectEnabled && !force) {
+        const stats = this.focusDetectStats;
+        stats.mainPasses += 1;
+        stats.mainLastMs = Math.round(mainDecodeMs);
+        stats.mainMaxMs = Math.max(stats.mainMaxMs, stats.mainLastMs);
+        this.publishFocusDetectStats();
       }
       pushPrivateTimeline('model_inference_result', {
         serviceId: this.serviceId,
@@ -2559,6 +2572,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       pushPrivateTimeline('focus_detect_stale_take', { serviceId: this.serviceId, runId: this.instanceId, ms: Math.round(tookMs) });
       return;
     }
+    this.focusDetectStats.extraMaxMs = Math.max(this.focusDetectStats.extraMaxMs, Math.round(tookMs));
+    this.publishFocusDetectStats();
     if (tookMs > plan.budgetMs) {
       // A v2 decode can't be cancelled, so this overrun already delayed the next live decode. Allow it once per take.
       this.focusDetectTripped = true;

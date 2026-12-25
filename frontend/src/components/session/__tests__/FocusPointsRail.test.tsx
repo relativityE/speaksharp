@@ -202,7 +202,7 @@ describe('FocusPointsRail — state colours, legend and pending label (#1258 RWT
     it('shows a visible legend for all four states, naming "Not detected" as an after-Stop verdict', () => {
         render(<FocusPointsRail rows={during} sessionState="during" detection={{ engine: 'nli' }} />);
         const legend = screen.getByTestId('focus-points-legend');
-        expect([...legend.querySelectorAll('li')].map((li) => li.getAttribute('data-state'))).toEqual(['pending', 'partial', 'covered', 'missed']);
+        expect([...legend.querySelectorAll('li')].map((li) => li.getAttribute('data-state'))).toEqual(['pending', 'covered', 'partial', 'missed']);
         expect(legend).toHaveTextContent('Not heard yet');
         expect(legend).toHaveTextContent('Partly detected');
         expect(legend).toHaveTextContent('Detected');

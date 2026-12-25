@@ -83,7 +83,8 @@ Requirements:
     default with no separate opt-in: opening Focus Points loads the model from the device cache or downloads it once,
     with visible progress. It is used only when already loaded and answering within its time limit; otherwise the keyword verdict
     stands. Each point is detected (green), partly detected
-    (yellow) or not detected; partial is saved and reopens as partial. Production control: `VITE_FOCUS_MEANING_MATCHER_ENABLED`
+    (yellow) or not detected; partial is saved and reopens as partial. While recording, a point turns green only when it was
+    fully made; "partly detected" and "not detected" appear only after Stop (PO 2026-12-25). Production control: `VITE_FOCUS_MEANING_MATCHER_ENABLED`
     (see `OPERATIONS_AND_SECURITY.md`).
 - Every successfully finalized recording persists the user-owned evidence required for review and comparable Progress.
 - Progress is measured against the user's own eligible practice history, never an unexplained universal grade.

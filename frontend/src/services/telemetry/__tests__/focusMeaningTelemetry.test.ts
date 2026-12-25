@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyticsBuffer } from '../../AnalyticsBuffer';
 import { projectEventProps } from '../../telemetryAllowlist';
 import { emitFocusPointsDecided, emitMeaningSetup } from '../focusMeaningTelemetry';
+import { recordFocusMark, recordFocusTake } from '../focusMarkTiming';
+import { emptyFocusDetectionStats } from '@/services/transcription/utils/focusDetectionPass';
 import { MeaningMatcher } from '@/services/objective/meaning/MeaningMatcher';
 import { meaningConsentTerms, recordMeaningConsent } from '@/services/objective/meaning/meaningModelConsent';
 import { MEANING_NOT_CACHED } from '@/services/objective/meaning/meaningWorkerProtocol';
@@ -70,5 +72,27 @@ describe('focus_points_decided', () => {
     it('no words to judge: nothing decided the points, whatever engine was ready', () => {
         emitFocusPointsDecided({ engine: 'nli', fallbackReason: undefined, verdicts, nothingToJudge: true });
         expect(sent('focus_points_decided')).toEqual([{ decided_by: 'none', fallback_reason: 'no_words', points_decided: 0, point_verdicts: [] }]);
+    });
+});
+
+describe('focus_mark_timing and focus_take_timing (PO 2026-12-25)', () => {
+    const SPEECH = { speech_passes: 4, speech_pass_last_ms: 3100, speech_pass_max_ms: 8200, extra_passes: 1, extra_pass_max_ms: 900 };
+    beforeEach(() => { window.__PRIVATE_FOCUS_DETECT__ = { ...emptyFocusDetectionStats(), runs: 1, extraMaxMs: 900, mainPasses: 4, mainLastMs: 3100, mainMaxMs: 8200 }; });
+    afterEach(() => { vi.useRealTimers(); delete window.__PRIVATE_FOCUS_DETECT__; delete window.__FOCUS_MARK_TIMING__; });
+    it('one event per green point: its position, each step, and the speech passes so far; nothing else', () => {
+        recordFocusMark({ point: 2, textAtMs: 1000, askedAtMs: 1400, answeredAtMs: 2000, committedAtMs: 2016 });
+        expect(sent('focus_mark_timing')).toEqual([{ point_position: 2, text_to_ask_ms: 400, ask_to_answer_ms: 600, answer_to_commit_ms: 16, ...SPEECH }]);
+    });
+    it('a clock that steps back, or no speech numbers, is zero and never dropped', () => {
+        delete window.__PRIVATE_FOCUS_DETECT__;
+        recordFocusMark({ point: 0, textAtMs: 5000, askedAtMs: 4000, answeredAtMs: 4100, committedAtMs: 4100 });
+        expect(sent('focus_mark_timing')[0]).toMatchObject({ text_to_ask_ms: 0, speech_passes: 0, speech_pass_max_ms: 0 });
+    });
+    it('a stalled take with no green point still sends its take event, with what was still running when it ended', () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 });
+        window.__PRIVATE_FOCUS_DETECT__!.mainRunningSinceMs = 1_000_000 - 12_000;
+        recordFocusTake({ ended: 'abandoned', points: 4, green: 0, checks: { done: 2, maxMs: 700, startedAtMs: 1_000_000 - 9_000 } });
+        expect(sent('focus_take_timing')).toEqual([{ ended: 'abandoned', points_total: 4, points_green: 0, meaning_checks: 2, meaning_check_max_ms: 700,
+            meaning_check_unfinished_ms: 9000, ...SPEECH, speech_pass_unfinished_ms: 12_000 }]);
     });
 });

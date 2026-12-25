@@ -18,6 +18,7 @@ import { Result } from '../types';
 import { deriveFocusCoverage } from '@/utils/focusCoverage';
 import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE } from '../../sttConstants';
+import { emptyFocusDetectionStats, type FocusDetectionStats } from '../../utils/focusDetectionPass';
 import { WORD_SAFE_SEARCH_SECONDS } from '../../utils/wordSafeCut';
 import { mergeFinalTranscriptUpdate, selectStopTranscript } from '../../TranscriptionService';
 
@@ -1066,7 +1067,15 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const batch = () => new Float32Array(Math.round(PRIV_STT.LIVE_ENDPOINT_BATCH_SECONDS * SR)).fill(0.5);
         type Upd = { partial?: string; final?: string; focusDetectionText?: string };
         const updates = () => (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as { transcript: Upd }).transcript);
-        const stats = () => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: { runs: number; skipped: number; skippedWouldDelay: number; overruns: number; skippedAfterOverrun: number } }).__PRIVATE_FOCUS_DETECT__;
+        /** The marker pass's own counters; the take's pass times are read by `passTimes`. */
+        const stats = () => {
+            const { runs, skipped, skippedWouldDelay, overruns, skippedAfterOverrun } = window.__PRIVATE_FOCUS_DETECT__!;
+            return { runs, skipped, skippedWouldDelay, overruns, skippedAfterOverrun };
+        };
+        const passTimes = () => {
+            const { mainPasses, mainLastMs, mainMaxMs, extraMaxMs } = window.__PRIVATE_FOCUS_DETECT__!;
+            return { mainPasses, mainLastMs, mainMaxMs, extraMaxMs };
+        };
         let frame: ((f: Float32Array) => void) | undefined;
         let nowSpy: { mockRestore: () => void } | undefined;
         const begin = async (decodeMs: number, engineType?: string, focusTake = true) => {
@@ -1103,6 +1112,44 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             expect(live.filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'pilot the board with one team before anyone else uses it' }]);
             expect(live.some((u) => (u.final ?? '').includes('one team') || (u.partial ?? '').includes('one team'))).toBe(false);
             expect(stats()).toEqual({ runs: 1, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 });
+            await finish();
+        });
+
+        it('PO 2026-12-25: a Focus take counts its live speech passes and times the slowest; an Open Mic take records none', async () => {
+            await begin(400);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(2000);
+            expect(window.__PRIVATE_FOCUS_DETECT__!.mainRunningSinceMs).toBeNull();
+            expect(passTimes()).toEqual({ mainPasses: 2, mainLastMs: 400, mainMaxMs: 400, extraMaxMs: stats().runs === 1 ? 400 : 0 });
+            await finish();
+            await begin(400, undefined, false);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(2000);
+            expect(passTimes()).toEqual({ mainPasses: 0, mainLastMs: 0, mainMaxMs: 0, extraMaxMs: 0 });
+            await finish();
+        });
+
+        it('a live pass that fails, or ends after its take, is no longer shown as running and never touches the next take', async () => {
+            const own = () => (privateWhisper as unknown as { focusDetectStats: FocusDetectionStats });
+            const settles: { ok: (r: unknown) => void; fail: (e: Error) => void }[] = [];
+            const running = async () => {
+                await begin(0);
+                mocks.transcribe.mockImplementation(() => new Promise((ok, fail) => { settles.push({ ok, fail }); }));
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(window.__PRIVATE_FOCUS_DETECT__!.mainRunningSinceMs).toEqual(expect.any(Number));
+            };
+            await running();
+            settles.pop()!.fail(new Error('engine gone')); await vi.advanceTimersByTimeAsync(0);
+            expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ mainRunningSinceMs: null, mainPasses: 0 });
+            settles.splice(0);
+            frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            expect(settles).toHaveLength(1);
+            // The next take has begun, with its own pass running, when the old pass ends.
+            own().focusDetectStats = { ...emptyFocusDetectionStats(), mainRunningSinceMs: 123 };
+            window.__PRIVATE_FOCUS_DETECT__ = { ...own().focusDetectStats };
+            (privateWhisper as unknown as { finalizeTakeSeq: number }).finalizeTakeSeq += 1;
+            settles.pop()!.ok(Result.ok('old words')); await vi.advanceTimersByTimeAsync(0);
+            expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ mainRunningSinceMs: 123, mainPasses: 0 });
+            mocks.transcribe.mockImplementation(async () => Result.ok('later words'));
             await finish();
         });
 

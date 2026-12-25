@@ -100,8 +100,8 @@ import {
 import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
-    LIVE_MARKER_MAX_AFTER_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    lateMarkerBands, markerTimingStatus, markerFallbackNote, focusDeliverySignal, decodeTimingSignal, type FocusDetectCounters, type MarkerObserverSnapshot,
+    LIVE_MARKER_MAX_AFTER_SECONDS, LIVE_MARKER_WATCH_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
+    lateMarkerBands, markerReactions, markerSteps, markerTimingStatus, markerFallbackNote, focusDeliverySignal, decodeTimingSignal, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
 import { JourneyFeedbackFence } from './feedbackFence';
@@ -226,7 +226,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     const saveTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : 42_000;
     // The numeric adapter requires BOTH source and repeat eligible. Keep the marker window unchanged,
     // then extend only the partial source, without resampling, to the same candidate eligibility floor.
-    const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round((fixture.entry.speechSeconds + 4) * 1000);
+    // PO 2026-12-25: each fully made point is watched for 20 s after it ends, so a late mark gets its real time.
+    const watchSeconds = Math.max(fixture.entry.speechSeconds + 4, ...(fixture.entry.pointAudioWindows ?? []).flatMap((w, i) =>
+        (w && expectsLiveChange(fixture.entry.expectedFinal?.[i] ?? '') ? [w[1] + LIVE_MARKER_WATCH_SECONDS] : [])));
+    const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round(watchSeconds * 1000);
     const cueAligned = fixtureKey === 'focus_points_partial_tts';
     const firstCueOnce = fixtureKey === 'focus_points_tts';
     if (cueAligned || firstCueOnce) await injectAlignedFixtureAudio(page, fixture.path, { playback: firstCueOnce ? 'cue-once-first' : 'cue-loop' });
@@ -819,7 +822,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             modelIdentityRow(receipt, run, await readSttIdentity(page), startedAt - acquisitionStarted, await readCpuRuntime(page));
 
             const markerStartedAt = firstCueOnce ? playback!.lo : startedAt;
-            const until = (firstCueOnce ? playback!.hi : startedAt) + Math.round((fixture.entry.speechSeconds + 4) * 1000);
+            const until = (firstCueOnce ? playback!.hi : startedAt) + Math.round(watchSeconds * 1000);
             while (Date.now() < until) {
                 // One atomic read per sample: the statuses and the "Still to cover" marker come from the same evaluation.
                 const now = await sampleFocusRail(page, points.length);
@@ -845,8 +848,9 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // J3.b overlap marker pass counters for this take (numbers only), so a Stop fallback is recorded, never silent.
             const focusDetect = await page.evaluate(() => (window as unknown as { __PRIVATE_FOCUS_DETECT__?: FocusDetectCounters }).__PRIVATE_FOCUS_DETECT__ ?? null)
                 .catch(() => null) as FocusDetectCounters | null;
+            const markTimes = await page.evaluate(() => (window as unknown as { __FOCUS_MARK_TIMING__?: unknown }).__FOCUS_MARK_TIMING__ ?? null).catch(() => null);
             const focusDetectEvidence = { markerPass: focusDetect ? `${focusDetect.runs} run, ${focusDetect.skipped} skipped, ${focusDetect.overruns ?? 0} overrun` : 'not reported' };
-            // #1532 r4127572206: every point expected covered OR partial must change live (per point, not by count).
+            // #1532 r4127572206, PO 2026-12-25: every point expected FULLY covered must turn green live (per point, not by count).
             const expectedLive = expectedFinal.filter(expectsLiveChange).length;
             const liveChanged = firstChange.filter(Boolean).length;
             const notLive = liveChangeFailures(expectedFinal, firstChange);
@@ -886,10 +890,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 paraphraseTiming = verdicts[PARAPHRASED_POINT.index] ?? null;
                 const status = markerTimingStatus(verdicts);
                 receipt.row('marker timing vs audio', status,
-                    status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 5 s after, with no definite reversal'
+                    status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 10 s after, with no definite reversal'
                         : status === 'HOLD' ? 'a marker interval does not establish its timing'
-                            : 'a marker changed before its point was spoken, more than 5 s after it, out of speaking order, or for an unspoken point',
-                    { perPoint: verdicts.join(','), lateMarkers: lateMarkerBands(timing), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
+                            : 'a marker changed before its point was spoken, shown though only partly made, more than 10 s after it, out of speaking order, or for an unspoken point',
+                    { perPoint: verdicts.join(','), lateMarkers: lateMarkerBands(timing), reactionMs: markerReactions(timing, sealed.frozenAtMs), stepsMs: markerSteps(markTimes, windows, origin), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
                         ...(playback ? { micOpenToCueMs: Math.round(playback.cueAtMs - binding.invokedAtMs),
                             playbackWindowMs: Math.ceil(playback.hi - playback.lo) } : {}),
                         invokedAtMs: binding.invokedAtMs, armedAtMs: sealed.armedAtMs, frozenAtMs: sealed.frozenAtMs ?? 'none',

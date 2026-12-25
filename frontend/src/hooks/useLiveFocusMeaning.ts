@@ -12,6 +12,7 @@ import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import type { MeaningMatcher } from '@/services/objective/meaning/MeaningMatcher';
 import { judgedClauses, type NliScores } from '@/services/objective/meaning/meaningCoverage';
 import type { CoverageStatus } from '@/services/rehearsal/outcomeScorecard';
+import { recordFocusMark, recordFocusTake, resetFocusMarks, type FocusTakeEnd } from '@/services/telemetry/focusMarkTiming';
 import { segmentTranscript, type FocusCoverageRow } from '@/utils/focusCoverage';
 
 /** Rest between passes, so checking never competes with speech recognition for the whole take. */
@@ -21,6 +22,15 @@ export const LIVE_MEANING_REST_MS = 400;
 export type LiveFocusMeaning = FocusCoverageRow[] | null;
 
 const RANK: Record<CoverageStatus, number> = { missing: 0, partial: 1, covered: 2 };
+
+/**
+ * PO 2026-12-25: while recording, a point turns green only when it was fully made. A partly made one stays open, with no mark, quote or
+ * time: half of a later point can be heard in an earlier sentence. "Partly detected" is a result after Stop, from the saved check.
+ */
+const shownLive = (row: FocusCoverageRow): FocusCoverageRow => (row.status === 'partial'
+    ? { ...row, status: 'missing', covered: false, coveredAtSec: null, quote: null } : row);
+
+const newTake = () => ({ points: 0, best: new Map<number, FocusCoverageRow>(), checks: { done: 0, maxMs: 0, startedAtMs: null as number | null } });
 
 /** Whether the meaning model can check a point right now. It never loads the model. */
 export function useMeaningReady(recording: boolean): boolean {
@@ -54,8 +64,29 @@ export function useLiveFocusMeaning(input: {
     const latest = useRef(input);
     latest.current = input;
     const wake = useRef<() => void>(() => {});
+    /** When the text last changed (on screen or in the second reading). Not when one point's own last word arrived: that is not known. */
+    const textAt = useRef(0);
+    /** Points the last pass made green, waiting for the page to be updated. */
+    const toDraw = useRef<{ point: number; textAtMs: number; askedAtMs: number; answeredAtMs: number }[]>([]);
     const active = input.recording && input.points.length > 0 && isFocusMeaningMatcherEnabled();
     const pointsKey = JSON.stringify(input.points);
+    /** This take's counts, for its one timing event. They outlive a change of the points in the middle of it. */
+    const take = useRef(newTake());
+
+    // One event per take, on its own effect: the checks below also restart when the points change, and that is not the end of a take.
+    useEffect(() => {
+        if (!active) return;
+        const mine = take.current = newTake();
+        resetFocusMarks();
+        toDraw.current = [];
+        const end = (how: FocusTakeEnd) => recordFocusTake({ ended: how, points: mine.points,
+            green: [...mine.best.values()].filter((row) => row.status === 'covered').length, checks: mine.checks });
+        return () => {
+            if (!latest.current.recording) { end('stopped'); return; }
+            // The page went away, or these checks stopped, while still recording. React's development double mount starts again at once: no event.
+            queueMicrotask(() => { if (take.current === mine) end('abandoned'); });
+        };
+    }, [active]);
 
     useEffect(() => {
         if (!active) return;
@@ -68,12 +99,16 @@ export function useLiveFocusMeaning(input: {
         let matcher: MeaningMatcher | null = null;
         let rest: ReturnType<typeof setTimeout> | undefined;
         let unsubscribe = () => {};
+        const { checks } = take.current;
+        take.current.points = points.length;
+        take.current.best = best;
 
         /** One pass. False when the model could not judge every open point. */
         const pass = async (): Promise<boolean> => {
             const open = points.map((_, i) => i).filter((i) => best.get(i)?.status !== 'covered');
             if (open.length === 0) return true;
             const { transcript, elapsedSeconds, detectionTexts } = latest.current;
+            const times = { textAtMs: textAt.current, askedAtMs: Date.now() };
             const ask = (segments: { text: string; startSec: number }[]) => matcher!.matchLive(
                 open.map((i) => points[i]), segments, { known, cancelled: () => over },
             );
@@ -102,6 +137,8 @@ export function useLiveFocusMeaning(input: {
                 const prior = best.get(open[k]);
                 if (!prior || RANK[row.status] > RANK[prior.status]) best.set(open[k], row);
             });
+            const answeredAtMs = Date.now();
+            for (const point of open) if (best.get(point)!.status === 'covered') toDraw.current.push({ point, ...times, answeredAtMs });
             return true;
         };
 
@@ -110,9 +147,12 @@ export function useLiveFocusMeaning(input: {
             if (busy) { again = true; return; }
             busy = true;
             again = false;
+            checks.startedAtMs = Date.now();
             const judged = await pass();
             if (over) return;
-            if (judged) setRows(points.map((_, i) => best.get(i)!));
+            if (judged) { checks.done += 1; checks.maxMs = Math.max(checks.maxMs, Date.now() - checks.startedAtMs); }
+            checks.startedAtMs = null;
+            if (judged) setRows(points.map((_, i) => shownLive(best.get(i)!)));
             rest = setTimeout(() => {
                 busy = false;
                 if (again) void run();
@@ -134,6 +174,7 @@ export function useLiveFocusMeaning(input: {
 
         return () => {
             over = true;
+            checks.startedAtMs = null;
             wake.current = () => {};
             unsubscribe();
             if (rest !== undefined) clearTimeout(rest);
@@ -143,7 +184,13 @@ export function useLiveFocusMeaning(input: {
     }, [active, pointsKey]);
 
     const heardCount = input.detectionTexts.length;
-    useEffect(() => { wake.current(); }, [input.transcript, heardCount]);
+    useEffect(() => { textAt.current = Date.now(); wake.current(); }, [input.transcript, heardCount]);
+
+    // After React put the rows on the page (its commit; the screen paints just after): this mark's steps. Numbers only.
+    useEffect(() => {
+        if (!rows) return;
+        for (const mark of toDraw.current.splice(0)) recordFocusMark({ ...mark, committedAtMs: Date.now() });
+    }, [rows]);
 
     return active ? rows : null;
 }

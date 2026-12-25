@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     armMarkerObserverInPage, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, disposeMarkerObserverInPage,
-    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, decodeTimingSignal, lateMarkerBands, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
+    freezeMarkerObserver, freezeMarkerObserverInPage, focusDeliverySignal, decodeTimingSignal, lateMarkerBands, markerReactions, markerSteps, markerTimingStatus, MARKER_RAIL_TEST_ID, MARKER_ROW_PREFIX, MARKER_SAMPLE_MS,
 } from '../live/helpers/rwtMarkerObserver';
 
 const w = window as unknown as Record<string, unknown>;
@@ -92,66 +92,66 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         rail(['pending', 'pending']);
         expect(arm()).toEqual({ ok: true });
         await heartbeat(8.5);
-        now = at(8.9); // the real transition, inside the 11.21 s deadline
-        row(0).setAttribute('data-status', 'partial');
+        now = at(8.9); // the real transition, inside the 16.21 s deadline
+        row(0).setAttribute('data-status', 'covered');
         await flush();
-        now = at(11.4);
+        now = at(16.4);
         const sealed = freezeMarkerObserverInPage('mo-1')!;
-        expect(sealed.observations).toEqual([{ point: 0, status: 'partial', afterMs: at(8.5), observedAtMs: at(8.9), seq: 0, railGeneration: 1 }]);
+        expect(sealed.observations).toEqual([{ point: 0, status: 'covered', afterMs: at(8.5), observedAtMs: at(8.9), seq: 0, railGeneration: 1 }]);
         const v = verdict(sealed.observations);
         expect(v[0]).toBe('ok@8.500..8.900');
         expect(markerTimingStatus(v)).toBe('PASS');
-        // RED for the old model: the same transition, first read by the poll at 11.40 s, is judged late.
-        expect(verdict([{ point: 0, status: 'partial', afterMs: at(11.4), observedAtMs: at(11.4), seq: 0, railGeneration: 1 }])[0]).toBe('late@11.400..11.400');
+        // RED for the old model: the same transition, first read by the poll at 16.40 s, is judged late.
+        expect(verdict([{ point: 0, status: 'covered', afterMs: at(16.4), observedAtMs: at(16.4), seq: 0, railGeneration: 1 }])[0]).toBe('late@16.400..16.400');
     });
 
     it('a truly late transition still fails', async () => {
         rail(['pending', 'pending']);
         arm();
-        await heartbeat(11.25);
-        now = at(11.3);
+        await heartbeat(16.25);
+        now = at(16.3);
         row(0).setAttribute('data-status', 'covered');
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('late@11.250..11.300');
+        expect(v[0]).toBe('late@16.250..16.300');
         expect(markerTimingStatus(v)).toBe('FAIL');
     });
 
     it('Codex P2 r4362921631: a prior delivery exactly AT the deadline makes the change definitely late, not uncertain', async () => {
         rail(['pending', 'pending']);
         arm();
-        await heartbeat(11.21); // the open lower bound excludes the deadline itself
-        now = at(11.3);
+        await heartbeat(16.21); // the open lower bound excludes the deadline itself
+        now = at(16.3);
         row(0).setAttribute('data-status', 'covered');
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('late@11.210..11.300');
+        expect(v[0]).toBe('late@16.210..16.300');
         expect(markerTimingStatus(v)).toBe('FAIL');
         // The published late class pairs each PROVEN late point with a band of (exact lower bound - its limit); nothing else is named.
-        const wide: ([number, number] | null)[] = [[2, 6], [8, 10], null, [12, 15]]; // limits 11, 15, none, 20
+        const wide: ([number, number] | null)[] = [[2, 6], [8, 10], null, [12, 15]]; // limits 16, 20, none, 25
         const change = (point: number, after: number, seen = after + 0.5) => ({ point, status: 'covered', afterMs: INVOKED + after * 1000,
             observedAtMs: INVOKED + seen * 1000, seq: point, railGeneration: 1 });
         const bands = (observations: ReturnType<typeof change>[], extra: Partial<Parameters<typeof lateMarkerBands>[0]> = {}) =>
             lateMarkerBands({ windows: wide, observations, invokedAtMs: INVOKED, expectsLive: [true, true, false, true], ...extra });
-        const edges = [[11, 'under-1s'], [11.9996, 'under-1s'], [12, '1-to-3s'], [13.9996, '1-to-3s'], [14, '3-to-10s'], [21, '3-to-10s'], [21.0004, 'over-10s']] as const;
+        const edges = [[16, 'under-1s'], [16.9996, 'under-1s'], [17, '1-to-3s'], [18.9996, '1-to-3s'], [19, '3-to-10s'], [26, '3-to-10s'], [26.0004, 'over-10s']] as const;
         expect(edges.map(([after]) => [after, bands([change(0, after)])])).toEqual(edges.map(([after, band]) => [after, `1:${band}`]));
-        expect(bands([change(0, 11.2), change(1, 9), change(3, 31)])).toBe('1:under-1s,4:over-10s');
+        expect(bands([change(0, 16.2), change(1, 9), change(3, 36)])).toBe('1:under-1s,4:over-10s');
         // The last still-pending heartbeat and the latest possible audio start each move the bound, as they do in the verdict.
-        expect(bands([change(0, 11.2, 15)], { pendingSeenAtMs: [INVOKED + 14_500, null, null, null] })).toBe('1:3-to-10s');
-        expect(bands([change(0, 12.5)], { audioStartLatestMs: INVOKED + 1000 })).toBe('1:under-1s');
+        expect(bands([change(0, 16.2, 20)], { pendingSeenAtMs: [INVOKED + 19_500, null, null, null] })).toBe('1:3-to-10s');
+        expect(bands([change(0, 17.5)], { audioStartLatestMs: INVOKED + 1000 })).toBe('1:under-1s');
         // Uncertain, early, missing and unspoken points are never banded.
-        expect(bands([change(0, 10, 12), change(1, 0.2, 0.6), change(2, 30)])).toBe('none');
+        expect(bands([change(0, 15, 17), change(1, 0.2, 0.6), change(2, 30)])).toBe('none');
     });
 
     it('a change observed exactly AT the deadline is still on time (the upper bound is inclusive)', async () => {
         rail(['pending', 'pending']);
         arm();
         await heartbeat(8.5);
-        now = at(11.21);
+        now = at(16.21);
         row(0).setAttribute('data-status', 'covered');
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('ok@8.500..11.210');
+        expect(v[0]).toBe('ok@8.500..16.210');
         expect(markerTimingStatus(v)).toBe('PASS');
     });
 
@@ -160,11 +160,11 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         arm();
         await heartbeat(8.5);
         now = at(8.9);
-        row(0).setAttribute('data-status', 'partial'); // mutated in time…
-        now = at(11.6); // …but the callback runs late
+        row(0).setAttribute('data-status', 'covered'); // mutated in time…
+        now = at(16.6); // …but the callback runs late
         await flush();
         const v = verdict(freezeMarkerObserverInPage('mo-1')!.observations);
-        expect(v[0]).toBe('uncertain-late@8.500..11.600');
+        expect(v[0]).toBe('uncertain-late@8.500..16.600');
         expect(markerTimingStatus(v)).toBe('HOLD');
     });
 
@@ -172,7 +172,7 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         rail(['pending', 'pending']);
         arm(); // armed at 0.00: the last delivery before the change
         now = at(0.5);
-        row(0).setAttribute('data-status', 'partial');
+        row(0).setAttribute('data-status', 'covered');
         now = at(3);
         await flush();
         const early: ([number, number] | null)[] = [[2.91, 6.21], [9.02, 12]];
@@ -180,7 +180,7 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         expect(v[0]).toBe('uncertain-early@0.000..3.000');
         expect(markerTimingStatus(v)).toBe('HOLD');
         // A definitely-early change is a FAIL.
-        expect(verdict([{ point: 0, status: 'partial', afterMs: at(0.2), observedAtMs: at(0.6), seq: 0, railGeneration: 1 }], early)[0]).toBe('early@0.200..0.600');
+        expect(verdict([{ point: 0, status: 'covered', afterMs: at(0.2), observedAtMs: at(0.6), seq: 0, railGeneration: 1 }], early)[0]).toBe('early@0.200..0.600');
     });
 
     it('batched transients are kept: an unspoken point that flickers is still marked-though-never-spoken', async () => {
@@ -284,10 +284,10 @@ describe('take-bound marker observer (#1593 case 3)', () => {
             if (removeOutsider) outsider.remove(); // before the callback: its next record's oldValue would name 'partial'
             now = at(4);
             await flush();
-            await heartbeat(11.25);
-            now = at(11.3);
+            await heartbeat(16.25);
+            now = at(16.3);
             (document.querySelector(`[data-testid="${MARKER_RAIL_TEST_ID}"] [data-testid="${MARKER_ROW_PREFIX}0"]`) as HTMLElement)
-                .setAttribute('data-status', 'partial'); // the real in-rail marker, late against the 11.21 s deadline
+                .setAttribute('data-status', 'covered'); // the real in-rail marker, late against the 16.21 s deadline
             await flush();
             const sealed = freezeMarkerObserverInPage('mo-1')!;
             disposeMarkerObserverInPage('mo-1');
@@ -295,9 +295,9 @@ describe('take-bound marker observer (#1593 case 3)', () => {
         };
         const connected = await run(false);
         expect(connected.sealed.observations.filter((o) => o.point === 0)).toEqual([
-            { point: 0, status: 'partial', afterMs: at(11.25), observedAtMs: at(11.3), seq: 0, railGeneration: 1 },
+            { point: 0, status: 'covered', afterMs: at(16.25), observedAtMs: at(16.3), seq: 0, railGeneration: 1 },
         ]);
-        expect(connected.v[0]).toBe('late@11.250..11.300');
+        expect(connected.v[0]).toBe('late@16.250..16.300');
         expect(markerTimingStatus(connected.v)).toBe('FAIL');
         const removed = await run(true);
         expect(removed.sealed.observations.filter((o) => o.point === 0 && o.status !== 'pending')[0].status).toBe('unknown');
@@ -453,16 +453,16 @@ describe('J3.b heartbeat: the last observed-pending time narrows the interval, n
         expect(markerTimingStatus(r.withSampling)).toBe('PASS');
         expect(r.deliveryOnly[0]).toBe('ok@7.801..9.000');   // already inside here; the next two cases show the narrowing matters
     });
-    it('DEFINITELY LATE: pending read at 11.25 s, change observed at 11.355 s -> late (FAIL), where delivery-only was uncertain', async () => {
-        const r = await take([8.5, 9.0, 10.5, 11.25], 11.355);
-        expect(r.withSampling[0]).toBe('late@11.250..11.355');
+    it('DEFINITELY LATE: pending read at 16.25 s, change observed at 16.355 s -> late (FAIL), where delivery-only was uncertain', async () => {
+        const r = await take([8.5, 9.0, 10.5, 16.25], 16.355);
+        expect(r.withSampling[0]).toBe('late@16.250..16.355');
         expect(markerTimingStatus(r.withSampling)).toBe('FAIL');
-        expect(r.deliveryOnly[0]).toBe('uncertain-late@7.801..11.355');
+        expect(r.deliveryOnly[0]).toBe('uncertain-late@7.801..16.355');
         expect(markerTimingStatus(r.deliveryOnly)).toBe('HOLD');
     });
-    it('INCONCLUSIVE WHEN SAMPLING STALLS: last pending read at 7.90 s, change observed at 10.055 s -> still uncertain (HOLD)', async () => {
-        const r = await take([7.9], 11.355);    // the page stalled: no tick between 7.90 s and the change
-        expect(r.withSampling[0]).toBe('uncertain-late@7.900..11.355');
+    it('INCONCLUSIVE WHEN SAMPLING STALLS: last pending read at 7.90 s, change observed at 16.355 s -> still uncertain (HOLD)', async () => {
+        const r = await take([7.9], 16.355);    // the page stalled: no tick between 7.90 s and the change
+        expect(r.withSampling[0]).toBe('uncertain-late@7.900..16.355');
         expect(markerTimingStatus(r.withSampling)).toBe('HOLD');
     });
     it('samples only before the first change and never after the freeze; the other point keeps sampling until its own change', async () => {
@@ -516,10 +516,10 @@ describe('J3.b heartbeat: the last observed-pending time narrows the interval, n
             expect(markerTimingStatus(v)).toBe('HOLD');
         }
     });
-    it('each point keeps its own five-second cutoff, alignment allowance and clock', () => {
+    it('each point keeps its own ten-second cutoff, alignment allowance and clock', () => {
         const src = readFileSync('tests/live/helpers/rwtMarkerObserver.ts', 'utf8');
         expect(src).toContain('const deadline = window[1] + LIVE_MARKER_MAX_AFTER_SECONDS;');
-        expect(src).toContain('export const LIVE_MARKER_MAX_AFTER_SECONDS = 5;');
+        expect(src).toContain('export const LIVE_MARKER_MAX_AFTER_SECONDS = 10;');
         expect(src).toContain('export const MARKER_ALIGNMENT_SLACK_SECONDS = 1;');
     });
 });
@@ -564,18 +564,18 @@ it('requires the entire widened cued-playback interval to meet the point deadlin
         observations: [{ point: 0, status: 'covered', afterMs: 1000 + lo, observedAtMs: 1000 + hi }] as Parameters<typeof classifyMarkerTiming>[0]['observations'],
     })[0];
     expect(first(6900, 7010)).toMatch(/^ok@/);
-    expect(first(11220, 11290)).toMatch(/^uncertain-late@/);
-    expect(first(11300, 11400)).toMatch(/^late@/);
+    expect(first(16220, 16290)).toMatch(/^uncertain-late@/);
+    expect(first(16300, 16400)).toMatch(/^late@/);
     expect(first(-100, -50)).toMatch(/^early@/);
 });
 
-describe('Option A: independent five-second windows, sealed speaking order', () => {
+describe('Option A: independent ten-second windows, sealed speaking order', () => {
     const obs = (point: number, lo: number, hi: number, seq: number) => ({
         point, status: 'covered', afterMs: at(lo), observedAtMs: at(hi), seq, railGeneration: 1,
     });
     const check = (observations: ReturnType<typeof obs>[]) => verdict(observations, windows, [true, true]);
 
-    it('keeps an ordered marker after the next point starts when within its own five seconds', () => {
+    it('keeps an ordered marker after the next point starts when within its own ten seconds', () => {
         expect(check([obs(0, 10.065, 10.099, 0), obs(1, 11.100, 11.200, 1)]))
             .toEqual(['ok@10.065..10.099', 'ok@11.100..11.200']);
     });
@@ -696,5 +696,49 @@ describe('content-free live decode timing', () => {
         const src = readFileSync(`${__dirname}/../live/helpers/rwtFocusPointsJourney.ts`, 'utf8');
         expect(src.match(/decodeTimingSignal\(/g)).toHaveLength(1);
         expect(src).toMatch(/const status = markerTimingStatus\(verdicts\);[\s\S]{0,1800}\.\.\.decodeTimingSignal\(sealed, origin\)/);
+    });
+});
+
+describe('PO 2026-12-25: green only when fully made, within 10 s; a late mark still gets its real time', () => {
+    // J3.b's shape: two fully made points, one made only in part, one never spoken.
+    const w4: ([number, number] | null)[] = [[2, 6], [9, 13], [16, 20], null];
+    const live = [true, true, false, false];
+    const seen = (point: number, sec: number, status = 'covered') => ({ point, status, afterMs: at(sec - 0.1), observedAtMs: at(sec), seq: point, railGeneration: 1 });
+    const judge = (observations: ReturnType<typeof seen>[]) => classifyMarkerTiming({ windows: w4, observations, invokedAtMs: INVOKED, expectsLive: live });
+
+    it('PASS: both full points are green in time and the partly made one stays open until Stop', () => {
+        const v = judge([seen(0, 15.9), seen(1, 14)]);
+        expect(markerTimingStatus(judge([seen(0, 8), seen(1, 22.9)]))).toBe('PASS');
+        expect(v[2]).toBe('ok-no-change');
+    });
+    it.each([
+        ['a full point first shown as partly made', [seen(0, 8, 'partial'), seen(0, 9), seen(1, 14)], 0],
+        ['the partly made point shown as partly made while recording', [seen(0, 8), seen(1, 14), seen(2, 21, 'partial')], 2],
+        ['the partly made point shown green', [seen(0, 8), seen(1, 14), seen(2, 21)], 2],
+    ] as const)('FAIL: %s', (_label, observations, point) => {
+        const v = judge([...observations]);
+        expect(v[point]).toBe('marked-though-not-fully-made');
+        expect(markerTimingStatus(v)).toBe('FAIL');
+    });
+
+    const reactions = (observations: ReturnType<typeof seen>[], sealedSec: number | null) => markerReactions(
+        { windows: w4, observations, invokedAtMs: INVOKED, expectsLive: live }, sealedSec === null ? null : at(sealedSec));
+    it('each full point gets its time after its end; a late one keeps it, and the verdict still fails', () => {
+        const late = [seen(0, 8), seen(1, 31)];
+        expect(reactions(late, 40)).toBe('1:1900-2000,2:17900-18000');
+        expect(markerTimingStatus(judge(late))).toBe('FAIL');
+    });
+    it('no time: the full 20 s was watched, or the take ended first; the two are never confused, and neither passes', () => {
+        expect(reactions([seen(0, 8)], 33)).toBe('1:1900-2000,2:not-observed-within-20s');
+        expect(reactions([seen(0, 8)], 32.9)).toBe('1:1900-2000,2:not-observed-before-stop');
+        expect(reactions([seen(0, 8), seen(1, 33.2)], 40)).toBe('1:1900-2000,2:not-observed-within-20s');
+        expect(reactions([], null)).toBe('1:not-observed-before-stop,2:not-observed-before-stop');
+        expect(markerTimingStatus(judge([seen(0, 8)]))).toBe('FAIL');
+    });
+    it('the app\'s own steps are printed from the point\'s end; anything that is not a position and four numbers is dropped', () => {
+        const mark = { point: 1, textAtMs: at(15), askedAtMs: at(15.4), answeredAtMs: at(16), committedAtMs: at(16.02) };
+        expect(markerSteps([mark, { ...mark, point: 3 }, { ...mark, committedAtMs: 'my words' }, null, 'x'], w4, INVOKED)).toBe('2:text 2000 asked 2400 answered 3000 onpage 3020');
+        expect(markerSteps([], w4, INVOKED)).toBe('none');
+        expect(markerSteps(null, w4, INVOKED)).toBe('unread');
     });
 });

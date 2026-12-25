@@ -31,11 +31,11 @@ export function detectedCountExpected(expectedFinal: readonly string[]): number 
 
 /**
  * #1532 Codex P2 r4127572206 (PM RETURN 5879843525) — spoken points change LIVE. Every point expected to finish detected
- * (covered OR partial) must show a visible non-pending rail state during speech; a point expected `missing` is not
- * required to change. Judged PER POINT — a count would let a wrong point's change stand in for the partial one. The
+ * FULLY must turn green during speech. PO 2026-12-25: a point made only in part stays open until Stop, so one expected
+ * `partial` or `missing` is not required to change (`marker timing vs audio` fails it if it does). Judged PER POINT — a count would let a wrong point's change stand in for the partial one. The
  * live state need not already be the final verdict (the final verdict is checked separately after Stop).
  */
-export const expectsLiveChange = (expected: string): boolean => expected === 'covered' || expected === 'partial';
+export const expectsLiveChange = (expected: string): boolean => expected === 'covered';
 
 export function liveChangeFailures(
     expectedFinal: readonly string[],

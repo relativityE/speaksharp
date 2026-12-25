@@ -333,7 +333,10 @@ export function bindTakeAcquisition(log: readonly { id: number; outcome: string 
 }
 
 export const MARKER_ALIGNMENT_SLACK_SECONDS = 1;
-export const LIVE_MARKER_MAX_AFTER_SECONDS = 5;
+/** PO 2026-12-25: a fully made point must be green within 10 s of its end (was 5). */
+export const LIVE_MARKER_MAX_AFTER_SECONDS = 10;
+/** PO 2026-12-25: each point is watched for 4 times the original 5 s, so a late mark gets its real time. It never makes one on time. */
+export const LIVE_MARKER_WATCH_SECONDS = 20;
 
 export interface MarkerTimingInput {
     windows: readonly ([number, number] | null)[];
@@ -358,8 +361,9 @@ const changeLowerBoundMs = (change: MarkerObservation, seen: number | null): num
 
 /**
  * Per-point timing verdict (Option A): a spoken point's first non-pending change must land no earlier
- * than 1 s before its window opens or later than 5 s after it ends; a never-spoken point must
- * never be marked (a transient counts). Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
+ * than 1 s before its window opens or later than 10 s after it ends; a never-spoken point must
+ * never be marked (a transient counts). PO 2026-12-25: the only mark while recording is `covered`, so any live `partial` is a
+ * violation, and so is any mark on a point its fixture makes only in part. Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
  * known to lie in (afterMs, observedAtMs]: PASS needs the WHOLE interval inside the bounds, an interval wholly outside is a
  * FAIL, and an interval that crosses a boundary is `uncertain-*` (non-PASS). Verdicts carry exact ms bounds as seconds.
  */
@@ -380,6 +384,7 @@ export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
         if (window === null) return change ? (change.status === 'unknown' ? `uncertain-unspoken-change@${bounds}` : 'marked-though-never-spoken') : 'ok-unspoken';
         if (!change) return expectsLive ? 'no-live-change' : 'ok-no-change';
         if (change.status === 'unknown') return `uncertain-unknown@${bounds}`;
+        if (change.status !== 'covered' || !expectsLive) return 'marked-though-not-fully-made';
         // A pending read at or after the change's own observation contradicts the record: sampling anomaly, never decided.
         if (seen !== null && seen >= change.observedAtMs) return `uncertain-sampling@${bounds}`;
         const earliest = window[0] - MARKER_ALIGNMENT_SLACK_SECONDS;
@@ -401,6 +406,38 @@ export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
         }
         return lo < earliest ? `uncertain-early@${bounds}` : `uncertain-late@${bounds}`;
     });
+}
+
+/**
+ * How long after its end each point turned green, in ms: `point:from-to` (the change lies in that interval), or why there is no time.
+ * Evidence only; it never changes a verdict. `not-observed-before-stop`: the take was sealed before the point's 20 s were over.
+ */
+export function markerReactions(input: MarkerTimingInput, frozenAtMs: number | null): string {
+    const latest = input.audioStartLatestMs ?? input.invokedAtMs;
+    return input.windows.flatMap((window, i) => {
+        if (window === null || !input.expectsLive[i]) return [];
+        const endMs = window[1] * 1000;
+        const change = input.observations.find((o) => o.point === i && o.status === 'covered');
+        const from = change ? Math.round(changeLowerBoundMs(change, input.pendingSeenAtMs?.[i] ?? null) - latest - endMs) : 0;
+        const to = change ? Math.round(change.observedAtMs - input.invokedAtMs - endMs) : 0;
+        if (change && from <= LIVE_MARKER_WATCH_SECONDS * 1000) return [`${i + 1}:${from}-${to}`];
+        const watched = frozenAtMs !== null && frozenAtMs - latest >= endMs + LIVE_MARKER_WATCH_SECONDS * 1000;
+        return [`${i + 1}:${watched || change ? 'not-observed-within-20s' : 'not-observed-before-stop'}`];
+    }).join(',') || 'none';
+}
+
+/** The app's own steps for each green mark (`window.__FOCUS_MARK_TIMING__`): ms after the point's end. `text` is the last
+ * change of the text that check read, not the point's own last word; `onpage` is React's commit, not the paint. Numbers and positions only. */
+export function markerSteps(marks: unknown, windows: MarkerTimingInput['windows'], originMs: number): string {
+    if (!Array.isArray(marks)) return 'unread';
+    return marks.slice(0, 8).flatMap((raw: unknown) => {
+        const m = (raw ?? {}) as Record<string, unknown>;
+        const window = typeof m.point === 'number' ? windows[m.point] : null;
+        const at = [m.textAtMs, m.askedAtMs, m.answeredAtMs, m.committedAtMs];
+        if (!window || !at.every((t): t is number => typeof t === 'number' && Number.isFinite(t))) return [];
+        const [text, asked, answered, onpage] = at.map((t) => Math.round(t - originMs - window[1] * 1000));
+        return [`${Number(m.point) + 1}:text ${text} asked ${asked} answered ${answered} onpage ${onpage}`];
+    }).join(',') || 'none';
 }
 
 /** Row status: any definite violation FAILs; otherwise any uncertainty is a HOLD; PASS only when every point is ok. */

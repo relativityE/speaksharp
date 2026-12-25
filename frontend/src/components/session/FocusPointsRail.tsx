@@ -105,11 +105,14 @@ const Marker: React.FC<{ kind: MarkerKind; index: number; testId?: string }> = (
     );
 };
 
-/** The on-screen key for the four states. "Not detected" is labelled as an after-Stop verdict. */
+/**
+ * The on-screen key while recording. PO 2026-12-25: a point turns green only when fully made; "Partly detected" and "Not detected" are
+ * results after Stop, and the key says so.
+ */
 const LEGEND: ReadonlyArray<{ kind: MarkerKind; label: string }> = [
     { kind: 'pending', label: 'Not heard yet' },
-    { kind: 'partial', label: 'Partly detected' },
     { kind: 'covered', label: 'Detected' },
+    { kind: 'partial', label: 'Partly detected (after you stop)' },
     { kind: 'missed', label: 'Not detected (after you stop)' },
 ];
 

@@ -123,7 +123,7 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':
                 telemetryVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'},
-        {diagnostics:hasDiagnostics(diagnostics)?[diagnostics,bareDiagnostics(diagnostics)]:[null],
+        {diagnostics:hasDiagnostics(diagnostics)?[diagnostics,bareDiagnostics(diagnostics,true),bareDiagnostics(diagnostics)]:[null],
             plannedChecks:plannedChecks?[plannedChecks,bareChecks(plannedChecks)]:[null]});
     } catch {return reserved?{...deny('coaching-hosted-runtime-unreadable'),admitted:true,stop:true}:early('coaching-hosted-runtime-unreadable');}
 }

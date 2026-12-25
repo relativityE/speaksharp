@@ -488,7 +488,7 @@ const VERDICTS = new Set(['FAIL', 'HOLD', 'HUMAN', 'NOT RUN', 'NOT_RUN', 'EXTERN
 const MAX_IDS = 20;
 const PUBLISHED_FAILURE_KINDS = new Map([
     ['telemetry-decodable', new Set(['telemetry-undecodable-body', 'telemetry-eventless-body', 'telemetry-no-readable-bodies', 'telemetry-no-events'])],
-    ['marker-timing-vs-audio', new Set(['marker-early', 'marker-late', 'marker-out-of-order', 'marker-unspoken',
+    ['marker-timing-vs-audio', new Set(['marker-early', 'marker-late', 'marker-out-of-order', 'marker-unspoken', 'marker-not-fully-made',
         'marker-no-live-change', 'marker-multiple-violations'])],
     ['coaching-prompt-binding', new Set(['binding-generation-mismatch', 'binding-prompt-digest-mismatch', 'binding-multiple-violations',
         'binding-saved-take-changed', 'binding-artifact-refused'])],
@@ -514,6 +514,26 @@ function latePoints(value) {
     const ok = value.every((p, i) => Number.isSafeInteger(p?.point) && p.point >= 1 && p.point <= 4 &&
         (i === 0 || p.point > value[i - 1].point) && LATE_BANDS.has(p.band));
     return ok ? value.map(({ point, band }) => ({ point, band })) : null;
+}
+
+/**
+ * PO 2026-12-25: how fast the live Focus marks and the speech passes were, on every verdict, so a slow computer shows even when the row
+ * passes. Whole numbers, point numbers 1-4 and two fixed codes only; rebuilt from scratch, and anything malformed publishes nothing.
+ */
+const MARK_ROW = 'marker-timing-vs-audio';
+const MARK_LEGS = Object.freeze({ 'focus-points-session': 'J3.a', 'focus-points-partial': 'J3.b' });
+const MARK_UNSEEN = new Set(['not-observed-before-stop', 'not-observed-within-20s']);
+function markerTiming(value) {
+    const whole = (n, low, high) => Number.isSafeInteger(n) && n >= low && n <= high;
+    const { passes, medianMs, maxMs, points } = value ?? {};
+    if (!whole(passes, 0, 1000) || !Array.isArray(points) || points.length < 1 || points.length > 4) return null;
+    if (passes === 0 ? medianMs !== null || maxMs !== null : !whole(medianMs, 0, 300_000) || !whole(maxMs, medianMs, 300_000)) return null;
+    const rebuilt = points.map((p, i) => {
+        if (!whole(p?.point, 1, 4) || (i > 0 && p.point <= points[i - 1]?.point)) return null;
+        if (MARK_UNSEEN.has(p.code)) return { point: p.point, code: p.code };
+        return whole(p.fromMs, -300_000, 300_000) && whole(p.toMs, p.fromMs, 300_000) ? { point: p.point, fromMs: p.fromMs, toMs: p.toMs } : null;
+    });
+    return rebuilt.includes(null) ? null : { passes, medianMs, maxMs, points: rebuilt };
 }
 
 /** One non-passing mapped row as published: its reviewed id, verdict and doubly allowlisted diagnostic classes, rebuilt from scratch. */
@@ -559,7 +579,11 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
         const legs = typeof name === 'string' && Object.hasOwn(bound, name) && Array.isArray(bound[name]) ? bound[name] : null;
         const map = legs ? allowlist.get(name) : undefined;
         if (!map) continue;
-        for (const row of Array.isArray(suite.assertions) ? suite.assertions : []) {
+        const assertions = Array.isArray(suite.assertions) ? suite.assertions : [];
+        const marks = assertions.filter((row) => typeof row?.assertion === 'string' && map.get(row.assertion)?.id === MARK_ROW);
+        const timing = marks.length === 1 && legs.includes(MARK_LEGS[name]) ? markerTiming(marks[0].markerTiming) : null;
+        if (timing) bucket(MARK_LEGS[name]).markerTiming = timing;
+        for (const row of assertions) {
             if (row?.verdict === 'PASS') continue;
             const verdict = VERDICTS.has(row?.verdict) ? row.verdict : 'FAIL';
             const hit = typeof row?.assertion === 'string' ? map.get(row.assertion) : undefined;
@@ -585,7 +609,9 @@ function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
     if (!(allowlist instanceof Map) || !exactKeys(value, ['byOwner', 'unlisted']) || !count(value.unlisted) || value.byOwner === null || typeof value.byOwner !== 'object') return null;
     const suites = Object.entries(dispatchSuites ?? {}).filter(([name]) => allowlist.has(name));
     for (const [owner, bucket] of Object.entries(value.byOwner)) {
-        if (!exactKeys(bucket, ['notPassing', 'truncated']) || !count(bucket.truncated) || !Array.isArray(bucket.notPassing) || bucket.notPassing.length > MAX_IDS) return null;
+        const timed = bucket !== null && typeof bucket === 'object' && Object.hasOwn(bucket, 'markerTiming');
+        if (timed && (!suites.some(([name, legs]) => MARK_LEGS[name] === owner && legs.includes(owner)) || bucket.markerTiming === null || !isDeepStrictEqual(markerTiming(bucket.markerTiming), bucket.markerTiming))) return null;
+        if (!exactKeys(bucket, timed ? ['markerTiming', 'notPassing', 'truncated'] : ['notPassing', 'truncated']) || !count(bucket.truncated) || !Array.isArray(bucket.notPassing) || bucket.notPassing.length > MAX_IDS) return null;
         for (const row of bucket.notPassing) {
             if (row === null || typeof row !== 'object' || !VERDICTS.has(row.verdict)) return null;
             const observed = Object.fromEntries(Object.entries(DIAGNOSTIC_FIELDS).map(([published, field]) => [field, row[published]]));
@@ -597,8 +623,9 @@ function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
     return value;
 }
 
-/** Every row's id and verdict without its causes, for a disposition with no room for them (disposition-room.cjs). */
-const bareDiagnostics = (d) => ({ ...d, byOwner: Object.fromEntries(Object.entries(d.byOwner).map(([owner, b]) => [owner, { ...b, notPassing: b.notPassing.map(({ id, verdict }) => ({ id, verdict })) }])) });
+/** Every row's id and verdict without its causes, for a disposition with no room for them (disposition-room.cjs); `keepTiming` keeps J3's times. */
+const bareDiagnostics = (d, keepTiming = false) => ({ ...d, byOwner: Object.fromEntries(Object.entries(d.byOwner).map(([owner, { truncated, notPassing, markerTiming: timing }]) =>
+    [owner, { truncated, notPassing: notPassing.map(({ id, verdict }) => ({ id, verdict })), ...(keepTiming && timing ? { markerTiming: timing } : {}) }])) });
 /** True when there is anything to publish; an empty diagnosis adds no key to a disposition. */
 const hasDiagnostics = (d) => Object.keys(d.byOwner).length > 0 || d.unlisted > 0;
 
@@ -609,4 +636,4 @@ const HARNESS_STEPS = Object.freeze({
     focus: Object.freeze(FOCUS_HARNESS.map(([step]) => step)),
 });
 
-module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, rowDiagnostics, readDiagnostics, bareDiagnostics, hasDiagnostics };
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, markerTiming, rowDiagnostics, readDiagnostics, bareDiagnostics, hasDiagnostics };

@@ -71,10 +71,18 @@ export interface FocusDetectionStats {
   /** Passes that took longer than their budget. The first one turns the pass off for the rest of the take. */
   overruns: number;
   skippedAfterOverrun: number;
+  /** The slowest of these passes. */
+  extraMaxMs: number;
+  /** The take's ordinary live speech passes: how many, the last one's time and the slowest one's. */
+  mainPasses: number;
+  mainLastMs: number;
+  mainMaxMs: number;
+  /** When the live speech pass that is running now started (page clock, ms); null when none is. */
+  mainRunningSinceMs: number | null;
 }
 
 export function emptyFocusDetectionStats(): FocusDetectionStats {
-  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0 };
+  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0, extraMaxMs: 0, mainPasses: 0, mainLastMs: 0, mainMaxMs: 0, mainRunningSinceMs: null };
 }
 
 /**

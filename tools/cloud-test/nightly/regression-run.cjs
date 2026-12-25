@@ -130,7 +130,7 @@ const DIFFERS_SENTENCE_KINDS = new Map([
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
 const G0_ROW = 'one-instance enforcement is on for this run';
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
-const { latePoints } = require('./coaching-row-allowlist.cjs');
+const { latePoints, markerTiming } = require('./coaching-row-allowlist.cjs');
 const { observedHoldCodes } = require('./hold-codes.cjs');
 const { observedFailCodes } = require('./fail-codes.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
@@ -209,6 +209,7 @@ function observedFailureKind(row, raw) {
         if (/^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-late'];
         if (/^out-of-order@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(value)) return ['marker-out-of-order'];
         if (value === 'marked-though-never-spoken') return ['marker-unspoken'];
+        if (value === 'marked-though-not-fully-made') return ['marker-not-fully-made'];
         if (value === 'no-live-change') return ['marker-no-live-change'];
         return [];
     }));
@@ -226,6 +227,20 @@ function observedLatePoints(row, raw, suite) {
     const proven = e.perPoint.split(',').flatMap((v, i) => /^late@-?\d+\.\d{3}\.\.-?\d+\.\d{3}$/.test(v) ? [i + 1] : []);
     const pairs = latePoints(e.lateMarkers.split(',').map(v => ({ point: /^[1-4]:/.test(v) ? Number(v[0]) : null, band: v.slice(2) })));
     return pairs && pairs.map(p => p.point).join() === proven.join() ? pairs : null;
+}
+
+// PO 2026-12-25, J3.a and J3.b on every verdict: the take's speech pass times and each point's time to turn green, as whole numbers.
+function observedMarkerTiming(row, raw, suite) {
+    if (!LATE_POINT_SUITES.has(suite) || row.step !== 'marker timing vs audio') return null;
+    const matches = raw.filter(x => x?.step === row.step);
+    if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
+    const e = matches[0].evidence;
+    if (typeof e?.reactionMs !== 'string' || e.reactionMs.length > 200) return null;
+    const points = e.reactionMs.split(',').map(v => {
+        const seen = /^([1-4]):(-?\d{1,6})-(-?\d{1,6})$/.exec(v), unseen = /^([1-4]):(not-observed-[a-z0-9-]{1,20})$/.exec(v);
+        return seen ? { point: Number(seen[1]), fromMs: Number(seen[2]), toMs: Number(seen[3]) } : unseen ? { point: Number(unseen[1]), code: unseen[2] } : null;
+    });
+    return markerTiming({ passes: e.liveDecodesCompleted, medianMs: e.liveDecodeMedianMs, maxMs: e.liveDecodeMaxMs, points });
 }
 
 // Focus only: publish a closed observation class, not receipt times, counts or text. An arrival is not a point match.
@@ -283,10 +298,11 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, read
             const timeline = observedInstanceTimeline(r, raw);
             const traceGaps = observedInstanceTraceGaps(r, raw, suite);
             const late = observedLatePoints(r, raw, suite);
+            const timed = observedMarkerTiming(r, raw, suite);
             const holdCodes = observedHoldCodes(r, raw, suite, readback);
             const failCodes = observedFailCodes(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(timed ? { markerTiming: timed } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }
