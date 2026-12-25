@@ -285,6 +285,8 @@ test('account coaching admission and definitive/unknown completion: native causa
       return JSON.parse(s.stdout.trim().split('\n').at(-1));
     };
     const age=(a,column,by='91 seconds')=>sql(`UPDATE account_coaching_operations SET ${column}=clock_timestamp()-interval '${by}' WHERE operation_id='${a.operation}'`);
+    // The save time the admission reads: the take's own receipt, one row by primary key.
+    const ageSaved=a=>sql(`UPDATE ai_suggestion_authority_receipts SET updated_at=clock_timestamp()-interval '91 seconds' WHERE session_id='${a.session}'`);
     const busy={admitted:false,reason:'coaching_in_progress'};
     await t.test('BEFORE: the installed admission lets two operations generate for one take',async()=>{
       assert.equal((await twoAtOnce(seed())).admitted,true);
@@ -300,11 +302,11 @@ test('account coaching admission and definitive/unknown completion: native causa
       // The first operation is untouched: it still completes and saves.
       json(quota(a));assert.deepEqual(json(persist(a)),JSON.parse(payload));assert.equal(phase(a),'completed');
       // A request that looked for the saved review just before it landed is refused too; later ones are not held.
-      assert.deepEqual(json(begin(other(a))),busy);age(a,'updated_at');assert.equal(json(begin(other(a))).admitted,true);
+      assert.deepEqual(json(begin(other(a))),busy);ageSaved(a);assert.equal(json(begin(other(a))).admitted,true);
     });
     await t.test('a review saved after an uncertain provider reply holds a second operation too',()=>{
       const a=seed();json(begin(a));json(quota(a));json(persist(a,false));assert.equal(phase(a),'unknown');
-      assert.deepEqual(json(begin(other(a))),busy);age(a,'updated_at');assert.equal(json(begin(other(a))).admitted,true);
+      assert.deepEqual(json(begin(other(a))),busy);ageSaved(a);assert.equal(json(begin(other(a))).admitted,true);
     });
     await t.test('CONTROLS: a settled failure, a dead request, another take and the same id behave as before',()=>{
       for(const value of ['refused','unknown']){
@@ -324,6 +326,18 @@ test('account coaching admission and definitive/unknown completion: native causa
       assert.equal(json(begin({...other(b),user:b.user,session:a.session})).reason,'session_unavailable');
       const closing=seed();json(begin(closing));json(pending(closing));
       assert.equal(json(begin(other(closing))).reason,'account_closure_pending');
+    });
+    // Codex on #2310: refused rows are kept, so an admission that reads them all lets one account repeat ever more work.
+    await t.test('one admission reads a fixed number of rows however many refused ones the account has',()=>{
+      const a=seed();
+      sql(`INSERT INTO account_coaching_operations(operation_id,user_id,session_id,phase)
+        SELECT gen_random_uuid(),'${a.user}','${a.session}','refused' FROM generate_series(1,20000); ANALYZE account_coaching_operations;`);
+      const rowsRead=b=>json(`BEGIN; SET LOCAL ROLE service_role; SELECT begin_account_coaching_v1('${b.user}','${b.session}','${b.operation}'); RESET ROLE;
+        SELECT json_build_object('rows',seq_tup_read+coalesce(idx_tup_fetch,0)) FROM pg_stat_xact_user_tables WHERE relname='account_coaching_operations'; COMMIT;`).rows;
+      const admitted=rowsRead(a);assert.equal(phase(a),'admitted');
+      const refused=rowsRead(other(a));assert.equal(phase(other(a)),'');
+      receipts.push({bounded:'admission-rows-read',retained:20000,admitted,refused});
+      assert.ok(admitted<=2&&refused<=2,`admission read ${admitted} and ${refused} rows`);
     });
     await t.test('the replacement keeps its callers and refuses any other predecessor',()=>{
       assert.equal(callers(),callersBefore);assert.equal(callersBefore,'anon:false,authenticated:false,service_role:true');

@@ -259,7 +259,7 @@ export const TRIAL_RETRY_SAVE_MIGRATION = Object.freeze({
 // predecessor body, so it depends on that one migration and leaves every other known row in its ledger state.
 export const ONE_COACHING_GENERATION_MIGRATION = Object.freeze({
     version: '20261224230000', file: '20261224230000_one_coaching_generation_per_take.sql',
-    sha256: 'ff35f553218e9d1af06f758ad7011218aa815319a7af40da68fd54795df4d8df',
+    sha256: '8d62b93c0f9d660de0821211179e7427c75dd72b41c9b4e5c8b3a909fb9190a0',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 

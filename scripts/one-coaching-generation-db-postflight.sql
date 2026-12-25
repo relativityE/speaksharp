@@ -11,7 +11,7 @@ BEGIN
   THEN RAISE EXCEPTION 'ONE_COACHING_GENERATION_LEDGER_MISMATCH'; END IF;
   IF admit IS NULL OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE oid=admit AND prosecdef AND provolatile='v'
     AND array_to_string(proconfig,',')='search_path=""'
-    AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='3a60f1a4c6726d432c6ec7cc4603f64cb01563ff3c74fe7399c583a523f80e56')
+    AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='3b0704973a88f1b8bbafbae0df26972c35773997a07cf08a8de727adea8f8836')
     OR has_function_privilege('anon',admit,'EXECUTE') OR has_function_privilege('authenticated',admit,'EXECUTE')
     OR NOT has_function_privilege('service_role',admit,'EXECUTE')
   THEN RAISE EXCEPTION 'ONE_COACHING_GENERATION_CATALOG_MISMATCH'; END IF;

@@ -207,7 +207,7 @@ export function t2CatalogQuery(inventory) {
       md5(jsonb_build_array(pg_get_triggerdef(t.oid),t.tgenabled,t.tgtype,t.tgdeferrable,t.tginitdeferred)::text)
       FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE NOT t.tgisinternal AND t.tgname IN (${names('triggers')})
-  ) SELECT coalesce(json_object_agg(name,digest),'{}'::json)::text FROM objects;`;
+  ) SELECT coalesce(json_object_agg(name,digest ORDER BY name),'{}'::json)::text FROM objects;`;
 }
 
 export function assertT2Catalog(actual, expected) {
@@ -637,7 +637,7 @@ const OBSERVER_SUCCESSORS = [
 // The fingerprint is what the PGlite replay of the installed chain plus this exact file produces, and a local native
 // PostgreSQL 17 replay of the same chain reproduced it. The hosted native matrix withholds this migration, so it has not run there.
 const ONE_COACHING_GENERATION_SUCCESSOR = [ONE_COACHING_GENERATION_MIGRATION, {
-  'function:public.begin_account_coaching_v1(uuid, uuid, uuid)': 'f1d2bb0db55dbcbd6740cb317cb55197',
+  'function:public.begin_account_coaching_v1(uuid, uuid, uuid)': '64879e5e1be93063fdc308a6cf22f3cf',
 }];
 
 export function t2ReleaseContract(root, installed, options = {}) {
