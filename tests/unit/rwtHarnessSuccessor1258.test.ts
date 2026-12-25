@@ -72,6 +72,15 @@ describe('R3b — a coaching phrase is read by its test id, bounded', () => {
         expect(await readCoachingPhrase(fake(1, async () => { throw new Error('Timeout 5000ms exceeded'); }), 'review-try-next')).toBe('');
         expect(await readCoachingPhrase(fake(1, async () => '  Slow down at the close.  '), 'review-try-next')).toBe('Slow down at the close.');
     });
+    it('the initial Open Mic review and its one retry read the strength by its scoped phrase ID, not the heading wrapper', () => {
+        const pair = read('frontend/src/components/review/PracticeLoopReviewPair.tsx');
+        // The new heading's own flex div contains the heading and optional AI label, not the sibling phrase.
+        expect(pair).toMatch(/<div className="flex items-center justify-between gap-2">[\s\S]*?What went well[\s\S]*?<\/div>\s*<p[^>]+data-testid="review-what-went-well"/);
+        const initial = read('tests/live/rwt-open-mic-first-session.live.spec.ts');
+        expect(initial).toContain("shownWell = await readCoachingPhrase(card, 'review-what-went-well')");
+        expect(initial).toContain("retryWell = ready ? await readCoachingPhrase(card, 'review-what-went-well') : ''");
+        expect(initial).not.toContain("card.locator('div', { has: title }).last()");
+    });
     it('the shared review pair owns the strength and the one next step (never a free-standing AI step), and the Focus reader no longer walks headings', () => {
         const pair = read('frontend/src/components/review/PracticeLoopReviewPair.tsx');
         expect(pair).toContain('data-testid="review-what-went-well"');

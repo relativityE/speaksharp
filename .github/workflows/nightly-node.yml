@@ -733,11 +733,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_DISPOSITIONS_DIRECTORY: ${{ runner.temp }}/nightly-dispositions
-        run: node tools/cloud-test/nightly/nightly-lane-timing-cli.cjs "$RUNNER_TEMP/nightly-lane-timing.json" >> "$GITHUB_STEP_SUMMARY"
+        # Written beside the report (not in RUNNER_TEMP) so the one report artifact keeps it when it was produced.
+        run: node tools/cloud-test/nightly/nightly-lane-timing-cli.cjs nightly-lane-timing.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         with:
           name: nightly-journey-report-${{ github.run_id }}-1
-          path: nightly-journey-report.json
+          # The timing file is report-only and content-free (job names, times, coaching minutes); absent when its step failed.
+          path: |
+            nightly-journey-report.json
+            nightly-lane-timing.json
           if-no-files-found: error
           retention-days: 14
       # PO 12-17: a nightly with an observed FAIL is never green. Published first (above); judged last. Green only on PASS:

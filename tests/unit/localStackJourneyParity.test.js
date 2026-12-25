@@ -78,6 +78,27 @@ function manualView(job, archived) {
     const oldChromium = archived.steps.findIndex(s => s.name === 'Install Chromium');
     expect(archived.steps[oldChromium]).toEqual({ name: 'Install Chromium', run: 'pnpm exec playwright install --with-deps chromium' });
     view.steps.splice(oldChromium, 0, archived.steps[oldChromium]);
+    // #29 (nightly 51690450753): the stack starts through the held start (scripts/ci/local-stack-start.sh), and a failed start
+    // records what it left before any stop. Exactly these lines differ from the archived start step; mapped back here, so
+    // everything else in it must still equal the contract.
+    const start = view.steps.find(s => s.id === 'stack_start');
+    const held = 'bash scripts/ci/local-stack-start.sh -x studio,imgproxy,vector,logflare || start_status=$?';
+    const partial = '# Before any stop: what the partial start left, so teardown can still be proven (no file = unproven).\n'
+        + 'node tests/billing/user-journey/localStackResources.mjs capture-partial "$LOCAL_STACK_PROJECT" \\\n'
+        + '  > billing-local-stack-identity.json || rm -f billing-local-stack-identity.json\n';
+    const once = (text, part) => expect(text.split(part).length).toBe(2);
+    once(start.run, held);
+    if (start.run.includes('start_status=0\n' + held + '\nif [ "$start_status" != \'0\' ]; then\n  ' + partial.split('\n')[0])) {
+        const block = 'start_status=0\n' + held + '\nif [ "$start_status" != \'0\' ]; then\n'
+            + partial.split('\n').filter(Boolean).map(line => '  ' + line).join('\n') + '\n'
+            + '  echo "::error::The disposable stack did not start (local-stack-start exit $start_status)."\n  exit "$start_status"\nfi\n';
+        once(start.run, block);
+        start.run = start.run.replace(block, 'supabase start --workdir "$SUPABASE_WORKDIR" -x studio,imgproxy,vector,logflare\n');
+    } else {
+        const lines = partial.split('\n').filter(Boolean).map(line => '  ' + line).join('\n') + '\n';
+        once(start.run, lines);
+        start.run = start.run.replace(lines, '').replace(held, 'supabase start --workdir "$SUPABASE_WORKDIR" -x studio,imgproxy,vector,logflare || start_status=$?');
+    }
     for (const [index, step] of view.steps.entries()) {
         const previous = archived.steps[index];
         if ('continue-on-error' in step) {

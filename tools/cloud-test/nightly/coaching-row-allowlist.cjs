@@ -1,6 +1,7 @@
 "use strict";
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
 const { HOLD_CODE_SUITES, publishedHoldCodes } = require('./hold-codes.cjs');
+const { publishedFailCodes } = require('./fail-codes.cjs');
 // Content-free failing-row diagnostics for the nightly coaching disposition (#2154 follow-up, shakeout 49002004878).
 //
 // The uploaded disposition must never carry receipt text, so it names a non-passing row only through this reviewed map:
@@ -520,9 +521,11 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
                 && (verdict === 'FAIL' || verdict === 'HOLD') ? instanceTraceGaps(row?.traceGaps) : null;
             // PO 12-20: why a held J1 or J3 check is on hold, fixed codes only (hold-codes.cjs), re-checked here.
             const holdCodes = verdict === 'HOLD' && HOLD_CODE_SUITES.has(name) ? publishedHoldCodes(row?.holdCodes) : null;
+            // Run 51690450753: which predicate a download-bar or J1.d row failed or held on, fixed codes only (fail-codes.cjs).
+            const codes = verdict === 'FAIL' || verdict === 'HOLD' ? publishedFailCodes(hit.id, row?.failCodes) : null;
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
                 ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}),
-                ...(holdCodes ? { holdCodes } : {}) });
+                ...(holdCodes ? { holdCodes } : {}), ...(codes ? { codes } : {}) });
             else b.truncated += 1;
         }
     }

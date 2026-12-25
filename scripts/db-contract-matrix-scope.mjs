@@ -134,7 +134,11 @@ export const SUITE_PATHS = {
         "scripts/lib/accountClosure*",
         "scripts/lib/checkoutRejectionGate.mjs",
         "scripts/checkout-rejection-gate.mjs",
-        "scripts/account-closure-*-gate.mjs"
+        "scripts/account-closure-*-gate.mjs",
+        "scripts/goal-sync-test-baseline.sql",
+        "tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs",
+        "scripts/ci/local-stack-start.sh",
+        "tests/billing/user-journey/localStackResources.mjs"
     ],
     "partial_apply": [
         "backend/supabase/migrations/20260819120000_complete_session_v2_atomic_retention_1314.sql",

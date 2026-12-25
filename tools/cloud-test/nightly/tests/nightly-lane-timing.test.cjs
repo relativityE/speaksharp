@@ -154,3 +154,18 @@ test('the workflow runs the timing step in the report job, report only, before t
     assert.match(report, /^    permissions:\n      contents: read\n      actions: read$/m, 'the report job keeps read-only permissions');
     assert.doesNotMatch(yml.slice(yml.indexOf('\n  nightly-cleanup-writer:\n')), /nightly-lane-timing/, 'the cleanup writer never runs it');
 });
+
+test('the report artifact keeps the timing file beside the report, from the same workspace, without changing the verdict step', () => {
+    const yml = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', '.github', 'workflows', 'nightly-node.yml'), 'utf8');
+    const report = yml.slice(yml.indexOf('\n  nightly-journey-report:\n'), yml.indexOf('\n  nightly-cleanup-writer:\n'));
+    // The CLI writes into the workspace, so both files share one root and the artifact layout stays flat.
+    assert.match(report, /nightly-lane-timing-cli\.cjs nightly-lane-timing\.json >> "\$GITHUB_STEP_SUMMARY"/);
+    assert.doesNotMatch(report, /RUNNER_TEMP\/nightly-lane-timing\.json/);
+    const upload = report.slice(report.indexOf('name: nightly-journey-report-${{ github.run_id }}-1'));
+    assert.match(upload, /^          path: \|\n            nightly-journey-report\.json\n            nightly-lane-timing\.json\n          if-no-files-found: error\n/m);
+    // The timing step still can't fail the job, and runs before the upload and the verdict.
+    const at = (s) => report.indexOf(s);
+    assert.ok(at('- name: Lane timing and coaching peak (report only)') < at('name: nightly-journey-report-${{ github.run_id }}-1'));
+    assert.ok(at('name: nightly-journey-report-${{ github.run_id }}-1') < at('- name: Nightly verdict for the selected checks'));
+    assert.equal((yml.match(/nightly-lane-timing\.json/g) ?? []).length, 2, 'written once, uploaded once; never read by a gate');
+});

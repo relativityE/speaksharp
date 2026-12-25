@@ -121,6 +121,13 @@ let responseStatus = 200;
 let malformedJson = false;
 let stalledResponse: { kind: Shape; mode: 'headers' | 'body' | 'progressing-body' } | null = null;
 const seenQueries: Array<{ kind: Shape; sql: string }> = [];
+/**
+ * Run 51690450753: PostHog answers a repeated query from its cache unless the request says `refresh: 'force_blocking'`. When set,
+ * the readback question is answered like that: its first EXECUTION serves `first`, every later execution `later`; a cached answer
+ * is the stored reply marked `is_cached: true`. `alwaysCached` marks every answer cached, forced or not.
+ */
+let caching: { first: Row[]; later: Row[]; executions: number; cache: Map<string, unknown>; alwaysCached?: boolean } | null = null;
+const seenRefresh: unknown[] = [];
 const queryKind = (sql: string): Shape => /SELECT DISTINCT/.test(sql) ? 'identity'
     : /count\(\)/.test(sql) ? 'user'
         : /event IN \('ai_coaching_diagnostic'/.test(sql) ? 'coaching'
@@ -144,6 +151,7 @@ beforeEach(() => {
     responseMutation = null; queryDerivedResponse = false; responseStatus = 200; malformedJson = false;
     stalledResponse = null;
     seenQueries.length = 0;
+    caching = null; seenRefresh.length = 0;
 });
 
 beforeAll(async () => {
@@ -151,9 +159,26 @@ beforeAll(async () => {
         let body = '';
         req.on('data', (c) => { body += c; });
         req.on('end', () => {
-            const hogql = String((JSON.parse(body || '{}') as { query?: { query?: string } }).query?.query ?? '');
+            const parsed = JSON.parse(body || '{}') as { query?: { query?: string }; refresh?: unknown };
+            const hogql = String(parsed.query?.query ?? '');
             const kind = queryKind(hogql);
             seenQueries.push({ kind, sql: hogql });
+            seenRefresh.push(parsed.refresh);
+            if (caching && kind === 'readback') {
+                const columns = [...ORACLE_COLUMNS.readback];
+                const cached = caching.cache.get(hogql);
+                let reply: Record<string, unknown>;
+                if (cached && parsed.refresh !== 'force_blocking') reply = { ...(cached as object), is_cached: true };
+                else {
+                    const rows = caching.executions++ === 0 ? caching.first : caching.later;
+                    reply = { columns, results: rows.map((r, i) => columns.map((c) => cell(r, i, c))), is_cached: false };
+                    caching.cache.set(hogql, reply);
+                }
+                if (caching.alwaysCached) reply = { ...reply, is_cached: true };
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(reply));
+                return;
+            }
             if (stalledResponse?.kind === kind) {
                 if (stalledResponse.mode === 'headers') return;
                 res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -587,5 +612,47 @@ describe('existing transport, identity and observed failure boundaries', () => {
         expect(r.status).toBe(1);
         expect(r.out).toContain('columns do not match');
         expect(r.out).not.toContain('PRIVATE_CONTENT_SENTINEL');
+    });
+});
+
+// Run 51690450753: J8.b's two re-reads and all three J8.c reads re-used the first, incomplete cached answer; no later read
+// executed. Each read must run the query again, and an answer still marked cached is never evidence.
+describe('a re-read of a HOLD runs the query again', () => {
+    const partial = (): Row[] => feedbackJourney().filter((r) => !(r.event === 'feedback_submit' && r.outcome === 'storage_ok'));
+    it('reproduction and fix: partial rows first, complete rows by the second read; the second read qualifies', async () => {
+        caching = { first: partial(), later: feedbackJourney(), executions: 0, cache: new Map() };
+        answer = { readback: [], acquisition: [] };
+        const first = await qualify('share_feedback');
+        expect([first.status, first.evidence?.verdict]).toEqual([1, 'HOLD']);
+        const second = await qualify('share_feedback');
+        expect([second.status, second.evidence?.verdict]).toEqual([0, 'QUALIFIED']);
+        expect(caching.executions).toBe(2);
+        expect(seenRefresh.length).toBeGreaterThan(0);
+        expect(seenRefresh.every((r) => r === 'force_blocking')).toBe(true);
+    });
+    it('an answer marked cached HOLDs, even with complete rows', async () => {
+        caching = { first: feedbackJourney(), later: feedbackJourney(), executions: 0, cache: new Map(), alwaysCached: true };
+        answer = { readback: [], acquisition: [] };
+        const r = await qualify('share_feedback');
+        expect(r.status).toBe(1);
+        expect(r.evidence?.verdict).not.toBe('QUALIFIED');
+        expect(r.out).toContain('answered from the query cache');
+    });
+    it('rows that never arrive still HOLD on every read', async () => {
+        caching = { first: partial(), later: partial(), executions: 0, cache: new Map() };
+        answer = { readback: [], acquisition: [] };
+        for (let i = 0; i < 2; i += 1) {
+            const r = await qualify('share_feedback');
+            expect([r.status, r.evidence?.verdict]).toEqual([1, 'HOLD']);
+        }
+        expect(caching.executions).toBe(2);
+    });
+    it('complete rows from another boot still HOLD', async () => {
+        const otherBoot = (): Row[] => feedbackJourney().map((r) => (r.journey_id === 'pre' ? r : { ...r, boot_id: 'boot-2' }));
+        caching = { first: otherBoot(), later: otherBoot(), executions: 0, cache: new Map() };
+        answer = { readback: [], acquisition: [] };
+        const r = await qualify('share_feedback');
+        expect(r.status).toBe(1);
+        expect(r.evidence?.verdict ?? 'HOLD').toBe('HOLD');
     });
 });

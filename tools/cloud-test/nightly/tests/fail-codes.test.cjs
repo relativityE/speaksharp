@@ -1,0 +1,130 @@
+"use strict";
+// Run 51690450753: the kept dispositions named failing rows by id only. These tests pin the carried codes to their producers'
+// own literals and prove a disposition names the predicate, never content.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, observedFailCodes, publishedFailCodes } = require('../fail-codes.cjs');
+const { rowDiagnostics } = require('../coaching-row-allowlist.cjs');
+const { DISPATCHES } = require('../regression-sequence.cjs');
+const root = path.join(__dirname, '..', '..', '..', '..');
+const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+
+test('the download-bar codes are exactly what rwtDownloadBar.ts pushes, its holds and the witness faults', () => {
+    const bar = src('tests/live/helpers/rwtDownloadBar.ts');
+    const pushed = [...bar.matchAll(/(?:fail|hold)\.push\(([^;]*?)\)/g)].map((m) => m[1]);
+    const literal = new Set();
+    for (const p of pushed) {
+        for (const m of p.matchAll(/'([a-z-]+)'/g)) literal.add(m[1]);
+        for (const m of p.matchAll(/`\$\{family\}-([a-z-]+)`/g)) for (const f of ['speech', 'meaning']) literal.add(`${f}-${m[1]}`);
+    }
+    for (const m of /const holds = (.*);/.exec(bar)?.[1].matchAll(/'([a-z-]+)'/g) ?? []) literal.add(m[1]);
+    const faults = /export type WitnessFault = ([\s\S]*?);/.exec(src('tests/live/helpers/modelReuseWitness.ts'))[1];
+    for (const m of faults.matchAll(/'([a-z-]+)'/g)) literal.add(m[1]);
+    assert.deepEqual([...DOWNLOAD_BAR_CODES].sort(), [...literal].sort());
+});
+
+test('the J1.d reasons are exactly the Progress verdicts\' and the sign-out row\'s own codes', () => {
+    const progress = src('tests/live/helpers/rwtProgressOverview.ts');
+    const literal = new Set([...progress.matchAll(/\b(?:fail|hold)\('([a-z_]+)'/g)].map((m) => m[1]));
+    const stops = [...progress.matchAll(/o\.stoppedAt = '([a-z_]+)'/g)].map((m) => m[1]);
+    for (const s of stops) literal.add(`control_${s}`);
+    assert.match(progress, /fail\(`\$\{name\}_picker_empty`/);
+    for (const n of ['stat_cards', 'analysis_tools']) literal.add(`${n}_picker_empty`);
+    const signOut = /reason: why \? ([\s\S]*?),\n/.exec(src('tests/live/helpers/rwtSignOutRecorder.ts'))[1];
+    for (const m of signOut.matchAll(/'([a-z-]+)'/g)) literal.add(m[1]);
+    assert.deepEqual([...J1D_REASONS].sort(), [...literal].sort());
+});
+
+test('observed codes: from the one matching receipt row, FAIL or HOLD only, unknown values become code-unlisted', () => {
+    const bar = 'download bar shows only what has arrived, to 100%';
+    const raw = [{ step: bar, verdict: 'FAIL', evidence: { codes: 'speech-ahead-of-bytes,meaning-not-cold,a free sentence' } }];
+    assert.deepEqual(observedFailCodes({ step: bar, verdict: 'FAIL' }, raw, 'focus-points-session'),
+        ['speech-ahead-of-bytes', 'meaning-not-cold', UNLISTED]);
+    assert.equal(observedFailCodes({ step: bar, verdict: 'PASS' }, raw, 'focus-points-session'), null);
+    assert.equal(observedFailCodes({ step: bar, verdict: 'FAIL' }, raw, 'one-instance-strict'), null, 'another suite');
+    assert.equal(observedFailCodes({ step: bar, verdict: 'FAIL' }, [...raw, ...raw], 'focus-points-session'), null, 'two matching rows');
+    const j1d = [{ step: 'J1.d:progress-header-counts-saved-takes', verdict: 'FAIL', evidence: { reason: 'header_count_missing' } }];
+    assert.deepEqual(observedFailCodes({ step: j1d[0].step, verdict: 'FAIL' }, j1d, 'returning-signout-j1d'), ['header_count_missing']);
+    assert.deepEqual(observedFailCodes({ step: j1d[0].step, verdict: 'FAIL' }, [{ ...j1d[0], evidence: {} }], 'returning-signout-j1d'), [UNLISTED]);
+    assert.equal(observedFailCodes({ step: 'J1.d:history-preserved', verdict: 'FAIL' }, j1d, 'returning-signout-j1d'), null, 'an unlisted J1.d row');
+});
+
+test('the disposition publishes the codes beside the row id, only from its own vocabulary', () => {
+    const J1 = DISPATCHES.find((d) => d.id === 'J1');
+    const suites = [
+        { suite: 'open-mic-first-session', assertions: [{ assertion: 'download bar shows only what has arrived, to 100%', verdict: 'FAIL',
+            failCodes: ['speech-complete-before-bytes', 'speech-ahead-of-bytes'] }] },
+        { suite: 'returning-signout-j1d', assertions: [{ assertion: 'J1.d:progress-header-counts-saved-takes', verdict: 'FAIL', failCodes: ['header_count_missing'] },
+            { assertion: 'J1.d:progress-controls-open', verdict: 'FAIL', failCodes: ['speech-ahead-of-bytes'] }] },
+    ];
+    const d = rowDiagnostics(suites, { dispatchSuites: J1.suites });
+    const find = (leg, id) => d.byOwner[leg].notPassing.find((r) => r.id === id);
+    assert.deepEqual(find('J1.a', 'download-bar-truthful'), { id: 'download-bar-truthful', verdict: 'FAIL', codes: ['speech-complete-before-bytes', 'speech-ahead-of-bytes'] });
+    assert.deepEqual(find('J1.d', 'progress-header-counts-saved-takes').codes, ['header_count_missing']);
+    assert.equal(find('J1.d', 'progress-controls-open').codes, undefined, 'a code from another row\'s vocabulary publishes nothing');
+    assert.equal(publishedFailCodes('download-bar-truthful', Array(13).fill('speech-no-bar')), null, 'at most twelve');
+    assert.equal(publishedFailCodes('history-preserved', ['overview_unread']), null, 'a row with no vocabulary');
+});
+
+test('the producers carry the J1.d reason into the receipt row: the code only, never the detail', () => {
+    const journey = src('tests/live/helpers/rwtJ1dJourney.ts');
+    assert.match(journey, /\.\.\.\(typeof v\.reason === 'string' \? \{ reason: v\.reason \} : \{\}\)/);
+    assert.match(journey, /const reason = v\.evidence\?\.reason;/);
+    const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
+    assert.match(spec, /j1d\.row\(a\.id, a\.result, v\.detail, typeof v\.reason === 'string' && \/\^\[a-z\]\[a-z0-9_-\]\{0,63\}\$\/\.test\(v\.reason\) \? \{ reason: v\.reason \} : undefined\);/);
+    // The download bar already writes its codes into the row (rowEvidence.codes).
+    assert.match(src('tests/live/helpers/rwtDownloadBar.ts'), /rowEvidence: \{ codes: codes\.join\(','\), id: DOWNLOAD_BAR_ROW_ID/);
+});
+
+test('the switch, short-Stop and J3.b coaching vocabularies are exactly their producers\' literals', () => {
+    const { REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES } = require('../fail-codes.cjs');
+    const reuse = src('tests/live/helpers/modelReuseWitness.ts');
+    const lit = new Set();
+    for (const m of reuse.matchAll(/(?:fail|hold)\.push\(([^;]*?)\);/g)) {
+        for (const x of m[1].matchAll(/'([a-z-]+)'/g)) lit.add(x[1]);
+        for (const x of m[1].matchAll(/`\$\{family\}-([a-z-]+)`/g)) for (const f of ['speech', 'meaning']) lit.add(`${f}-${x[1]}`);
+        for (const x of m[1].matchAll(/`\$\{product\}-([a-z-]+)`/g)) for (const p of ['open-mic', 'focus-points']) lit.add(`${p}-${x[1]}`);
+    }
+    const faults = /export type WitnessFault = ([\s\S]*?);/.exec(src('tests/live/helpers/modelReuseWitness.ts'))[1];
+    for (const m of faults.matchAll(/'([a-z-]+)'/g)) lit.add(m[1]);
+    assert.match(src('tests/live/helpers/rwtFocusPointsJourney.ts'), /codes: reuse\?\.codes\.join\(','\) \?\? 'not-listening'/);
+    lit.add('not-listening');
+    assert.deepEqual([...REUSE_CODES].sort(), [...lit].sort());
+    const integrity = src('tests/live/helpers/rwtFocusCoachingIntegrity.ts');
+    const reasons = new Set([...integrity.matchAll(/reason: '([a-z_]+)'/g)].map((m) => m[1]));
+    for (const m of /function phraseFault\([^)]*\): ([^{]*)\{/.exec(integrity)[1].matchAll(/'([a-z_]+)'/g)) reasons.add(m[1]);
+    assert.deepEqual([...INTEGRITY_REASONS].sort(), [...reasons].sort());
+    const kinds = [.../export type ShownNext =([\s\S]*?);\n/.exec(src('tests/live/helpers/rwtShownNext.ts'))[1].matchAll(/kind: '([a-z_]+)'/g)].map((m) => m[1]);
+    assert.match(src('tests/live/helpers/rwtJourney.ts'), /\{ shownNext: shownNext\.kind, wellFrom: liveWell === savedWell \? 'coach' : 'results' \}/);
+    assert.deepEqual([...VISIBLE_SAVED_CODES].sort(), [...kinds.map((k) => `shownNext:${k}`), 'wellFrom:coach', 'wellFrom:results'].sort());
+    const { SHORT_STOP_CODES, shortStopVerdict } = require('../oracles/payment-wall.cjs');
+    const body = /function shortStopVerdict\(r\) \{[\s\S]*?\n\}\n/.exec(src('tools/cloud-test/nightly/oracles/payment-wall.cjs'))[0];
+    const written = new Set([...body.matchAll(/(?:codes: \[|flag\(|hold\()'([a-z-]+)'/g)].map((m) => m[1]));
+    assert.deepEqual([...SHORT_STOP_CODES].sort(), [...written].sort());
+    assert.equal(shortStopVerdict({ settled: false }).codes[0], 'page-not-settled');
+});
+
+test('the further rows publish their codes beside their ids; another row\'s or a free value never', () => {
+    const J1 = DISPATCHES.find((d) => d.id === 'J1');
+    const J3a = DISPATCHES.find((d) => d.id === 'J3.a');
+    const raw = (step, verdict, evidence) => [{ step, verdict, evidence }];
+    assert.deepEqual(observedFailCodes({ step: 'short-stop-no-save', verdict: 'FAIL' }, raw('short-stop-no-save', 'FAIL', { codes: 'mic-live-after-stop,PLANTED' }),
+        'open-mic-first-session'), ['mic-live-after-stop', UNLISTED]);
+    assert.deepEqual(observedFailCodes({ step: 'switching products downloads no model again', verdict: 'FAIL' },
+        raw('switching products downloads no model again', 'FAIL', { codes: 'meaning-model-downloaded-again' }), 'focus-points-session'), ['meaning-model-downloaded-again']);
+    assert.deepEqual(observedFailCodes({ step: 'Focus coaching length', verdict: 'FAIL' }, raw('Focus coaching length', 'FAIL', { reason: 'visible_truncated', wellWords: 12 }),
+        'focus-points-partial'), ['visible_truncated']);
+    assert.deepEqual(observedFailCodes({ step: 'Focus coaching visible = saved', verdict: 'FAIL' },
+        raw('Focus coaching visible = saved', 'FAIL', { shownNext: 'conflict', wellFrom: 'results' }), 'focus-points-partial'), ['shownNext:conflict', 'wellFrom:results']);
+    const d1 = rowDiagnostics([{ suite: 'open-mic-first-session', assertions: [{ assertion: 'short-stop-no-save', verdict: 'FAIL', failCodes: ['mic-live-after-stop'] }] }],
+        { dispatchSuites: J1.suites });
+    assert.deepEqual(d1.byOwner['J1.c'].notPassing, [{ id: 'short-stop-no-save', verdict: 'FAIL', codes: ['mic-live-after-stop'] }]);
+    const d3 = rowDiagnostics([{ suite: 'focus-points-session', assertions: [
+        { assertion: 'switching products downloads no model again', verdict: 'FAIL', failCodes: ['meaning-model-downloaded-again'] },
+        { assertion: 'Focus coaching length', verdict: 'FAIL', failCodes: ['shownNext:conflict'] }] }], { dispatchSuites: J3a.suites });
+    const rows = d3.byOwner['J3.a'].notPassing;
+    assert.deepEqual(rows.find((r) => r.id === 'switching-downloads-no-model-again').codes, ['meaning-model-downloaded-again']);
+    assert.equal(rows.find((r) => r.id === 'focus-coaching-length').codes, undefined, 'another row\'s vocabulary publishes nothing');
+});

@@ -98,7 +98,7 @@ const isIdRead = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Obj
     && (v.id === null || (typeof v.id === 'string' && v.id.length > 0));
 function shortStopVerdict(r) {
     if (r?.settled !== true)
-        return { outcome: 'HOLD', detail: 'the page did not settle after Stop' };
+        return { outcome: 'HOLD', detail: 'the page did not settle after Stop', codes: ['page-not-settled'] };
     const missing = [
         ...(Array.isArray(r.rowsBefore) && r.rowsBefore.every(isRow) ? [] : ['rowsBefore']),
         ...(Array.isArray(r.rowsAfter) && r.rowsAfter.every(isRow) ? [] : ['rowsAfter']),
@@ -108,12 +108,12 @@ function shortStopVerdict(r) {
         ...notObserved(r, ['stopPressedWhileRecording', 'savedConfirmationShown', 'notSavedShown', 'unsettledDiscardShown'], 'boolean'),
     ];
     if (missing.length > 0)
-        return { outcome: 'HOLD', detail: `not observed: ${missing.join(', ')}` };
+        return { outcome: 'HOLD', detail: `not observed: ${missing.join(', ')}`, codes: ['not-observed'] };
     if (!r.stopPressedWhileRecording)
-        return { outcome: 'HOLD', detail: 'recording never started or Stop was not pressed while recording: the short Stop was not exercised' };
+        return { outcome: 'HOLD', detail: 'recording never started or Stop was not pressed while recording: the short Stop was not exercised', codes: ['stop-not-exercised'] };
     // A read that names a row twice can hide one state behind the other: it can't be judged.
     if (!uniqueIds(r.rowsBefore) || !uniqueIds(r.rowsAfter))
-        return { outcome: 'HOLD', detail: 'a session row is listed twice in the read' };
+        return { outcome: 'HOLD', detail: 'a session row is listed twice in the read', codes: ['row-listed-twice'] };
     const before = new Map(r.rowsBefore.map((x) => [x.id, x.status]));
     const after = new Map(r.rowsAfter.map((x) => [x.id, x.status]));
     const touched = [...after].filter(([id, status]) => !before.has(id) || before.get(id) !== status);
@@ -127,43 +127,54 @@ function shortStopVerdict(r) {
     const unsettled = [...after.values()].filter((s) => s !== SAVED_TAKE && s !== SETTLED_DISCARD).length;
     const vanished = [...before.keys()].filter((id) => !after.has(id)).length;
     const problems = [];
+    // Run 51690450753: each problem's fixed code beside its sentence, so a kept disposition can name it (fail-codes.cjs).
+    const codes = [];
+    const flag = (code, text) => { codes.push(code); problems.push(text); };
     if (saved > 0)
-        problems.push(`${saved} take(s) saved as completed`);
+        flag('take-saved', `${saved} take(s) saved as completed`);
     if (changedSaved > 0)
-        problems.push(`${changedSaved} earlier saved take(s) changed`);
+        flag('earlier-saved-take-changed', `${changedSaved} earlier saved take(s) changed`);
     if (r.acceptedCompletingSaves > 0)
-        problems.push(`${r.acceptedCompletingSaves} request(s) to complete the take accepted`);
+        flag('complete-request-accepted', `${r.acceptedCompletingSaves} request(s) to complete the take accepted`);
     if (r.savedConfirmationShown)
-        problems.push('the page said the take was saved');
+        flag('saved-confirmation-shown', 'the page said the take was saved');
     if (r.sessionSavedSent > 0)
-        problems.push(`${r.sessionSavedSent} session_saved event(s) sent for the discarded take`);
+        flag('session-saved-sent', `${r.sessionSavedSent} session_saved event(s) sent for the discarded take`);
     if (r.persistedIdAfter.id !== null && r.persistedIdAfter.id !== r.persistedIdBefore.id)
-        problems.push('the page bound a persisted session id after the short Stop');
+        flag('persisted-id-bound', 'the page bound a persisted session id after the short Stop');
     if (r.coachingRequests > 0)
-        problems.push(`${r.coachingRequests} coaching request(s) sent for the discarded take`);
+        flag('coaching-request-sent', `${r.coachingRequests} coaching request(s) sent for the discarded take`);
     if (r.liveTracksAfterStop > 0)
-        problems.push(`${r.liveTracksAfterStop} microphone track(s) still live after Stop`);
+        flag('mic-live-after-stop', `${r.liveTracksAfterStop} microphone track(s) still live after Stop`);
     if (!r.notSavedShown && !r.unsettledDiscardShown)
-        problems.push('the page did not tell the user the take was not saved');
+        flag('not-saved-not-shown', 'the page did not tell the user the take was not saved');
     if (problems.length > 0)
-        return { outcome: 'FAIL', detail: problems.join('; ') };
+        return { outcome: 'FAIL', detail: problems.join('; '), codes };
     const open = [];
+    const openCodes = [];
+    const hold = (code, text) => { openCodes.push(code); open.push(text); };
     if (unsettled > 0)
-        open.push(`${unsettled} row(s) neither completed nor marked failed: the discard has not settled`);
+        hold('discard-unsettled', `${unsettled} row(s) neither completed nor marked failed: the discard has not settled`);
     if (vanished > 0)
-        open.push(`${vanished} row(s) present before are gone`);
+        hold('row-vanished', `${vanished} row(s) present before are gone`);
     if (otherChange > 0)
-        open.push(`${otherChange} row(s) changed in a way a discard does not explain`);
+        hold('row-changed-unexplained', `${otherChange} row(s) changed in a way a discard does not explain`);
     // One short Stop discards one take, so it settles at most one row.
     if (settledAsFailed.length > 1)
-        open.push(`${settledAsFailed.length} rows marked failed by one short Stop`);
+        hold('several-rows-failed', `${settledAsFailed.length} rows marked failed by one short Stop`);
     if (r.unsettledDiscardShown)
-        open.push('the page says the discard has not settled');
+        hold('page-says-discard-unsettled', 'the page says the discard has not settled');
     if (r.acceptedFailedMarks > 0 && touched.length === 0)
-        open.push(`${r.acceptedFailedMarks} request(s) to mark the take failed accepted, but no row shows it`);
+        hold('failed-mark-not-shown', `${r.acceptedFailedMarks} request(s) to mark the take failed accepted, but no row shows it`);
     if (open.length > 0)
-        return { outcome: 'HOLD', detail: open.join('; ') };
+        return { outcome: 'HOLD', detail: open.join('; '), codes: openCodes };
     return { outcome: 'PASS', detail: settledAsFailed.length > 0 ? 'nothing saved after a short Stop; its row settled as failed' : 'nothing saved after a short Stop' };
 }
 
-module.exports = { REFUSAL_STATUSES, paymentWallVerdict, serverRefusesVerdict, shortStopVerdict };
+/** Every code `shortStopVerdict` can write (fail-codes.cjs carries them; a test pins this list to the function's own literals). */
+const SHORT_STOP_CODES = Object.freeze(['page-not-settled', 'not-observed', 'stop-not-exercised', 'row-listed-twice', 'take-saved',
+    'earlier-saved-take-changed', 'complete-request-accepted', 'saved-confirmation-shown', 'session-saved-sent', 'persisted-id-bound',
+    'coaching-request-sent', 'mic-live-after-stop', 'not-saved-not-shown', 'discard-unsettled', 'row-vanished', 'row-changed-unexplained',
+    'several-rows-failed', 'page-says-discard-unsettled', 'failed-mark-not-shown']);
+
+module.exports = { REFUSAL_STATUSES, SHORT_STOP_CODES, paymentWallVerdict, serverRefusesVerdict, shortStopVerdict };

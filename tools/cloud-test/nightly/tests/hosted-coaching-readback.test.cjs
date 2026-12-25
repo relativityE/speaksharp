@@ -143,6 +143,18 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         assert.deepEqual(keptRows[1],{step:'(unnamed check)',verdict:'FAIL',detail:'',evidence:{}});
         assert.equal(m.pairSha256,sha(Object.keys(m.files).sort().map(x=>x+':'+m.files[x]+'\n').join('')));
     }
+    // The real saved-input collector always adds this closed eligibility boolean; #1818 can additionally add
+    // the single fixed filler-pass version to saved pause metrics. Both remain evidence-only, not provider output.
+    for(const dispatch of ['J1','J3.a']) for(const metrics of [
+        {pace_action_words_verified:true},{pace_action_words_verified:false},{pause_metrics:{totalPauses:2,fillerPass:1}},
+        {pace_action_words_verified:true,pause_metrics:{totalPauses:2,fillerPass:1}},
+    ]){
+        const {result,names,out,suite}=await run(dispatch,{edit:g=>Object.assign(g.packet.review.promptInputs.metrics,metrics)});
+        assert.deepEqual(result,{kept:true,reason:'kept'},dispatch+' exact saved metric shape');
+        assert.equal(names.length,5);
+        const kept=JSON.parse(await fs.readFile(path.join(out,suite+'.coaching-review.json'),'utf8')).review.promptInputs.metrics;
+        for(const [key,value] of Object.entries(metrics))assert.deepEqual(kept[key],value);
+    }
     for(const [reason,dispatch,edit] of [
         ['not-a-reviewed-suite','J3.b',{}],['not-a-reviewed-suite','J8',{}],
         ...['receipt','readback','worksheet','packet'].map(x=>['file-missing','J3.a',{drop:[x]}]),
@@ -155,8 +167,16 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         ['fixture-not-synthetic','J1',{receipt:{meta:{fixture:'open_mic_tts',fixtureKind:'synthetic',fixtureSha256:'0'.repeat(64)}}}],
         ['fixture-not-synthetic','J3.a',{packet:{fixture:'focus_points_partial_tts'}}],
         ...[{packet:{note:'x'}},{packet:{review:{promptInputs:null,audio:'x'}}},{packet:{transcript:'x'.repeat(8001)}},{packet:{points:[{label:'x'}]}},
-            {packet:{phrases:{well:'x',next:'y',other:'z'}}},{packet:{judgement:undefined}},{receipt:{readback:{journeys:[],owner:'x'}}},{receipt:{rows:[]}},{readback:{extra:true}},{worksheet:x=>x+'a free note\n'},
-            {worksheet:x=>x.replace('| Product 2 row 5 |','| Product 9 |')},{worksheet:()=>'# worksheet\n'}].map(edit=>['unexpected-content','J3.a',edit]),
+            {packet:{phrases:{well:'x',next:'y',other:'z'}}},{packet:{judgement:undefined}}].map(edit=>['packet-schema-unverified','J3.a',edit]),
+        ...[{receipt:{readback:{journeys:[],owner:'x'}}},{receipt:{rows:[]}}].map(edit=>['receipt-projection-unverified','J3.a',edit]),
+        ['readback-verdicts-unverified','J3.a',{readback:{extra:true}}],
+        ...[g=>{g.packet.review.promptInputs.metrics.pace_action_words_verified='true';},
+            g=>{g.packet.review.promptInputs.metrics.pause_metrics={fillerPass:2};},
+            g=>{g.packet.review.promptInputs.metrics.pause_metrics={fillerPass:'1'};},
+            g=>{g.packet.review.promptInputs.metrics.pause_metrics={fillerPass:1,extra:'x'};}]
+            .map(edit=>['packet-schema-unverified','J3.a',{edit}]),
+        ...[{worksheet:x=>x+'a free note\n'},{worksheet:x=>x.replace('| Product 2 row 5 |','| Product 9 |')},{worksheet:()=>'# worksheet\n'}]
+            .map(edit=>['worksheet-mismatch','J3.a',edit]),
         // Sam's control: a packet of another take on the same release, an earlier run or attempt, or bytes changed after capture.
         ...['J1','J3.a'].flatMap(d=>[
             g=>Object.assign(g.packet.provenance,take(2)),g=>Object.assign(g.packet.provenance,take(3)),
@@ -173,9 +193,12 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
             g=>{g.receipt.rows[3].evidence.expectedAttemptSha256=sha(take(2).attemptId);},
         ].map(edit=>['not-the-same-take',d,{edit}])),
         ['not-the-same-take','J3.a',{afterCapture:x=>x.replace('Pause after it.','Pause before it')}],
-        ...[g=>{g.packet.run=null;},g=>{g.packet.provenance=null;},g=>{g.packet.provenance.requestId=null;},g=>{g.packet.output={none:'http_503'};},
-            g=>{delete g.readback.coachingDiagnostic;},g=>{g.readback.journeys[0].verdict='PASS';},g=>{g.receipt.rows[4].evidence.passCriterion='a free sentence';},
-            g=>{g.receipt.rows[3].evidence.reasons='a free sentence';}].map(edit=>['unexpected-content','J3.a',{edit}]),
+        ...[g=>{g.packet.run=null;},g=>{g.packet.provenance=null;},g=>{g.packet.provenance.requestId=null;},g=>{g.packet.output={none:'http_503'};}]
+            .map(edit=>['packet-schema-unverified','J3.a',{edit}]),
+        ...[g=>{delete g.readback.coachingDiagnostic;},g=>{g.readback.journeys[0].verdict='PASS';}]
+            .map(edit=>['readback-verdicts-unverified','J3.a',{edit}]),
+        ...[g=>{g.receipt.rows[4].evidence.passCriterion='a free sentence';},g=>{g.receipt.rows[3].evidence.reasons='a free sentence';}]
+            .map(edit=>['receipt-projection-unverified','J3.a',{edit}]),
         ['file-too-large','J3.a',{receipt:{pad:'x'.repeat(1024*1024)}}],
         ['unreadable','J3.a',{pre:out=>fs.mkdir(out)}],
     ]){

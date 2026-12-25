@@ -15,7 +15,7 @@ const TELEMETRY=new Set(['verified','not-declared','unverified']);
 // in a SUBSET plan (Sam 12-17), and in a FULL plan through the stricter per-leg contract (PO 12-19). J4.a and every other leg
 // still need verified readback.
 const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadbackContractGap}=require('./no-readback-stage.cjs');
-const {TELEMETRY_REFUSALS,READBACK_CAUSES}=require('./telemetry-refusals.cjs');
+const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
 
 /** Project rows from the trusted same-attempt receipt reader. A fixture/sandbox verdict never proves a deployed run. */
@@ -211,7 +211,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults}={}){
             // Evidence only (PO 2026-12-22): why the readback did not verify, and which part of a contract missed.
             ...(proof.outcome!=='PASS'&&TELEMETRY_REFUSALS.includes(proof.telemetryRefusal)?{telemetryRefusal:proof.telemetryRefusal,
                 ...(proof.telemetryRefusal==='readback-not-qualified'&&READBACK_CAUSES.includes(proof.telemetryReadbackCause)
-                    ?{telemetryReadbackCause:proof.telemetryReadbackCause}:{})}:{}),
+                    ?{telemetryReadbackCause:proof.telemetryReadbackCause,
+                        ...(readbackCodes(proof.telemetryReadbackCodes)?{telemetryReadbackCodes:readbackCodes(proof.telemetryReadbackCodes)}:{})}:{})}:{}),
             ...(gaps.has(id)&&proof.outcome!=='PASS'?{contractGap:gaps.get(id)}:{})};
     });
     // Track execution in the prescribed lane without granting deployed-product
