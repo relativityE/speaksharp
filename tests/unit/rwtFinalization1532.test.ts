@@ -545,7 +545,10 @@ describe('human-review evidence: the kept copies finalize like the originals, an
             files: new Map([[`${suite}.receipt.json`, JSON.stringify(original)], [`${suite}.readback-verdicts.json`, JSON.stringify(readback)]]) });
         return { root, suite, original, readback, result, out: path.join(root, 'nightly-human-review') };
     }
-    const signed = (md: string) => parseHumanWorksheet(md.split('\n').map((l) => l.replace(/^(\| `(?:open_mic|focus)_.*)\| {2}\| {2}\|$/, '$1| PASS | PO · 2026-12-20 |')).join('\n'));
+    const signedText = (md: string) => md.split('\n').map((l) => l.replace(/^(\| `(?:open_mic|focus)_.*)\| {2}\| {2}\|$/, '$1| PASS | PO · 2026-12-20 |')).join('\n');
+    const signed = (md: string) => parseHumanWorksheet(signedText(md));
+    // The nightly report reads the same worksheet after the run (signed-human-review.cjs): the generator's own bytes, less the answers.
+    const { readWorksheet } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/signed-human-review.cjs') as { readWorksheet: (md: string) => { blank: string; answers: Map<string, string> } };
 
     for (const dispatch of ['J1', 'J3.a'] as const) {
         it(`${dispatch}: the matching take is kept and its signed copies finalize PASS, exactly as the originals do`, async () => {
@@ -558,6 +561,10 @@ describe('human-review evidence: the kept copies finalize like the originals, an
                 const original = finalizeReceipt(k.original, sheet, k.readback);
                 expect([kept.errors, kept.finalAcceptance]).toEqual([[], 'PASS']);
                 expect(original.finalAcceptance).toBe('PASS');
+                const unsigned = read('human-worksheet.md'), back = readWorksheet(signedText(unsigned));
+                expect(back.blank).toBe(unsigned);
+                expect([...back.answers]).toEqual(sheet.entries.map((e) => [e.id, e.result]));
+                expect([...readWorksheet(unsigned).answers.values()].every((v) => v === '')).toBe(true);
                 expect(kept.rows.map((r) => [r.step, r.verdict])).toEqual(original.rows.map((r) => [r.step, r.verdict]));
             } finally { rmSync(k.root, { recursive: true, force: true }); }
         });

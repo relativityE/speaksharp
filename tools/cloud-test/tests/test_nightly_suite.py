@@ -171,6 +171,7 @@ NIGHTLY_TEST_FILES = (
     "schedule-node-contract.test.cjs",
     "scheduled-node-preflight.test.cjs",
     "scheduled-node-selection.test.cjs",
+    "signed-human-review.test.cjs",
     "standing-additional-window.test.cjs",
     "test-selection.test.cjs",
     "trial-continuation.test.cjs",

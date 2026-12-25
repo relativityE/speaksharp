@@ -59,7 +59,11 @@ async function readPlan(root,runId,digest){
     }catch{return null;}
 }
 
-async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe,jobOutputs}={}){
+/**
+ * `signedAnswer` is passed only by the separate finalized report (finalized-nightly-report-cli.cjs), never by the run's own report: for one
+ * executed dispatch it gives the legs that a person's accepted answers settle, and the questions still open.
+ */
+async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe,jobOutputs,signedAnswer}={}){
     if(!path.isAbsolute(root??'')||typeof binding?.runId!=='string'||!/^[1-9]\d{0,15}$/.test(binding.runId)||
         binding.attempt!==1||!SHA.test(binding.servedSha??'')||!SHA.test(binding.orchestrationSha??''))return null;
     const suffix=binding.runId+'-1';
@@ -113,19 +117,23 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         // The questions a person still has to answer, beside the automated rows (planned-checks.cjs humanOpen).
         const coachingDiagnostics=readDiagnostics(report.diagnostics,{allowlist:ROW_ALLOWLIST,dispatchSuites:DISPATCHES.find(d=>d.id===dispatch).suites});
         for(const id of owned)human[id]=humanOpen(id,coachingDiagnostics);
+        const signed=signedAnswer?await signedAnswer(dispatch,report):null;
         // G9/G17: a leg of an executed dispatch with no PASS/FAIL row of its own did not execute. Not reached because the leg
         // that owns its account stopped first (J1.d on J1.a) is named so; any other is a leg with no evaluated row of its own.
         for(const id of owned.filter(x=>!report.executedLegs.includes(x)))
             notExecuted[id]=Array.isArray(report.notReached)&&report.notReached.includes(id)?'not-reached-setup-dependency':'no-own-evaluated-row';
         for(const id of report.executedLegs){
-            const outcome=report.legs?.[id];
+            // It settles only a leg that the run held; what the run observed as PASS or FAIL stands.
+            const answered=report.legs?.[id]==='HOLD'?signed?.legs[id]:undefined;
+            const outcome=answered??report.legs?.[id];
+            if(answered)human[id]=human[id].filter(x=>signed.stillOpen.includes(x));
             if(!['PASS','FAIL','HOLD'].includes(outcome))continue;
             // #10: a non-PASS J8 leg names its first fixed reason label (closed set) instead of the generic observation.
             const j8Reasons=dispatch==='J8'&&outcome!=='PASS'&&Array.isArray(report.legReasons?.[id])?
                 J8_REASON_CODES.filter(c=>report.legReasons[id].includes(c)):[];
             const label=j8Reasons[0];
             rows.push({binding,id,scope:'deployed-product',executed:true,outcome,
-                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??'named-browser-check-observed':'cleanup-unproven',
+                cleanupVerified:cleanupProven.coaching(report),reason:cleanupProven.coaching(report)?label??(answered?'signed-answer-finalized':'named-browser-check-observed'):'cleanup-unproven',
                 ...(j8Reasons.length?{j8Reasons}:{}),
                 // These legs' verdicts in the report also need every planned row (hosted-nightly-report.cjs).
                 ...(ROW_VERDICT_LEGS.includes(id)?{plannedRows:plannedRowsOf(id,checks[id])}:{})});
@@ -291,4 +299,4 @@ if(require.main===module){
         process.exitCode=r?0:78;
     });
 }
-module.exports={reportFromHostedArtifacts,readPlan};
+module.exports={exactFile,reportFromHostedArtifacts,readPlan};
