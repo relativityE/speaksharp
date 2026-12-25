@@ -1265,7 +1265,7 @@ const GOAL_SYNC=Object.freeze({name:'20261224025117_goal_sync_weekly_column_gran
 // #2079 Retry Save is exact digest-pinned inventory only; the full-chain J1.e integration test proves it separately.
 const TRIAL_RETRY_SAVE=Object.freeze({name:'20261224154000_trial_retry_save_same_admission_2079.sql',version:'20261224154000',sha256:'600eed6af17c8336860079a987c13de43f92c61b8cc39e6b4dc62682d0f1d725'});
 // One coaching generation per take is digest-pinned inventory only; its own native admission test proves it separately.
-const ONE_COACHING_GENERATION=Object.freeze({name:'20261224230000_one_coaching_generation_per_take.sql',version:'20261224230000',sha256:'8d62b93c0f9d660de0821211179e7427c75dd72b41c9b4e5c8b3a909fb9190a0'});
+const ONE_COACHING_GENERATION=Object.freeze({name:'20261224230000_one_coaching_generation_per_take.sql',version:'20261224230000',sha256:'a1aced43e977b83ca4bc0643b11b65cfc47bc0b2c8de2ea62227bd1253f9f406'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

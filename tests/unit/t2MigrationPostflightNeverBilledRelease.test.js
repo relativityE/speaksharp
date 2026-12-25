@@ -176,9 +176,12 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     await expect(pg.exec(readFileSync('scripts/one-coaching-generation-db-preflight.sql', 'utf8'))).rejects.toThrow('ONE_COACHING_GENERATION_LEDGER_MISMATCH');
     await pg.exec('ROLLBACK');
     const admission = 'public.begin_account_coaching_v1(uuid,uuid,uuid)';
+    const admittedIndex = (await pg.query("SELECT pg_get_indexdef('public.account_coaching_admitted_by_take'::regclass) AS body")).rows[0].body;
     const admitBody = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${admission}')) AS body`)).rows[0].body;
     for (const [drift, restore] of [[admitBody.replace(/BEGIN/, 'BEGIN /* drift */'), admitBody],
-      [`GRANT EXECUTE ON FUNCTION ${admission} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${admission} FROM authenticated`]]) {
+      [`GRANT EXECUTE ON FUNCTION ${admission} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${admission} FROM authenticated`],
+      ['DROP INDEX public.account_coaching_admitted_by_take; CREATE INDEX account_coaching_admitted_by_take ON public.account_coaching_operations(user_id)',
+        `DROP INDEX public.account_coaching_admitted_by_take; ${admittedIndex}`]]) {
       await pg.exec(drift);
       await expect(pg.exec(onePostflight)).rejects.toThrow('ONE_COACHING_GENERATION_CATALOG_MISMATCH');
       await pg.exec('ROLLBACK');

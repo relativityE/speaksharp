@@ -632,12 +632,13 @@ const OBSERVER_SUCCESSORS = [
   }],
 ];
 
-// One coaching generation per take replaces only the coaching admission, after checking its exact predecessor body. It is
+// One coaching generation per take replaces only the coaching admission and adds its one index, after checking its exact predecessor body. It is
 // independent of the rows above, so it is admitted only as the ledger's last row, after any successor prefix admitted without it.
-// The fingerprint is what the PGlite replay of the installed chain plus this exact file produces, and a local native
-// PostgreSQL 17 replay of the same chain reproduced it. The hosted native matrix withholds this migration, so it has not run there.
+// The fingerprints are what the PGlite replay of the installed chain plus this exact file produces, and a local native
+// PostgreSQL 17 replay of the same chain reproduced them. The hosted native matrix withholds this migration, so it has not run there.
 const ONE_COACHING_GENERATION_SUCCESSOR = [ONE_COACHING_GENERATION_MIGRATION, {
-  'function:public.begin_account_coaching_v1(uuid, uuid, uuid)': '64879e5e1be93063fdc308a6cf22f3cf',
+  'function:public.begin_account_coaching_v1(uuid, uuid, uuid)': '5ddeee36133bad6506a4b8c453f81e02',
+  'table:public.account_coaching_operations': 'a9f5bd6c12702b01928a293094241497',
 }];
 
 export function t2ReleaseContract(root, installed, options = {}) {

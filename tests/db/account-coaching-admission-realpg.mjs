@@ -328,15 +328,21 @@ test('account coaching admission and definitive/unknown completion: native causa
       assert.equal(json(begin(other(closing))).reason,'account_closure_pending');
     });
     // Codex on #2310: refused rows are kept, so an admission that reads them all lets one account repeat ever more work.
-    await t.test('one admission reads a fixed number of rows however many refused ones the account has',()=>{
-      const a=seed();
+    await t.test('one admission reads a fixed number of rows however many finished, unknown, expired or other-take ones the account has',()=>{
+      const a=seed(),take='b8060000-0000-4000-8000-000000000002';
+      sql(`INSERT INTO sessions(id,user_id) VALUES('${take}','${a.user}')`);
       sql(`INSERT INTO account_coaching_operations(operation_id,user_id,session_id,phase)
-        SELECT gen_random_uuid(),'${a.user}','${a.session}','refused' FROM generate_series(1,20000); ANALYZE account_coaching_operations;`);
+        SELECT gen_random_uuid(),'${a.user}',take::uuid,phase FROM generate_series(1,5000),
+          unnest(ARRAY['refused','unknown']) phase,unnest(ARRAY['${a.session}','${take}']) take;
+        INSERT INTO account_coaching_operations(operation_id,user_id,session_id,phase,admitted_at)
+        SELECT gen_random_uuid(),'${a.user}','${a.session}','admitted',clock_timestamp()-interval '16 minutes' FROM generate_series(1,5000);
+        INSERT INTO account_coaching_operations(operation_id,user_id,session_id,phase)
+        SELECT gen_random_uuid(),'${a.user}','${take}','admitted' FROM generate_series(1,5000); ANALYZE account_coaching_operations;`);
       const rowsRead=b=>json(`BEGIN; SET LOCAL ROLE service_role; SELECT begin_account_coaching_v1('${b.user}','${b.session}','${b.operation}'); RESET ROLE;
         SELECT json_build_object('rows',seq_tup_read+coalesce(idx_tup_fetch,0)) FROM pg_stat_xact_user_tables WHERE relname='account_coaching_operations'; COMMIT;`).rows;
       const admitted=rowsRead(a);assert.equal(phase(a),'admitted');
       const refused=rowsRead(other(a));assert.equal(phase(other(a)),'');
-      receipts.push({bounded:'admission-rows-read',retained:20000,admitted,refused});
+      receipts.push({bounded:'admission-rows-read',retained:30000,admitted,refused});
       assert.ok(admitted<=2&&refused<=2,`admission read ${admitted} and ${refused} rows`);
     });
     await t.test('the replacement keeps its callers and refuses any other predecessor',()=>{

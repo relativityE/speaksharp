@@ -11,9 +11,11 @@
 --    The time is the take's receipt, written in the same transaction as the review. Showing the saved review again renews it,
 --    which only repeats the refusal for a take that already has its review.
 -- A failure that saved nothing ('refused' or 'unknown') never blocks: an explicit retry after it still works. Same id, locks,
--- order and grants as before; no schema change, no existing row is changed, and no Edge change is needed (any refusal already
+-- order and grants as before; one index is added, no existing row is changed, and no Edge change is needed (any refusal already
 -- sends nothing and is shown as unconfirmed).
 BEGIN;
+-- Building the index holds coaching writes for a moment; give up instead of queueing behind a long one.
+SET LOCAL lock_timeout='3s';
 
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc
@@ -22,6 +24,11 @@ DO $$ BEGIN
     RAISE EXCEPTION 'exact coaching admission predecessor required';
   END IF;
 END $$;
+
+-- Rule 1 reads only this take's newest still-admitted row: finished, unknown, expired and other takes' rows are
+-- kept for good, so any broader index would let one account make every later request read more.
+CREATE INDEX account_coaching_admitted_by_take ON public.account_coaching_operations(user_id,session_id,admitted_at)
+  WHERE phase='admitted';
 
 CREATE OR REPLACE FUNCTION public.begin_account_coaching_v1(p_user_id uuid,p_session_id uuid,p_operation_id uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
@@ -42,10 +49,10 @@ BEGIN
   END IF;
   -- The profile lock above serializes two requests for one take, so the second one sees the first one's row.
   -- Still admitted: possibly still running on any path, for as long as the retirement age. Saved: see rule 2 above.
-  -- Two separate lookups, each on an existing index, so retained refused rows are never read: the unsettled-operation index
-  -- for the first, the take's one receipt (primary key) for the second.
-  IF EXISTS(SELECT 1 FROM public.account_coaching_operations WHERE user_id=p_user_id AND session_id=p_session_id
-      AND phase='admitted' AND admitted_at>clock_timestamp()-interval '15 minutes')
+  -- Two exact lookups of one row each, so retained rows are never read: the newest admitted row (the index above, asked for in
+  -- order because the planner may otherwise choose to scan the table), and the take's one receipt (primary key).
+  IF (SELECT admitted_at FROM public.account_coaching_operations WHERE user_id=p_user_id AND session_id=p_session_id
+      AND phase='admitted' ORDER BY admitted_at DESC LIMIT 1)>clock_timestamp()-interval '15 minutes'
     OR EXISTS(SELECT 1 FROM public.ai_suggestion_authority_receipts WHERE session_id=p_session_id AND user_id=p_user_id
       AND updated_at>clock_timestamp()-interval '90 seconds') THEN
     RETURN jsonb_build_object('admitted',false,'reason','coaching_in_progress');

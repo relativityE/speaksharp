@@ -14,6 +14,7 @@ BEGIN
     AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='c646c1f1c2bf9cc69960e9e270a92d1e2fe397a0dc484b81a13f6dd19361f80a')
     OR has_function_privilege('anon',admit,'EXECUTE') OR has_function_privilege('authenticated',admit,'EXECUTE')
     OR NOT has_function_privilege('service_role',admit,'EXECUTE')
+    OR to_regclass('public.account_coaching_admitted_by_take') IS NOT NULL
   THEN RAISE EXCEPTION 'ONE_COACHING_GENERATION_CATALOG_MISMATCH'; END IF;
 END $$;
 SELECT 'one coaching generation preflight: exact catalog verified';
