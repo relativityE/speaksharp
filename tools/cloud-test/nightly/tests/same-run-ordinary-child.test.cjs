@@ -114,9 +114,9 @@ test('default CLI refuses and the child requires full-once admission with no dir
     const {needsFor,gateFor}=require('../nightly-job-gates.cjs');
     assert.deepEqual(calls.map(m=>m[2]),sequence.map(job=>needsFor(job).join(', ')));
     assert.deepEqual(calls.map(m=>m[3]),sequence.map(gateFor));
-    // Layout A (PO 12-22): the ordinary lane starts after J1.e, J6 is out of the lane and waits on its last job, J7.c.
+    // Layout A (PO 12-22): the ordinary lane starts after J1.e; J6 is out of the lane, at the end of the coaching lane (PO 12-25).
     const previous={'ordinary-j4-a':'trial-j1-e','ordinary-j4-b':'ordinary-j4-a','ordinary-j5-a':'ordinary-j4-b',
-        'ordinary-j5-b':'ordinary-j5-a','ordinary-j5-c':'ordinary-j5-b','ordinary-j6':'ordinary-j7-c',
+        'ordinary-j5-b':'ordinary-j5-a','ordinary-j5-c':'ordinary-j5-b','ordinary-j6':'coaching-j8',
         'ordinary-j7-a':'ordinary-j5-c','ordinary-j7-b':'ordinary-j7-a','ordinary-j7-c':'ordinary-j7-b'};
     // PO 12-25: the order stays (needs), but no ordinary leg waits on another leg's proof: each owns its own account.
     for(const job of sequence){

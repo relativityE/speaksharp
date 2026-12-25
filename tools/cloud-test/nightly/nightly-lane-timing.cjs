@@ -12,7 +12,6 @@ const { LAYOUT } = require('./nightly-job-gates.cjs');
 const GROUPS = Object.freeze([
     ['J1 then J1.e', LAYOUT.prefix],
     ...Object.entries(LAYOUT.lanes).map(([lane, jobs]) => [`${lane} lane`, jobs]),
-    ['J6 alone', [LAYOUT.last]],
 ]);
 const COACHING = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8']);
 const ms = (t) => (typeof t === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(t) ? Date.parse(t) : NaN);

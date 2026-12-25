@@ -155,18 +155,18 @@ function guardFailures(nodeText, readChild = read, containment = CONTAINMENT_A) 
     return failures;
 }
 
-// ---- Layout A (PO 12-22 00:33Z, Sam's go 01:22Z): J1 → J1.e, then three lanes side by side, then J6 alone ----
+// ---- Layout A (PO 12-22 00:33Z, the review's go 01:22Z): J1 → J1.e, then three lanes side by side; J6 at the end of the coaching
+// lane (PO 12-25, 60-minute limit: its own account and lock, no coaching request, so it needs no slot of its own) ----
 // Written out here, not read from nightly-job-gates.cjs, so an edit to either the table or the workflow that changes the
 // reviewed layout fails CI.
 const LAYOUT_A = Object.freeze({
     prefix: ['coaching-j1', 'trial-j1-e'],
     lanes: {
-        coaching: ['coaching-j3-a', 'coaching-j3-b', 'coaching-j8'],
+        coaching: ['coaching-j3-a', 'coaching-j3-b', 'coaching-j8', 'ordinary-j6'],
         ordinary: ['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c',
             'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c'],
         stripe: ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a'],
     },
-    last: 'ordinary-j6',
 });
 const STRIPE_CHILD = 'billing-local-stack-journey.yml';
 const STRIPE_GROUP = 'stripe-commercial-lifecycle';
@@ -178,7 +178,7 @@ const earlierOf = (jobs, name) => (jobs[name]?.needs ?? []).filter(n => n !== IS
 function layoutFailures(nodeText, readChild = read) {
     const jobs = jobsOf(nodeText);
     const f = [];
-    const placed = [...LAYOUT_A.prefix, ...laneJobs(), LAYOUT_A.last];
+    const placed = [...LAYOUT_A.prefix, ...laneJobs()];
     const legs = legJobs(jobs);
     for (const n of placed) if (!legs.includes(n)) f.push(`dropped: ${n}`);
     for (const n of legs) if (!placed.includes(n)) f.push(`unplaced: ${n}`);
@@ -194,9 +194,6 @@ function layoutFailures(nodeText, readChild = read) {
         for (const p of got) if (!LAYOUT_A.prefix.includes(p) && !list.slice(0, i).includes(p))
             f.push(`${n}: waits on ${p} outside its ${lane} lane`);
     });
-    const j6 = earlierOf(jobs, LAYOUT_A.last);
-    if (jobs[LAYOUT_A.last]) for (const n of [...LAYOUT_A.prefix, ...laneJobs()]) if (!j6.includes(n)) f.push(`${LAYOUT_A.last}: overlaps ${n}`);
-    for (const n of legs) if (n !== LAYOUT_A.last && earlierOf(jobs, n).includes(LAYOUT_A.last)) f.push(`${n}: waits on ${LAYOUT_A.last}`);
     // The Stripe lane is exactly the jobs that call the local-stack workflow, and that workflow keeps its one group.
     for (const n of legs) {
         const stripe = path.basename(jobs[n].uses ?? '') === STRIPE_CHILD;
@@ -228,7 +225,7 @@ test('every leg job waits on exactly its shared-resource proofs (the Stripe lane
     assert.deepEqual(Object.fromEntries(Object.entries(CONTAINMENT).map(([j, t]) => [j, t.map(x => [x.from, x.output])])), CONTAINMENT_A);
 });
 
-test('the graph is layout A: J1 → J1.e, three lanes in their order, J6 alone after every leg, Stripe lane in its group', () => {
+test('the graph is layout A: J1 → J1.e, three lanes in their order, J6 last in the coaching lane, Stripe lane in its group', () => {
     assert.deepEqual(layoutFailures(read('nightly-node.yml')), []);
     const jobs = jobsOf(read('nightly-node.yml'));
     // Every leg (the first included) is selected by its own plan leg, and each leg job has a distinct one.
@@ -240,7 +237,7 @@ test('the graph is layout A: J1 → J1.e, three lanes in their order, J6 alone a
     assert.deepEqual(JSON.parse(JSON.stringify(LAYOUT)), JSON.parse(JSON.stringify(LAYOUT_A)));
 });
 
-test('negative controls: J6 overlapping a leg, a dropped leg, a lane out of order, a lost J1.e wait, a cross-lane wait and a Stripe job outside its group are all rejected', () => {
+test('negative controls: J6 overlapping J8, a dropped leg, a lane out of order, a lost J1.e wait, a cross-lane wait and a Stripe job outside its group are all rejected', () => {
     const text = read('nightly-node.yml');
     // Several jobs share an identical needs line, so edit the one inside the named job's own block.
     const editNeeds = (job, edit) => {
@@ -254,9 +251,9 @@ test('negative controls: J6 overlapping a leg, a dropped leg, a lane out of orde
     const drop = (job, need) => editNeeds(job, l => { assert.ok(l.includes(`, ${need}`), `${job} needs ${need}`); return l.replace(`, ${need}`, ''); });
     const add = (job, need) => editNeeds(job, l => l.replace(/\]$/, `, ${need}]`));
     const has = (t, s, child) => layoutFailures(t, child).some(x => x.includes(s));
-    assert.ok(has(drop('ordinary-j6', 'coaching-j8'), 'ordinary-j6: overlaps coaching-j8'));
-    assert.ok(has(drop('ordinary-j6', 'sandbox-j9-a'), 'ordinary-j6: overlaps sandbox-j9-a'));
-    assert.ok(has(add('ordinary-j7-c', 'ordinary-j6'), 'ordinary-j7-c: waits on ordinary-j6'));
+    assert.ok(has(drop('ordinary-j6', 'coaching-j8'), 'ordinary-j6: coaching lane order (must wait on coaching-j8)'));
+    assert.ok(has(add('ordinary-j6', 'ordinary-j7-c'), 'ordinary-j6: waits on ordinary-j7-c outside its coaching lane'));
+    assert.ok(has(add('ordinary-j7-c', 'ordinary-j6'), 'ordinary-j7-c: waits on ordinary-j6 outside its ordinary lane'));
     const j8 = text.indexOf('\n  coaching-j8:\n');
     const afterJ8 = text.indexOf('\n  sandbox-j9-a:\n');
     assert.ok(j8 > 0 && afterJ8 > j8);
@@ -519,10 +516,12 @@ test('F2 end-to-end: J4.a (its own account) leaves cleanup unproven → every la
     assert.equal(nextNight(night, ['J4.a']).gate.admitted, true);
 });
 
-test('run order: J6 runs after every other leg; each lane keeps its own order', () => {
+test('run order: J6 runs after J8 at the end of the coaching lane; each lane keeps its own order', () => {
     const { ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
         binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } });
-    assert.equal(ran.at(-1), 'ordinary-j6');
+    assert.ok(ran.indexOf('ordinary-j6') > ran.indexOf('coaching-j8'));
+    assert.deepEqual(require('../nightly-job-gates.cjs').needsFor('ordinary-j6'),
+        [ISSUER, 'coaching-j1', 'trial-j1-e', 'coaching-j3-a', 'coaching-j3-b', 'coaching-j8']);
     assert.deepEqual(ran.slice(0, 2), LAYOUT_A.prefix);
     for (const list of Object.values(LAYOUT_A.lanes)) assert.deepEqual(ran.filter(n => list.includes(n)), list);
 });

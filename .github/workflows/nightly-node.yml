@@ -489,7 +489,7 @@ jobs:
       POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
 
   ordinary-j6:
-    needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, coaching-j3-a, coaching-j3-b, coaching-j8, ordinary-j4-a, ordinary-j4-b, ordinary-j5-a, ordinary-j5-b, ordinary-j5-c, ordinary-j7-a, ordinary-j7-b, ordinary-j7-c, sandbox-deletion, sandbox-j2, sandbox-j9-a]
+    needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, coaching-j3-a, coaching-j3-b, coaching-j8]
     if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J6') }}
     permissions:
       contents: read

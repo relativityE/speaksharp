@@ -32,10 +32,18 @@
  * record unproven (the run reads INVALID; the next night is refused until recovery). Real Stripe residue refuses J2/J9.a.
  *
  * Layout A (PO 12-22 00:33Z, the review's go 01:22Z): J1 then J1.e, then three lanes side by side, each one job after another:
- * coaching (J3.a, J3.b, J8), ordinary (J4.a to J7.c, J6 taken out) and Stripe test mode (J1.f/J7.d, J2, J9.a), which is the
- * only lane that calls the local-stack workflow and so the only one inside its stripe-commercial-lifecycle concurrency group.
- * A lane job waits on J1, J1.e and every earlier job of its own lane, and on nothing in another lane. J6 runs alone after
- * every other leg job and waits on all of them, as before.
+ * coaching (J3.a, J3.b, J8, then J6), ordinary (J4.a to J7.c) and Stripe test mode (J1.f/J7.d, J2, J9.a), which is the only
+ * lane that calls the local-stack workflow and so the only one inside its stripe-commercial-lifecycle concurrency group.
+ * A lane job waits on J1, J1.e and every earlier job of its own lane, and on nothing in another lane.
+ *
+ * J6 (PO 12-25, 60-minute limit): J6 used to run alone after every lane and wait on every leg's proof. Its narrower scope is
+ * proven: it signs up its own run-owned account, its one-instance lock is the account's own row (active_app_instance PRIMARY
+ * KEY user_id, ON DELETE CASCADE), every read in its spec is filtered by its own user id or its own take's id, and it makes
+ * no coaching request (regression-sequence.cjs J6 coaching: 0). So nothing another leg leaves can reach it, and it needs no
+ * slot of its own. It
+ * runs at the end of the coaching lane, the production lane that finishes first (run 51690450753: 00:49:59 against the
+ * ordinary lane's 00:53:35), so it adds no production browser beside the two lanes already running and stays off the
+ * critical path; the coaching peak is unchanged because J6 sends nothing to the coaching provider.
  *
  * The job table is the cleanup writer's (WRITER_JOBS), so jobs and their legs have one source; the lanes below must
  * name every one of its jobs exactly once (checked at load). Adding a leg job is a workflow edit, a WRITER_JOBS row and a
@@ -52,34 +60,31 @@ const LEG_JOBS = Object.freeze(WRITER_JOBS.map(row => Object.freeze({ job: row.j
 const LAYOUT = Object.freeze({
     prefix: Object.freeze(['coaching-j1', 'trial-j1-e']),
     lanes: Object.freeze({
-        coaching: Object.freeze(['coaching-j3-a', 'coaching-j3-b', 'coaching-j8']),
+        coaching: Object.freeze(['coaching-j3-a', 'coaching-j3-b', 'coaching-j8', 'ordinary-j6']),
         ordinary: Object.freeze(['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c',
             'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c']),
         stripe: Object.freeze(['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a']),
     }),
-    last: 'ordinary-j6',
 });
 const LANE_JOBS = Object.freeze(Object.values(LAYOUT.lanes).flat());
-const LAYOUT_JOBS = Object.freeze([...LAYOUT.prefix, ...LANE_JOBS, LAYOUT.last]);
+const LAYOUT_JOBS = Object.freeze([...LAYOUT.prefix, ...LANE_JOBS]);
 {
     const want = LEG_JOBS.map(j => j.job).sort();
     if (new Set(LAYOUT_JOBS).size !== LAYOUT_JOBS.length || JSON.stringify([...LAYOUT_JOBS].sort()) !== JSON.stringify(want))
         throw new Error('nightly layout must name every leg job exactly once');
 }
 
-/** The lane a job runs in: 'prefix', a lane name, or 'last'; null for a job that is not a leg job. */
+/** The lane a job runs in: 'prefix' or a lane name; null for a job that is not a leg job. */
 function laneOf(job) {
     if (LAYOUT.prefix.includes(job)) return 'prefix';
-    if (job === LAYOUT.last) return 'last';
     return Object.entries(LAYOUT.lanes).find(([, jobs]) => jobs.includes(job))?.[0] ?? null;
 }
 
-/** The leg jobs `job` waits on, in a fixed order (prefix, then its own lane's earlier jobs; J6: every other leg job). */
+/** The leg jobs `job` waits on, in a fixed order (prefix, then its own lane's earlier jobs). */
 function waitsOn(job) {
     const lane = laneOf(job);
     if (lane === null) return null;
     if (lane === 'prefix') return LAYOUT.prefix.slice(0, LAYOUT.prefix.indexOf(job));
-    if (lane === 'last') return [...LAYOUT.prefix, ...LANE_JOBS];
     const own = LAYOUT.lanes[lane];
     return [...LAYOUT.prefix, ...own.slice(0, own.indexOf(job))];
 }
