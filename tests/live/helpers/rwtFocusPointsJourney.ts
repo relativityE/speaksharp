@@ -101,7 +101,7 @@ import { openProductsItem, resolveProductsTrigger } from './productsMenu';
 import { PACE_GUIDE_DEFAULT_SECONDS, parsePaceGuideSeconds } from './rwtPaceGuide';
 import {
     LIVE_MARKER_MAX_AFTER_SECONDS, LIVE_MARKER_WATCH_SECONDS, armMarkerObserver, bindTakeAcquisition, classifyMarkerTiming, disposeMarkerObserver, freezeMarkerObserver,
-    lateMarkerBands, markerReactions, markerSteps, markerTimingStatus, markerFallbackNote, focusDeliverySignal, decodeTimingSignal, type FocusDetectCounters, type MarkerObserverSnapshot,
+    lateMarkerBands, markerReactions, markerSteps, markerTimingStatus, markerFallbackNote, pointCompleteAt, focusDeliverySignal, decodeTimingSignal, type FocusDetectCounters, type MarkerObserverSnapshot,
 } from './rwtMarkerObserver';
 import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } from './rwtFocusNextMarker';
 import { JourneyFeedbackFence } from './feedbackFence';
@@ -117,7 +117,7 @@ import {
     type CueRead, type FocusSet, type SessionRow, type TargetRead,
 } from './rwtFocusSameTarget';
 import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, pressLinkage, readSettledPanel, type PanelReading } from './repeatMetricWording';
-import { PARAPHRASED_POINT, armMeaningHold, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, type ParaphraseObservation, readMeaningHold, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
+import { PARAPHRASED_POINT, armMeaningHold, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, quoteContradictions, type ParaphraseObservation, readMeaningHold, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
 // #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
 import { FOCUS_DECIDED_CONTRACT, FOCUS_DECIDED_ROW, focusDecidedDetail, focusDecidedEventVerdict, focusDecidedEvidence, savedVerdictsByPosition, type FocusDecidedInput } from './rwtFocusDecidedEvent';
@@ -224,8 +224,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     // Adds 35/53 s within unchanged 2100/1500 s case budgets; live completion/cleanup reserve remains unproven.
     // Stored eligibility and the numeric adapter still decide PASS/FAIL/HOLD, never the timer.
     const saveTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : 42_000;
-    // The numeric adapter requires BOTH source and repeat eligible. Keep the marker window unchanged,
-    // then extend only the partial source, without resampling, to the same candidate eligibility floor.
+    // The numeric adapter requires BOTH source and repeat eligible, so the partial source take runs to the same
+    // candidate eligibility floor.
     // PO 2026-12-25: each fully made point is watched for 20 s after it ends, so a late mark gets its real time.
     const watchSeconds = Math.max(fixture.entry.speechSeconds + 4, ...(fixture.entry.pointAudioWindows ?? []).flatMap((w, i) =>
         (w && expectsLiveChange(fixture.entry.expectedFinal?.[i] ?? '') ? [w[1] + LIVE_MARKER_WATCH_SECONDS] : [])));
@@ -822,7 +822,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             modelIdentityRow(receipt, run, await readSttIdentity(page), startedAt - acquisitionStarted, await readCpuRuntime(page));
 
             const markerStartedAt = firstCueOnce ? playback!.lo : startedAt;
-            const until = (firstCueOnce ? playback!.hi : startedAt) + Math.round(watchSeconds * 1000);
+            // Watched until Stop is due: a correct green at any moment before Stop counts (PO 2026-12-25).
+            const until = (firstCueOnce ? playback!.hi : startedAt) + sourceTakeMs;
             while (Date.now() < until) {
                 // One atomic read per sample: the statuses and the "Still to cover" marker come from the same evaluation.
                 const now = await sampleFocusRail(page, points.length);
@@ -883,16 +884,17 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             } else {
                 // The proof interval is widened by the render-clock bound, never shifted later to rescue a late marker.
                 const origin = playback?.lo ?? binding.invokedAtMs;
-                const timing = { windows, observations: sealed.observations, invokedAtMs: origin,
+                const timing = { windows, observations: sealed.observations, invokedAtMs: origin, completeAtSec: pointCompleteAt(fixtureKey, windows),
                     ...(playback ? { audioStartLatestMs: playback.hi } : {}),
+                    ...(cueAligned ? { replayFromSec: fixture.entry.speechSeconds + fixture.entry.trailingSilenceSeconds } : {}),
                     expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs };
                 const verdicts = classifyMarkerTiming(timing);
                 paraphraseTiming = verdicts[PARAPHRASED_POINT.index] ?? null;
                 const status = markerTimingStatus(verdicts);
                 receipt.row('marker timing vs audio', status,
-                    status === 'PASS' ? 'each marker\'s whole change interval lies while its point was spoken or within 10 s after, with no definite reversal'
+                    status === 'PASS' ? 'each fully made point turned green while recording, after its last needed detail was spoken; one that took more than 10 s is recorded as late, and one after the recording started again as after-replay'
                         : status === 'HOLD' ? 'a marker interval does not establish its timing'
-                            : 'a marker changed before its point was spoken, shown though only partly made, more than 10 s after it, out of speaking order, or for an unspoken point',
+                            : 'a fully made point was not green before Stop, or a marker changed before its point was fully said, though only partly made, or for an unspoken point',
                     { perPoint: verdicts.join(','), lateMarkers: lateMarkerBands(timing), reactionMs: markerReactions(timing, sealed.frozenAtMs), stepsMs: markerSteps(markTimes, windows, origin), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',
                         ...(playback ? { micOpenToCueMs: Math.round(playback.cueAtMs - binding.invokedAtMs),
                             playbackWindowMs: Math.ceil(playback.hi - playback.lo) } : {}),
@@ -964,9 +966,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     finalStatus: final[PARAPHRASED_POINT.index] ?? null, finalEngine: decided.engine, fallbackShown: decided.fallbackShown };
             }
             const perPoint = final.map((s, i) => meetsExpectation(expectedFinal[i] ?? '', s));
-            receipt.row('final point verdicts', perPoint.every(Boolean) ? 'PASS' : 'FAIL',
-                perPoint.every(Boolean) ? 'every point ended as the fixture expects' : 'a point ended differently from the fixture',
-                { final: final.join(','), expected: expectedFinal.join(',') });
+            const quotes = await Promise.all(final.map((_s, i) => page.getByTestId(`focus-point-${i}-covered-at`).locator('span').first()
+                .textContent({ timeout: 1_000 }).catch(() => null)));
+            const contradicted = quoteContradictions(quotes, recordedPoints);
+            const endedRight = perPoint.every(Boolean);
+            receipt.row('final point verdicts', endedRight && contradicted.length === 0 ? 'PASS' : 'FAIL',
+                !endedRight ? 'a point ended differently from the fixture'
+                    : contradicted.length > 0 ? 'a point\'s quote is plainly another point\'s sentence' : 'every point ended as the fixture expects',
+                { final: final.join(','), expected: expectedFinal.join(','), quotedAnotherPoint: contradicted.join(',') || 'none' });
             // Nightly audit Dec 23 (J3.b): the explanation must carry the rail's own cause sentence, not merely exist (an empty or
             // reworded element passed the old testid count).
             // R5 (PM-accepted): written only where the fixture has a true miss (J3.b). J3.a's copy always passed (no missing point)

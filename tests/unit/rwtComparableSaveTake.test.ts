@@ -59,6 +59,9 @@ describe('save-take duration is behavioural: default, fallback and time budget',
         // PO 2026-12-25: long enough to watch every fully made point for 20 s, and never shorter than before.
         expect(callers[0]).toContain('const watchSeconds = Math.max(fixture.entry.speechSeconds + 4, ');
         expect(callers[0]).toContain('[w[1] + LIVE_MARKER_WATCH_SECONDS]');
+        // Live marks are watched until Stop is due, never closed early: a correct green at 35 s of J3.b's 60 s take must be seen.
+        expect(callers[0]).toContain('const until = (firstCueOnce ? playback!.hi : startedAt) + sourceTakeMs;');
+        expect(callers[0]).toContain('...(cueAligned ? { replayFromSec: fixture.entry.speechSeconds + fixture.entry.trailingSilenceSeconds } : {}),');
         const frozen = callers[0].indexOf('await freezeMarkerObserver(page, armed.token)');
         const extended = callers[0].indexOf('await page.waitForTimeout(Math.max(0, startedAt + sourceTakeMs - Date.now()))');
         const stopped = callers[0].indexOf('await stopMonitoredTake(page, firstMonitor, () => confirmBenchmarkStopped(page, suite, 180_000))', extended); // #1897: the first take's atomic Stop

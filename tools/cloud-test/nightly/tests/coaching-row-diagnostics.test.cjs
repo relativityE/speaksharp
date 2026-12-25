@@ -189,6 +189,9 @@ test('publishes only fixed telemetry and marker failure kinds from observed rows
     assert.deepEqual(await late(twoLate), { id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-late',
         latePoints: [{ point: 1, band: 'under-1s' }, { point: 4, band: 'over-10s' }] });
     assert.deepEqual((await late({ perPoint: 'late@11.500..12.000,no-live-change', lateMarkers: '1:1-to-3s' })).latePoints, [{ point: 1, band: '1-to-3s' }]);
+    // PO 2026-12-25: a correct late green passes, so it is never published as the reason a row failed. Its time is in markerTiming, on every verdict.
+    assert.deepEqual(await late({ perPoint: 'ok-late@11.500..12.000,no-live-change', lateMarkers: '1:1-to-3s' }),
+        { id: 'marker-timing-vs-audio', verdict: 'FAIL', kind: 'marker-no-live-change' });
     // Missing, contradictory or planted pairs publish no band, and never disturb the verdict or its kind.
     for (const lateMarkers of [undefined, 'none', '1:under-1s', '2:under-1s,4:over-10s', '4:over-10s,1:under-1s', '1:under-1s,1:over-10s',
         '1:11.500,4:over-10s', `1:${PLANTED[0]},4:over-10s`, '1:under-1s,4:over-10s,', 7])
