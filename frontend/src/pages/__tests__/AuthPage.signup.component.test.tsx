@@ -33,6 +33,15 @@ describe('AuthPage signup email validation', () => {
         } as unknown as ReturnType<typeof supabaseClient.getSupabaseClient>);
     });
 
+    it('names the button that accepts the terms, on sign up and on sign in', () => {
+        const { unmount } = render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        expect(screen.getByTestId('sign-up-submit')).toHaveTextContent('Create Account');
+        expect(screen.getByText(/By clicking “Create Account”, you agree/)).toBeInTheDocument();
+        unmount();
+        render(<AuthPage />, { route: '/auth/signin', path: '/auth/signin' });
+        expect(screen.getByText(/By clicking “Sign In”, you agree/)).toBeInTheDocument();
+    });
+
     it('blocks blank signup email before calling Supabase', async () => {
         const user = userEvent.setup();
         render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });

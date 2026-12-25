@@ -2169,7 +2169,8 @@ export default class TranscriptionService {
             progress: 100
           });
         } else {
-          if (!this.privateDownloadAlternativeToastShown && percent > 0) {
+          // Only a real download needs the tab kept open; a model already on this device loads without this message.
+          if (this.modelLoadSource === 'download' && !this.privateDownloadAlternativeToastShown && percent > 0) {
             this.privateDownloadAlternativeToastShown = true;
             toast.info('Private transcription is setting up in this browser. Keep this tab open; your audio stays on your machine.', {
               id: 'private-model-alternative-stt',

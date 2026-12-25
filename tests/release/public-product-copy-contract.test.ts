@@ -97,7 +97,9 @@ describe('Private-only public product copy contract (#1254)', () => {
     expect(surfaces.legal).not.toMatch(/Gemini|Claude|Anthropic|Google/);
     expect(surfaces.faq).toContain('sent to an AI service to write your review');
     const landingPrivate = read('frontend/src/components/landing/PrivateRepeatSection.tsx');
-    expect(landingPrivate).toContain('Saved transcripts are stored in your account and sent to an AI service for coaching.');
+    // Coaching is a choice, so the landing page never says every saved transcript is sent.
+    expect(landingPrivate).toContain('Saved transcripts are stored in your account. If you turn on AI coaching, they are sent to an AI service.');
+    expect(landingPrivate).not.toContain('sent to an AI service for coaching');
     // Only the exact protected Ops Health page names the provider; the Privacy Policy is checked above.
     // All other customer copy assertions still scan the Ops Health page.
     const opsHealthPage = resolve(process.cwd(), 'frontend/src/pages/OpsStatusPage.tsx');

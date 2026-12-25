@@ -175,6 +175,11 @@ const NO_RECENT: RecentWindow = { sessions: 0, stats: null, fillersPerSession: n
 /** #1472: cards whose value is an ALL-TIME aggregate (they read `stats`, not the recent window). */
 // PO 2026-12-23: Clear delivery reads the newest sessions with measured fillers, never the all-time server average.
 const ALL_TIME_CARD_IDS = new Set(['total_sessions', 'speaking_pace', 'total_practice_time', 'avg_session_length']);
+/** Totals that did not load are not "not enough sessions yet": practising more would not bring them back. */
+const allTimeMissingReason = (cardId: string, status: AllTimeAggregate['status']): string | null =>
+    !ALL_TIME_CARD_IDS.has(cardId) || status === 'complete' ? null
+        : status === 'loading' ? 'Loading your all-time numbers\u2026'
+            : 'Your all-time numbers can\u2019t load right now. Reload the page to try again.';
 /** OverallStats averages are `string | number | null` (rates arrive via `toFixed`); a non-finite or absent value is null. */
 const numberOrNull = (v: unknown): number | null => {
     const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
@@ -234,7 +239,7 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
         getInterpretation: (_stats, recent) => decodeFillers(recent.fillersPerMin),
         getDetail: (_stats, recent) => recent.fillersPerMin === null ? null
             : `${decodeFillers(recent.fillersPerMin).label} \u00b7 target under ${FILLER_NOTICEABLE_PER_MIN}${mixedMethodsNote(recent)}`,
-        getMissingReason: () => 'Fillers weren\u2019t measured in your newest sessions, so there is no rate yet.',
+        getMissingReason: () => 'Filler counts aren\u2019t verified for your newest sessions, so there is no rate yet.',
     },
     {
         id: 'total_practice_time',
@@ -257,7 +262,7 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
         description: 'A limited legacy score from pace and detected fillers. Not a fluency assessment.',
         getInterpretation: (_stats, recent) => decodeClarity((recent.fillerMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgClarity ?? null) : null),
         getDetail: (_stats, recent) => `Limited legacy score, not a fluency assessment.${mixedMethodsNote(recent)}`,
-        getMissingReason: () => 'Fillers weren\u2019t measured in these sessions, so Clear delivery can\u2019t be scored.',
+        getMissingReason: () => 'Filler counts aren\u2019t verified for these sessions, so Clear delivery can\u2019t be scored.',
     },
     {
         id: 'pause_rhythm',
@@ -543,7 +548,8 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
     const missing = [
         wpm === null ? missingReason('Pace', 'was') : null,
         pausesPerMin === null ? pauseReason : null,
-        fillersPerMin === null ? missingReason('Fillers', 'were') : null,
+        // An empty count can't say whether the take had no fillers or they were missed, so it claims neither.
+        fillersPerMin === null ? (hasLength ? 'Filler count not verified for this take' : missingReason('Fillers', 'were')) : null,
     ].filter((r): r is string => r !== null);
     const product = session.product ?? null;
     const when = `${shortDate(session.created_at)}, ${shortTime(session.created_at)}`;
@@ -761,6 +767,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         const sessionsById = new Map(sessionHistory.map(session => [session.id, session]));
         const sessions = selectedSessions.map(id => sessionsById.get(id)).filter(Boolean);
         if (sessions.length !== 2) return null;
+        // Compare reads from the older take to the newer one, whichever row was ticked first.
+        sessions.sort((a, b) => Date.parse(a!.created_at) - Date.parse(b!.created_at));
         return sessions.map(s => {
             // #45: the same measures, evidence and rounding as the Recent sessions row; unmeasured stays null.
             const { wpm, pausesPerMin, fillersPerMin } = takeRates(s!);
@@ -1139,7 +1147,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 <>
                 <EmptyState
                     title="Your trends start after one saved session"
-                    description="Save a practice session to see pace, filler words, clarity, PDF reports, and progress history here."
+                    description="Save a practice session to see pace, pauses, fillers, PDF reports, and progress history here."
                     action={{
                         label: "Start Practice Session",
                         href: "/session"
@@ -1232,7 +1240,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                 unit={option.unit}
                                 interpretation={option.getInterpretation?.(overallStats, cardWindow)}
                                 detail={option.getDetail?.(overallStats, cardWindow)}
-                                missingReason={option.getMissingReason?.(overallStats, cardWindow)}
+                                missingReason={allTimeMissingReason(option.id, allTime.status) ?? option.getMissingReason?.(overallStats, cardWindow)}
                                 metric={option.metric}
                                 testId={`stat-card-${option.id}`}
                             />

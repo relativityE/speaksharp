@@ -35,6 +35,15 @@ describe('ThisRunRail (S-10)', () => {
         expect(pace.className).not.toContain('text-[24px]');
     });
 
+    it('names one filler in the singular', () => {
+        const { rerender } = render(<ThisRunRail fillerCount={1} wordsPerMinute={100} tip={null} />);
+        expect(screen.getByText('filler so far')).toBeInTheDocument();
+        for (const n of [0, 2]) {
+            rerender(<ThisRunRail fillerCount={n} wordsPerMinute={100} tip={null} />);
+            expect(screen.getByText('fillers so far')).toBeInTheDocument();
+        }
+    });
+
     it('CASUALTY: the tip is neutral, not a second yellow', () => {
         render(<ThisRunRail fillerCount={1} wordsPerMinute={100} tip="Finish the thought, then fix it." />);
         const tip = screen.getByTestId('this-run-tip');
