@@ -1,6 +1,7 @@
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { PRODUCT_NAMES } from '@/constants/productNames';
 import { useFocusMeaningSetup } from '@/hooks/useFocusMeaningSetup';
+import { useMeaningFormOpen } from '@/services/objective/meaning/meaningBarHandover';
 import { MeaningDownloadBar } from '@/components/session/MeaningDownloadBar';
 import { ObjectiveSetupForm, type ObjectiveSetupInitial } from '@/components/session/ObjectiveSetupForm';
 
@@ -32,6 +33,7 @@ export function ObjectiveSetupDialog({
 }) {
     // #10: opening the points form is opening Focus Points, so the meaning model starts here, before the take needs it.
     const meaning = useFocusMeaningSetup(open);
+    useMeaningFormOpen(open);
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent

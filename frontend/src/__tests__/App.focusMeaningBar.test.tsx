@@ -142,6 +142,45 @@ describe('the meaning model download is on screen from its start to 100%', () =>
         expect(bars()).toHaveLength(0);
     }, 40_000);
 
+    it('RED: on the session page the bar stays visible while the card is below the fold, and there is never a second one', async () => {
+        let report: IntersectionObserverCallback = () => {};
+        let watched: Element | null = null;
+        vi.stubGlobal('IntersectionObserver', class { constructor(cb: IntersectionObserverCallback) { report = cb; } observe(el: Element) { watched = el; } unobserve() {} disconnect() {} takeRecords() { return []; } });
+        const place = (isIntersecting: boolean) => act(async () => { report([{ target: watched!, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver); });
+        const below = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 5000, bottom: 5001, left: 0, right: 0, width: 0, height: 1, x: 0, y: 5000, toJSON: () => ({}) });
+        try {
+            await openForm();
+            await progress(20);
+            watch();
+            fireEvent.click(screen.getByTestId('save-points'));
+            await act(async () => { session.open(); });
+            const card = await screen.findByTestId('focus-meaning-opt-in', {}, { timeout: 20_000 });
+            const oneBar = (pct: number, inCard: boolean) => {
+                expect(bars()).toHaveLength(1);
+                expect(card.contains(bars()[0]), 'in the card, not in the app shell').toBe(inCard);
+                expect(shown()).toBe(pct);
+            };
+            await progress(40);
+            oneBar(40, false); // before the observer has said anything
+            await place(false);
+            await progress(60);
+            oneBar(60, false);
+            await place(true);
+            oneBar(60, true);
+            await place(false);
+            await progress(100);
+            oneBar(100, false);
+            expect(seen, 'never a moment without it').not.toContain(null);
+            // Editing the points mid-download: the form shows it, and nothing behind or above it does.
+            fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+            const form = await screen.findByTestId('objective-setup-dialog');
+            expect(bars()).toHaveLength(1);
+            expect(form).toContainElement(bars()[0]);
+            await finish();
+            expect(bars()).toHaveLength(0);
+        } finally { below.mockRestore(); vi.unstubAllGlobals(); }
+    }, 40_000);
+
     const cancel = async () => {
         fireEvent.keyDown(screen.getByTestId('objective-setup-dialog'), { key: 'Escape' });
         await waitFor(() => expect(screen.queryByTestId('objective-setup-dialog')).not.toBeInTheDocument());

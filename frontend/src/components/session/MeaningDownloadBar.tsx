@@ -1,13 +1,13 @@
 /**
  * The meaning model's download, outside the session page: in the open points form, and in the app shell on the way from the form
- * to the session page (`meaningBarHandover.ts`). Same words, bar and test id as the card in FocusMeaningOptIn.tsx, whose code
- * arrives only with that page. It lies over its container's top edge, takes no clicks and moves nothing.
+ * to the session page, and there while the card is off screen (`meaningBarHandover.ts`). Same words, bar and test id as the card
+ * in FocusMeaningOptIn.tsx, whose code arrives only with that page. It lies over its container's top edge, takes no clicks and moves nothing.
  */
 import React, { useLayoutEffect, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { MeaningMatcherStatus } from '@/services/objective/meaning/MeaningMatcher';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
-import { carriedMeaningBrief, endMeaningHandover, subscribeToMeaningHandover } from '@/services/objective/meaning/meaningBarHandover';
+import { carriedMeaningBrief, endMeaningHandover, isMeaningCardOutOfView, isMeaningFormOpen, subscribeToMeaningHandover } from '@/services/objective/meaning/meaningBarHandover';
 import { meaningProgressCopy, meaningStatus, subscribeToMeaningStatus } from '@/services/objective/meaning/meaningReadiness';
 import { useSessionStore } from '@/stores/useSessionStore';
 
@@ -29,14 +29,17 @@ export const MeaningDownloadBar: React.FC<{ status: MeaningMatcherStatus | null;
     )
 );
 
-/** In the app shell: the download for the points just saved, on the way to the session page. */
+/** In the app shell: the download for the points just saved, on the way to the session page and while its card is off screen. */
 export const MeaningDownloadHandover: React.FC = () => {
     const status = useSyncExternalStore(subscribeToMeaningStatus, meaningStatus, meaningStatus);
     const carried = useSyncExternalStore(subscribeToMeaningHandover, carriedMeaningBrief, carriedMeaningBrief);
+    const cardOutOfView = useSyncExternalStore(subscribeToMeaningHandover, isMeaningCardOutOfView, isMeaningCardOutOfView);
+    const formOpen = useSyncExternalStore(subscribeToMeaningHandover, isMeaningFormOpen, isMeaningFormOpen);
     const activeBriefId = useSessionStore((state) => state.activeObjectiveBrief?.briefId ?? null);
     const { pathname } = useLocation();
     useLayoutEffect(() => { if (pathname !== '/session') endMeaningHandover(); }, [pathname]);
     useLayoutEffect(() => { if (carriedMeaningBrief() !== activeBriefId) endMeaningHandover(); }, [activeBriefId]);
-    if (carried === null || carried !== activeBriefId || !isFocusMeaningMatcherEnabled()) return null;
+    const onTheWay = carried !== null && carried === activeBriefId;
+    if (formOpen || !(onTheWay || cardOutOfView) || !isFocusMeaningMatcherEnabled()) return null;
     return <MeaningDownloadBar status={status} className="fixed z-[60] pb-1 shadow" />;
 };
