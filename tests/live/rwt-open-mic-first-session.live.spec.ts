@@ -29,9 +29,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
-import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dRunnerAdmission, j1dVerdicts, readSavedTakeFacts } from './helpers/rwtJ1dJourney';
-import { runJ1dLeg } from './helpers/rwtJ1dLeg';
-import { type AfterRecordingImprovement, readAfterRecordingImprovement } from './helpers/rwtSessionImprovementShown';
+import { j1dRunnerAdmission } from './helpers/rwtJ1dJourney';
 import { J1C_LEG, J1C_ROW, sessionRowsReader, shortStopRow, shortStopTakeOf, type ShortStopTake } from './helpers/rwtShortStop';
 import { test } from './helpers/rwtProductionTest';
 import { MainThreadTrace, TRACE_OP_TIMEOUT_MS, TRACE_START_WORST_CASE_MS, TRACE_STOP_WORST_CASE_MS, boundedStopWithTrace, withDeadline } from './helpers/rwtMainThreadTrace';
@@ -435,8 +433,6 @@ test.describe('RWT — Open Mic first session @live', () => {
         let repeatSessionId: string | null = null;
         // J1.b D2: the review's repeat take C (B is `repeatSessionId`, the save take, kept for its existing rows).
         let repeatTakeId: string | null = null;
-        // Finding 51: C's after-recording Session improvement, read on C's own review, judged by J1.d against C's reopened session.
-        let afterRecordingImprovementC: AfterRecordingImprovement | null = null;
         let repeatRecordingAt: number | null = null;
         // J1.b: the interrupted (save) take's coaching row, taken inside the repeat's recording window and written later.
         const lateCoaching = deferredLateCoachingSink(receipt);
@@ -466,8 +462,9 @@ test.describe('RWT — Open Mic first session @live', () => {
         let coachingCapture: ReturnType<typeof createCoachingTakeCapture> | null = null;
         // J1.b D2 (PO 2026-12-20): the first take's saved coachable filler total, and B's retention read before C's save.
         let retentionBefore: RetentionObservation | null = null;
-        // J1.d (Sam 1a, 16 Nov): a separate reporting leg in THIS worker, on THIS account, reusing its in-memory sign-in closure.
-        // Without the named runner's admission it does nothing and J1.d stays NOT RUN.
+        // G10 (Dec 25): J1.d no longer runs here. It runs on its own run-owned account in its own nightly job
+        // (rwt-j1-own-account.live.spec.ts), so a J1.a stop cannot leave it unrun. The named runner's admission record is still
+        // read for one thing only: the run-owned email the runner recorded for J1.a's create.
         const j1dAdmission = j1dRunnerAdmission(process.env, (f) => readFileSync(f, 'utf8'));
         let signInOnShownForm: (() => Promise<void>) | null = null;
         // J1.c: what its take means for probe-save-isolation (a no-save probe only when the short Stop was exercised).
@@ -655,7 +652,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 await requireApprovedSurface(page, receipt);
                 createdEmail = newDisposableEmail('open-mic');
                 receipt.forbid(createdEmail);
-                // With a J1.d admission, the email is the lookup reference the named runner recorded for J1.a's create.
+                // With the named runner's admission, the email is the lookup reference it recorded for J1.a's create.
                 if (j1dAdmission.admitted) { createdEmail = j1dAdmission.lookupRef; receipt.forbid(createdEmail); }
                 const signupStartedAt = Date.now();
                 const account = await signUpDisposableAccount(page, createdEmail);
@@ -1494,12 +1491,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                     if (!cWitnessed()) await page.waitForTimeout(500);
                 }
                 await coachingCapture.stop();
-                // Finding 51: still on C's review (after its acknowledged save and the witness wait), one bounded read of the
-                // after-recording Session improvement; it returns as soon as the block has settled. Judged by J1.d.
-                if (repeatTakeId && capturedUid) {
-                    afterRecordingImprovementC = await readAfterRecordingImprovement(page as never,
-                        { admin: admin as never, takeId: repeatTakeId, ownerUid: capturedUid }).catch(() => null);
-                }
+                // Finding 51 (G10, Dec 25): C's after-recording Session improvement is now read and judged by J1.d on its own
+                // account and its own repeat take (helpers/rwtJ1OwnAccount.ts), not here.
                 const repeatCaptured = coachingCapture.get(repeatTakeId);
                 // Pace proof (PO 2026-12-22): B (fast baseline) → C (in band). C's saved pace, action and whole-clip ending are read once
                 // C's save is acknowledged; B's were read inside C's window. Pairs: B's saved pair from its owner-bound timing claim,
@@ -1783,7 +1776,9 @@ test.describe('RWT — Open Mic first session @live', () => {
 
             // ── J1.c (Sam, 21 Nov): a short Stop saves nothing — its own step and row, on this account, after J1.a's takes ─────
             // The shared runner's short-Stop substep observes; the nightly oracle (shortStopVerdict) judges. A failure here is
-            // J1.c's own HOLD and never stops J1.a's rows or J1.d. Only the error class leaves the step (a message can carry ids).
+            // J1.c's own HOLD and never stops J1.a's rows. Only the error class leaves the step (a message can carry ids).
+            // G10 (Dec 25): this short Stop stays here as AHT-01's designed take 5 (J1.a's probe-save-isolation row needs it); J1.c's
+            // LEG verdict now comes from its own run-owned account (rwt-j1-own-account.live.spec.ts), so a J1.a stop no longer stops it.
             // #1835: its Start reads the privacy choice back inside the press, like every later press. A changed choice is the
             // run's own stop (the gate has written its row), so it is rethrown after J1.c records its HOLD.
             await test.step('J1.c — a short Stop saves nothing', async () => {
@@ -1800,43 +1795,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                 }
             });
 
-            // ── J1.d: sign out and return, on this account and its saved takes (a separate J1D receipt) ─────────────────────
-            if (j1dAdmission.admitted) {
-                await test.step('J1.d — sign out, deep link, sign back in, history preserved', async () => {
-                    const j1d = new RwtReceipt(J1D_SUITE);
-                    j1d.forbid(createdEmail, capturedUid, persistedId, repeatSessionId, SERVICE_ROLE);
-                    // The owner's saved takes before sign-out: J1.a's captured pair first, then the other takes J1 saved (takes 3-4 are
-                    // lease-proven only). Recent sessions shows just the two most recent, so the pair is judged in the history read.
-                    const captured = [persistedId, repeatSessionId].filter((id): id is string => typeof id === 'string' && id.length > 0);
-                    const known = j1dKnownTakes(captured, capturedUid ? await sessionRowsReader(admin as never, capturedUid)() : null,
-                        AHT01_DESIGNED_SAVES.filter((x) => x !== 'probe').length);
-                    const takeIds = known.takeIds;
-                    j1d.forbid(...takeIds);
-                    const origin = (() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })();
-                    try {
-                        if (!signInOnShownForm || !capturedUid || takeIds.length === 0 || !origin) throw new Error('J1.a left no account, sign-in or saved take');
-                        // Nightly audit Dec 23 (#7, #8): each known take's saved transcript state/digest, wpm, duration and fillers, read
-                        // before sign-out, so the return is judged on values, not only ids (history-preserved). Unread stays HOLD.
-                        const savedTakes = await readSavedTakeFacts(admin as never, capturedUid, takeIds);
-                        const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm, savedTakes,
-                            improvementTakeId: repeatTakeId, afterRecordingImprovement: afterRecordingImprovementC, improvementAdmin: admin as never });
-                        const verdicts = j1dVerdicts(obs);
-                        for (const a of j1dCaseAssertions(verdicts)) {
-                            const v = verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts];
-                            // The producer's fixed reason code only (never the detail), so the kept disposition can name it.
-                            j1d.row(a.id, a.result, v.detail, typeof v.reason === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(v.reason) ? { reason: v.reason } : undefined);
-                        }
-                    } catch (error) {
-                        // Only the error class leaves this step: a Playwright message can carry ids.
-                        const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
-                        for (const row of J1D_ROWS) j1d.row(`${J1D_LEG}:${row}`, 'HOLD', `the J1.d leg did not complete (${name})`);
-                    }
-                    j1d.write(testInfo, { journeys: [], reportedJourneyIds: [], missingBindings: [] }, []);
-                });
-            }
-
             // ── F9 (PO human test 24 Dec): a cold Open Mic start, then the first Products → Focus Points, downloads no model again ──
-            // Last step of J1, same page and account (after J1.d, which ends signed out: signed back in on the shown form). Both models
+            // Last step of J1, same page and account (after J1.c; if the page is signed out it signs back in on the shown form). Both models
             // must be verified in Cache Storage before the switch, and nothing downloads after it (rwtColdSwitch.ts, Sam's rules).
             // Leaving /session aborts an unsettled coaching request, so every sent request reaches its bounded end first.
             await test.step('J1.a — Products → Focus Points after a cold Open Mic start', async () => {
