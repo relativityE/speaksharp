@@ -280,7 +280,8 @@ export interface SessionState {
     finalizedWordCount: number | null;
     finalizedFillerData: FillerCounts | null;
     finalizedFillerCount: number | null;
-    /** The finished take's final decode ran out of time, so its text may be missing words. The review says so. */
+    /** The finished take's final decode ran out of time, so its text may be missing words. Only the review shown right after that
+     *  recording says so: this is page memory, not saved with the session, so a session reopened later carries no such note. */
     finalizedTranscriptIncomplete: boolean;
     isBooting: boolean;
 }

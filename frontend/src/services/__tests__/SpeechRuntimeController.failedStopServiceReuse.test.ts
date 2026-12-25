@@ -483,6 +483,26 @@ describe('#1258 C — a real failed Stop keeps the take\'s words for Retry Save 
         expect(useSessionStore.getState().finalizedTranscriptIncomplete).toBe(false);
     });
 
+    it('CR-2: out of time with no words at all, the take is not saved, not marked, and not called silence', async () => {
+        const c = newController();
+        c.state = 'READY';
+        const serviceA = recordingService('A');
+        serviceA.stopTranscription.mockResolvedValue({ success: true, transcript: '', stats: { total_words: 0, accuracy: 1 }, transcriptIncomplete: true } as never);
+        factory.queue.push(serviceA);
+        enterProduct('open_mic', BRIEF_A);
+        await c.startRecording(POLICY, []);
+        await c.stopRecording();
+        await settle();
+        const written = vi.mocked(completeSession).mock.calls.map((call) => (call[1] as { status?: string }).status);
+        expect(written).toEqual(['failed']);
+        const store = useSessionStore.getState();
+        expect(store.sessionSaved).toBe(false);
+        expect(store.finalizedTranscriptIncomplete, 'there is no text to call incomplete').toBe(false);
+        expect(store.sttStatus.type).toBe('warning');
+        expect(store.sttStatus.message).toBe("We ran out of time turning this recording into text, so it wasn't saved.");
+        expect(store.sttStatus.message).not.toMatch(/speech/i);
+    });
+
     it('N1: once the trial has ended, the wall can retry the failed save of a row Start created, for that account and attempt only', async () => {
         const c = newController() as PrivateController & { retryExpiredTrialInitialSave: (o: string, a: string) => Promise<boolean>; pendingFullSaveRetry: { subject: { subject_attempt_id: string }; sessionId: string; initialSave?: unknown; savedTake?: { ownerId: string } } | null };
         c.state = 'READY';

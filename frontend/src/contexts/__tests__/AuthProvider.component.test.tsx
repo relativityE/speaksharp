@@ -236,6 +236,24 @@ describe('AuthProvider', () => {
         }
     });
 
+    it('#20: signing out before ever opening Progress keeps that account\'s older focus choice, and no account id', async () => {
+        const raw = 'speaksharp_analytics_tool_group_v1:';
+        const { progressFocusKey } = await import('@/lib/progressFocusPreference');
+        mockSupabase.auth.getSession.mockResolvedValue({ data: { session: { user: { id: 'user-123' } } }, error: null });
+        localStorage.setItem(`${raw}user-123`, 'habit_progress');
+        localStorage.setItem(`${raw}user-999`, 'custom');
+        render(<QueryClientProvider client={queryClient}><AuthProvider><TestConsumer /></AuthProvider></QueryClientProvider>);
+        await screen.findByText('Sign Out');
+        await act(async () => { screen.getByText('Sign Out').click(); });
+        await screen.findByText('Unauthenticated');
+        expect(localStorage.getItem(progressFocusKey('user-123'))).toBe('track_progress');
+        expect(localStorage.getItem(progressFocusKey('user-999')), 'only the account signing out').toBeNull();
+        const left = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+        expect(left.filter((k) => k?.startsWith(raw))).toEqual([progressFocusKey('user-123')]);
+        expect(JSON.stringify(left)).not.toContain('user-');
+        localStorage.clear();
+    });
+
     it('clears only the sibling tab still holding the removed browser login', async () => {
         const user = { id: 'user-123' };
         const token = 'current-login-access-token';

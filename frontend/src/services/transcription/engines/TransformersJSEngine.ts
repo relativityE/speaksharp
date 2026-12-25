@@ -264,7 +264,8 @@ export class TransformersJSEngine extends STTEngine {
     private restorePackageFetch: (() => void) | null = null;
     /** #1818: set while an abandoned filler pass may still hold the model. Settles once that worker is free or has been ended. */
     private workerRelease: Promise<void> | null = null;
-    /** #1818: an abandoned pass's worker had to be ended, so this engine has no model. No take may start on it. */
+    /** #1818: an abandoned pass's worker had to be ended, or a decode without a Worker is still running past its limit, so this
+     *  engine has no usable model. No take may start on it. */
     private workerLost = false;
 
     private resolvedModel() {
@@ -687,6 +688,18 @@ export class TransformersJSEngine extends STTEngine {
         }
     }
 
+    /** The same limit without a Worker. The run can't be ended, so no later take starts on this model (see `workerLost`). */
+    private async withinFinalBudget<T>(run: Promise<T>, budgetMs: number): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([run, new Promise<never>((_, reject) => {
+                timer = setTimeout(() => { this.workerLost = true; reject(new FinalDecodeTimeoutError(budgetMs)); }, Math.max(0, budgetMs));
+            })]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     private endWorker(worker: Worker): void {
         worker.terminate();
         this.worker = null;
@@ -789,7 +802,8 @@ export class TransformersJSEngine extends STTEngine {
             const profile = candidate.execution.decode;
             if (profile.kind !== 'whisper') throw new Error('Whisper adapter requires a Whisper decode profile');
             const decodeOptions = buildWhisperDecodeOptions(profile, audioLengthSeconds, readPrivateDecodeOptionsOverride());
-            const result = await this.trackMainThreadRun((this.transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>)(audio, decodeOptions));
+            const run = this.trackMainThreadRun((this.transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>)(audio, decodeOptions));
+            const result = deadline === null ? await run : await this.withinFinalBudget(run, deadline - performance.now());
 
             const latency = performance.now() - start;
             logger.info({

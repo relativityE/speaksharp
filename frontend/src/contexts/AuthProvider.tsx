@@ -17,6 +17,7 @@ import { clearFeedbackDraft } from '@/services/feedbackDraft';
 import { clearLoginSessions, loginStartedAtOf, setCurrentLogin } from '@/services/loginSessionLog';
 import { loadPracticePrivacy } from '@/services/practicePrivacy';
 import { clearLocalStorageExceptUnsettledStarts, resumeReconnectForSignedInOwner } from '@/services/recordingLease';
+import { readProgressFocus } from '@/lib/progressFocusPreference';
 
 /**
  * AUTHENTICATION PROVIDER
@@ -493,6 +494,8 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     // Never leave a restorable credential while either network operation is pending.
     // Removing this exact storage entry is also the sign-out signal for sibling tabs.
     clearCapturedLogin();
+    // #20: a focus chosen before the key stopped naming the account moves now, for this account only, or the wipe would drop it.
+    if (owner) readProgressFocus(owner);
     clearLocalStorageExceptUnsettledStarts(token ? pendingAuthKey : undefined);
     if (recovery) saveSessionRecoveryDraft(recovery);
     try { window.sessionStorage.clear(); } catch { /* storage may be unavailable */ }

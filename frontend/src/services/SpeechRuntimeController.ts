@@ -6581,7 +6581,8 @@ export class SpeechRuntimeController {
                             }, '[DEBUG-STOP] completeSession failed-status starting');
                             const discardReason = takeBelowMinimum
                                 ? 'Session was shorter than the minimum duration; session was not saved to history.'
-                                : 'No meaningful speech detected; session was not saved to history.';
+                                : transcriptIncomplete ? 'The final transcript ran out of time with no words; session was not saved to history.'
+                                    : 'No meaningful speech detected; session was not saved to history.';
                             // G5 (Sam on 3a91a20): the discard is settled only when the `failed` mark is CONFIRMED.
                             // `{ success: false }` (RPC error, invalid response) or a throw leaves the row and its
                             // lease obligation unsettled: arm Try again and keep the take unresolved.
@@ -6641,28 +6642,32 @@ export class SpeechRuntimeController {
                                 }, '[DEBUG-STOP] Lifecycle changed after failed-session completion; preserving user-facing warning');
                             }
 
+                            // CR-2: out of time with no words is our delay, not the speaker's silence, and must not be called that.
+                            const nothingToSave = transcriptIncomplete
+                                ? { message: "We ran out of time turning this recording into text, so it wasn't saved.", unsettled: "We ran out of time turning this recording into text, and couldn't finish clearing it.", detail: 'Try recording again. A shorter session finishes faster.' }
+                                : { message: "We didn't detect enough speech to save this session.", unsettled: "We didn't detect enough speech to save this session, and couldn't finish clearing it.", detail: 'Try recording again and speak for at least a few seconds.' };
                             // G5: a too-short take's message is the page's own (it measured the take and says so).
                             if (!discardSettled && !takeBelowMinimum) {
                                 // Its message differs from the settled one on purpose: the store ignores a status that
                                 // changes only its detail, so Try again could not otherwise replace it.
                                 guardedStopStatus = {
                                     type: 'warning',
-                                    message: "We didn't detect enough speech to save this session, and couldn't finish clearing it.",
+                                    message: nothingToSave.unsettled,
                                     detail: 'Use Try again to finish.',
                                 };
                                 store.setSTTStatus(guardedStopStatus);
                                 if (this.pendingDiscardSettlement?.sessionId === sessionId) {
                                     this.noteUnsettledDiscardWarning({
                                         type: 'warning',
-                                        message: "We didn't detect enough speech to save this session.",
-                                        detail: 'Try recording again and speak for at least a few seconds.',
+                                        message: nothingToSave.message,
+                                        detail: nothingToSave.detail,
                                     });
                                 }
                             } else if (!takeBelowMinimum) {
                                 guardedStopStatus = {
                                     type: 'warning',
-                                    message: "We didn't detect enough speech to save this session.",
-                                    detail: 'Try recording again and speak for at least a few seconds.'
+                                    message: nothingToSave.message,
+                                    detail: nothingToSave.detail,
                                 };
                                 store.setSTTStatus(guardedStopStatus);
                             }

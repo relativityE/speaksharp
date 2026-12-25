@@ -5,7 +5,7 @@
  * microphone are replaced; the service and its state machine are real.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import TranscriptionService from '../TranscriptionService';
+import TranscriptionService, { hasEngineNotConfirmedStopped } from '../TranscriptionService';
 import { STTStrategyFactory } from '../STTStrategyFactory';
 import { createMicStream } from '../utils/audioUtils';
 import { Result } from '../modes/types';
@@ -17,11 +17,18 @@ vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
 const policy = { allowPrivate: true, preferredMode: 'private', allowFallback: false, executionIntent: 'test' } as unknown as TranscriptionPolicy;
 type Frame = (f: Float32Array) => void;
 
+function fakeTrack() {
+  const track = { readyState: 'live' as 'live' | 'ended', stop: vi.fn(() => { track.readyState = 'ended'; }) };
+  return track;
+}
+
 function fakeMic() {
   const listeners = new Set<Frame>();
+  const tracks = [fakeTrack(), fakeTrack()];
   const mic = {
-    state: 'ready', sampleRate: 16000, live: true, close: vi.fn(), offFrame: vi.fn(),
-    stop: vi.fn(() => { mic.live = false; }),
+    state: 'ready', sampleRate: 16000, get live() { return tracks.some((t) => t.readyState === 'live'); }, tracks,
+    _mediaStream: { getTracks: () => tracks }, close: vi.fn(), offFrame: vi.fn(),
+    stop: vi.fn(() => { tracks.forEach((t) => t.stop()); }),
     onFrame: vi.fn((cb: Frame) => { listeners.add(cb); return () => { listeners.delete(cb); }; }),
     say: (value: number) => { if (mic.live) listeners.forEach((cb) => cb(new Float32Array(4).fill(value))); },
   };
@@ -29,7 +36,7 @@ function fakeMic() {
 }
 
 /** As PrivateWhisper does: it owns its frame listener, and drops it (keeping what it heard) in the synchronous start of stop(). */
-function installEngine(decode: () => Promise<void>) {
+function installEngine(decode: () => Promise<void>, over: { stopThrows?: Error; terminate?: () => Promise<void> } = {}) {
   const heard: number[] = [];
   const atStop: { micLive: boolean | null; heard: number } = { micLive: null, heard: 0 };
   vi.mocked(STTStrategyFactory.create).mockImplementation(() => {
@@ -39,8 +46,10 @@ function installEngine(decode: () => Promise<void>) {
       checkAvailability: vi.fn().mockResolvedValue({ isAvailable: true }),
       init: vi.fn().mockResolvedValue(Result.ok(undefined)),
       start: vi.fn(async (m: ReturnType<typeof fakeMic>) => { mic = m; off = m.onFrame((f) => { heard.push(f[0]); }); }),
-      stop: vi.fn(async () => { atStop.micLive = mic?.live ?? null; atStop.heard = heard.length; off(); await decode(); }),
-      terminate: vi.fn().mockResolvedValue(undefined),
+      stop: over.stopThrows
+        ? vi.fn(() => { throw over.stopThrows; })
+        : vi.fn(async () => { atStop.micLive = mic?.live ?? null; atStop.heard = heard.length; off(); await decode(); }),
+      terminate: vi.fn(over.terminate ?? (() => Promise.resolve())),
       getTranscript: vi.fn(async () => heard.map((v) => `w${v}`).join(' ')),
       getEngineType: vi.fn().mockReturnValue('transformers-js'),
       getLastHeartbeatTimestamp: vi.fn(() => Date.now()),
@@ -104,6 +113,88 @@ describe('Stop turns the microphone off before the final decode', () => {
     mic.say(7);
     mic.stop.mockImplementation(() => { throw new Error('device gone'); });
     expect(await service.stopTranscription()).toMatchObject({ success: true, transcript: 'w7' });
+    // Its tracks are stopped one by one instead: the readback, not the call, says the microphone is off.
+    expect(mic.tracks.map((t) => t.readyState)).toEqual(['ended', 'ended']);
+    expect(service.didConfirmTermination()).toBe(true);
+    expect(hasEngineNotConfirmedStopped()).toBe(false);
+  });
+
+  it('CASUALTY: a frame listener that throws while detaching does not leave the microphone on', async () => {
+    installEngine(() => Promise.resolve());
+    const mic = fakeMic();
+    const service = await start(mic);
+    mic.say(7);
+    (service as unknown as { micFrameDisposer: () => void }).micFrameDisposer = () => { throw new Error('graph already closed'); };
+    expect(await service.stopTranscription()).toMatchObject({ success: true, transcript: 'w7' });
+    expect(mic.tracks.map((t) => t.readyState)).toEqual(['ended', 'ended']);
+  });
+
+  it('CASUALTY: one track that refuses to stop does not keep the other on, the take keeps its words, and nothing claims the microphone is off until it is', async () => {
+    installEngine(() => Promise.resolve());
+    const mic = fakeMic();
+    const service = await start(mic);
+    mic.say(7);
+    mic.tracks[0]!.stop.mockImplementation(() => { throw new Error('device busy'); });
+    expect(await service.stopTranscription()).toMatchObject({ success: true, transcript: 'w7' });
+    expect(mic.tracks.map((t) => t.readyState)).toEqual(['live', 'ended']);
+    expect(service.didConfirmTermination(), 'a live track is not a confirmed stop').toBe(false);
+    expect(hasEngineNotConfirmedStopped()).toBe(true);
+
+    // The next take's own microphone is never touched by the retry.
+    const next = fakeMic();
+    await start(next);
+    mic.tracks[0]!.stop.mockImplementation(() => { mic.tracks[0]!.readyState = 'ended'; });
+    await service.destroy();
+    expect(mic.tracks.map((t) => t.readyState), 'teardown tries the same tracks again').toEqual(['ended', 'ended']);
+    expect(service.didConfirmTermination()).toBe(true);
+    expect(next.tracks.map((t) => t.readyState)).toEqual(['live', 'live']);
+    expect(next.stop).not.toHaveBeenCalled();
+  });
+
+  it('CASUALTY (review): an engine whose stop() throws before returning anything still has its microphone turned off', async () => {
+    installEngine(() => Promise.resolve(), { stopThrows: new Error('engine already gone') });
+    const mic = fakeMic();
+    const service = await start(mic);
+    expect(await service.stopTranscription()).toMatchObject({ success: false });
+    expect(mic.tracks.map((t) => t.readyState)).toEqual(['ended', 'ended']);
+  });
+
+  it('CASUALTY (review): teardown that ends the last track publishes the stop proof the normal Stop already earned, even if a redundant terminate rejects', async () => {
+    installEngine(() => Promise.resolve(), { terminate: () => Promise.reject(new Error('already terminated')) });
+    const mic = fakeMic();
+    const service = await start(mic);
+    mic.tracks[0]!.stop.mockImplementation(() => { throw new Error('device busy'); });
+    expect(await service.stopTranscription()).toMatchObject({ success: true });
+    expect(service.didConfirmTermination(), 'engine done, microphone still on').toBe(false);
+    mic.tracks[0]!.stop.mockImplementation(() => { mic.tracks[0]!.readyState = 'ended'; });
+    await service.destroy();
+    expect(mic.tracks.map((t) => t.readyState)).toEqual(['ended', 'ended']);
+    expect(service.didConfirmTermination()).toBe(true);
+    expect(hasEngineNotConfirmedStopped()).toBe(false);
+  });
+
+  it('NEGATIVE (review): teardown that ends the last track never vouches for an engine that was not proven stopped', async () => {
+    installEngine(() => Promise.reject(new Error('decode failed')), { terminate: () => Promise.reject(new Error('worker hung')) });
+    const mic = fakeMic();
+    const service = await start(mic);
+    mic.tracks[0]!.stop.mockImplementation(() => { throw new Error('device busy'); });
+    expect(await service.stopTranscription()).toMatchObject({ success: false });
+    mic.tracks[0]!.stop.mockImplementation(() => { mic.tracks[0]!.readyState = 'ended'; });
+    await service.destroy();
+    expect(mic.tracks.map((t) => t.readyState), 'the microphone itself is off').toEqual(['ended', 'ended']);
+    expect(service.didConfirmTermination(), 'the engine is not proven stopped').toBe(false);
+    expect(hasEngineNotConfirmedStopped()).toBe(true);
+  });
+
+  it('a microphone that never confirms stays reported as not confirmed after teardown', async () => {
+    installEngine(() => Promise.resolve());
+    const mic = fakeMic();
+    const service = await start(mic);
+    mic.tracks[0]!.stop.mockImplementation(() => undefined);
+    await service.stopTranscription();
+    await service.destroy();
+    expect(service.didConfirmTermination()).toBe(false);
+    expect(hasEngineNotConfirmedStopped()).toBe(true);
   });
 
   it('the earlier take\'s late teardown never touches the next take\'s microphone', async () => {
