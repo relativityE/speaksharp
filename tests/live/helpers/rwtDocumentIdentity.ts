@@ -111,6 +111,22 @@ export interface BrowserRecord { loaderId: string; known: boolean; replaced: boo
 export type UnprovenCause = 'never-live' | 'source-lost' | 'detach-awaiting-close' | 'continuation-unacknowledged'
     | 'continuation-refused' | 'continuation-settled-after-close' | 'closed-with-continuation-pending';
 
+/**
+ * One paused request released to the browser. The object itself is the binding: `own` is set only when THIS paused request, an
+ * eligible PostHog POST with every byte of its body stated, agreed with the browser's Network record for it. No id or content is looked up later.
+ */
+export interface PausedRelease {
+    own?: { key: string; record: BrowserRecord };
+    /** Another paused request stated the same Fetch or Network id, so neither id says which request this was. */
+    reused?: boolean;
+    /** What became of a release still unacknowledged at a planned close: acknowledged late, or ended by the close itself. */
+    outcome?: 'acknowledged' | 'target-closed';
+}
+
+/** What Playwright's CDP session says when its page has closed (the only refusal seen in a local Chromium). Any other refusal is a refusal. */
+const TARGET_CLOSED = 'cdpSession.send: Target page, context or browser has been closed';
+const isTargetClosed = (error: unknown): boolean => error instanceof Error && error.message.split('\n')[0] === TARGET_CLOSED;
+
 export class DocumentProvenance {
     /** A CDP source was given for the page. */
     attached = false;
@@ -148,11 +164,29 @@ export class DocumentProvenance {
      * stated `init` after the commit and after the page's first requests left those requests ambiguous for good.
      */
     private readonly awaitingStart = new Map<string, Set<string>>();
-    private pendingContinuations = 0;
+    /** Paused requests released to the browser and not yet acknowledged. */
+    private readonly pending = new Set<PausedRelease>();
+    /**
+     * Nightly 51804393186 (J5.c), reproduced in a local Chromium: a page posts analytics as it closes, and the target ends
+     * before the browser acknowledges the release. The missing acknowledgement says nothing about WHO sent WHAT, so at a close
+     * the journey PLANNED such a request is judged on its own evidence (`accounted`), at the end. At any other close it is lost.
+     */
+    private readonly unacknowledged = new Set<PausedRelease>();
+
+    /**
+     * Exactly this request: the close (or a late acknowledgement) is known to be what ended its release, its own Network record
+     * is the only record of its bytes, and the tap's only read of them joined to it. Anything missing, repeated or reused: unknown.
+     */
+    private accounted({ own, reused, outcome }: PausedRelease): boolean {
+        if (!own || reused || !outcome) return false;
+        const refs = this.refs.get(own.key) ?? [], records = this.records.get(own.key) ?? [];
+        return refs.length === 1 && refs[0].resolved && records.length === 1 && records[0] === own.record;
+    }
 
     /** Whether everything this page sent can be attributed: a live source that was never lost. */
     get proven(): boolean {
-        return this.live && !this.lost && !this.detachPending && this.pendingContinuations === 0;
+        return this.live && !this.lost && !this.detachPending && this.pending.size === 0
+            && [...this.unacknowledged].every((release) => this.accounted(release));
     }
 
     /** The first way this source was lost, for report-only evidence. Never read by a verdict. */
@@ -170,15 +204,17 @@ export class DocumentProvenance {
         if (!this.live) return 'never-live';
         if (this.lost) return this.lostCause ?? 'source-lost';
         if (this.detachPending) return 'detach-awaiting-close';
+        if (this.pending.size === 0) return 'closed-with-continuation-pending';
         return 'continuation-unacknowledged';
     }
 
     /** Terminal acceptance cannot outrun a continuation the browser has not acknowledged. */
-    beginContinuation(): void { this.pendingContinuations += 1; }
-    settleContinuation(ok: boolean): void {
-        this.pendingContinuations -= 1;
-        if (this.ended) this.loseAs('continuation-settled-after-close');
-        else if (!ok) this.loseAs('continuation-refused');
+    beginContinuation(release: PausedRelease): void { this.pending.add(release); }
+    settleContinuation(release: PausedRelease, ok: boolean, targetClosed = false): void {
+        this.pending.delete(release);
+        if (this.unacknowledged.has(release) && (ok || targetClosed)) { release.outcome = ok ? 'acknowledged' : 'target-closed'; return; }
+        if (!ok) this.loseAs('continuation-refused');
+        else if (this.ended) this.loseAs('continuation-settled-after-close');
         if (!ok || this.ended) this.onSourceGone(false);
     }
 
@@ -308,7 +344,8 @@ export class DocumentProvenance {
     onSourceGone(pageClosed: boolean): void {
         if (pageClosed) {
             this.ended = true; this.detachPending = false;
-            if (this.pendingContinuations > 0) { this.loseAs('closed-with-continuation-pending'); this.lost = true; }
+            if (this.closePlanned) { for (const release of this.pending) this.unacknowledged.add(release); this.pending.clear(); }
+            else if (this.pending.size > 0) { this.loseAs('closed-with-continuation-pending'); this.lost = true; }
         } else { this.loseAs('source-lost'); this.lost = true; }
         this.releaseHidden();
         for (const refs of this.refs.values()) for (const ref of refs) if (!ref.resolved) ref.ambiguous = true;
@@ -372,13 +409,15 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
     // Fetch exposes exact postDataEntries bytes and a browser-native networkId.
     // Freeze the loader/clock on Network's event, never when a paused body arrives.
     const networkPosts = new Map<string, { url: string; record: BrowserRecord; inlineKey?: string }>();
-    const pausedPosts = new Map<string, { url: string; key: string }>();
+    const pausedPosts = new Map<string, { url: string; key: string; release: PausedRelease; complete: boolean }>();
     const seenNetwork = new Set<string>(), seenPaused = new Set<string>();
+    const released = new Map<string, PausedRelease>();
     const pair = (id: string) => {
         const network = networkPosts.get(id), paused = pausedPosts.get(id);
         if (!network || !paused) return;
         networkPosts.delete(id); pausedPosts.delete(id);
         if (network.url !== paused.url) { provenance.onSourceGone(false); return; }
+        if (paused.complete && (!network.inlineKey || network.inlineKey === paused.key)) paused.release.own = { key: paused.key, record: network.record };
         if (network.inlineKey) {
             provenance.drop(id); // Playwright exposes this body itself.
             if (network.inlineKey !== paused.key) provenance.onSourceGone(false);
@@ -398,22 +437,29 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
         pair(e.requestId);
     }) as never);
     cdp.on('Fetch.requestPaused', ((e: CdpPausedRequest) => {
-        provenance.beginContinuation();
+        const release: PausedRelease = {};
+        provenance.beginContinuation(release);
         // The request continues FIRST: nothing below (copying, hashing, decoding) may hold up what the page sent.
         // Do not fulfill, rewrite headers/body or retry. Cooperates with Playwright's own route handler.
         try {
             void cdp.send('Fetch.continueRequest', { requestId: e.requestId }).then(
-                () => provenance.settleContinuation(true), () => provenance.settleContinuation(false),
+                () => provenance.settleContinuation(release, true), (error) => provenance.settleContinuation(release, false, isTargetClosed(error)),
             );
-        } catch { provenance.settleContinuation(false); }
+        } catch { provenance.settleContinuation(release, false); }
+        for (const id of [`fetch ${e.requestId}`, ...(e.networkId ? [`network ${e.networkId}`] : [])]) {
+            const earlier = released.get(id);
+            if (earlier) { earlier.reused = true; release.reused = true; } else released.set(id, release);
+        }
         if (!isPosthogPost(e.request.url, e.request.method) || !e.networkId) return;
         if (seenPaused.has(e.networkId)) { provenance.onSourceGone(false); return; }
         seenPaused.add(e.networkId);
         const entries = e.request.postDataEntries ?? [], body = bodyOf(entries);
         if (!body.length) return; // No exact bytes: remains unattributed, never a guessed body.
-        pausedPosts.set(e.networkId, { url: e.request.url, key: keyOf(e.request.url, body) });
-        // An entry without bytes means the browser stated only part of the body: joined as before, never read as events.
-        if (entries.every((entry) => Boolean(entry.bytes)) && !networkPosts.get(e.networkId)?.inlineKey
+        // An entry without bytes means the browser stated only part of the body: joined as before, never read as events, and never
+        // enough to account for a release left unacknowledged at a planned close.
+        const complete = entries.every((entry) => Boolean(entry.bytes));
+        pausedPosts.set(e.networkId, { url: e.request.url, key: keyOf(e.request.url, body), release, complete });
+        if (complete && !networkPosts.get(e.networkId)?.inlineKey
             && !isPosthogControl(new URL(e.request.url).pathname)) provenance.hold(e.networkId, body);
         pair(e.networkId);
     }) as never);
