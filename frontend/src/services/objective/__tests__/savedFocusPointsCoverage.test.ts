@@ -133,7 +133,7 @@ describe('loadSavedFocusPointsCoverage', () => {
 
     it.each([
         ['the deciding check', 1, { code: '42703', message: 'column objective_evidence.decided_by does not exist' }, 'partial', true],
-        ['partial coverage', 2, { code: 'PGRST204', message: 'schema cache' }, undefined, false],
+        ['partial coverage', 2, { code: 'PGRST204', message: "Could not find the 'coverage' column of 'objective_evidence' in the schema cache" }, undefined, false],
     ])('before the migration for %s reaches a database, reads the columns it has instead of failing, and verifies nothing', async (_label, refusals, error, coverage, partial) => {
         const columns = ['brief_point_id, verdict, detected_at_seconds, coverage, decided_by', 'brief_point_id, verdict, detected_at_seconds, coverage',
             'brief_point_id, verdict, detected_at_seconds'];
@@ -146,6 +146,17 @@ describe('loadSavedFocusPointsCoverage', () => {
             expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial, meaningVerified: false });
             expect(calls.filter((c) => c.table === 'objective_evidence' && c.op === 'select').map((c) => c.args[0])).toEqual(columns.slice(0, refusals + 1));
         } finally { delete (tables as Record<string, unknown>).objective_evidence; }
+    });
+
+    it.each([
+        ['another missing column', { code: '42703', message: 'column objective_evidence.verdict does not exist' }],
+        ['no access, though the message names the field', { code: '42501', message: 'permission denied for column decided_by' }],
+        ['a timeout that names the field', { code: '57014', message: 'canceling statement reading coverage due to statement timeout' }],
+        ['a network failure that names the field', { message: 'failed to fetch decided_by' }],
+    ])('%s is a failed read, never an older database', async (_label, error) => {
+        tables.objective_evidence = { data: null, error } as never;
+        expect((await loadSavedFocusPointsCoverage('s1')).kind).toBe('error');
+        expect(calls.filter((c) => c.table === 'objective_evidence' && c.op === 'select')).toHaveLength(1);
     });
 
     it('reopens as verified exactly the points the saved row says the meaning check decided', async () => {

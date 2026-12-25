@@ -10,6 +10,9 @@
 -- and 'keyword'. Only 'nli' may be shown as checked by meaning. Nothing the user said is stored here.
 -- Forward only. An older app keeps working with this in place, and a newer app keeps working without it.
 BEGIN;
+-- Adding the checked column locks the table: give up quickly instead of queueing saves behind it. Nothing is applied on a timeout.
+SET LOCAL lock_timeout = '3s';
+SET LOCAL statement_timeout = '10s';
 
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc

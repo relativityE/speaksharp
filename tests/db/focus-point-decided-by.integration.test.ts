@@ -15,6 +15,12 @@ const CONTRACT = readFileSync(resolve(process.cwd(), 'tests/db/trial-read-access
 const BOOTSTRAP = CONTRACT.split('const BOOTSTRAP = `')[1].split('`;')[0];
 
 describe('a saved Focus point keeps which check decided it (20261225140000)', () => {
+    it('gives up quickly on a busy table, inside its own transaction and before it touches anything', () => {
+        const statements = readFileSync(resolve(DIR, CANDIDATE), 'utf8').split('\n').filter((l) => l.trim() !== '' && !l.startsWith('--'));
+        expect(statements.slice(0, 3)).toEqual(['BEGIN;', "SET LOCAL lock_timeout = '3s';", "SET LOCAL statement_timeout = '10s';"]);
+        expect(statements[statements.length - 1]).toBe('COMMIT;');
+    });
+
     let db: PGlite;
     const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
     let legacy: { uid: string; session: string; p1: string } | null = null;

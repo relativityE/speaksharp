@@ -189,14 +189,15 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
 
         it('reads the deciding check, falls back only when the database has no such column, and never hides another failure', async () => {
             const asked: string[] = [];
-            const answer = (code?: string) => (columns: string) => {
+            const answer = (code?: string, message = 'column objective_evidence.decided_by does not exist') => (columns: string) => {
                 asked.push(columns);
-                return Promise.resolve(code && columns.includes('decided_by') ? { data: null, error: { code } } : { data: ['row'], error: null });
+                return Promise.resolve(code && columns.includes('decided_by') ? { data: null, error: { code, message } } : { data: ['row'], error: null });
             };
             expect(await withDecidedBy<string[] | null>('verdict', answer())).toEqual({ data: ['row'], error: null });
             expect(await withDecidedBy<string[] | null>('verdict', answer('42703'))).toEqual({ data: ['row'], error: null });
-            expect(await withDecidedBy<string[] | null>('verdict', answer('42501'))).toEqual({ data: null, error: { code: '42501' } });
-            expect(asked).toEqual(['verdict, decided_by', 'verdict, decided_by', 'verdict', 'verdict, decided_by']);
+            expect(await withDecidedBy<string[] | null>('verdict', answer('42501'))).toMatchObject({ data: null, error: { code: '42501' } });
+            expect(await withDecidedBy<string[] | null>('verdict', answer('42703', 'column objective_evidence.verdict does not exist'))).toMatchObject({ data: null, error: { code: '42703' } });
+            expect(asked).toEqual(['verdict, decided_by', 'verdict, decided_by', 'verdict', 'verdict, decided_by', 'verdict, decided_by']);
         });
     });
 });

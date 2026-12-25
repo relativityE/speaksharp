@@ -56,11 +56,11 @@ export function meaningDecidedEveryPoint(rows: readonly SavedFocusEvidenceRow[],
         && rows.every((r) => r.decided_by === 'nli' && (r.verdict === 'detected' || r.verdict === 'not_detected'));
 }
 
-type EvidenceRead<R> = PromiseLike<{ data: R; error: { code?: string } | null }>;
+type EvidenceRead<R> = PromiseLike<{ data: R; error: { code?: string; message?: string } | null }>;
 /** Saved rows with `decided_by`; a database without that column yet is read without it, so its rows stay unverified. */
-export async function withDecidedBy<R>(columns: string, read: (columns: string) => EvidenceRead<R>): Promise<{ data: R; error: { code?: string } | null }> {
+export async function withDecidedBy<R>(columns: string, read: (columns: string) => EvidenceRead<R>): Promise<{ data: R; error: { code?: string; message?: string } | null }> {
     const result = await read(`${columns}, decided_by`);
-    return result.error?.code === '42703' ? read(columns) : result;
+    return result.error?.code === '42703' && /\bdecided_by\b/.test(result.error.message ?? '') ? read(columns) : result;
 }
 
 const FINDINGS = [['covered', 'Detected'], ['partial', 'Partly detected'], ['missing', 'Not detected']] as const;

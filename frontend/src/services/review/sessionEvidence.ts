@@ -57,7 +57,8 @@ function withDuration(lines: string[], durationSeconds: number | null): string[]
 export function focusPointsEvidence(points: readonly SavedFocusPoint[], durationSeconds: number | null): string[] {
     const lines: string[] = [];
     // PO 2026-12-23 (item 7): unless the meaning check decided every point, no verdict or time is shown as a finding.
-    if (points.length > 0 && !points.every((p) => p.meaningVerified === true || p.status === 'unavailable')) {
+    // A point with no result (unavailable) was not decided, so the whole take stays unverified.
+    if (points.length > 0 && !points.every((p) => p.meaningVerified === true && p.status !== 'unavailable')) {
         lines.push(FOCUS_MEANING_UNVERIFIED);
         return withDuration(lines, durationSeconds);
     }
@@ -67,10 +68,8 @@ export function focusPointsEvidence(points: readonly SavedFocusPoint[], duration
     // No time for a partly made point, as in the results panel: a saved row can't tell a reliable moment from a weak match.
     const partly = points.flatMap((p, i) => (p.status === 'detected' && p.partial === true ? [pointName(p, i)] : []));
     const notDetected = points.flatMap((p, i) => (p.status === 'not_detected' ? [pointName(p, i)] : []));
-    const notChecked = points.flatMap((p, i) => (p.status === 'unavailable' ? [pointName(p, i)] : []));
     if (detected.length > 0) lines.push(`Detected: ${detected.join(', ')}.`);
     if (partly.length > 0) lines.push(`Partly detected: ${partly.join(', ')}.`);
     if (notDetected.length > 0) lines.push(`Not detected: ${notDetected.join(', ')}.`);
-    if (notChecked.length > 0) lines.push(`Not checked: ${notChecked.join(', ')}.`);
     return withDuration(lines, durationSeconds);
 }

@@ -76,6 +76,10 @@ const EVIDENCE_COLUMNS = [
     'brief_point_id, verdict, detected_at_seconds',
 ] as const;
 
+/** The database (42703) or its schema cache (PGRST204) says exactly one of the optional columns isn't there. Any other failure stays a failure. */
+const lacksOptionalColumn = (error: { code?: string; message?: string } | null): boolean =>
+    (error?.code === '42703' || error?.code === 'PGRST204') && /\b(coverage|decided_by)\b/.test(error.message ?? '');
+
 /**
  * The saved evidence rows with their optional fields. An "undefined column" refusal falls back to the columns before it: the
  * panel keeps working exactly as it did then instead of failing, because the frontend may ship ahead of, or without, a migration.
@@ -84,8 +88,7 @@ async function readEvidence(supabase: ReturnType<typeof getSupabaseClient>, obje
     const read = (columns: string) => supabase.from('objective_evidence').select(columns).eq('session_id', objectiveSessionId);
     let result = await read(EVIDENCE_COLUMNS[0]);
     for (const columns of EVIDENCE_COLUMNS.slice(1)) {
-        const code = (result.error as { code?: string } | null)?.code;
-        if (!result.error || !(code === '42703' || code === 'PGRST204' || /coverage|decided_by/i.test(result.error.message ?? ''))) return result;
+        if (!lacksOptionalColumn(result.error as { code?: string; message?: string } | null)) return result;
         result = await read(columns);
     }
     return result;

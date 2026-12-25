@@ -28,13 +28,12 @@ describe('focusPointsEvidence — saved point results and recorded length (#1258
         { label: 'Shared task board', status: 'detected' as const, detectedAtSeconds: 21, meaningVerified: true },
         { label: ' Two-week pilot. ', status: 'detected' as const, detectedAtSeconds: 64, meaningVerified: true },
         { label: 'Friday review', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true },
-        { label: '', status: 'unavailable' as const, detectedAtSeconds: null },
+        { label: '', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true },
     ];
-    it('#46 (PO 2026-12-24): names points by their own saved words (a number only when a saved label is blank), with times, not-detected points, unchecked points, and the recorded length', () => {
+    it('#46 (PO 2026-12-24): names points by their own saved words (a number only when a saved label is blank), with times, not-detected points, and the recorded length', () => {
         expect(focusPointsEvidence(points, 204)).toEqual([
             'Detected: “Shared task board” at 0:21, “Two-week pilot” at 1:04.',
-            'Not detected: “Friday review”.',
-            'Not checked: point 4.',
+            'Not detected: “Friday review”, point 4.',
             'Recorded for 3:24.',
         ]);
     });
@@ -43,12 +42,20 @@ describe('focusPointsEvidence — saved point results and recorded length (#1258
             expect(focusPointsEvidence(unproven, 204)).toEqual(['Meaning unverified for this take’s points.', 'Recorded for 3:24.']);
         }
     });
+    it('NC: a point with no result keeps the whole take unverified, whether it is the only kind or one among checked points', () => {
+        const unavailable = { status: 'unavailable' as const, detectedAtSeconds: null };
+        for (const meaningVerified of [undefined, false, true]) { // even a contradictory flag never certifies a missing result
+            for (const mixed of [points.map((p) => ({ ...p, ...unavailable, meaningVerified })), points.map((p, i) => (i === 3 ? { ...p, ...unavailable, meaningVerified } : p))]) {
+                expect(focusPointsEvidence(mixed, 204)).toEqual(['Meaning unverified for this take’s points.', 'Recorded for 3:24.']);
+            }
+        }
+    });
     it('never compares against a pace guide (the guide is not saved)', () => {
         expect(focusPointsEvidence(points, 204).join(' ')).not.toMatch(/guide/i);
     });
     it('4/4 detected names no missing point; no results means no line at all', () => {
-        const all = points.map((p, i) => ({ ...p, status: 'detected' as const, detectedAtSeconds: (i + 1) * 10 }));
-        expect(focusPointsEvidence(all, 60).some((l) => /Not detected|Not checked/.test(l))).toBe(false);
+        const all = points.map((p, i) => ({ ...p, status: 'detected' as const, detectedAtSeconds: (i + 1) * 10, meaningVerified: true }));
+        expect(focusPointsEvidence(all, 60).some((l) => /Not detected/.test(l))).toBe(false);
         expect(focusPointsEvidence([], 60)).toEqual([]);
     });
 });

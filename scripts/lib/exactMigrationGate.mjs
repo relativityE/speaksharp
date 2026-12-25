@@ -275,7 +275,7 @@ export const COACHING_CHARGED_DAY_MIGRATION = Object.freeze({
 // product-access wrapper, after checking its exact predecessor, so it depends on the migration that wrote that body and nothing else.
 export const FOCUS_DECIDED_BY_MIGRATION = Object.freeze({
     version: '20261225140000', file: '20261225140000_focus_point_decided_by.sql',
-    sha256: 'cba7a033edfbd2cc7980b4f8dfe8b555852ef29c2076f7e4b925206f27eab567',
+    sha256: 'c5d4e537d144fc98f863b2fd8ac246855f029f70c464a615af716b1a3bd56ac5',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 

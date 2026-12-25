@@ -1269,7 +1269,7 @@ const ONE_COACHING_GENERATION=Object.freeze({name:'20261224230000_one_coaching_g
 // The charged coaching day is digest-pinned inventory only; its own allowance test proves it separately.
 const COACHING_CHARGED_DAY=Object.freeze({name:'20261225100000_coaching_quota_charged_day.sql',version:'20261225100000',sha256:'0feb78e884c99bf49f822e474d6d37d0bde15659409e84584b517b203d4eaf96'});
 // The deciding check of each Focus point is digest-pinned inventory only; its own finalize test proves it separately.
-const FOCUS_DECIDED_BY=Object.freeze({name:'20261225140000_focus_point_decided_by.sql',version:'20261225140000',sha256:'cba7a033edfbd2cc7980b4f8dfe8b555852ef29c2076f7e4b925206f27eab567'});
+const FOCUS_DECIDED_BY=Object.freeze({name:'20261225140000_focus_point_decided_by.sql',version:'20261225140000',sha256:'c5d4e537d144fc98f863b2fd8ac246855f029f70c464a615af716b1a3bd56ac5'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,
