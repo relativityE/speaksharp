@@ -270,6 +270,7 @@ test('NEGATIVE CONTROL: no handoff, a bad `ready`, a failing parent, each is nam
 });
 
 test('the parent stops before the test stops waiting, even on a slow listing (review)', async()=>{
+    // A timer can look up to 1 ms early, so each lower limit sits at least 10 ms under the time it proves.
     // Real timers, scaled down: a 300 ms ceiling over reads that each take 80 ms. A listing of full pages never ends, so only
     // the ceiling can stop it; a request already in flight at the ceiling is cut there, not at its own 250 ms deadline.
     const slow=(ms,answer)=>()=>new Promise(resolve=>setTimeout(()=>resolve(answer()),ms));
@@ -278,11 +279,11 @@ test('the parent stops before the test stops waiting, even on a slow listing (re
         ['a listing that never ends',{from(){},auth:{admin:{listUsers:slow(80,fullPage),getUserById:async()=>null}}}],
         ['one request that outlives the ceiling',{from(){},auth:{admin:{listUsers:slow(5000,fullPage),getUserById:async()=>null}}}],
     ]) {
-        const started=Date.now();
+        const started=performance.now();
         const result=await witnessOneSavedTake({admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:250,ceilingMs:300});
-        const elapsed=Date.now()-started;
+        const elapsed=performance.now()-started;
         assert.deepEqual(result,{witness:'refused',reason:name.startsWith('a listing')?'deadline':'deadline',takes:null,leases:null},name);
-        assert.ok(elapsed>=250&&elapsed<300+120,`${name}: ended at ${elapsed} ms, within the 300 ms ceiling plus timer slack`);
+        assert.ok(elapsed>=240&&elapsed<300+120,`${name}: ended at ${elapsed} ms, within the 300 ms ceiling plus timer slack`);
     }
     // A request already in flight at the ceiling is cut AT the ceiling, not at its own later deadline: the first page takes
     // 150 ms, the second never answers, each request may take 600 ms and the ceiling is 300 ms. Cut at the ceiling it ends near
@@ -291,9 +292,9 @@ test('the parent stops before the test stops waiting, even on a slow listing (re
         let page=0;
         const admin={from(){},auth:{admin:{getUserById:async()=>null,
             listUsers:()=>(page++===0?slow(150,fullPage)():new Promise(()=>{}))}}};
-        const started=Date.now();
+        const started=performance.now();
         const result=await witnessOneSavedTake({admin,reserved:RESERVED,pause:async()=>{},requestDeadlineMs:600,ceilingMs:300});
-        const elapsed=Date.now()-started;
+        const elapsed=performance.now()-started;
         assert.deepEqual([result.reason,page],['deadline',2]);
         assert.ok(elapsed>=280&&elapsed<520,`in-flight request: ended at ${elapsed} ms, at the 300 ms ceiling and well before 750 ms`);
     }
