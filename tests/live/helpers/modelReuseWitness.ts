@@ -28,6 +28,8 @@ export type ModelSite = { origin: string; speechRoot: string; meaningRoot: strin
 export type ModelFamily = 'speech' | 'meaning' | 'runtime' | 'other' | 'off-site';
 /** `bytes`: what crossed the network so far, headers included; the total once `finished`. */
 export type ModelTransfer = { family: ModelFamily; phase: 'first' | 'reuse'; weights: boolean; status: number | null; bytes: number; finished: boolean;
+  /** snapshotAt only: the body this request handed to whoever asked. For a judge that knows the file's reviewed size. */
+  body?: TransferBody;
   /** This file had already arrived once when it was asked for. */
   again?: boolean;
   /** Started before the switch and not over by then: the bytes it brought afterwards, and whether that file had already arrived once. */
@@ -42,6 +44,14 @@ export type ModelTransfer = { family: ModelFamily; phase: 'first' | 'reuse'; wei
   statusAmbiguous?: true;
   /** An earlier request for this file is ambiguous and below the weights bound, so whether the file had arrived is not known. */
   againUnknown?: true };
+/**
+ * `delivered`: decoded body bytes the browser had handed over by then (dataReceived.dataLength); `deliveredEnd`: by the end of the
+ * record. `from`: what the whole record proves about the request. `network`: its own 200, bytes over the network, no kept copy;
+ * `kept`: a kept copy answered (from the cache, a 304, or no network bytes at all); `refused`: another status; `unread`: not known
+ * to be its own (an id the browser sent twice) or no status. `timed`: every byte event so far was placed by the browser's own time;
+ * false: at least one only by when its message arrived here.
+ */
+export type TransferBody = { url: string; delivered: number; deliveredEnd: number; from: 'network' | 'kept' | 'refused' | 'unread'; timed: boolean };
 export type ProductSwitch = { product: 'open-mic' | 'focus-points'; ready: boolean };
 export type WitnessFault = 'not-started' | 'worker-not-watched' | 'unwatched-target' | 'record-lost' | 'another-page-open' | 'service-worker-opened' | 'record-not-live'
   /** The watch was asked to disable the HTTP cache and the browser did not confirm it. */
@@ -120,10 +130,10 @@ function requestClock({ wallTime, timestamp }: Record<string, unknown>, arrived:
  * and a fast download can deliver several megabytes in that time. Read only from that request's own clock, never another's; a
  * time that is unreadable, after its arrival or before the request itself counts as its arrival instead.
  */
-function eventAt(clock: RequestClock, { timestamp }: Record<string, unknown>, arrived: number): number {
-  if (!clock || typeof timestamp !== 'number') return arrived;
+function eventAt(clock: RequestClock, { timestamp }: Record<string, unknown>, arrived: number): { at: number; own: boolean } {
+  if (!clock || typeof timestamp !== 'number') return { at: arrived, own: false };
   const at = wholeMs(clock.wallMinusEvent + timestamp * 1000, arrived);
-  return believedAt(at, arrived) && at >= clock.askedAt ? at : arrived;
+  return believedAt(at, arrived) && at >= clock.askedAt ? { at, own: true } : { at: arrived, own: false };
 }
 const EVENTS = ['Network.requestWillBeSent', 'Network.requestServedFromCache', 'Network.responseReceived', 'Network.responseReceivedExtraInfo', 'Network.dataReceived', 'Network.loadingFinished', 'Network.loadingFailed',
   'Target.attachedToTarget', 'Target.detachedFromTarget', 'Target.receivedMessageFromTarget'] as const;
@@ -231,8 +241,12 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     /** The browser's request id (review, 25 Dec): a row whose id was sent more than once (a redirect hop, or another session) is ambiguous. */
     rid: string;
     clock: RequestClock;
+    /** Decoded body bytes handed to whoever asked so far (dataReceived.dataLength). */
+    delivered: number;
+    /** False once a byte event had to be placed by its message's arrival. */
+    timed: boolean;
     /** The ask, then the bytes in hand after each arrival, each at the browser's own time for it (`eventAt`). */
-    history: Array<{ atMs: number; bytes: number }> };
+    history: Array<{ atMs: number; bytes: number; delivered: number }> };
   const rows: Row[] = [];
   const live = new Map<string, Row>();
   const switches: ProductSwitch[] = [];
@@ -280,7 +294,9 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
    * that came last: one whose time was not believed (counted from its arrival) is not moved back by a later, earlier-dated one.
    */
   const received = (row: Row, params: Record<string, unknown>) => {
-    row.history.push({ atMs: Math.max(eventAt(row.clock, params, Date.now()), row.history[row.history.length - 1].atMs), bytes: row.bytes });
+    const { at, own } = eventAt(row.clock, params, Date.now());
+    row.timed &&= own;
+    row.history.push({ atMs: Math.max(at, row.history[row.history.length - 1].atMs), bytes: row.bytes, delivered: row.delivered });
   };
 
   const onMessage = (by: number, { method, params = {} }: Message) => {
@@ -309,7 +325,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       const arrivedAt = Date.now();
       const clock = requestClock(params, arrivedAt);
       const row: Row = { family, by, url, phase, weights: family !== null && WEIGHTS.test(new URL(url).pathname), status: null, bytes: 0, finished: false,
-        again: rows.some((r) => r.url === url && r.finished && downloaded(r)), rid: String(params.requestId), clock, history: [{ atMs: clock?.askedAt ?? arrivedAt, bytes: 0 }] };
+        again: rows.some((r) => r.url === url && r.finished && downloaded(r)), rid: String(params.requestId), clock, delivered: 0, timed: true, history: [{ atMs: clock?.askedAt ?? arrivedAt, bytes: 0, delivered: 0 }] };
       // Review, 25 Dec: a worker's model request, or its cacheable repeat, made before that worker confirmed its own cache off:
       // off is not shown for it (the probe's no-store liveness asks say nothing of the cache, so they are not counted).
       if ((family || (isProbe && url.includes(`${probe}-cache-`))) && options.httpCache === 'disabled' && askedBeforeCacheOff(by, workerCache)) beforeAnswer += 1;
@@ -325,7 +341,11 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       if (!row.statusReceived) row.status = answer.status ?? null;
       if (answer.fromDiskCache === true || answer.fromMemoryCache === true) row.fromCache = true;
       if (answer.fromServiceWorker) faults.add('service-worker-opened');
-    } else if (method === 'Network.dataReceived') { row.bytes += Math.max(0, Number(params.encodedDataLength) || 0); received(row, params); }
+    } else if (method === 'Network.dataReceived') {
+      row.bytes += Math.max(0, Number(params.encodedDataLength) || 0);
+      if (typeof params.dataLength === 'number' && Number.isFinite(params.dataLength)) row.delivered += Math.max(0, params.dataLength);
+      received(row, params);
+    }
     else if (method === 'Network.loadingFinished') {
       row.bytes = Math.max(row.bytes, Number(params.encodedDataLength) || 0); row.finished = true; row.ended = true;
       received(row, params);
@@ -421,6 +441,13 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
    */
   const ambiguousRow = (r: Row) => sentIds.get(r.rid) !== 1;
   const arrived = (r: Row) => r.finished && (ambiguousRow(r) ? r.bytes >= WEIGHTS_MIN_BYTES : downloaded(r));
+  const bodyFrom = (row: Row): TransferBody['from'] => {
+    if (ambiguousRow(row)) return 'unread';
+    if (row.fromCache || row.status === 304) return 'kept';
+    if (row.status === null) return 'unread';
+    if (row.status !== 200) return 'refused';
+    return row.finished && row.bytes <= 0 ? 'kept' : 'network';
+  };
   const transfersNow = (atMs?: number) => rows.flatMap((row, i): ModelTransfer[] => {
     const { family, phase: started, weights, finished, atSwitch, by } = row;
     const had = atMs === undefined ? null : row.history.filter((h) => h.atMs <= atMs);
@@ -431,6 +458,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     const ambiguous = ambiguousRow(row);
     const againUnknown = !again && earlier.some((r) => r.finished && ambiguousRow(r) && r.bytes > 0 && r.bytes < WEIGHTS_MIN_BYTES);
     return [{ family, phase: started, weights, status: ambiguous ? null : row.status, bytes, finished, again, from: by === 1 ? 'page' : 'worker',
+      ...(had ? { body: { url: row.url, delivered: had.reduce((most, h) => Math.max(most, h.delivered), 0), deliveredEnd: row.delivered, from: bodyFrom(row), timed: row.timed } } : {}),
       ...(ambiguous ? { statusAmbiguous: true as const } : {}), ...(againUnknown ? { againUnknown: true as const } : {}),
       ...(atSwitch === undefined ? {} : { acrossSwitch: { bytes: bytes - atSwitch, again } }) }];
   });

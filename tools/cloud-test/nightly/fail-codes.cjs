@@ -9,11 +9,14 @@
 const UNLISTED = 'code-unlisted';
 const FAMILY_FAIL = ['complete-before-bytes', 'ahead-of-bytes', 'bar-went-back', 'complete-before-stored', 'bar-gone-before-complete', 'no-bar',
     'weights-downloaded-again'];
-const FAMILY_HOLD = ['bar-not-sampled', 'cache-unchecked', 'not-cold', 'terminal-not-seen', 'transfer-unfinished'];
+const FAMILY_HOLD = ['bar-not-sampled', 'cache-unchecked', 'not-cold', 'terminal-not-seen', 'transfer-unfinished', 'delivery-unproven'];
+/** Beside an ahead bar: how far in points, which reading showed it, and whether the browser's network count or its times were late. */
+const FAMILY_CAUSE = ['ahead-15-25', 'ahead-25-50', 'ahead-over-50', 'ahead-by-status', 'network-count-late', 'bytes-timed-on-arrival'];
+const AHEAD_BY = ['speech-ahead-by-indicator', 'speech-ahead-by-indicator-fill', 'speech-ahead-by-mic', 'meaning-ahead-by-meaning', 'meaning-ahead-by-meaning-fill'];
 const WITNESS_FAULTS = ['not-started', 'worker-not-watched', 'unwatched-target', 'record-lost', 'another-page-open', 'service-worker-opened',
     'record-not-live', 'cache-mode-not-set', 'model-request-not-recorded', 'worker-requests-not-covered', 'playwright-saw-no-model-request'];
 const DOWNLOAD_BAR_CODES = Object.freeze(new Set([
-    ...['speech', 'meaning'].flatMap((f) => [...FAMILY_FAIL, ...FAMILY_HOLD].map((c) => `${f}-${c}`)),
+    ...['speech', 'meaning'].flatMap((f) => [...FAMILY_FAIL, ...FAMILY_HOLD, ...FAMILY_CAUSE].map((c) => `${f}-${c}`)), ...AHEAD_BY,
     'size-text-shown', 'open-mic-meaning-shown', 'focus-ready-before-both', 'start-cache-unchecked', 'start-not-seen', 'recorder-lost', 'witness-blind',
     'recorder-not-started', 'speech-cache-identity-unknown', 'bar-reading-time-unproven', ...WITNESS_FAULTS,
 ]));
@@ -78,6 +81,8 @@ const CODE_IDS = Object.freeze(new Map([
     ...MORE.map((m) => [m.id, m.vocabulary]),
 ]));
 const MAX = 12;
+/** The download bar's row names both models' causes too: how far ahead, on which readings, and the network count. */
+const BAR_MAX = 24;
 
 /** The codes of one FAIL or HOLD row from its single matching receipt row; null for any other suite, row or verdict. */
 function observedFailCodes(row, raw, suite) {
@@ -91,18 +96,18 @@ function observedFailCodes(row, raw, suite) {
     const e = matches[0].evidence !== null && typeof matches[0].evidence === 'object' && !Array.isArray(matches[0].evidence) ? matches[0].evidence : {};
     const values = bar ? csv(e.codes) : more ? more.read(e, matches[0].detail) : typeof e.reason === 'string' ? [e.reason] : [];
     const vocabulary = bar ? DOWNLOAD_BAR_CODES : more ? more.vocabulary : J1D_REASONS;
-    const codes = [...new Set(values.map((v) => (vocabulary.has(v) ? v : UNLISTED)))].slice(0, MAX);
+    const codes = [...new Set(values.map((v) => (vocabulary.has(v) ? v : UNLISTED)))].slice(0, bar ? BAR_MAX : MAX);
     return codes.length ? codes : [UNLISTED];
 }
 /**
- * Re-checked at publication for that row id: only its listed codes, at most twelve; anything malformed publishes nothing. A row-causes.cjs
+ * Re-checked at publication for that row id: only its listed codes, at most twelve (the bar's: twenty-four); anything malformed publishes nothing. A row-causes.cjs
  * row also needs its own suite, because other suites use the same id for a row that this list was not reviewed for.
  */
 function publishedFailCodes(id, codes, suite) {
     const cause = ROW_CAUSES.find((m) => m.id === id);
     if (cause && !cause.suites.has(suite)) return null;
     const vocabulary = CODE_IDS.get(id);
-    return vocabulary && Array.isArray(codes) && codes.length > 0 && codes.length <= MAX
+    return vocabulary && Array.isArray(codes) && codes.length > 0 && codes.length <= (vocabulary === DOWNLOAD_BAR_CODES ? BAR_MAX : MAX)
         && codes.every((c) => c === UNLISTED || vocabulary.has(c)) ? [...codes] : null;
 }
 module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };

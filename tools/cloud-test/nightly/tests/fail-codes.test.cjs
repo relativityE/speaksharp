@@ -20,6 +20,14 @@ test('the download-bar codes are exactly what rwtDownloadBar.ts pushes, its hold
         for (const m of p.matchAll(/`\$\{family\}-([a-z-]+)`/g)) for (const f of ['speech', 'meaning']) literal.add(`${f}-${m[1]}`);
     }
     for (const m of /const holds = (.*);/.exec(bar)?.[1].matchAll(/'([a-z-]+)'/g) ?? []) literal.add(m[1]);
+    // Beside an ahead bar: how far, which reading of barOf showed it, and what the network count said.
+    const ahead = /function aheadCodes[\s\S]*?\n\}/.exec(bar)[0];
+    const bands = /const band = (.*);/.exec(ahead)[1].match(/'[^']+'/g).map((b) => `ahead-${b.slice(1, -1)}`);
+    const own = [...ahead.matchAll(/`\$\{family\}-([a-z-]+[a-z])`/g)].map((m) => m[1]);
+    assert.deepEqual([bands.length, own.length], [3, 2]);
+    for (const f of ['speech', 'meaning']) for (const c of [...bands, ...own, 'ahead-by-status']) literal.add(`${f}-${c}`);
+    const readings = /function barOf[\s\S]*?\n\}/.exec(bar)[0];
+    for (const m of readings.matchAll(/add\('([a-z-]+)'/g)) literal.add(`${m[1].startsWith('meaning') ? 'meaning' : 'speech'}-ahead-by-${m[1]}`);
     const faults = /export type WitnessFault = ([\s\S]*?);/.exec(src('tests/live/helpers/modelReuseWitness.ts'))[1];
     for (const m of faults.matchAll(/'([a-z-]+)'/g)) literal.add(m[1]);
     assert.deepEqual([...DOWNLOAD_BAR_CODES].sort(), [...literal].sort());
@@ -67,7 +75,7 @@ test('the disposition publishes the codes beside the row id, only from its own v
     assert.deepEqual(find('J1.a', 'download-bar-truthful'), { id: 'download-bar-truthful', verdict: 'FAIL', codes: ['speech-complete-before-bytes', 'speech-ahead-of-bytes'] });
     assert.deepEqual(find('J1.d', 'progress-header-counts-saved-takes').codes, ['header_count_missing']);
     assert.equal(find('J1.d', 'progress-controls-open').codes, undefined, 'a code from another row\'s vocabulary publishes nothing');
-    assert.equal(publishedFailCodes('download-bar-truthful', Array(13).fill('speech-no-bar')), null, 'at most twelve');
+    assert.equal(publishedFailCodes('download-bar-truthful', Array(25).fill('speech-no-bar')), null, 'at most twenty-four');
     assert.equal(publishedFailCodes('history-preserved', ['overview_unread']), null, 'a row with no vocabulary');
 });
 

@@ -36,8 +36,18 @@ import { pinnedModelCaches, type PinnedCaches } from './rwtColdSwitch';
  *   HOLD terminal-not-seen (Sam, Dec 24): a cold model whose bar never said it was over, and was not seen going away either: a
  *        bar that only showed 10% is never a PASS. The in-page recorder latches the end: a bar removed or hidden in the same task
  *        that set it to 100% is read from the removed (or hidden) element itself, so a 100% shown only briefly still counts;
+ *   HOLD delivery-unproven: the record does not account for a pinned file's whole reviewed size (a span missing or too much, an id
+ *        sent twice, another status, kept weights, a weights file with no request of its own on record, or more than one answer for
+ *        it: what an earlier try brought is not shown to be still here), or the bar is only ahead if the most those files can have
+ *        delivered is not so;
  *   HOLD transfer-unfinished (Sam, Dec 24): one of the model's transfers in the window never finished (still running or failed),
  *        so its bytes, and every share judged against them, are not complete.
+ * What a file has delivered is counted as the bar itself counts it: decoded body bytes the browser handed over, against the file's
+ * reviewed size. Nightly 51804393186 (J1.a, J3.a, J3.b): the browser reports the network bytes of the same data apart and can do so
+ * later, and in other units (compression differs by file), so they never decide what a bar may show.
+ * Beside an ahead bar the codes also say how far (15-25, 25-50, over-50 points), which reading showed it (ahead-by-…), and whether
+ * the browser's network count trailed the delivered data (network-count-late) or a byte event had no time of its own
+ * (bytes-timed-on-arrival). They name a cause and never decide the verdict.
  * Evidence is closed codes, percents, shares, counts and booleans only.
  */
 export const DOWNLOAD_BAR_ROW = 'download bar shows only what has arrived, to 100%';
@@ -76,17 +86,24 @@ export type BarReading = {
     meaningReady: boolean;
 };
 export type FamilyBytes = Record<BarFamily, { all: number; weights: number; weightsRequested: number }>;
-export type BarSample = { atMs: number; reading: BarReading; bytes: FamilyBytes };
+/** `bytes`: what is proven here by then. `most`: the most that can have been here (absent: the same). A bar over `most` fails; one only over `bytes` holds. */
+export type BarSample = { atMs: number; reading: BarReading; bytes: FamilyBytes; most?: FamilyBytes;
+    /** The browser's network count by then, as a percent of its own end, and whether every byte event had its own time. For the cause codes only. */
+    network?: Partial<Record<BarFamily, { share: number; timed: boolean }>> };
 export type ByteTick = { atMs: number; bytes: FamilyBytes };
 export type StoredCheck = { family: BarFamily; reason: 'complete' | 'start'; atMs: number; bytes: FamilyBytes } & ({ present: number; pinned: number } | { unavailable: true });
 /** The in-page latch: a bar that said the download was over (100%, Complete, Starting) in the same task it was removed or hidden. */
-export type TerminalLatch = { family: BarFamily; atMs: number; bytes: FamilyBytes };
+export type TerminalLatch = { family: BarFamily; atMs: number; bytes: FamilyBytes; most?: FamilyBytes };
 export type BarInput = {
     mode: BarMode; samples: readonly BarSample[]; ticks: readonly ByteTick[]; checks: readonly StoredCheck[];
     /** The window's model transfers at the end (those that began after the recorder started). */
     transfers: readonly ModelTransfer[];
     /** Weights files each model must request (from the pins); null when unknown. */
     expectedWeights: Record<BarFamily, number | null>;
+    /** Each model's whole size from the reviewed pins, when the samples count delivered bodies. Absent: the transfers' own totals. */
+    sizes?: Partial<Record<BarFamily, { all: number; weights: number }>>;
+    /** Models with a pinned file whose delivery the record does not prove. */
+    unproven?: readonly BarFamily[];
     faults: readonly string[]; recorderLost: boolean;
     /** Held before judging: the recorder never started, or the speech cache cannot be named. */
     holds?: readonly string[];
@@ -121,6 +138,59 @@ export function familyBytes(transfers: readonly ModelTransfer[]): FamilyBytes {
         if (t.weights) { out[t.family].weights += b; out[t.family].weightsRequested += 1; }
     }
     return out;
+}
+
+type SizedFile = { url: string; bytes: number | null };
+const isWeights = (file: SizedFile) => WEIGHTS.test(new URL(file.url).pathname);
+/** The rows of one pinned file. A row that never carried its body record proves nothing. */
+const rowsOf = (transfers: readonly ModelTransfer[], file: SizedFile) => transfers.filter((t) => t.body?.url === file.url);
+/**
+ * Whether the whole record accounts for this file: a finished network answer that handed over exactly its reviewed size, and for
+ * weights the only answer. A transfer that never finished has its own HOLD (transfer-unfinished), whatever it delivered.
+ */
+function deliveryProven(file: SizedFile, whole: readonly ModelTransfer[]): boolean {
+    if (file.bytes === null) return false;
+    const answers = rowsOf(whole, file).filter((t) => t.body!.from !== 'refused');
+    const accounted = answers.some((t) => t.body!.from === 'network' && (!t.finished || t.body!.deliveredEnd === file.bytes));
+    if (isWeights(file)) return answers.length === 1 && accounted;
+    // A small file not asked for in the window, or answered by a kept copy, is given nothing and only widens the bounds.
+    return accounted || (rowsOf(whole, file).length === answers.length && answers.every((t) => t.body!.from === 'kept'));
+}
+/**
+ * What the pinned files had delivered by one moment (`then`), in the bar's own unit: decoded bytes against each file's reviewed size.
+ * Nothing is scaled up: bytes the record misses are never credited (`bytes`), only allowed for (`most`).
+ */
+function bodiesBy(files: readonly SizedFile[], whole: readonly ModelTransfer[], then: readonly ModelTransfer[]) {
+    const sum = { least: { all: 0, weights: 0 }, most: { all: 0, weights: 0 } };
+    for (const file of files) {
+        const size = file.bytes ?? 0;
+        const within = (n: number) => Math.min(size, Math.max(0, n));
+        const bounds = rowsOf(whole, file).length === 0 ? [[0, size]] : rowsOf(then, file).map((t) => {
+            const { delivered, deliveredEnd, from } = t.body!;
+            if (from === 'refused') return [0, 0];
+            if (from !== 'network') return [0, size];
+            if (!t.finished) return [within(delivered), within(delivered)];
+            return [within(delivered - Math.max(0, deliveredEnd - size)), within(delivered + Math.max(0, size - deliveredEnd))];
+        });
+        // Asked for more than once: only the newest try is surely here, unless one already handed over the whole file.
+        const least = Math.max(0, bounds.at(-1)?.[0] ?? 0, ...bounds.map(([low]) => (low === size ? low : 0)));
+        const most = Math.max(0, ...bounds.map(([, high]) => high));
+        sum.least.all += least; sum.most.all += most;
+        if (isWeights(file)) { sum.least.weights += least; sum.most.weights += most; }
+    }
+    return sum;
+}
+
+/** Pinned weights files asked for by then, each counted once. One with no request on record at all is not known to be late (it holds). */
+const weightsAsked = (files: readonly SizedFile[], whole: readonly ModelTransfer[], then: readonly ModelTransfer[]) =>
+    files.filter((f) => isWeights(f) && (rowsOf(then, f).length > 0 || rowsOf(whole, f).length === 0)).length;
+
+/** The fixed codes for how far ahead the worst reading was, which readings showed it, and what the network count said then. */
+function aheadCodes(family: BarFamily, worst: { points: number; delivered: number; network?: { share: number; timed: boolean } }, sources: ReadonlySet<string>): string[] {
+    const band = worst.points > 50 ? 'over-50' : worst.points > 25 ? '25-50' : '15-25';
+    return [`${family}-ahead-${band}`, ...[...sources].sort().map((s) => `${family}-ahead-by-${s.replace(/^status-.*/, 'status')}`),
+        ...(worst.network && worst.delivered - worst.network.share > AHEAD_POINTS ? [`${family}-network-count-late`] : []),
+        ...(worst.network?.timed === false ? [`${family}-bytes-timed-on-arrival`] : [])];
 }
 
 /**
@@ -159,9 +229,10 @@ export function judgeDownloadBar(input: BarInput): BarResult {
     const { mode, samples, ticks, checks, transfers, expectedWeights, faults, recorderLost } = input;
     const fail: string[] = [];
     const hold: string[] = [];
+    const cause: string[] = [];
     const end = familyBytes(transfers);
     const perFamily = (family: BarFamily): BarFamilyEvidence => {
-        const total = end[family];
+        const total = input.sizes?.[family] ?? end[family];
         const cold = transfers.some((t) => t.family === family && t.weights && t.finished && t.status === 200 && t.bytes >= WEIGHTS_MIN_BYTES);
         // While its weights were arriving: from the first tick with weights bytes to the first tick holding all of them.
         // Every moment the bytes were read: the ticks, the readings and the stored checks.
@@ -179,6 +250,19 @@ export function judgeDownloadBar(input: BarInput): BarResult {
         const last = new Map<string, number>();
         let readings = 0;
         let failedEarly = false;
+        let ahead = false;
+        let worst: Parameters<typeof aheadCodes>[1] | null = null;
+        const aheadBy = new Set<string>();
+        let unproven = input.unproven?.includes(family) ?? false;
+        /** Weights still to come at that moment: at least that share, and by the proven bytes alone. */
+        const lateShare = (at: { bytes: FamilyBytes; most?: FamilyBytes }) => [at.most ?? at.bytes, at.bytes]
+            .map((b) => (total.weights > 0 ? (total.weights - b[family].weights) / total.weights : 0));
+        const judgeComplete = (at: { bytes: FamilyBytes; most?: FamilyBytes }) => {
+            const [surely, perhaps] = lateShare(at);
+            const notAsked = expectedWeights[family] !== null && at.bytes[family].weightsRequested < expectedWeights[family]!;
+            if (surely >= COMPLETE_LATE_SHARE || notAsked) failedEarly = true;
+            else if (perhaps >= COMPLETE_LATE_SHARE) unproven = true;
+        };
         const latches = (input.terminals ?? []).filter((l) => l.family === family).sort((a, b) => a.atMs - b.atMs);
         const latchedBy = (atMs: number) => latches.some((l) => l.atMs <= atMs);
         for (const s of samples) {
@@ -192,27 +276,32 @@ export function judgeDownloadBar(input: BarInput): BarResult {
             shownBefore = true;
             readings += 1;
             const share = total.all > 0 ? (s.bytes[family].all / total.all) * 100 : 0;
+            const mostShare = total.all > 0 ? ((s.most ?? s.bytes)[family].all / total.all) * 100 : 0;
             for (const [source, v] of bar.values) {
                 maxBar = Math.max(maxBar ?? v, v);
                 maxAhead = Math.max(maxAhead ?? v - share, v - share);
+                if (v - mostShare > AHEAD_POINTS) ahead = true;
+                else if (v - share > AHEAD_POINTS) unproven = true;
+                if (v - share > AHEAD_POINTS) {
+                    aheadBy.add(source);
+                    if (!worst || v - share > worst.points) worst = { points: v - share, delivered: share, network: s.network?.[family] };
+                }
                 const before = last.get(source);
                 if (before !== undefined && v < before) wentBack = true;
                 last.set(source, v);
             }
             if (bar.done && !firstComplete) { firstComplete = s; completeBy = 'reading'; }
-            const late = total.weights > 0 ? (total.weights - s.bytes[family].weights) / total.weights : 0;
-            const notAsked = expectedWeights[family] !== null && s.bytes[family].weightsRequested < expectedWeights[family]!;
-            if (bar.complete && (late >= COMPLETE_LATE_SHARE || notAsked)) failedEarly = true;
+            if (bar.complete) judgeComplete(s);
         }
         // A latched end counts as the bar saying it was over, at the moment it was latched, and is judged against the bytes then.
         for (const l of latches) {
             if (!firstComplete || l.atMs < firstComplete.atMs) { firstComplete = l; completeBy = 'latched'; }
-            const late = total.weights > 0 ? (total.weights - l.bytes[family].weights) / total.weights : 0;
-            const notAsked = expectedWeights[family] !== null && l.bytes[family].weightsRequested < expectedWeights[family]!;
-            if (late >= COMPLETE_LATE_SHARE || notAsked) failedEarly = true;
+            judgeComplete(l);
         }
         if (failedEarly) fail.push(`${family}-complete-before-bytes`);
-        if (maxAhead !== null && maxAhead > AHEAD_POINTS) fail.push(`${family}-ahead-of-bytes`);
+        if (ahead) fail.push(`${family}-ahead-of-bytes`);
+        if (worst) cause.push(...aheadCodes(family, worst, aheadBy));
+        if (unproven) hold.push(`${family}-delivery-unproven`);
         if (wentBack) fail.push(`${family}-bar-went-back`);
         const stored = checks.find((c) => c.family === family && c.reason === 'complete');
         let storedAtComplete = firstComplete ? 'unchecked' : 'no-complete';
@@ -264,8 +353,8 @@ export function judgeDownloadBar(input: BarInput): BarResult {
         const firstStart = samples.find((s) => s.reading.startEnabled || s.reading.recording);
         if (firstStart) {
             const early = families.some((f) => {
-                const total = end[f].weights;
-                const late = total > 0 ? (total - firstStart.bytes[f].weights) / total : 1;
+                const total = (input.sizes?.[f] ?? end[f]).weights;
+                const late = total > 0 ? (total - (firstStart.most ?? firstStart.bytes)[f].weights) / total : 1;
                 const notAsked = expectedWeights[f] !== null && firstStart.bytes[f].weightsRequested < expectedWeights[f]!;
                 return late >= COMPLETE_LATE_SHARE || notAsked;
             });
@@ -273,14 +362,14 @@ export function judgeDownloadBar(input: BarInput): BarResult {
             const notStored = check.some((c) => !('unavailable' in c) && c.present < c.pinned);
             if (early || notStored) fail.push('focus-ready-before-both');
             else if (check.length < families.length || check.some((c) => 'unavailable' in c)) hold.push('start-cache-unchecked');
-            const both = families.reduce((s, f) => s + end[f].all, 0);
+            const both = families.reduce((s, f) => s + (input.sizes?.[f] ?? end[f]).all, 0);
             startEnabledAtSharePct = pct(families.reduce((s, f) => s + firstStart.bytes[f].all, 0), both);
         } else hold.push('start-not-seen'); // #10/#11: "Start waits for both" is unproven when no Start and no recording was read
     }
     if (recorderLost) hold.push('recorder-lost');
     hold.push(...(input.holds ?? []));
     if (faults.length) hold.push('witness-blind', ...new Set(faults));
-    const codes = [...new Set([...fail, ...hold])];
+    const codes = [...new Set([...fail, ...hold, ...cause])];
     const verdict: Verdict = fail.length ? 'FAIL' : hold.length ? 'HOLD' : 'PASS';
     const evidence: BarResult['evidence'] = { mode, speech, meaning, sizeTextSeen, meaningShown, startEnabledAtSharePct, samples: samples.length };
     return { verdict, codes, detail: DOWNLOAD_BAR_DETAIL[verdict], evidence, rowEvidence: { codes: codes.join(','), id: DOWNLOAD_BAR_ROW_ID, ...flatten(evidence) } };
@@ -492,9 +581,28 @@ export async function startBarRecorder(page: Page, witness: Witness | null, opti
             // Every moment is judged against the bytes the browser itself had then, not those whose messages had reached this process:
             // on a one-second download, a message 60 ms late is worth more than the bar's whole allowance (nightly 51690450753, J1.a).
             // Bytes received after that moment still never count, so a bar that is early still fails.
-            const settled = <T extends { atMs: number; bytes: FamilyBytes }>(list: readonly T[]): T[] => (witness?.snapshotAt
-                ? list.map((p) => ({ ...p, bytes: familyBytes(witness.snapshotAt!(p.atMs).slice(base)) })) : [...list]);
-            return judgeDownloadBar({ mode: options.mode, samples: settled(samples), ticks: settled(ticks), checks: settled(checks), terminals: settled(terminals), transfers: windowed(), faults, holds, recorderLost: started && !same,
+            // Counted as the bar counts: each pinned file's delivered body against its reviewed size (bodiesBy).
+            const at = witness?.snapshotAt ? (atMs: number) => witness.snapshotAt!(atMs).slice(base) : null;
+            const whole = at ? at(Number.POSITIVE_INFINITY) : [];
+            const sized = (['speech', 'meaning'] as const).flatMap((family) => (at && pins?.[family] ? [{ family, files: pins[family]!.files as SizedFile[] }] : []));
+            const settled = <T extends { atMs: number; bytes: FamilyBytes }>(list: readonly T[]): (T & Pick<BarSample, 'most' | 'network'>)[] => (at ? list.map((p) => {
+                const then = at(p.atMs);
+                const bytes = familyBytes(then);
+                const most = familyBytes(then);
+                const network: BarSample['network'] = {};
+                for (const { family, files } of sized) {
+                    const bodies = bodiesBy(files, whole, then);
+                    const weightsRequested = weightsAsked(files, whole, then);
+                    network[family] = { share: pct(bytes[family].all, familyBytes(whole)[family].all) ?? 0, timed: then.every((t) => t.family !== family || t.body?.timed !== false) };
+                    Object.assign(bytes[family], bodies.least, { weightsRequested });
+                    Object.assign(most[family], bodies.most, { weightsRequested });
+                }
+                return { ...p, bytes, most, network };
+            }) : [...list]);
+            const sizes = Object.fromEntries(sized.map(({ family, files }) => [family, { all: files.reduce((n, f) => n + (f.bytes ?? 0), 0),
+                weights: files.reduce((n, f) => n + (isWeights(f) ? f.bytes ?? 0 : 0), 0) }]));
+            const unproven = sized.filter(({ files }) => files.some((f) => !deliveryProven(f, whole))).map(({ family }) => family);
+            return judgeDownloadBar({ mode: options.mode, samples: settled(samples), ticks: settled(ticks), checks: settled(checks), terminals: settled(terminals), transfers: windowed(), sizes, unproven, faults, holds, recorderLost: started && !same,
                 expectedWeights: { speech: weightsOf('speech'), meaning: weightsOf('meaning') } });
         },
     };
