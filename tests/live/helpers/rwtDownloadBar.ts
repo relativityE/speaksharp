@@ -173,7 +173,7 @@ function bodiesBy(files: readonly SizedFile[], whole: readonly ModelTransfer[], 
             return [within(delivered - Math.max(0, deliveredEnd - size)), within(delivered + Math.max(0, size - deliveredEnd))];
         });
         // Asked for more than once: only the newest try is surely here, unless one already handed over the whole file.
-        const least = Math.max(0, bounds.at(-1)?.[0] ?? 0, ...bounds.map(([low]) => (low === size ? low : 0)));
+        const least = Math.max(0, bounds[bounds.length - 1]?.[0] ?? 0, ...bounds.map(([low]) => (low === size ? low : 0)));
         const most = Math.max(0, ...bounds.map(([, high]) => high));
         sum.least.all += least; sum.most.all += most;
         if (isWeights(file)) { sum.least.weights += least; sum.most.weights += most; }
