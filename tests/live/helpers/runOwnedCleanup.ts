@@ -912,7 +912,12 @@ export async function cleanupRunOwnedAccount(params: {
          * Run 51804393186 (J1.a/J1.b), only from the reviewed single-target leg route with J1AB_RECOVERY_TARGET's protected pin:
          * the one take its ended run left active is discarded (never saved) before the guarded delete. See syntheticDiscardStoppedTake.
          */
-        syntheticDiscard?: { accountDigest: string } };
+        syntheticDiscard?: { accountDigest: string };
+        /**
+         * Asked right after this account's save journal is claimed and before anything is closed or deleted: are the open-claim
+         * counts still what they were? Anything but `true` holds. See claimCountsUnchanged in rwtNightlyLegRecovery.ts.
+         */
+        claimCountsUnchanged?: () => Promise<boolean> };
     /** RWT synthetic journeys only: the harness's proof that every page that could write for this account has closed. */
     stoppedTakes?: StoppedTakeProof;
 }): Promise<string> {
@@ -1009,6 +1014,9 @@ export async function cleanupRunOwnedAccount(params: {
     // above: the recovery path's original, this run's own for a bound account, none for an unbound one.
     const saveJournalSecret = newSaveJournalSecret();
     await claimSaveJournalCleanup(admin, capturedUid, params.recovery ? params.recovery.originalBinding : (ctRun !== undefined ? mine : null), saveJournalSecret);
+    if (params.recovery?.claimCountsUnchanged !== undefined && (await params.recovery.claimCountsUnchanged().catch(() => false)) !== true) {
+        throw new Error('cleanup_recovery_eligibility_unproven (HOLD)');
+    }
 
     // Only an account bound to THIS run (never an unbound local one, never the recovery path) may have a take closed. A
     // caller that closes nothing only reads, to name a refused deletion: its read failing never blocks the deletion.

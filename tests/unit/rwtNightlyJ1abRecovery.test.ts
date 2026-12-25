@@ -6,6 +6,7 @@
  * `closable`, the route's gates for this target only, the J1.a/J1.b records and the converge base. The database side (both race
  * orders, the exact inventory, the post-delete journal clear) is tests/db/run-owned-take-close-recovery-realpg.test.mjs.
  */
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -44,26 +45,41 @@ const acct = (n: number, email: string, app_metadata: unknown = { ct_run: { ...B
 const J1 = acct(1, address('open-mic'));
 const PIN = record.legAccountDigest(uuid(1), T) as string;
 
-const fakeAdmin = (initial: AuthUserLike[], journal: { before: number; after: number } = { before: 1, after: 0 }) => {
+/**
+ * `others`: open claims on other live accounts. `own`: the target already holds a claim. `ownLeft`: its claim survives the delete.
+ * `during`: claims other accounts gain (or lose) while the cleanup claims the target. Claiming an account that holds none adds one.
+ */
+const fakeAdmin = (initial: AuthUserLike[], journal: { others?: number; own?: boolean; ownLeft?: boolean; during?: number; rows?: number; resumeError?: string } = {}) => {
     const users = [...initial];
     let deleted = false;
+    let own = journal.own ?? true;
+    let others = journal.others ?? 0;
     const listUsers = vi.fn(async ({ page, perPage }: { page: number; perPage: number }) => ({ data: { users: users.slice((page - 1) * perPage, page * perPage) }, error: null }));
     const getUserById = vi.fn(async (id: string) => {
         const user = users.find((u) => u.id === id);
         return user ? { data: { user }, error: null } : { data: { user: null }, error: { status: 404, code: 'user_not_found', message: 'User not found' } };
     });
-    const rpc = vi.fn(async (fn: string) => {
+    const rpc = vi.fn(async (fn: string, args?: Record<string, unknown>) => {
         if (fn === 'list_unresolved_rwt_feedback_fences_v1') return { data: [], error: null };
-        const live = deleted ? journal.after : journal.before;
+        if (fn === 'resume_account_save_journal_cleanup_v1') {
+            if (journal.resumeError) return { data: null, error: { code: journal.resumeError } };
+            return args?.p_user_id === initial[0].id && own ? { data: null, error: null } : { data: null, error: { code: 'P0002' } };
+        }
+        if (fn === 'count_account_save_journal_v1') return { data: journal.rows ?? 0, error: null };
+        const live = others + (own && !deleted ? 1 : 0);
         return { data: { claims: live, live, unbound: 0, runs: [] }, error: null };
     });
     const admin = { auth: { admin: { listUsers, getUserById } }, rpc } as unknown as LegRecoveryAdmin;
-    const cleanup = vi.fn(async ({ capturedUid }: { capturedUid: string }) => {
+    const cleanup = vi.fn(async ({ capturedUid, recovery }: { capturedUid: string; recovery?: { claimCountsUnchanged?: () => Promise<boolean> } }) => {
+        own = true;
+        others += journal.during ?? 0;
+        if (recovery?.claimCountsUnchanged && !(await recovery.claimCountsUnchanged())) throw new Error('cleanup_recovery_eligibility_unproven (HOLD)');
+        own = journal.ownLeft ?? false;
         users.splice(users.findIndex((u) => u.id === capturedUid), 1);
         deleted = true;
         return capturedUid;
     });
-    return { admin, cleanup, users };
+    return { admin, cleanup, users, rpc };
 };
 const terminal = async () => 'terminal' as const;
 const closable = async () => 'closable' as const;
@@ -135,7 +151,7 @@ describe('the route closes the one take only for this target, only when closable
         const other = record.NIGHTLY_LEG_RECOVERY_TARGET;
         const otherBinding = nightlyLegBinding(other as never)!;
         const acc = { ...acct(9, `rwt-journey-${other.accountLabel}-1797700000000-${other.runId}@${D}`, { ct_run: { ...otherBinding } }) };
-        const { admin, cleanup } = fakeAdmin([acc], { before: 0, after: 0 });
+        const { admin, cleanup } = fakeAdmin([acc], { own: false });
         const claim = { schema: 'speaksharp-nightly-claim/v1', slot: other.slot, runId: other.runId, attempt: 1, sourceSha: other.sourceSha, servedSha: other.servedSha };
         const r = await recover({ admin, cleanup: cleanup as never, target: other as never, claim, accountDigest: record.legAccountDigest(uuid(9), other) });
         expect(r.status).toBe('HOLD_WRITER_UNSETTLED');
@@ -148,19 +164,59 @@ describe('the route closes the one take only for this target, only when closable
             expect(cleanup).not.toHaveBeenCalled();
         }
     });
-    it('another live account of the run holds before anything (the one live claim could not be attributed)', async () => {
+    it('another live account of the run holds before anything (its claim could be this run\'s)', async () => {
         const { admin, cleanup } = fakeAdmin([J1, acct(2, address('returning-signout'))]);
         expect((await recover({ admin, cleanup: cleanup as never })).status).toBe('HOLD_RUN_RESIDUE');
         expect(cleanup).not.toHaveBeenCalled();
     });
-    it('anything but exactly one live claim before the delete is unreadable; one left after it fails the clear', async () => {
-        for (const before of [0, 2]) {
-            const a = fakeAdmin([J1], { before, after: 0 });
-            expect(await recover({ admin: a.admin, cleanup: a.cleanup as never })).toMatchObject({ status: 'HOLD_RESIDUE_UNREADABLE', residueReason: 'live_claims' });
-            expect(a.cleanup).not.toHaveBeenCalled();
+    // Run 51854870996: two live claims, one the target's and one on an account this route may never touch.
+    it.each([1, 3])('%i open claims on other accounts: the target alone is cleared, asked about by its own id, address and run', async (others) => {
+        const { admin, cleanup, rpc } = fakeAdmin([J1], { others });
+        expect(await recover({ admin, cleanup: cleanup as never })).toMatchObject({ status: 'CLEARED', deleted: 1, remaining: 0 });
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        const asked = rpc.mock.calls.filter(([fn]) => fn !== 'list_unresolved_rwt_feedback_fences_v1' && fn !== 'list_unfinished_account_save_journal_cleanup_runs_v1');
+        expect(asked.map(([fn, a]) => [fn, a?.p_user_id])).toEqual([['resume_account_save_journal_cleanup_v1', J1.id], ['count_account_save_journal_v1', J1.id]]);
+        expect(asked[0][1]).toMatchObject({ p_email: J1.email, p_run_binding: BINDING });
+    });
+    it('no live claim at all holds before the cleanup', async () => {
+        const { admin, cleanup } = fakeAdmin([J1], { own: false });
+        expect(await recover({ admin, cleanup: cleanup as never })).toMatchObject({ status: 'HOLD_RESIDUE_UNREADABLE', residueReason: 'live_claims' });
+        expect(cleanup).not.toHaveBeenCalled();
+    });
+    it.each([
+        ['the open claims were all other accounts\'', { others: 1, own: false }],
+        ['another account\'s claim appeared meanwhile', { others: 1, during: 1 }],
+        ['another account\'s claim went away meanwhile', { others: 2, during: -1 }],
+    ] as const)('the open-claim counts changed, so nothing is deleted: %s', async (_label, journal) => {
+        const { admin, cleanup, users } = fakeAdmin([J1], { ...journal });
+        expect(await recover({ admin, cleanup: cleanup as never })).toMatchObject({ status: 'HOLD_RECOVERY_ELIGIBILITY', deleted: 0 });
+        expect(users).toHaveLength(1);
+    });
+    it('a refused claim (wrong or missing binding, not a test account) is never a clear, and nothing is deleted', async () => {
+        const { admin, users } = fakeAdmin([J1], { others: 1 });
+        const cleanup = vi.fn(async () => { throw new Error('cleanup account_save_journal claim failed (fail closed): 42501'); });
+        const r = await recover({ admin, cleanup: cleanup as never });
+        expect(r.status).not.toBe('CLEARED');
+        expect(r.deleted).toBe(0);
+        expect(users).toHaveLength(1);
+    });
+    it('after the delete, only the target\'s own proof clears it: a claim or a row still there, or an unreadable answer, does not', async () => {
+        const run = async (journal: Parameters<typeof fakeAdmin>[1]) => { const f = fakeAdmin([J1], journal); return recover({ admin: f.admin, cleanup: f.cleanup as never }); };
+        expect(await run({ others: 1, ownLeft: true })).toMatchObject({ status: 'FAILED', remaining: 1 });
+        expect(await run({ others: 1, rows: 1 })).toMatchObject({ status: 'DELETED_READBACK_UNPROVEN' });
+        for (const resumeError of ['42501', '55000', '22023', 'PGRST202', 'XX000']) {
+            expect({ resumeError, status: (await run({ others: 1, resumeError })).status }).toEqual({ resumeError, status: 'DELETED_READBACK_UNPROVEN' });
         }
-        const b = fakeAdmin([J1], { before: 1, after: 1 });
-        expect(await recover({ admin: b.admin, cleanup: b.cleanup as never })).toMatchObject({ status: 'FAILED', remaining: 1 });
+    });
+    it('the real cleanup asks right after its claim and before any close or delete, and anything but true holds', () => {
+        const src = readFileSync(resolve(__dirname, '../live/helpers/runOwnedCleanup.ts'), 'utf8');
+        const claimed = src.indexOf('await claimSaveJournalCleanup(admin, capturedUid,');
+        const asked = src.indexOf('(await params.recovery.claimCountsUnchanged().catch(() => false)) !== true');
+        expect(claimed).toBeGreaterThan(0);
+        expect(asked).toBeGreaterThan(claimed);
+        for (const later of ['takes = await syntheticDiscardStoppedTake(', 'for (const table of PRE_DELETE_TABLES)', 'admin.auth.admin.deleteUser(capturedUid)']) {
+            expect(src.indexOf(later)).toBeGreaterThan(asked);
+        }
     });
     it('a cleanup HOLD (the original attempt end unproven, or not exactly one closable take) is a HOLD, never a clear', async () => {
         const { admin } = fakeAdmin([J1]);

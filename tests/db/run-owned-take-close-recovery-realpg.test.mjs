@@ -369,12 +369,32 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
         leases: 0, instancesExpired: 1, abandoned: 0, coaching: 'completed,fenced_local,fenced_local', claims: 1 });
       const refused = deleteAuth(uid);
       assert.equal(refused.ok, false); t.diagnostic(`exact inventory, plain delete: ${refused.err.split('\n')[0]}`);
+      // Another live test account of another run holds an open claim too (run 51854870996). It must stay exactly as it is.
+      const inventory = () => JSON.parse(sql(`${as(uid, 'service_role')} SELECT public.list_unfinished_account_save_journal_cleanup_runs_v1(0)::text;`).split('\n').at(-1));
+      const alone = inventory();
+      const other = randomUUID(), otherRun = { ...BINDING, runId: '49170302021' };
+      sql(`INSERT INTO auth.users(id,email,raw_app_meta_data,email_confirmed_at) VALUES('${other}','rwt-journey-other-${Date.now()}@speaksharp.test','${JSON.stringify({ ct_run: otherRun })}'::jsonb, now())`);
+      sql(`${as(other, 'service_role')} SELECT public.claim_account_save_journal_cleanup_v1('${other}','${JSON.stringify(otherRun)}'::jsonb,'${'aa'.repeat(32)}');`);
+      const otherClaim = () => sql(`SELECT c::text FROM public.account_save_journal_cleanup_claims c WHERE user_id='${other}'`);
+      const otherBefore = otherClaim();
+      const beforeReclaim = inventory();
+      assert.deepEqual(beforeReclaim, { ...alone, claims: alone.claims + 1, live: alone.live + 1 }, 'a first claim on an account adds one live claim');
+      // The claim is the ownership proof: the database refuses another run's binding, no binding, or a binding the account does not
+      // carry, and a refusal changes nothing. While the account is live, resume refuses before it looks at any claim.
+      const before = sql('SELECT json_agg(c ORDER BY user_id)::text FROM public.account_save_journal_cleanup_claims c');
+      for (const wrong of [`'${JSON.stringify(otherRun)}'::jsonb`, 'NULL', `'${JSON.stringify({ ...BINDING, runAttempt: '2' })}'::jsonb`]) {
+        assert.equal(attempt(`${as(uid, 'service_role')} SELECT public.claim_account_save_journal_cleanup_v1('${uid}',${wrong},'${'bc'.repeat(32)}');`).ok, false, `refused: ${wrong}`);
+      }
+      const early = attempt(`${as(uid, 'service_role')} SELECT public.resume_account_save_journal_cleanup_v1('${uid}','${email}','${JSON.stringify(BINDING)}'::jsonb,'${'bc'.repeat(32)}');`);
+      assert.equal(early.ok, false); assert.match(early.err, /still exists/);
+      assert.equal(sql('SELECT json_agg(c ORDER BY user_id)::text FROM public.account_save_journal_cleanup_claims c'), before);
       // The existing cleanup's own order (cleanupRunOwnedAccount): re-claim the journal with the recovery's binding and its own
       // fresh secret, close the stopped take, delete in Auth, then delete the deleted account's journal and read back zero.
       const secret = 'ef'.repeat(32);
       const reclaim = attempt(`${as(uid, 'service_role')} SELECT public.claim_account_save_journal_cleanup_v1('${uid}','${JSON.stringify(BINDING)}'::jsonb,'${secret}');`);
       t.diagnostic(`exact inventory, re-claim: ok=${reclaim.ok} ${reclaim.out.split('\n').at(-1)} ${reclaim.err.split('\n')[0]}`);
       assert.equal(reclaim.ok, true, 'the cleanup re-claims the run\'s existing journal claim');
+      assert.deepEqual(inventory(), beforeReclaim, 'claiming an account that already holds a claim adds none: the open claim was its own');
       assert.equal(last(closeSql(uid, active.id)), 'closed=1');
       assert.deepEqual(fifthRow(uid, active.id), { status: 'failed', has_transcript: false, obligation: 'completed' });
       const del = deleteAuth(uid);
@@ -389,6 +409,11 @@ test('J1 leftover shape: the service-role close, both race orders, then the guar
       assert.equal(cleared.ok, true);
       assert.equal(sql(`SELECT count(*) FROM public.account_save_obligations WHERE user_id='${uid}'`), '0', 'completed journal rows removed');
       assert.equal(sql(`SELECT count(*) FROM public.account_save_journal_cleanup_claims WHERE user_id='${uid}'`), '0', 'claim removed');
+      // The target's own proof, by its id, address and run; the other account's claim is untouched, and so is every other count.
+      const resume = attempt(`${as(uid, 'service_role')} SELECT public.resume_account_save_journal_cleanup_v1('${uid}','${email}','${JSON.stringify(BINDING)}'::jsonb,'${secret}');`);
+      assert.equal(resume.ok, false); assert.match(resume.err, /no cleanup claim/);
+      assert.equal(otherClaim(), otherBefore);
+      assert.deepEqual(inventory(), { ...beforeReclaim, claims: beforeReclaim.claims - 1, live: beforeReclaim.live - 1 });
     });
 
   } finally {
