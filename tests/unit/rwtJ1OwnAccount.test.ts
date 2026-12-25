@@ -7,11 +7,12 @@ import { describe, expect, it } from 'vitest';
 import {
     J1C_FIXTURE_ROW, J1C_OWN_SUITE, J1C_START_PRESS_BUDGET, J1D_FIXTURE_ROW, J1D_OWN_DESIGNED_SAVES, J1D_OWN_SUITE, J1D_START_PRESS_BUDGET,
     J1C_DESIGNED_SAVES, J1C_DESIGNED_TAKES, OWNER_BOUND_ROW, OWN_ACCOUNT_CONSENT_MODE, PROBE_ISOLATION_ROW, firstTakeVerdict, j1cProbeOf,
-    j1dFixtureVerdict, j1dRowsNotReached, ownerBoundVerdict,
+    j1dFixtureVerdict, j1dPracticeAgainOptions, j1dRowsNotReached, ownerBoundVerdict,
 } from '../live/helpers/rwtJ1OwnAccount';
 import { createRequire } from 'node:module';
 import { J1D_ROWS, J1D_SUITE } from '../live/helpers/rwtJ1dJourney';
 import { coachingMaximumForConsent } from '../live/helpers/rwtPracticeConsent';
+import { saveTakeDuration } from '../live/helpers/rwtJourney';
 
 const ROOT = resolvePath(__dirname, '../..');
 const read = (rel: string) => readFileSync(resolvePath(ROOT, rel), 'utf8');
@@ -148,5 +149,40 @@ describe('G10: the rows J1.c and J1.d had to show in J1 are recorded on their ow
         expect('hold' in j1cProbeOf('a', 'unknown')).toBe(true);
         expect('hold' in j1cProbeOf('a', 'not-started')).toBe(true);
         expect('hold' in j1cProbeOf('a', 'not-reached')).toBe(true);
+    });
+});
+
+// Codex P1 on #2315: J1.d's own takes must be comparison-eligible (>= 30 s, buildProgressEvaluation.ts), as J1's were, or its
+// repeat-origin row HOLDs no_stored_comparison on a correct product. The shared runner's defaults are a 7 s save take and a
+// repeat stopped just past the 5 s save minimum.
+describe('Codex P1 on #2315: J1.d records comparison-eligible takes B and C', () => {
+    const ELIGIBLE_MS = 30_000;
+    it('save take B records the comparable duration, not the 7 s default; the repeat C holds past the save minimum', () => {
+        const o = j1dPracticeAgainOptions(async () => undefined, async () => undefined);
+        expect(o.saveTakeMs).toBeGreaterThanOrEqual(ELIGIBLE_MS);
+        // A full loop of the 60.65 s fixture less its 15.1 s silence still holds 75 words at 129 per 45.6 s of speech.
+        expect(((o.saveTakeMs / 1000) - 15.1) * (129 / 45.6)).toBeGreaterThanOrEqual(75);
+        // The shared runner takes it as given (it falls back to 7 s outside 7–120 s).
+        expect(saveTakeDuration(o.saveTakeMs)).toBe(o.saveTakeMs);
+        expect(o.holdRepeatPastSaveMinimum).toBe(true);
+        expect(typeof o.duringRepeatHold).toBe('function');
+    });
+    it('repeat C keeps recording until the runner\'s own window closes (45 s after it started), never past it', async () => {
+        const recordingAt = 1_000_000, closesAt = recordingAt + 45_000;
+        const slept: number[] = [];
+        let t = recordingAt + 200;
+        const o = j1dPracticeAgainOptions(async () => undefined, async (ms) => { slept.push(ms); t += ms; }, () => t);
+        await o.duringRepeatHold({ closesAt });
+        expect(slept).toEqual([closesAt - (recordingAt + 200)]);
+        expect(t - recordingAt).toBeGreaterThanOrEqual(ELIGIBLE_MS);
+        // Called at or after the window's close it waits for nothing.
+        const late: number[] = [];
+        await j1dPracticeAgainOptions(async () => undefined, async (ms) => { late.push(ms); }, () => closesAt + 1).duringRepeatHold({ closesAt });
+        expect(late).toEqual([]);
+    });
+    it('the consent readback is the caller\'s own, awaited before each capture', async () => {
+        let confirmed = 0;
+        await j1dPracticeAgainOptions(async () => { confirmed += 1; }, async () => undefined).beforeCapture();
+        expect(confirmed).toBe(1);
     });
 });

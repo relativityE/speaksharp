@@ -27,8 +27,8 @@ import type { Page, TestInfo } from '@playwright/test';
 import { expect } from './rwtProductionTest';
 import { cleanupRunOwnedAccount } from './runOwnedCleanup';
 import {
-    AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, loadRwtFixture, practiceAgainEvidence, shortStopEvidence, suppressPageSnapshot,
-    telemetryClassRows,
+    AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, loadRwtFixture, practiceAgainEvidence, shortStopEvidence,
+    suppressPageSnapshot, telemetryClassRows,
 } from './rwtJourney';
 import { type RunOwner, prepareRunOwnedAccount } from './rwtDisposableAccount';
 import {
@@ -309,6 +309,24 @@ export async function runJ1cOwnAccount(page: Page, testInfo: TestInfo): Promise<
     }
 }
 
+/**
+ * J1.d's Practice-again options: the takes it makes must be comparison-eligible, as J1's were when J1.d read them there, not
+ * merely long enough to save. Progress eligibility is >= 30 s and >= 75 words (buildProgressEvaluation.ts), and the shared
+ * runner's defaults (a 7 s save take B, and a repeat C stopped just past the 5 s save minimum) sit below it by construction, so
+ * `repeat-page-shows-saved-target-no-clarity` would HOLD `no_stored_comparison` on a correct product. So B records a full loop
+ * of the device's audio, and C keeps recording until the runner's own repeat window closes (45 s), as J1's repeat did.
+ * Sizing (scripted words, before any recognition loss): open_mic_tts.wav loops every 60.65 s (45.6 s speech + 15.1 s silence,
+ * 129 words; rwtJourney.ts OPEN_MIC_COMPARABLE_SAVE_TAKE_MS). A 60 s window misses at most 15.1 s of speech at any loop phase,
+ * so B holds >= 44.9 s of it (about 127 words); J1's 42 s holds only >= 26.9 s (about 76), too close to the 75-word gate.
+ */
+export const J1D_SAVE_TAKE_MS = 60_000;
+export function j1dPracticeAgainOptions(confirm: () => Promise<void>, sleep: (ms: number) => Promise<void>, now: () => number = Date.now) {
+    return {
+        beforeCapture: confirm, holdRepeatPastSaveMinimum: true, saveTakeMs: J1D_SAVE_TAKE_MS,
+        duringRepeatHold: async ({ closesAt }: { closesAt: number }) => { const left = closesAt - now(); if (left > 0) await sleep(left); },
+    };
+}
+
 /** J1.d on its own run-owned account and its own three saved takes, then the unchanged J1.d leg on them. */
 export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<void> {
     const j = newJourney(J1D_OWN_SUITE, page);
@@ -328,9 +346,9 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
         if (takeA) {
             j.takes.push(takeA);
             try {
-                // The same shared runner J1.b uses: Analytics → Practice again (save take B, past the 5 s minimum) → the review's repeat C.
+                // The same shared runner J1.b uses: Analytics → Practice again (save take B) → the review's repeat C, both comparison-eligible.
                 again = await practiceAgainEvidence(page, `${J1D_OWN_SUITE}-again`, takeA, 'open_mic', [], undefined,
-                    { beforeCapture: () => gate.confirm(), holdRepeatPastSaveMinimum: true });
+                    j1dPracticeAgainOptions(() => gate.confirm(), (ms) => page.waitForTimeout(ms)));
             } catch (error) {
                 if (isConsentStop(error)) throw error;
                 again = null;
