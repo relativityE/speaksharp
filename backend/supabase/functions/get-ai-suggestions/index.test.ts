@@ -754,11 +754,39 @@ Deno.test('#1899 an answer that finishes after the trial ended is neither stored
     entitlementChecks: 2, providerAttempts: 1, quotaWrites: 1, persistCalls: 0, reviewWrites: null,
   });
 
-  // An unverifiable recheck fails closed the same way, as 503.
+  // A recheck that cannot be verified twice fails closed, as 503; the provider is never called again.
   resetProvider();
-  const unverified = mockSupabase({ entitlementReads: [{ data: entitled }, { data: null, error: { message: 'unavailable' } }] });
+  const down = { data: null, error: { message: 'unavailable' } };
+  const unverified = mockSupabase({ entitlementReads: [{ data: entitled }, down, down] });
   const unknown = await handler(request(), unverified.create);
-  assertEquals([unknown.status, unverified.state.authorityRpcCount, unverified.state.updated], [503, 0, null]);
+  const unknownBody = await unknown.json();
+  assertEquals([unknown.status, unverified.state.entitlementChecks, fetchCount, unverified.state.authorityRpcCount, unverified.state.updated],
+    [503, 3, 1, 0, null]);
+  // Not a reason the app treats as "nothing was sent": this answer was paid for, so no resend is offered for it.
+  assertEquals([unknownBody.code, unknownBody.diagnostics.provider_attempts], ['persist_failed', 1]);
+});
+
+Deno.test('second review 12-24: one failed read of the pre-save access check does not lose the paid answer', async () => {
+  const entitled = { can_start: true, is_pro: true };
+  const down = { data: null, error: { message: 'connection reset' } };
+  resetProvider();
+  const blip = mockSupabase({ entitlementReads: [{ data: entitled }, down, { data: entitled }] });
+  const served = await handler(request(), blip.create);
+  assertEquals([served.status, blip.state.entitlementChecks, fetchCount, blip.state.quotaCount, blip.state.authorityRpcCount],
+    [200, 3, 1, 1, 1]);
+
+  // The gate is not loosened: the repeat's answer decides, and access that ended still refuses.
+  resetProvider();
+  const ended = mockSupabase({ entitlementReads: [{ data: entitled }, down, { data: { can_start: false, is_pro: false, error: 'trial_expired' } }] });
+  const refused = await handler(request(), ended.create);
+  assertEquals([refused.status, ended.state.entitlementChecks, fetchCount, ended.state.authorityRpcCount, ended.state.updated],
+    [403, 3, 1, 0, null]);
+
+  // CONTROL: a definite "no access" is final at once; it is never asked again.
+  resetProvider();
+  const definite = mockSupabase({ entitlementReads: [{ data: entitled }, { data: { can_start: false, is_pro: false } }, { data: entitled }] });
+  const denied = await handler(request(), definite.create);
+  assertEquals([denied.status, definite.state.entitlementChecks, definite.state.authorityRpcCount], [403, 2, 0]);
 });
 
 Deno.test('get-ai-suggestions saved-session contract', async (t) => {
@@ -4582,14 +4610,32 @@ Deno.test('Sam on #2059 (second review): a stalled consent read, entitlement re-
       [503, 'consent_unavailable', undefined, 0, null]);
     assertEquals([r.mock.state.localRetirementArgs, r.mock.state.settlementArgs], [r.mock.state.admissionArgs, null]);
   });
-  await t.step('an entitlement re-check that stalls before the save: refused, nothing saved; Claude\'s spend is still settled', async () => {
-    const r = await hardMove({ ...full, entitlement: [0, STALL_MS] });
+  await t.step('an entitlement re-check that stalls twice before the save: refused, nothing saved; Claude\'s spend is still settled', async () => {
+    const r = await hardMove({ ...full, entitlement: [0, STALL_MS, STALL_MS] });
     by45(r);
-    // The re-check was made (admission, then before the save) and refused: the save was never sent. On the wire a refused
+    // The re-check was made (admission, then twice before the save) and refused: the save was never sent. On the wire a refused
     // re-check in the save phase is today's closed `persist_failed` 503 (the display string is catalog-owned).
     assertEquals([r.status, r.body.code, r.body.suggestions, r.mock.state.entitlementChecks, r.mock.state.authorityRpcCount, r.mock.state.updated],
-      [503, 'persist_failed', undefined, 2, 0, null]);
+      [503, 'persist_failed', undefined, 3, 0, null]);
     assertEquals(r.rpc('settle_coaching_fallback_spend_v1')[0].p_cause, 'answered');
+  });
+  await t.step('second review: when the repeat no longer fits what must follow, the stalled re-check is not read again', async () => {
+    // Gemini hangs, Claude fails late and the other Gemini answers just before the after-answer window starts.
+    const late = (entitlement: number[]) => fallbackRun({ gemini: [{ hang: true }, { status: 200, ms: 12_900 }],
+      claude: [{ status: 503, ms: 14_999 }], state: ranked,
+      slow: { consent: [0, ...Array(4).fill(FULL_DB_BOUNDS.consent)], entitlement } });
+    const r = await late([0, STALL_MS]);
+    by45(r);
+    assertEquals([r.status, r.body.code, r.mock.state.entitlementChecks, r.mock.state.authorityRpcCount], [503, 'persist_failed', 2, 0]);
+    // CONTROL: the same late answer is saved when its one re-check answers.
+    const ok = await late([0, 0]);
+    by45(ok);
+    assertEquals([ok.status, ok.mock.state.entitlementChecks, ok.mock.state.authorityRpcCount], [200, 2, 1]);
+  });
+  await t.step('second review: with time to spare, a stalled re-check is read once more and the answer is saved, inside 45 s', async () => {
+    const r = await fallbackRun({ gemini: [{ status: 200, ms: 2_000 }], state: ranked, slow: { entitlement: [0, STALL_MS] } });
+    by45(r);
+    assertEquals([r.status, r.mock.state.entitlementChecks, r.mock.state.authorityRpcCount, r.anthropicBodies.length], [200, 3, 1, 0]);
   });
   await t.step('an authorized run\'s evidence write that stalls never changes the answer, and never holds it past 45 s', async () => {
     const r = await hardMove({ ...full, evidence: STALL_MS }, EVIDENCE_RUN);

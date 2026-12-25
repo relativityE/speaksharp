@@ -1909,10 +1909,19 @@ export async function handler(
     // before persistence with the same server-authoritative seam as admission, so an answer that finishes after the account
     // lost access is neither stored nor returned. This narrows the window to the recheck-to-commit interval; the
     // in-transaction check that closes it is #1900.
-    const entitlementDeadline = autoDeadline(AUTO_ENTITLEMENT_READ_MS);
-    const entitlementRecheck = supabaseClient.rpc('check_usage_limit');
-    const { data: persistEntitlement, error: persistEntitlementError } = await (entitlementDeadline
-      ? entitlementRecheck.abortSignal(entitlementDeadline) : entitlementRecheck);
+    const readEntitlement = async () => {
+      const entitlementDeadline = autoDeadline(AUTO_ENTITLEMENT_READ_MS);
+      const entitlementRecheck = supabaseClient.rpc('check_usage_limit');
+      return await (entitlementDeadline ? entitlementRecheck.abortSignal(entitlementDeadline) : entitlementRecheck);
+    };
+    let { data: persistEntitlement, error: persistEntitlementError } = await readEntitlement();
+    // The answer is already paid for, so one failed READ is repeated once before it is thrown away. Only the read repeats:
+    // no provider call, and the gate is the same (a definite "no access" is final at once; two failures refuse). In Auto it
+    // repeats only while this read and everything after it still fit the 45 s.
+    if (persistEntitlementError && (!auto || budgetLeft() >= AUTO_AFTER_ANSWER_MS - AUTO_CONSENT_READ_MS)) {
+      console.error('Entitlement recheck before save failed once; reading it again.');
+      ({ data: persistEntitlement, error: persistEntitlementError } = await readEntitlement());
+    }
     if (persistEntitlementError) {
       console.error('Entitlement recheck before save failed:', persistEntitlementError);
       return finish({ error: 'Unable to verify analysis access' }, 503);
