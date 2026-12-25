@@ -1061,6 +1061,15 @@ describe('G10: J1.d is its own dispatch, with its own receipt and cleanup', () =
         const s = run.scoreDispatch(own, artifact(own, { 'returning-signout-j1d': null }), SHA);
         expect(s.stop).toContain('no receipt');
     });
+    // Lands with E-0001: J1's own spec no longer writes the J1D receipt (J1 would read it as an unexpected write and stop).
+    it('the J1 spec writes no J1.d receipt and runs no J1.d step; J1.d\'s own spec does', () => {
+        const j1 = fs.readFileSync(path.join(REPO, byId('J1').spec), 'utf8');
+        expect(/\bJ1D_SUITE\b|new RwtReceipt\(J1D|runJ1dLeg\(|test\.step\('J1\.d /.test(j1)).toBe(false);
+        const ownSpec = fs.readFileSync(path.join(REPO, own.spec), 'utf8');
+        const helper = fs.readFileSync(path.join(REPO, 'tests/live/helpers/rwtJ1OwnAccount.ts'), 'utf8');
+        expect(ownSpec).toContain('runJ1dOwnAccount');
+        expect(helper).toContain('runJ1dLeg(');
+    });
     it('a complete J1.d receipt passes on its own rows and cleanup', () => {
         const s = run.scoreDispatch(own, artifact(own), SHA);
         expect(s.stop).toBe(null);

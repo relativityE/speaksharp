@@ -426,12 +426,14 @@ describe('J1.c telemetry window and persisted-id read (nightly audit Dec 23, #8)
 describe('J1.c wiring (the Open Mic journey and the shared runner)', () => {
     const spec = readFileSync(resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
     const runner = readFileSync(resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
-    it('runs as its own step after J1.a\'s last check and before J1.d, with its own HOLD on any failure', () => {
+    it('runs as its own step after J1.a\'s last check and before F9, with its own HOLD on any failure', () => {
         const numeric = spec.indexOf("await test.step('saved and displayed comparison numbers match'");
         const j1c = spec.indexOf("await test.step('J1.c — a short Stop saves nothing'");
-        const j1d = spec.indexOf("await test.step('J1.d — sign out, deep link, sign back in, history preserved'");
-        expect([numeric > -1, j1c > numeric, j1d > j1c]).toEqual([true, true, true]);
-        const step = spec.slice(j1c, j1d);
+        // G10 (Dec 25): J1.d no longer runs in J1 (it has its own account, rwt-j1-own-account.live.spec.ts); F9 follows J1.c.
+        const f9 = spec.indexOf("await test.step('J1.a — Products → Focus Points after a cold Open Mic start'");
+        expect([numeric > -1, j1c > numeric, f9 > j1c]).toEqual([true, true, true]);
+        expect(spec).not.toContain("await test.step('J1.d —");
+        const step = spec.slice(j1c, f9);
         expect(step).toContain("const obs = await shortStopEvidence(page, `${SUITE}-short-stop`, sessionRowsReader(admin as never, capturedUid),\n                        () => captureGate().confirm(), tap);");
         // #1835: a changed privacy choice is the run's stop, rethrown after J1.c records its own HOLD.
         const caught = step.slice(step.indexOf('} catch (error) {'));
