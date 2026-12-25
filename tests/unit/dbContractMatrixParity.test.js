@@ -102,7 +102,8 @@ describe('all seventeen disposable database suites in one workflow', () => {
                 }
                 if (id === 'account_closure') {
                     job.steps = job.steps.filter(step => step.name !== FRESH_STACK_29 && !FRESH_STACK_29_PROOF.includes(step.name));
-                    if (jobId === 'run-owned-auth') { expect(job['timeout-minutes']).toBe(35); job['timeout-minutes'] = source['timeout-minutes']; }
+                    // The run-owned-auth job's 35-minute bound is asserted in the fresh-stack #29 test below; compared here as it was.
+                    if (jobId === 'run-owned-auth') job['timeout-minutes'] = source['timeout-minutes'];
                 }
                 expect(job).toEqual(source.name === undefined ? { name: jobId, ...source } : source);
                 expect(needs).toBe('scope');
@@ -168,9 +169,9 @@ describe('all seventeen disposable database suites in one workflow', () => {
         expect(stop.if).toBe("${{ always() && steps.goal29_stack.outcome != 'skipped' }}");
         const CLEAR = 'unset LOCAL_SUPABASE_URL LOCAL_SUPABASE_SERVICE_ROLE_KEY';
         for (const step of [start, stop]) {
-            // Review, 25 Dec: the stopped Auth stack's URL and key are cleared for both steps, in their env and in the shell.
-            expect(step.env).toEqual({ LOCAL_STACK_PROJECT: 'billing-local-stack-${{ github.run_id }}-${{ github.run_attempt }}',
-                LOCAL_SUPABASE_URL: '', LOCAL_SUPABASE_SERVICE_ROLE_KEY: '' });
+            // Review, 25 Dec: the stopped Auth stack's URL and key are cleared for both steps by the shell's first command.
+            // CI run 51712571341: not in the step env too, because this workflow must name no Supabase URL key at all.
+            expect(step.env).toEqual({ LOCAL_STACK_PROJECT: 'billing-local-stack-${{ github.run_id }}-${{ github.run_attempt }}' });
             expect(step.run.split('\n').slice(0, 2)).toEqual(['set -euo pipefail', CLEAR]);
             expect(JSON.stringify({ ...step, env: undefined, run: step.run.replace(CLEAR, '') })).not.toMatch(/secrets\.|SERVICE_ROLE|STRIPE|production|--linked|db push/);
         }

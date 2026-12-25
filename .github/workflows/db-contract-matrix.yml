@@ -1161,14 +1161,16 @@ jobs:
         timeout-minutes: 10
         env:
           LOCAL_STACK_PROJECT: billing-local-stack-${{ github.run_id }}-${{ github.run_attempt }}
-          # The stopped Auth stack's URL and key (written to GITHUB_ENV above) mean nothing here: cleared, and unset below.
-          LOCAL_SUPABASE_URL: ''
-          LOCAL_SUPABASE_SERVICE_ROLE_KEY: ''
+          # The stopped Auth stack's URL and key (written to GITHUB_ENV above) mean nothing here: the script's first command
+          # unsets both, so nothing it runs sees them. (This workflow names no Supabase URL key: security-definer-acl-contract.)
         run: |
           set -euo pipefail
           unset LOCAL_SUPABASE_URL LOCAL_SUPABASE_SERVICE_ROLE_KEY
           workdir="$RUNNER_TEMP/goal29-stack"
           rm -rf "$workdir" && mkdir -p "$workdir" && cp -R backend/supabase "$workdir/supabase"
+          # As the billing journey's stack: backend/supabase/seed.sql is a stale local-dev fixture ending in a psql-only \echo,
+          # which stops `supabase start` while seeding. This throwaway copy skips seeding; the repository file is untouched.
+          printf '\n[db.seed]\nenabled = false\n' >> "$workdir/supabase/config.toml"
           sed -i "s/^project_id = .*/project_id = \"$LOCAL_STACK_PROJECT\"/" "$workdir/supabase/config.toml"
           SUPABASE_WORKDIR="$workdir" bash scripts/ci/local-stack-start.sh -x studio,imgproxy,vector,logflare
           node tests/billing/user-journey/localStackResources.mjs capture "$LOCAL_STACK_PROJECT" > "$RUNNER_TEMP/goal29-identity.json"
@@ -1191,9 +1193,8 @@ jobs:
         timeout-minutes: 3
         env:
           LOCAL_STACK_PROJECT: billing-local-stack-${{ github.run_id }}-${{ github.run_attempt }}
-          # The stopped Auth stack's URL and key (written to GITHUB_ENV above) mean nothing here: cleared, and unset below.
-          LOCAL_SUPABASE_URL: ''
-          LOCAL_SUPABASE_SERVICE_ROLE_KEY: ''
+          # The stopped Auth stack's URL and key (written to GITHUB_ENV above) mean nothing here: the script's first command
+          # unsets both, so nothing it runs sees them. (This workflow names no Supabase URL key: security-definer-acl-contract.)
         run: |
           set -euo pipefail
           unset LOCAL_SUPABASE_URL LOCAL_SUPABASE_SERVICE_ROLE_KEY

@@ -72,10 +72,12 @@ test('#29 on a fresh disposable stack: refused unnormalized, applied unchanged o
     writeFileSync(join(root, 'bootstrap.sql'), `${BOOTSTRAP}\n${LEDGER}\n${STACK_DEFAULTS}\n`);
     ok('base', ['-f', join(root, 'bootstrap.sql')]);
     for (const f of before) { const r = apply('base', `${DIR}/${f}`); assert.equal(r.status, 0, `${f}: ${r.stderr}`); }
-    // The state a fresh stack reaches just before #29: user_goals carries the stack's API defaults.
+    // The state a fresh stack reaches just before #29: user_goals carries the stack's API defaults. A table's full rights are
+    // this server's own: PostgreSQL 17 added MAINTAIN ('m'), so they read arwdDxtm there and arwdDxt before (CI run 51712571341).
+    const all = Number(ok('base', ['-c', 'SHOW server_version_num'])) >= 170000 ? 'arwdDxtm' : 'arwdDxt';
     const fresh = ok('base', ['-c', "SELECT relacl::text FROM pg_class WHERE oid='public.user_goals'::regclass"]);
-    assert.match(fresh, /(^|[{,])anon=arwdDxt\/postgres([,}]|$)/);
-    assert.match(fresh, /(^|[{,])authenticated=arwdDxt\/postgres([,}]|$)/);
+    assert.match(fresh, new RegExp(`(^|[{,])anon=${all}/postgres([,}]|$)`));
+    assert.match(fresh, new RegExp(`(^|[{,])authenticated=${all}/postgres([,}]|$)`));
 
     await t.test('unnormalized fresh stack: the unchanged preflight and #29 both refuse with the guard\'s own code', () => {
       const db = clone('unnormalized');
@@ -92,7 +94,7 @@ test('#29 on a fresh disposable stack: refused unnormalized, applied unchanged o
       const aclAfter = ok(db, ['-c', ACLS]).split('\n');
       const changed = [...new Set([...aclBefore.filter(l => !aclAfter.includes(l)), ...aclAfter.filter(l => !aclBefore.includes(l))])];
       assert.deepEqual(changed.map(l => l.split(':').slice(0, 2).join(':')), ['rel:user_goals', 'rel:user_goals']);
-      assert.equal(aclAfter.find(l => l.startsWith('rel:user_goals:')), 'rel:user_goals:{postgres=arwdDxt/postgres,service_role=arwdDxt/postgres}');
+      assert.equal(aclAfter.find(l => l.startsWith('rel:user_goals:')), `rel:user_goals:{postgres=${all}/postgres,service_role=${all}/postgres}`);
       assert.equal(ok(db, ['-f', resolve(PREFLIGHT)]).split('\n').at(-1), PREFLIGHT_PASS);
       assert.equal(refusal(apply(db, `${DIR}/${GOAL_29}`)), 'applied');
       for (const f of after) assert.equal(refusal(apply(db, `${DIR}/${f}`)), 'applied', f);
