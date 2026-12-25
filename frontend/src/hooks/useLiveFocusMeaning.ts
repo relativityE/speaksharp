@@ -12,7 +12,7 @@ import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import type { MeaningMatcher } from '@/services/objective/meaning/MeaningMatcher';
 import { judgedClauses, type NliScores } from '@/services/objective/meaning/meaningCoverage';
 import type { CoverageStatus } from '@/services/rehearsal/outcomeScorecard';
-import { recordFocusMark, recordFocusTake, resetFocusMarks, type FocusTakeEnd } from '@/services/telemetry/focusMarkTiming';
+import { measureFocusTake, recordFocusMark, resetFocusMarks, type FocusTakeEnd } from '@/services/telemetry/focusMarkTiming';
 import { segmentTranscript, type FocusCoverageRow } from '@/utils/focusCoverage';
 
 /** Rest between passes, so checking never competes with speech recognition for the whole take. */
@@ -79,12 +79,14 @@ export function useLiveFocusMeaning(input: {
         const mine = take.current = newTake();
         resetFocusMarks();
         toDraw.current = [];
-        const end = (how: FocusTakeEnd) => recordFocusTake({ ended: how, points: mine.points,
+        const end = (how: FocusTakeEnd) => measureFocusTake({ ended: how, points: mine.points,
             green: [...mine.best.values()].filter((row) => row.status === 'covered').length, checks: mine.checks });
         return () => {
-            if (!latest.current.recording) { end('stopped'); return; }
+            if (!latest.current.recording) { end('stopped')(); return; }
             // The page went away, or these checks stopped, while still recording. React's development double mount starts again at once: no event.
-            queueMicrotask(() => { if (take.current === mine) end('abandoned'); });
+            // Measured here, sent after: the checks' own cleanup, which runs next, clears the time an unfinished check started.
+            const send = end('abandoned');
+            queueMicrotask(() => { if (take.current === mine) send(); });
         };
     }, [active]);
 

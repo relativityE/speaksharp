@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyticsBuffer } from '../../AnalyticsBuffer';
 import { projectEventProps } from '../../telemetryAllowlist';
 import { emitFocusPointsDecided, emitMeaningSetup } from '../focusMeaningTelemetry';
-import { recordFocusMark, recordFocusTake } from '../focusMarkTiming';
+import { measureFocusTake, recordFocusMark } from '../focusMarkTiming';
 import { emptyFocusDetectionStats } from '@/services/transcription/utils/focusDetectionPass';
 import { MeaningMatcher } from '@/services/objective/meaning/MeaningMatcher';
 import { meaningConsentTerms, recordMeaningConsent } from '@/services/objective/meaning/meaningModelConsent';
@@ -91,7 +91,7 @@ describe('focus_mark_timing and focus_take_timing (PO 2026-12-25)', () => {
     it('a stalled take with no green point still sends its take event, with what was still running when it ended', () => {
         vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 });
         window.__PRIVATE_FOCUS_DETECT__!.mainRunningSinceMs = 1_000_000 - 12_000;
-        recordFocusTake({ ended: 'abandoned', points: 4, green: 0, checks: { done: 2, maxMs: 700, startedAtMs: 1_000_000 - 9_000 } });
+        measureFocusTake({ ended: 'abandoned', points: 4, green: 0, checks: { done: 2, maxMs: 700, startedAtMs: 1_000_000 - 9_000 } })();
         expect(sent('focus_take_timing')).toEqual([{ ended: 'abandoned', points_total: 4, points_green: 0, meaning_checks: 2, meaning_check_max_ms: 700,
             meaning_check_unfinished_ms: 9000, ...SPEECH, speech_pass_unfinished_ms: 12_000 }]);
     });

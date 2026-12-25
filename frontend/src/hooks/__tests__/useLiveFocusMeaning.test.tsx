@@ -216,7 +216,22 @@ describe('useLiveFocusMeaning', () => {
         await waitFor(() => expect(statuses(gone.result)).toEqual(['covered', 'missing']));
         gone.unmount();
         await settle();
-        expect(takes().slice(1)).toEqual([expect.objectContaining({ ended: 'abandoned', points_total: 2, points_green: 1 })]);
+        expect(takes().slice(1)).toEqual([expect.objectContaining({ ended: 'abandoned', points_total: 2, points_green: 1, meaning_check_unfinished_ms: 0 })]);
+        // Left while a check and a speech pass were still running: the event says for how long.
+        await matcher();
+        control.answering = false;
+        const hung = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(questions()).toBe(1));
+        await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+        const speech = window.__PRIVATE_FOCUS_DETECT__;
+        window.__PRIVATE_FOCUS_DETECT__ = { mainRunningSinceMs: Date.now() - 5_000 } as typeof speech;
+        hung.unmount();
+        window.__PRIVATE_FOCUS_DETECT__ = speech; // the engine is torn down with the page
+        await settle();
+        expect(takes()).toHaveLength(3);
+        expect(takes()[2]).toMatchObject({ ended: 'abandoned', meaning_checks: 0 });
+        expect(takes()[2].meaning_check_unfinished_ms).toBeGreaterThan(20);
+        expect(takes()[2].speech_pass_unfinished_ms).toBeGreaterThanOrEqual(5_000);
         emit.mockRestore();
     });
 

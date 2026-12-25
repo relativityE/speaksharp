@@ -47,8 +47,9 @@ export function recordFocusMark(mark: FocusMark): void {
 /** `stopped`: the recording ended. `abandoned`: the page went away, or its live checks stopped, while still recording. */
 export type FocusTakeEnd = 'stopped' | 'abandoned';
 
-export function recordFocusTake(take: { ended: FocusTakeEnd; points: number; green: number; checks: { done: number; maxMs: number; startedAtMs: number | null } }): void {
-    safeEmit('focus_take_timing', {
+/** Reads every number now and returns the send, so a send that has to wait still reports the take as it was at its end. */
+export function measureFocusTake(take: { ended: FocusTakeEnd; points: number; green: number; checks: { done: number; maxMs: number; startedAtMs: number | null } }): () => void {
+    const numbers = {
         ended: take.ended,
         points_total: Math.min(100, count(take.points)),
         points_green: Math.min(100, count(take.green)),
@@ -57,5 +58,6 @@ export function recordFocusTake(take: { ended: FocusTakeEnd; points: number; gre
         meaning_check_unfinished_ms: running(take.checks.startedAtMs),
         ...speechNumbers(),
         speech_pass_unfinished_ms: running(window.__PRIVATE_FOCUS_DETECT__?.mainRunningSinceMs),
-    }, 'HIGH');
+    };
+    return () => { safeEmit('focus_take_timing', numbers, 'HIGH'); };
 }
