@@ -334,6 +334,8 @@ export function cleanupFailureStep(error: unknown): string {
         || table(/^cleanup ([a-z_]+) delete failed/, 'save_journal_delete')
         || table(/^cleanup ([a-z_]+) sweep failed/, 'save_journal_sweep')
         || (/^cleanup take settlement (read|close) failed/.test(m) && 'settle_takes')
+        || (/^cleanup trial_entitlements unowned delete failed/.test(m) && 'entitlement_unowned_delete')
+        || (/^cleanup_entitlement_rebound/.test(m) && 'entitlement_rebound')
         || (/^cleanup deleteUser blocked by an unsettled take/.test(m) && 'delete_user_unsettled_take')
         || (/^cleanup deleteUser failed/.test(m) && 'delete_user')
         || ((/^post-delete verify/.test(m) || /auth user must be gone/.test(m)) && 'post_delete_verify')
@@ -770,6 +772,50 @@ export async function readSaveJournalInventory(admin: Pick<AdminClient, 'rpc'>, 
     return inventory ? { status: 'ok', inventory } : { status: 'incomplete' };
 }
 
+/** The HOLD the single-target recovery reports when it will not start: the same one its eligibility checks raise. */
+const RECOVERY_HOLD = 'cleanup_recovery_eligibility_unproven (HOLD)';
+
+/**
+ * READ only. The single-target recovery starts only when the account has no writer and its trial entitlement is its own:
+ * no lease row, every take settled (completed, or failed under a lease or a fence), and exactly one entitlement at the exact
+ * address, owned by this id. A failed or malformed read is a refusal too. Nothing is written here or before it.
+ * This is not the authority at the deletion: `account_save_delete_guard` rechecks open saves inside the delete itself.
+ *
+ * @returns that entitlement's `updated_at`, exactly as read. Every re-bind of the row to another account stamps it anew
+ * (ensure_trial_profile_for_new_user), and the Auth deletion's `SET NULL` does not, so it names this row as it was read.
+ */
+async function refuseRecoveryBeforeWrite(admin: AdminClient, uid: string, createdEmail: string): Promise<string> {
+    try {
+        const { rows, leases } = await readTakes(admin, uid);
+        const takes = classifyTakes(rows);
+        if (leases.length !== 0 || takes.closable.length !== 0 || takes.unsettleable !== 0) throw new Error('writer');
+        const { data, error } = await admin.from('trial_entitlements').select('email,user_id,updated_at').eq('email', createdEmail.toLowerCase());
+        if (error || !Array.isArray(data) || data.length !== 1) throw new Error('entitlement');
+        const row = data[0] as { email?: unknown; user_id?: unknown; updated_at?: unknown } | null;
+        if (!row || row.email !== createdEmail.toLowerCase() || row.user_id !== uid) throw new Error('entitlement');
+        if (typeof row.updated_at !== 'string' || !Number.isFinite(Date.parse(row.updated_at))) throw new Error('entitlement');
+        return row.updated_at;
+    } catch {
+        throw new Error(RECOVERY_HOLD);
+    }
+}
+
+/**
+ * Delete the trial entitlement at exactly this address only while it is still the row that was read (`updated_at` unchanged)
+ * and has NO owner, and say how many rows went (0 or 1). Called only after the Auth deletion is proven.
+ * `user_id IS NULL` protects an account that signed up again with the address (the row is re-bound to it, keeping its dates);
+ * the stamp protects a row that was re-bound and orphaned again in between, which is no longer this account's to remove.
+ */
+export async function deleteUnownedTrialEntitlement(admin: Pick<AdminClient, 'from'>, createdEmail: string, updatedAt: string): Promise<number> {
+    // The shared client type models only `delete().eq()`; this one chain narrows further and returns the rows it removed.
+    type Narrowed = { eq: (column: string, value: unknown) => Narrowed; is: (column: string, value: null) => Narrowed;
+        select: (columns: string) => PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }> };
+    const table = admin.from('trial_entitlements') as unknown as { delete: () => Narrowed };
+    const { data, error } = await table.delete().eq('email', createdEmail.toLowerCase()).eq('updated_at', updatedAt).is('user_id', null).select('email');
+    if (error || !Array.isArray(data) || data.length > 1) throw new Error(`cleanup trial_entitlements unowned delete failed (fail closed): ${error?.code ?? 'unknown'}`);
+    return data.length;
+}
+
 /**
  * RESTART after Auth deletion (Sam, #1906 review). An earlier cleanup of this account claimed it, deleted it in Auth, then stopped
  * (crash, restart, or a failed step) before its save journal was cleared, so its secret is gone and the account can no longer be
@@ -807,7 +853,14 @@ export async function cleanupRunOwnedAccount(params: {
     /** Email prefix this proof owns, e.g. 'retention-proof-'. Anything else is refused. */
     runOwnedPrefix: string;
     /** Only the separately SHA-acknowledged recovery path supplies the original, validated binding. */
-    recovery?: { originalBinding: RunBinding; dispatchSha: string; deleteAck: string; minAgeMs: number };
+    recovery?: { originalBinding: RunBinding; dispatchSha: string; deleteAck: string; minAgeMs: number;
+        /**
+         * Single-target nightly leg recovery only (rwtNightlyLegRecovery). Refuse before anything is written when the account
+         * has a writer or its trial entitlement is not its own, and delete that entitlement only after the Auth deletion is
+         * proven, and only while it is still the row read before any write, with no owner. A restart after the Auth deletion
+         * has not read that row, so it deletes no entitlement and fails closed on the residue. Every other caller is unchanged.
+         */
+        refuseBeforeWrite?: true };
     /** RWT synthetic journeys only: the harness's proof that every page that could write for this account has closed. */
     stoppedTakes?: StoppedTakeProof;
 }): Promise<string> {
@@ -895,6 +948,11 @@ export async function cleanupRunOwnedAccount(params: {
         }
     }
 
+    // Single-target leg recovery (opt-in): nothing has been written yet, and nothing is unless the account reads idle and its
+    // trial entitlement is its own. The deletion guard below stays the authority at the mutation; this only refuses early.
+    const refuseFirst = params.recovery?.refuseBeforeWrite === true;
+    const ownEntitlement = refuseFirst ? await refuseRecoveryBeforeWrite(admin, capturedUid, createdEmail) : null;
+
     // #1643 save journal: make this run's ownership durable while the account (and its binding) still exists, before anything
     // is written. A refused claim stops here: nothing closed, pre-deleted or deleted. The run presents the binding it proved
     // above: the recovery path's original, this run's own for a bound account, none for an unbound one.
@@ -911,9 +969,12 @@ export async function cleanupRunOwnedAccount(params: {
     }
     if (takes) writeTakeSettlementLine(takes);
 
-    for (const table of PRE_DELETE_TABLES) {
-        const { error: preErr } = await admin.from(table).delete().eq('user_id', capturedUid);
-        if (preErr) throw new Error(`cleanup ${table} pre-delete failed (fail closed): ${preErr.message}`);
+    // The opt-in path writes nothing the deletion guard could strand: its entitlement goes after the proven deletion instead.
+    if (!refuseFirst) {
+        for (const table of PRE_DELETE_TABLES) {
+            const { error: preErr } = await admin.from(table).delete().eq('user_id', capturedUid);
+            if (preErr) throw new Error(`cleanup ${table} pre-delete failed (fail closed): ${preErr.message}`);
+        }
     }
 
     const { error: delErr } = await admin.auth.admin.deleteUser(capturedUid);
@@ -944,6 +1005,10 @@ export async function cleanupRunOwnedAccount(params: {
     const journalScope: JournalDenialScope = { run: !params.recovery && ctRun !== undefined && mine ? canonicalRunKey(mine) : '',
         leg: createdEmail.toLowerCase(), ownerId: capturedUid, claimId: saveJournalClaimId(saveJournalSecret) };
     const journalDeletion: ProvenJournalOwnerDeletion = { ...journalScope, provenAt: proofClock() };
+
+    // The row was this account's before anything was written and the deletion just left it without an owner: exactly one goes.
+    // None means the address was signed up again in between (the row is someone else's, or was): nothing more is deleted.
+    if (ownEntitlement !== null && await deleteUnownedTrialEntitlement(admin, createdEmail, ownEntitlement) !== 1) throw new Error('cleanup_entitlement_rebound (fail closed)');
 
     await proveRelationalResidueZero(admin, capturedUid, createdEmail);
     const journalResidue: JournalOwnerResidueRead = { run: journalScope.run, leg: journalScope.leg, ownerId: capturedUid, count: 0, readAt: proofClock() };

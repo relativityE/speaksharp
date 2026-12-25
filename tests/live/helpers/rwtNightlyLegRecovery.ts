@@ -275,7 +275,7 @@ export async function recoverNightlyLeg(params: {
     if (settlement !== 'settled') return report('HOLD_WRITER_UNSETTLED');
     try {
         await (params.cleanup ?? cleanupRunOwnedAccount)({ admin: params.admin as never, capturedUid: id, createdEmail: email, runOwnedPrefix: legAccountPrefix(target),
-            recovery: { originalBinding: binding, dispatchSha: params.sha, deleteAck: params.ack, minAgeMs } });
+            recovery: { originalBinding: binding, dispatchSha: params.sha, deleteAck: params.ack, minAgeMs, refuseBeforeWrite: true } });
     } catch (error) {
         return report(error instanceof Error && error.message === 'cleanup_recovery_eligibility_unproven (HOLD)' ? 'HOLD_RECOVERY_ELIGIBILITY' : 'FAILED');
     }
