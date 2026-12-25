@@ -457,6 +457,21 @@ describe('TransformersJSEngine worker message contract', () => {
             vi.useRealTimers();
         });
 
+        it('CR-2: the pass is not begun without the time to finish or be given up, and the words are kept', async () => {
+            fakeFillers = { text: hinted };
+            const engine = await ready();
+            const { FILLER_PASS_GIVE_UP_MS, FILLER_PASS_RELEASE_MS } = await import('../TransformersJSEngine');
+            const need = FILLER_PASS_GIVE_UP_MS + FILLER_PASS_RELEASE_MS;
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true, budgetMs: need - 1 }))
+                .toEqual({ isOk: true, data: spoken });
+            expect(asked()).toBe(0);
+            // CONTROL: with the time, it is asked for.
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true, budgetMs: need + 5_000 }))
+                .toMatchObject({ data: hinted, fillerPass: true });
+            expect(asked()).toBe(1);
+            await engine.destroy();
+        });
+
         it('keeps the transcript when the pass never answers', async () => {
             fakeFillers = 'silent';
             const engine = await ready();
@@ -467,6 +482,59 @@ describe('TransformersJSEngine worker message contract', () => {
             expect(await result).toEqual({ isOk: true, data: spoken });
             vi.useRealTimers();
             await engine.destroy();
+        });
+    });
+
+    describe('CR-2: the final decode of a take has its own time, not the 120 s of a live decode', () => {
+        const engineWith = async () => {
+            fakeWorkerMode = 'ready';
+            const { TransformersJSEngine } = await import('../TransformersJSEngine');
+            const engine = new TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });
+            await engine.init();
+            fakeWorkerMode = 'silent';
+            vi.useFakeTimers();
+            return { engine, worker: fakeWorkerInstances[fakeWorkerInstances.length - 1]! };
+        };
+        const answer = (worker: FakeWorker, transcript: string) => {
+            const request = worker.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'transcribe').pop()!;
+            worker.onmessage?.({ data: { id: request.id, type: 'result', transcript, latencyMs: 1, audioLengthSeconds: 1, resultShape: 'text' } } as MessageEvent);
+        };
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('a slow computer that needs 162 s still gets every word', async () => {
+            const { engine, worker } = await engineWith();
+            const result = engine.transcribe(new Float32Array(16_000), { final: true, budgetMs: 220_000 });
+            await vi.advanceTimersByTimeAsync(162_000);
+            answer(worker, 'the whole take');
+            expect(await result).toEqual({ isOk: true, data: 'the whole take' });
+            expect(worker.terminate).not.toHaveBeenCalled();
+        });
+
+        it('out of time, it says so by type and ends its worker', async () => {
+            const { FinalDecodeTimeoutError } = await import('../../modes/types');
+            const { engine, worker } = await engineWith();
+            const result = engine.transcribe(new Float32Array(16_000), { final: true, budgetMs: 220_000 });
+            await vi.advanceTimersByTimeAsync(219_999);
+            expect(worker.terminate).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            const failed = await result;
+            expect(failed.isOk).toBe(false);
+            expect((failed as { error: Error }).error).toBeInstanceOf(FinalDecodeTimeoutError);
+            expect(worker.terminate).toHaveBeenCalledTimes(1);
+            const before = Date.now();
+            await engine.destroy();
+            expect(Date.now() - before, 'leaving never waits for the ended worker').toBe(0);
+        });
+
+        it('NEGATIVE CONTROL: a live decode keeps 120 s, its worker, and an ordinary error', async () => {
+            const { FinalDecodeTimeoutError } = await import('../../modes/types');
+            const { engine, worker } = await engineWith();
+            const result = engine.transcribe(new Float32Array(16_000), { budgetMs: 220_000 });
+            await vi.advanceTimersByTimeAsync(120_000);
+            const failed = await result;
+            expect(failed.isOk).toBe(false);
+            expect((failed as { error: Error }).error).not.toBeInstanceOf(FinalDecodeTimeoutError);
+            expect(worker.terminate).not.toHaveBeenCalled();
         });
     });
 
@@ -618,7 +686,35 @@ describe('Private model setup timeout: a stall fails fast, a slow but moving dow
         expect(init.setupFileBytes).toMatchObject({ 'config.json': 2_202, 'onnx/decoder_model_merged_quantized.onnx': 53_707_027 });
     });
 
-    it('a download that trickles forever is still bounded by the overall cap', async () => {
+    it('a slow download whose bytes keep arriving is not ended by the 10-minute cap', async () => {
+        const { mod, deliver, result } = await start();
+        // The worker reports `downloading: true` only when a file starts, finishes or has MORE bytes than before.
+        for (let t = 0; t <= mod.PRIVATE_SETUP_MAX_MS; t += 20_000) {
+            await vi.advanceTimersByTimeAsync(20_000);
+            deliver({ type: 'setup-activity', downloading: true });
+        }
+        expect(result(), 'past the cap, with bytes still arriving').toBeNull();
+        deliver({ type: 'setup-activity', downloading: false });
+        await vi.advanceTimersByTimeAsync(5_000);
+        deliver({ type: 'ready' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result()?.isOk).toBe(true);
+    });
+
+    it('CONTROL: past the cap, a download whose bytes stop still fails after the stall budget', async () => {
+        const { mod, deliver, result } = await start();
+        for (let t = 0; t <= mod.PRIVATE_SETUP_MAX_MS; t += 20_000) {
+            await vi.advanceTimersByTimeAsync(20_000);
+            deliver({ type: 'setup-activity', downloading: true });
+        }
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS - 1);
+        expect(result()).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(result()?.isOk).toBe(false);
+        expect(result()?.error?.message).toMatch(/timed out: model download stalled/);
+    });
+
+    it('CONTROL: percent messages without new bytes are still bounded by the overall cap', async () => {
         const { mod, deliver, result } = await start();
         let p = 0;
         while (result() === null && p < 99) {

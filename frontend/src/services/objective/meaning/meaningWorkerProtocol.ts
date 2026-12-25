@@ -21,7 +21,8 @@ export type MeaningWorkerResponse =
      * grows; a count that has not grown is no sign of life. Never a new percent.
      */
     | { id: number; type: 'receiving'; bytes: number }
-    | { id: number; type: 'loaded'; loadTimeMs: number }
+    /** `notKept`: the browser had no room to keep every file, so the next visit downloads them again. */
+    | { id: number; type: 'loaded'; loadTimeMs: number; notKept?: true }
     | { id: number; type: 'nli-result'; entail: number; contradict: number }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; code: string };

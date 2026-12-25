@@ -133,6 +133,45 @@ describe('TransformersJSEngine (Unit)', () => {
         expect(typeof mockWasm.wasmPaths).toBe('string');
     });
 
+    describe('CR-2: the final decode without a Worker has the same limit', () => {
+        const engineWith = async (decode: () => Promise<unknown>) => {
+            mockPipeline.mockImplementation(async () => decode);
+            await engine.init();
+            vi.useFakeTimers();
+        };
+
+        it('out of time, it says so by type, and no later take starts on the busy model', async () => {
+            let stuck = false;
+            await engineWith(() => (stuck ? new Promise(() => undefined) : Promise.resolve({ text: 'warm' })));
+            stuck = true;
+            const result = engine.transcribe(new Float32Array(16_000), { final: true, budgetMs: 220_000 });
+            let settled = false;
+            void result.then(() => { settled = true; });
+            await vi.advanceTimersByTimeAsync(219_999);
+            expect(settled).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+            const failed = await result;
+            expect(failed.isOk).toBe(false);
+            expect((failed as { error: Error }).error.name).toBe('FinalDecodeTimeoutError');
+            await expect(engine.start({ onFrame: () => () => undefined } as never)).rejects.toThrow(/recording was not started/);
+        });
+
+        it('an answer in time is the whole text, and a live decode has no such limit', async () => {
+            let answer!: (r: unknown) => void;
+            let hold = false;
+            await engineWith(() => (hold ? new Promise((r) => { answer = r; }) : Promise.resolve({ text: 'warm' })));
+            hold = true;
+            const inTime = engine.transcribe(new Float32Array(16_000), { final: true, budgetMs: 220_000 });
+            await vi.advanceTimersByTimeAsync(162_000);
+            answer({ text: 'the whole take' });
+            expect(await inTime).toEqual({ isOk: true, data: 'the whole take' });
+            const live = engine.transcribe(new Float32Array(16_000), { budgetMs: 220_000 });
+            await vi.advanceTimersByTimeAsync(300_000);
+            answer({ text: 'late live words' });
+            expect(await live).toEqual({ isOk: true, data: 'late live words' });
+        });
+    });
+
     it('should process PCM audio buffer correctly', async () => {
         // Init uses the default mockPipeline which returns 'Mocked transcription result'
         await engine.init();

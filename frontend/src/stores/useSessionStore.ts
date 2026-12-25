@@ -280,6 +280,9 @@ export interface SessionState {
     finalizedWordCount: number | null;
     finalizedFillerData: FillerCounts | null;
     finalizedFillerCount: number | null;
+    /** The finished take's final decode ran out of time, so its text may be missing words. Only the review shown right after that
+     *  recording says so: this is page memory, not saved with the session, so a session reopened later carries no such note. */
+    finalizedTranscriptIncomplete: boolean;
     isBooting: boolean;
 }
 
@@ -344,6 +347,7 @@ interface SessionActions {
     setFinalizedWordCount: (wordCount: number | null) => void;
     setFinalizedFillerData: (data: FillerCounts | null) => void;
     setFinalizedFillerCount: (count: number | null) => void;
+    setFinalizedTranscriptIncomplete: (incomplete: boolean) => void;
     setIsBooting: (isBooting: boolean) => void;
 }
 
@@ -428,6 +432,7 @@ const initialState: SessionState = {
     finalizedWordCount: null,
     finalizedFillerData: null,
     finalizedFillerCount: null,
+    finalizedTranscriptIncomplete: false,
     isBooting: false,
 };
 
@@ -697,6 +702,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             finalizedWordCount: null,
             finalizedFillerData: null,
             finalizedFillerCount: null,
+            finalizedTranscriptIncomplete: false,
             nativeFormatting: initialState.nativeFormatting,
             sttStatus: { type: 'ready', message: 'Ready to record' },
             // The reviewed brief and its coverage: keeping either would show the previous take's results
@@ -725,6 +731,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         set({ finalizedFillerData }),
     setFinalizedFillerCount: (finalizedFillerCount) =>
         set({ finalizedFillerCount }),
+    setFinalizedTranscriptIncomplete: (finalizedTranscriptIncomplete) =>
+        set({ finalizedTranscriptIncomplete }),
 
     addChunk: (chunk) =>
         set((state) => ({

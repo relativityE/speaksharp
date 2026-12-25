@@ -255,6 +255,14 @@ export const TRIAL_RETRY_SAVE_MIGRATION = Object.freeze({
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
+// Second review 12-24: one coaching generation per take. Replaces the coaching admission only, after checking its exact
+// predecessor body, so it depends on that one migration and leaves every other known row in its ledger state.
+export const ONE_COACHING_GENERATION_MIGRATION = Object.freeze({
+    version: '20261224230000', file: '20261224230000_one_coaching_generation_per_take.sql',
+    sha256: 'a1aced43e977b83ca4bc0643b11b65cfc47bc0b2c8de2ea62227bd1253f9f406',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -604,6 +612,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     DELETION_ADMISSION_MIGRATION,
     GOAL_SYNC_MIGRATION,
     TRIAL_RETRY_SAVE_MIGRATION,
+    ONE_COACHING_GENERATION_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -685,10 +694,12 @@ export function resolveExactMigrationConfig(env = process.env) {
         const target = EXACT_MIGRATION_ALLOWLIST[targetIndex];
         const successor = EXACT_MIGRATION_ALLOWLIST.find(entry => entry.appliesAfterInSameDispatch === target);
         if (successor) throw new Error(`migration ${target.version} is retired as a standalone target; select ${successor.version}, which applies both`);
-        if (target === GOAL_SYNC_MIGRATION) {
-            // Exact goal grant depends only on the payment-wall migration that owns the verified goal policies.
+        if (target === GOAL_SYNC_MIGRATION || target === ONE_COACHING_GENERATION_MIGRATION) {
+            // Exact goal grant depends only on the payment-wall migration that owns the verified goal policies; one coaching
+            // generation per take depends only on the admission it replaces.
             // All other explicitly known ledger rows retain their applied/pending state; an unknown pending row still refuses.
-            const requiredAppliedVersions = [APPLIED_WEBHOOK_PREREQUISITE, '20261114170000'];
+            const requiredAppliedVersions = [APPLIED_WEBHOOK_PREREQUISITE,
+                target === GOAL_SYNC_MIGRATION ? '20261114170000' : '20261019202856'];
             return {
                 targetVersion: target.version, targetFile: target.file, targetSha256: target.sha256,
                 classification: target.classification, requiresIncludeAll: false, requiredAppliedVersions,
@@ -781,7 +792,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== CANARY_READINESS_REFRESH_MIGRATION.version
                             && version !== J1E_COMPLETED_TAKE_RECOVERY_MIGRATION.version && version !== REFUSED_SAVE_MIGRATION.version
                             && version !== NEVER_BILLED_DELETION_MIGRATION.version && version !== DELETION_ADMISSION_MIGRATION.version
-                            && version !== GOAL_SYNC_MIGRATION.version && version !== TRIAL_RETRY_SAVE_MIGRATION.version)
+                            && version !== GOAL_SYNC_MIGRATION.version && version !== TRIAL_RETRY_SAVE_MIGRATION.version
+                            && version !== ONE_COACHING_GENERATION_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -804,7 +816,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
                         RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
-                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
+                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -1240,6 +1252,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261223020000', targetFile: '20261223020000_account_closure_admission_requires_live_completion' }),
     Object.freeze({ id: 'postflight_20261224025117', targetFile: '20261224025117_goal_sync_weekly_column_grant_29' }),
     Object.freeze({ id: 'postflight_20261224154000', targetFile: '20261224154000_trial_retry_save_same_admission_2079' }),
+    Object.freeze({ id: 'postflight_20261224230000', targetFile: '20261224230000_one_coaching_generation_per_take' }),
 ]);
 
 /**

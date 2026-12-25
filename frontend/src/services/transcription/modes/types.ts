@@ -7,6 +7,17 @@ import { STTStrategy } from '../STTStrategy';
 import { TranscriptionError } from '../errors';
 import type { ModelAssetCheckpoint } from '../privateModelStartupMilestones';
 
+/**
+ * The final decode of a whole take used up its time, so the take keeps only the text decoded while the person was speaking, which
+ * can have gaps. Its own type, because the user is told so; any other failed decode is not known to have left words out.
+ */
+export class FinalDecodeTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`The final decode did not finish within ${Math.round(ms)}ms`);
+    this.name = 'FinalDecodeTimeoutError';
+  }
+}
+
 /** `fillerPass` (#1818): a complete filler pass produced this text. */
 export type Result<T, E = Error> = { isOk: true; data: T; fillerPass?: true } | { isOk: false; error: E };
 

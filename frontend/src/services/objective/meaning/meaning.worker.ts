@@ -37,9 +37,10 @@ function post(response: MeaningWorkerResponse): void {
 
 /**
  * Every pinned file, verified, as bytes in memory. Cached files are re-verified (a corrupt entry is deleted and,
- * in `download` mode, fetched again); missing files are fetched only in `download` mode.
+ * in `download` mode, fetched again); missing files are fetched only in `download` mode. A file the browser has no room to keep is
+ * still used for this load (`allKept` is then false).
  */
-async function acquire(id: number, mode: MeaningLoadMode, pins: MeaningResponsePin[]): Promise<Map<string, ArrayBuffer>> {
+async function acquire(id: number, mode: MeaningLoadMode, pins: MeaningResponsePin[]): Promise<{ files: Map<string, ArrayBuffer>; allKept: boolean }> {
     if (typeof caches === 'undefined') throw new Error('MEANING_MODEL_CACHE_UNAVAILABLE');
     const cache = await caches.open(MEANING_MODEL_CACHE);
     const total = pins.reduce((sum, p) => sum + p.bytes, 0);
@@ -48,12 +49,13 @@ async function acquire(id: number, mode: MeaningLoadMode, pins: MeaningResponseP
     let lastSaid = Date.now();
     let lastBytes = 0;
     let downloading = false;
+    let allKept = true;
     // A grown total the throttle held back. It is said once, when the throttle allows, unless a post says it sooner. So a burst of
     // bytes is never lost to the throttle, and the page's allowance runs from the last real bytes, or at most 15 s after them.
     let held: ReturnType<typeof setTimeout> | undefined;
     const sayReceiving = () => { clearTimeout(held); held = undefined; lastSaid = Date.now(); post({ id, type: 'receiving', bytes: lastBytes }); };
     const report = (arriving: number, startsDownload = false) => {
-        const pct = filesPercent(done, arriving, total);
+        const pct = Math.min(filesPercent(done, arriving, total), allKept ? 100 : 99); // 100 only when every file is kept
         if (pct > lastPct || startsDownload) {
             lastPct = pct; lastSaid = Date.now(); clearTimeout(held); held = undefined;
             post({ id, type: 'progress', pct, downloading });
@@ -78,12 +80,13 @@ async function acquire(id: number, mode: MeaningLoadMode, pins: MeaningResponseP
             const kept = await readKeptFile(cache, pin);
             if (!kept && mode === 'cache-only') throw new Error(MEANING_NOT_CACHED);
             if (!kept && !downloading) { downloading = true; report(0, true); }
-            const bytes = kept ?? await downloadFile(cache, pin, received);
-            files.set(pin.url, bytes);
+            const file = kept ? { bytes: kept, kept: true } : await downloadFile(cache, pin, received);
+            allKept &&= file.kept;
+            files.set(pin.url, file.bytes);
             done += pin.bytes;
             report(0);
         }
-        return files;
+        return { files, allKept };
     } finally {
         // The load's files are acquired, or it failed: nothing it held back is said after that.
         clearTimeout(held);
@@ -115,7 +118,7 @@ async function load(request: Extract<MeaningWorkerRequest, { type: 'load' }>): P
         return;
     }
     const start = performance.now();
-    const files = await acquire(request.id, request.mode, request.pins);
+    const { files, allKept } = await acquire(request.id, request.mode, request.pins);
 
     const { AutoTokenizer, AutoModelForSequenceClassification, env } = await import('@xenova/transformers');
     env.allowLocalModels = true;
@@ -152,7 +155,7 @@ async function load(request: Extract<MeaningWorkerRequest, { type: 'load' }>): P
         restore();
         files.clear();
     }
-    post({ id: request.id, type: 'loaded', loadTimeMs: Math.round(performance.now() - start) });
+    post({ id: request.id, type: 'loaded', loadTimeMs: Math.round(performance.now() - start), ...(allKept ? {} : { notKept: true }) });
 }
 
 async function infer(id: number, premise: string, hypothesis: string): Promise<void> {

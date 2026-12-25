@@ -42,10 +42,18 @@ export function stopIfAborted(signal?: AbortSignal): void {
     if (signal?.aborted) throw new Error('MEANING_MODEL_LOAD_STALLED');
 }
 
-/** Stream one pinned file, reporting bytes as they arrive, and keep it only once it is verified. */
+/** The browser has no room to keep the files. A take can still use them this visit; the next visit downloads them again. */
+export const MEANING_STORAGE_FULL = 'MEANING_MODEL_STORAGE_FULL';
+
+const outOfSpace = (cause: unknown): boolean => (cause as { name?: unknown } | null)?.name === 'QuotaExceededError';
+
+/**
+ * Stream one pinned file, reporting bytes as they arrive, and keep it only once it is verified. `kept` is false when the browser had
+ * no room for it: the bytes are verified all the same. Any other failure to keep it is a failure.
+ */
 export async function downloadFile(
     cache: Cache, pin: MeaningResponsePin, onBytes: (received: number) => void, signal?: AbortSignal,
-): Promise<ArrayBuffer> {
+): Promise<{ bytes: ArrayBuffer; kept: boolean }> {
     const response = await fetch(pin.url, { credentials: 'same-origin', ...(signal ? { signal } : {}) });
     if (!response.ok || !response.body) throw new Error('MEANING_MODEL_DOWNLOAD_FAILED');
     const reader = response.body.getReader();
@@ -72,8 +80,13 @@ export async function downloadFile(
     } finally {
         signal?.removeEventListener('abort', stopReading);
     }
-    await cache.put(pin.url, new Response(out.buffer.slice(0), {
-        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(pin.bytes) },
-    }));
-    return out.buffer;
+    try {
+        await cache.put(pin.url, new Response(out.buffer.slice(0), {
+            headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(pin.bytes) },
+        }));
+    } catch (cause) {
+        if (!outOfSpace(cause)) throw cause;
+        return { bytes: out.buffer, kept: false };
+    }
+    return { bytes: out.buffer, kept: true };
 }

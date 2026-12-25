@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, within } from '../../../tests/support/test-utils';
+import { fireEvent, render, screen, waitFor, within } from '../../../tests/support/test-utils';
+import { progressFocusKey } from '@/lib/progressFocusPreference';
 import { setCurrentLogin } from '@/services/loginSessionLog';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -29,6 +30,10 @@ vi.mock('@/lib/storage', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/storage')>()),
     getSessionById: (id: string) => sessionDetailRead(id),
 }));
+const improvementRead = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ status: 'unavailable' })));
+vi.mock('@/services/progress/sessionImprovement', async (original) => ({
+    ...await original<typeof import('@/services/progress/sessionImprovement')>(), loadSessionImprovement: improvementRead,
+}));
 vi.mock('@/services/reviewSurfaceTelemetry', () => ({ trackSessionPdfDownloaded: (...args: unknown[]) => pdfDownloaded(...args) }));
 // #1258 G20: the saved review has its own tests; here only its placement and ownership of the next action matter.
 vi.mock('../analytics/SavedPracticeLoopReview', () => ({
@@ -49,7 +54,7 @@ vi.mock('recharts', () => ({
 
 // Define strict Mock Data matching Interfaces
 // PO 2026-12-23 (A7): the saved focus is per account (key + ':' + owner id).
-const FOCUS_KEY_TEST_USER = 'speaksharp_analytics_tool_group_v1:test-user';
+const FOCUS_KEY_TEST_USER = progressFocusKey('test-user');
 /** Clear Delivery is a Custom-only legacy diagnostic: the person has to pick Custom and its card. */
 const pickClearDelivery = () => {
     localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
@@ -183,7 +188,7 @@ describe('AnalyticsDashboard', () => {
             rerender(dashboardElement({ sessionHistory: mockSessionHistory, profile: mockProfile }));
             expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Track Progress');
             // Switching accounts wrote nothing for the second account.
-            expect(localStorage.getItem('speaksharp_analytics_tool_group_v1:second-user')).toBeNull();
+            expect(localStorage.getItem(progressFocusKey('second-user'))).toBeNull();
         });
 
         it('NEGATIVE CONTROL: a legacy unowned saved focus is ignored; an invalid saved value falls back to the default', () => {
@@ -404,6 +409,35 @@ describe('AnalyticsDashboard', () => {
         // Verify session list is rendered
         const sessionItems = screen.getAllByTestId(/session-history-item-/);
         expect(sessionItems.length).toBeGreaterThan(0);
+    });
+
+    it('CR-6: a failed improvement read says it could not load; only a real lack of evidence asks for a measured session', async () => {
+        const saved = (id: string) => mockSessionHistory.map(({ next_action_signal: _signal, ...s }) => ({ ...s, id, status: 'completed' as const }));
+        improvementRead.mockRejectedValueOnce(new Error('offline'));
+        const { unmount } = render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-1')} />);
+        const card = () => screen.getByTestId('stat-card-session_improvement');
+        await waitFor(() => expect(card()).toHaveTextContent('Session improvement couldn’t load. Refresh to try again.'));
+        expect(card()).not.toHaveTextContent(/needs a saved session/i);
+        unmount();
+        render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-2')} />);
+        await waitFor(() => expect(card()).toHaveTextContent('Needs a saved session with pace, pauses and fillers measured'));
+    });
+
+    it('PO 2026-12-24: the improvement card shows the score out of 100 and its points, never a percentage', async () => {
+        const saved = (id: string) => mockSessionHistory.map(({ next_action_signal: _signal, ...s }) => ({ ...s, id, status: 'completed' as const }));
+        const card = () => screen.getByTestId('stat-card-session_improvement');
+        const measures = { filler: 50, pace: 50, pause: 50 };
+        improvementRead.mockResolvedValueOnce({ status: 'comparison', score: 50, average: 55, points: -5, earlierTakes: 2, skipped: 0, firstSession: false, reference: measures, current: measures });
+        const { unmount } = render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-3')} />);
+        await waitFor(() => expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^50\s*\/ 100$/));
+        expect(card()).toHaveTextContent('\u22125 pts vs. your recent average (55). Your recent average uses your 2 earlier matching sessions.');
+        expect(card()).toHaveAttribute('data-status', 'watch');
+        expect(card()).not.toHaveTextContent('%');
+        unmount();
+        improvementRead.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true });
+        render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-4')} />);
+        await waitFor(() => expect(card()).toHaveTextContent('First session sets your baseline'));
+        expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^40\s*\/ 100$/);
     });
 
     // PO 2026-12-24 (#32): the menu itself says which cards each choice shows.

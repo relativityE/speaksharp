@@ -118,7 +118,7 @@ export interface IPrivateSTTEngine {
      * -- so it says so.
      */
     /** `spokenFillers` (#1818): the finished take's own decode; the engine may add the fillers a second pass agrees on. */
-    transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>>;
+    transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean; budgetMs?: number }): Promise<Result<string, Error>>;
 
     /**
      * Clean up resources

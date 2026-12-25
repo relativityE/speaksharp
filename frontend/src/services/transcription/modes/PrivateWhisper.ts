@@ -40,7 +40,7 @@ import { detectRepetitionRisk, trailingNumericLoop } from '../../../utils/repeti
 import { createPrivateSTT, EngineType } from '../engines';
 import { IPrivateSTT } from '../../../contracts/IPrivateSTT';
 import type { PrivateSTTInitOptions } from '../../../contracts/IPrivateSTT';
-import { ITranscriptionEngine, TranscriptionModeOptions, Result } from './types';
+import { FinalDecodeTimeoutError, ITranscriptionEngine, TranscriptionModeOptions, Result } from './types';
 import { TranscriptionError } from '../errors';
 
 import { MicStream } from '../utils/types';
@@ -848,6 +848,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private wholeUtteranceTranscript: string = '';
   /** #1818: the committed transcript of this take when a complete filler pass produced it; null for a plain decode. */
   private fillerPassTranscript: string | null = null;
+  /** The final decode ran out of time: this take's text is only what was decoded while speaking. */
+  private finalDecodeTimedOut = false;
   // Timing anchors (diagnostics only) for explaining first-text / final-decode
   // latency. performance.now() ms; null until set this recording.
   private streamStartAtMs: number | null = null;
@@ -1020,6 +1022,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.currentTranscript = '';
     this.wholeUtteranceTranscript = '';
     this.fillerPassTranscript = null;
+    this.finalDecodeTimedOut = false;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
     this.captureLimitSignalled = false; // #1089: one signal per recording
@@ -1185,6 +1188,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.currentTranscript = '';
     this.wholeUtteranceTranscript = '';
     this.fillerPassTranscript = null;
+    this.finalDecodeTimedOut = false;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
     this.captureLimitSignalled = false; // #1089: one signal per recording
@@ -2383,7 +2387,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       await this.commitWholeUtteranceTranscript(stoppingTakeSeq);
       this.publishPrivateTiming();
 
-      if (!this.wholeUtteranceTranscript.trim()) {
+      // Out of time, there is none left for another decode and no worker to run it: what was decoded while speaking is kept.
+      if (!this.wholeUtteranceTranscript.trim() && !this.finalDecodeTimedOut) {
         pushPrivateTimeline('stop_force_tail_fallback', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -2394,7 +2399,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         pushPrivateTimeline('stop_force_tail_skipped', {
           serviceId: this.serviceId,
           runId: this.instanceId,
-          reason: 'whole_utterance_commit_succeeded',
+          reason: this.finalDecodeTimedOut ? 'final_decode_timed_out' : 'whole_utterance_commit_succeeded',
         });
       }
     } finally {
@@ -2429,6 +2434,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   /** #1818: read beside `getTranscript()`, so the save can tell which way its fillers were counted. */
   public getFillerPassTranscript(): string | null {
     return this.fillerPassTranscript;
+  }
+
+  /** Read beside `getTranscript()`: true when that text may be missing words because the final decode ran out of time. */
+  public isTranscriptIncomplete(): boolean {
+    return this.finalDecodeTimedOut;
   }
 
   protected async onDestroy(): Promise<void> {
@@ -2982,7 +2992,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // Finality is a property of THIS call, not of the `force` flag on an unrelated one.
     this.pcmReceiptCapture?.decode(audio, true);
     // #1818: only this whole-take decode asks for spoken fillers; the forced fallback covers part of a take and stays plain.
-    const result = await this.privateSTT.transcribe(audio, { final: true, spokenFillers: true });
+    // Its time is counted from Stop, so the text is always handed over before the finalize ceiling (sttConstants).
+    const sinceStopMs = this.stopRequestedAtMs === null ? 0 : decodeStartedAtMs - this.stopRequestedAtMs;
+    const budgetMs = PRIV_STT.FINALIZE_DECODE_BUDGET_MS - sinceStopMs;
+    const result = await this.privateSTT.transcribe(audio, { final: true, spokenFillers: true, budgetMs });
     const decodeMs = Number((performance.now() - decodeStartedAtMs).toFixed(1));
     // Branch 3: the model decode itself.
     if (takeSeq === this.finalizeTakeSeq) this.finalizeDecodeMs = decodeMs;
@@ -3007,6 +3020,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     }
 
     if (!result.isOk) {
+      this.finalDecodeTimedOut = result.error instanceof FinalDecodeTimeoutError;
       pushPrivateTimeline('whole_utterance_commit_error', {
         serviceId: this.serviceId,
         runId: this.instanceId,

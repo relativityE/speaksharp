@@ -75,6 +75,9 @@ const AFTER_D2 = [
     '20261223020000_account_closure_admission_requires_live_completion.sql',
     // Retry Save preserves the original admitted take; exercise the D2 behavior with that exact successor installed.
     '20261224154000_trial_retry_save_same_admission_2079.sql',
+    // One coaching generation per take: replaces begin_account_coaching_v1 only (a second operation for the same take is refused for
+    // 90 seconds). Nothing in sessions, the save or retention, so the D2 oracles below run unchanged.
+    '20261224230000_one_coaching_generation_per_take.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

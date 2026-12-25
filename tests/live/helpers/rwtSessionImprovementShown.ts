@@ -1,18 +1,19 @@
 /**
- * Finding 51 (PO-approved, Elon's UI review Dec 24): the after-recording screen shows the take's Session improvement %, or says why
+ * Finding 51 (PO-approved, Elon's UI review Dec 24): the after-recording screen shows the take's Session improvement, or says why
  * it can't be calculated, and it is the SAME result the take's reopened saved session shows, both from the app's own calculation.
  *
  * Markers (Elon's combined UI fix v4, d30b9789 on 0045e15a):
  *   after recording  components/progress/AfterTakeImprovement.tsx:36-48, inside the after-state shell's rail
  *                    (SessionOverhaulView.tsx `rail={… <AfterTakeImprovement …/>}`, SessionShell.tsx:65-66):
  *                    root `after-take-improvement` with `data-state` 'measured' | 'checking' | 'unavailable',
- *                    `after-take-improvement-value` ("+4.2%" / "−1.5%", else "—"), `after-take-improvement-detail`
- *                    (the comparison label, or the reason sentence, or the load-error sentence).
+ *                    `after-take-improvement-value` ("55 / 100", else "—"), `after-take-improvement-detail`
+ *                    ("+15 pts vs. your first session (40)" or the baseline line, or the reason, or the load-error sentence).
  *   saved session    components/progress/SessionImprovement.tsx:23-46 inside ProgressPanel.tsx:134-137 (`progress-panel`):
- *                    root `session-improvement`; `session-improvement-value` only for a comparison; otherwise
- *                    `session-improvement-reason`.
- *   One copy source  services/progress/sessionImprovementCopy.ts: sessionImprovementPercentLabel and sessionImprovementReason, used
- *                    by both components. The check loads the same module, so it never restates the wording.
+ *                    root `session-improvement`; `session-improvement-value` and `session-improvement-change` for a
+ *                    session with a score; otherwise `session-improvement-reason`.
+ *   PO 2026-12-24    a score out of 100 plus points against the average of up to four earlier matching sessions; never a percentage.
+ *   One copy source  services/progress/sessionImprovementCopy.ts: sessionImprovementScoreLabel, sessionImprovementChangeLabel and
+ *                    sessionImprovementReason, used by both components. The check loads the same module, so it never restates the wording.
  *
  * Today's app (0045e15a) renders no Session improvement after recording → FAIL missing_after_recording.
  *
@@ -26,7 +27,7 @@
  * root dependencies), and pure utils already loaded by the J1 spec through rwtFillerOracle → utils/nextAction. Loaded lazily, so a
  * load failure only HOLDs this row ('expected_unread'), never the leg.
  *
- * Content-free: take and owner leave as digests; only the parsed kind, the percent label and the short product sentence are kept.
+ * Content-free: take and owner leave as digests; only the parsed kind, the score label and the short product sentence are kept.
  */
 import { createHash } from 'node:crypto';
 import { extractUidFromAuthStorage } from './proofAuthority';
@@ -42,7 +43,7 @@ export const AFTER_TAKE_IMPROVEMENT = Object.freeze({
 export const SAVED_IMPROVEMENT = Object.freeze({
     root: '[data-testid="progress-panel"] [data-testid="session-improvement"]',
     value: '[data-testid="session-improvement-value"]',
-    text: '[data-testid="session-improvement-reason"]',
+    text: '[data-testid="session-improvement-change"], [data-testid="session-improvement-reason"]',
 });
 /** Either screen's three selectors. */
 export interface ImprovementMarkers { readonly root: string; readonly value: string; readonly text: string }
@@ -52,7 +53,8 @@ const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').t
 
 /** What one screen shows of Session improvement. */
 export type ShownImprovement =
-    | { kind: 'percent'; label: string }
+    /** The score, and the line that says what it is set against. */
+    | { kind: 'score'; label: string; change: string }
     | { kind: 'text'; text: string }
     | { kind: 'checking' }
     | { kind: 'load_error' }
@@ -95,8 +97,8 @@ export interface ImprovementCopy {
     checking: string;
 }
 
-/** A signed percent exactly as sessionImprovementPercentLabel writes it ("+4.2%", "−1.5%"), or the ASCII-minus form. */
-const PERCENT_LABEL = /^[+\u2212-]?\d+(?:\.\d+)?%$/;
+/** A score as sessionImprovementScoreLabel writes it ("55 / 100"), or any other number shown in its place (the old "+4.2%"). */
+const SCORE_LABEL = /^[+\u2212-]?\d+(?:\.\d+)?(?:\s*\/\s*100|%)?$/;
 const LOAD_ERROR = /couldn[’']t load/i;
 const CHECKING = /^Checking\b/i;
 const RESTARTED = /^Comparison restarted for this recording setup\.?$/;
@@ -109,19 +111,19 @@ export function shownImprovementOf(read: ImprovementBlocksRead | null | undefine
     const value = clean(read.value);
     const text = clean(read.text);
     // Still loading, however it is drawn: the root's data-state, the app's own "checking" sentence, or a "Checking…" line in either
-    // the value or the sentence. A value of only "—" is the no-% placeholder, never the reason (AfterTakeImprovement.tsx:42).
+    // the value or the sentence. A value of only "—" is the no-score placeholder, never the reason (AfterTakeImprovement.tsx:42).
     if (read.state === 'checking' || (copy && text === clean(copy.checking)) || CHECKING.test(text) || CHECKING.test(value)) return { kind: 'checking' };
     if (LOAD_ERROR.test(text)) return { kind: 'load_error' };
     if (RESTARTED.test(text)) return { kind: 'restarted' };
-    if (PERCENT_LABEL.test(value)) return { kind: 'percent', label: value };
+    if (SCORE_LABEL.test(value)) return { kind: 'score', label: value, change: text };
     return { kind: 'text', text };
 }
 
 /** The calculation's result, structurally (SessionImprovement in sessionImprovement.ts). */
-export type ExpectedImprovement = { status: 'unavailable' | 'baseline' } | { status: 'partial'; trends?: unknown }
-    | { status: 'comparison'; percent: number; [k: string]: unknown };
+export type ExpectedImprovement = { status: 'unavailable' } | { status: 'partial'; trends?: unknown }
+    | { status: 'baseline' | 'comparison'; score: number; [k: string]: unknown };
 /** What the app says for that result, from its own copy module. */
-export interface ExpectedShown { status: ExpectedImprovement['status']; percentLabel: string | null; reason: string | null }
+export interface ExpectedShown { status: ExpectedImprovement['status']; scoreLabel: string | null; changeLabel: string | null; reason: string | null }
 
 type Answer = { data: unknown; error: unknown };
 /** A filter chain as the two selects use it (Supabase's PostgrestFilterBuilder, structurally). */
@@ -139,7 +141,8 @@ export interface CalcModule {
         evaluation: (id: string) => Promise<never | null>; sessions: (ids: string[]) => Promise<never[] | null>;
     }) => Promise<ExpectedImprovement>;
     PROGRESS_FORMULA_VERSION: string;
-    sessionImprovementPercentLabel: (r: ExpectedImprovement | undefined) => string | null;
+    sessionImprovementScoreLabel: (r: ExpectedImprovement | undefined) => string | null;
+    sessionImprovementChangeLabel: (r: ExpectedImprovement | undefined) => string | null;
     sessionImprovementReason: (r: ExpectedImprovement | undefined) => string | null;
 }
 
@@ -151,7 +154,8 @@ export async function loadCalc(): Promise<CalcModule> {
     return {
         readSessionImprovement: calc.readSessionImprovement as unknown as CalcModule['readSessionImprovement'],
         PROGRESS_FORMULA_VERSION: formula.PROGRESS_FORMULA_VERSION,
-        sessionImprovementPercentLabel: copy.sessionImprovementPercentLabel as unknown as CalcModule['sessionImprovementPercentLabel'],
+        sessionImprovementScoreLabel: copy.sessionImprovementScoreLabel as unknown as CalcModule['sessionImprovementScoreLabel'],
+        sessionImprovementChangeLabel: copy.sessionImprovementChangeLabel as unknown as CalcModule['sessionImprovementChangeLabel'],
         sessionImprovementReason: copy.sessionImprovementReason as unknown as CalcModule['sessionImprovementReason'],
     };
 }
@@ -192,13 +196,13 @@ export async function expectedSessionImprovement(admin: ImprovementAdmin | null,
         }), timeoutMs);
         // A failed read makes the calculation answer 'unavailable'; that is not the app's answer, so it is unread.
         if (!result || failed) return 'unread';
-        return { status: result.status, percentLabel: calc.sessionImprovementPercentLabel(result), reason: calc.sessionImprovementReason(result) };
+        return { status: result.status, scoreLabel: calc.sessionImprovementScoreLabel(result), changeLabel: calc.sessionImprovementChangeLabel(result), reason: calc.sessionImprovementReason(result) };
     } catch {
         return 'unread';
     }
 }
 
-/** Was the take's Progress evaluation row written (it feeds the percent)? null = unread. */
+/** Was the take's Progress evaluation row written (it feeds the score)? null = unread. */
 export async function evaluationWritten(admin: ImprovementAdmin | null, sessionId: string | null, ownerUid: string | null,
     load: () => Promise<Pick<CalcModule, 'PROGRESS_FORMULA_VERSION'>> = loadCalc, timeoutMs = 10_000): Promise<boolean | null> {
     if (!admin || !sessionId || !ownerUid) return null;
@@ -278,8 +282,6 @@ export async function readAfterRecordingImprovement(page: ImprovementPage, o: { 
 
 export type ImprovementVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
 const v = (status: ImprovementVerdict['status'], reason: string, detail: string): ImprovementVerdict => ({ status, reason, detail });
-/** The same number whichever minus sign the screen used (the label is compared exactly as well, below). */
-const percentOf = (label: string) => Number(label.replace('\u2212', '-').replace('%', ''));
 
 /**
  * Finding 51. `takeDigest`/`ownerDigest`: the witness take C and its owner (digests). Order of judgement:
@@ -289,9 +291,9 @@ const percentOf = (label: string) => Number(label.replace('\u2212', '-').replace
  *  FAIL  missing_after_recording (today's app), several_after_blocks, missing_on_saved_session, several_saved_blocks.
  *  HOLD  expected_unread, evaluation_unread, evaluation_not_written_at_read, never_settled (a screen still checking),
  *        load_error (a screen said it couldn't load), saved_history_restarted (the saved panel speaks of a restarted setup).
- *  comparison: both screens show exactly the app's percent label for the calculation (FAIL after_no_percent / saved_no_percent /
- *        after_percent_differs / saved_percent_differs).
- *  baseline / partial / unavailable: neither screen shows a percent (FAIL percent_without_comparison), and both show exactly the
+ *  comparison / baseline: both screens show exactly the app's score label for the calculation (FAIL after_no_score / saved_no_score /
+ *        after_score_differs / saved_score_differs) and its line of points or baseline (FAIL after_change_differs / saved_change_differs).
+ *  partial / unavailable: neither screen shows a score (FAIL score_without_evidence), and both show exactly the
  *        app's reason sentence for that result (FAIL after_reason_differs / saved_reason_differs; no_reason when one is empty).
  */
 export function improvementAfterRecordingVerdict(o: {
@@ -303,7 +305,7 @@ export function improvementAfterRecordingVerdict(o: {
     if (!o.after || !o.after.shown) return v('HOLD', 'after_recording_unread', 'the after-recording Session improvement of the repeat take was not read');
     if (o.after.takeDigest !== o.takeDigest) return v('HOLD', 'after_other_take', 'the after-recording screen read was not the repeat take\'s');
     if (o.after.ownerDigest !== o.ownerDigest) return v('HOLD', 'after_other_owner', 'the after-recording screen read was not the run owner\'s');
-    if (o.after.shown.kind === 'absent') return v('FAIL', 'missing_after_recording', 'the after-recording screen shows no Session improvement (neither a % nor why there is none)');
+    if (o.after.shown.kind === 'absent') return v('FAIL', 'missing_after_recording', 'the after-recording screen shows no Session improvement (neither a score nor why there is none)');
     if (o.after.shown.kind === 'several') return v('FAIL', 'several_after_blocks', 'the after-recording screen shows Session improvement more than once');
     if (!o.saved || !o.saved.shown) return v('HOLD', 'saved_unread', 'the repeat take\'s reopened saved session was not read');
     if (o.saved.takeDigest !== o.takeDigest) return v('HOLD', 'saved_other_take', 'the reopened saved session read was not the repeat take\'s');
@@ -319,23 +321,19 @@ export function improvementAfterRecordingVerdict(o: {
     const after = o.after.shown;
     const saved = o.saved.shown;
     const want = o.expected;
-    if (want.status === 'comparison') {
-        if (after.kind !== 'percent') return v('FAIL', 'after_no_percent', 'the after-recording screen shows no % although the calculation has one');
-        if (saved.kind !== 'percent') return v('FAIL', 'saved_no_percent', 'the saved session shows no % although the calculation has one');
-        if (after.label !== want.percentLabel) {
-            return v('FAIL', 'after_percent_differs', want.percentLabel && percentOf(after.label) === percentOf(want.percentLabel)
-                ? 'the after-recording % is written differently from the app\'s label' : 'the after-recording % differs from the app\'s calculation for this take');
-        }
-        if (saved.label !== want.percentLabel) {
-            return v('FAIL', 'saved_percent_differs', want.percentLabel && percentOf(saved.label) === percentOf(want.percentLabel)
-                ? 'the saved session\'s % is written differently from the after-recording screen' : 'the saved session\'s % differs from the app\'s calculation for this take');
-        }
-        return v('PASS', 'same_percent', 'after recording and on the reopened saved session the take shows the same Session improvement %, the app\'s own calculation');
+    if (want.status === 'comparison' || want.status === 'baseline') {
+        if (after.kind !== 'score') return v('FAIL', 'after_no_score', 'the after-recording screen shows no score although the calculation has one');
+        if (saved.kind !== 'score') return v('FAIL', 'saved_no_score', 'the saved session shows no score although the calculation has one');
+        if (after.label !== want.scoreLabel) return v('FAIL', 'after_score_differs', 'the after-recording score differs from the app\'s calculation for this take');
+        if (saved.label !== want.scoreLabel) return v('FAIL', 'saved_score_differs', 'the saved session\'s score differs from the app\'s calculation for this take');
+        if (after.change !== want.changeLabel) return v('FAIL', 'after_change_differs', 'the after-recording points or baseline line differs from the app\'s calculation for this take');
+        if (saved.change !== want.changeLabel) return v('FAIL', 'saved_change_differs', 'the saved session\'s points or baseline line differs from the app\'s calculation for this take');
+        return v('PASS', `same_score_${want.status}`, 'after recording and on the reopened saved session the take shows the same Session improvement score and points, the app\'s own calculation');
     }
-    if (after.kind === 'percent' || saved.kind === 'percent') return v('FAIL', 'percent_without_comparison', 'a Session improvement % is shown although the calculation has no comparison for this take');
-    if (after.kind !== 'text' || saved.kind !== 'text' || after.text === '' || saved.text === '') return v('FAIL', 'no_reason', 'a screen shows no % and does not say why');
+    if (after.kind === 'score' || saved.kind === 'score') return v('FAIL', 'score_without_evidence', 'a Session improvement score is shown although the calculation has none for this take');
+    if (after.kind !== 'text' || saved.kind !== 'text' || after.text === '' || saved.text === '') return v('FAIL', 'no_reason', 'a screen shows no score and does not say why');
     const reason = clean(want.reason);
-    if (after.text !== reason) return v('FAIL', 'after_reason_differs', 'the after-recording screen gives a different reason for having no % than the app\'s copy for this take');
-    if (saved.text !== reason) return v('FAIL', 'saved_reason_differs', 'the saved session gives a different reason for having no % than the after-recording screen');
-    return v('PASS', `same_reason_${want.status}`, 'after recording and on the reopened saved session the take says, in the same words, why there is no Session improvement %');
+    if (after.text !== reason) return v('FAIL', 'after_reason_differs', 'the after-recording screen gives a different reason for having no score than the app\'s copy for this take');
+    if (saved.text !== reason) return v('FAIL', 'saved_reason_differs', 'the saved session gives a different reason for having no score than the after-recording screen');
+    return v('PASS', `same_reason_${want.status}`, 'after recording and on the reopened saved session the take says, in the same words, why there is no Session improvement score');
 }

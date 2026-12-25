@@ -1,38 +1,42 @@
 import type { SessionImprovement } from './sessionImprovement';
 
+export const SESSION_IMPROVEMENT_FAILED_COPY = 'Session improvement couldn’t load. Refresh to try again.';
+
 /**
  * PO 2026-12-23: why Session improvement has no number. Undefined = still loading. Shared by the Progress stat card,
- * the goals card, the saved session and the after-recording screen so all say the same thing about the same comparison.
+ * the goals card, the saved session and the after-recording screen so all say the same thing about the same session.
  */
 export const sessionImprovementReason = (improvement: SessionImprovement | undefined): string | null => {
     if (improvement === undefined) return 'Checking your newest session\u2026';
     switch (improvement.status) {
-        case 'comparison': return null;
-        case 'baseline': return 'Baseline established. Record another comparable take to see a change.';
-        case 'partial': return improvement.fillerMethodDiffers
-            ? 'Fillers were counted in a different way in some of these takes, so there is no overall comparison.'
-            : 'Not every signal was measured in these takes, so there is no overall comparison.';
-        default: return 'Needs two comparable saved takes with pace, pauses and fillers measured.';
+        case 'comparison':
+        case 'baseline': return null;
+        case 'failed': return SESSION_IMPROVEMENT_FAILED_COPY;
+        case 'partial': return 'Not every signal was measured in this session, so it has no overall score.';
+        default: return 'Needs a saved session with pace, pauses and fillers measured (at least 30 seconds and 75 words).';
     }
 };
 
-/**
- * Verified in calculateSessionImprovement: the percent compares the rolling average of the latest up-to-4
- * comparable sessions with the up-to-4 window ending one session earlier — not the newest take against one previous
- * take. Card and goals read-out both use these words, so they describe the same computation.
- */
-export const SESSION_IMPROVEMENT_COMPARISON_LABEL = 'Recent comparable sessions vs the preceding rolling window';
+/** PO 2026-12-24: "55 / 100" once this session has a score; null otherwise. */
+export const sessionImprovementScoreLabel = (improvement: SessionImprovement | undefined): string | null =>
+    improvement?.status === 'comparison' || improvement?.status === 'baseline' ? `${improvement.score} / 100` : null;
 
-const sessions = (n: number) => `${n} comparable ${n === 1 ? 'session' : 'sessions'}`;
+const points = (n: number) => `${n > 0 ? '+' : n < 0 ? '\u2212' : ''}${Math.abs(n)} ${Math.abs(n) === 1 ? 'pt' : 'pts'}`;
 
-/** The window sizes actually averaged, for a comparison; null otherwise. */
-export const sessionImprovementWindowDetail = (improvement: SessionImprovement | undefined): string | null =>
-    improvement?.status === 'comparison'
-        ? `Average of your latest ${sessions(improvement.latestTakes)} vs the ${sessions(improvement.priorTakes)} ending one session earlier (up to 4 each).`
-        : null;
+/** What the score is set against: "+15 pts vs. your first session (40)", "+2 pts vs. your recent average (48)", or the baseline line. */
+export const sessionImprovementChangeLabel = (improvement: SessionImprovement | undefined): string | null => {
+    if (improvement?.status === 'baseline') return improvement.firstSession ? 'First session sets your baseline' : 'This session sets your new baseline';
+    if (improvement?.status !== 'comparison') return null;
+    const against = improvement.firstSession ? 'first session' : improvement.earlierTakes === 1 ? 'earlier session' : 'recent average';
+    return `${points(improvement.points)} vs. your ${against} (${improvement.average})`;
+};
 
-/** "+4.2%" / "−1.5%" for a comparison; null otherwise. */
-export const sessionImprovementPercentLabel = (improvement: SessionImprovement | undefined): string | null =>
-    improvement?.status === 'comparison'
-        ? `${improvement.percent >= 0 ? '+' : '\u2212'}${Math.abs(improvement.percent).toFixed(1)}%`
-        : null;
+const sessions = (n: number) => `${n} earlier matching ${n === 1 ? 'session' : 'sessions'}`;
+
+/** Which earlier sessions the average uses, for a comparison; null otherwise. */
+export const sessionImprovementWindowDetail = (improvement: SessionImprovement | undefined): string | null => {
+    if (improvement?.status !== 'comparison') return null;
+    const { earlierTakes, skipped } = improvement;
+    const used = earlierTakes === 1 ? `Compared with your ${sessions(1)}.` : `Your recent average uses your ${sessions(earlierTakes)}.`;
+    return skipped ? `${used} Left out: ${skipped} ${skipped === 1 ? 'session' : 'sessions'} that ${skipped === 1 ? 'wasn' : 'weren'}\u2019t fully measured or counted fillers another way.` : used;
+};

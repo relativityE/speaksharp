@@ -118,6 +118,10 @@ export const PRIV_STT = {
   // 600s cap) finalizes in ~77s. 240s is ~3x that headroom — high enough that a slow-but-working
   // device is never cut off mid-decode, low enough that a genuine hang surfaces in a bounded time.
   FINALIZE_HARD_TIMEOUT_MS: 240_000,
+  // The time from Stop within which the final whole-take decode, and the filler pass after it, must finish. It ends BEFORE the
+  // hard ceiling above, so a decode that is too slow leaves time to save the text already decoded while speaking; reaching the
+  // ceiling instead loses the take's words.
+  FINALIZE_DECODE_BUDGET_MS: 220_000,
   PROCESSING_INTERVAL_MS: 250,
   MAX_RETRY_SECONDS: 12,
   WHISPER_WINDOW_SECONDS: STT_PROVIDER_REQUIREMENTS.PRIVATE_TRANSFORMERS_WHISPER.MODEL_CONTEXT_WINDOW_SECONDS,

@@ -1607,11 +1607,13 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             // #2079 replaces the shared expiry-admission helper after J5.c; the immediate post-J5.c snapshot
             // still proves the original checkpoint migration did not change it.
             // Never-billed deletion replaces exactly six account-completion functions; none is a recording or save function.
+            // One coaching generation per take replaces the coaching admission only; it is not a recording or save function.
             expect(laterChangedFunctions).toEqual([
                 '_account_completion_lock_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text)',
                 '_ss_take_admitted_in_trial_1900(p_user_id uuid, p_session_id uuid)',
                 'acknowledge_account_completion_status_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text, p_token_hash text)',
                 'begin_account_checkout(p_user_id uuid)',
+                'begin_account_coaching_v1(p_user_id uuid, p_session_id uuid, p_operation_id uuid)',
                 'begin_account_completion_stage_v1(p_user_id uuid, p_request_id uuid, p_execution_id uuid, p_scope_digest text, p_key text)',
                 'claim_account_pending_completion_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text)',
                 'create_session_and_update_usage(p_session_data jsonb, p_engine_type text, p_idempotency_key uuid, p_engine_version text, p_model_name text, p_device_type text)',

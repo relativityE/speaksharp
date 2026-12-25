@@ -173,6 +173,7 @@ export const SessionPage: React.FC = () => {
     // before the transcript/chunks were purged), never from the now-empty live transcript or the live fillerData
     // (which the useFillerWords sync zeroes once the chunks are purged).
     const finalizedWordCount = useSessionStore(state => state.finalizedWordCount);
+    const finalizedTranscriptIncomplete = useSessionStore(state => state.finalizedTranscriptIncomplete);
     const finalizedFillerData = useSessionStore(state => state.finalizedFillerData);
     // #1258 C10 — the honest wait: from the accepted press until capture is live on real frames.
     const startupWaitStartedAt = useSessionStore(state => state.startupWaitStartedAt);
@@ -1066,6 +1067,7 @@ export const SessionPage: React.FC = () => {
                     micLevel={micLevel}
                     transcriptContent={transcriptContent}
                     finalizedWordCount={finalizedWordCount}
+                    transcriptIncomplete={finalizedTranscriptIncomplete}
                     finalizedFillerData={finalizedFillerData}
                     showAnalyticsPrompt={showAnalyticsPrompt}
                     metricsFillerCount={metrics.fillerCount}

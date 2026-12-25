@@ -8,7 +8,7 @@ import { ANALYTICS_FOCUS_KEY_PREFIX, CUSTOM_FOCUS_VALUES, type ClarityDetailRead
  * A fake page built from the detail's markup. v5 (frontend/src/components/AnalyticsDashboard.tsx:1043-1056 → StatCard :466-494):
  * `<Card data-testid="clarity-score-value">` holds the value span, then `<p>{label}</p>` = "Clear Delivery", then the
  * explanation `<p data-testid="clarity-score-value-explanation">`. SessionImprovement.tsx:23-44: `session-improvement` with its
- * percent and the comparison label.
+ * score and its points.
  */
 const page = (o: { cards?: Array<{ label: string; explanation?: string }>; focus?: string[]; improvement?: string }) => {
     const cards = (o.cards ?? []).map((c) => ({ querySelectorAll: (sel: string) => (sel === 'p' ? [{ textContent: c.label }, { textContent: c.explanation ?? 'Fillers and pace from this session.' }] : []) }));
@@ -75,14 +75,18 @@ describe('M4 on v6b2: the reopened detail on the default focus shows no clarity 
         expect(SRC).toMatch(/testId=\{TEST_IDS\.CLARITY_SCORE_VALUE\}\s+\/>\}/);
         expect(SRC).not.toMatch(/label="Clear Delivery"/);
         expect(SRC).toContain('<p className="mt-1 text-sm font-semibold text-foreground/75">{label}</p>');
-        expect(SRC).toContain("if (saved === 'custom') return 'custom';");
-        expect(SRC).toContain("custom_toolkit: 'custom',");
+        // The page's focus comes from progressFocusPreference.ts, which keeps `custom` and maps the older name to it.
+        expect(SRC).toMatch(/readProgressFocus\(/);
+        const focusSource = readFileSync('frontend/src/lib/progressFocusPreference.ts', 'utf8');
+        expect(focusSource).toMatch(/const FOCUS_IDS: readonly string\[\] = \[[^\]]*'custom'\];/);
+        expect(focusSource).toContain("if (FOCUS_IDS.includes(saved)) return saved as ProgressFocusId;");
+        expect(focusSource).toContain("custom_toolkit: 'custom',");
         expect([...CUSTOM_FOCUS_VALUES]).toEqual(['custom', 'custom_toolkit']);
         // The Session improvement block's comparison label names no clarity (sessionImprovementCopy.ts:22).
-        expect(readFileSync('frontend/src/services/progress/sessionImprovementCopy.ts', 'utf8')).toMatch(/SESSION_IMPROVEMENT_COMPARISON_LABEL = 'Recent comparable sessions vs the preceding rolling window'/);
+        expect(readFileSync('frontend/src/services/progress/sessionImprovementCopy.ts', 'utf8')).toMatch(/vs\. your \$\{against\}/);
     });
     // v6b2 on J5.c's account (never chose a focus): no card, and the improvement block's own label.
-    const V6B2_DEFAULT = { cards: [], improvement: '+4.2% Recent comparable sessions vs the preceding rolling window' };
+    const V6B2_DEFAULT = { cards: [], improvement: '55 / 100 · +15 pts vs. your first session (40)' };
     it("PASSes v6b2's default-focus detail on every read; FAILs v5's on the same account", () => {
         expect(legacyClarityDetailVerdict([page(V6B2_DEFAULT), page(V6B2_DEFAULT)])).toMatchObject({ status: 'PASS', reason: 'no_clarity_card' });
         expect(legacyClarityDetailVerdict([page(V5), page(V5)])).toMatchObject({ status: 'FAIL', reason: 'clarity_on_default_focus' });

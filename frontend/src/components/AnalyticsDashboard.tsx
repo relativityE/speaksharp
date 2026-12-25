@@ -53,7 +53,8 @@ import { isPro as checkIsPro } from '@/constants/subscriptionTiers';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { useQuery } from '@tanstack/react-query';
 import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
-import { SESSION_IMPROVEMENT_COMPARISON_LABEL, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
+import { readProgressFocus, writeProgressFocus, type ProgressFocusId } from '@/lib/progressFocusPreference';
+import { sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
 // --- Prop Interfaces ---
 
@@ -164,7 +165,7 @@ type RecentWindow = {
     fillerMethodsMixed?: boolean;
     /** How many of the window's sessions carry valid pause evidence (the only ones the pause rate may use). */
     pauseMeasuredSessions?: number;
-    /** PO 2026-12-23: the newest session's comparison with its previous comparable take (undefined while it loads). */
+    /** PO 2026-12-24: the newest session's score against its earlier matching sessions (undefined while it loads). */
     improvement?: SessionImprovement;
 };
 const RECENT_WINDOW_SESSIONS = 4;
@@ -283,20 +284,19 @@ const STAT_CARD_OPTIONS: StatCardConfig[] = [
         description: 'Average duration per session'
     },
     {
-        // PO 2026-12-23: the newest session against its previous comparable take, on the existing three-signal
-        // comparison (pace, pauses, detected fillers). Without a full comparison the card says why instead of a number.
+        // PO 2026-12-24: the newest session's score (pace, pauses, detected fillers) and its points against the average of up to
+        // four earlier matching sessions. Without a score the card says why instead of a number.
         id: 'session_improvement',
         label: 'Session improvement',
         icon: <TrendingUp size={24} className="text-foreground/70" />,
-        getValue: (_stats, recent) => recent.improvement?.status === 'comparison'
-            ? `${recent.improvement.percent > 0 ? '+' : ''}${recent.improvement.percent.toFixed(1)}`
-            : null,
-        unit: '%',
-        description: 'Your newest session compared with your previous comparable take',
-        getInterpretation: (_stats, recent) => recent.improvement?.status === 'comparison'
-            ? { label: SESSION_IMPROVEMENT_COMPARISON_LABEL, tone: recent.improvement.percent >= 0 ? 'good' : 'watch' }
-            : { label: NOT_ENOUGH_DATA, tone: 'watch', isEvidenceMissing: true },
-        getDetail: (_stats, recent) => sessionImprovementWindowDetail(recent.improvement),
+        getValue: (_stats, recent) => recent.improvement?.status === 'comparison' || recent.improvement?.status === 'baseline'
+            ? recent.improvement.score : null,
+        unit: '/ 100',
+        description: 'Your newest session\u2019s score compared with your earlier matching sessions',
+        getInterpretation: (_stats, recent) => recent.improvement?.status === 'comparison' || recent.improvement?.status === 'baseline'
+            ? { label: sessionImprovementChangeLabel(recent.improvement) ?? '', tone: recent.improvement.status === 'comparison' && recent.improvement.points < 0 ? 'watch' : 'good' }
+            : { label: recent.improvement?.status === 'failed' ? 'Couldn’t load' : NOT_ENOUGH_DATA, tone: 'watch', isEvidenceMissing: true },
+        getDetail: (_stats, recent) => [sessionImprovementChangeLabel(recent.improvement), sessionImprovementWindowDetail(recent.improvement)].filter(Boolean).join('. ') || null,
         getMissingReason: (_stats, recent) => sessionImprovementReason(recent.improvement),
     },
 ];
@@ -346,7 +346,7 @@ const ANALYSIS_SLIDE_OPTIONS: AnalysisSlideConfig[] = [
 ];
 
 type AnalyticsToolGroupId = 'speak_clearly' | 'track_progress';
-type AnalyticsFocusId = AnalyticsToolGroupId | 'custom';
+type AnalyticsFocusId = ProgressFocusId;
 
 type AnalyticsToolGroup = {
     id: AnalyticsToolGroupId;
@@ -380,7 +380,6 @@ const ANALYTICS_TOOL_GROUPS: AnalyticsToolGroup[] = [
 // PO 2026-12-23: Speak Clearly is the default; Sound Confident is retired (it showed the same measured cards) and a
 // saved Sound Confident choice resolves to Speak Clearly. Unknown/corrupt stored values resolve here too.
 const DEFAULT_ANALYTICS_TOOL_GROUP: AnalyticsToolGroupId = 'speak_clearly';
-const TOOL_GROUP_STORAGE_KEY = 'speaksharp_analytics_tool_group_v1';
 // PO 2026-12-23: ONLY the focus choice is per account (below). Custom card/slide picks deliberately stay on these
 // shared-browser keys so nobody's existing Custom picks are erased or reassigned; they apply only when that browser's
 // signed-in account has itself chosen Custom, so another account's default preset never shows them. Moving them per
@@ -390,39 +389,11 @@ const CUSTOM_ANALYSIS_STORAGE_KEY = 'speaksharp_custom_analysis_slides_v1';
 const DEFAULT_CUSTOM_STAT_CARDS = ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'clarity_score'];
 const DEFAULT_CUSTOM_ANALYSIS_SLIDES = ['pace_trend', 'pause_trend', 'clarity_trend', 'filler_words'];
 
-const LEGACY_ANALYTICS_FOCUS_MAP: Record<string, AnalyticsFocusId> = {
-    delivery_control: 'speak_clearly',
-    sound_confident: 'speak_clearly',
-    message_clarity: 'speak_clearly',
-    habit_progress: 'track_progress',
-    session_proof: 'track_progress',
-    transcript_quality: 'speak_clearly',
-    custom_toolkit: 'custom',
-};
-
-const normalizeAnalyticsFocusId = (saved: string | null): AnalyticsFocusId | null => {
-    if (!saved) return null;
-    if (saved === 'custom') return 'custom';
-    if (ANALYTICS_TOOL_GROUPS.some(group => group.id === saved)) {
-        return saved as AnalyticsToolGroupId;
-    }
-    return LEGACY_ANALYTICS_FOCUS_MAP[saved] ?? null;
-};
-
 const FOCUS_CONTROL_HINT = "Focus changes which cards and trends you see. It doesn't change your goals.";
 
-const analyticsFocusStorageKey = (ownerId: string): string => `${TOOL_GROUP_STORAGE_KEY}:${ownerId}`;
-
 /** The account's saved focus, or the default: no owner, nothing saved, or an invalid saved value all fall back. */
-const readSavedAnalyticsFocus = (ownerId: string | null): AnalyticsFocusId => {
-    if (!ownerId) return DEFAULT_ANALYTICS_TOOL_GROUP;
-    try {
-        return normalizeAnalyticsFocusId(localStorage.getItem(analyticsFocusStorageKey(ownerId))) ?? DEFAULT_ANALYTICS_TOOL_GROUP;
-    } catch (e) {
-        logger.warn('Failed to load saved analytics focus preference');
-        return DEFAULT_ANALYTICS_TOOL_GROUP;
-    }
-};
+const readSavedAnalyticsFocus = (ownerId: string | null): AnalyticsFocusId =>
+    (ownerId ? readProgressFocus(ownerId) : null) ?? DEFAULT_ANALYTICS_TOOL_GROUP;
 
 const normalizeStatCardIds = (ids: string[]): string[] => {
     const validIds = new Set(STAT_CARD_OPTIONS.map(option => option.id));
@@ -689,11 +660,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     const chooseFocus = useCallback((id: AnalyticsFocusId) => {
         setFocusState({ ownerId: focusOwnerId, id });
         if (!focusOwnerId) return;
-        try {
-            localStorage.setItem(analyticsFocusStorageKey(focusOwnerId), id);
-        } catch (e) {
-            logger.warn('Failed to save analytics focus preference');
-        }
+        if (!writeProgressFocus(focusOwnerId, id)) logger.warn('Failed to save analytics focus preference');
     }, [focusOwnerId]);
 
     const isProUser = effectiveIsProUser ?? checkIsPro(profile?.subscription_status);
@@ -873,7 +840,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             fillersPerMin: fillerSeconds > 0 ? Number(calculateRatePerMinute(fillerTotal, fillerSeconds, 1)) : null,
         };
     }, [sessionHistory]);
-    // PO 2026-12-23: the Session improvement card reads the newest session's existing comparable-take comparison.
+    // PO 2026-12-23: the Session improvement card reads the newest session's own result, the one its saved review shows.
     const newestSessionId = sessionHistory?.[0]?.id ?? null;
     const improvementOwnerId = profile?.id ?? null;
     const improvementQuery = useQuery({
@@ -885,8 +852,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     });
     const cardWindow = useMemo((): RecentWindow => ({
         ...recent,
-        // A failed read reads as unavailable with its reason, never as an endless "Checking".
-        improvement: !improvementOwnerId || !newestSessionId || improvementQuery.isError ? { status: 'unavailable' } : improvementQuery.data,
+        // A failed read says it failed: never an endless "Checking", and never "needs two takes".
+        improvement: !improvementOwnerId || !newestSessionId ? { status: 'unavailable' }
+            : improvementQuery.isError ? { status: 'failed' } : improvementQuery.data,
     }), [recent, improvementOwnerId, newestSessionId, improvementQuery.isError, improvementQuery.data]);
     const recentSummary = useMemo(() => recent.stats ? getNarrativeSummary({
         avgWpm: recent.stats.averageWPM,

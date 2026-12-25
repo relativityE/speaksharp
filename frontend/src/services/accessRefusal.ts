@@ -86,7 +86,35 @@ export function usageRefusalReason(error: unknown): string | null {
     return match[1] ?? 'usage_exceeded';
 }
 
+/**
+ * N1: the takes whose COMPLETING save the server itself refused because the trial had ended. The database gives that
+ * answer only for a take it did not admit while the trial was live, so it is final for that take: sending the same
+ * save again gets the same refusal. The payment wall reads this so it says the recording was not saved, and offers
+ * Retry Save only for a failure that a retry can still fix. Tab-local and content-free: an account id and the opaque
+ * attempt id, never a session id or any text.
+ */
+const MAX_REFUSED_SAVES = 16;
+const refusedSaves = new Set<string>();
+
+export function noteTrialEndedSaveRefused(ownerId: string | null | undefined, attemptId: string | null | undefined): void {
+    if (!ownerId || !attemptId) return;
+    const key = `${ownerId}:${attemptId}`;
+    refusedSaves.delete(key);
+    refusedSaves.add(key);
+    while (refusedSaves.size > MAX_REFUSED_SAVES) {
+        const oldest = refusedSaves.values().next().value;
+        if (oldest === undefined) break;
+        refusedSaves.delete(oldest);
+    }
+}
+
+/** True only for the exact account and recording attempt whose completing save the server refused as trial-ended. */
+export function trialEndedSaveRefused(ownerId: string | null | undefined, attemptId: string | null | undefined): boolean {
+    return Boolean(ownerId && attemptId) && refusedSaves.has(`${ownerId}:${attemptId}`);
+}
+
 export function __resetAccessRefusalForTests(): void {
     refusals.clear();
     listeners.clear();
+    refusedSaves.clear();
 }

@@ -14,7 +14,7 @@
  * @see docs/ARCHITECTURE.md - "Dual-Engine Private STT"
  */
 
-import { Result, TranscriptionModeOptions } from '@/services/transcription/modes/types';
+import { FinalDecodeTimeoutError, Result, TranscriptionModeOptions } from '@/services/transcription/modes/types';
 import { EngineType, type PrivateRuntimeEvidence } from '@/contracts/IPrivateSTTEngine';
 import { MicStream } from '@/services/transcription/utils/types';
 
@@ -146,7 +146,7 @@ const isPrivateTranscriptTraceEnabled = () =>
     typeof window !== 'undefined' &&
     Boolean((window as unknown as { __PRIVATE_TRANSCRIPT_TRACE__?: boolean }).__PRIVATE_TRANSCRIPT_TRACE__);
 
-/** Non-setup worker requests (transcribe, destroy) keep one wall-clock budget. */
+/** Non-setup worker requests (live decodes, destroy) keep one wall-clock budget. The final decode of a take has its own (`budgetMs`). */
 export const TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS = 120_000;
 /** #1818: the filler pass stops itself after this long, and is no longer waited for if it has not even answered by then. */
 export const FILLER_PASS_BUDGET_MS = 30_000;
@@ -160,7 +160,8 @@ export const FILLER_PASS_RELEASE_MS = 5_000;
  * - Only real download progress re-arms the stall budget: a model file starting, its bytes increasing or finishing.
  * - Once every expected model file has arrived (or the worker reports `loaded`), model startup gets its own budget.
  *   The progress PERCENT never decides this: it can read 100% while the large files have not started.
- * - The whole setup is bounded by a generous cap, so a trickling download cannot hold the user forever.
+ * - A generous cap bounds setup that shows no new bytes. Each report of real download progress restarts it, so a slow
+ *   connection is never cut off while data is arriving; one that stops still ends at the stall budget.
  * Every message keeps "timed out", so acquisition telemetry still classifies it as `timeout`.
  */
 export const PRIVATE_SETUP_STALL_TIMEOUT_MS = 30_000;
@@ -263,7 +264,8 @@ export class TransformersJSEngine extends STTEngine {
     private restorePackageFetch: (() => void) | null = null;
     /** #1818: set while an abandoned filler pass may still hold the model. Settles once that worker is free or has been ended. */
     private workerRelease: Promise<void> | null = null;
-    /** #1818: an abandoned pass's worker had to be ended, so this engine has no model. No take may start on it. */
+    /** #1818: an abandoned pass's worker had to be ended, or a decode without a Worker is still running past its limit, so this
+     *  engine has no usable model. No take may start on it. */
     private workerLost = false;
 
     private resolvedModel() {
@@ -669,7 +671,37 @@ export class TransformersJSEngine extends STTEngine {
         // A teardown already ended it, or it let go in time.
         if (letGo || !stuck || this.worker !== stuck) return;
         logger.warn({ sId: this.serviceId, rId: this.runId, eId: this.instanceId }, '[TransformersJS] The filler pass did not stop; ending its worker.');
-        stuck.terminate();
+        this.endWorker(stuck);
+    }
+
+    /**
+     * The final decode of a whole take, within its own time. Out of time, its worker is ended: it would go on decoding for nobody
+     * while the take is saved. The app builds a new engine for every take after the first (see `freeWorker`).
+     */
+    private async finalDecode(request: WorkerRequest, audio: Float32Array, budgetMs: number): Promise<WorkerResponse> {
+        const worker = this.worker;
+        try {
+            return await this.sendWorkerRequest(request, [audio.buffer], Math.max(0, budgetMs), new FinalDecodeTimeoutError(budgetMs));
+        } catch (error) {
+            if (error instanceof FinalDecodeTimeoutError && worker && this.worker === worker) this.endWorker(worker);
+            throw error;
+        }
+    }
+
+    /** The same limit without a Worker. The run can't be ended, so no later take starts on this model (see `workerLost`). */
+    private async withinFinalBudget<T>(run: Promise<T>, budgetMs: number): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([run, new Promise<never>((_, reject) => {
+                timer = setTimeout(() => { this.workerLost = true; reject(new FinalDecodeTimeoutError(budgetMs)); }, Math.max(0, budgetMs));
+            })]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    private endWorker(worker: Worker): void {
+        worker.terminate();
         this.worker = null;
         this.workerLost = true; // `loadedModel` stays: the finished take ran on it, and its save may read it now
         this.rejectPendingRequests(new Error('TransformersJS worker ended.'));
@@ -683,7 +715,9 @@ export class TransformersJSEngine extends STTEngine {
         this.pendingWorkerRequests.clear();
     }
 
-    async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>> {
+    async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean; budgetMs?: number }): Promise<Result<string, Error>> {
+        // Counted from the call, so a wait for an earlier pass to let go comes out of the same budget.
+        const deadline = options?.final && options.budgetMs !== undefined ? performance.now() + options.budgetMs : null;
         if (this.workerRelease) await this.workerRelease;
         if (!this.transcriber && !this.worker) {
             return { isOk: false, error: new Error('TransformersJS engine not initialized. Call init() first.') };
@@ -701,10 +735,10 @@ export class TransformersJSEngine extends STTEngine {
                 const decodeOptions = buildWhisperDecodeOptions(profile,
                     samplesToSeconds(audio.length, PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ), readPrivateDecodeOptionsOverride());
                 const captureEvidence = window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__ === true;
-                const response = await this.sendWorkerRequest(
-                    { type: 'transcribe', audio: workerAudio, decodeOptions, captureEvidence },
-                    [workerAudio.buffer],
-                );
+                const request = { type: 'transcribe', audio: workerAudio, decodeOptions, captureEvidence } as const;
+                const response = deadline === null
+                    ? await this.sendWorkerRequest(request, [workerAudio.buffer])
+                    : await this.finalDecode(request, workerAudio, deadline - performance.now());
                 if (response.type !== 'result') {
                     throw new Error(`Unexpected TransformersJS worker response: ${response.type}`);
                 }
@@ -750,7 +784,9 @@ export class TransformersJSEngine extends STTEngine {
 
                 this.currentTranscript = response.transcript;
                 this.updateHeartbeat();
-                if (options?.final && options.spokenFillers && profile.fillerHint && response.transcript.trim()) {
+                // #1818: not begun without the time to finish or be given up: the take must be saved before the finalize ceiling.
+                const timeForPass = deadline === null || deadline - performance.now() >= FILLER_PASS_GIVE_UP_MS + FILLER_PASS_RELEASE_MS;
+                if (options?.final && options.spokenFillers && timeForPass && profile.fillerHint && response.transcript.trim()) {
                     const pass = await this.addSpokenFillers(response.transcript, audio, profile.fillerHint, profile.windowSeconds);
                     this.currentTranscript = pass.text;
                     this.updateHeartbeat();
@@ -766,7 +802,8 @@ export class TransformersJSEngine extends STTEngine {
             const profile = candidate.execution.decode;
             if (profile.kind !== 'whisper') throw new Error('Whisper adapter requires a Whisper decode profile');
             const decodeOptions = buildWhisperDecodeOptions(profile, audioLengthSeconds, readPrivateDecodeOptionsOverride());
-            const result = await this.trackMainThreadRun((this.transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>)(audio, decodeOptions));
+            const run = this.trackMainThreadRun((this.transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>)(audio, decodeOptions));
+            const result = deadline === null ? await run : await this.withinFinalBudget(run, deadline - performance.now());
 
             const latency = performance.now() - start;
             logger.info({
@@ -1062,6 +1099,8 @@ export class TransformersJSEngine extends STTEngine {
     private sendWorkerRequest(
         request: WorkerRequest,
         transfer?: Transferable[],
+        timeoutMs = TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS,
+        timeoutError?: Error,
     ): Promise<WorkerResponse> {
         if (!this.worker) {
             return Promise.reject(new Error('TransformersJS worker is not available.'));
@@ -1088,11 +1127,10 @@ export class TransformersJSEngine extends STTEngine {
                     this.loadedModel = null;
                     this.retirePublishedRuntimeEvidence();
                 }
-                reject(new Error(`TransformersJS worker request timed out: ${reason} (${request.type}).`));
+                reject(timeoutError ?? new Error(`TransformersJS worker request timed out: ${reason} (${request.type}).`));
             };
             if (request.type !== 'init') {
-                const timeoutId = setTimeout(() => fail(`no response after ${TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS}ms`),
-                    TRANSFORMERS_WORKER_REQUEST_TIMEOUT_MS);
+                const timeoutId = setTimeout(() => fail(`no response after ${timeoutMs}ms`), timeoutMs);
                 pending = { resolve, reject, clearTimers: () => clearTimeout(timeoutId) };
             } else {
                 let startingUp = false;
@@ -1101,7 +1139,8 @@ export class TransformersJSEngine extends STTEngine {
                     : `model download stalled (no progress for ${PRIVATE_SETUP_STALL_TIMEOUT_MS}ms)`),
                 startingUp ? PRIVATE_SETUP_STARTUP_TIMEOUT_MS : PRIVATE_SETUP_STALL_TIMEOUT_MS);
                 let phaseTimer = arm();
-                const capTimer = setTimeout(() => fail(`model setup exceeded ${PRIVATE_SETUP_MAX_MS}ms`), PRIVATE_SETUP_MAX_MS);
+                const armCap = () => setTimeout(() => fail(`model setup exceeded ${PRIVATE_SETUP_MAX_MS}ms`), PRIVATE_SETUP_MAX_MS);
+                let capTimer = armCap();
                 pending = {
                     resolve,
                     reject,
@@ -1109,6 +1148,8 @@ export class TransformersJSEngine extends STTEngine {
                     noteSetupActivity: (phase) => {
                         if (phase === 'download') {
                             startingUp = false; // a file is (again) downloading: the stall budget applies
+                            clearTimeout(capTimer); // reported only when bytes arrived (setupActivity.ts)
+                            capTimer = armCap();
                         } else if (startingUp) {
                             return; // startup is one budget; later non-download messages do not extend it
                         } else if (phase === 'startup') {

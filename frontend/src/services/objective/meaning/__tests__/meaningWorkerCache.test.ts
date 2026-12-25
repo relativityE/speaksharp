@@ -39,13 +39,15 @@ const cacheStorage = {
         const cache = stored.get(name)!;
         return {
             match: async (url: string) => (cache.has(url) ? new Response(cache.get(url)!.slice()) : undefined),
-            put: async (url: string, response: Response) => { cache.set(url, new Uint8Array(await response.arrayBuffer())); },
+            put: async (url: string, response: Response) => { if (noRoom) throw noRoom; cache.set(url, new Uint8Array(await response.arrayBuffer())); },
             delete: async (url: string) => cache.delete(url),
         };
     },
 };
 let fetched: string[];
 let failing: string | null;
+/** What the browser answers when asked to keep a file, when it will not. */
+let noRoom: Error | null;
 
 /** A fresh worker, as after a reload: nothing in memory, only what storage holds. */
 async function load(mode: MeaningLoadMode): Promise<MeaningWorkerResponse> {
@@ -64,6 +66,7 @@ beforeEach(() => {
     stored = new Map([[VERIFIED_MODEL_CACHE, new Map([['https://app.test/models/speech.onnx', new Uint8Array([1])]])]]);
     fetched = [];
     failing = null;
+    noRoom = null;
     vi.stubGlobal('caches', cacheStorage);
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
         const url = String(input);
@@ -104,6 +107,37 @@ describe('the meaning model is downloaded once and reused', () => {
         fetched = [];
         expect(await load('cache-only')).toMatchObject({ type: 'error', code: 'MEANING_MODEL_NOT_CACHED' });
         expect(fetched).toEqual([]);
+    });
+});
+
+describe('no room to keep the files (PO 2026-12-24: use them for that visit, and say the next one downloads again)', () => {
+    const outOfSpace = () => new DOMException('no space left', 'QuotaExceededError');
+
+    it('RED: the model still loads, from the downloaded files, and says they were not kept; the next visit downloads them again', async () => {
+        noRoom = outOfSpace();
+        expect(await load('download')).toMatchObject({ type: 'loaded', notKept: true });
+        expect(fetched, 'each file once').toEqual(Object.keys(FILES));
+        expect(stored.get(MEANING_MODEL_CACHE)!.size).toBe(0);
+        fetched = [];
+        expect(await load('cache-only')).toMatchObject({ type: 'error', code: 'MEANING_MODEL_NOT_CACHED' });
+        noRoom = null; // room again: the next download is kept, and nothing is said
+        expect(await load('download')).not.toHaveProperty('notKept');
+        expect(fetched).toEqual(Object.keys(FILES));
+    });
+
+    it('control: files that were kept say nothing', async () => {
+        expect(await load('download')).not.toHaveProperty('notKept');
+    });
+
+    it('control: no room never lets wrong bytes through', async () => {
+        noRoom = outOfSpace();
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL) => new Response(new Uint8Array(FILES[String(input)].byteLength).fill(1)));
+        expect(await load('download')).toMatchObject({ type: 'error', code: 'MEANING_MODEL_INTEGRITY_FAILED' });
+    });
+
+    it('control: any other failure to keep a file is still a failure', async () => {
+        noRoom = new TypeError('storage broke');
+        expect(await load('download')).toMatchObject({ type: 'error' });
     });
 });
 

@@ -51,6 +51,27 @@ describe('MeaningMatcher', () => {
         expect(m.isReady()).toBe(true);
     });
 
+    it('RED: ready with files the browser had no room to keep says so; kept files do not', async () => {
+        const { matcher } = await readyMatcher();
+        expect(matcher.getStatus()).toEqual({ kind: 'ready' });
+        const worker = createFakeMeaningWorker();
+        const m = new MeaningMatcher({ createWorker: () => worker, store: memoryStore(), origin: 'https://app.test' });
+        const loading = m.ensureLoaded();
+        worker.emit({ id: worker.last('load').id, type: 'loaded', loadTimeMs: 1, notKept: true });
+        await loading;
+        expect(m.getStatus()).toEqual({ kind: 'ready', notKept: true });
+        expect(m.isReady()).toBe(true);
+    });
+
+    it('RED: an Open Mic fetch that stopped for lack of room is no failure: Focus Points goes on to download for the visit', async () => {
+        const m = new MeaningMatcher({ createWorker: createFakeMeaningWorker, store: memoryStore(), origin: 'https://app.test' });
+        const files = (code: string | null) => ({ pct: () => 0, fromCache: () => true, subscribe: () => () => {}, done: Promise.resolve(code) });
+        expect(await m.follow(files('MEANING_MODEL_STORAGE_FULL'))).toBe(true);
+        expect(m.getStatus().kind).toBe('downloading');
+        expect(await m.follow(files('MEANING_MODEL_LOAD_STALLED')), 'control').toBe(false);
+        expect(m.getStatus()).toEqual({ kind: 'failed', code: 'MEANING_MODEL_LOAD_STALLED' });
+    });
+
     it('RED (PO 2026-12-24, Start waits for this model): a load that stops moving fails after the allowance, and Retry starts afresh', async () => {
         vi.useFakeTimers();
         const workers: FakeMeaningWorker[] = [];

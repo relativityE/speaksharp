@@ -96,9 +96,9 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     recentRowValues: Object.fromEntries(Object.entries(SAVED).map(([t, f]) => [t, rowOf(f)])),
     // Finding 51 on the FIXED app: C shows the same Session improvement % after recording and reopened, the calculation's.
     improvementTakeDigest: TAKE_C,
-    afterRecordingImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'percent', label: '+4.2%' }, evaluationWritten: true },
-    savedImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'percent', label: '+4.2%' } },
-    expectedImprovement: { status: 'comparison', percentLabel: '+4.2%', reason: null },
+    afterRecordingImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'score', label: '55 / 100', change: '+15 pts vs. your first session (40)' }, evaluationWritten: true },
+    savedImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'score', label: '55 / 100', change: '+15 pts vs. your first session (40)' } },
+    expectedImprovement: { status: 'comparison', scoreLabel: '55 / 100', changeLabel: '+15 pts vs. your first session (40)', reason: null },
     // Findings 44, 45, 49, 50 on the FIXED Progress page.
     ruleMethod: { cards: 1, open: true, empty: false, clarity: false, pace: true, pauses: true, fillers: true },
     // v4's dialog shows each row's own value, or "Not measured" where the row has none (SessionComparisonDialog.tsx:52-54).
