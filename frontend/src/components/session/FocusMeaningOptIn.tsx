@@ -15,6 +15,7 @@ import React, { useEffect } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import { setUpMeaningDetection } from '@/services/objective/meaning/setUpMeaningDetection';
 import { useMeaningMatcherStatus } from '@/services/objective/meaning/useMeaningMatcherStatus';
+import { useMeaningCardShown } from '@/services/objective/meaning/meaningBarHandover';
 import { meaningProgressCopy } from '@/services/objective/meaning/meaningReadiness';
 
 export const MEANING_PREPARING_COPY = 'Preparing meaning-based detection…';
@@ -24,6 +25,7 @@ export const MEANING_ABOUT_COPY = 'Checks your points by meaning as you speak, o
 
 const FocusMeaningOptInControl: React.FC = () => {
     const status = useMeaningMatcherStatus();
+    useMeaningCardShown();
 
     // On by default: set up once on mount (cache first, else one download). A failure waits for the user's Try again — a remount
     // never restarts it.
