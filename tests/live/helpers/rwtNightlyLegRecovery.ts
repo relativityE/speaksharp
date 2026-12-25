@@ -31,7 +31,8 @@ import { DEC25_CLEANUP_BASE_BYTES, DEC25_CLEANUP_BASE_SHA256 } from '../../../to
 import { J1AB_RECOVERY_TARGET, NIGHTLY_LEG_RECOVERY_TARGET, claimIsTarget, legAccountDigest, targetKey, type NightlyLegRecoveryTarget } from '../../../tools/cloud-test/nightly/nightly-recovery-record.cjs';
 import { isNotFoundError } from './proofAuthority';
 import { sameRunBinding, type RunBinding } from './runBinding';
-import { cleanupRunOwnedAccount, readSaveJournalInventory, runAttemptsTerminal } from './runOwnedCleanup';
+import { cleanupRunOwnedAccount, newSaveJournalSecret, readSaveJournalInventory, readbackSaveJournalZero, resumeSaveJournalCleanup, runAttemptsTerminal,
+    type SaveJournalInventory } from './runOwnedCleanup';
 import {
     MIN_AGE_MS, deletionDomain, listAuthUsersBounded, recoveryDeleteAck, type AdminLike, type AuthUserLike, type RunAttemptStateReader,
 } from './rwtInterruptedRunRecovery';
@@ -152,7 +153,7 @@ export interface LegRecoveryAdmin extends AdminLike {
 }
 
 type Cleanup = typeof cleanupRunOwnedAccount;
-type RunResidue = { state: 'none' | 'present' } | { state: 'unreadable'; reason: ResidueReason };
+type RunResidue = { state: 'none' | 'present'; inventory?: SaveJournalInventory } | { state: 'unreadable'; reason: ResidueReason };
 const unreadable = (reason: ResidueReason): RunResidue => ({ state: 'unreadable', reason });
 const FENCES_FN = 'list_unresolved_rwt_feedback_fences_v1';
 const isRow = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -186,11 +187,35 @@ async function readRunResidue(admin: LegRecoveryAdmin, binding: RunBinding, phas
     if (!journal.inventory.runs.every((run) => isCompleteBinding(run.binding))) return unreadable('journal_binding');
     if ((fences.data as Array<{ binding: unknown }>).some((row) => sameRunBinding({ ct_run: row.binding }, binding))
         || journal.inventory.runs.some((run) => sameRunBinding({ ct_run: run.binding }, binding))) return { state: 'present' };
-    // The stopped-take target's own account is still live before the delete and holds its ended cleanup's one claim: exactly one
-    // live claim then, and none after the delete, or the claim was not its own.
-    if (ownLiveClaim && phase === 'before') return journal.inventory.live === 1 ? { state: 'none' } : unreadable('live_claims');
-    if (ownLiveClaim) return journal.inventory.live === 0 ? { state: 'none' } : { state: 'present' };
+    // The stopped-take target's own account is still live before the delete and holds its ended cleanup's claim, so at least one
+    // live claim. The count is database-wide: other accounts may hold claims too (run 51854870996 found one), so it never says
+    // whose they are. The cleanup's own claim proves the target's before anything is deleted, targetClaimIsGone proves it gone after.
+    if (ownLiveClaim && phase === 'before') return journal.inventory.live >= 1 ? { state: 'none', inventory: journal.inventory } : unreadable('live_claims');
+    if (ownLiveClaim) return { state: 'none' };
     return phase === 'before' && journal.inventory.live !== 0 ? unreadable('live_claims') : { state: 'none' };
+}
+
+/**
+ * A cross-check, not the ownership proof. The proof is the claim the cleanup has just made: the database accepts it only for the
+ * exact account under that account's own run binding, and keeps one claim per account. Here every count must still be what it was,
+ * as it is when the target already held its claim, which is what the audit found. A changed count holds before anything is closed
+ * or deleted. Counts are database-wide, so an unrelated claim going away at that moment could hide a missing one.
+ */
+async function claimCountsUnchanged(admin: LegRecoveryAdmin, before: SaveJournalInventory | undefined): Promise<boolean> {
+    if (!before || before.live < 1) return false;
+    const now = await readSaveJournalInventory(admin as never, 0);
+    return now.status === 'ok' && now.inventory.live === before.live && now.inventory.claims === before.claims && now.inventory.unbound === before.unbound;
+}
+
+/**
+ * After the delete, for the exact target only: the database holds no claim for this account, address and run binding, and no
+ * save-journal row. Other accounts' claims are neither counted nor touched. A claim that is still there is `false`; a read that
+ * fails throws, and the caller reports the readback as unproven.
+ */
+async function targetClaimIsGone(admin: LegRecoveryAdmin, id: string, email: string, binding: RunBinding): Promise<boolean> {
+    if (await resumeSaveJournalCleanup(admin as never, id, email, binding, newSaveJournalSecret()) !== 'no_claim') return false;
+    await readbackSaveJournalZero(admin as never, id);
+    return true;
 }
 
 /**
@@ -291,7 +316,7 @@ export async function recoverNightlyLeg(params: {
 
     // Nothing of this run that cannot be attributed to this one leg is finished here: it holds for the governed recovery.
     const stoppedTake = target.stoppedTake === 'synthetic-discard';
-    // A stopped-take target attributes the one live claim to its own account only when no other account of the run is live.
+    // A stopped-take target goes on only when no other account of the run is live, so no other live claim can be this run's.
     if (stoppedTake && selected.otherLegs !== 0) return report('HOLD_RUN_RESIDUE');
     const before = await readRunResidue(params.admin, binding, 'before', stoppedTake);
     if (before.state === 'unreadable') return report('HOLD_RESIDUE_UNREADABLE', before.reason);
@@ -322,6 +347,7 @@ export async function recoverNightlyLeg(params: {
     try {
         await (params.cleanup ?? cleanupRunOwnedAccount)({ admin: params.admin as never, capturedUid: id, createdEmail: email, runOwnedPrefix: legAccountPrefix(target),
             recovery: { originalBinding: binding, dispatchSha: params.sha, deleteAck: params.ack, minAgeMs,
+                ...(stoppedTake ? { claimCountsUnchanged: () => claimCountsUnchanged(params.admin, before.inventory) } : {}),
                 ...(syntheticDiscard ? { syntheticDiscard: { accountDigest: params.accountDigest as string } } : {}) } });
     } catch (error) {
         return report(error instanceof Error && error.message === 'cleanup_recovery_eligibility_unproven (HOLD)' ? 'HOLD_RECOVERY_ELIGIBILITY' : 'FAILED');
@@ -345,6 +371,7 @@ export async function recoverNightlyLeg(params: {
         const residue = await readRunResidue(params.admin, binding, 'after', stoppedTake);
         if (residue.state === 'present') { counts.remaining = 1; return report('FAILED'); }
         if (residue.state === 'unreadable') return report('DELETED_READBACK_UNPROVEN', residue.reason);
+        if (stoppedTake && !(await targetClaimIsGone(params.admin, id, email, binding))) { counts.remaining = 1; return report('FAILED'); }
         counts.remaining = 0;
     } catch {
         return report('DELETED_READBACK_UNPROVEN');
