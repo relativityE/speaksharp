@@ -2,6 +2,12 @@ import { render, screen, within } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi } from 'vitest';
 import { SessionBeforeState } from '../SessionBeforeState';
 
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Design Correction Brief — the `before` state on the shared slot map (S-1…S-7).
 describe('SessionBeforeState', () => {
     const props = {

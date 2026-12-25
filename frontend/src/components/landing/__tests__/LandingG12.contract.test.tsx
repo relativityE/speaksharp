@@ -5,6 +5,12 @@ import { render, screen, within, fireEvent } from '../../../../tests/support/tes
 import PracticePage from '@/pages/PracticePage';
 import { LandingPricingSection } from '../LandingPricingSection';
 
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // #1475 — the approved G12 Rev 2 unauthenticated homepage (issue comment 5685070470). Signed-out `/` renders
 // PracticePage's anonymous state (App.tsx), so that is the page under test. These are the Rev 2 acceptance checks a
 // DOM can prove, plus the provisional defaults for rulings A–F posted on the issue. Layout, contrast, overflow and

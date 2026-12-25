@@ -1,7 +1,13 @@
 import * as React from 'react';
 import { render, screen, cleanup } from '../../../../tests/support/test-utils';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ThisRunRail } from '../ThisRunRail';
+
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 /**
  * S-10 — slot D in `during`, on ink.
