@@ -290,11 +290,13 @@ export function nativeDependencyPin(root,file) {
   return {profile:profile.id,configSha256:profile.configSha256,lockSha256:profile.lockSha256,
     imports:closure.external,reads:profile.sqlReads.map(entry=>({file:entry,sha256:digest(entry)}))};
 }
+// Reviewed native PostgreSQL proofs whose names predate the .test.mjs rule. Exact files only: any other name stays UNCOVERED.
+const NATIVE_REALPG_SCRIPTS=Object.freeze(['tests/db/account-coaching-local-fence.realpg.mjs','tests/db/account-coaching-admission-realpg.mjs']);
 export function nativeTestRoute(file,root) {
   const helper=nativeHelper(file);
   if(helper)return {runner:'node-test-helper',consumer:helper.consumer,claim:helper.claim};
   if(sqlContract(file))return {runner:'vitest-sql',consumer:sqlContract(file).consumer,claim:'actual SQL consumed in PGlite fixture; native database NOT RUN'};
-  if(file==='tests/db/account-coaching-local-fence.realpg.mjs'&&fs.existsSync(path.join(root,file))
+  if(NATIVE_REALPG_SCRIPTS.includes(file)&&fs.existsSync(path.join(root,file))
     &&/\bfrom\s+['"]node:test['"]/.test(fs.readFileSync(regular(root,file),'utf8')))return {runner:'node-test',consumer:file};
   if(/^backend\/supabase\/functions\/.*(?:\.test|_test)\.ts$/.test(file))return {runner:'deno',consumer:file};
   if(isBillingDenoTest(file))return {runner:'deno',consumer:file};

@@ -2,10 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pendingBootstrap, closureMigration } from './account-closure-pending-fixture.mjs';
@@ -18,12 +18,23 @@ const model=JSON.parse(readFileSync('backend/supabase/functions/get-ai-suggestio
 const payload='{"version":"gemini_coaching_v1","what_worked":"Synthetic control","what_to_try_next":"Synthetic next step"}';
 
 test('account coaching admission and definitive/unknown completion: native causal controls', async t=>{
+  // One installed toolchain, found even under the evidence runner's fixed PATH. No download and no hosted fallback.
+  const binaries=(()=>{
+    for(const directory of [...(process.env.PATH??'').split(delimiter),'/usr/lib/postgresql/17/bin','/usr/lib/postgresql/16/bin','/usr/lib/postgresql/18/bin']){
+      if(!isAbsolute(directory))continue;
+      try{return Object.fromEntries(['initdb','pg_ctl','psql'].map(name=>{
+        const file=realpathSync(join(directory,name));accessSync(file,constants.X_OK);return [name,file];
+      }));}catch{/* Only a complete installed toolchain is eligible. */}
+    }
+    return null;
+  })();
+  assert.ok(binaries,'NOT RUN: installed local PostgreSQL initdb/pg_ctl/psql toolchain unavailable');
   const root=mkdtempSync(join(tmpdir(),'closure-coaching-')); const data=join(root,'data');
   const socket=join(root,'socket'); mkdirSync(socket);
   const env={...Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('PG'))),
     PGHOST:socket,PGPORT:'5432',PGUSER:'coaching_test_admin',PGDATABASE:'postgres'};
   const args=['-h',socket,'-p','5432','-U',env.PGUSER,'-d','postgres','-X','-qAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'];
-  const sql=text=>execFileSync('psql',[...args,'-c',text],{env,encoding:'utf8',timeout:10_000}).trim();
+  const sql=text=>execFileSync(binaries.psql,[...args,'-c',text],{env,encoding:'utf8',timeout:10_000}).trim();
   const json=text=>JSON.parse(sql(text).split('\n').at(-1));
   const clients=[]; const receipts=[]; let started=false; let index=0; let advisors=null;
   const service=text=>`SET ROLE service_role; ${text}`;
@@ -51,7 +62,7 @@ test('account coaching admission and definitive/unknown completion: native causa
     return a;
   }
   function client(name,text,hold=false){
-    const child=spawn('psql',args,{env:{...env,PGAPPNAME:name},stdio:['pipe','pipe','pipe']});
+    const child=spawn(binaries.psql,args,{env:{...env,PGAPPNAME:name},stdio:['pipe','pipe','pipe']});
     const state={child,stdout:'',stderr:'',exited:false}; clients.push(state);
     child.stdout.on('data',s=>{state.stdout+=s;});child.stderr.on('data',s=>{state.stderr+=s;});
     state.done=new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',code=>{
@@ -63,8 +74,8 @@ test('account coaching admission and definitive/unknown completion: native causa
   const blocked=(waiter,holder)=>sql(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='${waiter}'
     AND (SELECT pid FROM pg_stat_activity WHERE application_name='${holder}')=ANY(pg_blocking_pids(pid)))`)==='t';
   try{
-    execFileSync('initdb',['-D',data,'-U',env.PGUSER,'-A','trust','--no-locale','--encoding=UTF8'],{encoding:'utf8'});
-    execFileSync('pg_ctl',['-D',data,'-l',join(root,'postgres.log'),'-w','start','-o',
+    execFileSync(binaries.initdb,['-D',data,'-U',env.PGUSER,'-A','trust','--no-locale','--encoding=UTF8'],{encoding:'utf8'});
+    execFileSync(binaries.pg_ctl,['-D',data,'-l',join(root,'postgres.log'),'-w','start','-o',
       `-F -k ${socket} -h '' -p 5432 -c max_connections=10 -c shared_buffers=16MB -c work_mem=1MB -c deadlock_timeout=100ms`],{encoding:'utf8'});
     started=true;assert.equal(sql("SELECT current_setting('data_directory')"),data);
     sql(pendingBootstrap());
@@ -321,7 +332,7 @@ test('account coaching admission and definitive/unknown completion: native causa
     });
   }finally{
     for(const c of clients)if(!c.child.stdin.destroyed)c.child.stdin.end();
-    if(started)execFileSync('pg_ctl',['-D',data,'-w','stop','-m','immediate'],{encoding:'utf8'});
+    if(started)execFileSync(binaries.pg_ctl,['-D',data,'-w','stop','-m','immediate'],{encoding:'utf8'});
     await Promise.allSettled(clients.map(c=>c.done));
     mkdirSync('artifacts/account-coaching-admission',{recursive:true});
     const files=[source,oneGeneration,'tests/db/account-coaching-admission-realpg.mjs','tests/db/account-coaching-admission-invariants.sql',

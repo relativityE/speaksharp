@@ -623,6 +623,11 @@ test('coaching SQL selects its actual consumer and cannot borrow billing consump
   assert.deepEqual(nativeTestRoute(native,root),{runner:'node-test',consumer:native});
   assert.equal(nativeTestRoute(native.replace('local-fence','unregistered-fence'),root),null);
   assert.deepEqual(selectNativeContracts(root,[native]).map(item=>item.testFile),[native]);
+  // The coaching admission proof is executed too; another native script that uses node:test still is not credited by its name.
+  const admission='tests/db/account-coaching-admission-realpg.mjs';
+  assert.deepEqual(nativeTestRoute(admission,root),{runner:'node-test',consumer:admission});
+  assert.deepEqual(selectNativeContracts(root,[admission]).map(item=>item.testFile),[admission]);
+  assert.equal(nativeTestRoute('tests/db/account-recording-admission-realpg.mjs',root),null);
 });
 test('each CI job provisions Deno once before its own required tests or evidence',()=>{
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
