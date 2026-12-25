@@ -155,6 +155,10 @@ jobs:
           echo "served_sha=$(jq -r '.servedSha' "$out")" >> "$GITHUB_OUTPUT"
           echo "pair_digests=$(jq -c '[.dispositions[] | {key: .id, value: {claim: .occurrenceDigest, pair: .pairDigest}}] | from_entries' "$out")" >> "$GITHUB_OUTPUT"
           echo "### Nightly plan: $(jq -r '.planScope' "$out") — $(jq -r '.planLegs | join(", ")' "$out")" >> "$GITHUB_STEP_SUMMARY"
+          # The reviewed failed-legs diagnostic (a subset): labelled on the run page, never counted as a full nightly.
+          if jq -e '.planDiagnostic == "failed-legs"' "$out" >/dev/null; then
+            echo "Diagnostic failed-legs rerun of run $(jq -er '.planRerunOf | select(test("^[1-9][0-9]{0,15}$"))' "$out"): never 23/23, never release evidence." >> "$GITHUB_STEP_SUMMARY"
+          fi
           # Last, and only after the issuer confirmed the claim and every output above was written: children, the
           # report and the cleanup writer all gate on this.
           echo "run_mode=full-once" >> "$GITHUB_OUTPUT"
@@ -817,6 +821,9 @@ jobs:
           set -euo pipefail
           verdict="$(jq -er '.selection.verdict | select(. == "PASS" or . == "FAIL" or . == "NOT_SET" or . == "INVALID")' nightly-journey-report.json || echo NOT_SET)"
           echo "### Nightly verdict: ${verdict}" >> "$GITHUB_STEP_SUMMARY"
+          # A subset, the failed-legs diagnostic included, qualifies for nothing beyond its own legs: said beside the verdict.
+          qualification="$(jq -er '.selection.qualification | select(. == "nightly-full" or . == "subset-only" or . == "diagnostic-failed-legs")' nightly-journey-report.json || echo unknown)"
+          echo "Qualification: ${qualification}" >> "$GITHUB_STEP_SUMMARY"
           if [ "$verdict" = "INVALID" ]; then
             jq -r '.selection.invalid[] | select((.leg | test("^J[1-9](\\.[a-z])?$")) and (.reason | test("^[a-z][a-z0-9-]{0,79}$")))
               | "- \(.leg): \(.reason)\(if (.blockedBy // []) | length > 0 then " (" + (.blockedBy | join(", ")) + ")" else "" end)"' \

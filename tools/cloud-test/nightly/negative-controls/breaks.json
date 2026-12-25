@@ -2281,6 +2281,166 @@
       "find": "        ...['persistedIdBefore', 'persistedIdAfter'].filter((f) => !isIdRead(r[f])),\n",
       "replace": "",
       "test": "tests/oracles.test.cjs"
+    },
+    {
+      "id": "P34-failed-legs-prerequisite-added-silently",
+      "guards": "a failed-legs plan never runs J1.b without J1.a: a missing prerequisite refuses",
+      "file": "test-selection.cjs",
+      "find": "            if (!ids.includes(need)) return fail('selection-failed-legs-prerequisite-missing', { leg: id, prerequisite: need });\n",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P34-failed-legs-any-leg-allowed",
+      "guards": "trial, sandbox, billing and J8 legs stay refused in a failed-legs plan",
+      "file": "failed-legs-diagnostic.cjs",
+      "find": "    return hasEvaluatedRowAdapter(leg) || LEG_VERDICT_LEGS.includes(leg);",
+      "replace": "    return true;",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P34-failed-legs-over-budget-admitted",
+      "guards": "a failed-legs plan over one free Gemini day is refused",
+      "file": "failed-legs-diagnostic.cjs",
+      "find": "    if (total > ceiling) return",
+      "replace": "    if (false) return",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P34-failed-legs-reads-as-full",
+      "guards": "a diagnostic failed-legs result is never labelled a full nightly",
+      "file": "hosted-nightly-report.cjs",
+      "find": "qualification:diagnostic?'diagnostic-failed-legs':",
+      "replace": "qualification:diagnostic?'nightly-full':",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P34-failed-legs-label-on-every-plan",
+      "guards": "the full nightly and ordinary-only subsets keep their exact plan digests: the failed-legs label is never added to them",
+      "file": "test-selection.cjs",
+      "find": "        ...(diagnostic ? { diagnostic: FAILED_LEGS, rerunOf: selection.rerunOf, rerunReport:",
+      "replace": "        diagnostic: diagnostic ? FAILED_LEGS : null, ...(diagnostic ? { rerunOf: selection.rerunOf, rerunReport:",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P34-failed-legs-j5c-isolated-checks-ignored",
+      "guards": "a selected J5.c whose isolated checks did not run on their own stack, or ran without its teardown proven, reads INVALID",
+      "file": "hosted-nightly-report.cjs",
+      "find": "        if(plan.legs.includes(c?.leg)&&CHECK_NOT_RUN_REASONS.has(c.reason)",
+      "replace": "        if(false&&plan.legs.includes(c?.leg)&&CHECK_NOT_RUN_REASONS.has(c.reason)",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-other-subset-accepted",
+      "guards": "only the two reviewed selections are accepted: any other subset of the failed legs is refused",
+      "file": "failed-legs-reference.cjs",
+      "find": "    const selection = reviewedSelectionFor(rerunOf, legs);\n",
+      "replace": "    const selection = reviewedSelectionFor(rerunOf, legs) ?? { ...REVIEWED_SELECTIONS[0], legs };\n",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-union-accepted",
+      "guards": "a selection must equal a reviewed set exactly: the 8-leg union (or any superset) of the reviewed sets is refused",
+      "file": "failed-legs-reference.cjs",
+      "find": "REVIEWED_SELECTIONS.find(s => s.rerunOf === rerunOf && isDeepStrictEqual([...s.legs].sort(), want))",
+      "replace": "REVIEWED_SELECTIONS.find(s => s.rerunOf === rerunOf && want.every(l => REVIEWED_SELECTIONS.some(x => x.legs.includes(l))))",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-wrong-rerun-accepted",
+      "guards": "a selection is bound to its reviewed prior run: any other rerunOf is refused as not reviewed",
+      "file": "failed-legs-reference.cjs",
+      "find": "    const pin = Object.hasOwn(pins, rerunOf ?? '') ? pins[rerunOf] : null;",
+      "replace": "    const pin = pins['51804393186'];",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-report-identity-unchecked",
+      "guards": "the approval's report identity (artifact digest, head/served SHA, attempt, workflow, event, ...) must equal the committed copy",
+      "file": "failed-legs-reference.cjs",
+      "find": "    if (!isDeepStrictEqual(report, identity)) return { ok: false, reason: 'selection-failed-legs-report-identity-mismatch' };\n",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-reference-digest-unchecked",
+      "guards": "the committed report copy is pinned by its SHA-256: an edited copy is refused",
+      "file": "failed-legs-reference.cjs",
+      "find": "    if (sha256(bytes) !== pin.sha256) return { ok: false, reason: 'failed-legs-reference-unverified' };\n",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-reference-copy-edited",
+      "guards": "an edit to the committed report copy (a held leg turned PASS) is refused everywhere",
+      "file": "failed-legs-reference/run-51804393186.json",
+      "find": "\"J6\": \"HOLD\"",
+      "replace": "\"J6\": \"PASS\"",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-leg-passed-accepted",
+      "guards": "each listed leg must be FAIL, HOLD or INVALID in the prior report: a listed leg PASS there is refused",
+      "file": "failed-legs-reference.cjs",
+      "find": "        if (!NOT_PASSED.includes(verdict)) return",
+      "replace": "        if (false) return",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-issuer-artifact-digest-unchecked",
+      "guards": "the issuer refuses when the prior report artifact's digest is not the reviewed one",
+      "file": "failed-legs-reference.cjs",
+      "find": "|| a.digest !== identity.artifactDigest ",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-issuer-head-sha-unchecked",
+      "guards": "the issuer refuses when the prior run's head SHA is not the reviewed one",
+      "file": "failed-legs-reference.cjs",
+      "find": " || run.head_sha !== identity.headSha",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-issuer-binding-skipped",
+      "guards": "the issuer acts on the prior-run binding before any read of reviewed pairs or any reservation",
+      "file": "prepare-hosted-browser-admission.cjs",
+      "find": "        if(unbound)return unbound;\n",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-quota-total-unpinned",
+      "guards": "a plan's coaching total must be its reviewed selection's (4 or 11): a changed dispatch quota is refused",
+      "file": "failed-legs-diagnostic.cjs",
+      "find": "    if (q.coachingRequests !== bound.selection.coachingRequests) return 'failed-legs-quota-not-reviewed';\n",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-selection-total-unchecked",
+      "guards": "a plan's reviewed selection id and total cannot be edited",
+      "file": "failed-legs-diagnostic.cjs",
+      "find": "    if (!isDeepStrictEqual(plan.reviewedSelection, bound.selection)) return 'failed-legs-selection-not-reviewed';\n",
+      "replace": "",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-failed-legs-subset-full-pass",
+      "guards": "a subset plan's reconciliation is never a full pass",
+      "file": "test-selection.cjs",
+      "find": "fullPass: plan.scope === 'full' && outcome === 'PASS',",
+      "replace": "fullPass: outcome === 'PASS',",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P35-prior-cleanup-recovery-not-cleared",
+      "guards": "prior cleanup admission is unchanged: a bound recovery whose outcome is not cleared still refuses",
+      "file": "prior-cleanup-gate.cjs",
+      "find": "rec.leg === leg && rec.outcome === 'cleared'",
+      "replace": "rec.leg === leg",
+      "test": "tests/nightly-failed-legs.test.cjs"
     }
   ]
 }

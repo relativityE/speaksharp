@@ -2,7 +2,8 @@
 const {isDeepStrictEqual}=require('node:util');
 const {ALL_LEGS,JOURNEY_IDS}=require('./journey-plan.cjs');
 const {REQUIRED}=require('./schedule-node-contract.cjs');
-const {verifyPlan,reconcile}=require('./test-selection.cjs');
+const {verifyPlan,reconcile,FAILED_LEGS}=require('./test-selection.cjs');
+const {failedLegsPlanProblem,failedLegsQuota}=require('./failed-legs-diagnostic.cjs');
 const {cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const VERDICTS=new Set(['PASS','FAIL','HOLD']);
@@ -62,7 +63,9 @@ function planProblem(plan,pins){
     // Sam 12-17 20:03: the expected subtests are the reviewed, versioned ids the plan bound (its catalog digest), never ids
     // discovered from a run; a plan built from any other catalog is not judged.
     const cat=selectionCatalog();
-    return !cat.ok||plan.catalogDigest!==cat.catalog.digest?'nightly-plan-catalog-unverified':null;
+    if(!cat.ok||plan.catalogDigest!==cat.catalog.digest)return 'nightly-plan-catalog-unverified';
+    // A failed-legs plan is judged only on its reviewed terms: every leg allowed, each with its full subtests, reviewed quota.
+    return plan.mode===FAILED_LEGS&&failedLegsPlanProblem(plan,cat.catalog)!==null?'nightly-plan-diagnostic-unverified':null;
 }
 /**
  * The legs of `plan` that make the run INVALID, in plan order, each once: a leg with no executed receipt (why: the gate that
@@ -101,6 +104,9 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
     if(problem)return {verdict:NOT_SET,reason:problem};
     const jobOf=leg=>plan.runs.find(r=>r.legs.includes(leg))?.job;
     const subset=plan.scope==='subset';
+    // The reviewed failed-legs diagnostic: a subset whose legs with no row adapter (its coaching legs) keep the full
+    // nightly's strict leg verdict. It qualifies for nothing: never 23/23, never full-nightly or release evidence.
+    const diagnostic=subset&&plan.mode===FAILED_LEGS;
     const results=[];
     const legState={};
     const telemetry={};
@@ -170,6 +176,7 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
             return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
         }
         if(leg.status==='FAIL'||required.some(x=>x.status==='FAIL'))return [id,{status:'FAIL',reason:'observed-fail',launched:true}];
+        if(diagnostic&&!hasEvaluatedRowAdapter(id))return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
         if(required.length>0&&required.every(x=>x.status==='PASS')&&leg.status==='PASS')
             return [id,{status:'PASS',reason:'every-required-subtest-passed',launched:true}];
         return [id,{status:NOT_SET,reason:required.find(x=>x.status===NOT_SET)?.reason??leg.reason,launched:leg.launched}];
@@ -205,13 +212,16 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
     const proof=requiredProven===requiredRows.length?'required-rows-proven':'required-rows-not-proven';
     return {planDigest:plan.digest,scope:plan.scope,legs:[...plan.legs],requestedLegs:[...plan.requestedLegs],
         // A subset never counts as full-nightly or release evidence.
-        qualification:subset?'subset-only':'nightly-full',verdict,invalid,
+        qualification:diagnostic?'diagnostic-failed-legs':subset?'subset-only':'nightly-full',verdict,invalid,
+        ...(diagnostic?{diagnostic:{mode:FAILED_LEGS,rerunOf:plan.rerunOf,selection:plan.reviewedSelection.id,
+            report:{artifactDigest:plan.rerunReport.artifactDigest,headSha:plan.rerunReport.headSha,attempt:plan.rerunReport.attempt},
+            quota:failedLegsQuota(plan.runs)}}:{}),
         ...(verdict===INVALID?{reason:'leg-not-executed-or-cleanup-unproven'}:{}),
         ...(verdict===NOT_SET?{reason:allPass?'incidental-leg-or-cleanup-not-cleared':'required-subtest-not-set'}:{}),
         // The reconciliation still inherits each leg's whole-leg PASS, so a full pass also needs every required row proven.
         // Review, #2312: and the run's own verdict PASS with no invalid leg or check, so fullPass can never read true beside
         // INVALID (a check that did not run), FAIL or NOT_SET.
-        fullPass:verdict==='PASS'&&invalid.length===0&&r.fullPass===true&&proof==='required-rows-proven',failed,parents,subtests,product,telemetry,tally,proof,
+        fullPass:!subset&&plan.scope==='full'&&verdict==='PASS'&&invalid.length===0&&r.fullPass===true&&proof==='required-rows-proven',failed,parents,subtests,product,telemetry,tally,proof,
         // Uncovered design requirements (journey-plan rows with no reviewed receipt mapping): visible, never a pass.
         uncovered,
         // A row filter is not standalone execution: these legs launched whole; only the named rows are judged.
@@ -318,7 +328,7 @@ function renderHostedNightlySummary(report){
     // Planned counts only on the verdict line; what actually happened is on its own lines, so an unlaunched leg never reads as run.
     const split=t?` — planned: ${t.served.planned} on the served app, ${t.sandbox.planned} in the Stripe test-mode sandbox${
         t.sandbox.ids.length?` (${t.sandbox.ids.join(', ')})`:''}`:'';
-    const verdictLine=sel?`**Nightly verdict: ${sel.verdict}**${sel.scope?` (${sel.scope} plan: ${sel.legs.join(', ')})`:''}`+
+    const verdictLine=sel?`**${sel.qualification==='diagnostic-failed-legs'?'Diagnostic failed-legs verdict (never 23/23)':'Nightly verdict'}: ${sel.verdict}**${sel.scope?` (${sel.scope} plan: ${sel.legs.join(', ')})`:''}`+
         `${sel.failed?.length?` — FAIL: ${sel.failed.join(', ')}`:''}${sel.reason?` — ${sel.reason}`:''}${split}`:'**Nightly verdict: NOT_SET**';
     // PO 12-25: a leg that did not execute is never a quiet NOT RUN. Each one is named, with why, right under the verdict.
     const invalidLines=sel?.invalid?.length?['',`### Run INVALID: ${sel.invalid.length} leg(s) did not execute with proven cleanup, or a check did not run`,
@@ -355,7 +365,9 @@ function renderHostedNightlySummary(report){
         ...(sel.rowFilters?.length?[`\nRow filter: ${sel.rowFilters.join(', ')} launched as whole legs; only the named rows are judged.`]:[]),
         ...Object.entries(sel.evidence??{}).filter(([,e])=>e.reopen).map(([id,e])=>`\n${id} review reopen: ${
             REOPEN_FIELDS.map(k=>`${k} ${e.reopen[k]?'yes':'no'}`).join(', ')}`),
-        ...(sel.qualification==='subset-only'?['','Subset run: not full-nightly or release evidence.']:[])]:[];
+        ...(sel.qualification==='subset-only'?['','Subset run: not full-nightly or release evidence.']:[]),
+        ...(sel.qualification==='diagnostic-failed-legs'?['',`Diagnostic rerun of the failed legs of run ${/^[1-9]\d{0,15}$/.test(sel.diagnostic?.rerunOf??'')?sel.diagnostic.rerunOf:'unknown'}: `+
+            'a diagnostic result only. It is never 23/23 and never full-nightly or release evidence.']:[])]:[];
     return [header,'',verdictLine,...invalidLines,...tallyLines,...notCovered,...legLines,'','| Journey | Verdict | Executed in planned scope |','| --- | --- | --- |',
         ...journeys.map(j=>`| ${j.journey} | ${journeyShown(j)} | ${j.plannedExecuted}/${j.required} |`),
         '', '### J1.e — trial expires during a take',

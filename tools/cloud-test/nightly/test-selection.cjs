@@ -14,10 +14,12 @@
  *   every enabled leg can produce a Full pass.
  * - A legacy (v1) claim has no plan: it is judged against a pinned literal snapshot of the reviewed leg set, never
  *   against today's mutable catalog.
- * No I/O, no network, no default authority.
+ * No network and no default authority. The one read is the failed-legs reference copy, pinned by digest
+ * (failed-legs-reference.cjs).
  */
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { resolveReviewedRerun } = require('./failed-legs-reference.cjs');
 
 const PLAN_SCHEMA = 'speaksharp-nightly-plan/v1';
 const SHA = /^[a-f0-9]{40}$/;
@@ -35,8 +37,16 @@ const NEVER_SELECTABLE = Object.freeze(['J9.b']);
 const LEGACY_V1_LEGS = Object.freeze(['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J1.e', 'J1.f', 'J2', 'J3.a', 'J3.b', 'J4.a', 'J4.b',
     'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J7.d', 'J8.a', 'J8.b', 'J8.c', 'J9.a']);
 
+/**
+ * The reviewed diagnostic selection (Dec 25 15:41Z product decision: after fixes merge, rerun ONLY the legs that failed in a full run). The
+ * plan is exactly the listed whole legs, each with every one of its catalog tests (the same subtests the full nightly plans),
+ * and no prerequisite is ever added: a leg named without a leg it needs, or without the other legs of its runner job, is
+ * refused. It is always a subset: its result is diagnostic and never a full-nightly (23/23) or release qualification.
+ */
+const FAILED_LEGS = 'failed-legs';
 const fail = (reason, extra) => ({ ok: false, reason, ...extra });
 const sorted = (xs) => [...new Set(xs)].sort();
+const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 /** Canonical JSON: keys sorted at every level, so a digest never depends on insertion order. */
 function canonical(v) {
@@ -118,7 +128,8 @@ function resolveSelection(catalog, request, named = {}) {
             if (!knownId(legs, id)) return fail('selection-unknown-id', { id });
             ids.push(id);
         }
-    } else return fail('selection-mode-invalid');
+    } else if (request?.mode === FAILED_LEGS) return resolveFailedLegs(catalog, request);
+    else return fail('selection-mode-invalid');
     if (ids.length === 0) return fail('selection-empty');
     const reqLegs = new Set();
     const reqTests = new Set();
@@ -149,6 +160,35 @@ function resolveSelection(catalog, request, named = {}) {
 }
 
 /**
+ * `{mode:'failed-legs', legs, rerunOf, report}`: whole leg ids only (no `LEG::row` filters, no tags), each once, the run id
+ * of the full nightly whose failed legs these are, and that run's report identity. Every prerequisite of a listed leg must
+ * itself be listed; nothing is added silently and nothing is dropped. Then the request must be bound to the prior
+ * immutable report (failed-legs-reference.cjs): the prior run reviewed, `report` exactly its committed identity, the leg
+ * set exactly one reviewed selection (no other subset, superset or union), and no listed leg PASS in that report.
+ */
+function resolveFailedLegs(catalog, request) {
+    const legs = catalog.legs;
+    const invalid = () => fail('selection-failed-legs-request-invalid');
+    if (Object.keys(request).sort().join(',') !== 'legs,mode,report,rerunOf' || !RUN.test(request.rerunOf ?? '')) return invalid();
+    const ids = request.legs;
+    if (!Array.isArray(ids) || ids.length === 0 || new Set(ids).size !== ids.length) return invalid();
+    for (const id of ids) {
+        if (typeof id !== 'string' || id.includes(TEST_SEP) || !legs[id]) return fail('selection-unknown-id', { id });
+        if (!legs[id].enabled) return fail('selection-leg-disabled', { leg: id });
+    }
+    for (const id of ids) {
+        for (const need of [...legs[id].needs, ...(catalog.groups.find(g => g.includes(id)) ?? [])]) {
+            if (!ids.includes(need)) return fail('selection-failed-legs-prerequisite-missing', { leg: id, prerequisite: need });
+        }
+    }
+    const bound = resolveReviewedRerun({ rerunOf: request.rerunOf, legs: ids, report: request.report });
+    if (!bound.ok) { const { ok: _ok, reason, ...extra } = bound; return fail(reason, extra); }
+    const launch = sorted(ids);
+    return { ok: true, mode: FAILED_LEGS, rerunOf: request.rerunOf, rerunReport: bound.identity, reviewedSelection: bound.selection,
+        requested: { legs: launch, tests: sorted(launch.flatMap(id => legs[id].tests)) }, prerequisites: [], reportFilters: [], launch };
+}
+
+/**
  * Bind a resolved selection to one run. `authorized` is the caller's explicit launch scope (leg ids); it must cover every
  * leg that will launch, prerequisites included, or the plan is refused (no silent extra production writes).
  */
@@ -160,12 +200,19 @@ function buildPlan({ catalog, selection, run, authorized, runs } = {}) {
     if (!RUN.test(run?.runId ?? '') || run.attempt !== 1 || !SHA.test(run.sourceSha ?? '') || !SHA.test(run.servedSha ?? ''))
         return fail('plan-run-invalid');
     if (!Array.isArray(authorized)) return fail('plan-authorization-missing');
+    const diagnostic = selection.mode === FAILED_LEGS;
+    if (diagnostic && (!RUN.test(selection.rerunOf ?? '') || selection.rerunOf === run.runId || !plainObject(selection.rerunReport)
+        || !plainObject(selection.reviewedSelection))) return fail('plan-failed-legs-rerun-invalid');
     const missing = selection.launch.filter(id => !authorized.includes(id));
     if (missing.length) return fail('plan-scope-not-authorized', { legs: missing });
     const enabled = Object.keys(catalog.legs).filter(id => catalog.legs[id].enabled).sort();
     // Only a full selection whose launch set is EVERY enabled leg is a full plan; anything else is a subset by construction.
     const full = selection.mode === 'full' && isDeepStrictEqual(selection.launch, enabled) && selection.prerequisites.length === 0;
     const body = { schema: PLAN_SCHEMA, scope: full ? 'full' : 'subset', mode: selection.mode, name: selection.name ?? null,
+        // Only a failed-legs plan carries these fields, so every other plan's bytes and digest are unchanged. The prior
+        // report's identity and the reviewed selection are bound by the plan digest.
+        ...(diagnostic ? { diagnostic: FAILED_LEGS, rerunOf: selection.rerunOf, rerunReport: { ...selection.rerunReport },
+            reviewedSelection: { ...selection.reviewedSelection } } : {}),
         run: { runId: run.runId, attempt: 1, sourceSha: run.sourceSha, servedSha: run.servedSha },
         catalogDigest: catalog.digest, requested: selection.requested, prerequisites: selection.prerequisites,
         // `legs` = every leg that launches (cleanup is owed for all of them). `tests` = ONLY the requested tests: the
@@ -261,9 +308,25 @@ function verifyPlan(plan) {
         plan.tests.length === 0 || plan.requestedLegs.some(id => !plan.legs.includes(id)) ||
         plan.tests.some(t => plan.incidental.includes(t) || !plan.requestedLegs.includes(t.split(TEST_SEP)[0])) ||
         !runsValid(plan.runs, plan.legs)) return false;
+    if (!failedLegsShapeValid(plan)) return false;
     const { digest, ...body } = plan;
     return typeof digest === 'string' && digest === sha256(canonical(body));
 }
+
+/**
+ * A failed-legs plan is exactly its whole legs: a subset, no prerequisite, no row filter, no incidental row, and a rerunOf
+ * that names another run. Any other plan carries neither diagnostic field, so the label can never be added to, or dropped
+ * from, a plan whose digest was computed without it.
+ */
+function failedLegsShapeValid(plan) {
+    if (plan.mode !== FAILED_LEGS) return ['diagnostic', 'rerunOf', 'rerunReport', 'reviewedSelection'].every(k => !Object.hasOwn(plan, k));
+    return plan.diagnostic === FAILED_LEGS && plan.scope === 'subset' && RUN.test(plan.rerunOf ?? '') &&
+        plainObject(plan.rerunReport) && plainObject(plan.reviewedSelection) &&
+        plan.rerunOf !== plan.run?.runId && Array.isArray(plan.prerequisites) && plan.prerequisites.length === 0 &&
+        plan.reportFilters.length === 0 && plan.incidental.length === 0 &&
+        isDeepStrictEqual(sorted(plan.requestedLegs), sorted(plan.legs)) && plan.requestedLegs.length === plan.legs.length;
+}
+const isFailedLegsPlan = (plan) => verifyPlan(plan) && plan.mode === FAILED_LEGS;
 
 /**
  * The legs a stored night must account for. The claim itself stays the unchanged v1 record; a subset night also stores its
@@ -344,5 +407,5 @@ function reconcile(plan, results) {
         legs: credited, incidental, tests, anomalies };
 }
 
-module.exports = { runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
+module.exports = { FAILED_LEGS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
     previewLaunch, nextRelease, buildPlan, verifyPlan, expectedLegsFor, reconcile };

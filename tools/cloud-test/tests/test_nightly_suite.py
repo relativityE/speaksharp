@@ -127,6 +127,7 @@ NIGHTLY_TEST_FILES = (
     "nightly-cleanup-record.test.cjs",
     "nightly-cleanup-writer-cli.test.cjs",
     "nightly-continuation-graph.test.cjs",
+    "nightly-failed-legs.test.cjs",
     "nightly-manual-selection.test.cjs",
     "nightly-offline-module-contracts.test.cjs",
     "nightly-recovery-converge-cli.test.cjs",

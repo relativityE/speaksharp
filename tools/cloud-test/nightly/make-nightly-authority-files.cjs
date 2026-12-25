@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
 const { ordinaryBrowserCommand } = require('./ordinary-browser-command.cjs');
+const { loadReference, referenceIdentity, resolveReviewedRerun } = require('./failed-legs-reference.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -90,6 +91,25 @@ function buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoo
 }
 
 /**
+ * The v2 selection for the reviewed failed-legs diagnostic (Dec 25 15:41Z product decision): exactly one of the two reviewed
+ * leg sets, authorized exactly, bound to the prior run's report identity (failed-legs-reference.cjs: run, head/served SHA,
+ * attempt, workflow, event, report artifact id/size/digest and the committed copy's digest). Refuses (throws) any other
+ * set, an unreviewed prior run, or a listed leg that did not fail there, so no approval is built that the selector would
+ * refuse. Pass it as `selection` above; the approval's own digest then pins the binding.
+ */
+function failedLegsSelection({ legs, rerunOf } = {}) {
+    if (!Array.isArray(legs) || legs.length === 0 || legs.some(id => typeof id !== 'string' || !/^J[1-9](\.[a-z])?$/.test(id))
+        || new Set(legs).size !== legs.length || !/^[1-9]\d{0,15}$/.test(rerunOf ?? '')) throw Error('failed-legs-selection-invalid');
+    const loaded = loadReference(rerunOf);
+    if (!loaded.ok) throw Error(`failed-legs-selection-${loaded.reason}`);
+    const report = referenceIdentity(loaded);
+    const bound = resolveReviewedRerun({ rerunOf, legs, report });
+    if (!bound.ok) throw Error(`failed-legs-selection-${bound.reason.replace(/^selection-failed-legs-/, '')}`);
+    const sorted = [...legs].sort();
+    return { request: { mode: 'failed-legs', legs: sorted, rerunOf, report }, authorized: [...sorted] };
+}
+
+/**
  * Write the files create-only into a directory this call creates (0700), each file 0600: the manual approval file carries
  * the run's nonce. An existing path (directory, file or symlink, dangling or not) is refused, never reused, and the
  * created directory is re-checked as a real directory, not a symlink, before anything is written into it.
@@ -156,4 +176,4 @@ if (require.main === module) {
     process.stdout.write(`${JSON.stringify(publicSummary(built, dispatchOut), null, 2)}\n`);
 }
 
-module.exports = { FILES, buildNightlyAuthorityFiles, writeNightlyAuthorityFiles, writeDispatchPrivately, publicSummary };
+module.exports = { failedLegsSelection, FILES, buildNightlyAuthorityFiles, writeNightlyAuthorityFiles, writeDispatchPrivately, publicSummary };
