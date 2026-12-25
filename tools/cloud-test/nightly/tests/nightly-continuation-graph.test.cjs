@@ -103,8 +103,8 @@ function chainedLegs(jobs) {
  * its own account or stack, so no other term may appear.
  */
 const CONTAINMENT_A = Object.freeze({
-    'sandbox-j2': [['sandbox-deletion', 'next_safe']],
-    'sandbox-j9-a': [['sandbox-deletion', 'next_safe'], ['sandbox-j2', 'next_safe']],
+    'sandbox-j2': [['sandbox-deletion', 'stripe_clean']],
+    'sandbox-j9-a': [['sandbox-deletion', 'stripe_clean'], ['sandbox-j2', 'stripe_clean']],
 });
 
 function guardFailures(nodeText, readChild = read, containment = CONTAINMENT_A) {
@@ -278,11 +278,16 @@ test('negative controls: J6 overlapping a leg, a dropped leg, a lane out of orde
 
 test('negative control: dropping a Stripe containment term, using another job\'s leg, an OR bypass, or re-adding a cross-leg stop is rejected', () => {
     const text = read('nightly-node.yml');
-    const term = "(!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true')";
+    const term = "(!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.stripe_clean == 'true')";
     const line = text.split('\n').find(l => l.startsWith('    if: ') && l.includes("'J9.a') && "));
     assert.ok(line && line.includes(term));
     const dropped = text.replace(line, line.replace(` && ${term}`, ''));
-    assert.ok(guardFailures(dropped).some(x => x.includes("sandbox-j9-a: must require needs.sandbox-deletion.outputs.next_safe == 'true'")));
+    assert.ok(guardFailures(dropped).some(x => x.includes("sandbox-j9-a: must require needs.sandbox-deletion.outputs.stripe_clean == 'true'")));
+    // G5 back the old way: J2 waiting on J1.f/J7.d's whole teardown (its runner-local stack) instead of the shared account.
+    const j2 = text.split('\n').find(l => l.startsWith('    if: ') && l.includes("'J2') && "));
+    const stackGate = text.replace(j2, j2.replace('needs.sandbox-deletion.outputs.stripe_clean', 'needs.sandbox-deletion.outputs.next_safe'));
+    assert.ok(guardFailures(stackGate).some(x => x.includes("sandbox-j2: must require needs.sandbox-deletion.outputs.stripe_clean == 'true'")));
+    assert.ok(guardFailures(stackGate).some(x => x.includes("sandbox-j2: waits on sandbox-deletion's next_safe")));
     const wrongLeg = text.replace(line, line.replace(term, term.replace("'J1.f'", "'J2'")));
     assert.ok(guardFailures(wrongLeg).some(x => x.includes("must use sandbox-deletion's own leg")));
     const extraOr = text.replace(line, line.replace(term, `${term} || needs.reviewed-browser-issuer.outputs.admitted == 'true'`));
@@ -350,7 +355,7 @@ test('negative control: a predecessor that does not expose next_safe is rejected
 });
 
 // ---- End-to-end over the real graph: a deliberately failed J1, evaluated with the workflow's own conditions ----
-const { legProof } = require('../leg-proof.cjs');
+const { legProof, stripeProof } = require('../leg-proof.cjs');
 const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
 
 /** Evaluate exactly the condition terms the nightly uses; any other term is a test failure, not a guess. */
@@ -421,7 +426,9 @@ function simulate(j1Disposition, { cancelled = false, planLegs = ALL_PLAN_LEGS, 
 function proofOutputs(name, disposition) {
     const proof = legProof({ kind: kindOf(name), binding: bindingFor(name), testStep: 'failure',
         bytes: Buffer.from(JSON.stringify(disposition)) });
-    return { next_safe: proof.nextSafe ? 'true' : 'false' };
+    const stripe = stripeProof({ kind: kindOf(name), binding: bindingFor(name), testStep: 'failure',
+        bytes: Buffer.from(JSON.stringify(disposition)) });
+    return { next_safe: proof.nextSafe ? 'true' : 'false', ...(stripe ? { stripe_clean: stripe.stripeClean ? 'true' : 'false' } : {}) };
 }
 
 const { selectionRecord } = require('../nightly-plan.cjs');
@@ -526,15 +533,18 @@ test('end-to-end: a cancelled run starts no further leg', () => {
 });
 
 test('reusable-workflow mapping: exactly one producing job decides; a skipped sibling is empty, never a bypass', () => {
-    for (const file of ['nightly-ordinary-journey.yml', 'billing-local-stack-journey.yml']) {
+    for (const [file, output] of [['nightly-ordinary-journey.yml', 'next_safe'], ['billing-local-stack-journey.yml', 'next_safe'],
+        ['billing-local-stack-journey.yml', 'stripe_clean']]) {
         const text = read(file);
-        const [a, b] = mappedJobs(text);
-        assert.equal(mappedValue(text, { [a]: 'true' }), 'true', `${file}: ${a} safe, ${b} skipped`);
-        assert.equal(mappedValue(text, { [b]: 'true' }), 'true', `${file}: ${b} safe, ${a} skipped`);
-        assert.notEqual(mappedValue(text, { [a]: 'false' }), 'true');
-        assert.notEqual(mappedValue(text, {}), 'true', 'both skipped');
-        assert.notEqual(mappedValue(text, { [a]: 'true', [b]: 'false' }), 'true', 'one unsafe job is never outvoted');
-        assert.notEqual(mappedValue(text, { [a]: 'true', [b]: 'true' }), 'true', 'two producers is not the expected shape');
+        const [a, b] = mappedJobs(text, output);
+        const v = o => mappedValue(text, o, output);
+        assert.equal(v({ [a]: 'true' }), 'true', `${file} ${output}: ${a} safe, ${b} skipped`);
+        assert.equal(v({ [b]: 'true' }), 'true', `${file} ${output}: ${b} safe, ${a} skipped`);
+        assert.notEqual(v({ [a]: 'false' }), 'true');
+        assert.notEqual(v({}), 'true', 'both skipped');
+        assert.notEqual(v({ [a]: 'true', [b]: 'false' }), 'true', 'one unsafe job is never outvoted');
+        assert.notEqual(v({ [a]: 'true', [b]: 'true' }), 'true', 'two producers is not the expected shape');
+        for (const job of [a, b]) assert.deepEqual(producerFailures(text, job, output), [], `${file} ${job} ${output}`);
     }
 });
 
@@ -639,25 +649,56 @@ test('G8 control: J3.a refused before launch (bound) → J3.b, J8 and J6 still r
     assert.equal(nextNight(unboundNight).record.legs['J3.a'].cleanup, 'unproven');
 });
 
-test('unsafe-cleanup control (#29 shape): J1.f/J7.d teardown not proven → J2 and J9.a refused (shared Stripe account), J6 runs, the report reads INVALID by name', () => {
-    const j1 = { admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
-        executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } };
-    const bad = DELETION_TEARDOWN({ stackDestroyed: 'NOT_PROVEN' });
-    assert.equal(legProof({ kind: 'sandbox-deletion', binding: bindingFor('sandbox-deletion'), testStep: 'failure',
-        bytes: Buffer.from(JSON.stringify(bad)) }).nextSafe, false, 'the fixture really is unsafe');
-    const night = simulate(j1, { unproven: { 'sandbox-deletion': bad } });
-    const refused = night.order.filter(n => !night.ran.includes(n));
-    assert.deepEqual(refused, ['sandbox-j2', 'sandbox-j9-a']);
-    // The report over that night: every leg that ran passed with proven cleanup, except J1.f/J7.d (held: teardown unproven).
+// The combined receipt run 51690450753's J1.f/J7.d job wrote at 00:22:06 (deletion.log): the stack did not start (#29), the
+// stop passed, destruction was not proven (identity missing), the account-wide Stripe residue check passed, no leg entered.
+const RUN_29_RECEIPT = () => DELETION_TEARDOWN({ stackDestroyed: 'NOT_PROVEN', legs: { 'J1.f': 'NOT_PROVEN', 'J7.d': 'NOT_PROVEN' },
+    resignupProof: 'NOT_PROVEN', accountRemoval: 'SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY',
+    defects: { run: ['journey_step_failed', 'receipt_shape', 'receipt_schema', 'stripe_mode', 'release_mismatch', 'stack_run_mismatch',
+        'account_count', 'destruction_proof_missing'], 'J1.f': ['leg_account_count'], 'J7.d': ['leg_account_count'] } });
+const J1_OK = () => ({ admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
+    executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } });
+
+test('F3 (#29 shape, G5): J1.f/J7.d\'s stack fails to start and its own receipt proves no Stripe residue → J2, J9.a and J6 run; the run reads INVALID for J1.f/J7.d and the next night stays refused', () => {
+    const bad = RUN_29_RECEIPT();
+    const proofArgs = { kind: 'sandbox-deletion', binding: bindingFor('sandbox-deletion'), testStep: 'failure', bytes: Buffer.from(JSON.stringify(bad)) };
+    assert.equal(legProof(proofArgs).nextSafe, false, 'its own teardown really is unproven');
+    assert.deepEqual(stripeProof(proofArgs), { stripeClean: true, reason: 'stripe-fixtures-removed' });
+    const night = simulate(J1_OK(), { unproven: { 'sandbox-deletion': bad } });
+    assert.deepEqual(night.ran, night.order, 'all 17 leg jobs execute');
+    assert.equal(night.outputs['sandbox-deletion'].stripe_clean, 'true');
+    const sel = nightSelection(night, { unprovenLegs: ['J1.f', 'J7.d'] });
+    assert.equal(sel.verdict, 'INVALID');
+    assert.deepEqual(sel.invalid, [{ leg: 'J1.f', reason: 'cleanup-unproven' }, { leg: 'J7.d', reason: 'cleanup-unproven' }]);
+    // The stack's teardown is still unproven, so J1.f/J7.d's record refuses the next night until a bound recovery.
+    const { record, gate } = nextNight(night);
+    assert.deepEqual([record.legs['J1.f'].cleanup, record.legs['J7.d'].cleanup, record.legs.J2.cleanup, record.legs['J9.a'].cleanup],
+        ['unproven', 'unproven', 'complete', 'complete']);
+    assert.equal(gate.reason, 'nightly-prior-cleanup-unproven');
+    assert.equal(nextNight(night, ['J1.f', 'J7.d']).gate.admitted, true);
+});
+
+test('F4: real Stripe residue left by J1.f/J7.d → J2 and J9.a refuse (shared account, fail closed), every other leg runs, the run reads INVALID naming it', () => {
+    const residue = DELETION_TEARDOWN({ stripeFixturesRemoved: 'NOT_PROVEN', legs: { 'J1.f': 'NOT_PROVEN', 'J7.d': 'PASSED' } });
+    const night = simulate(J1_OK(), { unproven: { 'sandbox-deletion': residue } });
+    assert.deepEqual(night.order.filter(n => !night.ran.includes(n)), ['sandbox-j2', 'sandbox-j9-a']);
     const sel = nightSelection(night, { unprovenLegs: ['J1.f', 'J7.d'] });
     assert.equal(sel.verdict, 'INVALID');
     assert.deepEqual(sel.invalid, [
         { leg: 'J1.f', reason: 'cleanup-unproven' },
-        { leg: 'J2', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion'] },
+        { leg: 'J2', reason: 'refused-shared-stripe-not-proven-clean', blockedBy: ['sandbox-deletion'] },
         { leg: 'J7.d', reason: 'cleanup-unproven' },
-        { leg: 'J9.a', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2'] },
+        { leg: 'J9.a', reason: 'refused-shared-stripe-not-proven-clean', blockedBy: ['sandbox-deletion', 'sandbox-j2'] },
     ]);
     assert.notEqual(sel.verdict, 'PASS');
+    // Residue left by J2 refuses J9.a alone.
+    const j2Residue = { ...cleanFailure('sandbox-j2'), stripeFixturesRemoved: 'NOT_PROVEN' };
+    const after = simulate(J1_OK(), { unproven: { 'sandbox-j2': j2Residue } });
+    assert.deepEqual(after.order.filter(n => !after.ran.includes(n)), ['sandbox-j9-a']);
+    // A Stripe proof from another run's stack, or a receipt that cannot be read, never counts as clean.
+    for (const other of [DELETION_TEARDOWN({ stackRun: 'billing-local-stack-1-1' }), DELETION_TEARDOWN({ release: 'f'.repeat(40) })]) {
+        const n = simulate(J1_OK(), { unproven: { 'sandbox-deletion': other } });
+        assert.deepEqual(n.order.filter(x => !n.ran.includes(x)), ['sandbox-j2', 'sandbox-j9-a']);
+    }
 });
 
 test('F5: J8\'s one shared account left unproven → J8.a, J8.b and J8.c fail closed together (INVALID); every other leg runs', () => {

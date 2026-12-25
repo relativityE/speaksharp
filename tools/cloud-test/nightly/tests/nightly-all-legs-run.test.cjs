@@ -40,18 +40,22 @@ test('a leg whose job GitHub skipped makes the run INVALID, naming the job whose
     delete nextSafe['sandbox-j2']; delete nextSafe['sandbox-j9-a']; delete nextSafe['ordinary-j6'];
     const jobResults = Object.fromEntries(LEG_JOBS.map(j => [j.job, 'success']));
     for (const j of ['sandbox-j2', 'sandbox-j9-a', 'ordinary-j6']) jobResults[j] = 'skipped';
-    const r = report(receipts, { jobResults, execution: { nextSafe } });
+    const outputs = { 'sandbox-deletion': { next_safe: 'false', stripe_clean: 'false' } };
+    const r = report(receipts, { jobResults, execution: { nextSafe, outputs } });
     const sel = r.selection;
     assert.equal(sel.verdict, 'INVALID');
     // J6 waits on no leg's proof any more, so a skipped J6 is named as skipped, never pinned on a neighbour.
     assert.deepEqual(sel.invalid, [
-        { leg: 'J2', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion'] },
+        { leg: 'J2', reason: 'refused-shared-stripe-not-proven-clean', blockedBy: ['sandbox-deletion'] },
         { leg: 'J6', reason: 'job-skipped' },
-        { leg: 'J9.a', reason: 'refused-predecessor-not-proven-safe', blockedBy: ['sandbox-deletion', 'sandbox-j2'] },
+        { leg: 'J9.a', reason: 'refused-shared-stripe-not-proven-clean', blockedBy: ['sandbox-deletion', 'sandbox-j2'] },
     ]);
+    // Only J1.f/J7.d's own Stripe proof refuses J2: its teardown (next_safe) alone does not.
+    const stackOnly = report(receipts, { jobResults, execution: { nextSafe, outputs: { 'sandbox-deletion': { next_safe: 'false', stripe_clean: 'true' } } } });
+    assert.deepEqual(stackOnly.selection.invalid.find(x => x.leg === 'J2'), { leg: 'J2', reason: 'job-skipped' });
     const text = renderHostedNightlySummary(r);
     assert.match(text, /\*\*Nightly verdict: INVALID\*\*/);
-    assert.match(text, /J2: not executed — refused-predecessor-not-proven-safe \(sandbox-deletion\)/);
+    assert.match(text, /J2: not executed — refused-shared-stripe-not-proven-clean \(sandbox-deletion\)/);
     assert.doesNotMatch(text, /\| J2 \| NOT RUN \|/, 'never a quiet NOT RUN for a journey');
     assert.match(text, /\| J2 \| INVALID \|/);
 });
@@ -86,15 +90,17 @@ test('named not-executed reasons and checks that did not run are carried from a 
 
 test('refusedBy uses the same terms as the generated gate: unselected predecessors never refuse, a blank output always does', () => {
     const all = fullPlan().legs;
-    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, nextSafe: { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'sandbox-deletion': 'true' } }), []);
-    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, nextSafe: { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'sandbox-deletion': '' } }), ['sandbox-deletion']);
+    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, outputs: { 'sandbox-deletion': { next_safe: 'false', stripe_clean: 'true' } } }), []);
+    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, outputs: { 'sandbox-deletion': { next_safe: 'true', stripe_clean: '' } } }), ['sandbox-deletion']);
+    // next_safe alone never answers a Stripe-clean term: with no stripe_clean known, J2 counts as refused by J1.f/J7.d.
+    assert.deepEqual(refusedBy('sandbox-j2', { planLegs: all, nextSafe: { 'sandbox-deletion': 'true' } }), ['sandbox-deletion']);
     assert.deepEqual(refusedBy('sandbox-j2', { planLegs: ['J2'], nextSafe: {} }), []);
     assert.deepEqual(refusedBy('coaching-j1', { planLegs: all, nextSafe: {} }), []);
     // No production leg is refused by another leg's proof (PO 12-25): blank outputs everywhere still name nobody.
     for (const job of LEG_JOBS.map(j => j.job).filter(j => !j.startsWith('sandbox-')))
         assert.deepEqual(refusedBy(job, { planLegs: all, nextSafe: {} }), [], job);
     // The same terms through the outputs shape GitHub gives (toJSON(needs)).
-    assert.deepEqual(refusedBy('sandbox-j9-a', { planLegs: all, outputs: { 'sandbox-deletion': { next_safe: 'true' }, 'sandbox-j2': { next_safe: 'false' } } }), ['sandbox-j2']);
+    assert.deepEqual(refusedBy('sandbox-j9-a', { planLegs: all, outputs: { 'sandbox-deletion': { stripe_clean: 'true' }, 'sandbox-j2': { stripe_clean: 'false' } } }), ['sandbox-j2']);
     assert.equal(refusedBy('nightly-journey-report', { planLegs: all }), null);
 });
 

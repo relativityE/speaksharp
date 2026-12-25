@@ -87,7 +87,7 @@ function lookup(ref, ctx) {
 }
 
 /** Simulate one run: the issuer admits or refuses (its real exact-case schedule check first); every child proves next_safe. */
-function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true, planLegs = [...REQUIRED], unsafe = [] }) {
+function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true, planLegs = [...REQUIRED], unsafe = [], stripeDirty = [] }) {
     issuerAdmits = issuerAdmits && !scheduleRefusal({ GITHUB_EVENT_NAME: event, NIGHTLY_SCHEDULE_RUN: vars.NIGHTLY_SCHEDULE_RUN });
     const jobs = jobsOf(YML);
     const ctx = { event, inputs, vars, outputs: {}, results: {} };
@@ -104,7 +104,8 @@ function simulate({ event, inputs = {}, vars = {}, issuerAdmits = true, planLegs
             ctx.outputs[name] = issuerAdmits ? { admitted: 'true', run_mode: 'full-once', plan_legs: JSON.stringify(planLegs) } : {};
         } else {
             ctx.results[name] = 'success';
-            ctx.outputs[name] = { next_safe: unsafe.includes(name) ? 'false' : 'true', test_step: 'success' };
+            ctx.outputs[name] = { next_safe: unsafe.includes(name) ? 'false' : 'true', test_step: 'success',
+                ...(name.startsWith('sandbox-') ? { stripe_clean: stripeDirty.includes(name) ? 'false' : 'true' } : {}) };
         }
     }
     return { ran, jobs };
@@ -144,23 +145,27 @@ test('subset plan: a selected production job with no next_safe stops no later jo
     assert.deepEqual(unsafe.ran.filter(isChild), ['coaching-j3-a', 'ordinary-j4-a', 'ordinary-j5-a']);
     assert.ok(AFTER.every(n => unsafe.ran.includes(n)), 'report and cleanup still run');
     assert.ok(unsafe.ran.includes(GATE), 'the time limit is judged too');
-    // The shared Stripe account: J1.f/J7.d unproven still refuses J2 (fail closed on that one resource).
-    const stripe = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.f', 'J7.d', 'J2'], unsafe: ['sandbox-deletion'] });
+    // The shared Stripe account: J1.f/J7.d's stack unproven alone no longer refuses J2 (G5); Stripe residue still does.
+    const stack = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.f', 'J7.d', 'J2'], unsafe: ['sandbox-deletion'] });
+    assert.deepEqual(stack.ran.filter(isChild), ['sandbox-deletion', 'sandbox-j2']);
+    const stripe = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.f', 'J7.d', 'J2'],
+        unsafe: ['sandbox-deletion'], stripeDirty: ['sandbox-deletion'] });
     assert.deepEqual(stripe.ran.filter(isChild), ['sandbox-deletion']);
     // A grouped job runs whole: selecting J7.d's job is by its group's leg (the plan always carries the whole group).
     const del = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.e', 'J1.f', 'J7.d'] });
     assert.deepEqual(del.ran.filter(isChild), ['trial-j1-e', 'sandbox-deletion']);
 });
 
-test('full plan: an unsafe production job stops no other job; an unsafe Stripe-lane job stops only the later Stripe jobs', () => {
-    for (const first of ['coaching-j1', 'trial-j1-e', 'coaching-j3-a', 'ordinary-j4-a', 'ordinary-j5-b', 'coaching-j8', 'ordinary-j7-c']) {
+test('full plan: an unsafe job stops no other job; Stripe residue stops only the later Stripe jobs', () => {
+    for (const first of ['coaching-j1', 'trial-j1-e', 'coaching-j3-a', 'ordinary-j4-a', 'ordinary-j5-b', 'coaching-j8', 'ordinary-j7-c',
+        'sandbox-deletion', 'sandbox-j2']) {
         const kids = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: [first] }).ran.filter(isChild);
         assert.deepEqual([...kids].sort(), [...CHILDREN].sort(), first);
     }
-    const stripe = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: ['sandbox-deletion'] }).ran
+    const stripe = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, stripeDirty: ['sandbox-deletion'] }).ran
         .filter(isChild);
     assert.deepEqual([...stripe].sort(), CHILDREN.filter(n => !['sandbox-j2', 'sandbox-j9-a'].includes(n)).sort());
-    const j2 = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, unsafe: ['sandbox-j2'] }).ran.filter(isChild);
+    const j2 = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, stripeDirty: ['sandbox-j2'] }).ran.filter(isChild);
     assert.deepEqual([...j2].sort(), CHILDREN.filter(n => n !== 'sandbox-j9-a').sort());
 });
 

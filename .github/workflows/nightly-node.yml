@@ -320,7 +320,7 @@ jobs:
       STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
   sandbox-j2:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.stripe_clean == 'true') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion]
     permissions:
       contents: read
@@ -645,7 +645,7 @@ jobs:
         run: node tools/cloud-test/nightly/next-safe-cli.cjs coaching "$RUNNER_TEMP/nightly-j8-disposition.json" "${{ steps.test.outcome }}"
 
   sandbox-j9-a:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J9.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.next_safe == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') || needs.sandbox-j2.outputs.next_safe == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J9.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.stripe_clean == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') || needs.sandbox-j2.outputs.stripe_clean == 'true') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion, sandbox-j2]
     permissions:
       contents: read

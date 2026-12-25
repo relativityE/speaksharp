@@ -126,4 +126,32 @@ function legProof({kind,binding,testStep,bytes}={}){
     }
 }
 
-module.exports={legProof,cleanupProven,KINDS,cleanupPhase,cleanupReceiptPhase,trialObservedStatus};
+/**
+ * G5 (NOT-RUN-GATES.md; review: "A verified local stack failure can be separated from real Stripe residue if the proof is
+ * explicit and exact."). The Stripe lane shares ONE Stripe test account; its local stack lives on the leg's own ephemeral
+ * runner and is gone with it. So whether the NEXT Stripe leg may start turns on the shared account alone:
+ *   - the credentialed stack step never started: every step before it is a GET-only Stripe check or runner-local, and the
+ *     key reaches no process that can write until the Edge functions are served after the stack starts, so nothing was
+ *     created ('credentialed-step-not-started');
+ *   - otherwise the leg's own combined receipt, bound to this exact run (schema, release, stackRun
+ *     billing-local-stack-<run>-1, and the journey for a billing leg), says its own account-wide residue check passed
+ *     (`stripeFixturesRemoved: 'PASSED'`), whatever the stack's teardown proof says ('stripe-fixtures-removed').
+ * Anything else (cancelled, missing, malformed, unbound, residue NOT_PROVEN) is 'stripe-residue-unproven': the next Stripe
+ * leg refuses. The stack's own teardown proof is unchanged in legProof, so the leg's own cleanup record and the next night's
+ * refusal still need it. Sandbox kinds only; null for any other kind.
+ */
+function stripeProof({kind,binding,testStep,bytes}={}){
+    if(kind!=='sandbox-billing'&&kind!=='sandbox-deletion')return null;
+    const no=reason=>({stripeClean:false,reason});
+    if(!validBinding(binding))return no('job-binding-invalid');
+    if(testStep==='skipped')return {stripeClean:true,reason:'credentialed-step-not-started'};
+    if(testStep==='cancelled')return no('test-step-cancelled');
+    const d=parse(bytes);
+    if(!d)return no('disposition-missing-or-malformed');
+    if(d.schema!==SANDBOX_SCHEMA[kind]||d.release!==binding.orchestrationSha||d.stackRun!=='billing-local-stack-'+binding.runId+'-1'||
+        (kind==='sandbox-billing'&&(typeof binding.journey!=='string'||d.journey!==binding.journey)))
+        return no('disposition-not-bound-to-this-leg');
+    return d.stripeFixturesRemoved==='PASSED'?{stripeClean:true,reason:'stripe-fixtures-removed'}:no('stripe-residue-unproven');
+}
+
+module.exports={legProof,stripeProof,cleanupProven,KINDS,cleanupPhase,cleanupReceiptPhase,trialObservedStatus};

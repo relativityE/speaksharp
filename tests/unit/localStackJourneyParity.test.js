@@ -29,10 +29,11 @@ function manualView(job, archived) {
     view.environment = 'billing-local-stack';
     delete view.permissions;
     view.steps = view.steps.slice(5);
-    // Nightly-only continuation proof: next_safe, plus the credentialed step's own outcome so the parent's cleanup
-    // writer can rerun legProof on the same receipt, and a final step that runs only in the nightly scope.
+    // Nightly-only continuation proof: next_safe, the shared Stripe test account's own proof (stripe_clean, G5: the next
+    // Stripe leg gates on it), plus the credentialed step's own outcome so the parent's cleanup writer can rerun legProof on
+    // the same receipt, and a final step that runs only in the nightly scope.
     expect(view.outputs).toEqual({ next_safe: '${{ steps.next-safe.outputs.next_safe }}',
-        test_step: '${{ steps.stack_start.outcome }}' });
+        stripe_clean: '${{ steps.next-safe.outputs.stripe_clean }}', test_step: '${{ steps.stack_start.outcome }}' });
     delete view.outputs;
     const nextSafe = view.steps.at(-1);
     expect(nextSafe.id).toBe('next-safe');

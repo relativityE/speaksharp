@@ -42,6 +42,9 @@ on:
       test_step:
         description: "The credentialed stack step's own outcome, so the parent's cleanup writer can rerun legProof on the same receipt"
         value: ${{ format('{0}{1}', jobs.journey.outputs.test_step, jobs.deletion.outputs.test_step) }}
+      stripe_clean:
+        description: "'true' only when this nightly sandbox leg proved it left the shared Stripe test account clean (or never started its stack); the next Stripe leg gates on it"
+        value: ${{ format('{0}{1}', jobs.journey.outputs.stripe_clean, jobs.deletion.outputs.stripe_clean) }}
     # A called workflow receives no caller secret unless passed: nightly-node.yml maps each leg exactly what it reads.
     secrets:
       STRIPE_TEST_SECRET_KEY:
@@ -100,6 +103,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      stripe_clean: ${{ steps.next-safe.outputs.stripe_clean }}
       test_step: ${{ steps.stack_start.outcome }}
     # The paid loop records audio and waits on coaching; the billing journeys keep their 60 minutes.
     timeout-minutes: ${{ inputs.journey == 'paid_value_loop' && 90 || 60 }}
@@ -670,6 +674,7 @@ jobs:
       actions: read
     outputs:
       next_safe: ${{ steps.next-safe.outputs.next_safe }}
+      stripe_clean: ${{ steps.next-safe.outputs.stripe_clean }}
       test_step: ${{ steps.stack_start.outcome }}
     timeout-minutes: 45
     env:

@@ -26,7 +26,10 @@
  * (nightly-cleanup-record.cjs, prior-cleanup-gate.cjs: G19). Unchanged.
  *
  * The one resource a leg cannot own by construction is the ONE Stripe test account the Stripe lane shares, with account-wide
- * before/after checks (G5, G14). Those terms stay: a Stripe leg starts only on its own lane predecessors' proof.
+ * before/after checks (G5, G14). Those terms stay: a Stripe leg starts only on its own lane predecessors' proof that they left
+ * that account clean (`stripe_clean`, leg-proof.cjs stripeProof). A predecessor's local stack ran on its own ephemeral runner,
+ * so a stack that failed to start or was not proven destroyed no longer refuses the next Stripe leg; it still makes its own
+ * record unproven (the run reads INVALID; the next night is refused until recovery). Real Stripe residue refuses J2/J9.a.
  *
  * Layout A (PO 12-22 00:33Z, the review's go 01:22Z): J1 then J1.e, then three lanes side by side, each one job after another:
  * coaching (J3.a, J3.b, J8), ordinary (J4.a to J7.c, J6 taken out) and Stripe test mode (J1.f/J7.d, J2, J9.a), which is the
@@ -94,10 +97,10 @@ const legOf = (job) => LEG_JOBS.find(j => j.job === job).leg;
  */
 const CONTAINMENT = Object.freeze({
     'sandbox-j2': Object.freeze([
-        Object.freeze({ resource: 'stripe-test-account', from: 'sandbox-deletion', output: 'next_safe' })]),
+        Object.freeze({ resource: 'stripe-test-account', from: 'sandbox-deletion', output: 'stripe_clean' })]),
     'sandbox-j9-a': Object.freeze([
-        Object.freeze({ resource: 'stripe-test-account', from: 'sandbox-deletion', output: 'next_safe' }),
-        Object.freeze({ resource: 'stripe-test-account', from: 'sandbox-j2', output: 'next_safe' })]),
+        Object.freeze({ resource: 'stripe-test-account', from: 'sandbox-deletion', output: 'stripe_clean' }),
+        Object.freeze({ resource: 'stripe-test-account', from: 'sandbox-j2', output: 'stripe_clean' })]),
 });
 {
     for (const [job, terms] of Object.entries(CONTAINMENT))
@@ -105,6 +108,9 @@ const CONTAINMENT = Object.freeze({
             throw new Error('a containment term must name a job its job already waits on');
 }
 const containmentOf = (job) => CONTAINMENT[job] ?? [];
+/** The closed report reason for a job its containment refused: named by the shared resource that was not proven clean. */
+const REFUSAL_REASONS = Object.freeze({ 'stripe-test-account': 'refused-shared-stripe-not-proven-clean' });
+const refusalReason = (job) => REFUSAL_REASONS[containmentOf(job)[0]?.resource] ?? 'refused-predecessor-not-proven-safe';
 /** Every output a gate can read, plus next_safe (each job still writes it for the cleanup record). */
 const PROOF_OUTPUTS = Object.freeze([...new Set(['next_safe', ...Object.values(CONTAINMENT).flat().map(c => c.output)])]);
 
@@ -136,3 +142,5 @@ function refusedBy(job, { planLegs, nextSafe, outputs } = {}) {
 
 module.exports.refusedBy = refusedBy;
 module.exports.legOf = legOf;
+module.exports.refusalReason = refusalReason;
+module.exports.REFUSAL_REASONS = REFUSAL_REASONS;

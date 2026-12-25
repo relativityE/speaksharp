@@ -17,14 +17,14 @@ const TELEMETRY=new Set(['verified','not-declared','unverified']);
 const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadbackContractGap}=require('./no-readback-stage.cjs');
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
-const {refusedBy}=require('./nightly-job-gates.cjs');
+const {refusedBy,refusalReason,REFUSAL_REASONS}=require('./nightly-job-gates.cjs');
 /**
  * PO 12-25 09:29Z ("ALL NIGHTLY TESTS MUST RUN"; NOT RUN is banned) and review (fail closed, never PASS): every leg the plan
  * launches must execute with verified cleanup, and every check it carries must run, or the run is INVALID with the leg and a
  * closed reason. These are the only reasons a report may carry; a producer-supplied reason outside them is replaced by the
  * generic one, so no free text reaches the report.
  */
-const NOT_EXECUTED_REASONS=new Set(['refused-predecessor-not-proven-safe','job-skipped','launched-no-execution-receipt',
+const NOT_EXECUTED_REASONS=new Set(['refused-predecessor-not-proven-safe',...Object.values(REFUSAL_REASONS),'job-skipped','launched-no-execution-receipt',
     'no-execution-receipt','coaching-refused-before-launch','not-reached-setup-dependency','no-own-evaluated-row',
     'trial-crossing-not-reached','sandbox-leg-entry-not-reached','duplicate-same-attempt-receipts']);
 const CHECK_NOT_RUN_REASONS=new Set(['isolated-checks-not-run','isolated-checks-cleanup-unproven']);
@@ -83,10 +83,12 @@ function invalidLegs({plan,plannedFor,jobResults,execution,jobOf}){
             // Named only from GitHub's own outputs: with none known, the job is just skipped (never a guessed predecessor).
             const known=(execution?.nextSafe&&typeof execution.nextSafe==='object')||(execution?.outputs&&typeof execution.outputs==='object');
             const by=known?refusedBy(job,{planLegs:plan.legs,nextSafe:execution.nextSafe,outputs:execution.outputs})??[]:[];
-            out.push(by.length?{leg,reason:'refused-predecessor-not-proven-safe',blockedBy:by}:{leg,reason:'job-skipped'});
+            out.push(by.length?{leg,reason:refusalReason(job),blockedBy:by}:{leg,reason:'job-skipped'});
             continue;
         }
-        const named=NOT_EXECUTED_REASONS.has(given[leg])&&given[leg]!=='refused-predecessor-not-proven-safe'?given[leg]:null;
+        // A refusal is named only from GitHub's own outputs (above), never from a producer.
+        const refusal=new Set(['refused-predecessor-not-proven-safe',...Object.values(REFUSAL_REASONS)]);
+        const named=NOT_EXECUTED_REASONS.has(given[leg])&&!refusal.has(given[leg])?given[leg]:null;
         out.push({leg,reason:named??(typeof result==='string'?'launched-no-execution-receipt':'no-execution-receipt')});
     }
     for(const c of Array.isArray(execution?.checksNotRun)?execution.checksNotRun:[])

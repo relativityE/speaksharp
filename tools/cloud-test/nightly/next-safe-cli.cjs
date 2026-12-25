@@ -8,7 +8,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {constants}=require('node:fs');
-const {legProof}=require('./leg-proof.cjs');
+const {legProof,stripeProof}=require('./leg-proof.cjs');
 
 function readBounded(file){
     if(!path.isAbsolute(file??''))return null;
@@ -31,14 +31,20 @@ function nextSafeFromEnv({argv,env}){
     const dispatchId=env.NIGHTLY_JOURNEY_DISPATCH||env.NIGHTLY_COACHING_DISPATCH;
     if(dispatchId)binding.dispatchId=dispatchId;
     if(env.NIGHTLY_SANDBOX_JOURNEY)binding.journey=env.NIGHTLY_SANDBOX_JOURNEY;
-    return legProof({kind,binding,testStep,bytes:testStep==='skipped'?null:readBounded(file)});
+    const bytes=testStep==='skipped'?null:readBounded(file);
+    const result=legProof({kind,binding,testStep,bytes});
+    // G5: a Stripe-lane leg also says whether it left the shared Stripe test account clean (leg-proof.cjs stripeProof).
+    const stripe=stripeProof({kind,binding,testStep,bytes});
+    return stripe?{...result,stripe}:result;
 }
 
 if(require.main===module){
     let result={nextSafe:false,reason:'next-safe-evaluation-error'};
     try{result=nextSafeFromEnv({argv:process.argv.slice(2),env:process.env});}catch{/* stays false */}
     const out=process.env.GITHUB_OUTPUT;
-    const line=`next_safe=${result.nextSafe?'true':'false'}\nnext_safe_reason=${result.reason}\n`;
+    // An evaluation error writes no stripe_clean: absent reads as not clean, so the next Stripe leg refuses.
+    const line=`next_safe=${result.nextSafe?'true':'false'}\nnext_safe_reason=${result.reason}\n`+
+        (result.stripe?`stripe_clean=${result.stripe.stripeClean?'true':'false'}\nstripe_clean_reason=${result.stripe.reason}\n`:'');
     if(out&&path.isAbsolute(out))fs.appendFileSync(out,line);
     process.stdout.write(line);
 }
