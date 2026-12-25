@@ -215,3 +215,28 @@ test('a confirmed shared release, privacy or credential failure is never contain
 });
 // Each later leg's own refusal of a drifted or unverified release before it reserves anything is hosted-ordinary-entry.test.cjs
 // ('hosted-served-release-unverified'); the generated gates read no production leg's proof (refusedBy test above).
+
+// Review, #2312: fullPass is the one field that counts toward the PO's 23/23. It is true only beside a PASS verdict with no
+// invalid leg and no check that did not run; it can never read true beside INVALID, FAIL or NOT_SET.
+test('negative: fullPass is never true beside INVALID, FAIL or NOT_SET; only a clean PASS with nothing invalid sets it', () => {
+    const plan = fullPlan();
+    const all = plan.legs.map(id => pass(id));
+    const control = report(all).selection;
+    assert.deepEqual([control.verdict, control.invalid, control.fullPass], ['PASS', [], true]);
+    // Every leg's receipt PASS, but J5.c's two isolated checks did not run: INVALID, and so never a full pass.
+    const checks = buildHostedNightlyReport({ binding, receipts: all, plan,
+        execution: { checksNotRun: [{ leg: 'J5.c', reason: 'isolated-checks-not-run' }] } }).selection;
+    assert.deepEqual([checks.verdict, checks.fullPass], ['INVALID', false]);
+    assert.deepEqual(checks.invalid, [{ leg: 'J5.c', reason: 'isolated-checks-not-run' }]);
+    const cases = {
+        'cleanup unproven': report(plan.legs.map(id => id === 'J5.a' ? pass(id, { cleanupVerified: false }) : pass(id))).selection,
+        'a leg with no receipt': report(plan.legs.filter(id => id !== 'J4.b').map(id => pass(id))).selection,
+        'an observed FAIL': report(plan.legs.map(id => id === 'J3.a' ? pass(id, { outcome: 'FAIL', product: 'FAIL' }) : pass(id))).selection,
+        'a skipped shared-resource leg': report(plan.legs.filter(id => id !== 'J2').map(id => pass(id)), {
+            jobResults: { 'sandbox-j2': 'skipped' }, execution: { outputs: { 'sandbox-deletion': { stripe_clean: 'false' } } } }).selection,
+    };
+    for (const [why, sel] of Object.entries(cases)) {
+        assert.notEqual(sel.verdict, 'PASS', why);
+        assert.equal(sel.fullPass, false, why);
+    }
+});

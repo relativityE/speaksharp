@@ -209,7 +209,9 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution}){
         ...(verdict===INVALID?{reason:'leg-not-executed-or-cleanup-unproven'}:{}),
         ...(verdict===NOT_SET?{reason:allPass?'incidental-leg-or-cleanup-not-cleared':'required-subtest-not-set'}:{}),
         // The reconciliation still inherits each leg's whole-leg PASS, so a full pass also needs every required row proven.
-        fullPass:r.fullPass&&proof==='required-rows-proven',failed,parents,subtests,product,telemetry,tally,proof,
+        // Review, #2312: and the run's own verdict PASS with no invalid leg or check, so fullPass can never read true beside
+        // INVALID (a check that did not run), FAIL or NOT_SET.
+        fullPass:verdict==='PASS'&&invalid.length===0&&r.fullPass===true&&proof==='required-rows-proven',failed,parents,subtests,product,telemetry,tally,proof,
         // Uncovered design requirements (journey-plan rows with no reviewed receipt mapping): visible, never a pass.
         uncovered,
         // A row filter is not standalone execution: these legs launched whole; only the named rows are judged.
