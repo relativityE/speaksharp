@@ -293,6 +293,7 @@ class NightlySuite(unittest.TestCase):
             for name in (
                 "scripts/production-release-policy.mjs",
                 "scripts/rwt-automated-evaluation.mts",
+                "scripts/rwt-finalize-receipt.mts",
                 "frontend/src/services/telemetry/coachingDiagnosticReceipt.ts",
                 "frontend/src/services/telemetry/coachingFallbackCodes.ts",
                 "scripts/ci/playwright-cache-exact.sh",

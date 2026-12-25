@@ -366,3 +366,22 @@ test('with the real finalizer, signed answers count for all three legs, a hand-e
     const blank = await J1(t, { ...real, answers: {} }, real);
     assert.deepEqual([both(blank.statuses), blank.states.J1], [HELD, 'answers-not-finalized']);
 });
+
+test('the artifact verifier returns only exact-run bytes in its own copy and refuses an unavailable or foreign run', async (t) => {
+    const { verifiedRunArtifacts } = require('../verified-run-artifacts.cjs');
+    const { at, input, original } = await report(t, { J1: await dispatchFiles('J1') });
+    const verified = await verifiedRunArtifacts(input);
+    assert.equal(verified.headSha, orchestrationSha);
+    assert.notEqual(verified.root, at('run'));
+    try {
+        assert.deepEqual(await fs.readFile(path.join(verified.root, REPORT, 'nightly-journey-report.json')),
+            Buffer.from(JSON.stringify(original)));
+        assert.equal(verified.artifacts.some(a => a.name === 'unrelated-128'), false);
+        for (const a of verified.artifacts) assert.equal(a.sha256, sha(await fs.readFile(at('zips', a.name + '.zip'))));
+    } finally { await fs.rm(verified.root, { recursive: true, force: true }); }
+    const invalid = { zips: at('never-read'), runId: '128' };
+    assert.deepEqual(await verifiedRunArtifacts({ ...invalid, readGithub: async () => { throw new Error('offline'); } }),
+        { refused: 'github-record-unavailable' });
+    assert.deepEqual(await verifiedRunArtifacts({ ...invalid, readGithub: async () => ({ id: 129, run_attempt: 1 }) }),
+        { refused: 'github-has-another-run' });
+});
