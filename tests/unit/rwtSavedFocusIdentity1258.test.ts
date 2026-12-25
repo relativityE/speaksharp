@@ -159,7 +159,7 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
                 [...mixed.visibleEvidence, 'Not checked: “Ask for the next step”.'],
                 [...mixed.visibleEvidence, 'Recorded for 3:24.'],
                 [],
-            ]) expect(reopenedFindingErrors(lines, mixed.expected), lines.join(' | ')).not.toHaveLength(0);
+            ]) expect(reopenedFindingErrors(lines, mixed.expected)).not.toHaveLength(0);
         });
 
         it('the results panel must show each point as the take showed it', () => {
@@ -180,7 +180,7 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
         it('one keyword, unknown, older or unavailable row keeps the whole take unverified', () => {
             expect(meaningDecidedEveryPoint(mixed.evidence, 3)).toBe(true);
             for (const row of [{ decided_by: 'keyword' }, { decided_by: 'other' }, { decided_by: null }, { decided_by: undefined }, { verdict: 'unavailable' }]) {
-                expect(meaningDecidedEveryPoint(mixed.evidence.map((r, i) => (i === 1 ? { ...r, ...row } : r)), 3), JSON.stringify(row)).toBe(false);
+                expect(meaningDecidedEveryPoint(mixed.evidence.map((r, i) => (i === 1 ? { ...r, ...row } : r)), 3)).toBe(false);
             }
             expect(meaningDecidedEveryPoint(mixed.evidence.slice(0, 2), 3)).toBe(false);
             expect(meaningDecidedEveryPoint([mixed.evidence[0], mixed.evidence[0], mixed.evidence[2]], 3)).toBe(false);
