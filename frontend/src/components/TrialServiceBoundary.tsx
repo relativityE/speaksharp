@@ -146,7 +146,8 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
         const newlySaved = completedSessionId !== recentlySavedTrial.previousSessionId
             && savedTakeAttempt(completedSessionId) === recentlySavedTrial.attemptId;
         const trialKey = `${recentlySavedTrial.ownerId}:${recentlySavedTrial.attemptId}`;
-        if (pendingSave === 'initial_save') retryTrial.current = trialKey;
+        // Either save of this take can fail at Stop: creating its row, or completing the row Start created.
+        if (pendingSave === 'initial_save' || pendingSave === 'full_save') retryTrial.current = trialKey;
         const ownedInitialRetry = retryTrial.current === trialKey
             && (pendingSave === 'initial_save' || pendingSave === 'full_save');
         if ((!newlySaved && !ownedInitialRetry) || (newlySaved && !refused && recentlySavedTrial.recheckFrom !== null
@@ -196,7 +197,7 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
                     ? 'Payment is required to use SpeakSharp or view your saved work. Your account stays inactive until payment is confirmed. You can still delete your account.'
                     : 'Try again, or manage or delete your account below. Your saved work is not loaded until access is confirmed.'}
             </p>
-            {takeHeldPastRefusal.current && !heldTakeSaved && (
+            {takeHeldPastRefusal.current && !heldTakeSaved && !retryAllowed && (
                 <p className="mt-4" role="status" data-testid="trial-take-not-saved">
                     {expired ? 'The recording in progress when your free trial ended was not saved.' : 'The recording in progress was not saved.'}
                 </p>

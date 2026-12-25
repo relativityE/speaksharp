@@ -7,7 +7,8 @@
  *   downloading  — the worker is acquiring/loading; `pct` is verified bytes over the pinned total. `fromCache`
  *                  says nothing has been requested from the network so far. Sign-out clears the consent but not the files, so
  *                  only what the worker finds decides this, never whether a consent was on record.
- *   ready        — the worker has the model in memory; `match()` may use it.
+ *   ready        — the worker has the model in memory; `match()` may use it. `notKept`: the browser had no room to keep its
+ *                  files, so the next visit downloads them again.
  *   failed       — the last load failed, or a ready model broke; the user may retry.
  *
  * Who may start what:
@@ -30,7 +31,7 @@ import {
     meaningReceiptCovers,
     readMeaningConsent,
 } from './meaningModelConsent';
-import { MEANING_LOAD_STALL_MS } from './meaningFiles';
+import { MEANING_LOAD_STALL_MS, MEANING_STORAGE_FULL } from './meaningFiles';
 import type { MeaningFilesFetch } from './meaningFilesFetch';
 import { registerMeaningMatcher } from './meaningReadiness';
 import {
@@ -45,7 +46,7 @@ export type MeaningMatcherStatus =
     | { kind: 'absent' }
     | { kind: 'consented' }
     | { kind: 'downloading'; pct: number; fromCache: boolean }
-    | { kind: 'ready' }
+    | { kind: 'ready'; notKept?: true }
     | { kind: 'failed'; code: string };
 
 /**
@@ -152,7 +153,8 @@ export class MeaningMatcher {
 
     /**
      * Focus Points was opened while Open Mic was still fetching these files: show that fetch's progress and wait for it, so
-     * nothing is requested twice. True once every file is kept; false, with status `failed`, when it failed.
+     * nothing is requested twice. True once every file is kept, or when there is no room to keep them: this load then downloads them
+     * for the visit. False, with status `failed`, when it failed.
      */
     async follow(files: MeaningFilesFetch): Promise<boolean> {
         const show = () => { this.setStatus({ kind: 'downloading', pct: files.pct(), fromCache: files.fromCache() }); };
@@ -160,7 +162,7 @@ export class MeaningMatcher {
         const stop = files.subscribe(show);
         const code = await files.done;
         stop();
-        if (code === null) return true;
+        if (code === null || code === MEANING_STORAGE_FULL) return true;
         this.setStatus({ kind: 'failed', code });
         emitMeaningSetup({ stage: 'failed', source: 'download', failureCode: code });
         return false;
@@ -186,7 +188,7 @@ export class MeaningMatcher {
             try {
                 const worker = this.ensureWorker();
                 const id = this.nextId++;
-                await new Promise<void>((resolve, reject) => {
+                const notKept = await new Promise<boolean>((resolve, reject) => {
                     const watch = () => {
                         clearTimeout(stall);
                         stall = setTimeout(() => { this.pending.get(id)?.reject(new Error('MEANING_MODEL_LOAD_STALLED')); }, MEANING_LOAD_STALL_MS);
@@ -208,7 +210,7 @@ export class MeaningMatcher {
                                 return;
                             }
                             this.pending.delete(id);
-                            if (response.type === 'loaded') resolve();
+                            if (response.type === 'loaded') resolve(response.notKept === true);
                             else if (response.type === 'error') reject(new Error(response.code));
                             else reject(new Error('MEANING_WORKER_PROTOCOL'));
                         },
@@ -223,7 +225,7 @@ export class MeaningMatcher {
                         scope: meaningModelScope(this.deps.origin),
                     });
                 });
-                this.setStatus({ kind: 'ready' });
+                this.setStatus({ kind: 'ready', ...(notKept ? { notKept } : {}) });
                 emitMeaningSetup({ stage: 'ready', source, elapsedMs: performance.now() - startedAt });
             } catch (err) {
                 const code = err instanceof Error ? err.message : 'MEANING_WORKER_ERROR';

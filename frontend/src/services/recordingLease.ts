@@ -18,6 +18,7 @@ import { getSupabaseClient } from '@/lib/supabaseClient';
 import { buildHolderLabel, interpretAcquireResult, isLeaseRevoked, type AcquireLeaseResult, type LeaseDecision } from './recordingLeasePolicy';
 import { authEpoch, currentOwnerId } from './loginSessionLog';
 import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from '@/lib/safeStorage';
+import { isKeptProgressFocusRecord } from '@/lib/progressFocusPreference';
 
 export type LeaseRpc = (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
 
@@ -441,7 +442,8 @@ function requestRerun(leaseIds: string[], rpc: LeaseRpc | undefined): void {
 
 /**
  * J7.c sign-out storage cleanup (Codex on #1968; Sam 12:41; Codex on b0b720f3). Removes every localStorage key one by one
- * EXCEPT exact one-lease records, which only their own account settles (a pass replays only the signed-in account's own).
+ * EXCEPT exact one-lease records, which only their own account settles (a pass replays only the signed-in account's own), and
+ * each account's saved Progress focus, which names no account (PO 2026-12-24, lib/progressFocusPreference).
  * It never calls `clear()` and never rewrites a record, so a record another tab writes during the cleanup is never deleted.
  */
 export function clearLocalStorageExceptUnsettledStarts(preserveKey?: string): void {
@@ -450,7 +452,7 @@ export function clearLocalStorageExceptUnsettledStarts(preserveKey?: string): vo
         keys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i)).filter((k): k is string => k !== null);
     } catch { return; /* storage unreadable: nothing to clear */ }
     for (const key of keys) {
-        if (key === preserveKey) continue;
+        if (key === preserveKey || isKeptProgressFocusRecord(key, safeLocalStorageGet(key))) continue;
         if (parseUnsettledKey(key) === null) { safeLocalStorageRemove(key); continue; }
         // A record keeps only its recorded time (Sam 12:41): anything else stored at a record key is replaced, in place.
         const value = safeLocalStorageGet(key);

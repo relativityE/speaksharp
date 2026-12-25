@@ -1299,6 +1299,19 @@ export default class TranscriptionService {
     });
   }
 
+  /** Turns this take's microphone off and lets go of it. A device that throws never costs the take its transcript or teardown. */
+  private releaseMicrophone(): void {
+    this.detachMicFramePump();
+    const mic = this.mic;
+    this.mic = null;
+    if (!mic) return;
+    try {
+      mic.stop();
+    } catch (error) {
+      logger.warn({ error, sId: this.serviceId }, '[TranscriptionService] microphone stop failed');
+    }
+  }
+
   private detachMicFramePump(): void {
     if (!this.micFrameDisposer) return;
     this.micFrameDisposer();
@@ -1361,7 +1374,7 @@ export default class TranscriptionService {
   /**
    * Stop transcription and calculate stats.
    */
-  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; fillerPassTranscript?: string | null } | null> {
+  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; fillerPassTranscript?: string | null; transcriptIncomplete?: boolean } | null> {
     logger.debug('[TRACE] STOP_TRANSCRIPTION');
     logger.info({
       sId: this.serviceId,
@@ -1405,11 +1418,16 @@ export default class TranscriptionService {
     try {
       let transcript = '';
       let fillerPassTranscript: string | null = null; // #1818
+      let transcriptIncomplete = false;
+      // The engine takes its audio in the synchronous start of stop(), so the microphone goes off right after it: not after the
+      // final decode, which can take many seconds, fail or never end (PO 2026-12-24).
+      const engineStopping = this.strategy?.stop();
+      this.releaseMicrophone();
       if (this.strategy) {
-        await this.strategy.stop();
-        this.detachMicFramePump();
+        await engineStopping;
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
         fillerPassTranscript = (this.strategy as { getFillerPassTranscript?: () => string | null }).getFillerPassTranscript?.() ?? null;
+        transcriptIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.() ?? false;
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
         transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
@@ -1456,7 +1474,7 @@ export default class TranscriptionService {
         state.setModelLoadingProgress(null);
       }
 
-      return { success: true, transcript, stats, fillerPassTranscript };
+      return { success: true, transcript, stats, fillerPassTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}) };
     } catch (error: unknown) {
       logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] stopTranscription failed');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
@@ -1563,11 +1581,7 @@ export default class TranscriptionService {
       this.fsm.transition({ type: 'TERMINATE_REQUESTED' }); // → CLEANING_UP (or TERMINATED for IDLE/FAILED)
       this.stopWatchdog();
 
-      if (this.mic) {
-        this.detachMicFramePump();
-        this.mic.stop();
-        this.mic = null;
-      }
+      this.releaseMicrophone();
 
       if (this.strategy) {
         try {

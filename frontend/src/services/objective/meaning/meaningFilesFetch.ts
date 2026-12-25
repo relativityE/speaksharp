@@ -6,6 +6,7 @@
  * It puts any missing file in the meaning cache and nothing more: no worker, no model in memory, and Open Mic never waits for
  * it or hears of its failure. Focus Points opened meanwhile joins this fetch (`MeaningMatcher.follow`) instead of starting
  * another. One attempt a page load; after a failure, Focus Points fetches what is missing and has its own Try again.
+ * Where there is no room to keep the files, fetching them ahead is no use: it stops, and Focus Points downloads them for the visit.
  *
  * A file already in the cache is only found here, not read, so that a page load with everything in place reads none of it. It
  * may be corrupt, so it counts for nothing in the progress: the worker checks every file before use, and only then does the bar
@@ -13,7 +14,7 @@
  */
 import logger from '@/lib/logger';
 import { MEANING_MODEL_CACHE, meaningModelResponsePins } from './meaningAssetPins';
-import { downloadFile, filesPercent, MEANING_LOAD_STALL_MS, stopIfAborted } from './meaningFiles';
+import { downloadFile, filesPercent, MEANING_LOAD_STALL_MS, MEANING_STORAGE_FULL, stopIfAborted } from './meaningFiles';
 import { keepMeaningReceipt } from './meaningModelConsent';
 import { meaningStatus } from './meaningReadiness';
 
@@ -57,6 +58,16 @@ export function fetchMeaningFiles(): void {
     underWay = files;
 }
 
+/** Whether the browser says it has room for this many more bytes. True when it does not say: keeping the file then decides. */
+async function hasRoomFor(bytes: number): Promise<boolean> {
+    try {
+        const { quota, usage } = await navigator.storage.estimate();
+        return quota === undefined || usage === undefined || quota - usage >= bytes;
+    } catch {
+        return true;
+    }
+}
+
 /** `onDownload` hears of downloads only: first as one starts, then as its bytes arrive and it is kept. */
 async function keepMissingFiles(onDownload: (pct: number) => void): Promise<void> {
     if (typeof caches === 'undefined') throw new Error('MEANING_MODEL_CACHE_UNAVAILABLE');
@@ -83,8 +94,10 @@ async function keepMissingFiles(onDownload: (pct: number) => void): Promise<void
             stopIfAborted(abort.signal);
             watch();
             if (present) continue;
+            if (!(await hasRoomFor(pin.bytes))) throw new Error(MEANING_STORAGE_FULL);
+            stopIfAborted(abort.signal);
             report(0);
-            await downloadFile(cache, pin, report, abort.signal);
+            if (!(await downloadFile(cache, pin, report, abort.signal)).kept) throw new Error(MEANING_STORAGE_FULL);
             stopIfAborted(abort.signal);
             downloaded += pin.bytes;
             report(0);

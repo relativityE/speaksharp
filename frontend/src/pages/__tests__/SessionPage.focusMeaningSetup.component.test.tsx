@@ -13,7 +13,7 @@ vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
 import { act, render, screen, waitFor } from '../../../tests/support/test-utils';
 import SessionPage from '../SessionPage';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
-import { MEANING_FAILED_BAR_COPY } from '@/hooks/useFocusMeaningSetup';
+import { MEANING_FAILED_BAR_COPY, MEANING_NOT_KEPT_BAR_COPY } from '@/hooks/useFocusMeaningSetup';
 import { useSessionStore } from '@/stores/useSessionStore';
 import * as SessionLifecycleHook from '@/hooks/useSessionLifecycle';
 import * as RecoveryHook from '@/hooks/useUnresolvedRecovery';
@@ -98,6 +98,23 @@ describe('#10: opening Focus Points loads the meaning model', () => {
         await act(async () => { workers[0].emit({ id: workers[0].last('load').id, type: 'error', code: 'MEANING_MODEL_DOWNLOAD_FAILED' }); });
         expect(await screen.findByTestId('live-session-header')).toHaveTextContent(MEANING_FAILED_BAR_COPY);
         expect(loads(), 'only Try again acquires again').toHaveLength(1);
+    });
+
+    it('RED (PO 2026-12-24): no room to keep the download: ready, and the status bar says the next visit downloads it again', async () => {
+        useSessionStore.getState().setActiveObjectiveBrief(BRIEF);
+        const page = render(<SessionPage />);
+        await waitFor(() => expect(loads()).toHaveLength(1));
+        await act(async () => { workers[0].emit({ id: workers[0].last('load').id, type: 'loaded', loadTimeMs: 3, notKept: true }); });
+        const bar = await screen.findByTestId('live-session-header');
+        expect(bar).toHaveTextContent(MEANING_NOT_KEPT_BAR_COPY);
+        expect(bar).toHaveAttribute('data-state', 'warning');
+        expect(peekMeaningMatcher()!.isReady(), 'Focus Points can be used').toBe(true);
+        expect(loads(), 'nothing more is downloaded this visit').toHaveLength(1);
+        // A take that starts takes the bar over.
+        given({ isListening: true, sttStatus: { type: 'recording', message: 'Speak now' } });
+        page.rerender(<SessionPage />);
+        expect(screen.getByTestId('live-session-header')).toHaveTextContent('Speak now');
+        expect(screen.getByTestId('live-session-header')).not.toHaveTextContent('storage');
     });
 
     it('NC: it never covers a status that matters more', async () => {

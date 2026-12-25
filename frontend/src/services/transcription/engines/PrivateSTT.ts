@@ -968,7 +968,7 @@ export class PrivateSTT extends STTEngine implements IPrivateSTTEngine, ITranscr
     /**
      * Interface requirement: Transcribe audio data
      */
-    public async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }): Promise<Result<string, Error>> {
+    public async transcribe(audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean; budgetMs?: number }): Promise<Result<string, Error>> {
         if (!this.engine) {
             return { isOk: false, error: new Error('PrivateSTT not initialized.') };
         }

@@ -474,6 +474,56 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         vi.useRealTimers();
     });
 
+    it('CR-2: a final decode that ran out of time keeps the words decoded while speaking, says so, and is not decoded again', async () => {
+        const { FinalDecodeTimeoutError } = await import('../types');
+        vi.useFakeTimers();
+        let failure: Error | null = new FinalDecodeTimeoutError(220_000);
+        mocks.transcribe.mockImplementation(async (_audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }) => (
+            options?.spokenFillers && failure ? Result.err(failure) : Result.ok('words heard while speaking')
+        ));
+        await privateWhisper.init();
+        const take = async () => {
+            let frameCallback: ((frame: Float32Array) => void) | undefined;
+            await privateWhisper.start({ state: 'ready', sampleRate: PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, offFrame: vi.fn(), stop: vi.fn(), close: vi.fn(), _mediaStream: new MediaStream(),
+                onFrame: vi.fn((cb: (frame: Float32Array) => void) => { frameCallback = cb; return () => { }; }) } as MicStream);
+            expect(privateWhisper.isTranscriptIncomplete(), 'an earlier take never marks this one').toBe(false);
+            // Two windows that agree: the live text is kept, not only previewed.
+            for (const level of [0.11, 0.22, 0.33]) {
+                frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(level));
+                await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+            }
+            mocks.transcribe.mockClear();
+            await privateWhisper.stop();
+            const finals = mocks.transcribe.mock.calls.filter(([, options]) => options?.spokenFillers);
+            const after = mocks.transcribe.mock.calls.slice(mocks.transcribe.mock.calls.findIndex(([, options]) => options?.spokenFillers) + 1);
+            return { finals, after };
+        };
+
+        const timedOut = await take();
+        expect(timedOut.finals).toHaveLength(1);
+        const budget = timedOut.finals[0]![1].budgetMs;
+        expect(budget).toBeGreaterThan(200_000);
+        expect(budget).toBeLessThanOrEqual(PRIV_STT.FINALIZE_DECODE_BUDGET_MS);
+        expect(timedOut.after, 'there is no time left for another decode').toHaveLength(0);
+        expect(await privateWhisper.getTranscript()).toContain('words heard while speaking');
+        expect(privateWhisper.isTranscriptIncomplete()).toBe(true);
+
+        // NEGATIVE CONTROL: any other failure is not known to have dropped words, and its fallback decode still runs.
+        failure = new Error('worker transcription failed');
+        const failed = await take();
+        expect(failed.after.length).toBeGreaterThan(0);
+        expect(privateWhisper.isTranscriptIncomplete()).toBe(false);
+        // CONTROL: a decode that finishes.
+        failure = null;
+        await take();
+        expect(privateWhisper.isTranscriptIncomplete()).toBe(false);
+        vi.useRealTimers();
+    });
+
+    it('CR-2: the final decode ends before the ceiling that loses the take', () => {
+        expect(PRIV_STT.FINALIZE_DECODE_BUDGET_MS).toBeLessThanOrEqual(PRIV_STT.FINALIZE_HARD_TIMEOUT_MS - 15_000);
+    });
+
     it('PauseDetector per-frame tracking gates transcription on silence', async () => {
         vi.useFakeTimers();
         await privateWhisper.init();

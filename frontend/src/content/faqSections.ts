@@ -8,7 +8,7 @@
  *
  * Every answer is a product claim, so each one is checked against the contract it describes
  * (2026-09-18 currentization). If a contract changes, change the answer in the same PR:
- *   - Session improvement compares the rolling delivery assessment with the previous qualifying session.
+ *   - Session improvement is the session's score out of 100, plus points against the average of up to four earlier matching sessions.
  *     The separate clear-delivery evidence and linked-repeat result keep their existing definitions.
  *   - Eligibility: ≥30 s AND ≥75 words, a saved transcript, clarity evidence, verified engine
  *     attribution and a complete engine identity; a changed setup restarts the comparison.
@@ -70,17 +70,17 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'how-progress-measured',
                 question: 'What is Session improvement, and how is it calculated?',
                 answer: [
-                    'Session improvement compares your delivery assessment with your previous qualifying session in the same practice mode and transcription setup.',
-                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. Each measure is averaged over up to four comparable takes, then the three measures are combined equally. Transcript error markers are diagnostics, not an improvement measure. It is not an AI grade or a comparison with other people.',
-                    'The two windows are rolling: your latest comparable sessions (up to four) against the window ending one session earlier. With less history, each window uses the comparable sessions you have.',
-                    'If your delivery assessment goes from 80 to 84, that is a 4-point gain or a 5% improvement, because 4 ÷ 80 = 5%. The percentage describes the recent trend, not the latest take by itself. The clear-delivery and linked-repeat details are separate comparisons.',
+                    'Session improvement gives each session a score out of 100 and shows how many points it is above or below the average of your earlier matching sessions: the same practice mode and the same transcription setup.',
+                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. Each is scored out of 100, and your session’s score is the average of the three. Transcript error markers are diagnostics, not an improvement measure. It is not an AI grade or a comparison with other people.',
+                    'Your recent average uses your earlier matching sessions (up to four), not including the one you are looking at. With less history, it uses the ones you have.',
+                    'For example, if your first two sessions score 40 and 55, the second shows “+15 pts vs. your first session (40)”. If your third scores 50, it shows “+2 pts vs. your recent average (48)”. The clear-delivery and linked-repeat details are separate comparisons.',
                 ],
             },
             {
-                id: 'first-session-no-percent',
+                id: 'first-session-baseline',
                 question: 'Why doesn’t my first session show a comparison?',
                 answer: [
-                    'Your first eligible take establishes your starting point and shows “Baseline established” instead of a percentage. Later takes show a percentage only when both assessments have enough comparable evidence.',
+                    'There is nothing to compare it with yet. It shows its score with “First session sets your baseline”, and your next matching session shows its points against it.',
                 ],
             },
             {
@@ -88,7 +88,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'Why wasn’t my session counted toward progress?',
                 answer: [
                     'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, observed filler evidence, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
-                    'Session improvement also needs measured pauses and comparable saved evidence. If the evidence is missing, or your practice mode or transcription setup changed, we leave the percentage out rather than guess. Where the same comparable takes support pace or pause trends separately, we show those without an overall percentage.',
+                    'Session improvement also needs measured pauses. If a session is missing a measure, it gets no score rather than a guess, and we show its pace or pauses beside your earlier ones where we can. Earlier sessions that weren’t fully measured, or whose fillers were counted in a different way, are left out of your average. If none are left, or your practice mode or transcription setup changed, the session sets a new baseline.',
                 ],
             },
             {
@@ -112,7 +112,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'How do goals work?',
                 answer: [
                     'Your goal is a number of sessions per week. Set it with “Set goals” on your Progress page. The goals card shows this week’s sessions against it, with your Session improvement beside it.',
-                    'Session improvement compares the average of your latest comparable sessions (up to four) with the same-sized window ending one session earlier, so it describes your recent trend rather than one take against another.',
+                    'Session improvement shows your newest session’s score out of 100 and its points against the average of your earlier matching sessions (up to four).',
                 ],
             },
             {

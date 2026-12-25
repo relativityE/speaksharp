@@ -1,4 +1,6 @@
 /** The background fetch's own edges. What it does for the person is in `SessionPage.meaningFilesInOpenMic.component.test.tsx`. */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { filesPercent, MEANING_LOAD_STALL_MS } from '../meaningFiles';
 import { fetchMeaningFiles, meaningFilesUnderWay, resetMeaningFilesForTests } from '../meaningFilesFetch';
@@ -93,6 +95,26 @@ describe('the background fetch of the meaning files', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('RED: no room for the files: nothing is downloaded ahead, since it could not be kept', async () => {
+        vi.stubGlobal('navigator', { ...navigator, storage: { estimate: async () => ({ quota: 1_000, usage: 999 }) } });
+        answer = async () => new Response(new Uint8Array(first.bytes));
+        fetchMeaningFiles();
+        await expect(meaningFilesUnderWay()!.done).resolves.toBe('MEANING_MODEL_STORAGE_FULL');
+        expect(requests).toHaveLength(0);
+        expect(put).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['there is room', async () => ({ quota: 10_000_000_000, usage: 0 })],
+        ['the browser cannot say', async () => { throw new TypeError('not allowed'); }],
+    ])('control: %s: the files are fetched', async (_, estimate) => {
+        vi.stubGlobal('navigator', { ...navigator, storage: { estimate } });
+        answer = async () => new Response(null, { status: 503 });
+        fetchMeaningFiles();
+        await expect(meaningFilesUnderWay()!.done).resolves.toBe('MEANING_MODEL_DOWNLOAD_FAILED');
+        expect(requests).toHaveLength(1);
+    });
+
     it('bytes still arriving never read 100%: only files that are verified and kept do', () => {
         expect(filesPercent(0, MEANING_MODEL_TOTAL_BYTES, MEANING_MODEL_TOTAL_BYTES)).toBe(99);
         expect(filesPercent(MEANING_MODEL_TOTAL_BYTES, 0, MEANING_MODEL_TOTAL_BYTES)).toBe(100);
@@ -150,4 +172,12 @@ describe('the background fetch of the meaning files', () => {
             expect(meaningFilesUnderWay()).toBeNull();
             expect(requests).toHaveLength(0);
         });
+});
+
+describe('N2: the page never loads code for the background fetch while a take may be live', () => {
+    it('the hook that starts it has the fetch already, so no code file can fail to load and reload the page', () => {
+        const hook = readFileSync(resolve(__dirname, '../../../../hooks/useFocusMeaningSetup.ts'), 'utf8');
+        expect(hook).toMatch(/^import \{ fetchMeaningFiles \} from '@\/services\/objective\/meaning\/meaningFilesFetch';$/m);
+        expect(hook).not.toMatch(/\bimport\(\s*['"][^'"]*meaningFilesFetch/);
+    });
 });

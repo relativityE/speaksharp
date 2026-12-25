@@ -1767,12 +1767,19 @@ export class SpeechRuntimeController {
         return this.joinRetrySettlement(() => this.settleRecordingSave());
     }
 
-    /** The expired payment wall may retry only the originally admitted initial-save slot. */
+    /**
+     * The expired payment wall may retry only the one take this page admitted during the trial, for the same account, login and
+     * attempt: a take whose row was never created, under its original admission (#2079), or one whose row Start created and whose
+     * completion failed. The server decides whether that row may still be completed (_ss_take_admitted_in_trial_1900).
+     */
     public retryExpiredTrialInitialSave(ownerId: string, attemptId: string): Promise<boolean> {
         const slot = this.pendingFullSaveRetry;
-        if (!slot?.initialSave?.admittedLeaseId || slot.initialSave.userId !== ownerId
-            || currentOwnerId() !== ownerId || slot.authEpoch !== authEpoch()
+        if (!slot || currentOwnerId() !== ownerId || slot.authEpoch !== authEpoch()
             || slot.subject?.subject_attempt_id !== attemptId) return Promise.resolve(false);
+        const ownedByTake = slot.initialSave
+            ? Boolean(slot.initialSave.admittedLeaseId) && slot.initialSave.userId === ownerId
+            : Boolean(slot.sessionId) && slot.savedTake?.ownerId === ownerId;
+        if (!ownedByTake) return Promise.resolve(false);
         return this.retryRecordingSave();
     }
 
@@ -4159,6 +4166,7 @@ export class SpeechRuntimeController {
         store.setFinalizedWordCount(null);
         store.setFinalizedFillerData(null);
         store.setFinalizedFillerCount(null);
+        store.setFinalizedTranscriptIncomplete(false);
         store.setChunks([]);
         store.beginPauseTake();
         store.setElapsedTime(0);
@@ -6155,6 +6163,7 @@ export class SpeechRuntimeController {
                 }
 
                 let result = null;
+                let transcriptIncomplete = false;
                 let guardedStopStatus: SttStatus | null = null;
                 // Identity-bearing persisted-session marker (blocker #5): captured on
                 // successful completion so the post-READY persistence write can carry
@@ -6218,6 +6227,7 @@ export class SpeechRuntimeController {
                                 );
                             }),
                         ]);
+                        transcriptIncomplete = result?.transcriptIncomplete === true;
                     } finally {
                         if (finalizeTimer !== undefined) clearTimeout(finalizeTimer);
                     }
@@ -6773,6 +6783,7 @@ export class SpeechRuntimeController {
                                 useSessionStore.getState().setFinalizedWordCount(wordCount);
                                 useSessionStore.getState().setFinalizedFillerData(fillerWords);
                                 useSessionStore.getState().setFinalizedFillerCount(sessionMetrics.fillerCount);
+                                useSessionStore.getState().setFinalizedTranscriptIncomplete(transcriptIncomplete);
                             });
                             const PAUSE_KEYS = ['totalPauses', 'averagePauseDuration', 'longestPause', 'pausesPerMinute', 'silencePercentage', 'transitionPauses', 'extendedPauses'] as const;
                             const finalPauseMetrics = store.pauseMetrics
@@ -6947,6 +6958,8 @@ export class SpeechRuntimeController {
                                     };
                                     // Armed after the account already changed (a save outliving sign-out): retire it at once.
                                     this.retireFullSaveRetryFromAnotherIdentity();
+                                    // Published before the take ends as FAILED, so the page never sees an ended take with no retry.
+                                    this.publishLockState();
                                 } else {
                                     logger.error({ existing: this.pendingFullSaveRetry.sessionId, sessionId }, '[controller] full-save retry slot held by another session — failing closed, not overwriting (#1033)');
                                 }

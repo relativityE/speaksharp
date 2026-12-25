@@ -61,23 +61,23 @@ describe('GoalsSection (#1472 availability)', () => {
             weekly: { status: 'complete', count, activity: [] }, allTime: { status: 'complete', stats }, loading: false, error: null,
         });
 
-        it('shows the real weekly count and the comparison percent', () => {
+        it('shows the real weekly count, the session score and its points', () => {
             complete(6);
-            render(<GoalsSection improvement={{ status: 'comparison', before: 100, after: 104.2, percent: 4.2, latestTakes: 4, priorTakes: 3 } as never} />);
+            render(<GoalsSection improvement={{ status: 'comparison', score: 50, average: 48, points: 2, earlierTakes: 2, skipped: 0, firstSession: false } as never} />);
             expect(screen.getByTestId('weekly-sessions-value').textContent).toMatch(/^6/);
             expect(screen.getByText("You've reached your weekly goal. Nice work.")).toBeInTheDocument();
-            expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('+4.2%');
-            // the read-out names the real computation (rolling up-to-4 windows) and the window sizes actually averaged.
+            expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('50 / 100');
+            // the read-out names what the score is set against and how many sessions that average uses.
             expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent(
-                'Recent comparable sessions vs the preceding rolling window. Average of your latest 4 comparable sessions vs the 3 comparable sessions ending one session earlier (up to 4 each).');
-            // NEGATIVE CONTROL: never the inaccurate newest-take-vs-previous-take wording.
-            expect(screen.getByTestId('goals-section').textContent).not.toMatch(/newest take vs|previous comparable take/);
+                '+2 pts vs. your recent average (48). Your recent average uses your 2 earlier matching sessions.');
+            // NEGATIVE CONTROL: points, never a percentage.
+            expect(screen.getByTestId('goals-improvement').textContent).not.toMatch(/%/);
         });
 
         it('#49: the bar is full exactly at the goal, with no unexplained marker', () => {
             for (const [count, width] of [[2, '40%'], [5, '100%'], [6, '100%']] as const) {
                 complete(count);
-                const { unmount } = render(<GoalsSection improvement={{ status: 'baseline' }} />);
+                const { unmount } = render(<GoalsSection improvement={{ status: 'baseline', score: 40, firstSession: true }} />);
                 expect(screen.getByTestId('goal-actual-fill')).toHaveStyle({ width });
                 // `bg-success` is not one of the app's colours, so a met goal used to draw an invisible bar.
                 expect(screen.getByTestId('goal-actual-fill')).toHaveClass(width === '100%' ? 'bg-state-success' : 'bg-primary');
@@ -88,7 +88,7 @@ describe('GoalsSection (#1472 availability)', () => {
 
         it('NEGATIVE CONTROL: no Clear delivery goal, bar or praise, even with a stored clarity goal and an 88% average', () => {
             complete(2);
-            render(<GoalsSection improvement={{ status: 'baseline' }} />);
+            render(<GoalsSection improvement={{ status: 'baseline', score: 40, firstSession: true }} />);
             const text = screen.getByTestId('goals-section').textContent ?? '';
             expect(screen.queryByTestId('clarity-avg-value')).toBeNull();
             expect(text).not.toMatch(/Clear Delivery|clarity|88%|outstanding/i);
@@ -96,13 +96,14 @@ describe('GoalsSection (#1472 availability)', () => {
             expect(screen.getByText('3 more sessions to reach your weekly goal.')).toBeInTheDocument();
         });
 
-        it('no comparison: "—" with the reason (baseline, partial, unavailable, loading), never 0%', () => {
+        it('a baseline shows its score; no score: "—" with the reason (unavailable, loading), never 0', () => {
             complete(0);
-            const { rerender } = render(<GoalsSection improvement={{ status: 'baseline' }} />);
-            expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('—');
-            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Baseline established. Record another comparable take to see a change.');
+            const { rerender } = render(<GoalsSection improvement={{ status: 'baseline', score: 40, firstSession: true }} />);
+            expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('40 / 100');
+            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent(/^First session sets your baseline$/);
             rerender(<GoalsSection improvement={{ status: 'unavailable' }} />);
-            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Needs two comparable saved takes with pace, pauses and fillers measured.');
+            expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent(/^—$/);
+            expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Needs a saved session with pace, pauses and fillers measured (at least 30 seconds and 75 words).');
             rerender(<GoalsSection />);
             expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('Checking your newest session…');
             expect(screen.getByTestId('goals-section').textContent).not.toMatch(/\b0(\.0)?%/);

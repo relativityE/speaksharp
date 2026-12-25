@@ -19,7 +19,7 @@
  * its service currently holds, so "A's engine" below is `serviceA.live`. Each casualty carries a POSITIVE CONTROL — B's own
  * callback is delivered — so "A was dropped" cannot pass on a controller that drops everything.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { TranscriptionServiceOptions } from '@/services/transcription/TranscriptionService';
@@ -458,6 +458,63 @@ describe('#1258 C — a real failed Stop keeps the take\'s words for Retry Save 
         expect(replay, 'Retry Save sent a new completed write').not.toBe(failed);
         expect(replay?.[0], 'the same session').toBe(failed?.[0]);
         expect((replay?.[1] as Args | undefined)?.finalTranscript, 'the identical words are replayed').toBe(original);
+    });
+
+    it('CR-2: a take whose final decode ran out of time is saved and marked; the next take starts unmarked', async () => {
+        const c = newController();
+        c.state = 'READY';
+        const serviceA = recordingService('A');
+        serviceA.stopTranscription.mockResolvedValue({ success: true, transcript: 'Alpha take words.', stats: { total_words: 3, accuracy: 1 }, transcriptIncomplete: true } as never);
+        const serviceB = recordingService('B');
+        factory.queue.push(serviceA, serviceB);
+        enterProduct('open_mic', BRIEF_A);
+        await c.startRecording(POLICY, []);
+        expect(useSessionStore.getState().finalizedTranscriptIncomplete).toBe(false);
+        await c.stopRecording();
+        await settle();
+        expect(useSessionStore.getState().sessionSaved).toBe(true);
+        expect(useSessionStore.getState().finalizedTranscriptIncomplete).toBe(true);
+        // This harness has no attribution server; the saved take counts as settled.
+        Object.assign(c, { pendingAttributionRetry: null, recordingStartedUnresolved: false });
+        useSessionStore.setState({ progressGate: null, progressGateResolvedFor: '' });
+        await c.startRecording(POLICY, []);
+        await settle();
+        expect(serviceB.startTranscription.mock.calls.length + serviceA.startTranscription.mock.calls.length, 'the next take really started').toBe(2);
+        expect(useSessionStore.getState().finalizedTranscriptIncomplete).toBe(false);
+    });
+
+    it('N1: once the trial has ended, the wall can retry the failed save of a row Start created, for that account and attempt only', async () => {
+        const c = newController() as PrivateController & { retryExpiredTrialInitialSave: (o: string, a: string) => Promise<boolean>; pendingFullSaveRetry: { subject: { subject_attempt_id: string }; sessionId: string; initialSave?: unknown; savedTake?: { ownerId: string } } | null };
+        c.state = 'READY';
+        factory.queue.push(recordingService('A'));
+        enterProduct('open_mic', BRIEF_A);
+        const login = await import('../loginSessionLog');
+        login.setCurrentLogin('user-1', 1_700_000_000_000);
+        onTestFinished(() => login.setCurrentLogin(null, null));
+        await c.startRecording(POLICY, []);
+        // What the page can see each time the store changes: an ended take must already have its retry, or the wall withdraws it.
+        const endedWithoutRetry: unknown[] = [];
+        const stopWatching = useSessionStore.subscribe((s) => { if (s.runtimeState === 'FAILED' && s.pendingResolutionKind !== 'full_save') endedWithoutRetry.push(s.pendingResolutionKind); });
+        vi.mocked(completeSession).mockResolvedValueOnce({ success: false } as never);
+        await expect(c.stopRecording()).rejects.toThrow('SESSION_COMPLETION_FAILED');
+        await settle();
+        stopWatching();
+        expect(endedWithoutRetry).toEqual([]);
+
+        const slot = c.pendingFullSaveRetry!;
+        expect(slot.initialSave, 'the row already exists').toBeUndefined();
+        const owner = slot.savedTake!.ownerId;
+        const attempt = slot.subject.subject_attempt_id;
+        const writes = vi.mocked(completeSession).mock.calls.length;
+        await expect(c.retryExpiredTrialInitialSave('someone-else', attempt)).resolves.toBe(false);
+        await expect(c.retryExpiredTrialInitialSave(owner, 'another-attempt')).resolves.toBe(false);
+        expect(vi.mocked(completeSession).mock.calls.length, 'refused before anything is sent').toBe(writes);
+
+        await expect(c.retryExpiredTrialInitialSave(owner, attempt)).resolves.toBe(true);
+        const last = vi.mocked(completeSession).mock.calls[vi.mocked(completeSession).mock.calls.length - 1];
+        expect(last?.[0]).toBe('session-A');
+        expect((last?.[1] as { finalTranscript?: string }).finalTranscript).toContain('Alpha take words');
+        expect(useSessionStore.getState().pendingResolutionKind).toBeNull();
     });
 
     /**

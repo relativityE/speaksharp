@@ -5,19 +5,27 @@ import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SI
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
 import { PROGRESS_ELIGIBILITY, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 
-/** Three-signal delivery assessment. The persisted Progress formula and linked-repeat behavior are unchanged. */
+/**
+ * PO 2026-12-24: a session's score is its three delivery measures, averaged, out of 100. Session improvement is that score plus the
+ * points it sits above or below the average of up to this many earlier matching sessions. The persisted Progress formula and
+ * linked-repeat behavior are unchanged.
+ */
 export const SESSION_IMPROVEMENT_WINDOW = 4;
 const METRICS = ['filler', 'pace', 'pause'] as const;
 type DeliveryEvidence = Record<typeof METRICS[number], number>;
 type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null>;
 type SeparateTrend = { metric: 'pace' | 'pause'; before: number; after: number };
 export type SessionImprovement =
-    | { status: 'unavailable' | 'baseline' }
-    /** `fillerMethodDiffers` (#1818): fillers are left out because these takes counted them in different ways. */
-    | { status: 'partial'; trends: SeparateTrend[]; fillerMethodDiffers?: true }
-    | { status: 'comparison'; before: number; after: number; percent: number; reference: DeliveryEvidence; current: DeliveryEvidence;
-        /** PO 2026-12-23: how many comparable takes each rolling window averaged (reporting only; no formula change). */
-        latestTakes: number; priorTakes: number };
+    /** `failed`: the saved takes could not be read, so nothing is known about them. Never the same as `unavailable`. */
+    | { status: 'unavailable' | 'failed' }
+    /** `firstSession`: there is no earlier matching session at all; false when the earlier ones could not be compared fairly. */
+    | { status: 'baseline'; score: number; firstSession: boolean }
+    /** This session has no score (a signal was not measured); what it did measure is set beside the earlier averages. */
+    | { status: 'partial'; trends: SeparateTrend[] }
+    /** `score` and `average` are whole numbers and `points` is exactly their difference, so the shown sum is always right. */
+    | { status: 'comparison'; score: number; average: number; points: number; reference: DeliveryEvidence; current: DeliveryEvidence;
+        /** How many earlier sessions the average uses, and how many of the last four were left out (unmeasured, or fillers counted another way). */
+        earlierTakes: number; skipped: number; firstSession: boolean };
 
 export type ImprovementEvaluation = {
     session_id: string; user_id: string; eligible: boolean; cohort_key: string | null;
@@ -72,37 +80,33 @@ export function assessDelivery(row: ImprovementEvaluation, session: ImprovementS
 }
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
-const round1 = (value: number) => Math.round(value * 10) / 10 || 0;
+const measuredOnly = (values: (number | null)[]) => values.filter((value): value is number => value !== null);
+/** A take's score as a person reads it: a whole number out of 100. */
+const scoreOf = (take: DeliveryEvidence) => Math.round(mean(METRICS.map(key => take[key])));
 
-export function calculateSessionImprovement(oldestFirst: readonly AvailableDeliveryEvidence[]): SessionImprovement {
-    if (!oldestFirst.length || oldestFirst.some(take => METRICS.some(key => take[key] !== null && !finiteIn(take[key], 0, 100)))) return unavailable;
-    if (oldestFirst.length === 1) return complete(oldestFirst[0]) ? { status: 'baseline' } : unavailable;
-    const prior = oldestFirst.slice(0, -1).slice(-SESSION_IMPROVEMENT_WINDOW);
-    const latest = oldestFirst.slice(-SESSION_IMPROVEMENT_WINDOW);
-    const smooth = (takes: readonly AvailableDeliveryEvidence[], key: typeof METRICS[number]): number | null => {
-        const values = takes.map(take => take[key]);
-        return values.every((value): value is number => finiteIn(value, 0, 100)) ? mean(values) : null;
-    };
-    const vector = (takes: readonly AvailableDeliveryEvidence[]): AvailableDeliveryEvidence => ({
-        filler: smooth(takes, 'filler'), pace: smooth(takes, 'pace'), pause: smooth(takes, 'pause'),
-    });
-    const reference = vector(prior);
-    const current = vector(latest);
-    if (!complete(reference) || !complete(current)) {
-        // Only compare like-for-like windows. Never skip an unmeasured value or invent a two-signal headline.
+/** The last entry is this session; the ones before it are its earlier matching sessions. null = a take with no usable evidence. */
+export function calculateSessionImprovement(oldestFirst: readonly (AvailableDeliveryEvidence | null)[]): SessionImprovement {
+    const current = oldestFirst[oldestFirst.length - 1];
+    if (!current || oldestFirst.some(take => take && METRICS.some(key => take[key] !== null && !finiteIn(take[key], 0, 100)))) return unavailable;
+    const earlier = oldestFirst.slice(0, -1).slice(-SESSION_IMPROVEMENT_WINDOW);
+    if (!complete(current)) {
         const trends: SeparateTrend[] = [];
         for (const metric of ['pace', 'pause'] as const) {
-            const before = reference[metric];
+            const before = measuredOnly(earlier.map(take => take?.[metric] ?? null));
             const after = current[metric];
-            if (before !== null && after !== null) trends.push({ metric, before, after });
+            if (before.length && after !== null) trends.push({ metric, before: mean(before), after });
         }
         return trends.length ? { status: 'partial', trends } : unavailable;
     }
-    const before = mean(Object.values(reference));
-    const after = mean(Object.values(current));
-    // The denominator shown in the breakdown must not round to zero.
-    if (round1(before) <= 0) return unavailable;
-    return { status: 'comparison', before, after, percent: round1(100 * (after - before) / before), reference, current, latestTakes: latest.length, priorTakes: prior.length };
+    const score = scoreOf(current);
+    const usable = earlier.filter((take): take is DeliveryEvidence => take !== null && complete(take));
+    if (!usable.length) return { status: 'baseline', score, firstSession: earlier.length === 0 };
+    const average = Math.round(mean(usable.map(scoreOf)));
+    return {
+        status: 'comparison', score, average, points: score - average, current,
+        reference: { filler: mean(usable.map(t => t.filler)), pace: mean(usable.map(t => t.pace)), pause: mean(usable.map(t => t.pause)) },
+        earlierTakes: usable.length, skipped: earlier.length - usable.length, firstSession: earlier.length === 1,
+    };
 }
 
 type Ports = {
@@ -110,7 +114,10 @@ type Ports = {
     sessions: (ids: string[]) => Promise<ImprovementSession[] | null>;
 };
 
-/** Follow persisted predecessor IDs, not UI ordering. No skipping across missing or mismatched evidence. */
+/**
+ * Follow persisted predecessor IDs, not UI ordering. A missing, misordered or mismatched link gives no result at all; an earlier take
+ * that is intact but was not fully measured, or whose fillers were counted another way, is only left out of the average.
+ */
 export async function readSessionImprovement(sessionId: string, ownerId: string, ports: Ports): Promise<SessionImprovement> {
     if (!ownerId || !sessionId) return unavailable;
     const chain: ImprovementEvaluation[] = [];
@@ -127,9 +134,8 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
     if (next && chain.some(row => row.session_id === next)) return unavailable;
     const rows = await ports.sessions(chain.map(row => row.session_id));
     if (!rows || rows.length !== chain.length) return unavailable;
-    const evidence: AvailableDeliveryEvidence[] = [];
+    const evidence: (AvailableDeliveryEvidence | null)[] = [];
     let newestMeasurements: unknown;
-    let fillerMethodDiffers = false;
     let current: { id: string; date: number; product: string | null } | null = null;
     for (const row of chain) {
         const matches = rows.filter(session => session.id === row.session_id);
@@ -139,18 +145,15 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
         if (!Number.isFinite(date) || (current && (session.product !== current.product ||
             date > current.date || (date === current.date && session.id >= current.id)))) return unavailable;
         const delivery = assessAvailableDelivery(row, session);
-        if (!delivery) return unavailable;
         if (!current) newestMeasurements = session.pause_metrics;
-        // #1818: a take counted another way (or an unknown way) keeps its pace and pauses; its fillers are not set beside the newest take's.
-        const comparable = sameFillerMethod(newestMeasurements, session.pause_metrics);
-        if (!comparable) fillerMethodDiffers = true;
-        evidence.push(comparable ? delivery : { ...delivery, filler: null });
+        // #1818: fillers counted another way (or an unknown way) are not set beside the newest take's, so that take has no score here.
+        evidence.push(delivery && !sameFillerMethod(newestMeasurements, session.pause_metrics) ? { ...delivery, filler: null } : delivery);
         current = { id: session.id, date, product: session.product };
     }
-    const improvement = calculateSessionImprovement(evidence.reverse());
-    return improvement.status === 'partial' && fillerMethodDiffers ? { ...improvement, fillerMethodDiffers } : improvement;
+    return calculateSessionImprovement(evidence.reverse());
 }
 
+/** Rejects when a read fails: a failed read says nothing about how many comparable takes there are. */
 export function loadSessionImprovement(sessionId: string, ownerId: string): Promise<SessionImprovement> {
     const supabase = getSupabaseClient();
     return readSessionImprovement(sessionId, ownerId, {
@@ -158,12 +161,14 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
             const { data, error } = await supabase.from('session_progress_evaluations')
                 .select('session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id')
                 .eq('user_id', ownerId).eq('session_id', id).eq('formula_version', PROGRESS_FORMULA_VERSION).maybeSingle();
-            return error ? null : data as ImprovementEvaluation | null;
+            if (error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
+            return data as ImprovementEvaluation | null;
         },
         async sessions(ids) {
             const { data, error } = await supabase.from('sessions')
                 .select('id,user_id,created_at,status,product,pause_metrics,filler_counts').eq('user_id', ownerId).in('id', ids);
-            return error ? null : data as ImprovementSession[] | null;
+            if (error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
+            return data as ImprovementSession[] | null;
         },
     });
 }

@@ -5,7 +5,7 @@ vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
     TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
     TRANSFORMERS_V2_WASM_ASSET_URLS: {},
 }));
-import { SessionAfterState } from '../SessionAfterState';
+import { SessionAfterState, TRANSCRIPT_INCOMPLETE_COPY } from '../SessionAfterState';
 import { SessionBeforeState } from '../SessionBeforeState';
 import { SessionDuringState } from '../SessionDuringState';
 import { SessionVerdict } from '../SessionVerdict';
@@ -37,6 +37,16 @@ const afterProps = {
 };
 
 describe('SessionAfterState — the shared slot map', () => {
+    it('CR-2: says some words may be missing, above the transcript, only for a take that ran out of time', () => {
+        const { rerender } = render(<SessionAfterState {...afterProps} transcriptIncomplete />);
+        expect(TRANSCRIPT_INCOMPLETE_COPY).toBe('Some words may be missing. This recording took too long to process on this computer.');
+        const notice = screen.getByTestId('transcript-incomplete-notice');
+        expect(notice).toHaveTextContent(TRANSCRIPT_INCOMPLETE_COPY);
+        expect(notice.compareDocumentPosition(screen.getByTestId('review-transcript')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        rerender(<SessionAfterState {...afterProps} />);
+        expect(screen.queryByTestId('transcript-incomplete-notice')).not.toBeInTheDocument();
+    });
+
     it('maps the run shape, the review, the transcript and the rail into A, B, C, D', () => {
         render(<SessionAfterState {...afterProps} />);
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'after');

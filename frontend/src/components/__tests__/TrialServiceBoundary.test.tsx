@@ -220,6 +220,20 @@ describe('trial service payment wall', () => {
         expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
     });
 
+    it.each([['before Stop', true], ['after Stop', false]])('N1: a failed save of the row Start created is offered Retry Save when expiry is found %s', async (_n, expiresFirst) => {
+        const expire = () => { state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 }; view.rerender(sessionTree()); };
+        const fail = () => { state.take = { ...state.take, runtimeState: 'FAILED', pendingResolutionKind: 'full_save' }; view.rerender(sessionTree()); };
+        state.query.data = { ...permit, trial_active: true, trial_seconds_remaining: 60 };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING', engineSelectionLocked: true };
+        const view = render(sessionTree());
+        if (expiresFirst) { expire(); fail(); } else { fail(); expire(); }
+        expect(screen.queryByTestId('trial-take-not-saved'), 'not called unsaved while it can still be saved').not.toBeInTheDocument();
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry Save' })); });
+        expect(state.retryExpired).toHaveBeenCalledWith('owner', 'attempt-held');
+    });
+
     it('#2079: a fresh expired page or unrelated paid take never offers this exception', () => {
         state.query.data = { can_start: false, error: 'trial_expired' };
         state.take = { ...state.take, pendingResolutionKind: 'initial_save' };
