@@ -221,8 +221,9 @@ describe('#1421 P1 `3984043475` — the readback reaches the receipt that names 
             step: 'step-wire', option_selected: 'option-wire',
             // AHT-01 Option 1: the displayed review's take, carried by name like every other field.
             render_target_attempt_id: 'render-target-wire',
+            receipt_path: 'path-wire',
         };
-        expect(columns).toHaveLength(46);
+        expect(columns).toHaveLength(47);
         expect([...columns].sort()).toEqual(Object.keys(sent).sort());
         const responseColumns = [...columns].reverse();
         const decoded = readbackRowsByName(responseColumns, [responseColumns.map((name) => sent[name])]);
