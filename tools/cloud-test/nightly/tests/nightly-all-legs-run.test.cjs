@@ -210,6 +210,10 @@ test('a confirmed shared release, privacy or credential failure is never contain
     // J1 saw the served release drift after its takes; J3.a's receipt could not be proven content-free (privacy).
     await f.write('nightly-coaching-J1-911-1', 'nightly-coaching-disposition.json',
         coaching(['J1.a', 'J1.b'], { stop: true, reason: 'coaching-release-drift' }));
+    // G10: J1.c and J1.d are their own dispatches on their own accounts; each saw the same drift on its own read after launch.
+    for (const leg of ['J1.c', 'J1.d'])
+        await f.write(`nightly-disposition-${leg}-911-1`, 'nightly-disposition.json', { admitted: true, executed: true,
+            qualification: 'nightly-only', reason: 'hosted-release-drift' });
     await f.write('nightly-coaching-J3.a-911-1', 'nightly-coaching-disposition.json',
         coaching(['J3.a'], { stop: true, reason: 'coaching-content-free-receipt-unproven' }));
     // J4.a's own entry saw the drift on its own read after launch.
@@ -217,13 +221,16 @@ test('a confirmed shared release, privacy or credential failure is never contain
         reason: 'hosted-release-drift' });
     const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest,
         // J4.b's job refused its own credentials before the credentialed step: it launched and left no receipt.
-        jobResults: { 'coaching-j1': 'success', 'coaching-j3-a': 'success', 'ordinary-j4-a': 'success', 'ordinary-j4-b': 'failure' } });
+        jobResults: { 'coaching-j1': 'success', 'coaching-j3-a': 'success', 'ordinary-j1-c': 'success', 'ordinary-j1-d': 'success',
+            'ordinary-j4-a': 'success', 'ordinary-j4-b': 'failure' } });
     const why = Object.fromEntries(v.selection.invalid.map(x => [x.leg, x.reason]));
     assert.equal(v.selection.verdict, 'INVALID');
     for (const leg of ['J1.a', 'J1.b', 'J3.a']) assert.equal(why[leg], 'cleanup-unproven', `${leg} never counts as clean`);
-    assert.ok(why['J4.a'], 'the ordinary leg that saw the drift is named');
+    for (const leg of ['J1.c', 'J1.d', 'J4.a']) assert.ok(why[leg], `the ordinary leg ${leg} that saw the drift is named`);
+    // J1.c and J1.d are read from their own jobs and dispositions, exactly as J4.a: never folded into J1's coaching receipt.
+    for (const leg of ['J1.c', 'J1.d']) assert.equal(why[leg], why['J4.a'], `${leg} is read as its own launched dispatch`);
     assert.equal(why['J4.b'], 'launched-no-execution-receipt');
-    for (const leg of ['J1.a', 'J1.b', 'J3.a', 'J4.a', 'J4.b'])
+    for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J4.a', 'J4.b'])
         assert.notEqual(v.selection.parents?.[leg]?.status, 'PASS', `${leg} is never PASS`);
 });
 // Each later leg's own refusal of a drifted or unverified release before it reserves anything is hosted-ordinary-entry.test.cjs
