@@ -775,24 +775,29 @@ export function inFlightTimeline(open: readonly { sent: CoachingExchange['sent']
  *  - `pin`: the leg's reviewed Claude grant (`RWT_CLAUDE_GRANT`, J1.b / J3.b). Its cap is the scenario's own budget.
  *  - `fallback`: the leg's reviewed Claude fallback grant (`RWT_CLAUDE_FALLBACK_GRANT`, J1 / J3.a / J3.b / J8 on their
  *    Gemini-first route). Gemini stays first; a Claude fallback answer passes only under this grant, capped at the lower of
- *    CLAUDE_FALLBACK_CAP (J3.b's Claude cap) and the scenario's own budget.
+ *    CLAUDE_FALLBACK_CAP (J3.b's Claude cap) and the scenario's own budget. J3.a alone passes J3A_CLAUDE_FALLBACK_CAP instead.
  *  - none: any exchange the Edge reports as answered by Claude fails the budget row.
  * Only the Edge's own `diagnostics.provider` counts; a grant value is never written to the receipt.
  */
 export const CLAUDE_PROVIDER_ID = 'anthropic_claude';
 /** Equal to J3.b's Claude cap (its reviewed coaching budget, DISPATCHES in tools/cloud-test/nightly/regression-sequence.cjs). */
 export const CLAUDE_FALLBACK_CAP = 4;
+/**
+ * J3.a only (PO 12-25): Claude answering when Gemini fails is the product working, so its check accepts up to all 7 of its
+ * reviewed requests. Run 51804393186 failed J3.a on a correct product for more than 4. Every other leg keeps CLAUDE_FALLBACK_CAP.
+ */
+export const J3A_CLAUDE_FALLBACK_CAP = 7;
 const GRANT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export type ClaudeGrantKind = 'pin' | 'fallback' | 'none';
 export type ClaudeGuardReason = 'claude-answer-without-grant' | 'claude-answers-over-cap';
 /** The providers the Edge can report for a completed coaching answer (get-ai-suggestions/providers/approvedSelections.ts). */
 export const KNOWN_COACHING_PROVIDERS: ReadonlySet<string> = new Set(['google_gemini', CLAUDE_PROVIDER_ID]);
-export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximum: number, env: NodeJS.ProcessEnv = process.env):
+export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximum: number, env: NodeJS.ProcessEnv = process.env, fallbackCap: number = CLAUDE_FALLBACK_CAP):
     { claudeAnswers: number; grant: ClaudeGrantKind; cap: number; reason: ClaudeGuardReason | null;
       unknownProviderAnswers: number; claudeFailedAttempts: number; accounting: 'proven' | 'unproven' } {
     const valid = (v: string | undefined) => GRANT_UUID.test((v ?? '').trim().toLowerCase());
     const grant: ClaudeGrantKind = valid(env.RWT_CLAUDE_GRANT) ? 'pin' : valid(env.RWT_CLAUDE_FALLBACK_GRANT) ? 'fallback' : 'none';
-    const cap = grant === 'pin' ? maximum : grant === 'fallback' ? Math.min(CLAUDE_FALLBACK_CAP, maximum) : 0;
+    const cap = grant === 'pin' ? maximum : grant === 'fallback' ? Math.min(fallbackCap, maximum) : 0;
     // Codex on c65f7fb3: the Edge names the provider on failure diagnostics too, so only a COMPLETED (2xx) answer from
     // Claude is a Claude answer. A failed Claude request is published (claudeFailedAttempts) but neither fails the grant
     // nor consumes the cap; it keeps the budget row's existing provider-failure semantics.
@@ -818,7 +823,7 @@ export function claudeAnswerGuard(exchanges: readonly CoachingExchange[], maximu
 export function coachingRequestBudgetRow(
     receipt: ReceiptLike,
     tap: { sentCount: number; readinessSentCount?: number; readiness204Count?: number; exchanges: readonly CoachingExchange[]; inFlight?: () => { sent: CoachingExchange['sent']; sentAt: number | null; ageMs: number | null; status: number | null }[] },
-    budget: { maximum: number; oneRequestPerSession?: readonly string[]; sessionIdsVerified?: boolean },
+    budget: { maximum: number; oneRequestPerSession?: readonly string[]; sessionIdsVerified?: boolean; claudeFallbackCap?: number },
 ): void {
     const answered = tap.exchanges.filter((e) => e.status !== null);
     // PM RETURN 6121020210: only a nonnegative SAFE integer is a provider-attempt count. A malformed value (negative,
@@ -833,7 +838,7 @@ export function coachingRequestBudgetRow(
     const maxProviderAttemptsForOneRequest = readable.reduce((m, e) => Math.max(m, Number(e.diagnostics!.provider_attempts)), 0);
     const exceeded = tap.sentCount > budget.maximum || providerAttemptsReported > providerAttemptAllowance
         || maxProviderAttemptsForOneRequest > EDGE_MAX_PROVIDER_ATTEMPTS || perSession.some((n) => n > 1);
-    const claude = claudeAnswerGuard(tap.exchanges, budget.maximum);
+    const claude = claudeAnswerGuard(tap.exchanges, budget.maximum, process.env, budget.claudeFallbackCap);
     const unprovable = !exceeded && (budget.sessionIdsVerified === false
         || malformed > 0 || readable.length !== tap.sentCount || answered.length !== tap.sentCount
         || claude.accounting === 'unproven');

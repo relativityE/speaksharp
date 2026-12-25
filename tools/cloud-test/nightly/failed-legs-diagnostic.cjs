@@ -27,9 +27,11 @@ const LEG_VERDICT_LEGS = Object.freeze(['J1.a', 'J1.b', 'J3.a', 'J3.b']);
 const LEG_VERDICT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b']);
 /**
  * Mirrors CLAUDE_FALLBACK_CAP in tests/live/helpers/rwtCoachingCollector.ts (a drift test reads that source). Report only:
- * the cap is enforced by the leg's own coaching request budget row; nothing here can raise it. J3.a's cap stays as it is.
+ * the cap is enforced by the leg's own coaching request budget row; nothing here can raise it. J3.a alone has its own cap (PO 12-25).
  */
 const CLAUDE_FALLBACK_CAP = 4;
+const J3A_CLAUDE_FALLBACK_CAP = 7;
+const fallbackCapOf = (dispatch) => (dispatch === 'J3.a' ? J3A_CLAUDE_FALLBACK_CAP : CLAUDE_FALLBACK_CAP);
 /** The free Gemini tier's requests per model per day (no paid Gemini tier). A plan that plans more is refused. */
 const GEMINI_DAILY_REQUESTS = 20;
 
@@ -54,7 +56,7 @@ function failedLegsQuota(runs, { ceiling = GEMINI_DAILY_REQUESTS, dispatches = D
         const carried = r?.coaching ?? 0;
         if (carried !== reviewed || (Object.hasOwn(r ?? {}, 'coaching') && reviewed === 0)) return { ok: false, reason: 'failed-legs-quota-unreviewed' };
         if (reviewed > 0) {
-            perDispatch[d.id] = { requests: reviewed, claudeFallbackCap: Math.min(CLAUDE_FALLBACK_CAP, reviewed) };
+            perDispatch[d.id] = { requests: reviewed, claudeFallbackCap: Math.min(fallbackCapOf(d.id), reviewed) };
             total += reviewed;
         }
     }
@@ -98,5 +100,5 @@ function runCoaching(dispatchId) {
     return d?.coaching ?? 0;
 }
 
-module.exports = { LEG_VERDICT_LEGS, LEG_VERDICT_DISPATCHES, CLAUDE_FALLBACK_CAP, GEMINI_DAILY_REQUESTS, allowedInFailedLegs,
+module.exports = { LEG_VERDICT_LEGS, LEG_VERDICT_DISPATCHES, CLAUDE_FALLBACK_CAP, J3A_CLAUDE_FALLBACK_CAP, GEMINI_DAILY_REQUESTS, allowedInFailedLegs,
     failedLegsQuota, failedLegsTermsProblem, failedLegsPlanProblem, runCoaching };

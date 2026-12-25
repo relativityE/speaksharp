@@ -38,7 +38,7 @@ import { HarnessParityTap, probeSaveIsolationRow, type StartPressBudget } from '
 import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation';
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
-import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './rwtCoachingCollector';
+import { coachingPromptBindingRow, coachingRequestBudgetRow, J3A_CLAUDE_FALLBACK_CAP, createCoachingTakeCapture } from './rwtCoachingCollector';
 import { journeyDocument, journeyDocumentFence, openFreshSessionInJourneyDocument, readBoundReviewPairOnPage, routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
 import { UNAVAILABLE_HEADLINES, coachingTelemetryVerdict, failureTelemetryBinding, takeExchangeEvidence } from './coachingExternal';
 import {
@@ -476,7 +476,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // bounded settle of every sent exchange, so the campaign's budget admission reads an actual count. An unanswered or
         // unreadable exchange stays HOLD (never a zero or the planned maximum).
         await steps.step('coaching settle', () => generations.settle(), FINALIZE_SETTLE_MS);
-        await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximum }));
+        await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: coachingMaximum,
+            ...(fixtureKey === 'focus_points_tts' ? { claudeFallbackCap: J3A_CLAUDE_FALLBACK_CAP } : {}) }));
         let userJourneys: string[] = [];
         await steps.step('telemetry rows', () => {
             ({ userJourneys } = telemetryClassRows(receipt, tap, claimed));

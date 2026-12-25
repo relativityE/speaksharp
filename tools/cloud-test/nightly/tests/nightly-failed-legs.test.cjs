@@ -267,7 +267,7 @@ test('quota/caps: each plan carries exactly its reviewed total (4 or 11) and mus
     assert.deepEqual(diag.failedLegsQuota(p4.runs), { ok: true, coachingRequests: 4, geminiDailyRequests: 20,
         perDispatch: { J1: { requests: 4, claudeFallbackCap: 4 } } });
     assert.deepEqual(diag.failedLegsQuota(p11.runs), { ok: true, coachingRequests: 11, geminiDailyRequests: 20,
-        perDispatch: { 'J3.a': { requests: 7, claudeFallbackCap: 4 }, 'J3.b': { requests: 4, claudeFallbackCap: 4 } } });
+        perDispatch: { 'J3.a': { requests: 7, claudeFallbackCap: 7 }, 'J3.b': { requests: 4, claudeFallbackCap: 4 } } });
     assert.deepEqual([diag.failedLegsTermsProblem(p4), diag.failedLegsTermsProblem(p11)], [null, null]);
     // Exceeded: over the day's budget, refused.
     assert.equal(diag.failedLegsTermsProblem(p11, { ceiling: 10 }), 'failed-legs-coaching-over-daily-budget');
@@ -303,11 +303,21 @@ test('quota/caps: each plan carries exactly its reviewed total (4 or 11) and mus
     }
 });
 
-test("J3.a's Claude cap is unchanged: the mirror equals the live guard's constant and min(4, budget) per dispatch", () => {
+test("Claude caps: the mirror equals the live guard's constants, 7 for J3.a alone (PO 12-25) and min(4, budget) for the rest", () => {
     const src = fs.readFileSync(path.join(__dirname, '../../../../tests/live/helpers/rwtCoachingCollector.ts'), 'utf8');
     assert.match(src, /export const CLAUDE_FALLBACK_CAP = 4;/);
     assert.equal(diag.CLAUDE_FALLBACK_CAP, 4);
-    assert.match(src, /grant === 'fallback' \? Math\.min\(CLAUDE_FALLBACK_CAP, maximum\)/);
+    assert.match(src, /export const J3A_CLAUDE_FALLBACK_CAP = 7;/);
+    assert.equal(diag.J3A_CLAUDE_FALLBACK_CAP, 7);
+    assert.match(src, /fallbackCap: number = CLAUDE_FALLBACK_CAP\)/);
+    assert.match(src, /grant === 'fallback' \? Math\.min\(fallbackCap, maximum\)/);
+    // Only the Focus journey's J3.a fixture asks for the larger cap.
+    const live = path.join(__dirname, '../../../../tests/live');
+    const users = fs.readdirSync(live, { recursive: true }).map(String).filter(f => f.endsWith('.ts')
+        && fs.readFileSync(path.join(live, f), 'utf8').includes('claudeFallbackCap: ')).map(f => path.basename(f));
+    assert.deepEqual(users, ['rwtFocusPointsJourney.ts']);
+    assert.match(fs.readFileSync(path.join(live, 'helpers/rwtFocusPointsJourney.ts'), 'utf8'),
+        /fixtureKey === 'focus_points_tts' \? \{ claudeFallbackCap: J3A_CLAUDE_FALLBACK_CAP \} : \{\}/);
     assert.equal(DISPATCHES.find(d => d.id === 'J3.a').coaching, 7);
 });
 
