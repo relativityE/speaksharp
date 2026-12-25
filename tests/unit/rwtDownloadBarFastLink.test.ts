@@ -6,6 +6,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { trackModelReuse } from '../live/helpers/modelReuseWitness';
 import { startBarRecorder, type BarReading } from '../live/helpers/rwtDownloadBar';
@@ -126,6 +127,33 @@ describe('the download bar on a fast link: 80 MB in one second', () => {
             expect((await download({ data, bytesLate: 250 })).codes).toContain('speech-ahead-of-bytes');
             expect((await download({ data, barAt: early })).codes).toContain('speech-complete-before-bytes');
         });
+    });
+
+    describe('one request\'s bytes never go back in time', () => {
+        const early = (share: number) => (share >= 75 ? 100 : share);
+        const T0 = START + 1_000;
+        const share = (t: Times) => ((t.timestamp as number) - eventClock(T0).timestamp) * 1000 / DOWNLOAD_MS;
+        /** From 80% on: the first event's time as given, then believable times that claim an early moment (20%). */
+        const backwards = (first: (t: Times) => Times) => { let n = 0; return (t: Times): Times => (share(t) < 0.795 ? t : (n += 1) <= FILES.length ? first(t) : eventClock(T0 + 200)); };
+        it.each<[string, (t: Times) => Times]>([
+            ['an event with no believable time', () => ({ timestamp: Number.NaN })], ['an event with a believable time', (t) => t],
+        ])('RED: %s, then believable but earlier ones: an early bar is still failed', async (_what, first) => {
+            for (const bytesLate of [0, 150]) {
+                const r = await download({ data: backwards(first), bytesLate, barAt: early });
+                expect(r.verdict).toBe('FAIL');
+                expect(r.codes).toContain('speech-complete-before-bytes');
+            }
+        });
+        it('control: one unreadable time in the middle, in true order after it: a truthful bar reported at once passes', async () => {
+            let n = 0;
+            expect(await download({ data: (t) => ((n += 1) === 100 ? { timestamp: Number.NaN } : t) })).toMatchObject({ verdict: 'PASS', codes: [] });
+        });
+    });
+
+    it.each(['rwt-open-mic-first-session.live.spec.ts', 'helpers/rwtFocusPointsJourney.ts'])('%s hands the recorder the whole witness, its byte times included', (file) => {
+        const source = readFileSync(`${process.cwd()}/tests/live/${file}`, 'utf8');
+        expect(source).toMatch(/modelReuse = await trackModelReuse\(page, /);
+        expect([...source.matchAll(/startBarRecorder\(([^)]*)\)/g)].map((m) => m[1].split(',')[1].trim())).toEqual(['modelReuse']);
     });
 
     describe('a reading with no believable time never proves a bar truthful', () => {

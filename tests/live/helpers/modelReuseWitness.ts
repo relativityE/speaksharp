@@ -275,6 +275,14 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   const appWorkersOff = () => [...workerCache].some(([id, state]) => state === 'acked' && !probeWindowWorkers.has(id))
     && cacheIn('asked', 'refused') === 0 && beforeAnswer === 0;
 
+  /**
+   * The bytes in hand after one more event. They hold every earlier event's bytes too, so they never count from before the event
+   * that came last: one whose time was not believed (counted from its arrival) is not moved back by a later, earlier-dated one.
+   */
+  const received = (row: Row, params: Record<string, unknown>) => {
+    row.history.push({ atMs: Math.max(eventAt(row.clock, params, Date.now()), row.history[row.history.length - 1].atMs), bytes: row.bytes });
+  };
+
   const onMessage = (by: number, { method, params = {} }: Message) => {
     if (method === 'Target.attachedToTarget' && (params.targetInfo as { type?: unknown } | undefined)?.type === 'worker') workersSeen += 1;
     const key = `${by} ${String(params.requestId)}`;
@@ -317,10 +325,10 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       if (!row.statusReceived) row.status = answer.status ?? null;
       if (answer.fromDiskCache === true || answer.fromMemoryCache === true) row.fromCache = true;
       if (answer.fromServiceWorker) faults.add('service-worker-opened');
-    } else if (method === 'Network.dataReceived') { row.bytes += Math.max(0, Number(params.encodedDataLength) || 0); row.history.push({ atMs: eventAt(row.clock, params, Date.now()), bytes: row.bytes }); }
+    } else if (method === 'Network.dataReceived') { row.bytes += Math.max(0, Number(params.encodedDataLength) || 0); received(row, params); }
     else if (method === 'Network.loadingFinished') {
       row.bytes = Math.max(row.bytes, Number(params.encodedDataLength) || 0); row.finished = true; row.ended = true;
-      row.history.push({ atMs: eventAt(row.clock, params, Date.now()), bytes: row.bytes });
+      received(row, params);
     }
     else if (method === 'Network.loadingFailed') row.ended = true; // the bytes seen so far stand; it never counts as finished
   };
