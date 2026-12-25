@@ -21,6 +21,7 @@ const { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, HARNESS_STEPS } = nightly('coachi
     ROW_ALLOWLIST: Allowlist; ORDINARY_ROW_ALLOWLIST: Allowlist;
     HARNESS_STEPS: { all: readonly string[]; ordinary: readonly string[]; focus: readonly string[] };
 };
+const { NO_READBACK_CONTRACT } = nightly('no-readback-stage.cjs') as { NO_READBACK_CONTRACT: Readonly<Record<string, readonly string[]>> };
 const { DISPATCHES } = nightly('regression-sequence.cjs') as { DISPATCHES: { id: string; suites: Record<string, string[]> }[] };
 
 /** The suites this guard owns: J3.a, J3.b and every ordinary dispatch. J1's map predates it and has its own source guard. */
@@ -70,6 +71,20 @@ const strictWriterRows = (source: string): string[] => {
     if (start < 0 || end < 0) return [];
     return [...source.slice(start, end).matchAll(/receipt\.row\('((?:[^'\\]|\\.)+)'/g)].map((m) => m[1].replace(/\\'/g, "'"));
 };
+/**
+ * Rows a contract needs as PASS that their writers can only ever record as FAIL. Nightly 51804393186: J6 needs `scenario-execution`,
+ * its strict test wrote it only in its `catch`, so a clean run left it out and J6 could never pass. J6 is read from its own test,
+ * because its file's other tests record the same row for other legs.
+ */
+const neverPassing = (sourceOf: (leg: string) => readonly string[]): string[] => Object.entries(NO_READBACK_CONTRACT).flatMap(([leg, ids]) => {
+    const [suite] = Object.keys(DISPATCHES.find((d) => d.id === leg)!.suites);
+    return [...mapOf(suite)!].filter(([, row]) => ids.includes(row.id)).filter(([step]) => {
+        const verdicts = sourceOf(leg).flatMap((s) => [...s.matchAll(/\.row\(\s*'((?:[^'\\]|\\.)+)',\s*('[A-Z]+'|[^,]+)/g)])
+            .filter((m) => m[1].replace(/\\'/g, "'") === step).map((m) => m[2]);
+        return verdicts.length > 0 && verdicts.every((v) => v === "'FAIL'");
+    }).map(([, row]) => `${leg}: ${row.id}`);
+});
+const strictTest = (source: string) => source.slice(source.indexOf("test('one account, one open app: a second tab and another device are refused until the first is closed'"));
 const SPEC = readFileSync(path.join(ROOT, 'tests/live/rwt-abandon-and-two-tabs.live.spec.ts'), 'utf8');
 
 describe('nightly failing-step ids stay in step with the reviewed acceptance rows', () => {
@@ -116,6 +131,17 @@ describe('nightly failing-step ids stay in step with the reviewed acceptance row
         expect(SPEC.split(anchor).length).toBe(2);
         const grown = SPEC.replace(anchor, `receipt.row('a new strict row', 'PASS', '');\n            ${anchor}`);
         expect(strictWriterRows(grown).filter((r) => !map.has(r))).toEqual(['a new strict row']);
+    });
+
+    it('every row a contract needs as PASS has a writer that can record one', () => {
+        const from = (spec: string) => (leg: string) => leg === 'J6' ? [strictTest(spec)] : LIVE_SOURCES;
+        expect(neverPassing(from(SPEC))).toEqual([]);
+        // The PASS is the strict test's last step: after every other row, before its `catch`, so a throw or an early return never writes it.
+        const strict = strictTest(SPEC), pass = strict.indexOf("receipt.row('scenario execution', 'PASS'");
+        expect(pass).toBeGreaterThan(strict.indexOf("receipt.row('another window keeps the privacy choice and the saved take'"));
+        expect(strict.slice(pass)).toMatch(/^receipt\.row\([^\n]+\);\n {8}\} catch \(error\) \{\n {12}receipt\.row\('scenario execution', 'FAIL'/);
+        // Negative control: without it, the row can only ever fail.
+        expect(neverPassing(from(SPEC.replace(/ *receipt\.row\('scenario execution', 'PASS'[^\n]+\n/, '')))).toEqual(['J6: scenario-execution']);
     });
 
     it('every literal row the shared harness writers record is named, and each suite admits only rows its own writer emits', () => {
