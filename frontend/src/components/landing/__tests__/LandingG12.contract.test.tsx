@@ -5,6 +5,12 @@ import { render, screen, within, fireEvent } from '../../../../tests/support/tes
 import PracticePage from '@/pages/PracticePage';
 import { LandingPricingSection } from '../LandingPricingSection';
 
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // #1475 — the approved G12 Rev 2 unauthenticated homepage (issue comment 5685070470). Signed-out `/` renders
 // PracticePage's anonymous state (App.tsx), so that is the page under test. These are the Rev 2 acceptance checks a
 // DOM can prove, plus the provisional defaults for rulings A–F posted on the issue. Layout, contrast, overflow and
@@ -287,7 +293,7 @@ describe('#1475 G12 Rev 2 — pricing (both payment states)', () => {
         expect(viewedSources()).toContain('pricing_pro_card');
     });
 
-    const FACTUAL_CHIPS = ['Private transcription keeps audio local', 'Saved transcripts are sent to an AI service for coaching'];
+    const FACTUAL_CHIPS = ['Private transcription keeps audio local', 'AI coaching is your choice; it sends saved transcripts to an AI service'];
 
     it.each([
         [false, FACTUAL_CHIPS],

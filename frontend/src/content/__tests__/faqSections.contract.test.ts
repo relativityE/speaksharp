@@ -43,7 +43,7 @@ describe('FAQ claims match the shipped contracts', () => {
     });
 
     it('CASUALTY (#1254): Focus Points vocabulary is the UI\'s "Detected", never "Covered"', () => {
-        expect(answerOf('focus-points-detect')).toMatch(/“Detected” means matching words were found/);
+        expect(answerOf('focus-points-detect')).toMatch(/“Detected” means something you said was close in meaning/);
         expect(answerOf('open-floor-vs-focus-points')).toMatch(/whether it was detected in your transcript/);
         expect(text).not.toMatch(/“Covered”|evidence you covered/);
     });
@@ -87,8 +87,29 @@ describe('FAQ claims match the shipped contracts', () => {
 
     it('CASUALTY: Focus Points is described as detector evidence, not proof of what was meant', () => {
         expect(text).not.toMatch(/actually hit/i);
-        expect(answerOf('focus-points-detect')).toMatch(/matching words/i);
+        expect(answerOf('focus-points-detect')).toMatch(/compares the meaning of what you said/i);
+        expect(answerOf('focus-points-detect')).not.toMatch(/matching words/i);
         expect(answerOf('focus-points-detect')).toMatch(/not that you made the point well/i);
+    });
+
+    it('the filler answer names exactly the words the app counts', async () => {
+        const { COUNTED_FILLER_KEYS } = await import('@/contracts/fillerCounts');
+        const named = [...answerOf('filler-words').matchAll(/"([^"]+)"/g)].map((m) => m[1].replace(' ', '_'));
+        expect(named).toEqual([...COUNTED_FILLER_KEYS]);
+    });
+
+    it('the privacy choice and the empty Progress page name pace, pauses and fillers, never "clarity"', async () => {
+        const { readFileSync } = await import('node:fs');
+        const { PRIVACY_PROMPT_COPY } = await import('@/components/privacy/privacyCopy');
+        expect(PRIVACY_PROMPT_COPY.saveHelp).toBe('Your measurements (pace, pauses and fillers) are saved either way.');
+        const empty = /description="(Save a practice session to see[^"]*)"/.exec(readFileSync('frontend/src/components/AnalyticsDashboard.tsx', 'utf8'))?.[1];
+        expect(empty).toMatch(/pace, pauses, fillers/);
+        expect(empty).not.toMatch(/clarity/i);
+    });
+
+    it('a delayed review names the button the card really shows, and promises no automatic retry', () => {
+        expect(answerOf('review-status')).toMatch(/“Check for review”/);
+        expect(answerOf('review-status')).not.toMatch(/automatic/i);
     });
 
     it('audio: processed in memory, never uploaded or saved — not an absolute "not recorded"', () => {

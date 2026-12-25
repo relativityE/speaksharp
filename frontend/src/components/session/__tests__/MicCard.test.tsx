@@ -14,7 +14,8 @@ describe('MicCard (#1222 slot A)', () => {
         render(<MicCard onStart={onStart} />);
         // #1415 — the warm control says exactly what it does: it records.
         expect(screen.getByText('Start recording')).toBeInTheDocument();
-        expect(screen.getByText(/Space bar works too/)).toBeInTheDocument();
+        // Nothing listens for the Space key, so the card must not offer it.
+        expect(screen.getByTestId('mic-card')).not.toHaveTextContent(/space bar/i);
         fireEvent.click(screen.getByTestId('mic-start'));
         expect(onStart).toHaveBeenCalledOnce();
     });

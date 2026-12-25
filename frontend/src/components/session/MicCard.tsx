@@ -8,7 +8,7 @@ import { pageModelLoadSource, type PageModelLoadSource } from '@/services/transc
  *
  * Two rows (spec §3):
  *   One row (G16 D5): the mic button on the left — a 76px signature circle with a **real microphone glyph** (capsule body, arc, stand, base — never a
- *      dot/emoji) + "Start recording" / "Space bar works too" — and `● Mic ready on this device` (+ the
+ *      dot/emoji) + "Start recording" — and `● Mic ready on this device` (+ the
  *      input-device picker) on the RIGHT, out of the reading path. Readiness is not progress, so its text
  *      is neutral and only the dot carries the progress hue (S-7). One instruction under the button: the old
  *      "aim for 60 seconds" duration target is gone (S-6) — pace belongs to Focus Points, where the user
@@ -206,7 +206,7 @@ export const MicCard: React.FC<MicCardProps> = ({
         ? 'One-time model download to this device, then recording starts automatically'
         : modelError ? 'Setup didn’t finish — retry. Your audio stays on your machine.'
         : loading ? (pct != null && downloading ? `${pct}% downloaded — the mic unlocks when it’s ready` : 'the mic unlocks when it’s ready')
-        : 'Space bar works too';
+        : null;
 
     return (
         <div className="rounded-xl border border-neutral-border bg-white p-4" data-testid="mic-card" data-model-status={privateModelStatus}>
@@ -236,7 +236,7 @@ export const MicCard: React.FC<MicCardProps> = ({
                     </span>
                     <span>
                         <span className="block text-[17px] font-extrabold text-neutral-body">{primaryTitle}</span>
-                        <span className="block text-[13px] text-neutral-secondary">{primarySub}</span>
+                        {primarySub && <span className="block text-[13px] text-neutral-secondary">{primarySub}</span>}
                     </span>
                 </button>
                 {/* G16 D5 (Designer 2026-09-19): the device status sits RIGHT, where statuses go — out of the

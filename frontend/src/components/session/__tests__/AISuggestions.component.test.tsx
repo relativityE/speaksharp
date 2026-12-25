@@ -119,7 +119,9 @@ describe('AISuggestions Integration', () => {
             // the lifecycle structurally and the chip is the only progress indicator (S-14: never a spinner
             // where the verdict goes).
             expect(card()).toHaveAttribute('data-lifecycle', 'pending');
-            expect(screen.getByTestId('ai-suggestions-retrying')).toBeInTheDocument();
+            // A first wait has not failed, so it is never called a retry.
+            expect(screen.getByTestId('ai-suggestions-in-progress')).toHaveTextContent('IN PROGRESS');
+            expect(card()).not.toHaveTextContent(/retrying/i);
             // #1258 D3 (PM 6045315752): existing approved copy, and no promise that a result will arrive.
             expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent('Your review is on its way.');
         });
@@ -409,7 +411,7 @@ describe('AISuggestions Integration', () => {
             expect(card(), 'a scheduled retry is still in motion').toHaveAttribute('data-review-state', 'loading');
             // While waiting out the backoff the chip is the only indicator; no attempt is CLAIMED to be
             // active, and the lifecycle still reads pending because one retry is genuinely coming.
-            expect(screen.getByTestId('ai-suggestions-retrying')).toBeInTheDocument();
+            expect(screen.getByTestId('ai-suggestions-retrying')).toHaveTextContent('RETRYING');
             expect(card()).toHaveAttribute('data-lifecycle', 'pending');
             expect(trackPracticeLoopReviewFailed, 'the first recoverable failure is not yet an outcome').not.toHaveBeenCalled();
 
@@ -733,12 +735,10 @@ describe('AISuggestions Integration', () => {
 
             // No click: the request is already in flight because the session is reviewable. The pending
             // lifecycle is what is visible — never a spinner where the verdict goes (S-14).
-            expect(card()).toHaveAttribute('data-lifecycle', 'pending');
-            expect(screen.getByTestId('ai-suggestions-retrying')).toBeInTheDocument();
             // The pending lifecycle is the observable; the old "Creating your session review…" spinner copy
             // is exactly what S-14 removed from the verdict's place.
             expect(card()).toHaveAttribute('data-lifecycle', 'pending');
-            expect(screen.getByTestId('ai-suggestions-retrying')).toBeInTheDocument();
+            expect(screen.getByTestId('ai-suggestions-in-progress')).toBeInTheDocument();
         });
 
         it('calls the edge function with only the saved session id and the coaching capability — no caller-owned evidence', async () => {
