@@ -1,0 +1,49 @@
+name: Nightly sandbox start recovery (J1.f + J7.d of run 51690450753, once)
+
+# The one bound "nothing started" recovery of the two sandbox legs whose shared job failed at its local stack start
+# (tools/cloud-test/nightly/sandbox-start-recovery.cjs). It writes, once, the two recovery records the prior-cleanup gate
+# reads, only after GitHub's own record and log of that job prove the exact step contract and the pinned receipt. It holds
+# no database, Auth, Stripe or browser credential; the job's own token reads the job and writes only the nightly state ref.
+# Dispatch from main with the exact acknowledgement NIGHTLY-SANDBOX-START-RECOVERY@<this commit>; a re-run, another
+# branch, another commit or a second use refuses before any write.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ack:
+        description: "Exact acknowledgement: NIGHTLY-SANDBOX-START-RECOVERY@<the 40-hex commit this run executes>"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: nightly-regression-state-sandbox-start-recovery
+  cancel-in-progress: false
+
+jobs:
+  record:
+    name: Record the bound J1.f + J7.d recovery (state ref only)
+    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.ack == format('NIGHTLY-SANDBOX-START-RECOVERY@{0}', github.sha) }}
+    runs-on: ubuntu-24.04
+    # The canonical cleanup baseline lives in the existing nightly-parent-admission environment; only its two non-secret
+    # variables are read. No secret, no new environment.
+    environment: nightly-parent-admission
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        timeout-minutes: 2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the old job and write both records once
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_SANDBOX_RECOVERY_ACK: ${{ inputs.ack }}
+          NIGHTLY_CLEANUP_BASELINE_COMMIT: ${{ vars.NIGHTLY_CLEANUP_BASELINE_COMMIT }}
+          NIGHTLY_CLEANUP_BASELINE_DATE: ${{ vars.NIGHTLY_CLEANUP_BASELINE_DATE }}
+        run: node tools/cloud-test/nightly/sandbox-start-recovery.cjs
