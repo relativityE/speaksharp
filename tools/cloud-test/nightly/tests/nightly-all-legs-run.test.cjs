@@ -144,7 +144,7 @@ test('CLI: J1.d not reached (J1.a stopped first) and a coaching refusal before l
     assert.match(renderHostedNightlySummary(v), /- J1\.d: not executed — not-reached-setup-dependency/);
 });
 
-test('CLI: J5.c\'s isolated checks not run (J2 never ran) make the run INVALID for J5.c, and J1.e unwitnessed is named', async t => {
+test('CLI: J5.c\'s isolated checks not run (their own stack left no receipt) make the run INVALID for J5.c, and J1.e unwitnessed is named', async t => {
     const f = await artifacts(t);
     await f.write('nightly-trial-J1e-911-1', 'nightly-trial-browser-disposition.json', { binding, admitted: true, executed: true,
         cleanupVerified: true, rows: { crossing: 'NOT RUN', openSession: 'NOT RUN', freshSignIn: 'PASS', cleanup: 'PASS' } });

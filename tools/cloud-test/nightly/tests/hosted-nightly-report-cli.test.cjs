@@ -5,6 +5,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {test}=require('node:test');
 const {reportFromHostedArtifacts}=require('../hosted-nightly-report-cli.cjs');
+const {artifactName,COMBINED_FILE,combineRetentionStack}=require('../retention-stack-receipt.cjs');
 const {selectionRecord}=require('../nightly-plan.cjs');
 const {REQUIRED_PRODUCT_IDS}=require('../coaching-row-allowlist.cjs');
 const binding={runId:'126',attempt:1,orchestrationSha:'a'.repeat(40),servedSha:'b'.repeat(40)};
@@ -79,8 +80,22 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     const keep={enforcement:'ON',checkpointKeptBeforeKeep:true,checkpointGoneAfterKeep:true,chargeUnchanged:true,recovered:false};
     const late={...keep,rowOtherwiseUnchanged:true,completedRows:1,transcriptKept:true,historyInterruptedItems:0,closedTabNoticeShown:false,rowsAfterReplay:1};
     const never={...keep,onlyCheckpointChanged:true,transcript:false,completedRows:0,laterNoticeShown:false,laterHistoryInterruptedItems:0,savingOffCheckpoints:0};
-    const put=(kase,facts,over={})=>f.write('billing-local-stack-closed-tab-retention-126',kase+'.json',{schema:'closed-tab-retention/v1',
-        case:kase,status:'PASS',stage:'finished',facts,release:proof.release,stackRun:proof.stackRun,run:'126',attempt:'1',...over});
+    // G12 (Dec 25): they run on their OWN disposable stack in their own job; its combined receipt binds their exact bytes and
+    // proves that stack's teardown (retention-stack-receipt.cjs). J2's stack and its teardown no longer decide them.
+    const own=new Map();
+    let ownSteps={stackStart:'success',checks:'success',stackStop:'success',stackDestroyed:'success'};
+    const ownIdentity={schema:'billing-local-stack-identity/v1',project:proof.stackRun,database:{container:'c1',volume:'v',systemIdentifier:'1'},
+        containers:['c1'],volumes:['v'],networks:['n']};
+    const ownDestroyed={schema:'billing-local-stack-destroyed/v2',project:proof.stackRun,databaseSystemIdentifier:'1',identitySha256:'e'.repeat(64),
+        containers:1,volumes:1,networks:1,destroyed:true};
+    const put=async(kase,facts,over={})=>{
+        const body=JSON.stringify({schema:'closed-tab-retention/v1',
+            case:kase,status:'PASS',stage:'finished',facts,release:proof.release,stackRun:proof.stackRun,run:'126',attempt:'1',...over});
+        own.set(kase,Buffer.from(body));
+        await f.write(artifactName('126'),kase+'.json',JSON.parse(body));
+        await f.write(artifactName('126'),COMBINED_FILE,combineRetentionStack({binding,steps:ownSteps,
+            files:new Map([...own,['identity',Buffer.from(JSON.stringify(ownIdentity))],['destroyed',Buffer.from(JSON.stringify(ownDestroyed))]])}));
+    };
     const judged=async(a,b)=>{await put('late_retry_save',...a);await put('never_return',...b);
         return reportFromHostedArtifacts({root:f.root,binding});};
     const good=await judged([late],[never]);
@@ -123,8 +138,11 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     const {completedRows:_,...unread}=never;
     assert.deepEqual(outcomes(await judged([null,{stage:'replay'}],[unread])),['HOLD','HOLD']);
     assert.deepEqual(outcomes(await judged([late,{stackRun:'billing-local-stack-125-1'}],[never,{attempt:'2'}])),['NOT RUN','NOT RUN']);
+    // J2's own teardown failing no longer touches them (they are not on its stack); their own stack's failing does.
     await f.write('billing-local-stack-conversion-126','billing-local-stack-combined.json',{
         ...proof,schema:'billing-local-stack-combined/v4',journey:'conversion',result:'NOT_PROVEN',stackDestroyed:'FAILED',rawReceiptSha256:'d'.repeat(64)});
+    assert.deepEqual(outcomes(await judged([late],[never])),['PASS','PASS']);
+    ownSteps={...ownSteps,stackDestroyed:'failure'};
     assert.deepEqual(outcomes(await judged([late],[never])),['HOLD','HOLD']);
 });
 
