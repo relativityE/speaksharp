@@ -3,7 +3,7 @@
  * Run 51690450753: the kept dispositions named the failing rows by id only, so a FAIL could not say which predicate failed. These
  * are the fixed, content-free codes those rows already compute, carried for FAIL and HOLD only. Each code is a literal its
  * producer writes (tests/live/helpers/rwtDownloadBar.ts, rwtProgressOverview.ts, rwtSignOutRecorder.ts, modelReuseWitness.ts,
- * rwtFocusCoachingIntegrity.ts, rwtShownNext.ts, rwtJourney.ts, oracles/payment-wall.cjs); a test pins every list to those
+ * rwtFocusCoachingIntegrity.ts, rwtShownNext.ts, rwtRepeatOrigin.ts, rwtJourney.ts, oracles/payment-wall.cjs); a test pins every list to those
  * sources. Any other value becomes `code-unlisted` and is never copied. Never changes a verdict.
  */
 const UNLISTED = 'code-unlisted';
@@ -47,6 +47,11 @@ const INTEGRITY_REASONS = Object.freeze(new Set(['saved_pair_missing', 'over_ser
 const SHOWN_NEXT = Object.freeze(['saved_action', 'no_measured_step', 'all_points_found', 'keywords_only', 'none', 'conflict']);
 const WELL_FROM = Object.freeze(['coach', 'results']);
 const VISIBLE_SAVED_CODES = Object.freeze(new Set([...SHOWN_NEXT.map((k) => `shownNext:${k}`), ...WELL_FROM.map((w) => `wellFrom:${w}`)]));
+/** rwtRepeatOrigin.ts: why J1.d's reopened repeat page failed or held (nightly 51804393186: it held with no published reason). */
+const REPEAT_REASONS = Object.freeze(new Set(['clarity_shown_as_progress', 'discourse_counted_as_filler', 'evidence_unread', 'no_repeat_shown',
+    'no_stored_comparison', 'repeat_block_twice', 'repeat_unread', 'repeat_without_saved_attempt', 'saved_attempt_unread', 'saved_repeat_block_missing',
+    'signal_without_evidence', 'target_not_saved', 'tip_not_original']));
+const J1D_SUITE = 'returning-signout-j1d';
 const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 const csv = (v) => (typeof v === 'string' && v.length <= 2000 ? v.split(',').filter(Boolean) : []);
 /** Each further row: its suites, its receipt step, its published id, how its codes are read, and their vocabulary. */
@@ -57,10 +62,11 @@ const MORE = Object.freeze([
     { suites: FOCUS_SUITES, step: 'Focus coaching visible = saved', id: 'focus-coaching-visible-saved',
         read: (e) => [...(typeof e.shownNext === 'string' ? [`shownNext:${e.shownNext}`] : []), ...(typeof e.wellFrom === 'string' ? [`wellFrom:${e.wellFrom}`] : [])],
         vocabulary: VISIBLE_SAVED_CODES },
+    { suites: new Set([J1D_SUITE]), step: 'J1.d:repeat-page-shows-saved-target-no-clarity', id: 'repeat-page-shows-saved-target-no-clarity',
+        read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: REPEAT_REASONS },
 ]);
 const BAR_STEP = 'download bar shows only what has arrived, to 100%';
 const BAR_SUITES = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial']);
-const J1D_SUITE = 'returning-signout-j1d';
 const J1D_STEPS = new Set(['progress-header-counts-saved-takes', 'progress-default-focus', 'progress-controls-open', 'signout-no-unauthorized-read']
     .map((id) => `J1.d:${id}`));
 /** The row ids (coaching-row-allowlist.cjs) that may publish codes, and each one's vocabulary. */
@@ -92,4 +98,4 @@ function publishedFailCodes(id, codes) {
     return vocabulary && Array.isArray(codes) && codes.length > 0 && codes.length <= MAX
         && codes.every((c) => c === UNLISTED || vocabulary.has(c)) ? [...codes] : null;
 }
-module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, CODE_IDS, observedFailCodes, publishedFailCodes };
+module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };

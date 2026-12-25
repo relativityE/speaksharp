@@ -56,6 +56,7 @@ import {
     newDisposableEmail,
     nextStartEvidence,
     nextStartRows,
+    stopIfNextTakeUnproven,
     practiceAgainEvidence,
     practiceAgainRows,
     productMarkerRows,
@@ -1476,6 +1477,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 await pressFence('the next Start');
             }, { openSession: () => openFreshSessionInJourneyDocument(page, journeyDoc) });
             nextStartRows(receipt, next);
+            stopIfNextTakeUnproven(receipt, next, 'next Start without a hold');
         });
 
         // ── Real coaching provenance: prior positive saved/rendered witnesses, not late reads of expired inputs. ───

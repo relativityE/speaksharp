@@ -1,28 +1,27 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import {
     cardValuesVerdict, type SavedCardParts, chooseTrackProgress, type ControlsPage, defaultFocusVerdict, exerciseProgressControls, PROGRESS_CONTROLS_ROW, PROGRESS_DEFAULT_FOCUS_ROW, PROGRESS_HEADER_ROW,
     FOCUS_CARD_WORDS, keptFocusVerdict, progressControlsVerdict, progressHeaderVerdict, type ProgressOverviewRead, readProgressOverviewInPage, SPEAK_CLEARLY_CARDS,
-    TRACK_PROGRESS_CARDS, worstOf,
+    TRACK_PROGRESS_CARDS, visibleLabelOf, worstOf,
 } from '../live/helpers/rwtProgressOverview';
 
 const CARDS = [...SPEAK_CLEARLY_CARDS];
+/** Nightly 51804393186: the product's focus button also holds a screen-reader-only hint (AnalyticsDashboard.tsx, `analytics-focus-hint`). */
+const HINT = "Focus changes which cards and trends you see. It doesn't change your goals.";
+const focusButton = (label: string, hint = HINT) => `Focus: ${label}<svg aria-hidden="true"></svg><span id="analytics-focus-hint" class="sr-only">${hint}</span>`;
+const elementOf = (html: string) => new JSDOM(`<button>${html}</button>`).window.document.querySelector('button')!;
 const TODAY: ProgressOverviewRead = {
     headerLine: "You've done 4 sessions since 24 Dec.", latest: 'Latest: Open Mic, 24 Dec · Working on Speak Clearly',
     focusText: 'Focus: Speak Clearly', focusSelected: 'speak_clearly', statCards: CARDS,
     cardValues: { speaking_pace: '152 wpm', pause_rhythm: '4.1/min', filler_words_per_min: '2.0/min' },
 };
 
-/** A fake overview document: elements by test id, each with text and attributes. */
-const overviewDoc = (els: Array<{ id: string; text?: string; attrs?: Record<string, string> }>) => {
-    const node = (e: { id: string; text?: string; attrs?: Record<string, string> }) => ({ textContent: e.text ?? '',
-        getAttribute: (n: string) => (n === 'data-testid' ? e.id : e.attrs?.[n] ?? null) });
-    return {
-        querySelector: (sel: string) => { const id = /^\[data-testid="(.+)"\]$/.exec(sel)?.[1]; const e = els.find((x) => x.id === id); return e ? node(e) : null; },
-        querySelectorAll: (sel: string) => (sel === '[data-testid^="stat-card-"]' ? els.filter((e) => e.id.startsWith('stat-card-')).map(node) : []),
-    } as unknown as Pick<Document, 'querySelector' | 'querySelectorAll'>;
-};
+/** A real overview document: elements by test id, each with its HTML and attributes. */
+const overviewDoc = (els: Array<{ id: string; text?: string; attrs?: Record<string, string> }>) => new JSDOM(els.map((e) =>
+    `<div data-testid="${e.id}" ${Object.entries(e.attrs ?? {}).map(([k, v]) => `${k}="${v}"`).join(' ')}>${e.text ?? ''}</div>`).join('')).window.document;
 
 /**
  * The overview's three controls as the product behaves (AnalyticsDashboard.tsx): the focus menu (three radios, Reset to default),
@@ -37,7 +36,7 @@ function fakeOverview(fault: 'none' | 'focus-does-nothing' | 'stat-cards-missing
         ? ['total_sessions', 'total_practice_time', 'avg_session_length', 'session_improvement'] : CARDS);
     const fail = () => Promise.reject(new Error('not found'));
     const loc = (o: Partial<{ click: () => Promise<void>; visible: () => boolean; present: () => boolean; texts: () => string[]; text: () => string | null;
-        attr: (n: string) => string | null; count: () => number }>): ReturnType<ControlsPage['getByTestId']> => {
+        attr: (n: string) => string | null; count: () => number; html: () => string }>): ReturnType<ControlsPage['getByTestId']> => {
         const self = {
             click: async () => { if (o.present && !o.present()) return fail(); return o.click?.(); },
             waitFor: async ({ state }: { state: string }) => {
@@ -45,7 +44,8 @@ function fakeOverview(fault: 'none' | 'focus-does-nothing' | 'stat-cards-missing
                 if ((state === 'visible') !== v) return fail();
             },
             allTextContents: async () => o.texts?.() ?? [],
-            textContent: async () => o.text?.() ?? null,
+            textContent: async () => (o.html ? elementOf(o.html()).textContent : o.text?.() ?? null),
+            evaluate: async (fn: (el: Element) => unknown) => fn(elementOf(o.html?.() ?? '')),
             getAttribute: async (n: string) => o.attr?.(n) ?? null,
             count: async () => o.count?.() ?? 0,
             first: () => self, locator: () => self,
@@ -55,7 +55,7 @@ function fakeOverview(fault: 'none' | 'focus-does-nothing' | 'stat-cards-missing
     const page: ControlsPage = {
         getByTestId: (id) => {
             if (id === 'analytics-focus-trigger') return loc({ click: async () => { if (fault !== 'focus-does-nothing') s.open = 'focus'; }, attr: (n) => (n === 'data-selected' ? s.selected : null),
-                text: () => `Focus: ${s.selected === 'custom' && fault !== 'custom-unnamed' ? 'Custom' : s.selected === 'track_progress' ? 'Track Progress' : 'Speak Clearly'}` });
+                html: () => focusButton(s.selected === 'custom' && fault !== 'custom-unnamed' ? 'Custom' : s.selected === 'track_progress' ? 'Track Progress' : 'Speak Clearly') });
             if (id === 'choose-stat-cards-button') return loc({ present: () => s.selected === 'custom' && fault !== 'stat-cards-missing', click: async () => { s.open = 'stats'; } });
             if (id === 'choose-analysis-tools-button') return loc({ present: () => s.selected === 'custom', click: async () => { if (fault !== 'analysis-empty') s.open = 'analysis'; } });
             return loc({ present: () => false });
@@ -85,12 +85,37 @@ describe('the Progress overview after J1.d\'s return (nightly audit Dec 24)', ()
     it('reads the header, the focus control and the stat cards in the page (an explanation is not a card)', () => {
         const read = readProgressOverviewInPage(overviewDoc([
             { id: 'progress-header-line', text: "You've done 4 sessions since 24 Dec." }, { id: 'progress-header-latest', text: 'Latest: Open Mic, 24 Dec · Working on Speak Clearly' },
-            { id: 'analytics-focus-trigger', text: ' Focus: Speak Clearly ', attrs: { 'data-selected': 'speak_clearly' } },
+            { id: 'analytics-focus-trigger', text: focusButton('Speak Clearly'), attrs: { 'data-selected': 'speak_clearly' } },
             ...CARDS.flatMap((c) => [{ id: `stat-card-${c}` }, { id: `stat-card-${c}-explanation` }]),
             { id: 'stat-card-speaking_pace-interpretation', text: '152 wpm' }, { id: 'stat-card-pause_rhythm-interpretation', text: '4.1/min' },
             { id: 'stat-card-filler_words_per_min-interpretation', text: '2.0/min' },
         ]));
         expect(read).toEqual(TODAY);
+    });
+
+    describe('nightly 51804393186: the focus control is read as a person sees it, without its screen-reader-only hint', () => {
+        const docOf = (html: string, latest: string, focus: string) => overviewDoc([
+            { id: 'progress-header-line', text: "You've done 4 sessions since 24 Dec." }, { id: 'progress-header-latest', text: latest },
+            { id: 'analytics-focus-trigger', text: html, attrs: { 'data-selected': focus } }, ...CARDS.map((c) => ({ id: `stat-card-${c}` })),
+        ]);
+        const both = (html: string, working = 'Speak Clearly') => {
+            const read = readProgressOverviewInPage(docOf(html, `Latest: Open Mic, 24 Dec · Working on ${working}`, 'speak_clearly'));
+            return [defaultFocusVerdict(read), progressHeaderVerdict({ read, savedTakes: 4, newestProduct: 'open_mic' })].map((v) => v.reason);
+        };
+        it('PASSes the button the product renders', () => expect(both(focusButton('Speak Clearly'))).toEqual(['default_focus', 'header_equals_saved']));
+        it.each([
+            ['another focus shown', focusButton('Track Progress')],
+            ['no visible label: only the hint', focusButton('').replace('Focus: ', '')],
+            ['the label itself hidden from view', '<span class="sr-only">Focus: Speak Clearly</span>'],
+            ['extra words a person can see', `Focus: Speak Clearly<span>${HINT}</span>`],
+        ])('still FAILs %s', (_n, html) => expect(both(html)).toEqual(['focus_not_default', 'latest_focus_not_shown_focus']));
+        it('still FAILs a header that names another focus', () => expect(both(focusButton('Speak Clearly'), 'Track Progress')[1]).toBe('latest_focus_not_shown_focus'));
+        it('leaves the page as it was', () => {
+            const el = elementOf(focusButton('Custom'));
+            const before = el.outerHTML;
+            expect(visibleLabelOf(el)).toBe('Focus: Custom');
+            expect(el.outerHTML).toBe(before);
+        });
     });
 
     describe('M7: the header counts the owner\'s saved takes and names the newest one', () => {

@@ -82,6 +82,25 @@ test('the producers carry the J1.d reason into the receipt row: the code only, n
     assert.match(src('tests/live/helpers/rwtDownloadBar.ts'), /rowEvidence: \{ codes: codes\.join\(','\), id: DOWNLOAD_BAR_ROW_ID/);
 });
 
+test('nightly 51804393186: J1.d\'s repeat page publishes why it failed or held, from its own verdict\'s reasons only', () => {
+    const { REPEAT_REASONS } = require('../fail-codes.cjs');
+    const repeat = src('tests/live/helpers/rwtRepeatOrigin.ts');
+    const written = new Set([...repeat.matchAll(/status: '(?:FAIL|HOLD)', reason: '([a-z_]+)'/g)].map((m) => m[1]));
+    assert.ok(written.size > 0);
+    assert.deepEqual([...REPEAT_REASONS].sort(), [...written].sort());
+    const id = 'repeat-page-shows-saved-target-no-clarity';
+    const step = `J1.d:${id}`;
+    const seen = (reason, suite = 'returning-signout-j1d') => observedFailCodes({ step, verdict: 'HOLD' }, [{ step, verdict: 'HOLD', evidence: { reason } }], suite);
+    assert.deepEqual(seen('no_stored_comparison'), ['no_stored_comparison']);
+    assert.deepEqual(seen('the coaching tip a person got'), [UNLISTED]);
+    assert.deepEqual(seen('focus_not_default'), [UNLISTED], 'another row\'s reason');
+    assert.equal(seen('no_stored_comparison', 'one-instance-strict'), null, 'another suite');
+    const d = rowDiagnostics([{ suite: 'returning-signout-j1d', assertions: [{ assertion: step, verdict: 'HOLD', failCodes: ['no_stored_comparison'] }] }],
+        { allowlist: ORDINARY_ROW_ALLOWLIST, dispatchSuites: DISPATCHES.find((x) => x.id === 'J1.d').suites });
+    assert.deepEqual(d.byOwner['J1.d'].notPassing, [{ id, verdict: 'HOLD', codes: ['no_stored_comparison'] }]);
+    assert.equal(publishedFailCodes(id, ['focus_not_default']), null);
+});
+
 test('the switch, short-Stop and J3.b coaching vocabularies are exactly their producers\' literals', () => {
     const { REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES } = require('../fail-codes.cjs');
     const reuse = src('tests/live/helpers/modelReuseWitness.ts');

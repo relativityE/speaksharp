@@ -375,6 +375,21 @@ describe('ShortStopSaveTap', () => {
         f.emit('request', req('https://x.supabase.co/functions/v1/get-ai-suggestions', {}, 200));
         expect({ coaching: tap.coachingRequests, pending: tap.pending }).toEqual({ coaching: 1, pending: 0 });
     });
+    it('nightly 51804393186: the recording-start check is not a coaching request; anything else sent there still is', () => {
+        const EDGE = 'https://x.supabase.co/functions/v1/get-ai-suggestions';
+        const start = { operation: 'mic_start_readiness', leaseId: '7e4fc020-ea55-4bd0-9fc1-2bec97e54965', consentRevision: 3 };
+        const count = (body: unknown) => {
+            const f = fakeContext();
+            const tap = new ShortStopSaveTap();
+            tap.attach(f as never);
+            f.emit('request', req(EDGE, body, 204));
+            return tap.coachingRequests;
+        };
+        expect(count(start)).toBe(0);
+        for (const body of [{ sessionId: start.leaseId }, { ...start, transcript: 'x' }, { ...start, leaseId: 'x' }, { operation: 'mic_start_readiness' }, null, 'unreadable']) {
+            expect(count(body)).toBe(1);
+        }
+    });
 });
 
 describe('sessionRowsReader', () => {

@@ -12,6 +12,7 @@ import React from 'react';
 import type { UserProfile } from '@/types/user';
 import { TEST_IDS } from '@/constants/testIds';
 import { closedTabSavedNotice } from '@/lib/closedTabSavedNotice';
+import { defaultFocusVerdict, readProgressOverviewInPage, visibleLabelOf } from '../../../../tests/live/helpers/rwtProgressOverview';
 
 // Mock dependencies
 vi.mock('../../lib/pdfGenerator', () => ({
@@ -166,6 +167,19 @@ describe('AnalyticsDashboard', () => {
             fireEvent.pointerDown(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER), { button: 0, ctrlKey: false });
             fireEvent.click(screen.getByRole('menuitemradio', { name }));
         };
+
+        it('nightly 51804393186: the nightly reads this button\'s visible label, and its screen-reader hint stays', () => {
+            renderComponent({ sessionHistory: mockSessionHistory });
+            const trigger = () => screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER);
+            for (const [name, label] of [[/Speak Clearly/, 'Speak Clearly'], [/Track Progress/, 'Track Progress'], [/Custom/, 'Custom']] as const) {
+                pick(name);
+                expect(readProgressOverviewInPage(document).focusText).toBe(`Focus: ${label}`);
+                expect(visibleLabelOf(trigger())).toBe(`Focus: ${label}`);
+                expect(trigger()).toHaveTextContent("It doesn't change your goals.");
+            }
+            pick(/Speak Clearly/);
+            expect(defaultFocusVerdict(readProgressOverviewInPage(document))).toMatchObject({ status: 'PASS' });
+        });
 
         it('defaults to "Focus: Speak Clearly" with the goals hint, and a choice is saved for this account only', () => {
             renderComponent({ sessionHistory: mockSessionHistory });

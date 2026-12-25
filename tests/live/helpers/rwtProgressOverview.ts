@@ -38,17 +38,30 @@ export interface ProgressOverviewRead {
     cardValues?: Record<string, string | null>;
 }
 
-/** Self-contained (page.evaluate serialises it). `doc` is the unit test's fake. */
+/**
+ * Nightly 51804393186: a control's label as a person sees it. The focus button also holds a screen-reader-only hint
+ * (AnalyticsDashboard.tsx, `analytics-focus-hint`), which `textContent` joins onto the label. Reads a copy, so the page is
+ * unchanged. Self-contained (Locator.evaluate serialises it); `readProgressOverviewInPage` holds its own copy for that reason.
+ */
+export function visibleLabelOf(el: Element): string {
+    const copy = el.cloneNode(true) as Element;
+    copy.querySelectorAll('.sr-only').forEach((hidden) => hidden.remove());
+    return (copy.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** Self-contained (page.evaluate serialises it). `doc` is the unit test's own document. */
 export function readProgressOverviewInPage(doc?: Pick<Document, 'querySelector' | 'querySelectorAll'>): ProgressOverviewRead {
     const d = doc ?? document;
     const text = (id: string) => { const el = d.querySelector(`[data-testid="${id}"]`); return el ? (el.textContent ?? '').replace(/\s+/g, ' ').trim() : null; };
     const trigger = d.querySelector('[data-testid="analytics-focus-trigger"]');
+    // The visible label only (visibleLabelOf, repeated here because page.evaluate serialises this function alone).
+    const visible = (el: Element) => { const copy = el.cloneNode(true) as Element; copy.querySelectorAll('.sr-only').forEach((h) => h.remove()); return (copy.textContent ?? '').replace(/\s+/g, ' ').trim(); };
     const statCards = Array.from(d.querySelectorAll('[data-testid^="stat-card-"]'))
         .map((el) => /^stat-card-([a-z_]+)$/.exec(el.getAttribute('data-testid') ?? '')?.[1] ?? null)
         .filter((id): id is string => id !== null);
     return {
         headerLine: text('progress-header-line'), latest: text('progress-header-latest'),
-        focusText: trigger ? (trigger.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
+        focusText: trigger ? visible(trigger) : null,
         focusSelected: trigger ? trigger.getAttribute('data-selected') : null,
         statCards,
         cardValues: Object.fromEntries(['speaking_pace', 'pause_rhythm', 'filler_words_per_min'].map((id) => [id, text(`stat-card-${id}-interpretation`)])),
@@ -223,6 +236,7 @@ interface Loc {
     waitFor(o: { state: 'visible' | 'hidden' | 'detached'; timeout: number }): Promise<void>;
     allTextContents(): Promise<string[]>;
     textContent(o?: { timeout?: number }): Promise<string | null>;
+    evaluate(fn: (el: Element) => string, arg?: undefined, o?: { timeout?: number }): Promise<string>;
     getAttribute(n: string, o?: { timeout?: number }): Promise<string | null>;
     count(): Promise<number>;
     first(): Loc;
@@ -281,7 +295,7 @@ export async function exerciseProgressControls(page: ControlsPage): Promise<Prog
         if (!(await ok(page.getByRole('menuitemradio', { name: /^Custom/ }).first().click({ timeout: T })))) { await closeMenu(); o.stoppedAt = 'choose_custom'; return o; }
         await menu.waitFor({ state: 'hidden', timeout: T }).catch(() => undefined);
         o.customSelected = await trigger.getAttribute('data-selected', { timeout: T }).catch(() => null);
-        o.customText = (await trigger.textContent({ timeout: T }).catch(() => null))?.replace(/\s+/g, ' ').trim() ?? null;
+        o.customText = await trigger.evaluate(visibleLabelOf, undefined, { timeout: T }).catch(() => null);
         if (o.customSelected !== 'custom') return o; // the verdict names it (custom_not_chosen); the pickers exist only under Custom
         o.statPicker = await picker('choose-stat-cards-button');
         if (!o.statPicker) { o.stoppedAt = 'stat_cards'; return o; }

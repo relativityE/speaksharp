@@ -14,6 +14,7 @@
  */
 import { createRequire } from 'node:module';
 import type { BrowserContext, Page, Request } from '@playwright/test';
+import { isMicStartReadiness } from './coachingGenerationTap';
 import { SAVE_WRITE_URL, START_CONTROL } from './rwtHarnessParity';
 
 /** The leg and the new row of the design this step proves (journey-plan.cjs NEW_ROWS). */
@@ -225,7 +226,8 @@ export class ShortStopSaveTap {
     private context: BrowserContext | null = null;
     private readonly onRequest = (r: Request) => {
         if (r.method() !== 'POST') return;
-        if (COACHING_URL.test(r.url())) this.coachingRequests += 1;
+        // The app's own recording-start check (coaching consent on) asks for no coaching; only that exact request is left out.
+        if (COACHING_URL.test(r.url()) && !isMicStartReadiness(r)) this.coachingRequests += 1;
         if (!SAVE_WRITE_URL.test(r.url())) return;
         let status: unknown = null;
         try { status = (r.postDataJSON() as { p_status?: unknown } | null)?.p_status; } catch { status = null; }

@@ -76,6 +76,7 @@ const fakePage = (): Page => ({
     getByText: () => ({ count: async () => 0 }),
     evaluate: (fn: () => unknown) => {
         const src = String(fn);
+        if (/^\(\) => document\.documentElement\.getAttribute\(.data-runtime-state.\)$/.test(src.trim())) return Promise.resolve('READY');
         if (src.includes('__rwtMicStreams__')) return Promise.resolve(0);
         if (src.includes('__SPEECH_RUNTIME_DEBUG__')) return Promise.resolve(null); // the start-failure read: unread
         if (src.includes('data-session-persisted-id')) return Promise.resolve('take-2');
