@@ -141,3 +141,32 @@ describe('#1472 — unverifiable filler evidence is never shown as a clean resul
         expect(screen.queryByText(/clean delivery/i)).toBeNull();
     });
 });
+
+describe('between Stop and the finished count (local walk, 2026-12-25)', () => {
+    const settling = { kind: 'unavailable' } as unknown as NonNullable<SessionOverhaulViewProps['reviewTranscript']>;
+    it.each([
+        ['the transcript is still being finished', { isFinalizing: true, showAnalyticsPrompt: false }],
+        ['the saved transcript is still loading', { reviewTranscript: settling, reviewStillSettling: true }],
+    ])('says it is counting while %s, never that fillers could not be measured', (_name, during) => {
+        openMicAfter({ finalizedWordCount: null, ...during });
+        expect(screen.getByTestId('run-shape-legend')).toHaveTextContent('Counting fillers\u2026');
+        expect(document.body).not.toHaveTextContent(/could not be measured|Filler detection unavailable/);
+    });
+    const view = (over: Partial<SessionOverhaulViewProps>) => <SessionOverhaulView {...base} showAnalyticsPrompt finalizedWordCount={null} reviewTranscript={settling} {...over} />;
+    it.each([
+        ['the count, when it arrives', { reviewTranscript: { kind: 'available', text: 'um one two three four' }, finalizedWordCount: 5, finalizedFillerData: { um: { count: 1 }, total: { count: 1 } } }, /1 filler/, /could not be measured|Filler detection unavailable/],
+        ['"unavailable", when it fails', {}, /could not be measured|Filler detection unavailable/, /\d fillers?\b/],
+    ])('goes from counting to %s', (_name, after, shown, notShown) => {
+        const { rerender } = render(view({ reviewStillSettling: true }));
+        expect(document.body).toHaveTextContent('Counting fillers');
+        rerender(view({ reviewStillSettling: false, ...after } as Partial<SessionOverhaulViewProps>));
+        expect(document.body).toHaveTextContent(shown);
+        expect(document.body).not.toHaveTextContent(notShown);
+        expect(document.body).not.toHaveTextContent('Counting fillers');
+    });
+    it('still says so once the take has settled without a count', () => {
+        openMicAfter({ reviewTranscript: settling, finalizedWordCount: null, reviewStillSettling: false });
+        expect(document.body).toHaveTextContent(/could not be measured|Filler detection unavailable/);
+        expect(document.body).not.toHaveTextContent('Counting fillers');
+    });
+});

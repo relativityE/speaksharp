@@ -152,6 +152,8 @@ export interface SessionState {
     chunks: Array<{ transcript: string; timestamp: number; isFinal: boolean }>;
     frozenTranscriptAtStop: string | null;
     isTranscriptFinalizing: boolean;
+    /** The exact take the last accepted Stop is finishing. True only while finalizing or STOPPING; read it with those. */
+    finishingTake: { sessionId: string; ownerId: string } | null;
     /**
      * #1089: set once when the engine's hard capture backstop is reached. Non-null means the engine has
      * stopped accepting audio, so the app MUST perform a controlled stop and finalize what was captured.
@@ -400,6 +402,7 @@ const initialState: SessionState = {
     chunks: [],
     frozenTranscriptAtStop: null,
     isTranscriptFinalizing: false,
+    finishingTake: null,
     captureLimitReached: null,
     completedSessionDurationSeconds: null,
     completedSessionId: null,
@@ -690,6 +693,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             startTime: null,
             frozenTranscriptAtStop: null,
             isTranscriptFinalizing: false,
+            finishingTake: null,
             captureLimitReached: null,
             completedSessionDurationSeconds: null,
             completedSessionId: null,

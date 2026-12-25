@@ -27,6 +27,8 @@ export interface RunShapeProps {
     fillerBars?: number[];
     /** Null means filler detection could not be verified; never show a stale marker. */
     fillerCount?: number | null;
+    /** The take is still being finished, so its fillers are not counted yet: neither a number nor "unavailable" is true. */
+    counting?: boolean;
     /** Start the next run. This is the same control the `before` state carries, at 42px instead of 76px. */
     onStart: () => void;
     /** Hide the filler legend where fillers are not marked (Focus Points keeps the shape amplitude-only). */
@@ -48,10 +50,10 @@ export interface RunShapeProps {
 }
 
 export const RunShape: React.FC<RunShapeProps> = ({
-    durationSeconds, amplitudes, fillerBars, fillerCount = fillerBars?.length ?? null, onStart, showFillerLegend = true, disabled = false, blockedReason = null, blockedLabel,
+    durationSeconds, amplitudes, fillerBars, fillerCount = fillerBars?.length ?? null, counting = false, onStart, showFillerLegend = true, disabled = false, blockedReason = null, blockedLabel,
 }) => {
     const showBlockedReason = disabled && !!blockedReason;
-    const visibleFillerBars = showFillerLegend && fillerCount !== null && fillerCount > 0
+    const visibleFillerBars = showFillerLegend && !counting && fillerCount !== null && fillerCount > 0
         ? (fillerBars ?? []).filter(index => Number.isInteger(index) && index >= 0 && index < amplitudes.length) : [];
     return (
     <div
@@ -107,7 +109,8 @@ export const RunShape: React.FC<RunShapeProps> = ({
                     data-mark-count={visibleFillerBars.length}
                     className="inline-flex items-center gap-1"
                 >
-                    {fillerCount === null ? 'Filler detection unavailable'
+                    {counting ? 'Counting fillers…'
+                        : fillerCount === null ? 'Filler detection unavailable'
                         : fillerCount === 0 ? 'No detected fillers'
                             : visibleFillerBars.length === 0 ? 'Filler positions unavailable'
                                 : <><span aria-hidden="true" className="h-3 w-1 rounded-sm bg-signature" />
