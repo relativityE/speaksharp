@@ -129,7 +129,7 @@ export interface RepeatObservation {
     saved: RepeatSaved | 'none' | null | undefined;
     /** Pace, pauses and a filler map saved on BOTH the repeat and its original take (savedDeliverySignals); null when either is unread. */
     measured: { pace: boolean; pauses: boolean; fillers: boolean } | null;
-    /** The journey's own repeat take (J1.d: C): a saved repeat is expected, so an unresolved attempt is never skipped. */
+    /** The journey's linked repeat take (J1.d: B): a saved repeat is expected, so an unresolved attempt is never skipped. */
     expectedRepeat?: boolean;
 }
 
@@ -192,7 +192,7 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
 
 /**
  * Every shown repeat must pass; at least one known take must be a shown repeat (J1.b saves one). Unread evidence is HOLD.
- * `ownRepeat` (J1.d on its own account): the journey made exactly one repeat (take C, `expectedRepeat`), and the row rests on
+ * `ownRepeat` (J1.d on its own account): the journey made exactly one linked repeat (take B, `expectedRepeat`), and the row rests on
  * THAT take's own stored comparison. No observed own repeat, an unread or unresolved one, or one shown without its stored
  * comparison HOLDs, whatever another take shows.
  */

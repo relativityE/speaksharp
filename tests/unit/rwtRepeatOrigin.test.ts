@@ -177,26 +177,26 @@ describe('the journey\'s own repeat is never skipped as "not a repeat"', () => {
     });
 });
 
-// Review of v1: the row rests on the journey's OWN repeat's stored comparison (J1.d: take C), never on another take's.
-describe('ownRepeat: J1.d requires take C\'s own resolved, stored comparison', () => {
+// Review of v1: the row rests on the journey's OWN repeat's stored comparison (J1.d: take B, the linked repeat), never on another take's.
+describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored comparison', () => {
     const OWN = (read: ReturnType<typeof page>, over: Partial<RepeatObservation> = {}) => obs(read, { expectedRepeat: true, ...over });
     const NOT_COMPARED: Parts = { 'repeat-origin-tip': TIP_LINE, 'repeat-origin-target': 'Practice target: Pace, decrease toward 150 wpm.',
         'repeat-origin-values': 'The original and repeat values for this target are not available.' };
     const v = (o: RepeatObservation[]) => repeatOriginVerdict(o, { ownRepeat: true });
-    it('PASSes on C\'s own stored comparison', () => {
+    it('PASSes on its own stored comparison', () => {
         expect(v([NOT_REPEAT, OWN(page([V6B2]))])).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
     });
-    it('NC: another take\'s comparison never stands in for C\'s not-compared page', () => {
+    it('NC: another take\'s comparison never stands in for its not-compared page', () => {
         expect(repeatOriginVerdict([obs(page([V6B2])), OWN(page([NOT_COMPARED]))])).toMatchObject({ status: 'PASS' });
         expect(v([obs(page([V6B2])), OWN(page([NOT_COMPARED]))])).toMatchObject({ status: 'HOLD', reason: 'own_repeat_not_compared' });
     });
-    it('NC: C with no block and an unread saved attempt HOLDs, whether the read failed (null) or never ran (undefined)', () => {
+    it('NC: the linked repeat with no block and an unread saved attempt HOLDs, whether the read failed (null) or never ran (undefined)', () => {
         expect(v([obs(page([V6B2])), OWN(page([]), { saved: null })])).toMatchObject({ status: 'HOLD', reason: 'own_repeat_attempt_unread' });
         expect(v([obs(page([V6B2])), OWN(page([]), { saved: undefined })])).toMatchObject({ status: 'HOLD', reason: 'own_repeat_attempt_unread' });
         // Without the own-repeat flag the same take was skipped and the other take's comparison passed the row.
         expect(repeatOriginVerdict([obs(page([V6B2])), obs(page([]), { saved: null })])).toMatchObject({ status: 'PASS' });
     });
-    it('NC: C unresolved HOLDs, beside another take\'s comparison', () => {
+    it('NC: the linked repeat unresolved HOLDs, beside another take\'s comparison', () => {
         expect(v([obs(page([V6B2])), OWN(page([]), { saved: 'none' })])).toMatchObject({ status: 'HOLD', reason: 'repeat_attempt_unresolved' });
     });
     it('NC: no observed own repeat HOLDs, even when another take passes', () => {
@@ -209,6 +209,6 @@ describe('ownRepeat: J1.d requires take C\'s own resolved, stored comparison', (
     it('the J1.d row passes the flag from its observations, and the leg sets it from its named own repeat', () => {
         expect(readFileSync('tests/live/helpers/rwtJ1dJourney.ts', 'utf8'))
             .toContain('repeatOriginVerdict(o.repeatOrigins, { ownRepeat: o.ownRepeatExpected === true })');
-        expect(readFileSync('tests/live/helpers/rwtJ1dLeg.ts', 'utf8')).toContain('obs.ownRepeatExpected = ctx.improvementTakeId !== undefined;');
+        expect(readFileSync('tests/live/helpers/rwtJ1dLeg.ts', 'utf8')).toContain('obs.ownRepeatExpected = ctx.linkedRepeatTakeId !== undefined;');
     });
 });

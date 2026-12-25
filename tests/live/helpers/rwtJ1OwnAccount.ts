@@ -440,7 +440,7 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
             const knownTakesHold = j1dOwnInventoryHold(known, [takeA, takeD, takeB, takeC]);
             const savedTakes = await readSavedTakeFacts(admin as never, j.owner.uid, known.takeIds);
             const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: j.owner.uid, takeIds: known.takeIds, knownTakesHold,
-                signInOnShownForm: j.owner.signInOnShownForm, savedTakes, improvementTakeId: takeC, afterRecordingImprovement: improvement,
+                signInOnShownForm: j.owner.signInOnShownForm, savedTakes, linkedRepeatTakeId: takeB, improvementTakeId: takeC, afterRecordingImprovement: improvement,
                 improvementAdmin: admin as never });
             const verdicts = j1dVerdicts(obs);
             for (const a of j1dCaseAssertions(verdicts)) {
