@@ -21,6 +21,7 @@ const path=require('node:path');
 const {constants}=require('node:fs');
 const {createHash}=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
+const {stackIdentitySha256}=require('../../../tests/billing/user-journey/localStackResources.mjs');
 
 const SCHEMA='nightly-retention-stack-combined/v1';
 const RETENTION_SCHEMA='closed-tab-retention/v1';
@@ -38,6 +39,10 @@ const MAX=65536;
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 /** The stack project this run's job gives its stack: the same run-unique shape every disposable stack uses, on its own runner. */
 const stackRunOf=(runId,attempt)=>`billing-local-stack-${runId}-${attempt}`;
+/** The captured identity's canonical digest, as the destruction verifier computes it (localStackResources.mjs); null if unreadable. */
+function canonicalIdentityDigest(identity,project){
+    try{return stackIdentitySha256(identity,project);}catch{return null;}
+}
 
 function parse(bytes){
     if(!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>MAX)return null;
@@ -65,7 +70,10 @@ function combineRetentionStack({binding,files,steps}={}){
     const destroyedBound=identityBound&&destroyed?.schema===DESTROYED_SCHEMA&&destroyed.project===stackRun&&destroyed.destroyed===true&&
         destroyed.startup===undefined&&destroyed.databaseSystemIdentifier===identity.database.systemIdentifier&&
         destroyed.containers===identity.containers.length&&destroyed.volumes===identity.volumes.length&&
-        destroyed.networks===identity.networks.length&&DIGEST.test(destroyed.identitySha256??'');
+        destroyed.networks===identity.networks.length&&DIGEST.test(destroyed.identitySha256??'')&&
+        // The proof must name exactly the captured stack: equal counts are not enough (two stacks can share them), so its digest
+        // must be the captured identity's own canonical digest.
+        destroyed.identitySha256===canonicalIdentityDigest(identity,stackRun);
     const stackStopped=step('stackStop')==='success'?'PASSED':'NOT_PROVEN';
     const stackDestroyed=step('stackDestroyed')==='success'&&destroyedBound?'PASSED':'NOT_PROVEN';
     if(stackStopped!=='PASSED')defects.push('stack_stop_unproven');

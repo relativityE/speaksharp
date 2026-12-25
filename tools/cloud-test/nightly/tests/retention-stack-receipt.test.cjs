@@ -11,6 +11,7 @@ const { CASES, COMBINED_FILE, artifactName, combineRetentionStack, readRetention
 const { reportFromHostedArtifacts } = require('../hosted-nightly-report-cli.cjs');
 const { selectionRecord } = require('../nightly-plan.cjs');
 const { REQUIRED_PRODUCT_IDS } = require('../coaching-row-allowlist.cjs');
+const { stackIdentitySha256 } = require('../../../../tests/billing/user-journey/localStackResources.mjs');
 
 const sha = (c) => c.repeat(40);
 const binding = { runId: '913', attempt: 1, orchestrationSha: sha('c'), servedSha: sha('b') };
@@ -27,8 +28,11 @@ const receipt = (kase, over = {}) => ({ schema: 'closed-tab-retention/v1', case:
 const identity = (over = {}) => ({ schema: 'billing-local-stack-identity/v1', project: STACK,
     database: { container: 'c1', volume: `supabase_db_${STACK}`, systemIdentifier: '7212345678901234567' },
     containers: ['c1', 'c2'], volumes: [`supabase_db_${STACK}`], networks: ['n1'], ...over });
+// The verifier's own proof names the captured identity by its canonical digest (localStackResources.mjs stackIdentitySha256).
 const destroyed = (over = {}) => ({ schema: 'billing-local-stack-destroyed/v2', project: STACK, databaseSystemIdentifier: '7212345678901234567',
-    identitySha256: 'e'.repeat(64), containers: 2, volumes: 1, networks: 1, destroyed: true, ...over });
+    identitySha256: stackIdentitySha256(identity(), STACK), containers: 2, volumes: 1, networks: 1, destroyed: true, ...over });
+// Another stack of this run with the same counts and database: only the container and network names differ.
+const twin = () => identity({ containers: ['c1', 'c9'], networks: ['n9'] });
 const OK_STEPS = { stackStart: 'success', checks: 'success', stackStop: 'success', stackDestroyed: 'success' };
 const filesOf = (o = {}) => new Map(Object.entries({ identity: identity(), destroyed: destroyed(),
     late_retry_save: receipt('late_retry_save'), never_return: receipt('never_return'), ...o })
@@ -51,6 +55,11 @@ test('combine: every unbound or unproven input is a named defect; teardown PASSE
         ['a proof for fewer containers', { files: filesOf({ destroyed: destroyed({ containers: 1 }) }) }, ['stack_destruction_unproven']],
         ['a proof of another database', { files: filesOf({ destroyed: destroyed({ databaseSystemIdentifier: '1' }) }) }, ['stack_destruction_unproven']],
         ['no proof file', { files: filesOf({ destroyed: undefined }) }, ['stack_destruction_unproven']],
+        // Review, next batch: equal counts never stand in for the exact stack. A well-formed but wrong digest, or the digest of
+        // another identity with the same counts, never credits the teardown.
+        ['a proof with a well-formed but wrong digest', { files: filesOf({ destroyed: destroyed({ identitySha256: 'e'.repeat(64) }) }) }, ['stack_destruction_unproven']],
+        ['a proof of a same-count twin stack', { files: filesOf({ destroyed: destroyed({ identitySha256: stackIdentitySha256(twin(), STACK) }) }) }, ['stack_destruction_unproven']],
+        ['the captured twin against this stack\'s proof', { files: filesOf({ identity: twin() }) }, ['stack_destruction_unproven']],
         ['a failed stop', { steps: { ...OK_STEPS, stackStop: 'failure' } }, ['stack_stop_unproven']],
         ['a destruction step that did not succeed', { steps: { ...OK_STEPS, stackDestroyed: 'skipped' } }, ['stack_destruction_unproven']],
         ['another run\'s receipt', { files: filesOf({ never_return: receipt('never_return', { run: '912' }) }) }, ['never_return_receipt_unbound']],

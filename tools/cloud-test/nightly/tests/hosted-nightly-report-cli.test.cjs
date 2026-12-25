@@ -8,6 +8,7 @@ const {reportFromHostedArtifacts}=require('../hosted-nightly-report-cli.cjs');
 const {artifactName,COMBINED_FILE,combineRetentionStack}=require('../retention-stack-receipt.cjs');
 const {selectionRecord}=require('../nightly-plan.cjs');
 const {REQUIRED_PRODUCT_IDS}=require('../coaching-row-allowlist.cjs');
+const {stackIdentitySha256}=require('../../../../tests/billing/user-journey/localStackResources.mjs');
 const binding={runId:'126',attempt:1,orchestrationSha:'a'.repeat(40),servedSha:'b'.repeat(40)};
 async function fixture(t){
     const root=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-report-cli-'));
@@ -84,10 +85,12 @@ test('isolated billing and deletion stay separate from the deployed run and reta
     // proves that stack's teardown (retention-stack-receipt.cjs). J2's stack and its teardown no longer decide them.
     const own=new Map();
     let ownSteps={stackStart:'success',checks:'success',stackStop:'success',stackDestroyed:'success'};
-    const ownIdentity={schema:'billing-local-stack-identity/v1',project:proof.stackRun,database:{container:'c1',volume:'v',systemIdentifier:'1'},
-        containers:['c1'],volumes:['v'],networks:['n']};
-    const ownDestroyed={schema:'billing-local-stack-destroyed/v2',project:proof.stackRun,databaseSystemIdentifier:'1',identitySha256:'e'.repeat(64),
-        containers:1,volumes:1,networks:1,destroyed:true};
+    const ownIdentity={schema:'billing-local-stack-identity/v1',project:proof.stackRun,
+        database:{container:'c1',volume:`supabase_db_${proof.stackRun}`,systemIdentifier:'1'},
+        containers:['c1'],volumes:[`supabase_db_${proof.stackRun}`],networks:['n']};
+    // The verifier's own proof names the captured identity by its canonical digest.
+    const ownDestroyed={schema:'billing-local-stack-destroyed/v2',project:proof.stackRun,databaseSystemIdentifier:'1',
+        identitySha256:stackIdentitySha256(ownIdentity,proof.stackRun),containers:1,volumes:1,networks:1,destroyed:true};
     const put=async(kase,facts,over={})=>{
         const body=JSON.stringify({schema:'closed-tab-retention/v1',
             case:kase,status:'PASS',stage:'finished',facts,release:proof.release,stackRun:proof.stackRun,run:'126',attempt:'1',...over});
