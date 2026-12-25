@@ -332,16 +332,27 @@ export function bindTakeAcquisition(log: readonly { id: number; outcome: string 
     return { ok: true, id: only.id, invokedAtMs: at };
 }
 
-export const MARKER_ALIGNMENT_SLACK_SECONDS = 1;
-/** PO 2026-12-25: a fully made point must be green within 10 s of its end (was 5). */
+/**
+ * When the last detail a point needs has been spoken, where that is before its sentence ends; seconds from audio start, by fixture and point index.
+ * Point 2 is "...assigns an owner and deadline to every task": "deadline" is over at the stop before the "t" of "to" (20 ms energy and
+ * zero-crossing frames of these exact files; 3.14 s into the sentence in both). Every other point's last detail ends its sentence.
+ */
+const LAST_DETAIL_ENDS_AT: Readonly<Record<string, Readonly<Record<number, number>>>> = {
+    focus_points_tts: { 1: 15.12 }, focus_points_partial_tts: { 1: 12.16 },
+};
+export const pointCompleteAt = (fixtureKey: string, windows: MarkerTimingInput['windows']): (number | null)[] =>
+    windows.map((w, i) => (w === null ? null : LAST_DETAIL_ENDS_AT[fixtureKey]?.[i] ?? w[1]));
+/** PO 2026-12-25: a green later than 10 s after its point's end is slow. It is recorded as late; a correct late green still passes. */
 export const LIVE_MARKER_MAX_AFTER_SECONDS = 10;
-/** PO 2026-12-25: each point is watched for 4 times the original 5 s, so a late mark gets its real time. It never makes one on time. */
+/** PO 2026-12-25: each point is watched for 4 times the original 5 s, so a late mark gets its real time. A point not green by then is not marked live. */
 export const LIVE_MARKER_WATCH_SECONDS = 20;
 
 export interface MarkerTimingInput {
     windows: readonly ([number, number] | null)[];
     observations: readonly MarkerObservation[];
     invokedAtMs: number;
+    /** When each point's last needed detail has been spoken (`pointCompleteAt`); absent = the end of its window. */
+    completeAtSec?: readonly (number | null)[];
     /** Latest possible render start for the cued fixture. For a point clock the endpoints are identical. */
     audioStartLatestMs?: number;
     expectsLive: readonly boolean[];
@@ -360,12 +371,13 @@ const changeLowerBoundMs = (change: MarkerObservation, seen: number | null): num
     seen !== null && Number.isFinite(seen) ? Math.max(change.afterMs, seen) : change.afterMs;
 
 /**
- * Per-point timing verdict (Option A): a spoken point's first non-pending change must land no earlier
- * than 1 s before its window opens or later than 10 s after it ends; a never-spoken point must
- * never be marked (a transient counts). PO 2026-12-25: the only mark while recording is `covered`, so any live `partial` is a
- * violation, and so is any mark on a point its fixture makes only in part. Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
- * known to lie in (afterMs, observedAtMs]: PASS needs the WHOLE interval inside the bounds, an interval wholly outside is a
- * FAIL, and an interval that crosses a boundary is `uncertain-*` (non-PASS). Verdicts carry exact ms bounds as seconds.
+ * Per-point timing verdict: a spoken point's first non-pending change must land after the last detail it needs was
+ * spoken (`completeAtSec`), whatever its order or delay; a never-spoken point must never be marked (a transient counts). PO 2026-12-25: a correct green passes however long the
+ * app took and in whatever order the points turned green, because the app may still be working out the words. More than 10 s is
+ * `ok-late`, maybe more than 10 s is `ok-near-limit`, and a definite reversal is `ok-reordered`: recorded, never a failure.
+ * The only mark while recording is `covered` (PO 2026-12-25), so any live `partial` is a violation, and so is any mark on a point its fixture makes only in part. Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
+ * known to lie in (afterMs, observedAtMs]: PASS needs the WHOLE interval after that moment, an interval wholly before it is a
+ * FAIL, and an interval that crosses it is `uncertain-early` (non-PASS). Verdicts carry exact ms bounds as seconds.
  */
 export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
     const latest = input.audioStartLatestMs ?? input.invokedAtMs;
@@ -387,24 +399,17 @@ export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
         if (change.status !== 'covered' || !expectsLive) return 'marked-though-not-fully-made';
         // A pending read at or after the change's own observation contradicts the record: sampling anomaly, never decided.
         if (seen !== null && seen >= change.observedAtMs) return `uncertain-sampling@${bounds}`;
-        const earliest = window[0] - MARKER_ALIGNMENT_SLACK_SECONDS;
+        const complete = input.completeAtSec?.[i] ?? window[1];
         const deadline = window[1] + LIVE_MARKER_MAX_AFTER_SECONDS;
-        if (hi < earliest) return `early@${bounds}`;
+        if (hi < complete) return `early@${bounds}`;
+        if (lo < complete) return `uncertain-early@${bounds}`;
+        // The observer batches mutations: shared or overlapping observations are compatible with speaking order. Only a definite reversal is named.
+        const prior = previous;
+        previous = { loMs, hiMs: change.observedAtMs };
         // The interval is open below: a prior delivery AT the deadline puts every possible change after it (Codex P2 r4362921631).
-        if (lo >= deadline) return `late@${bounds}`;
-        if (lo >= earliest && hi <= deadline) {
-            // The observer batches mutations. Shared or overlapping observations remain compatible
-            // with non-decreasing order. Only a definite reversal fails.
-            if (expectsLive) {
-                const prior = previous;
-                previous = { loMs, hiMs: change.observedAtMs };
-                if (prior) {
-                    if (change.observedAtMs <= prior.loMs && change.observedAtMs < prior.hiMs) return `out-of-order@${bounds}`;
-                }
-            }
-            return `ok@${bounds}`;
-        }
-        return lo < earliest ? `uncertain-early@${bounds}` : `uncertain-late@${bounds}`;
+        if (lo >= deadline) return `ok-late@${bounds}`;
+        if (hi > deadline) return `ok-near-limit@${bounds}`;
+        return prior && change.observedAtMs <= prior.loMs && change.observedAtMs < prior.hiMs ? `ok-reordered@${bounds}` : `ok@${bounds}`;
     });
 }
 
@@ -457,7 +462,7 @@ export function lateMarkerBands(input: MarkerTimingInput): string {
     const pairs = classifyMarkerTiming(input).flatMap((verdict, i) => {
         const change = input.observations.find((o) => o.point === i && isMark(o));
         const window = input.windows[i] ?? null;
-        if (!verdict.startsWith('late@') || !change || window === null) return [];
+        if (!verdict.startsWith('ok-late@') || !change || window === null) return [];
         const overMs = changeLowerBoundMs(change, input.pendingSeenAtMs?.[i] ?? null) - latest - (window[1] + LIVE_MARKER_MAX_AFTER_SECONDS) * 1000;
         if (!Number.isFinite(overMs)) return [];
         return [`${i + 1}:${overMs < 1000 ? 'under-1s' : overMs < 3000 ? '1-to-3s' : overMs <= 10_000 ? '3-to-10s' : 'over-10s'}`];

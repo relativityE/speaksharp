@@ -133,7 +133,7 @@ export function focusDecidedPointReceipt(input: FocusDecidedInput, index: number
     return whole.status === 'PASS' ? { status: 'PASS', reason: whole.reason } : { status: 'HOLD', reason: whole.reason };
 }
 
-/** An observed keyword-only, late or unverified mark is a FAIL; a window or receipt that was never captured is a HOLD. */
+/** An observed keyword-only, early or unverified mark is a FAIL (a late one is not: PO 2026-12-25); a window or receipt that was never captured is a HOLD. */
 export function paraphraseVerdict(o: ParaphraseObservation): Judged {
     const say = (verdict: Verdict, reason: string, detail: string): Judged => ({ verdict, reason, detail });
     if (o.receipt.status === 'FAIL') return say('FAIL', 'take_event_contradicts', 'the take\'s own event says meaning did not decide it, or did not cover this point');
@@ -142,10 +142,27 @@ export function paraphraseVerdict(o: ParaphraseObservation): Judged {
     if (o.finalEngine === 'keyword' || o.fallbackShown === true) return say('FAIL', 'take_not_decided_by_meaning', 'the finished take was decided by keywords');
     if (o.finalStatus !== null && o.finalStatus !== 'covered') return say('FAIL', 'not_covered_at_the_end', 'the finished take does not keep the point as detected by meaning');
     if (o.timing === null || o.timing.startsWith('uncertain')) return say('HOLD', 'timing_unproven', 'when the point was marked is not established');
-    if (!o.timing.startsWith('ok')) return say('FAIL', 'outside_audio_window', 'the point was marked outside the time it was spoken');
+    if (!o.timing.startsWith('ok')) return say('FAIL', 'outside_audio_window', 'the point was marked before it was fully said, or though it was not fully made');
     if (o.finalEngine !== 'nli' || o.fallbackShown === null || o.finalStatus === null) return say('HOLD', 'take_receipt_missing', 'the finished take\'s own record of what decided it was not read');
     if (o.receipt.status !== 'PASS') return say('HOLD', 'take_event_missing', 'the take\'s own event was not captured whole, so what decided it is not confirmed');
-    return say('PASS', 'verified_live', 'the point was said in other words and marked by meaning while it was spoken, and both the finished take and its own event were decided by meaning');
+    return say('PASS', 'verified_live', 'the point was said in other words and marked by meaning before Stop, and both the finished take and its own event were decided by meaning');
+}
+
+/** A sentence's telling words: longer than three letters, plural or not. */
+const tellingWords = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z]{4,}/g) ?? []).map((w) => w.replace(/s$/, '')));
+
+/**
+ * Sam, 2026-12-25: the finished take's quote can contradict a point, for every mark alike, but only when it is plainly another point's
+ * sentence: all of that sentence's telling words and none of this point's own. A missing, shared or unclear quote says nothing. It never
+ * proves which words the live check read. Returns the contradicted point numbers, never the words.
+ */
+export function quoteContradictions(quotes: readonly (string | null)[], recorded: readonly string[]): number[] {
+    const words = recorded.map((sentence) => [...tellingWords(sentence)]);
+    return quotes.flatMap((quote, i) => {
+        const heard = tellingWords(quote ?? '');
+        const plainlyAnothers = words.some((other, k) => k !== i && other.length > 0 && other.every((w) => heard.has(w)));
+        return plainlyAnothers && !(words[i] ?? []).some((w) => heard.has(w)) ? [i + 1] : [];
+    });
 }
 
 /** What decided the take now on screen, from its own review. */

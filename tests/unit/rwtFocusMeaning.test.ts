@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { computeObjectiveCoverage } from '../../frontend/src/services/objective/objectiveCoverage';
 import { focusDecidedEventVerdict, type FocusDecidedFields, type FocusDecidedInput } from '../live/helpers/rwtFocusDecidedEvent';
-import { armMeaningHold, armMeaningHoldInPage, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, readMeaningHold, readMeaningHoldInPage, readTakeEngine, settleMeaningSetup, PARAPHRASED_POINT, paraphraseVerdict, type MeaningHold, type ParaphraseObservation } from '../live/helpers/rwtFocusMeaning';
+import { armMeaningHold, armMeaningHoldInPage, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, readMeaningHold, readMeaningHoldInPage, readTakeEngine, settleMeaningSetup, PARAPHRASED_POINT, paraphraseVerdict, quoteContradictions, type MeaningHold, type ParaphraseObservation } from '../live/helpers/rwtFocusMeaning';
 
 const manifest = JSON.parse(readFileSync('tests/fixtures/rwt/rwt-fixtures.manifest.json', 'utf8')).fixtures as Record<string, { points: string[]; pointAudioWindows: ([number, number] | null)[] }>;
 const FULL = manifest.focus_points_tts;
@@ -29,6 +29,33 @@ describe('the paraphrased point (#12)', () => {
     });
 });
 
+describe('a finished quote contradicts a point only when it is plainly another point\'s sentence (Sam, 2026-12-25)', () => {
+    const said = [SPOKEN[1], SPOKEN[3], SPOKEN[5], SPOKEN[7]];
+    const PARTIAL = manifest.focus_points_partial_tts;
+    it('each point quoted by its own sentence is not contradicted, also the paraphrased and the partly made one', () => {
+        expect(quoteContradictions(said, FULL.points)).toEqual([]);
+        expect(quoteContradictions([SPOKEN[1], SPOKEN[3], 'Third, we will pilot the board with one team.', null], PARTIAL.points)).toEqual([]);
+    });
+    it('names a point whose quote is another point\'s sentence', () => {
+        expect(quoteContradictions([SPOKEN[3], ...said.slice(1)], FULL.points)).toEqual([1]);
+        expect(quoteContradictions([said[0], SPOKEN[7], said[2], SPOKEN[1]], FULL.points)).toEqual([4]);
+    });
+    it.each([
+        ['no quote', null], ['words that belong to no point', 'Here is our plan for a better weekly handoff.'],
+        ['both sentences in one quote', `${SPOKEN[1]} ${SPOKEN[3]}`], ['part of another sentence', 'Second, a shared board'],
+    ] as const)('an unclear quote never counts against a point: %s', (_n, quote) => {
+        expect(quoteContradictions([quote, ...said.slice(1)], FULL.points)).toEqual([]);
+    });
+    it('the journey reads the page\'s own quote for every point and prints point numbers only', () => {
+        const src = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
+        expect(src).toContain('const contradicted = quoteContradictions(quotes, recordedPoints);');
+        expect(src).toContain("receipt.row('final point verdicts', endedRight && contradicted.length === 0 ? 'PASS' : 'FAIL',");
+        expect(src.match(/\bquotes\b/g)).toHaveLength(2);
+        expect(readFileSync('frontend/src/components/session/FocusPointsRail.tsx', 'utf8'))
+            .toMatch(/data-testid=\{`focus-point-\$\{i\}-covered-at`\}>\s*\{isAfter && row\.quote \? <span /);
+    });
+});
+
 const [open, close] = FULL.pointAudioWindows[PARAPHRASED_POINT.index]!;
 const good: ParaphraseObservation = { sealed: true, liveStatus: 'covered', timing: `ok@${open}..${close}`, finalStatus: 'covered', finalEngine: 'nli', fallbackShown: false,
     receipt: { status: 'PASS', reason: 'decided_by_meaning' } };
@@ -42,7 +69,7 @@ describe('paraphraseVerdict', () => {
         ['never marked during the take, then covered after Stop', { liveStatus: null, timing: 'no-live-change' }, 'not_verified_live'],
         ['still pending during the take', { liveStatus: 'pending' }, 'not_verified_live'],
         ['only partly detected live', { liveStatus: 'partial' }, 'not_verified_live'],
-        ['marked outside its own audio window', { timing: 'late@40.000..41.000' }, 'outside_audio_window'],
+        ['marked before it was spoken', { timing: 'early@1.000..1.500' }, 'outside_audio_window'],
         ['the finished take was decided by keywords', { finalEngine: 'keyword' }, 'take_not_decided_by_meaning'],
         ['the finished take fell back to keywords', { fallbackShown: true }, 'take_not_decided_by_meaning'],
         ['the finished take does not cover the point', { finalStatus: 'missing' }, 'not_covered_at_the_end'],
@@ -54,7 +81,7 @@ describe('paraphraseVerdict', () => {
     });
     it.each([
         ['the live window was not sealed', { sealed: false }, 'live_window_unread'],
-        ['the marker timing is not established', { timing: 'uncertain-late@29.000..31.000' }, 'timing_unproven'],
+        ['the marker timing is not established', { timing: 'uncertain-early@1.000..3.000' }, 'timing_unproven'],
         ['the timing was never judged', { timing: null }, 'timing_unproven'],
         ['the finished take shows no engine', { finalEngine: null }, 'take_receipt_missing'],
         ['the fallback note could not be read', { fallbackShown: null }, 'take_receipt_missing'],
