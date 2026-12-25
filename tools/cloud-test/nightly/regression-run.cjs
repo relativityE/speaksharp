@@ -114,6 +114,7 @@ const G0_ROW = 'one-instance enforcement is on for this run';
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
 const { latePoints } = require('./coaching-row-allowlist.cjs');
 const { observedHoldCodes } = require('./hold-codes.cjs');
+const { observedFailCodes } = require('./fail-codes.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
 function observedInstanceTimeline(row, raw) {
     if (row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
@@ -264,8 +265,9 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, read
             const traceGaps = observedInstanceTraceGaps(r, raw, suite);
             const late = observedLatePoints(r, raw, suite);
             const holdCodes = observedHoldCodes(r, raw, suite, readback);
+            const failCodes = observedFailCodes(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }

@@ -75,7 +75,11 @@ export function destructionDefects(destruction, stackRun, identity) {
   for (const field of ['containers', 'volumes', 'networks']) {
     if (!Number.isSafeInteger(destruction[field]) || destruction[field] < 1) defects.push(`destruction_${field}`);
   }
-  if (!/^[0-9]{1,20}$/.test(`${destruction.databaseSystemIdentifier ?? ''}`)) defects.push('destruction_database');
+  // A partial start's proof names no database identifier, and only ever beside a partial identity it was checked against.
+  const partial = destruction.startup === 'partial';
+  if (partial ? destruction.databaseSystemIdentifier !== null || identity?.startup !== 'partial'
+    : !/^[0-9]{1,20}$/.test(`${destruction.databaseSystemIdentifier ?? ''}`)) defects.push('destruction_database');
+  if (!partial && identity?.startup !== undefined) defects.push('destruction_database');
   const digest = identityDigest(identity, stackRun);
   if (!digest) return [...defects, 'stack_identity_invalid'];
   if (destruction.identitySha256 !== digest) defects.push('destruction_identity_mismatch');
@@ -100,6 +104,8 @@ export function finaliseLocalStackReceipt(journeyReceipts, checks, expected = {}
   const receipts = Array.isArray(journeyReceipts) ? journeyReceipts : [];
   const defects = receipts.length === 1 ? journeyReceiptDefects(receipts[0], expected) : ['receipt_count'];
   if (!SHA256.test(`${expected.receiptSha256 ?? ''}`)) defects.push('raw_receipt_unhashed');
+  // A partial start proves teardown only: the journey can never pass on it, whatever the receipt or the step outcomes say.
+  if (expected.identity?.startup === 'partial' || expected.destruction?.startup === 'partial') defects.push('partial_start_teardown_only');
   const destruction = destructionDefects(expected.destruction, expected.stackRun, expected.identity);
   if (parts.stackDestroyed === 'PASSED' && destruction.length) parts.stackDestroyed = 'NOT_PROVEN';
   const all = [...defects, ...destruction];

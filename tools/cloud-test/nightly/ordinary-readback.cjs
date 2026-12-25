@@ -1,7 +1,7 @@
 "use strict";
 const {coachingReadback}=require('./hosted-coaching-readback.cjs');
 const {NO_READBACK_STAGE_SUITES}=require('./no-readback-stage.cjs');
-const {READBACK_CAUSES}=require('./telemetry-refusals.cjs');
+const {READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 
 const nonEmptyText=v=>typeof v==='string'&&v.length>0;
 
@@ -56,9 +56,14 @@ function readbackCause(files,receipts){
         let v;
         try{v=JSON.parse(files.get(name.slice(0,-'.receipt.json'.length)+'.readback-verdicts.json'));}catch{continue;}
         const held=Array.isArray(v?.journeys)?v.journeys.find(j=>j?.verdict!=='QUALIFIED'):undefined;
-        if(held)return READBACK_CAUSES.includes(held.cause)?held.cause:'readback-unqualified';
+        if(held){
+            const cause=READBACK_CAUSES.includes(held.cause)?held.cause:'readback-unqualified';
+            // Run 51690450753 (evidence only): that journey's stage and family codes, when it has a named cause.
+            const codes=cause==='readback-unqualified'?null:readbackCodes(held.causeCodes);
+            return {cause,...(codes?{codes}:{})};
+        }
     }
-    return 'readback-unqualified';
+    return {cause:'readback-unqualified'};
 }
 function ordinaryReadback({cwd,env={},inject={},suites}={}){
     const expected=new Set(suites??[]);
@@ -106,7 +111,7 @@ function ordinaryReadback({cwd,env={},inject={},suites}={}){
         if(verified)return {identity,files:settled.files,telemetryVerified:true};
         return {identity,files:settled.files,telemetryVerified:false,
             telemetryRefusal:evaluated?'readback-not-qualified':'suite-not-evaluated',
-            ...(evaluated?{telemetryReadbackCause:readbackCause(settled.files,receipts)}:{})};
+            ...(evaluated?(({cause,codes})=>({telemetryReadbackCause:cause,...(codes?{telemetryReadbackCodes:codes}:{})}))(readbackCause(settled.files,receipts)):{})};
     };
 }
 module.exports={ordinaryReadback};

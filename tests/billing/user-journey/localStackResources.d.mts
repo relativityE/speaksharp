@@ -18,6 +18,15 @@ export declare function captureStackIdentity(project: string, docker?: DockerRun
 export declare function assertIdentityShape(identity: unknown, project: string): void;
 export declare function stackIdentitySha256(identity: unknown, project: string): string;
 export declare function verifyStackDestroyed(identity: unknown, project: string, docker?: DockerRunner): StackDestroyed;
+// A start that failed part-way (nightly run 51690450753): recorded before stop, proven destroyed after it, no database id.
+export declare const PARTIAL_IDENTITY_SCHEMA: 'billing-local-stack-identity/partial-v1';
+export interface PartialStackIdentity {
+  schema: 'billing-local-stack-identity/partial-v1'; project: string; startup: 'partial';
+  database: { container: string; volume: string; systemIdentifier: null };
+  containers: string[]; volumes: string[]; networks: string[];
+}
+export type PartialStackDestroyed = Omit<StackDestroyed, 'databaseSystemIdentifier'> & { startup: 'partial'; databaseSystemIdentifier: null };
+export declare function capturePartialStackIdentity(project: string, docker?: DockerRunner): PartialStackIdentity;
 export declare const WITNESS_SCHEMA: 'billing-local-stack-cleanup-witness/v2';
 export declare const OWNER_BINDING_SCHEMA: 'billing-owner-binding/v1';
 export declare const AUTH_REFUSED_REASON: 'account_cleanup_deleteuser_failed';

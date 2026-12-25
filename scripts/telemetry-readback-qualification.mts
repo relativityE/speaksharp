@@ -212,7 +212,10 @@ async function main(): Promise<void> {
                     method: 'POST',
                     redirect: 'error',
                     headers: { Authorization: `Bearer ${personalApiKey}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ query: { kind: 'HogQLQuery', query: hogql } }),
+                    // Run 51690450753: without `refresh`, PostHog may answer from its cache, so every re-read of a HOLD (j8-live-adapters,
+                    // the rc-gates loop) returned the first, incomplete answer again and no later read ever executed. Each read now
+                    // runs the query; an answer still marked cached is not a fresh read and HOLDs below.
+                    body: JSON.stringify({ query: { kind: 'HogQLQuery', query: hogql }, refresh: 'force_blocking' }),
                     signal: controller.signal,
                 });
             } catch (err) {
@@ -231,6 +234,7 @@ async function main(): Promise<void> {
         }
 
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) hold(`${label} response was not an object`);
+        if ((payload as { is_cached?: unknown }).is_cached === true) hold(`${label} was answered from the query cache, not run again — a cached answer cannot prove what arrived since`);
         const rows = (payload as { results?: unknown }).results;
         // Not an array means the API shape changed under us. Treating an unreadable answer as an empty
         // one would report "nothing was emitted" for what is really "we cannot read the answer".

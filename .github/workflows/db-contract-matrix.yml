@@ -122,6 +122,10 @@ on:
       - 'scripts/lib/checkoutRejectionGate.mjs'
       - 'scripts/checkout-rejection-gate.mjs'
       - 'scripts/account-closure-*-gate.mjs'
+      - 'scripts/goal-sync-test-baseline.sql'
+      - 'tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs'
+      - 'scripts/ci/local-stack-start.sh'
+      - 'tests/billing/user-journey/localStackResources.mjs'
       - 'scripts/run-db-push-partial-apply-proof.sh'
       - 'scripts/postflight-gate-1314.sh'
       - 'scripts/mutation-test-postflight-gate.sh'
@@ -1037,6 +1041,12 @@ jobs:
           # #1900 / J1.e: a coaching persist that waits on the profile lock across the trial expiry instant is refused; the
           # control (lock released before expiry) stores it; the transaction-start mutant stores it too.
           node --test tests/db/coaching-persist-product-access-1900-realpg.test.mjs
+      # #29 on a fresh disposable stack (nightly 51690450753): the unnormalized fixture refuses with the guard's own code; the
+      # reviewed test baseline lets the UNCHANGED #29 and every later migration apply; four extra-right controls still refuse.
+      - name: 'Replay the chain on a fresh-stack fixture; #29 refused unnormalized, applied unchanged on the test baseline'
+        # One named profile only: the replay reads the whole migration folder and does not vary by profile.
+        if: matrix.profile == 'main-at-cap-first-completion-140'
+        run: node --test tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs
       - name: Replay actual baseline and closure migration; prove invariants
         run: node tests/db/account-closure-full-chain.mjs --profile=${{ matrix.profile }}
       - name: Recover owned disposable resources after interruption
@@ -1096,7 +1106,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.account_closure != 'false')) }}
     name: Run-owned recovery Auth lookup (disposable Supabase Auth)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # 20 for the Auth proof, plus at most 13 for the fresh-stack #29 proof's two bounded steps.
+    timeout-minutes: 35
     env:
       PROOF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -1141,6 +1152,57 @@ jobs:
         if: ${{ always() }}
         timeout-minutes: 3
         run: supabase stop --no-backup --workdir "$RUNNER_TEMP/run-owned-auth"
+      # #29 representative real-stack proof (nightly 51690450753): the REPOSITORY's migrations on a fresh local Supabase stack
+      # through the held start: startup, the test baseline, the unchanged production preflight, `migration up` of #29 and every
+      # later migration, the postflight, then teardown proven against the captured identity. Loopback only, no credentials, a
+      # throwaway copy of backend/ so the checkout's config and migrations are never edited. Runs after the Auth stack stops.
+      - name: 'Fresh-stack #29 proof: held start, preflight, up and postflight on the repository migrations'
+        id: goal29_stack
+        timeout-minutes: 10
+        env:
+          LOCAL_STACK_PROJECT: billing-local-stack-${{ github.run_id }}-${{ github.run_attempt }}
+          # The stopped Auth stack's URL and key (written to GITHUB_ENV above) mean nothing here: cleared, and unset below.
+          LOCAL_SUPABASE_URL: ''
+          LOCAL_SUPABASE_SERVICE_ROLE_KEY: ''
+        run: |
+          set -euo pipefail
+          unset LOCAL_SUPABASE_URL LOCAL_SUPABASE_SERVICE_ROLE_KEY
+          workdir="$RUNNER_TEMP/goal29-stack"
+          rm -rf "$workdir" && mkdir -p "$workdir" && cp -R backend/supabase "$workdir/supabase"
+          sed -i "s/^project_id = .*/project_id = \"$LOCAL_STACK_PROJECT\"/" "$workdir/supabase/config.toml"
+          SUPABASE_WORKDIR="$workdir" bash scripts/ci/local-stack-start.sh -x studio,imgproxy,vector,logflare
+          node tests/billing/user-journey/localStackResources.mjs capture "$LOCAL_STACK_PROJECT" > "$RUNNER_TEMP/goal29-identity.json"
+          db="supabase_db_${LOCAL_STACK_PROJECT}"
+          post="$(docker exec -i "$db" psql -U postgres -X -v ON_ERROR_STOP=1 -qtA < scripts/goal-sync-db-postflight.sql | tail -n 1)"
+          [ "$post" = 'goal-sync-postflight=pass; exact weekly-only column grants and existing RLS verified' ] \
+            || { echo '::error::the #29 postflight did not pass on the fresh stack'; exit 1; }
+          # The ledger's versions must be exactly the versions the repository's migration file names give, no more and no fewer.
+          find backend/supabase/migrations -maxdepth 1 -type f -name '[0-9]*_*.sql' -exec basename {} \; \
+            | sed -n 's/^\([0-9][0-9]*\)_.*\.sql$/\1/p' | LC_ALL=C sort > "$RUNNER_TEMP/goal29-expected-versions"
+          docker exec "$db" psql -U postgres -X -v ON_ERROR_STOP=1 -qtA -c 'select version from supabase_migrations.schema_migrations' \
+            | LC_ALL=C sort > "$RUNNER_TEMP/goal29-applied-versions"
+          expected="$(wc -l < "$RUNNER_TEMP/goal29-expected-versions" | tr -d ' ')"
+          [ "$expected" -gt 0 ] || { echo '::error::no migration file names were read'; exit 1; }
+          diff -u "$RUNNER_TEMP/goal29-expected-versions" "$RUNNER_TEMP/goal29-applied-versions" \
+            || { echo '::error::the ledger does not hold exactly the migration versions the file names give'; exit 1; }
+          echo "Fresh stack: exactly the $expected expected migration versions applied, #29 through the test baseline; postflight passed."
+      - name: 'Fresh-stack #29 proof: teardown, proven against the captured identity (always)'
+        if: ${{ always() && steps.goal29_stack.outcome != 'skipped' }}
+        timeout-minutes: 3
+        env:
+          LOCAL_STACK_PROJECT: billing-local-stack-${{ github.run_id }}-${{ github.run_attempt }}
+          # The stopped Auth stack's URL and key (written to GITHUB_ENV above) mean nothing here: cleared, and unset below.
+          LOCAL_SUPABASE_URL: ''
+          LOCAL_SUPABASE_SERVICE_ROLE_KEY: ''
+        run: |
+          set -euo pipefail
+          unset LOCAL_SUPABASE_URL LOCAL_SUPABASE_SERVICE_ROLE_KEY
+          if [ ! -s "$RUNNER_TEMP/goal29-identity.json" ]; then
+            node tests/billing/user-journey/localStackResources.mjs capture-partial "$LOCAL_STACK_PROJECT" > "$RUNNER_TEMP/goal29-identity.json" \
+              || { supabase stop --no-backup --workdir "$RUNNER_TEMP/goal29-stack" || true; echo '::error::nothing of the stack could be recorded, so its teardown is unproven'; exit 1; }
+          fi
+          supabase stop --no-backup --workdir "$RUNNER_TEMP/goal29-stack"
+          node tests/billing/user-journey/localStackResources.mjs verify "$LOCAL_STACK_PROJECT" "$RUNNER_TEMP/goal29-identity.json"
 
   partial_apply:
     needs: scope

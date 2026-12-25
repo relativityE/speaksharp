@@ -22,6 +22,9 @@ const names = {
     "session_acl": "session-v2-acl-replay-proof",
     "retention_identity": "transcript-retention-function-identity-proof"
 };
+const FRESH_STACK_29 = 'Replay the chain on a fresh-stack fixture; #29 refused unnormalized, applied unchanged on the test baseline';
+const FRESH_STACK_29_PROOF = ['Fresh-stack #29 proof: held start, preflight, up and postflight on the repository migrations',
+    'Fresh-stack #29 proof: teardown, proven against the captured identity (always)'];
 const jobMap = {
     "analytics": {
         "matrix": "analytics"
@@ -97,6 +100,10 @@ describe('all seventeen disposable database suites in one workflow', () => {
                 if (id === 'feedback_postgrest') {
                     job.steps = job.steps.filter(step => step.name !== 'Weekly-only goal sync through the same disposable PostgREST');
                 }
+                if (id === 'account_closure') {
+                    job.steps = job.steps.filter(step => step.name !== FRESH_STACK_29 && !FRESH_STACK_29_PROOF.includes(step.name));
+                    if (jobId === 'run-owned-auth') { expect(job['timeout-minutes']).toBe(35); job['timeout-minutes'] = source['timeout-minutes']; }
+                }
                 expect(job).toEqual(source.name === undefined ? { name: jobId, ...source } : source);
                 expect(needs).toBe('scope');
                 const pr = "(github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs." + id + " != 'false'))";
@@ -133,6 +140,52 @@ describe('all seventeen disposable database suites in one workflow', () => {
         });
     });
 
+    it('adds exactly one bounded fresh-stack #29 replay directly before the closure chain replay', () => {
+        const original = read('product_release/evidence/retained/workflow-contracts/account-closure-full-chain-proof.yml').jobs[Object.keys(jobMap.account_closure)[0]];
+        const steps = consolidated.jobs[Object.values(jobMap.account_closure)[0]].steps;
+        const extension = steps.findIndex(step => step.name === FRESH_STACK_29);
+        expect(steps.length).toBe(original.steps.length + 1);
+        expect(extension).toBeGreaterThan(0);
+        expect(steps[extension - 1]).toEqual(original.steps[extension - 1]);
+        expect(steps[extension + 1]).toEqual(original.steps[extension]);
+        expect(steps[extension]).toEqual({ name: FRESH_STACK_29, if: "matrix.profile == 'main-at-cap-first-completion-140'",
+            run: 'node --test tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs' });
+        // Exactly one profile runs it, and that profile is one the matrix already has.
+        expect(consolidated.jobs[Object.values(jobMap.account_closure)[0]].strategy.matrix.profile).toContain('main-at-cap-first-completion-140');
+    });
+
+    it('adds exactly the two fresh-stack #29 proof steps after the disposable Auth stack stops, bounded, loopback, no credentials', () => {
+        const original = read('product_release/evidence/retained/workflow-contracts/account-closure-full-chain-proof.yml').jobs['run-owned-auth'];
+        const job = consolidated.jobs[jobMap.account_closure['run-owned-auth']];
+        expect(job.steps.length).toBe(original.steps.length + 2);
+        expect(original['timeout-minutes']).toBe(20);
+        expect(job['timeout-minutes']).toBe(35);
+        const [start, stop] = job.steps.slice(-2);
+        expect([start.name, stop.name]).toEqual(FRESH_STACK_29_PROOF);
+        expect(job.steps.at(-3)).toEqual(original.steps.at(-1));
+        expect(original.steps.at(-1).name).toBe('Stop the disposable stack (always)');
+        expect([start['timeout-minutes'], stop['timeout-minutes']]).toEqual([10, 3]);
+        expect(stop.if).toBe("${{ always() && steps.goal29_stack.outcome != 'skipped' }}");
+        const CLEAR = 'unset LOCAL_SUPABASE_URL LOCAL_SUPABASE_SERVICE_ROLE_KEY';
+        for (const step of [start, stop]) {
+            // Review, 25 Dec: the stopped Auth stack's URL and key are cleared for both steps, in their env and in the shell.
+            expect(step.env).toEqual({ LOCAL_STACK_PROJECT: 'billing-local-stack-${{ github.run_id }}-${{ github.run_attempt }}',
+                LOCAL_SUPABASE_URL: '', LOCAL_SUPABASE_SERVICE_ROLE_KEY: '' });
+            expect(step.run.split('\n').slice(0, 2)).toEqual(['set -euo pipefail', CLEAR]);
+            expect(JSON.stringify({ ...step, env: undefined, run: step.run.replace(CLEAR, '') })).not.toMatch(/secrets\.|SERVICE_ROLE|STRIPE|production|--linked|db push/);
+        }
+        // Review, 25 Dec: the ledger is compared with the exact versions the file names give, not only their count.
+        expect(start.run).toContain("sed -n 's/^\\([0-9][0-9]*\\)_.*\\.sql$/\\1/p' | LC_ALL=C sort > \"$RUNNER_TEMP/goal29-expected-versions\"");
+        expect(start.run).toContain("-c 'select version from supabase_migrations.schema_migrations'");
+        expect(start.run).toContain('diff -u "$RUNNER_TEMP/goal29-expected-versions" "$RUNNER_TEMP/goal29-applied-versions"');
+        expect(start.run).not.toContain('select count(*) from supabase_migrations.schema_migrations');
+        expect(start.run).toContain('cp -R backend/supabase "$workdir/supabase"');
+        expect(start.run).toContain('SUPABASE_WORKDIR="$workdir" bash scripts/ci/local-stack-start.sh -x studio,imgproxy,vector,logflare');
+        expect(start.run).toContain('scripts/goal-sync-db-postflight.sql');
+        expect(stop.run).toContain('supabase stop --no-backup --workdir "$RUNNER_TEMP/goal29-stack"');
+        expect(stop.run).toContain('localStackResources.mjs verify "$LOCAL_STACK_PROJECT" "$RUNNER_TEMP/goal29-identity.json"');
+    });
+
     it('preserves the path union and allows only suites formerly available for manual runs', () => {
         expect(Object.keys(consolidated.on)).toEqual(['pull_request', 'workflow_dispatch']);
         expect(consolidated.on.workflow_dispatch.inputs.suite.required).toBe(true);
@@ -149,6 +202,10 @@ describe('all seventeen disposable database suites in one workflow', () => {
                     'scripts/goal-sync-db-postflight.sql',
                     'backend/supabase/migrations/*goal_sync_weekly_column_grant_29.sql',
                     'backend/supabase/rollbacks/*goal_sync_weekly_column_grant_29.rollback.sql');
+            }
+            if (id === 'account_closure') {
+                originalPaths.push('scripts/goal-sync-test-baseline.sql', 'tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs',
+                    'scripts/ci/local-stack-start.sh', 'tests/billing/user-journey/localStackResources.mjs');
             }
             expect(SUITE_PATHS[id]).toEqual(originalPaths);
             if (Object.hasOwn(original.on, 'workflow_dispatch')) dispatch.push(id);

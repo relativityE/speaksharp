@@ -293,7 +293,7 @@ export function sessionRowsReader(admin: RowsAdmin | null, userId: string, timeo
     };
 }
 
-type Oracle = (r: Record<string, unknown>) => { outcome: Verdict; detail: string };
+type Oracle = (r: Record<string, unknown>) => { outcome: Verdict; detail: string; codes?: readonly string[] };
 const oracle = (): Oracle => (createRequire(import.meta.url)('../../../tools/cloud-test/nightly/oracles/payment-wall.cjs') as { shortStopVerdict: Oracle }).shortStopVerdict;
 
 /**
@@ -324,8 +324,10 @@ export function shortStopRow(receipt: RowSink, o: ShortStopObservation, judge: O
     const v = judge(shortStopInput(o));
     const outcome: Verdict = v?.outcome === 'PASS' || v?.outcome === 'FAIL' ? v.outcome : 'HOLD';
     const detail = [typeof v?.detail === 'string' ? v.detail : 'the short-Stop oracle gave no verdict', o.reason].filter(Boolean).join('; ');
+    // Run 51690450753: the oracle's own fixed codes for the predicates it decided on (never its sentences).
+    const codes = Array.isArray(v?.codes) && v.codes.every((c) => typeof c === 'string' && /^[a-z][a-z-]{0,47}$/.test(c)) ? v.codes.join(',') : '';
     receipt.row(J1C_ROW, outcome, detail, {
-        leg: J1C_LEG, settled: o.settled, startPressed: o.startPressed, stopPressedWhileRecording: o.stopPressedWhileRecording,
+        leg: J1C_LEG, codes, settled: o.settled, startPressed: o.startPressed, stopPressedWhileRecording: o.stopPressedWhileRecording,
         startToStopMs: o.startToStopMs, rowsBefore: o.rowsBefore?.length ?? null, rowsAfter: o.rowsAfter?.length ?? null,
         acceptedCompletingSaves: o.acceptedCompletingSaves, acceptedFailedMarks: o.acceptedFailedMarks, acceptedUnreadableSaves: o.acceptedUnreadableSaves,
         pendingSaves: o.pendingSaves, savedConfirmationShown: o.savedConfirmationShown, notSavedShown: o.notSavedShown,

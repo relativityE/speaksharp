@@ -106,11 +106,69 @@ test('PO 2026-12-22 (evidence only): the settle port\'s closed refusal labels ri
     assert.deepEqual([labelled.telemetryRefusal,labelled.telemetryReadbackCause],['readback-not-qualified','readback-events-missing']);
     const {telemetryRefusal:_r,telemetryReadbackCause:_c,...rest}=labelled;
     assert.deepEqual(rest,bare);
+    // Run 51690450753: the held stage and family codes ride with the cause, re-checked; free text never does.
+    const codes=['stage:retry_full_save_receipt:missing-family','family:model_attribution_receipt'];
+    const coded=await run({telemetryVerified:false,telemetryRefusal:'readback-not-qualified',telemetryReadbackCause:'readback-events-missing',telemetryReadbackCodes:codes});
+    assert.deepEqual(coded.telemetryReadbackCodes,codes);
+    const {telemetryReadbackCodes:_k,...same}=coded;
+    assert.deepEqual(same,labelled);
+    assert.equal('telemetryReadbackCodes' in await run({telemetryVerified:false,telemetryRefusal:'readback-not-qualified',
+        telemetryReadbackCause:'readback-events-missing',telemetryReadbackCodes:['free text']}),false);
     // Unlisted values, a cause beside another refusal, or any label beside a verified readback are never carried.
     for(const settled of [{telemetryVerified:false,telemetryRefusal:'free text'},{telemetryVerified:false,telemetryRefusal:'binding-empty',telemetryReadbackCause:'readback-events-missing'},
         {telemetryVerified:true,telemetryRefusal:'binding-empty'}]){
         const r=await run(settled);
         assert.equal('telemetryReadbackCause' in r,false,JSON.stringify(settled));
         if(settled.telemetryRefusal!=='binding-empty'||settled.telemetryVerified)assert.equal('telemetryRefusal' in r,false,JSON.stringify(settled));
+    }
+});
+
+// Review, 25 Dec (run 51690450753): the entry kept J4.a's refusal labels and the publisher dropped them before upload, so the
+// collector saw none. Entry -> publisher -> collector, on the real modules; no verdict, query or score moves.
+test('J4.a: the readback refusal labels survive entry, publisher and collector; junk, verified and not-declared publish none',async t=>{
+    const {publishOrdinary}=require('../hosted-ordinary-cli.cjs');
+    const {collectHostedBrowserDispositions}=require('../collect-hosted-browser-dispositions.cjs');
+    const through=async settled=>{
+        const f=await fixture(t,'J4.a');
+        f.input.ports.settle=async args=>({...args,...settled});
+        const entry=await runHostedOrdinary(f.input);
+        const published=publishOrdinary(entry,'J4.a');
+        const artifacts=new Map([[`nightly-disposition-J4.a-${entry.identity.runId}-1`,Buffer.from(JSON.stringify(published))]]);
+        const row=collectHostedBrowserDispositions({runId:entry.identity.runId,attempt:1,orchestrationSha:entry.identity.orchestrationSha,
+            servedSha:entry.identity.servedSha,artifacts}).rows.find(r=>r.id==='J4.a');
+        return {published,row};
+    };
+    const codes=['stage:retry_full_save_receipt:missing-family','family:model_attribution_receipt'];
+    const labelled=await through({telemetryVerified:false,telemetryRefusal:'readback-not-qualified',telemetryReadbackCause:'readback-events-missing',telemetryReadbackCodes:codes});
+    assert.deepEqual([labelled.published.telemetryRefusal,labelled.published.telemetryReadbackCause,labelled.published.telemetryReadbackCodes],
+        ['readback-not-qualified','readback-events-missing',codes]);
+    assert.equal(labelled.row.executed,true);
+    assert.deepEqual([labelled.row.telemetryRefusal,labelled.row.telemetryReadbackCause,labelled.row.telemetryReadbackCodes],
+        ['readback-not-qualified','readback-events-missing',codes]);
+    const bare=await through({telemetryVerified:false});
+    const strip=({telemetryRefusal:_a,telemetryReadbackCause:_b,telemetryReadbackCodes:_c,...rest})=>rest;
+    assert.deepEqual(strip(labelled.published),bare.published,'nothing else in the upload moves');
+    assert.deepEqual(strip(labelled.row),bare.row,'nothing else in the collected row moves');
+    assert.equal(labelled.row.outcome,bare.row.outcome);
+    const other=await through({telemetryVerified:false,telemetryRefusal:'binding-missing'});
+    assert.equal(other.row.telemetryRefusal,'binding-missing');
+    assert.equal('telemetryReadbackCause' in other.published,false);
+    for(const [label,settled] of [
+        ['junk refusal',{telemetryVerified:false,telemetryRefusal:'free text u-123'}],
+        ['junk cause',{telemetryVerified:false,telemetryRefusal:'readback-not-qualified',telemetryReadbackCause:'free text'}],
+        ['a cause beside another refusal',{telemetryVerified:false,telemetryRefusal:'binding-empty',telemetryReadbackCause:'readback-events-missing'}],
+        ['verified',{telemetryVerified:true,telemetryRefusal:'binding-empty'}],
+        ['not-declared',{telemetryVerified:false,telemetry:'not-declared',telemetryRefusal:'binding-empty'}],
+    ]){
+        const {published,row}=await through(settled);
+        if(label==='junk cause'||label==='a cause beside another refusal'){
+            assert.equal('telemetryReadbackCause' in published,false,label);
+            assert.equal('telemetryReadbackCause' in row,false,label);
+            continue;
+        }
+        for(const k of ['telemetryRefusal','telemetryReadbackCause','telemetryReadbackCodes']){
+            assert.equal(k in published,false,`${label}: ${k}`);
+            assert.equal(k in row,false,`${label}: ${k}`);
+        }
     }
 });

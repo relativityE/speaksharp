@@ -28,6 +28,8 @@
 const path = require('node:path');
 const { enumerateUsers, exactEmailLookup } = require('./account-lookup.cjs');
 const { readbackFamilyStates } = require('./j8-telemetry-diagnostic.cjs');
+const { EXACTLY_ONCE_FAMILIES, READBACK_FAMILIES, READBACK_STAGES, readbackCodes } = require('./telemetry-refusals.cjs');
+const sameList = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
 
 const SPEC = 'tests/live/rwt-feedback-association-boundaries.live.spec.ts';
 const LIVE_CONFIG = 'playwright.deployed-live.config.ts';
@@ -369,6 +371,33 @@ function readbackHoldCause(stdout, status, { release, journeyId }) {
     return Array.isArray(o.stage_reasons) && o.stage_reasons.length > 0 ? 'readback-stage-unproven' : null;
 }
 
+/**
+ * Run 51690450753 (diagnostic only, beside `readbackHoldCause`): which declared stage held (by a missing required family or by
+ * an invariant), which required family was missing, and which exactly-once family arrived twice, from the same bound line.
+ * Review, 25 Dec: bound to the ask exactly as `readbackFamilyStates` is (release, journey, canary traffic, the very stages and
+ * attempts asked for), and only governed stage and family names (telemetry-refusals.cjs) are kept; no id, count or reason text.
+ * Null when the line is not that ask's, or names nothing governed.
+ */
+function readbackHoldCodes(stdout, status, ask) {
+    const o = status === 1 ? oneLine(stdout, EVIDENCE_PREFIX) : null;
+    if (!o || o.gate !== 'TELEMETRY-READBACK-COMPLETENESS' || o.verdict !== 'HOLD' || o.release_sha !== ask?.release || o.journey_id !== ask?.journeyId
+        || o.traffic_type !== 'canary' || !Array.isArray(ask?.stages) || !Array.isArray(ask?.attemptIds)
+        || !sameList(o.stages_declared, ask.stages) || !sameList(o.attempts_declared, ask.attemptIds)) return null;
+    const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+    const stages = ask.stages.filter((s) => READBACK_STAGES.includes(s));
+    const required = new Set(strings(o.required_families).filter((f) => READBACK_FAMILIES.includes(f)));
+    const reasons = strings(o.stage_reasons);
+    const codes = [];
+    for (const s of stages) {
+        const mine = reasons.filter((r) => r.startsWith(`${s}: `));
+        if (mine.some((r) => r.startsWith(`${s}: missing required family `))) codes.push(`stage:${s}:missing-family`);
+        if (mine.some((r) => !r.startsWith(`${s}: missing required family `))) codes.push(`stage:${s}:invariant`);
+    }
+    for (const f of new Set(strings(o.missing))) if (required.has(f) || EXACTLY_ONCE_FAMILIES.includes(f)) codes.push(`family:${f}`);
+    for (const f of new Set(strings(o.duplicate_families))) if (EXACTLY_ONCE_FAMILIES.includes(f)) codes.push(`duplicate:${f}`);
+    return readbackCodes(codes.slice(0, 12));
+}
+
 /** A promise bounded by `ms`: past it, `onTimeout()` is the answer. */
 async function bounded(promise, ms, onTimeout) {
     let timer;
@@ -438,9 +467,10 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
             if (r?.unconfirmed === true) return { status: 1, evidence: null, unconfirmed: true };
             const status = typeof r?.status === 'number' ? r.status : 1;
             const cause = readbackHoldCause(r?.stdout ?? '', status, { release, journeyId });
+            const causeCodes = cause ? readbackHoldCodes(r?.stdout ?? '', status, { release, journeyId, stages, attemptIds }) : null;
             // PO option B (diagnostic only, see j8-telemetry-diagnostic.cjs): closed family states from the same bound line.
             const familyStates = readbackFamilyStates(oneLine(r?.stdout ?? '', EVIDENCE_PREFIX), status, { release, journeyId, stages, attemptIds });
-            return { status, evidence: readbackEvidence(r?.stdout ?? '', status), ...(cause ? { cause } : {}), ...(familyStates ? { familyStates } : {}) };
+            return { status, evidence: readbackEvidence(r?.stdout ?? '', status),  ...(cause ? { cause } : {}), ...(causeCodes ? { causeCodes } : {}), ...(familyStates ? { familyStates } : {}) };
         },
         async coaching({ journeyId, expectation, release }) {
             if (!SHA.test(String(release)) || !ID.test(String(journeyId)) || !expectation || typeof expectation !== 'object') return null;
@@ -497,6 +527,6 @@ function j8LiveAdapters({ repoRoot = path.join(__dirname, '..', '..', '..'), bas
 
 module.exports = {
     CLOSE_GRACE_MS, DELETE_SCRIPT, DELETE_TIMEOUT_MS, DRAIN_TIMEOUT_MS, PROC_TAG_ENV, SETTLE_MS, drainTagged, scanTaggedPids, taggedPids, J8_DESCRIBE, J8_TEST, SPEC_GREP, LIST_TIMEOUT_MS, listsOnlyJ8, SPEC, LIVE_CONFIG, LIVE_PROJECT, INGESTION_WAIT_MS, RETRY_WAIT_MS, ATTEMPTS, observedDuplicate, READBACK_TIMEOUT_MS, SPEC_TIMEOUT_MS, LOOKUP_TIMEOUT_MS, EVIDENCE_PREFIX,
-    boundCoachingReceipt, j8LiveAdapters, readbackEvidence, spawnRunner,
+    boundCoachingReceipt, j8LiveAdapters, readbackEvidence, readbackHoldCodes, spawnRunner,
     SPEC_WITHHELD_ENV, OPS_SCRIPT, admittedEmail, startParentOps,
 };

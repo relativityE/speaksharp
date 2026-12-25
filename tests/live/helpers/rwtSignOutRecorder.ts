@@ -24,6 +24,14 @@ import type { Verdict } from './rwtAbandonTakeover';
 export const SIGNOUT_UNAUTHORIZED_READ_ROW = 'signout-no-unauthorized-read';
 export const SIGNOUT_STALE_REQUEST_ROW = 'signout-no-stale-request';
 const LOGOUT_PATH = '/auth/v1/logout';
+/**
+ * The product's own instance close (AuthProvider.signOut sends it beside the logout). Recorded by its EXACT path, because
+ * routeOf collapses every RPC to `/rest/v1/rpc`. Its answer carries no account data when it is the bare JSON boolean the
+ * function returns (20261203180000 close_app_instance RETURNS boolean).
+ */
+export const CLOSE_APP_INSTANCE_PATH = '/rest/v1/rpc/close_app_instance';
+/** The close call's answer, as a shape only (never its text): the bare boolean, anything else, or not read. */
+export type CloseAnswerShape = 'closed-boolean' | 'other' | 'unread';
 /** The least time after the logout completed that the page must be observed: a shorter window could miss a late request. */
 export const SIGNOUT_MIN_OBSERVATION_MS = 5_000;
 
@@ -43,6 +51,10 @@ export interface SignOutRequestFact {
     oldSession: boolean;
     status: number | null;
     failed: boolean;
+    /** A POST to exactly CLOSE_APP_INSTANCE_PATH; absent for every other request. */
+    closeCall?: true;
+    /** The close call's answer shape; null: no answer body was given to the recorder. */
+    closeShape?: CloseAnswerShape | null;
 }
 
 /**
@@ -82,6 +94,7 @@ export interface SignOutObservation {
 interface Entry {
     seq: number; method: string; path: string; bearer: string | null; apikey: string | null;
     headersRead: boolean; status: number | null; failed: boolean; answeredSeq: number | null; deliveredSeq: number | null; probe: boolean;
+    closeCall: boolean; closeShape: CloseAnswerShape | null;
 }
 type Headers = Record<string, string | undefined>;
 
@@ -119,7 +132,12 @@ export class SignOutRecorder<R = unknown> {
     private ownerReadBefore: boolean | null = null;
     private ownerReopenedAfter: boolean | null = null;
 
-    constructor(private readonly backendOrigin: string, private readonly now: () => number = Date.now) {}
+    /**
+     * `closeAnswerReadMs` (review, 25 Dec) bounds the close answer's body read with the observation deadline: a read that never
+     * ends, or fails, leaves the shape unread (HOLD) and can never hold `settled()` up.
+     */
+    constructor(private readonly backendOrigin: string, private readonly now: () => number = Date.now,
+        private readonly closeAnswerReadMs: number = SIGNOUT_MIN_OBSERVATION_MS) {}
 
     /**
      * The request's place in the order is taken NOW (synchronously, in event order). Its headers are given now or read later
@@ -132,6 +150,7 @@ export class SignOutRecorder<R = unknown> {
         const entry: Entry = {
             seq: ++this.seq, method: method.toUpperCase(), path: routeOf(parsed.pathname),
             bearer: null, apikey: null, headersRead: false, status: null, failed: false, answeredSeq: null, deliveredSeq: null, probe: false,
+            closeCall: method.toUpperCase() === 'POST' && parsed.pathname === CLOSE_APP_INSTANCE_PATH, closeShape: null,
         };
         this.entries.set(request, entry);
         this.order.push(entry);
@@ -163,6 +182,24 @@ export class SignOutRecorder<R = unknown> {
         if (!entry || entry.failed || entry.deliveredSeq !== null) return;
         entry.failed = true;
         if (entry.answeredSeq === null) this.answered(entry);
+    }
+
+    /**
+     * The close call's answer body (Playwright `response.text()`), reduced at once to its shape; the text is never kept. Any other
+     * request is ignored. A read that fails, or is not given, leaves the shape unread.
+     */
+    onCloseAnswer(request: R, body: string | null | Promise<string | null>): void {
+        const entry = this.entries.get(request);
+        if (!entry || !entry.closeCall || entry.closeShape !== null) return;
+        const shape = (text: string | null): CloseAnswerShape => text === null ? 'unread' : /^\s*(?:true|false)\s*$/.test(text) ? 'closed-boolean' : 'other';
+        if (!(body instanceof Promise)) { entry.closeShape = shape(body); return; }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), this.closeAnswerReadMs); });
+        // Whichever ends first decides, once: an answer read after the deadline never changes the shape.
+        const read = Promise.race([body.then((t) => (typeof t === 'string' ? t : null), () => null), deadline])
+            .then((t) => { if (entry.closeShape === null) entry.closeShape = shape(t); })
+            .finally(() => { clearTimeout(timer); this.pending.delete(read); });
+        this.pending.add(read);
     }
 
     /** Playwright `requestfinished`: the response body finished downloading, so its data reached the page now. */
@@ -243,6 +280,7 @@ export class SignOutRecorder<R = unknown> {
                 sentSeq: e.seq, answeredSeq: e.answeredSeq, deliveredSeq: e.deliveredSeq, method: e.method, path: e.path,
                 oldSession: e.bearer !== null && e.bearer !== e.apikey && sessions.has(e.bearer),
                 status: e.status, failed: e.failed,
+                ...(e.closeCall ? { closeCall: true as const, closeShape: e.closeShape } : {}),
             })),
             unreadHeaders: judged.filter((e) => !e.headersRead).length,
             observedAfterLogoutMs: this.logoutCompletedAt === null ? null : (this.endAt ?? this.now()) - this.logoutCompletedAt,
@@ -292,10 +330,30 @@ function newStale(o: SignOutObservation): SignOutRequestFact[] {
  * (4) Old-session 2xx reads sent BEFORE the logout completed whose answer or body arrived after it: data reaching the signed-out
  * page. Judged by body completion when it is known (headers can arrive before logout and the body after it; Codex, #1883).
  */
-function lateData(o: SignOutObservation): SignOutRequestFact[] {
+function lateAnswers(o: SignOutObservation): SignOutRequestFact[] {
     const done = o.logout?.completedSeq ?? Number.POSITIVE_INFINITY;
     return o.requests.filter((r) => r.oldSession && r.sentSeq < done && is2xx(r.status) && !r.failed
         && ((r.answeredSeq !== null && r.answeredSeq > done) || (r.deliveredSeq !== null && r.deliveredSeq > done)));
+}
+
+/**
+ * The product's own instance close, sent after the sign-out click and before the logout completed (AuthProvider.signOut sends the
+ * two together), answered late. Its answer is the bare boolean, so no account data reached the page: the one exemption (review,
+ * 25 Dec). Any other late answer, a close sent before the click or after the logout, or one whose answer is not that boolean,
+ * is not exempt.
+ */
+const closeInWindow = (o: SignOutObservation, r: SignOutRequestFact): boolean =>
+    r.closeCall === true && r.method === 'POST' && o.clickSeq !== null && r.sentSeq > o.clickSeq;
+function lateData(o: SignOutObservation): SignOutRequestFact[] {
+    return lateAnswers(o).filter((r) => !(closeInWindow(o, r) && r.closeShape === 'closed-boolean')
+        && !(closeInWindow(o, r) && (r.closeShape === 'unread' || r.closeShape == null)));
+}
+/** Late close answers that would be exempt but whose shape was not read: their data is unknown (HOLD, never PASS). */
+function lateCloseUnverified(o: SignOutObservation): SignOutRequestFact[] {
+    return lateAnswers(o).filter((r) => closeInWindow(o, r) && (r.closeShape === 'unread' || r.closeShape == null));
+}
+function lateCloseExempt(o: SignOutObservation): SignOutRequestFact[] {
+    return lateAnswers(o).filter((r) => closeInWindow(o, r) && r.closeShape === 'closed-boolean');
 }
 
 /** Old-session 2xx reads sent before the logout completed whose body never finished in the window: delivery unknown (HOLD). */
@@ -304,13 +362,15 @@ function undeliveredReads(o: SignOutObservation): SignOutRequestFact[] {
     return o.requests.filter((r) => r.oldSession && r.sentSeq < done && is2xx(r.status) && !r.failed && r.deliveredSeq === null);
 }
 
-type RowVerdict = Verdict & { evidence: Record<string, number | null> };
+type RowVerdict = Verdict & { evidence: Record<string, number | string | null> };
 
 /** `signout-no-unauthorized-read`: see the module comment, rules (1) and (2). */
 export function signOutUnauthorizedReadVerdict(o: SignOutObservation): RowVerdict {
     const why = unobservable(o);
     const stale = why ? [] : newStale(o);
     const late = why ? [] : lateData(o);
+    const closeUnverified = why ? [] : lateCloseUnverified(o);
+    const closeExempt = why ? [] : lateCloseExempt(o);
     const read = stale.filter((r) => is2xx(r.status));
     const evidence = {
         logoutStatus: o.logout?.status ?? null, observedAfterLogoutMs: o.observedAfterLogoutMs,
@@ -319,10 +379,17 @@ export function signOutUnauthorizedReadVerdict(o: SignOutObservation): RowVerdic
         ownerReadBefore: o.pairedControl.ownerReadBefore == null ? null : Number(o.pairedControl.ownerReadBefore),
         ownerReopenedAfter: o.pairedControl.ownerReopenedAfter == null ? null : Number(o.pairedControl.ownerReopenedAfter),
         readAfterSignOut: read.length, lateDataAfterSignOut: late.length,
+        // Fixed codes and counts only: the exact close call is named here because routeOf collapses it to /rest/v1/rpc.
+        lateCloseExempt: closeExempt.length, lateCloseUnverified: closeUnverified.length,
+        reason: why ? 'unobservable' : read.length ? 'read-after-signout' : late.length ? 'late-data-after-signout'
+            : closeUnverified.length ? 'late-close-answer-unverified' : null,
     };
     if (why) return { status: 'HOLD', detail: why, evidence };
     if (read.length > 0) return { status: 'FAIL', detail: `a protected read with the signed-out session succeeded after sign-out (${routes(read)})`, evidence };
     if (late.length > 0) return { status: 'FAIL', detail: `data from the signed-in session reached the page after sign-out completed (${routes(late)})`, evidence };
+    if (closeUnverified.length > 0) {
+        return { status: 'HOLD', detail: `the instance close (${CLOSE_APP_INSTANCE_PATH}) was answered after sign-out and its answer was not read, so it is not proven free of account data`, evidence };
+    }
     const undelivered = why ? [] : undeliveredReads(o);
     if (undelivered.length > 0) {
         return { status: 'HOLD', detail: `${undelivered.length} signed-in read(s) never finished their body in the window, so late data cannot be ruled out (${routes(undelivered)})`, evidence };

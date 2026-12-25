@@ -423,9 +423,17 @@ function savedCardParts(o: J1dObservations): SavedCardParts | null {
 }
 
 /** Every J1.d row's verdict. Exactly the J1D rows, each present; a row with no evidence is HOLD. */
-const progressRow = (v: { status: Verdict['status']; detail: string }): Verdict => ({ status: v.status, detail: v.detail });
-export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, Verdict>> {
-    const fromRecorder = (f: (x: SignOutObservation) => Verdict): Verdict => (o.recorder ? f(o.recorder) : { status: 'HOLD', detail: 'the sign-out recorder did not observe the sign-out' });
+/** A J1.d verdict with its producer's own fixed reason code, when it has one (fail-codes.cjs carries it, content-free). */
+export type J1dVerdict = Verdict & { reason?: string };
+const progressRow = (v: { status: Verdict['status']; detail: string; reason?: string }): J1dVerdict =>
+    ({ status: v.status, detail: v.detail, ...(typeof v.reason === 'string' ? { reason: v.reason } : {}) });
+export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, J1dVerdict>> {
+    const fromRecorder = (f: (x: SignOutObservation) => Verdict & { evidence?: Record<string, unknown> }): J1dVerdict => {
+        if (!o.recorder) return { status: 'HOLD', detail: 'the sign-out recorder did not observe the sign-out' };
+        const v = f(o.recorder);
+        const reason = v.evidence?.reason;
+        return { status: v.status, detail: v.detail, ...(typeof reason === 'string' ? { reason } : {}) };
+    };
     return Object.freeze({
         'history-preserved': historyPreservedVerdict(o),
         'switches-mic-off': micOff(o.micAfterSignOut, 'after sign-out'),

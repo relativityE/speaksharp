@@ -146,3 +146,74 @@ test('the readback refuses exactly what it refused before: parity with the prior
         else assert.notEqual(['receipt-unreadable','release-mismatch','binding-empty','binding-missing','binding-malformed'].includes(r.telemetryRefusal),true,raw);
     }
 });
+
+// Run 51690450753: J4.a held on its readback and the retained artifacts could not say which stage or family. These codes are
+// the readback line's own stage and family names, never an id, a count or a reason's text.
+const {readbackHoldCodes,EVIDENCE_PREFIX}=require('../j8-live-adapters.cjs');
+const {readbackCodes}=require('../telemetry-refusals.cjs');
+const line=o=>`noise\n${EVIDENCE_PREFIX}${JSON.stringify({gate:'TELEMETRY-READBACK-COMPLETENESS',release_sha:servedSha,journey_id:'j',boot_id:'boot-1',
+    traffic_type:'canary',stages_declared:['retry_full_save_receipt'],attempts_declared:['att-1'],required_families:['telemetry_positive_control','account_identified','model_attribution_receipt'],
+    verdict:'HOLD',missing:[],stage_reasons:[],duplicate_families:[],...o})}\n`;
+
+test('readback hold codes: the declared stage that held, the required family that was missing or doubled; nothing else', () => {
+    const at={release:servedSha,journeyId:'j',stages:['retry_full_save_receipt'],attemptIds:['att-1']};
+    assert.deepEqual(readbackHoldCodes(line({missing:['model_attribution_receipt'],
+        stage_reasons:['retry_full_save_receipt: missing required family model_attribution_receipt']}),1,at),
+        ['stage:retry_full_save_receipt:missing-family','family:model_attribution_receipt']);
+    assert.deepEqual(readbackHoldCodes(line({stage_reasons:['retry_full_save_receipt: the receipt names another take u-123']}),1,at),
+        ['stage:retry_full_save_receipt:invariant'], 'an invariant miss names the stage, never the reason text');
+    assert.deepEqual(readbackHoldCodes(line({duplicate_families:['session_saved'],missing:['session_saved']}),1,at),['family:session_saved','duplicate:session_saved']);
+    for(const planted of [{missing:['PLANTED','a-b-c','not_required_family']},{stage_reasons:['other_stage: PLANTED']},{duplicate_families:['PLANTED']}])
+        assert.equal(readbackHoldCodes(line(planted),1,at),null,JSON.stringify(planted));
+    assert.equal(readbackHoldCodes(line({missing:['model_attribution_receipt']}),0,at),null,'only a held line');
+    assert.equal(readbackHoldCodes(line({missing:['model_attribution_receipt'],release_sha:'f'.repeat(40)}),1,at),null,'another release');
+    assert.equal(readbackHoldCodes(line({missing:['model_attribution_receipt'],journey_id:'other'}),1,at),null,'another journey');
+    assert.equal(readbackCodes(['family:session_saved','family:session_saved']),null,'distinct only');
+    assert.equal(readbackCodes(['free text']),null);
+    const {READBACK_FAMILIES}=require('../telemetry-refusals.cjs');
+    assert.equal(readbackCodes(READBACK_FAMILIES.slice(0,13).map(f=>`family:${f}`)),null,'at most twelve');
+});
+
+// Review, 25 Dec: a closed vocabulary, not a shape, and the line bound to the exact ask, at collection and at publication.
+test('readback hold codes: unknown but well-formed names and a line declaring another ask publish nothing', () => {
+    const at={release:servedSha,journeyId:'j',stages:['retry_full_save_receipt'],attemptIds:['att-1']};
+    const missing={missing:['model_attribution_receipt'],stage_reasons:['retry_full_save_receipt: missing required family model_attribution_receipt']};
+    assert.ok(readbackHoldCodes(line(missing),1,at),'control: the governed names publish');
+    // Regex-valid names the governed vocabularies do not hold.
+    for(const o of [{missing:['planted_family'],required_families:['planted_family']},{duplicate_families:['planted_family']},
+        {stages_declared:['planted_stage'],stage_reasons:['planted_stage: missing required family session_saved']}])
+        assert.equal(readbackHoldCodes(line(o),1,{...at,stages:o.stages_declared??at.stages}),null,JSON.stringify(o));
+    for(const c of [['family:planted_family'],['duplicate:feedback_submit'],['stage:planted_stage:invariant'],['stage:share_feedback:planted'],
+        ['family:session_saved:extra'],['stage:share_feedback'],['other:session_saved']])
+        assert.equal(readbackCodes(c),null,JSON.stringify(c));
+    // The line must declare exactly the stages and attempts that were asked for.
+    for(const [label,ask] of [['another stage list',{...at,stages:['share_feedback']}],['an extra stage',{...at,stages:['retry_full_save_receipt','share_feedback']}],
+        ['another attempt',{...at,attemptIds:['att-2']}],['no attempt',{...at,attemptIds:[]}],['attempts unset',{...at,attemptIds:undefined}],
+        ['stages unset',{...at,stages:undefined}]])
+        assert.equal(readbackHoldCodes(line(missing),1,ask),null,label);
+    assert.equal(readbackHoldCodes(line({...missing,traffic_type:'user'}),1,at),null,'another traffic class');
+    // Never any reason text, id or count.
+    const coded=readbackHoldCodes(line({stage_reasons:['retry_full_save_receipt: the receipt names take u-123 twice (2)']}),1,at);
+    assert.deepEqual(coded,['stage:retry_full_save_receipt:invariant']);
+    assert.doesNotMatch(JSON.stringify(coded),/u-123|\(2\)|names/);
+});
+
+test('the ordinary readback, the disposition and the entry carry those codes beside the cause, and nothing else moves', async () => {
+    const held=(causeCodes)=>port(settledWith({verified:false,verdicts:{journeys:[{journeyId:'j',stages:['s'],verdict:'HOLD',cause:'readback-events-missing',
+        ...(causeCodes?{causeCodes}:{})}]}}))({identity,files:filesOf()});
+    const codes=['stage:retry_full_save_receipt:missing-family','family:model_attribution_receipt'];
+    const r=await held(codes);
+    assert.deepEqual([r.telemetryRefusal,r.telemetryReadbackCause,r.telemetryReadbackCodes],['readback-not-qualified','readback-events-missing',codes]);
+    assert.equal('telemetryReadbackCodes' in await held(['free text']),false);
+    assert.equal('telemetryReadbackCodes' in await held(undefined),false);
+    const base=collect(disposition({telemetryRefusal:'readback-not-qualified',telemetryReadbackCause:'readback-events-missing'}));
+    const coded=collect(disposition({telemetryRefusal:'readback-not-qualified',telemetryReadbackCause:'readback-events-missing',telemetryReadbackCodes:codes}));
+    assert.deepEqual(coded.telemetryReadbackCodes,codes);
+    const {telemetryReadbackCodes:_c,...rest}=coded;
+    assert.deepEqual(rest,base);
+    for(const bad of [['free text'],codes.concat(codes),'family:x',['family:planted_family'],['stage:planted_stage:invariant']])
+        assert.equal('telemetryReadbackCodes' in collect(disposition({telemetryRefusal:'readback-not-qualified',
+            telemetryReadbackCause:'readback-events-missing',telemetryReadbackCodes:bad})),false,JSON.stringify(bad));
+    assert.equal('telemetryReadbackCodes' in collect(disposition({telemetryRefusal:'binding-empty',telemetryReadbackCodes:codes})),false,
+        'only beside readback-not-qualified');
+});

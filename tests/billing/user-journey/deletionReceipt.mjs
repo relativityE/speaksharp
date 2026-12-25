@@ -99,6 +99,8 @@ export function finaliseDeletionReceipt(receipt, checks, expected = {}) {
   if (destruction.length) teardown.stackDestroyed = 'NOT_PROVEN';
 
   const run = [];
+  // A partial start proves teardown only: no leg can pass on it, whatever the receipt or the step outcomes say.
+  if (expected.identity?.startup === 'partial' || expected.destruction?.startup === 'partial') run.push('partial_start_teardown_only');
   if (checks?.journeys !== 'success') run.push('journey_step_failed');
   if (!sameKeys(receipt, DELETION_RECEIPT_KEYS)) run.push('receipt_shape');
   if (receipt?.schema !== DELETION_RECEIPT_SCHEMA) run.push('receipt_schema');

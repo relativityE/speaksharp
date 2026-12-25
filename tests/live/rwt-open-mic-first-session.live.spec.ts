@@ -1834,7 +1834,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                         const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: capturedUid, takeIds, knownTakesHold: known.hold, signInOnShownForm, savedTakes,
                             improvementTakeId: repeatTakeId, afterRecordingImprovement: afterRecordingImprovementC, improvementAdmin: admin as never });
                         const verdicts = j1dVerdicts(obs);
-                        for (const a of j1dCaseAssertions(verdicts)) j1d.row(a.id, a.result, verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts].detail);
+                        for (const a of j1dCaseAssertions(verdicts)) {
+                            const v = verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts];
+                            // The producer's fixed reason code only (never the detail), so the kept disposition can name it.
+                            j1d.row(a.id, a.result, v.detail, typeof v.reason === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(v.reason) ? { reason: v.reason } : undefined);
+                        }
                     } catch (error) {
                         // Only the error class leaves this step: a Playwright message can carry ids.
                         const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';

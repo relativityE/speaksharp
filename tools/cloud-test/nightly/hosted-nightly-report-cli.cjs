@@ -73,7 +73,8 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults}={}
         ...(x.reopen!==undefined?{reopen:x.reopen}:{}),...(x.rows!==undefined?{rows:x.rows}:{}),
         // Evidence only (PO 2026-12-22): the readback's closed refusal labels, re-checked by the report.
         ...(x.telemetryRefusal!==undefined?{telemetryRefusal:x.telemetryRefusal}:{}),
-        ...(x.telemetryReadbackCause!==undefined?{telemetryReadbackCause:x.telemetryReadbackCause}:{})}));
+        ...(x.telemetryReadbackCause!==undefined?{telemetryReadbackCause:x.telemetryReadbackCause}:{}),
+        ...(x.telemetryReadbackCodes!==undefined?{telemetryReadbackCodes:x.telemetryReadbackCodes}:{})}));
     let j8Telemetry=null;
     for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const bytes=await exactFile(root,'nightly-coaching-'+dispatch+'-'+suffix,dispatch==='J8'?
