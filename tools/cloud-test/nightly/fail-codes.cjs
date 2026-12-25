@@ -15,7 +15,7 @@ const WITNESS_FAULTS = ['not-started', 'worker-not-watched', 'unwatched-target',
 const DOWNLOAD_BAR_CODES = Object.freeze(new Set([
     ...['speech', 'meaning'].flatMap((f) => [...FAMILY_FAIL, ...FAMILY_HOLD].map((c) => `${f}-${c}`)),
     'size-text-shown', 'open-mic-meaning-shown', 'focus-ready-before-both', 'start-cache-unchecked', 'start-not-seen', 'recorder-lost', 'witness-blind',
-    'recorder-not-started', 'speech-cache-identity-unknown', ...WITNESS_FAULTS,
+    'recorder-not-started', 'speech-cache-identity-unknown', 'bar-reading-time-unproven', ...WITNESS_FAULTS,
 ]));
 const PROGRESS_REASONS = ['card_value_missing', 'card_value_not_saved', 'card_value_unreadable', 'cards_not_default', 'custom_not_chosen',
     'custom_not_shown', 'focus_choice_ignored', 'focus_control_missing', 'focus_menu_cards_not_named', 'focus_menu_checked', 'focus_menu_options',
