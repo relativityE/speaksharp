@@ -485,7 +485,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // G10 (Dec 25): J1.c and J1.d on their own run-owned accounts: the fixture verdicts and the not-reached rows of their journeys.
   helperFile:'tests/live/helpers/rwtJ1OwnAccount.ts',testFile:'tests/unit/rwtJ1OwnAccount.test.ts',
-  callables:["firstTakeVerdict","j1dFixtureVerdict","j1dRowsNotReached","j1dPracticeAgainOptions"],
+  callables:["firstTakeVerdict","j1dFixtureVerdict","j1dRowsNotReached","j1dPracticeAgainOptions","newSavedId","j1dOwnInventoryHold"],
 }, {
   // J1.c: the short Stop that saves nothing, its probe, save tap, rows reader and oracle row, through its own unit consumer.
   helperFile:'tests/live/helpers/rwtShortStop.ts',testFile:'tests/unit/rwtShortStop.test.ts',

@@ -58,12 +58,20 @@ export const OWN_ACCOUNT_CONSENT_MODE: ConsentMode = 'save_on';
 /** The one fixture row each journey writes before its leg: whether the takes the leg needs were made and saved. */
 export const J1C_FIXTURE_ROW = 'J1.c fixture: a normal take saved before the short Stop';
 export const J1D_FIXTURE_ROW = 'J1.d fixture: its own three takes saved';
-/** J1.d's designed saves on its own account: A, the Practice-again save take B and the review's repeat C (J1 designs four). */
-export const J1D_OWN_DESIGNED_SAVES = 3;
+/**
+ * J1.d's designed saves on its own account: A, a second normal take D, the Practice-again save take B and the review's repeat
+ * C, in that order, each comparison-eligible. The unchanged leg sets the weekly goal to GOAL_TARGET (4) and requires the bar
+ * drawn full, so the account must hold four saved takes this week (Codex, #2315). D is recorded right after A, so B and C stay
+ * the two newest: Recent sessions, Compare, the repeat rows and C's Session improvement read the same takes as with three.
+ */
+export const J1D_OWN_DESIGNED_SAVES = 4;
 /** The journeys' Start presses by design: one cold `mic-download` (or a warm `mic-start`), then J1.c's short-Stop Start. */
 export const J1C_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };
-/** J1.d: the first take, the Practice-again save take (`mic-start`) and the review's repeat (`verdict-practice-again`). */
-export const J1D_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-download': 1, 'mic-start': 2, 'verdict-practice-again': 1 } };
+/**
+ * J1.d: the first take A (`mic-download` cold, else `mic-start`), the second normal take D (`mic-start`), the Practice-again save
+ * take B (`mic-start`) and the review's repeat C (`verdict-practice-again`).
+ */
+export const J1D_START_PRESS_BUDGET: StartPressBudget = { total: 4, perControl: { 'mic-download': 1, 'mic-start': 3, 'verdict-practice-again': 1 } };
 /**
  * G10 (Dec 25; no test is watered down and no assertion weakened): the rows J1.c and J1.d were required to show while
  * they ran in J1 (catalog AHT-01 `owner-bound`, `start-press-budget`, `no-cloud-stt`, `owned-pages-closed` and the four
@@ -242,11 +250,19 @@ async function prepareOwnJourney(page: Page, j: OwnJourney, label: string): Prom
  * The first take on the journey's own account: Products → Open Mic, the cold model through the page's own control (the consent
  * readback inside each capture press), the fixture's speech, Stop, and the page's own save confirmation.
  */
-async function firstTake(page: Page, gate: CaptureConsentGate, label: string): Promise<FixtureVerdict & { savedId: string | null }> {
+/**
+ * A normal saved take. By default the journey's first: Open Mic from the Products menu, recorded for the fixture's speech. J1.d's
+ * second normal take D passes `open` (a fresh /session page), `recordMs` (the comparable window) and `earlier` (the ids already
+ * saved), so only an id that is new to the journey is read as its save.
+ */
+async function firstTake(page: Page, gate: CaptureConsentGate, label: string,
+    o: { open?: () => Promise<void>; recordMs?: number; earlier?: readonly string[] } = {}): Promise<FixtureVerdict & { savedId: string | null }> {
     let recorded: boolean | null = null;
     let stopped = false;
+    const earlier = o.earlier ?? [];
     try {
-        await openProductsItem(page, 'open-mic');
+        if (o.open) await o.open();
+        else await openProductsItem(page, 'open-mic');
         await page.waitForURL(/\/session/, { timeout: 45_000 });
         await selectBenchmarkMode(page, 'private');
         const setup = await preparePrivateModelIfPrompted(page, 900_000, { beforeClick: () => gate.confirm() });
@@ -257,11 +273,18 @@ async function firstTake(page: Page, gate: CaptureConsentGate, label: string): P
         gate.recordPass();
         recorded = await isRecording(page, 600_000);
         if (!recorded) return { ...firstTakeVerdict({ recorded, stopped, savedId: null, reason: 'first-take-did-not-record' }), savedId: null };
-        await page.waitForTimeout(Math.round(fixture.entry.speechSeconds * 1000) + TAKE_TAIL_MS);
+        await page.waitForTimeout(o.recordMs ?? Math.round(fixture.entry.speechSeconds * 1000) + TAKE_TAIL_MS);
         await stopBenchmarkRecording(page, label, 180_000);
         stopped = true;
-        await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
-        const savedId = await persistedId(page);
+        if (earlier.length > 0) {
+            await page.waitForFunction((known) => {
+                const id = document.documentElement.getAttribute('data-session-persisted-id');
+                return document.documentElement.getAttribute('data-session-persisted') === 'true' && !!id && !known.includes(id);
+            }, [...earlier], { timeout: 180_000 }).catch(() => undefined);
+        } else {
+            await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 180_000 }).catch(() => undefined);
+        }
+        const savedId = newSavedId(await persistedId(page), earlier);
         return { ...firstTakeVerdict({ recorded, stopped, savedId, reason: null }), savedId };
     } catch (error) {
         if (isConsentStop(error)) throw error;
@@ -327,7 +350,28 @@ export function j1dPracticeAgainOptions(confirm: () => Promise<void>, sleep: (ms
     };
 }
 
-/** J1.d on its own run-owned account and its own three saved takes, then the unchanged J1.d leg on them. */
+/** A saved id the journey has not seen before: an id already read for an earlier take is never taken for a later one. */
+export function newSavedId(id: string | null | undefined, earlier: readonly string[]): string | null {
+    return typeof id === 'string' && id.length > 0 && !earlier.includes(id) ? id : null;
+}
+
+/**
+ * The inventory the leg runs on (#2315 review): exactly J1D_OWN_DESIGNED_SAVES distinct ids the journey itself read as saved,
+ * each among the owner's saved takes, and nothing else. null when it holds; otherwise a closed hold reason that names no id.
+ */
+export function j1dOwnInventoryHold(known: { takeIds: readonly string[]; hold: string | null }, journey: ReadonlyArray<string | null>): string | null {
+    if (known.hold) return known.hold;
+    const mine = journey.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (mine.length !== J1D_OWN_DESIGNED_SAVES || new Set(mine).size !== mine.length) {
+        return `the journey read ${new Set(mine).size} distinct saved take(s), not its ${J1D_OWN_DESIGNED_SAVES} designed saves`;
+    }
+    if (known.takeIds.length !== J1D_OWN_DESIGNED_SAVES || !mine.every((id) => known.takeIds.includes(id))) {
+        return "the owner's saved takes are not exactly the journey's own designed saves";
+    }
+    return null;
+}
+
+/** J1.d on its own run-owned account and its own four saved takes, then the unchanged J1.d leg on them. */
 export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<void> {
     const j = newJourney(J1D_OWN_SUITE, page);
     const watch = armWatchdog({ page, tap: j.tap, profile: watchProfileFor(J1D_OWN_SUITE), label: J1D_OWN_SUITE });
@@ -339,12 +383,19 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
         if (!gate) return;
         const first = await firstTake(page, gate, `${J1D_OWN_SUITE}-first`);
         const takeA = first.savedId;
+        let takeD: string | null = null;
         let again: Awaited<ReturnType<typeof practiceAgainEvidence>> | null = null;
         let takeB: string | null = null;
         let takeC: string | null = null;
         let improvement: AfterRecordingImprovement | null = null;
         if (takeA) {
             j.takes.push(takeA);
+            // The second normal take D, right after A (a fresh session page, the comparable window), so the account holds the four
+            // saves the leg's weekly goal needs while B and C stay its two newest. A D that did not save holds the leg's rows below
+            // (the inventory), never stops B and C.
+            takeD = (await firstTake(page, gate, `${J1D_OWN_SUITE}-second`,
+                { open: async () => { await page.goto('/session'); }, recordMs: J1D_SAVE_TAKE_MS, earlier: [takeA] })).savedId;
+            if (takeD) j.takes.push(takeD);
             try {
                 // The same shared runner J1.b uses: Analytics → Practice again (save take B) → the review's repeat C, both comparison-eligible.
                 again = await practiceAgainEvidence(page, `${J1D_OWN_SUITE}-again`, takeA, 'open_mic', [], undefined,
@@ -353,13 +404,14 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
                 if (isConsentStop(error)) throw error;
                 again = null;
             }
-            takeB = again?.savedSessionId && again.savedSessionId !== takeA ? again.savedSessionId : null;
+            takeB = newSavedId(again?.savedSessionId, j.takes);
             if (takeB) j.takes.push(takeB);
             if (again?.stopped && takeB) {
-                takeC = await page.waitForFunction(([a, b]) => {
+                const earlier = [...j.takes];
+                takeC = newSavedId(await page.waitForFunction((known) => {
                     const id = document.documentElement.getAttribute('data-session-persisted-id');
-                    return document.documentElement.getAttribute('data-session-persisted') === 'true' && id && id !== a && id !== b ? id : null;
-                }, [takeA, takeB] as const, { timeout: 60_000 }).then((h) => h.jsonValue() as Promise<string>).catch(() => null);
+                    return document.documentElement.getAttribute('data-session-persisted') === 'true' && id && !known.includes(id) ? id : null;
+                }, earlier, { timeout: 60_000 }).then((h) => h.jsonValue() as Promise<string>).catch(() => null), earlier);
             }
             if (takeC) {
                 j.takes.push(takeC);
@@ -375,11 +427,12 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
         const origin = (() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })();
         try {
             if (!j.owner.signInOnShownForm || !origin) throw new Error('no sign-in closure or backend origin');
-            // The captured pair first (A, then the save take B), as J1 hands J1.d its own; the inventory is exactly the three designed saves.
+            // The captured pair first (A, then the save take B), as J1 hands J1.d its own; the inventory is exactly the four designed saves.
             const captured = [takeA, takeB].filter((id): id is string => typeof id === 'string' && id.length > 0);
             const known = j1dKnownTakes(captured, await sessionRowsReader(admin as never, j.owner.uid)(), J1D_OWN_DESIGNED_SAVES);
+            const knownTakesHold = j1dOwnInventoryHold(known, [takeA, takeD, takeB, takeC]);
             const savedTakes = await readSavedTakeFacts(admin as never, j.owner.uid, known.takeIds);
-            const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: j.owner.uid, takeIds: known.takeIds, knownTakesHold: known.hold,
+            const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: j.owner.uid, takeIds: known.takeIds, knownTakesHold,
                 signInOnShownForm: j.owner.signInOnShownForm, savedTakes, improvementTakeId: takeC, afterRecordingImprovement: improvement,
                 improvementAdmin: admin as never });
             const verdicts = j1dVerdicts(obs);

@@ -7,8 +7,9 @@ import { describe, expect, it } from 'vitest';
 import {
     J1C_FIXTURE_ROW, J1C_OWN_SUITE, J1C_START_PRESS_BUDGET, J1D_FIXTURE_ROW, J1D_OWN_DESIGNED_SAVES, J1D_OWN_SUITE, J1D_START_PRESS_BUDGET,
     J1C_DESIGNED_SAVES, J1C_DESIGNED_TAKES, OWNER_BOUND_ROW, OWN_ACCOUNT_CONSENT_MODE, PROBE_ISOLATION_ROW, firstTakeVerdict, j1cProbeOf,
-    j1dFixtureVerdict, j1dPracticeAgainOptions, j1dRowsNotReached, ownerBoundVerdict,
+    j1dFixtureVerdict, j1dOwnInventoryHold, j1dPracticeAgainOptions, j1dRowsNotReached, newSavedId, ownerBoundVerdict,
 } from '../live/helpers/rwtJ1OwnAccount';
+import { GOAL_TARGET, goalRoundTripVerdict } from '../live/helpers/rwtProgressPageChecks';
 import { createRequire } from 'node:module';
 import { J1D_ROWS, J1D_SUITE } from '../live/helpers/rwtJ1dJourney';
 import { coachingMaximumForConsent } from '../live/helpers/rwtPracticeConsent';
@@ -56,11 +57,11 @@ describe('G10: J1.c and J1.d each own their account, receipt and cleanup', () =>
         expect(SPEC.match(/test\.setTimeout\(1_200_000\)/g)?.length).toBe(2);
     });
 
-    it('the designed Start presses: J1.c two, J1.d three (the review repeat included)', () => {
+    it('the designed Start presses: J1.c two, J1.d four (A, the second normal take D, the save take B and the review repeat C)', () => {
         expect(J1C_START_PRESS_BUDGET.total).toBe(2);
-        expect(J1D_START_PRESS_BUDGET.total).toBe(3);
-        expect(J1D_START_PRESS_BUDGET.perControl['verdict-practice-again']).toBe(1);
-        expect(J1D_OWN_DESIGNED_SAVES).toBe(3);
+        expect(J1D_START_PRESS_BUDGET.total).toBe(4);
+        expect(J1D_START_PRESS_BUDGET.perControl).toEqual({ 'mic-download': 1, 'mic-start': 3, 'verdict-practice-again': 1 });
+        expect(J1D_OWN_DESIGNED_SAVES).toBe(4);
     });
 });
 
@@ -184,5 +185,52 @@ describe('Codex P1 on #2315: J1.d records comparison-eligible takes B and C', ()
         let confirmed = 0;
         await j1dPracticeAgainOptions(async () => { confirmed += 1; }, async () => undefined).beforeCapture();
         expect(confirmed).toBe(1);
+    });
+});
+
+describe('Codex #2315: J1.d\'s own account holds enough saved takes for the leg\'s full weekly-goal bar', () => {
+    // The unchanged leg saves GOAL_TARGET as the weekly goal and requires the bar drawn full; its count is the inventory's size.
+    const trip = (n: number) => ({ before: 5 as const, target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: GOAL_TARGET },
+        bar: { value: `${n} / ${GOAL_TARGET}`, width: `${Math.min(100, (100 * n) / GOAL_TARGET)}%`, tick: n >= GOAL_TARGET, tickExplained: n >= GOAL_TARGET, notice: false, fillColor: 'rgb(1, 2, 3)',
+            renderedFraction: Math.min(1, n / GOAL_TARGET) },
+        restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } });
+
+    it('the designed saves reach the goal, so a correct product can PASS the full-bar row (three could only HOLD)', () => {
+        expect(J1D_OWN_DESIGNED_SAVES).toBeGreaterThanOrEqual(GOAL_TARGET);
+        expect(goalRoundTripVerdict(trip(J1D_OWN_DESIGNED_SAVES) as never, J1D_OWN_DESIGNED_SAVES)).toMatchObject({ status: 'PASS', reason: 'goal_round_trip' });
+        expect(goalRoundTripVerdict(trip(3) as never, 3)).toMatchObject({ status: 'HOLD', reason: 'goal_not_reached' });
+    });
+
+    it('take D is recorded right after A and before the Practice-again pass, so B and C stay the two newest takes', () => {
+        const d = HELPER.indexOf('takeD = (await firstTake(page, gate, `${J1D_OWN_SUITE}-second`,');
+        expect(d).toBeGreaterThan(HELPER.indexOf('const first = await firstTake(page, gate, `${J1D_OWN_SUITE}-first`);'));
+        expect(d).toBeLessThan(HELPER.indexOf('again = await practiceAgainEvidence(page, `${J1D_OWN_SUITE}-again`, takeA,'));
+        // D is comparison-eligible like B (the same 60 s window) and opens a fresh session page; only an id new to the journey counts.
+        expect(HELPER).toContain("{ open: async () => { await page.goto('/session'); }, recordMs: J1D_SAVE_TAKE_MS, earlier: [takeA] }");
+        // B and C each exclude every id saved before them; the captured pair stays [A, B].
+        expect(HELPER).toContain('takeB = newSavedId(again?.savedSessionId, j.takes);');
+        expect(HELPER).toContain('const earlier = [...j.takes];');
+        expect(HELPER).toContain('const captured = [takeA, takeB].filter(');
+        expect(HELPER).toContain('const knownTakesHold = j1dOwnInventoryHold(known, [takeA, takeD, takeB, takeC]);');
+        expect(HELPER).toContain('takeIds: known.takeIds, knownTakesHold,');
+    });
+
+    it('newSavedId: an id already read for an earlier take is never taken for a later one', () => {
+        expect(newSavedId('d', ['a'])).toBe('d');
+        expect(newSavedId('a', ['a'])).toBeNull();
+        expect(newSavedId('b', ['a', 'd', 'b'])).toBeNull();
+        expect(newSavedId(null, [])).toBeNull();
+        expect(newSavedId('', [])).toBeNull();
+        expect(newSavedId(undefined, ['a'])).toBeNull();
+    });
+
+    it('j1dOwnInventoryHold: exactly four distinct ids the journey read, all among the owner\'s saved takes, else HOLD', () => {
+        const known = { takeIds: ['a', 'b', 'd', 'c'], hold: null };
+        expect(j1dOwnInventoryHold(known, ['a', 'd', 'b', 'c'])).toBeNull();
+        expect(j1dOwnInventoryHold({ ...known, hold: 'the owner had 3 saved take(s)' }, ['a', 'd', 'b', 'c'])).toBe('the owner had 3 saved take(s)');
+        expect(j1dOwnInventoryHold(known, ['a', null, 'b', 'c'])).toMatch(/^the journey read 3 distinct saved take\(s\), not its 4 designed saves$/);
+        expect(j1dOwnInventoryHold(known, ['a', 'a', 'b', 'c'])).toMatch(/not its 4 designed saves/);
+        expect(j1dOwnInventoryHold({ takeIds: ['a', 'b', 'x', 'c'], hold: null }, ['a', 'd', 'b', 'c'])).toBe("the owner's saved takes are not exactly the journey's own designed saves");
+        expect(j1dOwnInventoryHold({ takeIds: ['a', 'b', 'd', 'c', 'x'], hold: null }, ['a', 'd', 'b', 'c'])).not.toBeNull();
     });
 });
