@@ -97,7 +97,7 @@ import { evaluateStartGate, startGateMessage } from '@/services/progress/progres
 import { installSttEvidenceCollector } from '@/services/transcription/sttEvidenceCollector';
 import { installSttIdentityAccessor } from '@/services/transcription/sttIdentity';
 import { evaluateRuntimeCandidateTakeGate } from '@/services/transcription/runtimeCandidateTakeGate';
-import { accessRefusalCopy, accessRefusalFor, noteAccessRefused, refusedTakeStatus, usageRefusalReason } from '@/services/accessRefusal';
+import { accessRefusalCopy, accessRefusalFor, noteAccessRefused, noteTrialEndedSaveRefused, refusedTakeStatus, usageRefusalReason } from '@/services/accessRefusal';
 import { FOCUS_START_COPY, focusStartBlock } from '@/services/objective/meaning/meaningReadiness';
 import { CaptureWithheldError } from '@/services/transcription/captureWithheld';
 import { focusChoiceChanged } from '@/services/practiceProductSelection';
@@ -1820,6 +1820,9 @@ export class SpeechRuntimeController {
             const retryAuthority = this.captureStopAuthority(this.lifecycleVersion, this.service, targetSessionId);
             const retryToken = { cancelled: false, version: retryAuthority.lifecycleVersion };
             const retryStillOwnsSharedState = () => this.stopStillOwnsSharedState(retryAuthority, retryToken);
+            // N1: the account this slot was armed for, read before the first await. A refusal that arrives later is
+            // this recording's own, never the account signed in by then; with no provable owner it is not recorded.
+            const retryOwnerId = fullSave.savedTake?.ownerId ?? fullSave.initialSave?.userId ?? null;
             try {
                 // #2079: for a recovered admitted take, validate the actual session, not only the
                 // asynchronously updated owner store. Never write while auth is unavailable or changed.
@@ -1892,7 +1895,10 @@ export class SpeechRuntimeController {
                     }
                 }
                 const completion = await completeSessionWithinConfirmationBudget(targetSessionId, fullSave.completeArgs);
-                if (!completion?.success) return false;
+                if (!completion?.success) {
+                    if (completion?.trialExpired === true) noteTrialEndedSaveRefused(retryOwnerId, fullSave.subject?.subject_attempt_id);
+                    return false;
+                }
                 // #1161: attribution via the trusted server producer. null = transient → stay retryable.
                 const attrRes = await this.attestSessionEngine(targetSessionId, fullSave.attributionEvidence);
                 if (attrRes !== null) {
@@ -6941,6 +6947,9 @@ export class SpeechRuntimeController {
                                 // (completeSession + attribution), not just the attribution write. The recovery
                                 // draft remains content-free. Never overwrite a different session's retry.
                                 const uncertain = completion?.completionNotSent !== true;
+                                // N1: the server's own trial-ended refusal is final for this take. Recorded before the
+                                // ended take is published, so the payment wall never offers a retry that cannot work.
+                                if (completion?.trialExpired === true) noteTrialEndedSaveRefused(stopOwnerId, takeSubject?.subject_attempt_id);
                                 if (uncertain && !this.stopStillOwnsSharedState(stopAuthority, token) && !this.onlyLeaveFenced(stopRecordingId)) {
                                     // The old operation can settle server-side; do not re-arm a recovery
                                     // slot after reset or write failed over the unconfirmed completion.

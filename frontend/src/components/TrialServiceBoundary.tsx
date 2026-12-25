@@ -9,6 +9,7 @@ import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { ENV } from '@/config/TestFlags';
 import { currentAttemptId } from '@/services/telemetry/journeyIdentity';
 import { savedTakeAttempt } from '@/services/telemetry/savedTakeTarget';
+import { trialEndedSaveRefused } from '@/services/accessRefusal';
 
 /**
  * Account surfaces an expired, unpaid account can still reach from the payment wall. Each route listed here
@@ -181,7 +182,9 @@ export function TrialServiceBoundary({ children, allowTakeToFinish = false }: { 
     const retryKey = recentlySavedTrial ? `${recentlySavedTrial.ownerId}:${recentlySavedTrial.attemptId}` : null;
     const retryAllowed = expired && allowTakeToFinish && recentlySavedTrial?.ownerId === userId
         && retryKey !== null && retryTrial.current === retryKey
-        && (pendingSave === 'initial_save' || pendingSave === 'full_save') && !heldTakeSaved;
+        && (pendingSave === 'initial_save' || pendingSave === 'full_save') && !heldTakeSaved
+        // The server's own trial-ended refusal of this take's save is final: no retry that it would refuse again.
+        && !trialEndedSaveRefused(recentlySavedTrial.ownerId, recentlySavedTrial.attemptId);
     const retryBusy = retryStatus?.key === retryKey && retryStatus?.state === 'busy';
     const checking = access.isPending || access.isFetching;
     if (!refused && checking) {

@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Suspense, useLayoutEffect, type ReactNode } from 'react';
 import { TrialServiceBoundary } from '../TrialServiceBoundary';
 import { __resetSavedTakesForTests, noteSavedTake } from '@/services/telemetry/savedTakeTarget';
+import { __resetAccessRefusalForTests, noteTrialEndedSaveRefused } from '@/services/accessRefusal';
 import type { RecordingSubject } from '@/services/telemetry/recordingSubject';
 
 const state = vi.hoisted(() => ({
@@ -54,6 +55,7 @@ beforeEach(() => {
     state.e2e = false;
     state.attemptId = null;
     __resetSavedTakesForTests();
+    __resetAccessRefusalForTests();
     state.take = { runtimeState: 'IDLE', engineSelectionLocked: false, pendingResolutionKind: null, completedSessionId: null };
     state.query = {
         data: undefined, dataUpdatedAt: 1, error: null, isPending: false,
@@ -232,6 +234,37 @@ describe('trial service payment wall', () => {
         expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry Save' })); });
         expect(state.retryExpired).toHaveBeenCalledWith('owner', 'attempt-held');
+    });
+
+    it.each([['before Stop', true], ['after Stop', false]])('N1: when the server itself refused that save because the trial ended, no Retry Save is offered (expiry found %s)', (_n, expiresFirst) => {
+        const expire = () => { state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 }; view.rerender(sessionTree()); };
+        // The controller records the server's refusal before it publishes the ended take.
+        const fail = (owner = 'owner', attempt = 'attempt-held') => {
+            noteTrialEndedSaveRefused(owner, attempt);
+            state.take = { ...state.take, runtimeState: 'FAILED', pendingResolutionKind: 'full_save' }; view.rerender(sessionTree());
+        };
+        state.query.data = { ...permit, trial_active: true, trial_seconds_remaining: 60 };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING', engineSelectionLocked: true };
+        const view = render(sessionTree());
+        if (expiresFirst) { expire(); fail(); } else { fail(); expire(); }
+        expect(screen.getByTestId('trial-payment-wall')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Retry Save' }), 'a retry the server will refuse again is not offered').not.toBeInTheDocument();
+        // A take the wall kept open past the refusal is told plainly; one that ended first shows the plain wall, as before.
+        expect(screen.queryByTestId('trial-take-not-saved')?.textContent ?? null)
+            .toBe(expiresFirst ? 'The recording in progress when your free trial ended was not saved.' : null);
+        expect(screen.queryByText('PRIVATE SAVED WORK')).not.toBeInTheDocument();
+    });
+
+    it.each([['another account', 'someone-else', 'attempt-held'], ['another recording', 'owner', 'attempt-other']])('N1 control: a refusal recorded for %s does not withdraw this take\'s Retry Save', (_n, owner, attempt) => {
+        noteTrialEndedSaveRefused(owner, attempt);
+        state.query.data = { ...permit, trial_active: true, trial_seconds_remaining: 60 };
+        state.attemptId = 'attempt-held';
+        state.take = { ...state.take, runtimeState: 'RECORDING', engineSelectionLocked: true };
+        const view = render(sessionTree());
+        state.take = { ...state.take, runtimeState: 'FAILED', pendingResolutionKind: 'full_save' }; view.rerender(sessionTree());
+        state.query = { ...state.query, data: { can_start: false, error: 'trial_expired' }, dataUpdatedAt: 2 }; view.rerender(sessionTree());
+        expect(screen.getByRole('button', { name: 'Retry Save' })).toBeInTheDocument();
     });
 
     it('#2079: a fresh expired page or unrelated paid take never offers this exception', () => {

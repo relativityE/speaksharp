@@ -449,6 +449,8 @@ export interface CompleteSessionResult {
   completionNotSent?: true;
   /** The server holds no such session for this user, so no save of it can land. */
   sessionNotFound?: true;
+  /** The server refused this completion because the trial ended and it had not admitted the take: final for that take. */
+  trialExpired?: true;
   /** Present only on success — the server's explicit outcome, never derived client-side. */
   transcriptOutcome?: TranscriptOutcome;
   transcriptState?: TranscriptState;
@@ -526,6 +528,7 @@ function parseCompleteSessionV2 (raw: unknown, expectedStatus: string): Complete
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { success: false };
   const r = raw as Record<string, unknown>;
   if (r.success === false && r.error === 'session_not_found') return { success: false, sessionNotFound: true };
+  if (r.success === false && r.error === 'trial_expired') return { success: false, trialExpired: true };
   // Both flags are required and must be exactly true — not truthy.
   if (r.success !== true || r.session_saved !== true) return { success: false };
   // The typed outcome must be present and known. An unrecognised value means the server contract moved
