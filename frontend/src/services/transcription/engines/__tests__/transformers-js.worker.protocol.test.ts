@@ -430,13 +430,14 @@ describe('transformers-js.worker protocol contract', () => {
                 await from?.put(`/models/${model}/${file}`, new Response(body.slice() as BodyInit)).catch(() => undefined);
                 return body;
             };
-            const used = vi.fn();
+            const used = vi.fn(), dispose = vi.fn(async () => undefined), swallow = { errors: false };
             const env: { useBrowserCache: boolean; useCustomCache?: boolean; customCache?: typeof cache } = { useBrowserCache: true };
             vi.doMock('@xenova/transformers', () => ({ env, pipeline: async () => {
                 // As the real library does (seen in Chrome): it tries each model class, and reports the last one's reason, not the file's.
-                const files = await Promise.all([read(REQUIRED, true), read(OPTIONAL, false)]).catch(() => { throw new Error('Unsupported model type: whisper'); });
+                const optional = read(OPTIONAL, false).catch((error: unknown) => { if (swallow.errors) return null; throw error; });
+                const files = await Promise.all([read(REQUIRED, true), optional]).catch(() => { throw new Error('Unsupported model type: whisper'); });
                 used(...files);
-                return vi.fn();
+                return Object.assign(vi.fn(), { dispose });
             } }));
             await loadWorkerModule();
             const responsePins = await Promise.all(Object.entries(good).map(async ([file, body]) => ({ url: urlOf(file), bytes: body.byteLength,
@@ -450,7 +451,7 @@ describe('transformers-js.worker protocol contract', () => {
                 });
             };
             const fetched = () => network.mock.calls.map(([input]) => String(input).split(`/models/${model}/`)[1]);
-            return { load, fetched, used, network, cache, stored: () => Object.fromEntries([...files].map(([url, body]) => [url.split(`/${model}/`)[1], body])) };
+            return { load, fetched, used, dispose, swallow, network, cache, stored: () => Object.fromEntries([...files].map(([url, body]) => [url.split(`/${model}/`)[1], body])) };
         };
 
         it('valid stored files load with no download', async () => {
@@ -516,6 +517,20 @@ describe('transformers-js.worker protocol contract', () => {
             network.mockRejectedValueOnce(new TypeError('Failed to fetch'));
             expect(await load(40)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('Failed to fetch') });
             expect(used).not.toHaveBeenCalled();
+        });
+
+        it('a refused file the library carries on without is never ready: that model is released, and the retry loads', async () => {
+            const { load, fetched, used, dispose, swallow, stored } = await setup({ ...good, [OPTIONAL]: bad });
+            swallow.errors = true;
+            dispose.mockRejectedValueOnce(new Error('release failed'));
+            expect(await load(41)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('MODEL_RESPONSE_INTEGRITY_FAILED') });
+            expect(used).toHaveBeenCalledExactlyOnceWith(good[REQUIRED], null);
+            expect(dispose).toHaveBeenCalledTimes(1);
+            expect(await load(42)).toMatchObject({ type: 'ready' });
+            expect(fetched()).toEqual([OPTIONAL]);
+            expect(used).toHaveBeenLastCalledWith(good[REQUIRED], good[OPTIONAL]);
+            expect(dispose).toHaveBeenCalledTimes(1);
+            expect(stored()).toEqual(good);
         });
 
         it('an optional file the server does not have is still optional', async () => {

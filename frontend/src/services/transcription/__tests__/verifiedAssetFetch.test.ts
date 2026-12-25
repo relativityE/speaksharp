@@ -156,6 +156,32 @@ describe('CR-8: a damaged stored file repairs itself on the next try', () => {
         expect(network).toHaveBeenCalledTimes(1);
     });
 
+    it.each(Object.entries({ ...DAMAGED, oversized: new Uint8Array([1, 2, 3, 4, 5]) }))('%s, with download progress reported: removed once, then fetched again', async (_name, bad) => {
+        const { storage, names } = namedCaches({ [VERIFIED_MODEL_CACHE]: { [URL_A]: bad, [URL_B]: GOOD } });
+        const network = vi.fn(async () => new Response(GOOD.slice() as BodyInit));
+        const pins = [{ url: URL_A, sha256: await sha(GOOD), bytes: 4 }, { url: URL_B, sha256: await sha(GOOD), bytes: 4 }];
+        const get = createVerifiedAssetFetch(pins, SCOPE, network as unknown as typeof fetch, storage, vi.fn());
+        await expect(get(URL_A)).rejects.toThrow('MODEL_RESPONSE_INTEGRITY_FAILED');
+        expect(network).not.toHaveBeenCalled();
+        expect(names()).toEqual({ [VERIFIED_MODEL_CACHE]: [URL_B] });
+        expect(new Uint8Array(await (await get(URL_A)).arrayBuffer())).toEqual(GOOD);
+        expect(network).toHaveBeenCalledTimes(1);
+    });
+
+    it('a stored file that cannot be read or checked is refused and kept: it is not proven damaged', async () => {
+        const { storage, names } = namedCaches({ [VERIFIED_MODEL_CACHE]: { [URL_A]: GOOD } });
+        const get = createVerifiedAssetFetch([{ url: URL_A, sha256: await sha(GOOD), bytes: 4 }], SCOPE, vi.fn() as unknown as typeof fetch, storage, vi.fn());
+        const digest = vi.spyOn(crypto.subtle, 'digest').mockRejectedValueOnce(new Error('digest unavailable'));
+        await expect(get(URL_A)).rejects.toThrow('digest unavailable');
+        digest.mockRestore();
+        const match = storage.match.bind(storage);
+        (storage as { match: unknown }).match = async () => chunkedResponse([GOOD.slice(0, 2)], { failAfter: 1 });
+        await expect(get(URL_A)).rejects.toThrow('network aborted');
+        (storage as { match: unknown }).match = match;
+        expect(names()).toEqual({ [VERIFIED_MODEL_CACHE]: [URL_A] });
+        expect(new Uint8Array(await (await get(URL_A)).arrayBuffer())).toEqual(GOOD);
+    });
+
     it('a server that keeps sending the wrong file is refused every time and never stored', async () => {
         const { storage, names } = namedCaches({ [VERIFIED_MODEL_CACHE]: { [URL_A]: DAMAGED.truncated } });
         const network = vi.fn(async () => new Response(DAMAGED.truncated.slice() as BodyInit));

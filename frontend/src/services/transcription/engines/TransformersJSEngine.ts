@@ -439,6 +439,15 @@ export class TransformersJSEngine extends STTEngine {
                         progress_callback
                     }
                 );
+                // CR-1: the library can carry on without a file that was refused. That model is incomplete: release it, never announce it.
+                const refused = libraryLoader?.refusal() ?? null;
+                if (refused !== null) {
+                    await Promise.resolve((loaded as { dispose?: () => Promise<unknown> }).dispose?.()).catch((disposeError: unknown) => {
+                        this.recordReleaseFailure(new Error('[TransformersJS] disposing a pipeline with a refused file FAILED (release uncertain): '
+                            + (disposeError instanceof Error ? disposeError.message : String(disposeError))));
+                    });
+                    throw refused;
+                }
             } catch (error) {
                 const localError = libraryLoader?.refusal() ?? error;
                 // STRICT NO-HF: do NOT fall back to Hugging Face. Keep allowRemoteModels=false and fail

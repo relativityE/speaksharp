@@ -110,7 +110,7 @@ describe('TransformersJSEngine (Unit)', () => {
         const file = 'config.json';
         const path = `/models/${CONFIGURED_CANDIDATE.execution.localModelId}/${file}`;
         /** Real browser conditions for the page loader; the mocked library reads one stored file, then downloads one. */
-        const load = async (stored: string | null, reply: () => Promise<Response>) => {
+        const load = async (stored: string | null, reply: () => Promise<Response>, dispose: (() => Promise<void>) | null = null) => {
             vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Chrome/140');
             const removed = vi.fn(async () => true), network = vi.fn(reply);
             vi.stubGlobal('caches', { open: async () => ({ match: async () => (stored === null ? undefined : new Response(stored)), delete: removed, put: vi.fn() }) });
@@ -120,8 +120,9 @@ describe('TransformersJSEngine (Unit)', () => {
                 const env = mockEnv as typeof mockEnv & { useCustomCache?: boolean; customCache?: { match(key: string): Promise<Response | undefined> } };
                 expect([env.useBrowserCache, env.useCustomCache]).toEqual([false, true]);
                 const body = await env.customCache!.match(path) ?? await globalThis.fetch(path);
-                await body.body!.getReader().read().catch(() => { throw new Error('Unsupported model type: whisper'); });
-                return async () => ({ text: '' });
+                // With `dispose`, the library carries on without the refused file and returns a model.
+                await body.body!.getReader().read().catch(() => { if (!dispose) throw new Error('Unsupported model type: whisper'); });
+                return Object.assign(async () => ({ text: '' }), dispose ? { dispose } : {});
             });
             const onReady = vi.fn();
             engine = new TransformersJSEngine({ onTranscriptUpdate: vi.fn(), onReady });
@@ -139,6 +140,19 @@ describe('TransformersJSEngine (Unit)', () => {
             expect(removed).toHaveBeenCalledExactlyOnceWith(new URL(path, window.location.origin).href);
             expect(network).not.toHaveBeenCalled();
             expect(restored).toBe(true);
+        });
+
+        it.each([true, false])('a refused file the library carries on without is never ready, and that model is released (release works: %s)', async (works) => {
+            const dispose = vi.fn(async () => { if (!works) throw new Error('release failed'); });
+            const { result, onReady, removed } = await load('damaged', async () => new Response('unused'), dispose);
+            expect(String((result as { error: Error }).error.message)).toContain('MODEL_RESPONSE_INTEGRITY_FAILED');
+            expect(onReady).not.toHaveBeenCalled();
+            expect(dispose).toHaveBeenCalledTimes(1);
+            expect(removed).toHaveBeenCalledTimes(1);
+            // A model that could not be released stays on record: teardown reports it, never a clean end.
+            const teardown = await engine.destroy().then(() => 'clean', (error: Error) => error.message);
+            expect(teardown).toContain(works ? 'clean' : 'release uncertain');
+            engine = new TransformersJSEngine({ onTranscriptUpdate: vi.fn(), onReady });
         });
 
         it('a wrong download is refused', async () => {

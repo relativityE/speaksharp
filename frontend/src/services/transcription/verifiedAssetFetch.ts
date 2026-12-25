@@ -11,9 +11,9 @@ const matchesPin = async (body: ArrayBuffer, pin: AssetResponsePin) =>
 /**
  * Reads a pinned body, reporting each increase in received bytes. The library sees nothing until the body is verified,
  * so without this a healthy long transfer looks like a stalled download (#2159). A body that grows past its pinned size
- * is cancelled at once; size and SHA-256 are still checked by the caller before anything is returned or cached.
+ * is cancelled at once and returned as null; size and SHA-256 are still checked by the caller before anything is returned or cached.
  */
-async function readReportingBytes(response: Response, pin: AssetResponsePin, onBytes: (loaded: number) => void): Promise<ArrayBuffer> {
+async function readReportingBytes(response: Response, pin: AssetResponsePin, onBytes: (loaded: number) => void): Promise<ArrayBuffer | null> {
     if (!response.body) return response.arrayBuffer();
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -24,7 +24,7 @@ async function readReportingBytes(response: Response, pin: AssetResponsePin, onB
         if (!value?.byteLength) continue;
         if (pin.bytes !== undefined && loaded + value.byteLength > pin.bytes) {
             await reader.cancel().catch(() => undefined);
-            throw Error('MODEL_RESPONSE_INTEGRITY_FAILED');
+            return null;
         }
         chunks.push(value);
         loaded += value.byteLength;
@@ -58,7 +58,7 @@ export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scop
         const response=cached??await upstream(input,init);
         if(!response.ok){if(storage===null)return response; throw Error('MODEL_RESPONSE_FAILED');}
         const body=onBytes?await readReportingBytes(response,pin,(loaded)=>onBytes(url,loaded)):await response.arrayBuffer();
-        if(!await matchesPin(body,pin)){
+        if(!body||!await matchesPin(body,pin)){
             // CR-8: this attempt still fails, but the damaged copy goes, so the next one can fetch a clean file.
             if(cached&&storage)try{await(await storage.open(VERIFIED_MODEL_CACHE)).delete(url);}catch{/* Refused storage keeps the copy; it is refused again. */}
             throw Error('MODEL_RESPONSE_INTEGRITY_FAILED');

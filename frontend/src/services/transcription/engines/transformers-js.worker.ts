@@ -274,10 +274,17 @@ async function init(
     const loaderFetch: typeof fetch | undefined = libraryLoader?.fetch ?? assetFetch?.observedFetch;
     try {
         if (loaderFetch) self.fetch = loaderFetch;
-        transcriber = await pipeline('automatic-speech-recognition', localModelId, {
+        const loaded = await pipeline('automatic-speech-recognition', localModelId, {
             quantized: true,
             progress_callback,
         });
+        // CR-1: the library can carry on without a file that was refused. That model is incomplete: release it, never announce it.
+        const refused = libraryLoader?.refusal() ?? null;
+        if (refused !== null) {
+            await Promise.resolve((loaded as { dispose?: () => Promise<unknown> }).dispose?.()).catch(() => undefined);
+            throw refused;
+        }
+        transcriber = loaded;
     } catch (loadError) {
         // Fail-fast with a NAMED, attributable error so the harness/mic isn't left hanging.
         // The worker's onmessage handler catches this and posts a single type:'error'.
