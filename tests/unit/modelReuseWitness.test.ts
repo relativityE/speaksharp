@@ -26,6 +26,23 @@ const FIRST = [loaded('speech'), loaded('meaning')];
 const SWITCHES = [{ product: 'open-mic' as const, ready: true }, { product: 'focus-points' as const, ready: true }];
 const NONE = { requests: 0, networkBytes: 0, answeredFromCache: 0 };
 
+// The cache probe waits out real settle and read bounds (5 s each) when a repeat never comes, which is what these
+// controls prove. Drive those waits on a fake clock so the file stays inside the evidence run's 60 s bound; the
+// same bounds, events and verdicts apply, only the wall clock is not spent.
+async function onFakeClock<T>(body: () => Promise<T>): Promise<T> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+        let done = false;
+        const ran = body();
+        ran.then(() => { done = true; }, () => { done = true; });
+        for (let spent = 0; !done; spent += 50) {
+            if (spent > 600_000) throw new Error('fake clock: body still waiting after 10 minutes of fake time');
+            await vi.advanceTimersByTimeAsync(50);
+        }
+        return await ran;
+    } finally { vi.useRealTimers(); }
+}
+
 describe('which model a request belongs to', () => {
     it('uses the shipped locations of the configured speech model and the meaning model, and calls the same files anywhere else off-site', () => {
         expect(SITE.speechRoot).not.toBe(SITE.meaningRoot);
@@ -405,20 +422,22 @@ describe('the watch over the page and its workers', () => {
         expect(result.verdict).toBe('HOLD'); expect(result.codes).toContain('model-request-not-recorded');
     });
     it('Sam 4, negative control: workers attached and model files fetched, with no model request on record from any worker, holds', async () => {
-        const b = browser();
-        const tracker = await trackModelReuse(b.page, SITE);
-        b.openWorker(); await tick();
-        b.load('page', SPEECH); b.load('page', MEANING);
-        tracker.startReuse(); tracker.switched('open-mic', true); tracker.switched('focus-points', true);
-        const result = await tracker.result();
-        expect(result).toMatchObject({ verdict: 'HOLD', codes: ['worker-requests-not-covered'] });
-        // The live probe's own worker is not an app worker, and never counts as covering one.
-        expect(tracker.requestCounts()).toMatchObject({ recordedFromWorkers: { first: 0, reuse: 0 }, recordedFromPage: { first: 2, reuse: 0 }, workersAttached: 1 });
-        // With no worker attached, a page-only record is no coverage gap.
-        const alone = browser({ probes: ['page'] });
-        const quiet = await trackModelReuse(alone.page, SITE);
-        alone.load('page', SPEECH);
-        expect((await quiet.result()).codes).not.toContain('worker-requests-not-covered');
+        await onFakeClock(async () => {
+            const b = browser();
+            const tracker = await trackModelReuse(b.page, SITE);
+            b.openWorker(); await tick();
+            b.load('page', SPEECH); b.load('page', MEANING);
+            tracker.startReuse(); tracker.switched('open-mic', true); tracker.switched('focus-points', true);
+            const result = await tracker.result();
+            expect(result).toMatchObject({ verdict: 'HOLD', codes: ['worker-requests-not-covered'] });
+            // The live probe's own worker is not an app worker, and never counts as covering one.
+            expect(tracker.requestCounts()).toMatchObject({ recordedFromWorkers: { first: 0, reuse: 0 }, recordedFromPage: { first: 2, reuse: 0 }, workersAttached: 1 });
+            // With no worker attached, a page-only record is no coverage gap.
+            const alone = browser({ probes: ['page'] });
+            const quiet = await trackModelReuse(alone.page, SITE);
+            alone.load('page', SPEECH);
+            expect((await quiet.result()).codes).not.toContain('worker-requests-not-covered');
+        });
     });
     // Sam, Dec 24 (0034, 5b): coverage counts known model traffic from EITHER record, so a broken Playwright listener cannot hide it.
     it('0034 5b, negative control: Playwright saw nothing, the CDP record holds page-only model rows and app workers are attached: HOLD', async () => {
@@ -553,13 +572,13 @@ describe('the watch over the page and its workers', () => {
         return { bytes: (n: number) => say('Network.dataReceived', { encodedDataLength: n }), finish: (n: number) => say('Network.loadingFinished', { encodedDataLength: n }), fail: () => say('Network.loadingFailed', {}) };
     };
     const SMALL = at(`${SITE.speechRoot}/tokenizer.json`);
-    it('negative control: a first load still running at the switch holds, although both weights had arrived', async () => {
+    it('negative control: a first load still running at the switch holds, although both weights had arrived', () => onFakeClock(async () => {
         const b = await loadedOnce();
         const t = straddling(b, SMALL, 'late');
         t.bytes(10);
         b.reopen();
         expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['speech-still-loading-at-switch'] });
-    }, 10_000);
+    }), 10_000);
     it('negative control: a first load that finishes only after the switch still holds, and its later bytes are shown', async () => {
         const b = await loadedOnce();
         const t = straddling(b, SMALL, 'late');
@@ -599,12 +618,12 @@ describe('the watch over the page and its workers', () => {
         ['a service worker opens', {}, (b: { context: EventEmitter }) => b.context.emit('serviceworker'), ['service-worker-opened']],
         ['a second page is open', { pages: 2 }, () => undefined, ['another-page-open']],
         ['another page opens after the switch', {}, (b: { context: EventEmitter }) => b.context.emit('page'), ['another-page-open']],
-    ])('holds when %s', async (_name, options, happen, codes) => {
+    ])('holds when %s', (_name, options, happen, codes) => onFakeClock(async () => {
         const b = await loadedOnce(options as Parameters<typeof browser>[0]);
         b.reopen();
         happen(b);
         expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes });
-    }, 10_000);
+    }), 10_000);
     it('lets go of the browser when a worker cannot be watched, so the take is never left waiting', async () => {
         const b = await loadedOnce({ worker: 'refuses' });
         await vi.waitFor(() => expect(b.detach).toHaveBeenCalled());
@@ -674,22 +693,22 @@ describe('nightly 51690450753: the HTTP cache in normal mode is proven by a cach
             expect(result.codes).toEqual(repeat === 'runtime' ? ['runtime-again-cache-mode-unread', 'http-cache-not-proven'] : ['http-cache-not-proven']);
         }
     });
-    it('negative control: a repeated speech model FAILs whatever the cache: refetched, unproven or explicitly off', async () => {
+    it('negative control: a repeated speech model FAILs whatever the cache: refetched, unproven or explicitly off', () => onFakeClock(async () => {
         for (const [options, mode] of [[{ cacheRepeat: 'refetched' }, undefined], [{ cacheRepeat: 'none' }, undefined], [{}, 'disabled']] as const) {
             const { tracker } = await switched(options, 'speech', mode);
             const result = await tracker.result();
             expect(result.verdict).toBe('FAIL');
             expect(result.codes[0]).toBe('speech-model-downloaded-again');
         }
-    }, 30_000);
-    it('no repeat on record is unproven, and holds; one requester served and the other whole again is not on', async () => {
+    }), 30_000);
+    it('no repeat on record is unproven, and holds; one requester served and the other whole again is not on', () => onFakeClock(async () => {
         const none = await switched({ cacheRepeat: 'none' }, 'none');
         expect(await none.tracker.httpCache()).toEqual({ disabled: null, by: 'unproven' });
         expect(await none.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['http-cache-not-proven'] });
         const half = await switched({ probes: ['page'] }, 'none');
         expect(await half.tracker.httpCache()).toEqual({ disabled: null, by: 'unproven' });
-    }, 30_000);
-    it('control (review, 25 Dec): a normal-mode caller with the cache-off launch flags never qualifies on the flags alone', async () => {
+    }), 30_000);
+    it('control (review, 25 Dec): a normal-mode caller with the cache-off launch flags never qualifies on the flags alone', () => onFakeClock(async () => {
         const flags = ['--no-first-run', '--disable-cache', '--disk-cache-size=0'];
         for (const [cacheRepeat, by] of [['refetched', 'probe-refetched'], ['none', 'unproven'], ['no-extra', 'unproven']] as const) {
             const { tracker } = await switched({ commandLine: flags, cacheRepeat }, 'runtime');
@@ -703,13 +722,13 @@ describe('nightly 51690450753: the HTTP cache in normal mode is proven by a cach
         const kept = await switched({ commandLine: flags }, 'runtime');
         expect(await kept.tracker.httpCache()).toEqual({ disabled: false, by: 'probe' });
         expect(await kept.tracker.result()).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'] });
-    }, 30_000);
-    it('a repeat with no true status reported (no responseReceivedExtraInfo) is unproven, never a kept copy', async () => {
+    }), 30_000);
+    it('a repeat with no true status reported (no responseReceivedExtraInfo) is unproven, never a kept copy', () => onFakeClock(async () => {
         const { tracker } = await switched({ cacheRepeat: 'no-extra' }, 'none');
         expect(tracker.cacheRepeats()).toEqual({ page: 'unread', worker: 'unread' });
         expect(await tracker.httpCache()).toEqual({ disabled: null, by: 'unproven' });
         expect(await tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['http-cache-not-proven'] });
-    }, 30_000);
+    }), 30_000);
     it('explicit-off: every ACK, yet a kept copy answered the repeat, is contradictory and holds; a whole refetch alone is never off', async () => {
         const { tracker } = await switched({ cacheRepeat: 'served' }, 'runtime', 'disabled');
         expect(await tracker.httpCache()).toEqual({ disabled: null, by: 'probe-contradicts-off' });
@@ -754,7 +773,7 @@ describe('review, 25 Dec: the cacheable repeat cannot be faked by event order, r
             expect((await cacheOf({ extraOrder, cacheRepeat: 'refetched' })).mode).toEqual({ disabled: null, by: 'probe-refetched' });
         }
     }, 30_000);
-    it('a redirect in front of the probe file, or into it, never counts: the hop and its id are ambiguous', async () => {
+    it('a redirect in front of the probe file, or into it, never counts: the hop and its id are ambiguous', () => onFakeClock(async () => {
         for (const into of [false, true]) {
             const { mode, repeats } = await cacheOf({ cacheScript: (mark, f) => {
                 for (const from of ['page', 'worker']) for (const status of [200, 304]) {
@@ -771,8 +790,8 @@ describe('review, 25 Dec: the cacheable repeat cannot be faked by event order, r
             expect(repeats).toEqual({ page: 'unread', worker: 'unread' });
             expect(mode).toEqual({ disabled: null, by: 'unproven' });
         }
-    }, 30_000);
-    it('an unrelated 304 between the two asks, for another URL or under the same id elsewhere, never turns a repeat into cache proof', async () => {
+    }), 30_000);
+    it('an unrelated 304 between the two asks, for another URL or under the same id elsewhere, never turns a repeat into cache proof', () => onFakeClock(async () => {
         for (const sameId of [false, true]) {
             const { mode } = await cacheOf({ cacheScript: (mark, f) => {
                 for (const from of ['page', 'worker']) {
@@ -790,7 +809,7 @@ describe('review, 25 Dec: the cacheable repeat cannot be faked by event order, r
             } });
             expect(mode).toEqual({ disabled: null, by: 'unproven' });
         }
-    }, 30_000);
+    }), 30_000);
     it('explicit-off: a worker\'s cacheable repeat before that worker\'s own ACK leaves off unshown; after its ACK it qualifies', async () => {
         for (const early of [true, false]) {
             const { mode, tracker } = await cacheOf({ lateAck: ['p'], cacheScript: async (mark, f) => {
@@ -845,7 +864,7 @@ describe('review, 25 Dec (rulings A and B): explicit-off needs the app\'s own wo
             expect(await tracker.httpCache()).toEqual(mode);
         }
     }, 30_000);
-    it('ruling B control: explicit-off with a redirect in front of the probe file, or no true status, is unproven, never witness', async () => {
+    it('ruling B control: explicit-off with a redirect in front of the probe file, or no true status, is unproven, never witness', () => onFakeClock(async () => {
         const redirected = browser({ cacheScript: (mark, f) => {
             for (const from of ['page', 'worker']) for (let n = 0; n < 2; n += 1) {
                 const requestId = f.nextId();
@@ -866,7 +885,7 @@ describe('review, 25 Dec (rulings A and B): explicit-off needs the app\'s own wo
         expect(await s.httpCache()).toEqual({ disabled: null, by: 'unproven' });
         expect(await s.result()).toMatchObject({ verdict: 'HOLD' });
         expect((await s.result()).codes).toContain('http-cache-not-proven');
-    }, 30_000);
+    }), 30_000);
 });
 
 describe('review, 25 Dec: an id that turns ambiguous later can neither hide a proven model download nor qualify a repeat as reuse', () => {
