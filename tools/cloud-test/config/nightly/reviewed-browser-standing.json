@@ -1,0 +1,1 @@
+{"schema":"nightly-browser-standing-policy/v1","repository":"relativityE/speaksharp","workflow":".github/workflows/nightly-node.yml","stateRoot":"6b2fbdf0ece6d1e52a3ccaa234cc9a9600dd67a9","domain":"speaksharp.test","allowed":["J1.c","J1.d","J4.a","J4.b","J5.a","J5.b","J5.c","J6","J7.a","J7.b","J7.c"],"coachProvider":"none","maxCreatesPerLeg":1}
