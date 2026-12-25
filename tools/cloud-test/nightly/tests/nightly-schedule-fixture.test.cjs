@@ -116,15 +116,19 @@ const AFTER = ['nightly-journey-report', 'nightly-cleanup-writer'];
 const HELPERS = ['playwright-cache-warm'];
 // The time limit: one job after the report and the writer, run whenever both are, reading GitHub's times and writing nothing.
 const GATE = 'nightly-duration-gate';
-const isChild = n => n !== ISSUER && !AFTER.includes(n) && !HELPERS.includes(n) && n !== GATE;
+// G12: J5.c's isolated checks on their own disposable stack. A check job, not a leg: only the report reads it.
+const CHECKS = ['local-j5c-retention'];
+const isChild = n => n !== ISSUER && !AFTER.includes(n) && !HELPERS.includes(n) && n !== GATE && !CHECKS.includes(n);
 
 test('enabled schedule with blank manual inputs: issuer, all 17 children, report and writer run; 23 rows owned', () => {
     const { ran, jobs } = simulate({ event: 'schedule', inputs: {}, vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' } });
     assert.deepEqual(ran.filter(isChild).sort(), [...CHILDREN].sort());
     assert.ok(ran.includes(ISSUER) && AFTER.every(n => ran.includes(n)) && HELPERS.every(n => ran.includes(n)), ran.join(','));
+    assert.ok(CHECKS.every(n => ran.includes(n)), ran.join(','));
     assert.ok(!ran.includes('preflight') && !ran.includes('weekly-billing-single-account'));
     // The report and the writer each wait for every child, and the children own exactly the 23 required rows.
-    for (const n of AFTER) assert.deepEqual([...jobs[n].needs].sort(), [ISSUER, ...CHILDREN].sort(), n);
+    assert.deepEqual([...jobs['nightly-journey-report'].needs].sort(), [ISSUER, ...CHILDREN, ...CHECKS].sort());
+    assert.deepEqual([...jobs['nightly-cleanup-writer'].needs].sort(), [ISSUER, ...CHILDREN].sort());
     assert.ok(ran.includes(GATE), ran.join(','));
     assert.deepEqual(jobs[GATE].needs, [ISSUER, ...AFTER]);
     assert.deepEqual(WRITER_JOBS.flatMap(j => j.legs).sort(), [...REQUIRED].sort());
@@ -195,7 +199,7 @@ test('the report gets the plan digest and GitHub\'s job results, and its last st
 test('cut (c) cache helper: admitted runs only, no credential, and no leg, report or writer waits on it', () => {
     const jobs = jobsOf(YML);
     assert.deepEqual(Object.keys(jobs).filter(n => !isChild(n) && n !== ISSUER && !AFTER.includes(n) && n !== GATE &&
-        !['preflight', 'weekly-billing-single-account'].includes(n)), HELPERS);
+        !CHECKS.includes(n) && !['preflight', 'weekly-billing-single-account'].includes(n)), HELPERS);
     const body = YML.slice(YML.indexOf('\n  playwright-cache-warm:\n'), YML.indexOf('\n  coaching-j1:\n'));
     assert.deepEqual(jobs['playwright-cache-warm'].needs, [ISSUER]);
     assert.equal(jobs['playwright-cache-warm'].if,
@@ -205,7 +209,8 @@ test('cut (c) cache helper: admitted runs only, no credential, and no leg, repor
     assert.match(body, /^          playwright-cache: 'warm'$/m);
     for (const [name, job] of Object.entries(jobs)) assert.ok(!job.needs.includes('playwright-cache-warm'), name);
     // Only this helper may warm; every credentialed setup restores and never writes.
-    for (const f of ['nightly-node.yml', 'nightly-ordinary-journey.yml', 'billing-local-stack-journey.yml']) {
+    for (const f of ['nightly-node.yml', 'nightly-ordinary-journey.yml', 'billing-local-stack-journey.yml',
+        'nightly-local-retention-stack.yml']) {
         const text = fs.readFileSync(path.resolve(__dirname, '../../../../.github/workflows', f), 'utf8');
         const modes = [...text.matchAll(/^ +playwright-cache: '([a-z]+)'$/gm)].map(m => m[1]);
         assert.deepEqual(modes.filter(m => m !== 'restore'), f === 'nightly-node.yml' ? ['warm'] : [], f);

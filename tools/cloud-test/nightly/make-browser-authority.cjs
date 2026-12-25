@@ -6,14 +6,15 @@ const {isAuthorizedManualOccurrence}=require('./manual-occurrence.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 const DOMAIN=/^(?:[a-z0-9-]{1,63}\.)+[a-z]{2,16}$/;
-const IDS=Object.freeze(['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
+// G10 (Dec 25): J1.c and J1.d each have their own run-owned account and no coaching, so they take this path too.
+const IDS=Object.freeze(['J1.c','J1.d','J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const refuse=reason=>({admitted:false,reason});
 
 /**
  * Prepare the read-only browser child artifacts in the protected parent.
  * Reviewed pairs bind exact test bytes and commands; a matching deployment is not
- * standing authority. Prepares only the nine no-coaching paths, never a full
+ * standing authority. Prepares only the eleven no-coaching paths, never a full
  * 23-subtest acceptance or provider grant.
  */
 async function prepareBrowserAuthority({occurrence,servedSha,approvedPolicy,approvedDigest,source,

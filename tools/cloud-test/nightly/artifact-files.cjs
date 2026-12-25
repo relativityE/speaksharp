@@ -14,7 +14,7 @@ const EVIDENCE = /\.(receipt|final|readback-verdicts|automated)\.json$/;
  * so finalizing writes a binding_error). J1.d is fully automated (no human check, no readback) and its cleanup is J1.a's:
  * it is never finalized or settled, and its raw content-free receipt is scored (Codex P2 on 91d82517).
  */
-const UNFINALIZED_SUITES = Object.freeze(['returning-signout-j1d']);
+const UNFINALIZED_SUITES = Object.freeze(['returning-signout-j1d', 'short-stop-own-account-j1c']);
 const UNFINALIZED_NOTE = 'its receipt contract is not registered with the RWT finalizer, so it is not finalized or settled; its raw receipt is scored';
 
 /** Only evidence files: receipts, bound final/settlement files, readback verdicts and the J8 runner summary. */

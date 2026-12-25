@@ -61,14 +61,14 @@ describe('cleanup reserve: structural worst case, read from the cleanup code', (
         const starts = (j) => JOURNEYS.find((x) => x.id === j).legs.reduce((n, l) => n + l.startPresses, 0);
         expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J6'))).toBe(1);
         expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J5'))).toBe(3);
-        // J7: AHT-12, 13 and 14 plus one for J7.d, which has no harness case yet. J1: AHT-01 plus one for J1.e/J1.f;
-        // J1.d's own invocation (J1D) reuses J1.a's account, so it signs up and deletes nothing of its own (Sam, 16 Nov).
+        // J7: AHT-12, 13 and 14 plus one for J7.d, which has no harness case yet. J1: AHT-01, J1.d's own invocation (J1D, which
+        // since G10 signs up and deletes its own account) and one for J1.e/J1.f. (The legacy planner still files J1.c under AHT-01.)
         expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J7'))).toBe(4);
-        expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J1'))).toBe(2);
+        expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J1'))).toBe(3);
         expect(MAINTAINED_CASES).toEqual([]);
         expect(cleanupReserve('J6').requests).toBe(perAccount + starts('J6'));
         expect(cleanupReserve('J5').requests).toBe(3 * perAccount + starts('J5'));
-        expect(cleanupReserve('J1').requests).toBe(2 * perAccount + starts('J1') + 3);
+        expect(cleanupReserve('J1').requests).toBe(3 * perAccount + starts('J1') + 3);
         // J8 (Sam on #1870): ONE invocation, so one account deletion and ONE fence's close, clean and verify, never zero.
         expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J8'))).toBe(1);
         expect(cleanupReserve('J8').requests).toBe(perAccount + starts('J8') + 3);
@@ -232,16 +232,15 @@ describe('durable cleanup evidence and admission', () => {
 
 // Sam, 16 Nov: adding J1.d's own invocation (J1D, on J1.a's account) leaves the signup count and the cleanup owner exactly as
 // for J1.a alone. J1.a owns both; J1D signs up and deletes nothing of its own.
-describe('J1D reuses J1.a: no extra signup, no extra cleanup owner', () => {
+describe('G10: J1D signs up its own account (no longer J1.a\'s), so it owns one signup and one cleanup', () => {
     const { signupOwnerLegs, signedUpAccounts } = require('../cleanup-plan.cjs');
     const { legById: leg } = require('../journey-plan.cjs');
-    it('counts the same signups and the same owning leg with and without J1.d', () => {
+    it('counts one more signup, owned by J1.d, with J1.d than without', () => {
         const alone = [leg('J1.a')];
         const withJ1d = [leg('J1.a'), leg('J1.d')];
-        expect(signedUpAccounts(withJ1d)).toBe(signedUpAccounts(alone));
-        expect(signedUpAccounts(withJ1d)).toBe(1);
-        expect([...signupOwnerLegs(withJ1d)]).toEqual([...signupOwnerLegs(alone)]);
-        expect([...signupOwnerLegs(withJ1d)]).toEqual(['J1.a']);
-        expect(signedUpAccounts([leg('J1.d')])).toBe(0);
+        expect(signedUpAccounts(alone)).toBe(1);
+        expect(signedUpAccounts(withJ1d)).toBe(2);
+        expect([...signupOwnerLegs(withJ1d)]).toEqual(['J1.a', 'J1.d']);
+        expect(signedUpAccounts([leg('J1.d')])).toBe(1);
     });
 });

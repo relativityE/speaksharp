@@ -14,7 +14,8 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const DOMAIN = /^(?:[a-z0-9-]{1,63}\.)+[a-z]{2,16}$/;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const FALLBACK_LEGS = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8']);
-const IDS = Object.freeze(['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+// G10 (Dec 25): J1.c and J1.d on their own run-owned accounts are ordinary (no-coaching) legs too.
+const IDS = Object.freeze(['J1.c', 'J1.d', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
 const REPOSITORY = 'relativityE/speaksharp';
 const WORKFLOW = '.github/workflows/nightly-node.yml';
 const FILES = Object.freeze({

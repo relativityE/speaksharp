@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { ModelTransfer, WitnessFault } from './modelReuseWitness';
+import { believedAt, type ModelTransfer, type WitnessFault } from './modelReuseWitness';
 import { pinnedModelCaches, type PinnedCaches } from './rwtColdSwitch';
 
 /**
@@ -31,7 +31,8 @@ import { pinnedModelCaches, type PinnedCaches } from './rwtColdSwitch';
  *        not a 304), finished or not;
  *   HOLD not-cold (no first-load weights ≥ 1 MB in the window: a warm cache), bar-not-sampled (a download under 2 s with no
  *        reading), witness-blind (any witness fault), recorder-lost (the page reloaded or the recorder stopped answering),
- *        cache-unchecked / speech-cache-identity-unknown (the stored check could not be made);
+ *        cache-unchecked / speech-cache-identity-unknown (the stored check could not be made),
+ *        bar-reading-time-unproven: a reading came with no believable time, so later bytes may be credited to it;
  *   HOLD terminal-not-seen (Sam, Dec 24): a cold model whose bar never said it was over, and was not seen going away either: a
  *        bar that only showed 10% is never a PASS. The in-page recorder latches the end: a bar removed or hidden in the same task
  *        that set it to 100% is read from the removed (or hidden) element itself, so a 100% shown only briefly still counts;
@@ -301,8 +302,9 @@ type BarMessage = { kind: 'reading'; reading: BarReading } | { kind: 'stored'; f
  */
 export function installBarRecorderInPage(arg: { binding: string; token: string; pins: Array<{ family: BarFamily; cacheName: string; urls: string[] }> }): boolean {
     const w = window as unknown as Record<string, unknown>;
-    const send = w[arg.binding] as ((m: BarMessage) => Promise<void>) | undefined;
-    if (typeof send !== 'function') return false;
+    const bound = w[arg.binding] as ((m: BarMessage, atMs: number) => Promise<void>) | undefined;
+    if (typeof bound !== 'function') return false;
+    const send = (m: BarMessage) => bound(m, Date.now()); // when the page showed it, not when this message is read
     const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
     const vis = (e: Element | null) => !!e && e.getClientRects().length > 0;
     const pctOf = (t: string | null | undefined) => { const m = /(\d{1,3})(?:[.,]\d+)?\s*%/.exec(t ?? ''); return m ? Number(m[1]) : null; };
@@ -434,7 +436,7 @@ export function stopBarRecorderInPage(token: string): boolean {
     return true;
 }
 
-type Witness = { snapshot(): ModelTransfer[]; faultsNow?(): WitnessFault[] };
+type Witness = { snapshot(): ModelTransfer[]; snapshotAt?(atMs: number): ModelTransfer[]; faultsNow?(): WitnessFault[] };
 export type BarRecorder = { finish(): Promise<BarResult> };
 
 /**
@@ -451,6 +453,7 @@ export async function startBarRecorder(page: Page, witness: Witness | null, opti
     const terminals: TerminalLatch[] = [];
     let open = true;
     let started = false;
+    let untimed = false;
     const token = `bar-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const binding = `__ssBar_${token.replace(/[^a-z0-9]/gi, '_')}`;
     let pins: PinnedCaches | null = null;
@@ -458,9 +461,15 @@ export async function startBarRecorder(page: Page, witness: Witness | null, opti
     const pinList = pins ? (['speech', 'meaning'] as const).flatMap((f) => { const p = pins![f]; return p ? [{ family: f, cacheName: p.cacheName, urls: p.files.map((x) => x.url) }] : []; }) : [];
     const weightsOf = (f: BarFamily) => { const p = pins?.[f]; return p ? p.files.filter((x) => WEIGHTS.test(new URL(x.url).pathname)).length : null; };
     try {
-        await page.exposeBinding(binding, (_source, message: BarMessage) => {
+        await page.exposeBinding(binding, (_source, message: BarMessage, shownAt?: unknown) => {
             if (!open) return;
-            const at = now();
+            // A time that is missing, unreadable, after its arrival or long before it proves nothing. The reading is then judged at
+            // its arrival, the most the browser can have had when the page showed it, so ahead of that still fails; and since
+            // bytes that came in between may be credited, the row can hold but never pass.
+            const arrived = now();
+            const believed = believedAt(shownAt, arrived);
+            if (!believed) untimed = true;
+            const at = believed ? shownAt : arrived;
             const bytes = familyBytes(windowed());
             if (message.kind === 'reading') samples.push({ atMs: at, reading: message.reading, bytes });
             else if (message.kind === 'terminal') terminals.push({ family: message.family, atMs: at, bytes });
@@ -479,8 +488,13 @@ export async function startBarRecorder(page: Page, witness: Witness | null, opti
             open = false;
             clearInterval(timer);
             const faults: string[] = witness ? [...(witness.faultsNow?.() ?? [])] : ['not-started'];
-            const holds = [...(started ? [] : ['recorder-not-started']), ...(pins?.speech ? [] : ['speech-cache-identity-unknown'])];
-            return judgeDownloadBar({ mode: options.mode, samples, ticks, checks, terminals, transfers: windowed(), faults, holds, recorderLost: started && !same,
+            const holds = [...(started ? [] : ['recorder-not-started']), ...(pins?.speech ? [] : ['speech-cache-identity-unknown']), ...(untimed && witness?.snapshotAt ? ['bar-reading-time-unproven'] : [])];
+            // Every moment is judged against the bytes the browser itself had then, not those whose messages had reached this process:
+            // on a one-second download, a message 60 ms late is worth more than the bar's whole allowance (nightly 51690450753, J1.a).
+            // Bytes received after that moment still never count, so a bar that is early still fails.
+            const settled = <T extends { atMs: number; bytes: FamilyBytes }>(list: readonly T[]): T[] => (witness?.snapshotAt
+                ? list.map((p) => ({ ...p, bytes: familyBytes(witness.snapshotAt!(p.atMs).slice(base)) })) : [...list]);
+            return judgeDownloadBar({ mode: options.mode, samples: settled(samples), ticks: settled(ticks), checks: settled(checks), terminals: settled(terminals), transfers: windowed(), faults, holds, recorderLost: started && !same,
                 expectedWeights: { speech: weightsOf('speech'), meaning: weightsOf('meaning') } });
         },
     };

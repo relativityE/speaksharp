@@ -5,7 +5,8 @@ const plan = require('../journey-plan.cjs');
 const S = require('../test-selection.cjs');
 
 const RUN = { runId: '50160194910', attempt: 1, sourceSha: '4'.repeat(40), servedSha: 'f'.repeat(40) };
-const CONFIG = { runnerGroups: [['J1.a', 'J1.b', 'J1.c', 'J1.d'], ['J8.a', 'J8.b', 'J8.c']],
+// G10: J1.c and J1.d run on their own accounts in their own jobs; J1's runner group is J1.a and J1.b.
+const CONFIG = { runnerGroups: [['J1.a', 'J1.b'], ['J8.a', 'J8.b', 'J8.c']],
     tags: { save: ['J4.a', 'J4.b'], coaching: ['J3.a', 'J3.b'] } };
 const cat = (cfg = CONFIG, p = plan) => { const r = S.buildCatalog(p, cfg); assert.equal(r.ok, true, r.reason); return r.catalog; };
 const allLegs = (c) => Object.keys(c.legs).sort();
@@ -73,7 +74,7 @@ test('5. mixed ids + tags + single test; prerequisites listed separately', () =>
     assert.deepEqual(sel.requested.legs, ['J1.b', 'J4.a', 'J4.b', 'J6']);
     assert.ok(sel.requested.tests.includes(oneTest));
     assert.equal(sel.requested.tests.filter(t => t.startsWith('J1.b::')).length, 1, 'only the one named J1.b test is requested');
-    assert.deepEqual(sel.prerequisites, ['J1.a', 'J1.c', 'J1.d'], 'the shared J1 runner group is a prerequisite, not a request');
+    assert.deepEqual(sel.prerequisites, ['J1.a'], 'the shared J1 runner group is a prerequisite, not a request');
 });
 
 test('6. needs closure: J8.c pulls J8.b (and its runner group) as prerequisites', () => {
@@ -242,17 +243,18 @@ test('16. preview shows the real Playwright tests and groups; row-only picks are
     const sel = S.resolveSelection(c, { mode: 'custom', ids: [row, 'J6'] });
     const pv = S.previewLaunch(sel, DISPATCHES);
     assert.equal(pv.ok, true, pv.reason);
-    assert.deepEqual(pv.authorize, ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J6']);
+    assert.deepEqual(pv.authorize, ['J1.a', 'J1.b', 'J6']);
     assert.deepEqual(pv.runs.map(r => r.dispatch).sort(), ['J1', 'J6']);
-    assert.deepEqual(pv.runs.find(r => r.dispatch === 'J1').legs, ['J1.a', 'J1.b', 'J1.c', 'J1.d']);
+    assert.deepEqual(pv.runs.find(r => r.dispatch === 'J1').legs, ['J1.a', 'J1.b']);
     assert.ok(pv.runs.every(r => r.spec && r.tests.length === 1));
-    assert.deepEqual(pv.alsoRuns, ['J1.a', 'J1.c', 'J1.d']);
+    assert.deepEqual(pv.alsoRuns, ['J1.a']);
     assert.deepEqual(pv.reportFilters, ['J1.b'], 'J1.b is a row pick: report filter; J6 was picked whole');
     const p = S.buildPlan({ catalog: c, selection: sel, run: RUN, authorized: pv.authorize, runs: pv.runs });
     assert.deepEqual(p.plan.reportFilters, ['J1.b']);
     assert.equal(S.verifyPlan({ ...p.plan, reportFilters: [] }), false, 'the label is digest-bound');
-    // Without the runner group in config, the preview refuses: the J1 runner would run unplanned legs.
-    const bare = S.resolveSelection(cat({ tags: {} }), { mode: 'custom', ids: ['J1.b'] });
+    // Without the runner group in config, the preview refuses: the J8 runner would run unplanned legs. (G10: J1's runner now
+    // runs J1.a and J1.b only, and J1.b's own prerequisite is J1.a, so J1 no longer shows this.)
+    const bare = S.resolveSelection(cat({ tags: {} }), { mode: 'custom', ids: ['J8.a'] });
     assert.equal(S.previewLaunch(bare, DISPATCHES).reason, 'preview-runner-covers-unplanned-legs');
     // A catalog leg with no dispatch (new leg type) is refused until its adapter exists.
     const nc = cat(CONFIG, variant({ add: 'J9.c' }));

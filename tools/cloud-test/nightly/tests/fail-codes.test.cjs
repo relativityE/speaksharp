@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, observedFailCodes, publishedFailCodes } = require('../fail-codes.cjs');
-const { rowDiagnostics } = require('../coaching-row-allowlist.cjs');
+const { rowDiagnostics, ORDINARY_ROW_ALLOWLIST } = require('../coaching-row-allowlist.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const root = path.join(__dirname, '..', '..', '..', '..');
 const src = (f) => fs.readFileSync(path.join(root, f), 'utf8');
@@ -56,11 +56,14 @@ test('the disposition publishes the codes beside the row id, only from its own v
     const suites = [
         { suite: 'open-mic-first-session', assertions: [{ assertion: 'download bar shows only what has arrived, to 100%', verdict: 'FAIL',
             failCodes: ['speech-complete-before-bytes', 'speech-ahead-of-bytes'] }] },
-        { suite: 'returning-signout-j1d', assertions: [{ assertion: 'J1.d:progress-header-counts-saved-takes', verdict: 'FAIL', failCodes: ['header_count_missing'] },
-            { assertion: 'J1.d:progress-controls-open', verdict: 'FAIL', failCodes: ['speech-ahead-of-bytes'] }] },
     ];
+    // G10 (Dec 25): J1.d is its own ordinary dispatch on its own account; its rows publish through the ordinary map.
+    const J1d = DISPATCHES.find((x) => x.id === 'J1.d');
+    const j1d = [{ suite: 'returning-signout-j1d', assertions: [{ assertion: 'J1.d:progress-header-counts-saved-takes', verdict: 'FAIL', failCodes: ['header_count_missing'] },
+        { assertion: 'J1.d:progress-controls-open', verdict: 'FAIL', failCodes: ['speech-ahead-of-bytes'] }] }];
     const d = rowDiagnostics(suites, { dispatchSuites: J1.suites });
-    const find = (leg, id) => d.byOwner[leg].notPassing.find((r) => r.id === id);
+    const dd = rowDiagnostics(j1d, { allowlist: ORDINARY_ROW_ALLOWLIST, dispatchSuites: J1d.suites });
+    const find = (leg, id) => (leg === 'J1.d' ? dd : d).byOwner[leg].notPassing.find((r) => r.id === id);
     assert.deepEqual(find('J1.a', 'download-bar-truthful'), { id: 'download-bar-truthful', verdict: 'FAIL', codes: ['speech-complete-before-bytes', 'speech-ahead-of-bytes'] });
     assert.deepEqual(find('J1.d', 'progress-header-counts-saved-takes').codes, ['header_count_missing']);
     assert.equal(find('J1.d', 'progress-controls-open').codes, undefined, 'a code from another row\'s vocabulary publishes nothing');
@@ -72,8 +75,9 @@ test('the producers carry the J1.d reason into the receipt row: the code only, n
     const journey = src('tests/live/helpers/rwtJ1dJourney.ts');
     assert.match(journey, /\.\.\.\(typeof v\.reason === 'string' \? \{ reason: v\.reason \} : \{\}\)/);
     assert.match(journey, /const reason = v\.evidence\?\.reason;/);
-    const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
-    assert.match(spec, /j1d\.row\(a\.id, a\.result, v\.detail, typeof v\.reason === 'string' && \/\^\[a-z\]\[a-z0-9_-\]\{0,63\}\$\/\.test\(v\.reason\) \? \{ reason: v\.reason \} : undefined\);/);
+    // G10 (Dec 25): J1.d's producer is its own-account journey (helpers/rwtJ1OwnAccount.ts), no longer the J1 spec.
+    const own = src('tests/live/helpers/rwtJ1OwnAccount.ts');
+    assert.match(own, /j\.receipt\.row\(a\.id, a\.result, v\.detail, typeof v\.reason === 'string' && \/\^\[a-z\]\[a-z0-9_-\]\{0,63\}\$\/\.test\(v\.reason\) \? \{ reason: v\.reason \} : undefined\);/);
     // The download bar already writes its codes into the row (rowEvidence.codes).
     assert.match(src('tests/live/helpers/rwtDownloadBar.ts'), /rowEvidence: \{ codes: codes\.join\(','\), id: DOWNLOAD_BAR_ROW_ID/);
 });
@@ -118,9 +122,16 @@ test('the further rows publish their codes beside their ids; another row\'s or a
         'focus-points-partial'), ['visible_truncated']);
     assert.deepEqual(observedFailCodes({ step: 'Focus coaching visible = saved', verdict: 'FAIL' },
         raw('Focus coaching visible = saved', 'FAIL', { shownNext: 'conflict', wellFrom: 'results' }), 'focus-points-partial'), ['shownNext:conflict', 'wellFrom:results']);
+    // G10 (Dec 25): in J1 the short Stop is AHT-01's take 5 (J1.a's row); J1.c's own leg publishes it from its own suite.
     const d1 = rowDiagnostics([{ suite: 'open-mic-first-session', assertions: [{ assertion: 'short-stop-no-save', verdict: 'FAIL', failCodes: ['mic-live-after-stop'] }] }],
         { dispatchSuites: J1.suites });
-    assert.deepEqual(d1.byOwner['J1.c'].notPassing, [{ id: 'short-stop-no-save', verdict: 'FAIL', codes: ['mic-live-after-stop'] }]);
+    assert.deepEqual(d1.byOwner['J1.a'].notPassing, [{ id: 'short-stop-no-save', verdict: 'FAIL', codes: ['mic-live-after-stop'] }]);
+    assert.deepEqual(observedFailCodes({ step: 'short-stop-no-save', verdict: 'FAIL' }, raw('short-stop-no-save', 'FAIL', { codes: 'mic-live-after-stop' }),
+        'short-stop-own-account-j1c'), ['mic-live-after-stop']);
+    const J1c = DISPATCHES.find((d) => d.id === 'J1.c');
+    const dc = rowDiagnostics([{ suite: 'short-stop-own-account-j1c', assertions: [{ assertion: 'short-stop-no-save', verdict: 'FAIL', failCodes: ['mic-live-after-stop'] }] }],
+        { allowlist: ORDINARY_ROW_ALLOWLIST, dispatchSuites: J1c.suites });
+    assert.deepEqual(dc.byOwner['J1.c'].notPassing, [{ id: 'short-stop-no-save', verdict: 'FAIL', codes: ['mic-live-after-stop'] }]);
     const d3 = rowDiagnostics([{ suite: 'focus-points-session', assertions: [
         { assertion: 'switching products downloads no model again', verdict: 'FAIL', failCodes: ['meaning-model-downloaded-again'] },
         { assertion: 'Focus coaching length', verdict: 'FAIL', failCodes: ['shownNext:conflict'] }] }], { dispatchSuites: J3a.suites });

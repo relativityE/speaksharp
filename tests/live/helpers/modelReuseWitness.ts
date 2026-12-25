@@ -102,6 +102,29 @@ const WEIGHTS = /\.(?:onnx|ort)(?:_data)?$/i;
 const MODEL_WEIGHTS_ANYWHERE = /\.(?:onnx|ort|onnx_data|ort_data|safetensors)$/i;
 /** Both models' weights are tens of megabytes; an error page or a set of headers is not a model arriving. */
 const WEIGHTS_MIN_BYTES = 1_000_000;
+/** A time older than this when it arrives is not believed. */
+const TIME_LATE_MAX_MS = 10_000;
+/** Whether a time reported from the browser can be believed: a real number, not later than its arrival, and not long before it. */
+export const believedAt = (at: unknown, arrived: number): at is number => typeof at === 'number' && Number.isFinite(at) && at <= arrived && arrived - at <= TIME_LATE_MAX_MS;
+/** A browser clock's fraction of a millisecond, put on Date.now()'s whole ones: rounded late, and never past a prompt arrival's own. */
+const wholeMs = (ms: number, arrived: number): number => (ms < arrived + 1 ? Math.min(Math.ceil(ms - 0.01), arrived) : NaN);
+/** One request's own clock pair (Network.requestWillBeSent carries both): when it was asked, and wall-clock ms minus event clock. */
+type RequestClock = { askedAt: number; wallMinusEvent: number } | null;
+function requestClock({ wallTime, timestamp }: Record<string, unknown>, arrived: number): RequestClock {
+  if (typeof wallTime !== 'number' || typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return null;
+  const askedAt = wholeMs(wallTime * 1000, arrived);
+  return believedAt(askedAt, arrived) ? { askedAt, wallMinusEvent: (wallTime - timestamp) * 1000 } : null;
+}
+/**
+ * When the browser saw an event of that request. Its message can reach this process late (a worker's comes through two sessions),
+ * and a fast download can deliver several megabytes in that time. Read only from that request's own clock, never another's; a
+ * time that is unreadable, after its arrival or before the request itself counts as its arrival instead.
+ */
+function eventAt(clock: RequestClock, { timestamp }: Record<string, unknown>, arrived: number): number {
+  if (!clock || typeof timestamp !== 'number') return arrived;
+  const at = wholeMs(clock.wallMinusEvent + timestamp * 1000, arrived);
+  return believedAt(at, arrived) && at >= clock.askedAt ? at : arrived;
+}
 const EVENTS = ['Network.requestWillBeSent', 'Network.requestServedFromCache', 'Network.responseReceived', 'Network.responseReceivedExtraInfo', 'Network.dataReceived', 'Network.loadingFinished', 'Network.loadingFailed',
   'Target.attachedToTarget', 'Target.detachedFromTarget', 'Target.receivedMessageFromTarget'] as const;
 const SETTLE_MS = 5_000;
@@ -206,7 +229,10 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     /** Answered by the browser's own cache (Network.requestServedFromCache, or a response from the disk or memory cache). */
     fromCache?: boolean;
     /** The browser's request id (review, 25 Dec): a row whose id was sent more than once (a redirect hop, or another session) is ambiguous. */
-    rid: string };
+    rid: string;
+    clock: RequestClock;
+    /** The ask, then the bytes in hand after each arrival, each at the browser's own time for it (`eventAt`). */
+    history: Array<{ atMs: number; bytes: number }> };
   const rows: Row[] = [];
   const live = new Map<string, Row>();
   const switches: ProductSwitch[] = [];
@@ -249,6 +275,14 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   const appWorkersOff = () => [...workerCache].some(([id, state]) => state === 'acked' && !probeWindowWorkers.has(id))
     && cacheIn('asked', 'refused') === 0 && beforeAnswer === 0;
 
+  /**
+   * The bytes in hand after one more event. They hold every earlier event's bytes too, so they never count from before the event
+   * that came last: one whose time was not believed (counted from its arrival) is not moved back by a later, earlier-dated one.
+   */
+  const received = (row: Row, params: Record<string, unknown>) => {
+    row.history.push({ atMs: Math.max(eventAt(row.clock, params, Date.now()), row.history[row.history.length - 1].atMs), bytes: row.bytes });
+  };
+
   const onMessage = (by: number, { method, params = {} }: Message) => {
     if (method === 'Target.attachedToTarget' && (params.targetInfo as { type?: unknown } | undefined)?.type === 'worker') workersSeen += 1;
     const key = `${by} ${String(params.requestId)}`;
@@ -272,8 +306,10 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       const family = modelFamilyOf(url, site);
       const isProbe = !!probe && url.includes(probe);
       if (!family && !isProbe) return;
+      const arrivedAt = Date.now();
+      const clock = requestClock(params, arrivedAt);
       const row: Row = { family, by, url, phase, weights: family !== null && WEIGHTS.test(new URL(url).pathname), status: null, bytes: 0, finished: false,
-        again: rows.some((r) => r.url === url && r.finished && downloaded(r)), rid: String(params.requestId) };
+        again: rows.some((r) => r.url === url && r.finished && downloaded(r)), rid: String(params.requestId), clock, history: [{ atMs: clock?.askedAt ?? arrivedAt, bytes: 0 }] };
       // Review, 25 Dec: a worker's model request, or its cacheable repeat, made before that worker confirmed its own cache off:
       // off is not shown for it (the probe's no-store liveness asks say nothing of the cache, so they are not counted).
       if ((family || (isProbe && url.includes(`${probe}-cache-`))) && options.httpCache === 'disabled' && askedBeforeCacheOff(by, workerCache)) beforeAnswer += 1;
@@ -289,8 +325,11 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       if (!row.statusReceived) row.status = answer.status ?? null;
       if (answer.fromDiskCache === true || answer.fromMemoryCache === true) row.fromCache = true;
       if (answer.fromServiceWorker) faults.add('service-worker-opened');
-    } else if (method === 'Network.dataReceived') row.bytes += Math.max(0, Number(params.encodedDataLength) || 0);
-    else if (method === 'Network.loadingFinished') { row.bytes = Math.max(row.bytes, Number(params.encodedDataLength) || 0); row.finished = true; row.ended = true; }
+    } else if (method === 'Network.dataReceived') { row.bytes += Math.max(0, Number(params.encodedDataLength) || 0); received(row, params); }
+    else if (method === 'Network.loadingFinished') {
+      row.bytes = Math.max(row.bytes, Number(params.encodedDataLength) || 0); row.finished = true; row.ended = true;
+      received(row, params);
+    }
     else if (method === 'Network.loadingFailed') row.ended = true; // the bytes seen so far stand; it never counts as finished
   };
   const onPage = () => { faults.add('another-page-open'); };
@@ -382,9 +421,11 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
    */
   const ambiguousRow = (r: Row) => sentIds.get(r.rid) !== 1;
   const arrived = (r: Row) => r.finished && (ambiguousRow(r) ? r.bytes >= WEIGHTS_MIN_BYTES : downloaded(r));
-  const transfersNow = () => rows.flatMap((row, i): ModelTransfer[] => {
-    const { family, phase: started, weights, bytes, finished, atSwitch, by } = row;
-    if (family === null) return [];
+  const transfersNow = (atMs?: number) => rows.flatMap((row, i): ModelTransfer[] => {
+    const { family, phase: started, weights, finished, atSwitch, by } = row;
+    const had = atMs === undefined ? null : row.history.filter((h) => h.atMs <= atMs);
+    if (family === null || had?.length === 0) return [];
+    const bytes = had ? had.reduce((most, h) => Math.max(most, h.bytes), 0) : row.bytes;
     const earlier = rows.slice(0, i).filter((r) => r.url === row.url);
     const again = earlier.some(arrived);
     const ambiguous = ambiguousRow(row);
@@ -416,6 +457,8 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   return {
     /** The model transfers seen so far, as they stand now (no probe): for a wait that can stop once a verdict is decided. */
     snapshot: transfersNow,
+    /** The same transfers with the bytes the browser itself had at that moment (wall-clock ms); one not yet asked for is left out. */
+    snapshotAt: (atMs: number): ModelTransfer[] => transfersNow(atMs),
     /** Whether the HTTP cache was off while it watched, and who turned it off (read once, on demand; never throws). */
     async httpCache(): Promise<HttpCacheMode> {
       // Review, 25 Dec: the launch line is never read as proof here (see launchCacheFlags); only this watch's own evidence counts.

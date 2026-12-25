@@ -38,12 +38,13 @@ const JOURNEY_INVOCATIONS = Object.freeze({
         legHomes: Object.freeze({ 'J8.a': 'AHT-08', 'J8.b': 'AHT-07', 'J8.c': null }),
         spec: 'tests/live/rwt-feedback-association-boundaries.live.spec.ts', account: 'fresh-run-owned',
     }),
-    // J1.d (Sam, 16 Nov): the canonical owner of its rows. A separate reporting leg (its own J1D receipt) that runs in J1.a's
-    // worker (Sam 1a): J1.a's spec, account, saved takes and in-memory sign-in closure. No legacy home, execution path or fallback.
+    // J1.d (16 Nov design): the canonical owner of its rows, its own J1D receipt. G10 (Dec 25; reviewed isolation terms): it no longer
+    // runs in J1.a's worker on J1.a's account; it runs on its OWN run-owned account, its own three saved takes and its own sign-in
+    // closure (rwt-j1-own-account.live.spec.ts), so a J1.a stop can never leave it unrun. No legacy home or fallback.
     J1D: Object.freeze({
         homes: Object.freeze([]), suite: 'returning-signout-j1d',
         legHomes: Object.freeze({ 'J1.d': null }),
-        spec: 'tests/live/rwt-open-mic-first-session.live.spec.ts', account: 'reuses:J1.a', worker: 'J1.a',
+        spec: 'tests/live/rwt-j1-own-account.live.spec.ts', account: 'fresh-run-owned',
     }),
 });
 const isInvocation = (caseId) => caseId !== null && Object.prototype.hasOwnProperty.call(JOURNEY_INVOCATIONS, caseId);
@@ -87,8 +88,11 @@ const JOURNEYS = Object.freeze([
         legs: [
             leg('J1.a', 'sign up, trial length, first Open Mic take', { coachingRequests: 4 }),
             leg('J1.b', 'coaching, review, PDF, same-target repeat', { needs: ['J1.a'], needsCoaching: true, coachingRequests: 0 }),
-            leg('J1.c', 'short Stop saves nothing; probe save isolation', { needs: ['J1.a'], needsCoaching: true, coachingRequests: 0 }),
-            leg('J1.d', 'sign out and return, deep link, history preserved', { needs: ['J1.a'] }),
+            // G10 (Dec 25): J1.c and J1.d each run on their own run-owned account and takes (rwt-j1-own-account.live.spec.ts), so
+            // neither needs J1.a any more; J1.b still does (it is J1.a's take's coaching, review and repeat). G10: J1.c's own journey
+            // makes both halves of its title: its short Stop and the probe save isolation of its own saved take and no-save probe.
+            leg('J1.c', 'short Stop saves nothing; probe save isolation', { coachingRequests: 0 }),
+            leg('J1.d', 'sign out and return, deep link, history preserved'),
             // J1.e sends one coaching request with the expired account's token, which the server must refuse before any
             // provider work. If it wrongly accepts it, that request costs up to 3 provider calls, so the run reserves it
             // up front (Sam, #1864 review) instead of leaving it outside the ceiling.

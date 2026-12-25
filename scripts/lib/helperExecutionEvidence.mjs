@@ -386,7 +386,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
     "SignOutRecorder#recordProbe","SignOutRecorder#markWindowEnd","SignOutRecorder#observeAtLeast","SignOutRecorder#settled","SignOutRecorder#snapshot"],
 }, {
   helperFile:'tests/live/helpers/rwtJ1dLeg.ts',testFile:'tests/unit/rwtJ1dLeg.test.ts',
-  callables:["runJ1dLeg","goalRoundTrip","pageUid","micState"],
+  callables:["runJ1dLeg","goalRoundTrip","pageUid","micState","compareRecentRows"],
 }, {
   // Elon's UI review Dec 24, finding 51: after-recording Session improvement = the reopened saved session = the app's calculation.
   helperFile:'tests/live/helpers/rwtSessionImprovementShown.ts',testFile:'tests/unit/rwtSessionImprovementShown.test.ts',
@@ -482,6 +482,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   helperFile:'tests/live/helpers/rwtJ4aEvidence.ts',testFile:'tests/unit/rwtJ4aEvidence.test.ts',
   callables:["j4aRequestNeverReachedVerdict","j4aOneSaveForAccountVerdict","saveRetryPrivacyVerdict","j4aNoSecondTakeVerdict","j4aPrivacyCleanupVerdict","j4aCoachingGuard","j4aCoachingBlockedVerdict","j4aCoachingBlockedRow"],
+}, {
+  // G10 (Dec 25): J1.c and J1.d on their own run-owned accounts: the fixture verdicts and the not-reached rows of their journeys.
+  helperFile:'tests/live/helpers/rwtJ1OwnAccount.ts',testFile:'tests/unit/rwtJ1OwnAccount.test.ts',
+  callables:["firstTakeVerdict","j1dFixtureVerdict","j1dRowsNotReached","j1dPracticeAgainOptions","newSavedId","j1dOwnInventoryHold"],
 }, {
   // J1.c: the short Stop that saves nothing, its probe, save tap, rows reader and oracle row, through its own unit consumer.
   helperFile:'tests/live/helpers/rwtShortStop.ts',testFile:'tests/unit/rwtShortStop.test.ts',

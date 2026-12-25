@@ -9,7 +9,9 @@ const {REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS}=require('./coaching-row-allo
  */
 const NO_READBACK_STAGE_SPECS=Object.freeze(['tests/live/rwt-pending-start-navigation.live.spec.ts',
     'tests/live/rwt-abandon-and-two-tabs.live.spec.ts','tests/live/rwt-adverse-mic-denied.live.spec.ts',
-    'tests/live/rwt-adverse-mic-model.live.spec.ts']);
+    'tests/live/rwt-adverse-mic-model.live.spec.ts',
+    // G10 (Dec 25): J1.c and J1.d on their own run-owned accounts declare no readback stage (helpers/rwtJ1OwnAccount.ts).
+    'tests/live/rwt-j1-own-account.live.spec.ts']);
 /** J4.b binds no journey to read back, but it shares its spec with J4.a, which does. So it is listed by its own id. */
 const NO_READBACK_STAGE_DISPATCHES=Object.freeze(['J4.b']);
 const configured=DISPATCHES.filter(d=>NO_READBACK_STAGE_SPECS.includes(d.spec)||NO_READBACK_STAGE_DISPATCHES.includes(d.id));
@@ -29,6 +31,9 @@ const DOWNLOAD_ROWS=['model-download-failure-is-stated-truthfully','retry-downlo
     'the-recovered-take-reopens-from-analytics','no-cloud-stt-request','recovered-take-review-shows-saved-transcript',
     'recovered-take-review-shows-saved-numbers'];
 const NO_READBACK_CONTRACT=Object.freeze(Object.fromEntries(Object.entries({
+    // G10 (Dec 25): exactly the reviewed product rows of each leg's own suite (coaching-row-allowlist.cjs J1C_OWN, J1D_OWN).
+    'J1.c':[...REQUIRED_PRODUCT_IDS.get('short-stop-own-account-j1c')],
+    'J1.d':[...REQUIRED_PRODUCT_IDS.get('returning-signout-j1d')],
     'J4.b':['completion-request-altered-once','recovery-banner-is-truthful','no-discard-after-the-save-resolves','retry-save-leaves-one-saved-session',
         'retry-save-saved-the-exact-payload-once','completion-attempts-are-the-fault-and-one-retry','next-take-saves-only-itself',
         'review-reopens-the-saved-take','review-reopens-the-retry-save-take','cleanup-removed-privacy-choice','start-press-budget','no-cloud-stt','owned-pages-closed',

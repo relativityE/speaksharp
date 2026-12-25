@@ -208,7 +208,8 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             return after('run-owned-browser-receipt-unverified');
         const names = Object.keys(dispatch.suites).map(suite=>suite+'.receipt.json');
         const receipts = (await fs.readdir(dir)).filter(name=>name.endsWith('.receipt.json'));
-        // G9 (#2312): a suite whose account and cleanup another suite's receipt owns (dispatch.cleanupBy: J1.d on J1.a) writes
+        // G9 (#2312): a suite whose account and cleanup another suite's receipt owns (dispatch.cleanupBy; none since G10 gave J1.d
+        // its own dispatch, so today every dispatch needs its exact set) writes
         // no receipt when it was never reached. It may be absent only while its owner's receipt is present; the scorer then
         // reads it as not reached and the owner's cleanup row decides the stop. Every other suite's receipt is required, and
         // nothing outside the dispatch's suites is accepted.

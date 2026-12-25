@@ -142,8 +142,16 @@ describe('every RWT journey that presses Practice again proves its correlation (
         const live = resolve(__dirname, '../live');
         const files = [...readdirSync(live).map((f) => join(live, f)), ...readdirSync(join(live, 'helpers')).map((f) => join(live, 'helpers', f))]
             .filter((f) => f.endsWith('.ts') && !f.endsWith('rwtJourney.ts'));
-        const pressing = files.filter((f) => /practiceAgainEvidence\(/.test(readFileSync(f, 'utf8')));
+        // G10 (Dec 25): J1.d on its own run-owned account presses Practice again only to make its own takes B and C (setup for
+        // its sign-out/return rows). It is a reviewed no-readback suite (no PostHog stage, no finalizer settlement), so it cannot
+        // declare a received binding; the action's sent AND received proof stays with J1.a's journey in the same nightly.
+        const OWN_ACCOUNT = join(live, 'helpers', 'rwtJ1OwnAccount.ts');
+        const pressing = files.filter((f) => f !== OWN_ACCOUNT && /practiceAgainEvidence\(/.test(readFileSync(f, 'utf8')));
         expect(pressing.length).toBeGreaterThanOrEqual(2);
+        expect(pressing).toContain(join(live, 'rwt-open-mic-first-session.live.spec.ts'));
+        const own = readFileSync(OWN_ACCOUNT, 'utf8');
+        expect(/bindReadbackJourneys\([^)]*recording: \[\], feedback: false \}\)/.test(own)).toBe(true);
+        expect(own).not.toMatch(/practiceAgain:\s*true/);
         for (const f of pressing) {
             const src = readFileSync(f, 'utf8');
             expect({ file: f, bindsPracticeAgain: /bindReadbackJourneys\([\s\S]*?practiceAgain:\s*true/.test(src), writesRow: src.includes(`'${PRESS_ROW}'`) })

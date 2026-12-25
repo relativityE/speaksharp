@@ -11,6 +11,7 @@ const {cleanupProven,cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs'
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const {scoreSandboxFiles}=require('./billing-sandbox-receipt.cjs');
+const {readRetentionStack}=require('./retention-stack-receipt.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -192,25 +193,22 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         const r=await readSandbox(artifact,'billing-local-stack-combined.json','billing-local-stack-combined/v4');
         if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??''))addSandbox(id,r,r.result,await recordedFailure(artifact,journey,id,r));
     }
-    // J5.c's two isolated checks ran on J2's disposable stack. Judged here from the facts, not from the receipt's own word.
+    // G12 (Dec 25): J5.c's two isolated checks run on their OWN disposable local stack, in their own job beside J1 (never on J2's
+    // stack after J2). Each counts only when its receipt is this run's on that stack and its exact bytes are the ones that stack's own
+    // combined receipt names; it is judged here from the facts, never from the receipt's own word, and credited only on that
+    // stack's own proven teardown (retention-stack-receipt.cjs). J2 not running, or its Stripe pre-check refusing, changes nothing.
     const closedTabRetention=[];
-    const conversion=await readSandbox('billing-local-stack-conversion-'+binding.runId,'billing-local-stack-combined.json',
-        'billing-local-stack-combined/v4');
+    const ownStack=await readRetentionStack(root,binding);
     for(const [kase,expected] of Object.entries(RETENTION_FACTS)){
-        const bytes=await exactFile(root,'billing-local-stack-closed-tab-retention-'+binding.runId,kase+'.json');
-        let r=null;
-        try{r=bytes?JSON.parse(bytes.toString('utf8')):null;}catch{/* Unreadable is not run. */}
-        const bound=r?.schema==='closed-tab-retention/v1'&&r.case===kase&&r.release===binding.orchestrationSha&&
-            r.stackRun==='billing-local-stack-'+suffix&&r.run===String(binding.runId)&&r.attempt===String(binding.attempt);
-        if(!bound){closedTabRetention.push({check:kase,outcome:'NOT RUN',scope:'disposable-stack'});continue;}
-        const cleanupVerified=conversion?.journey==='conversion'&&cleanupProven.sandbox(conversion);
+        const {bound,receipt:r,cleanupVerified}=ownStack.cases[kase]??{bound:false,receipt:null,cleanupVerified:false};
+        if(!bound||!r){closedTabRetention.push({check:kase,outcome:'NOT RUN',scope:'disposable-stack'});continue;}
         const complete=r.stage==='finished'&&r.facts&&isDeepStrictEqual(Object.keys(r.facts).sort(),Object.keys(expected).sort());
         const outcome=!complete||!cleanupVerified?'HOLD':isDeepStrictEqual(r.facts,expected)?'PASS':'FAIL';
         closedTabRetention.push({check:kase,outcome,scope:'disposable-stack',enforcement:r.facts?.enforcement==='ON'?'ON':null,
             enforcementOff:'NOT_EXERCISED',schedule:'NOT_EXERCISED',cleanupVerified});
     }
-    // G12 (PO 12-25): J5.c's two isolated checks run only on J2's disposable stack. One that did not run, or ran without J2's
-    // teardown proven, is named, and the report reads the run INVALID for J5.c; it is never a quiet NOT RUN or HOLD.
+    // A check that did not run, or ran without its own stack's teardown proven, is named, and the report reads the run INVALID for
+    // J5.c; it is never a quiet NOT RUN or HOLD.
     if(closedTabRetention.some(c=>c.outcome==='NOT RUN'))checksNotRun.push({leg:'J5.c',reason:'isolated-checks-not-run'});
     else if(closedTabRetention.some(c=>c.cleanupVerified!==true))checksNotRun.push({leg:'J5.c',reason:'isolated-checks-cleanup-unproven'});
     // PO 12-20: they complete J5.c only when both PASS and they are the only two rows its live run held. Every live row, the

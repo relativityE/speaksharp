@@ -6,8 +6,8 @@ const test = require('node:test');
 const {ordinaryBrowserCommand} = require('../ordinary-browser-command.cjs');
 const {DISPATCHES,grepFor} = require('../regression-sequence.cjs');
 
-test('only the nine known zero-coaching legs get an exact, non-retried command', () => {
-    const ids = ['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c'];
+test('only the eleven known zero-coaching legs get an exact, non-retried command', () => {
+    const ids = ['J1.c','J1.d','J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c'];
     assert.deepEqual(DISPATCHES.filter(d=>ordinaryBrowserCommand(d.id)).map(d=>d.id),ids);
     assert.equal(ordinaryBrowserCommand('J9.b'),null);
     assert.equal(ordinaryBrowserCommand('tests/live/anything.live.spec.ts'),null);
