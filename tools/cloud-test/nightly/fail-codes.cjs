@@ -51,7 +51,7 @@ const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 const csv = (v) => (typeof v === 'string' && v.length <= 2000 ? v.split(',').filter(Boolean) : []);
 /** Each further row: its suites, its receipt step, its published id, how its codes are read, and their vocabulary. */
 const MORE = Object.freeze([
-    { suites: new Set(['open-mic-first-session']), step: 'short-stop-no-save', id: 'short-stop-no-save', read: (e) => csv(e.codes), vocabulary: new Set(SHORT_STOP_CODES) },
+    { suites: new Set(['open-mic-first-session', 'short-stop-own-account-j1c']), step: 'short-stop-no-save', id: 'short-stop-no-save', read: (e) => csv(e.codes), vocabulary: new Set(SHORT_STOP_CODES) },
     { suites: FOCUS_SUITES, step: 'switching products downloads no model again', id: 'switching-downloads-no-model-again', read: (e) => csv(e.codes), vocabulary: REUSE_CODES },
     { suites: FOCUS_SUITES, step: 'Focus coaching length', id: 'focus-coaching-length', read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: INTEGRITY_REASONS },
     { suites: FOCUS_SUITES, step: 'Focus coaching visible = saved', id: 'focus-coaching-visible-saved',

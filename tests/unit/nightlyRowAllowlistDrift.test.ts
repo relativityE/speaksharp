@@ -77,7 +77,8 @@ describe('nightly failing-step ids stay in step with the reviewed acceptance row
         const suites = GUARDED.map((id) => Object.keys(DISPATCHES.find((d) => d.id === id)!.suites));
         expect(suites.every((s) => s.length === 1 && mapOf(s[0]) instanceof Map)).toBe(true);
         expect([...ROW_ALLOWLIST.keys(), ...ORDINARY_ROW_ALLOWLIST.keys()].filter((s) => !suites.flat().includes(s)).sort())
-            .toEqual(['open-mic-first-session', 'returning-signout-j1d']);
+            // G10: J1.c's and J1.d's own suites are ordinary rows of their own dispatches, which the J3/ordinary guard does not cover.
+            .toEqual(['open-mic-first-session', 'returning-signout-j1d', 'short-stop-own-account-j1c']);
     });
 
     it('every reviewed row has an id and every mapped step is a reviewed row', () => {

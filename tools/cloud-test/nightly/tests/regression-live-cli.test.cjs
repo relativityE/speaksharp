@@ -44,7 +44,7 @@ function installFakeTransport() {
 
     function receipt(suite) {
         const rows = [{ step: 'product step', verdict: 'PASS', detail: 'ok' }];
-        if (suite !== 'returning-signout-j1d') rows.push({ step: 'run-owned cleanup', verdict: 'PASS', detail: 'deleted, zero residue' });
+        rows.push({ step: 'run-owned cleanup', verdict: 'PASS', detail: 'deleted, zero residue' });
         return { suite, release: SHA, meta: {}, rows, nonGating: [], readback: { journeys: [], missingBindings: [] }, testStatus: 'passed' };
     }
 

@@ -11,9 +11,10 @@ function receipt(id,outcome,edit={}) {
 test('an early product failure preserves the later browser report without full-run credit',()=>{
     const artifacts=new Map([[name('J5.b'),receipt('J5.b','FAIL')],[name('J5.c'),receipt('J5.c','HOLD')]]);
     const report=collectHostedBrowserDispositions({...identity,artifacts});
-    assert.deepEqual([report.executed,report.required,report.countsAsFullRun],[2,9,false]);
+    // G10 (Dec 25): eleven ordinary legs, J1.c and J1.d on their own accounts included.
+    assert.deepEqual([report.executed,report.required,report.countsAsFullRun],[2,11,false]);
     assert.deepEqual(report.rows.filter(r=>r.executed).map(r=>[r.id,r.outcome]),[['J5.b','FAIL'],['J5.c','HOLD']]);
-    assert.equal(report.rows.filter(r=>r.outcome==='NOT RUN').length,7);
+    assert.equal(report.rows.filter(r=>r.outcome==='NOT RUN').length,9);
 });
 test('wrong build, unreadable bytes, and absent cleanup cannot produce qualified evidence',()=>{
     const artifacts=new Map([[name('J4.a'),receipt('J4.a','FAIL',{identity:{...identity,servedSha:'c'.repeat(40),dispatchId:'J4.a'}})],

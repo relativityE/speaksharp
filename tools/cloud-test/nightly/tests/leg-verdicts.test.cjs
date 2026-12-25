@@ -56,11 +56,15 @@ describe('leg verdict', () => {
     });
     it('makes a dependent leg NOT RUN, not FAIL and not PASS, when its dependency failed', () => {
         const failedA = legVerdict('J1.a', { prior: new Map(), satisfiedGates: ALL_GATES, results: results('J1.a', 'FAIL') });
-        for (const leg of ['J1.b', 'J1.c', 'J1.d']) {
+        // G10 (Dec 25): only J1.b still needs J1.a (it is J1.a's take's coaching and repeat). J1.c and J1.d run on their own
+        // accounts, so J1.a failing never makes them NOT RUN.
+        for (const leg of ['J1.b']) {
             const v = legVerdict(leg, { prior: prior(failedA), satisfiedGates: ALL_GATES, results: results(leg) });
             expect(v.outcome).toBe('NOT RUN');
             expect(v.reason).toContain('needs J1.a');
         }
+        expect(legVerdict('J1.c', { prior: prior(failedA), satisfiedGates: ALL_GATES, results: results('J1.c') }).outcome).toBe('PASS');
+        expect(legVerdict('J1.d', { prior: prior(failedA), satisfiedGates: ALL_GATES, results: results('J1.d') }).reason ?? '').not.toContain('needs J1.a');
     });
     it('keeps HOLD above NOT RUN for a dependent leg: its HOLD rows are HOLD even when its dependency did not pass', () => {
         const failedA = legVerdict('J1.a', { prior: new Map(), satisfiedGates: ALL_GATES, results: results('J1.a', 'FAIL') });
@@ -91,7 +95,7 @@ describe('leg verdict', () => {
     });
     it('does not count a PASS recorded by a dependent leg whose dependency did not pass, but keeps its recorded rows', () => {
         const heldA = legVerdict('J1.a', { prior: new Map(), satisfiedGates: ALL_GATES, results: results('J1.a', 'HOLD') });
-        const v = legVerdict('J1.d', { prior: prior(heldA), satisfiedGates: ALL_GATES, results: results('J1.d') });
+        const v = legVerdict('J1.b', { prior: prior(heldA), satisfiedGates: ALL_GATES, results: results('J1.b') });
         expect(v.outcome).toBe('NOT RUN');
         expect(Object.values(v.rows).every((o) => o === 'PASS')).toBe(true);
     });

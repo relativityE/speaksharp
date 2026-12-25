@@ -39,11 +39,13 @@ async function fixture(t,id,approved=true,boundOccurrence=occurrence,manualGemin
         }});
     return {plan,reservation,calls,port};
 }
-test('one J1 job supplies its exact grant and reuses the same J1.a account for J1.d without exposing unrelated credentials',async t=>{
+test('one J1 job supplies its exact grant and names J1.a\'s run-owned email without exposing unrelated credentials',async t=>{
     const f=await fixture(t,'J1');
     const r=await f.port(f);
     assert.equal(r.executed,true);
-    assert.equal(r.files.size,2);
+    // G10 (Dec 25): J1's one receipt (J1.a, J1.b). J1.d runs on its own account in its own job; the runner's record still
+    // fixes J1.a's run-owned email, which is all the J1 spec reads from it.
+    assert.equal(r.files.size,1);
     const [{args,env,timeout,record}]=f.calls;
     assert.equal(args.includes(f.plan.spec),true);
     assert.equal(env.RWT_CLAUDE_GRANT,f.reservation.providerGrant);

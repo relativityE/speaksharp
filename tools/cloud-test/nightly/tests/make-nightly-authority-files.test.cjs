@@ -62,7 +62,7 @@ test('POSITIVE: the four generated files admit one manual full-once through ever
     assert.deepEqual(scope.policy.claudeGrantDigests, { 'J1.b': null, 'J3.b': null });
     const browser = await admitBrowser(built, manual.occurrence);
     assert.equal(browser.admitted, true, browser.reason);
-    assert.equal(browser.files.size, 9);
+    assert.equal(browser.files.size, 11);
     assert.equal(built.environment.NIGHTLY_REVIEWED_TEST_PAIRS_SHA256, hash(built.files.get(FILES.pairs)));
     assert.deepEqual(Object.keys(built.environment).sort(), ['NIGHTLY_ADDITIONAL_SCOPE_SHA256', 'NIGHTLY_MANUAL_APPROVAL_SHA256',
         'NIGHTLY_PARENT_ADMISSION', 'NIGHTLY_REVIEWED_POLICY_SHA256', 'NIGHTLY_REVIEWED_TEST_PAIRS_SHA256', 'NIGHTLY_RUN_OWNED_BROWSER']);

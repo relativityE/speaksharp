@@ -12,7 +12,8 @@ const { publishedFailCodes } = require('./fail-codes.cjs');
 // Leg ownership follows the reviewed catalog homes in journey-plan.cjs (CATALOG_ROW_HOMES: grounded coaching, review
 // reopen and PDF on J1.a; same-target repeat, repeat gates and next Start on J1.b; short Stop and probe isolation on J1.c).
 // Rows the catalog does not home are placed by where the journey runs them (first take: J1.a; repeat and next take:
-// J1.b; short Stop: J1.c). Anything cross-cutting or ambiguous is `shared`.
+// J1.b). Anything cross-cutting or ambiguous is `shared`. G10 (Dec 25): J1.c's leg now has its own suite and account, so J1's
+// in-journey short Stop and probe isolation (AHT-01's take 5) are J1.a's rows in this map.
 const SHARED = 'shared';
 const FILLERS = Object.freeze([['um', 'um'], ['uh', 'uh'], ['ah', 'ah'], ['you know', 'you-know']]);
 
@@ -88,8 +89,10 @@ const OPEN_MIC = [
     ['coaching prompt binding', 'coaching-prompt-binding', 'J1.b'],
     ['repeat result names the measured metric', 'repeat-names-metric', 'J1.b'],
     ['saved and displayed comparison numbers match', 'comparison-numbers-match', 'J1.b'],
-    ['short-stop-no-save', 'short-stop-no-save', 'J1.c'],
-    ['probe saves isolated', 'probe-saves-isolated', 'J1.c'],
+    // G10 (Dec 25): J1.c's LEG runs on its own account (short-stop-own-account-j1c). In J1 this short Stop is AHT-01's designed
+    // take 5, the probe J1.a's probe-save-isolation row judges, so both rows are J1.a's here.
+    ['short-stop-no-save', 'short-stop-no-save', 'J1.a'],
+    ['probe saves isolated', 'probe-saves-isolated', 'J1.a'],
     ['fail-early watchdog', 'fail-early-watchdog', SHARED],
     ['coaching request budget', 'coaching-request-budget', SHARED],
     ['telemetry decodable', 'telemetry-decodable', SHARED],
@@ -121,6 +124,19 @@ const J1D = ['history-preserved', 'switches-mic-off', 'signed-out', 'return-owne
     // Nightly audit Dec 24 (M6).
     'repeat-page-shows-saved-target-no-clarity',
     'signout-no-unauthorized-read', 'signout-no-stale-request'].map((id) => [`J1.d:${id}`, id, 'J1.d']);
+
+// G10 (Dec 25): J1.c and J1.d on their own run-owned account (rwt-j1-own-account.live.spec.ts, helpers/rwtJ1OwnAccount.ts) are
+// ordinary (zero-coaching) dispatches, each proving ONE leg. The fixture row says whether the takes the leg needs were saved.
+const J1C_OWN = Object.freeze([
+    ['J1.c fixture: a normal take saved before the short Stop', 'j1c-fixture-first-take-saved'],
+    ['short-stop-no-save', 'short-stop-no-save'],
+    ['no Cloud STT request', 'no-cloud-stt-request'],
+]);
+const J1D_OWN = Object.freeze([
+    ['J1.d fixture: its own three takes saved', 'j1d-fixture-three-takes-saved'],
+    ...J1D.map(([step, id]) => [step, id]),
+    ['no Cloud STT request', 'no-cloud-stt-request'],
+]);
 
 function freezeSuite(rows) {
     const map = new Map();
@@ -407,7 +423,6 @@ const ownedWithHarness = (leg, kindHarness, ...groups) => {
 /** suite -> Map(exact receipt step -> { id, leg }). Only these suites get diagnostics or mapped execution. */
 const ROW_ALLOWLIST = new Map([
     ['open-mic-first-session', freezeSuite(OPEN_MIC)],
-    ['returning-signout-j1d', freezeSuite(J1D)],
     ['focus-points-session', ownedWithHarness('J3.a', FOCUS_HARNESS, FOCUS_COMMON, FOCUS_FULL_ONLY)],
     ['focus-points-partial', ownedWithHarness('J3.b', FOCUS_HARNESS, FOCUS_COMMON, FOCUS_PARTIAL_ONLY)],
 ]);
@@ -416,6 +431,8 @@ const ROW_ALLOWLIST = new Map([
  * J6 maps only the strict writer's suite; a legacy `abandon-and-two-tabs-take-over` receipt is not a J6 result and gets no ids.
  */
 const ORDINARY_ROW_ALLOWLIST = new Map([
+    ['short-stop-own-account-j1c', ownedWithHarness('J1.c', ORDINARY_HARNESS, ORDINARY_BASE, J1C_OWN)],
+    ['returning-signout-j1d', ownedWithHarness('J1.d', ORDINARY_HARNESS, ORDINARY_BASE, J1D_OWN)],
     ['save-retry-recovery-request-lost', ownedWithHarness('J4.a', ORDINARY_HARNESS, ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_REQUEST_LOST_ONLY)],
     ['save-retry-recovery-response-lost', ownedWithHarness('J4.b', ORDINARY_HARNESS, ORDINARY_BASE, SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY)],
     ['pending-start-navigation', ownedWithHarness('J5.a', ORDINARY_HARNESS, ORDINARY_BASE, PENDING_START)],
@@ -434,6 +451,8 @@ const ORDINARY_ROW_ALLOWLIST = new Map([
  */
 const steps = (...groups) => Object.freeze(groups.flat().map(([step]) => step));
 const REQUIRED_PRODUCT_STEPS = new Map([
+    ['short-stop-own-account-j1c', steps(J1C_OWN)],
+    ['returning-signout-j1d', steps(J1D_OWN)],
     ['save-retry-recovery-request-lost', steps(SAVE_RETRY_COMMON, SAVE_RETRY_REQUEST_LOST_ONLY)],
     ['save-retry-recovery-response-lost', steps(SAVE_RETRY_COMMON, SAVE_RETRY_RESPONSE_LOST_ONLY, SAVE_RETRY_RESPONSE_LOST_HARNESS)],
     ['pending-start-navigation', steps(PENDING_START)],

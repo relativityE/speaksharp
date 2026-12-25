@@ -15,7 +15,7 @@ const fixtures = {
     ordinary: (o = {}) => ({ qualification: 'nightly-only', admitted: true, executed: true, cleanup: 'verified',
         identity: { ...B, dispatchId: 'J4.a' }, legs: { 'J4.a': 'FAIL' }, ...o }),
     coaching: (o = {}) => ({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
-        executedLegs: ['J1.a'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD', 'J1.d': 'HOLD' }, binding: B, ...o }),
+        executedLegs: ['J1.a'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD' }, binding: B, ...o }),
     trial: (o = {}) => ({ admitted: true, executed: true, stop: false, cleanupVerified: true, binding: B, rows: { crossing: 'FAIL' }, ...o }),
     sandbox: (schema, o = {}) => ({ schema, journey: 'conversion', release: O, stackRun: `billing-local-stack-${RUN}-1`, result: 'NOT_PROVEN',
         stackStopped: 'PASSED', stackDestroyed: 'PASSED', stripeFixturesRemoved: 'PASSED', ...o }),
@@ -88,10 +88,12 @@ test('Sam safeguard: empty, partial or wrong-leg evidence never lets the next le
 
 test('Sam finding: a same-dispatch PARTIAL leg set never proves cleanup; coverage must be exact', () => {
     const no = (kind, binding, d) => assert.equal(legProof({ kind, binding, testStep: 'failure', bytes: j(d) }).nextSafe, false);
-    const all = { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD', 'J1.d': 'HOLD' };
-    // J1 owns J1.a-J1.d: reporting only some of them is partial coverage, even with stop:false.
+    const all = { 'J1.a': 'FAIL', 'J1.b': 'HOLD' };
+    // J1 owns J1.a and J1.b (G10: J1.c and J1.d are their own dispatches): reporting only some is partial coverage, even with
+    // stop:false, and claiming a leg it no longer owns is not exact coverage either.
     no('coaching', J1, fixtures.coaching({ legs: { 'J1.a': 'FAIL' } }));
     no('coaching', J1, fixtures.coaching({ legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD' } }));
+    no('coaching', J1, fixtures.coaching({ legs: { ...all, 'J1.d': 'HOLD' } }));
     no('coaching', J1, fixtures.coaching({ legs: { ...all, 'J3.a': 'HOLD' } }));
     no('coaching', J1, fixtures.coaching({ legs: all, executedLegs: ['J1.a', 'J3.a'] }));
     no('coaching', { ...B, dispatchId: 'J8' }, fixtures.coaching({ legs: { 'J8.a': 'FAIL', 'J8.b': 'HOLD' }, executedLegs: ['J8.a'] }));

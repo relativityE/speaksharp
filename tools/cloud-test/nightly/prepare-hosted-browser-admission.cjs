@@ -17,7 +17,7 @@ const SHA=/^[a-f0-9]{40}$/;
 const REPO='relativityE/speaksharp';
 const out=(reason)=>({admitted:false,reason});
 const LIMIT=4*1024*1024;
-const FILE_IDS=['J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c'];
+const FILE_IDS=['J1.c','J1.d','J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c'];
 
 async function readPinnedAuthority(api,ref,file,max) {
     // Authority bytes cannot live inside the source SHA they name. The reviewed

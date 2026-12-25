@@ -125,7 +125,7 @@ test('collector: carries product and telemetry without changing the strict outco
 });
 
 test('subset report: J6/J7.b/J7.c pass on product with telemetry not-declared; J4.a needs readback; full needs the whole contract', () => {
-    assert.deepEqual([...NO_READBACK_STAGE_LEGS], ['J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+    assert.deepEqual([...NO_READBACK_STAGE_LEGS], ['J1.c', 'J1.d', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
     const { NO_READBACK_STAGE_SUITES } = require('../no-readback-stage.cjs');
     assert.equal(NO_READBACK_STAGE_SUITES.includes('save-retry-recovery-request-lost'), false, 'J4.a is never configured as no-stage');
     assert.equal(NO_READBACK_STAGE_SUITES.includes('one-instance-strict'), true);

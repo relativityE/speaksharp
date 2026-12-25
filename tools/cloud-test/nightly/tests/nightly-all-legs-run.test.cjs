@@ -123,25 +123,38 @@ async function artifacts(t) {
 const coaching = (owned, edit) => ({ binding, admitted: true, executed: true, qualification: 'nightly-only', stop: false,
     executedLegs: owned, legs: Object.fromEntries(owned.map(id => [id, 'PASS'])), ...edit });
 
-test('CLI: J1.d not reached (J1.a stopped first) and a coaching refusal before launch are named; nothing reads NOT RUN quietly', async t => {
+// G10 (Dec 25): J1.c and J1.d run on their own run-owned accounts in their own jobs. A J1.a stop leaves J1.b (a true prerequisite:
+// J1.a's take's coaching and repeat) NOT executed and named, while J1.c and J1.d still execute and record their own verdicts.
+const ordinaryOwn = (id, legOutcome, product = legOutcome) => ({ admitted: true, executed: true, qualification: 'nightly-only',
+    identity: { ...binding, dispatchId: id }, cleanup: 'verified', reason: 'independent-telemetry-readback-not-proven',
+    legs: { [id]: legOutcome }, product: { [id]: product }, telemetry: 'not-declared' });
+test('CLI: J1.a stopped first → J1.b is named (no own row); J1.c and J1.d keep their own verdicts; a refusal before launch is named', async t => {
     const f = await artifacts(t);
-    await f.write('nightly-coaching-J1-911-1', 'nightly-coaching-disposition.json', coaching(['J1.a', 'J1.b', 'J1.c'],
-        { legs: { 'J1.a': 'FAIL', 'J1.b': 'FAIL', 'J1.c': 'FAIL', 'J1.d': 'HOLD' }, notReached: ['J1.d'] }));
+    await f.write('nightly-coaching-J1-911-1', 'nightly-coaching-disposition.json', coaching(['J1.a'],
+        { legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD' } }));
+    await f.write('nightly-disposition-J1.c-911-1', 'nightly-disposition.json', ordinaryOwn('J1.c', 'FAIL'));
+    await f.write('nightly-disposition-J1.d-911-1', 'nightly-disposition.json', ordinaryOwn('J1.d', 'HOLD'));
     await f.write('nightly-coaching-J3.a-911-1', 'nightly-coaching-disposition.json', { binding, admitted: false, executed: false,
         stop: true, qualification: 'nightly-only', reason: 'coaching-run-grant-unverified', refusedBeforeLaunch: true });
     // The same refusal from another run names nothing (it is not this run's evidence).
     await f.write('nightly-coaching-J3.b-911-1', 'nightly-coaching-disposition.json', { binding: { ...binding, runId: '1' }, admitted: false,
         executed: false, stop: true, reason: 'x', refusedBeforeLaunch: true });
-    const nextSafe = { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'coaching-j3-a': 'true' };
+    const nextSafe = { 'coaching-j1': 'true', 'trial-j1-e': 'true', 'coaching-j3-a': 'true', 'ordinary-j1-c': 'true', 'ordinary-j1-d': 'true' };
     const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest,
-        jobResults: { 'coaching-j1': 'failure', 'coaching-j3-a': 'failure', 'coaching-j3-b': 'failure', 'coaching-j8': 'success' }, jobNextSafe: nextSafe });
+        jobResults: { 'coaching-j1': 'failure', 'ordinary-j1-c': 'success', 'ordinary-j1-d': 'success', 'coaching-j3-a': 'failure',
+            'coaching-j3-b': 'failure', 'coaching-j8': 'success' }, jobNextSafe: nextSafe });
     const why = Object.fromEntries(v.selection.invalid.map(x => [x.leg, x.reason]));
     assert.equal(v.selection.verdict, 'INVALID');
-    assert.equal(why['J1.d'], 'not-reached-setup-dependency');
+    assert.equal(why['J1.b'], 'no-own-evaluated-row');
+    assert.equal(why['J1.c'], undefined, 'J1.c executed on its own account');
+    assert.equal(why['J1.d'], undefined, 'J1.d executed on its own account');
     assert.equal(why['J3.a'], 'coaching-refused-before-launch');
     assert.equal(why['J3.b'], 'launched-no-execution-receipt');
-    assert.deepEqual(v.selection.failed.filter(id => id.startsWith('J1.')), ['J1.a', 'J1.b', 'J1.c']);
-    assert.match(renderHostedNightlySummary(v), /- J1\.d: not executed — not-reached-setup-dependency/);
+    const j1 = Object.fromEntries(v.journeys.find(j => j.journey === 'J1').subtests.map(l => [l.id, [l.executed, l.outcome]]));
+    assert.deepEqual(j1['J1.c'], [true, 'FAIL']);
+    assert.deepEqual(j1['J1.d'], [true, 'HOLD']);
+    assert.deepEqual(v.selection.failed.filter(id => id.startsWith('J1.')), ['J1.a', 'J1.c']);
+    assert.match(renderHostedNightlySummary(v), /- J1\.b: not executed — no-own-evaluated-row/);
 });
 
 test('CLI: J5.c\'s isolated checks not run (their own stack left no receipt) make the run INVALID for J5.c, and J1.e unwitnessed is named', async t => {

@@ -13,9 +13,12 @@ function reservation(edit={}){
         providerGrant:'c88c231e-9362-46c3-bb30-5715005eb71a',claudeLeg:'J3.b',requests:4,maxOwnedAccounts:1,...edit}));
     return {bytes,pinnedDigest:createHash('sha256').update(bytes).digest('hex')};
 }
-test('exact selectors account for all nine coaching subtests and keep J8 in its own parent',()=>{
+test('exact selectors account for all seven coaching subtests and keep J8 in its own parent',()=>{
     const rows=['J1','J3.a','J3.b','J8'].map(coachingPlan);
-    assert.deepEqual(rows.flatMap(x=>x.legs),['J1.a','J1.b','J1.c','J1.d','J3.a','J3.b','J8.a','J8.b','J8.c']);
+    // G10 (Dec 25): J1.c and J1.d are no longer coaching subtests: they run on their own accounts with no coaching.
+    assert.deepEqual(rows.flatMap(x=>x.legs),['J1.a','J1.b','J3.a','J3.b','J8.a','J8.b','J8.c']);
+    assert.equal(coachingPlan('J1.c'),null);
+    assert.equal(coachingPlan('J1.d'),null);
     assert.deepEqual(rows.map(x=>x.requests),[4,7,4,2]);
     assert.ok(rows.every(x=>x.grep.endsWith('$')));
     assert.equal(rows.at(-1).launcher,'j8-protected-parent');

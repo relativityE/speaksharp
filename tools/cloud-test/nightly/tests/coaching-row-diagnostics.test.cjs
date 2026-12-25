@@ -89,7 +89,7 @@ test('planted detail, quotes and an unlisted step never reach the disposition; t
     assert.deepEqual(v.diagnostics.byOwner['J1.a'].notPassing.map((r) => r.id), ['signup', 'coaching-rendered']);
 });
 
-test('diagnostics never change which legs ran: J1.a, J1.b and J1.c keep the existing explicit-binding rule', async () => {
+test('diagnostics never change which legs ran: J1.a and J1.b keep the existing explicit-binding rule', async () => {
     for (const rows of [
         [{ step: 'telemetry sent', verdict: 'PASS' }, { step: 'coaching request budget', verdict: 'FAIL' }],
         [{ step: 'telemetry sent', verdict: 'PASS' }, { step: 'next Start', verdict: 'PASS' }],
@@ -98,10 +98,11 @@ test('diagnostics never change which legs ran: J1.a, J1.b and J1.c keep the exis
         const v = await runHostedCoaching(fixture('J1', { 'open-mic-first-session': rows }).args);
         assert.deepEqual(v.executedLegs.filter((l) => l !== 'J1.d'), [], 'only a receipt-bound row (the J1.c short Stop) proves a J1 leg');
     }
-    // Control: the receipt's own J1.c binding still proves J1.c, exactly as before.
+    // G10 (Dec 25): J1.c is no longer a leg of J1's dispatch (it runs on its own account), so J1's in-journey short Stop, even
+    // bound to J1.c, credits no J1 leg: J1.c's execution comes only from its own receipt.
     const bound = fixture('J1', { 'open-mic-first-session': [{ step: 'short-stop-no-save', verdict: 'PASS',
         evidence: { leg: 'J1.c', stopPressedWhileRecording: true } }] });
-    assert.deepEqual((await runHostedCoaching(bound.args)).executedLegs.filter((l) => l !== 'J1.d'), ['J1.c']);
+    assert.deepEqual((await runHostedCoaching(bound.args)).executedLegs, []);
 });
 
 test('explicit J1 product observations credit execution without converting failures to passes', async () => {

@@ -127,11 +127,11 @@ describe('J1.d rows are the nightly plan\'s native J1.d rows', () => {
     it('matches journey-plan NATIVE_LEG_ROWS exactly, in order', () => {
         expect([...J1D_ROWS]).toEqual([...plan.NATIVE_LEG_ROWS['J1.d']]);
     });
-    it('names the J1D suite, and runs in J1.a\'s worker, spec and account (Sam 1a)', () => {
+    it('names the J1D suite, and runs on its own run-owned account in its own spec, never J1.a\'s worker (G10)', () => {
         expect(plan.JOURNEY_INVOCATIONS.J1D.suite).toBe(J1D_SUITE);
-        expect(plan.JOURNEY_INVOCATIONS.J1D.spec).toBe('tests/live/rwt-open-mic-first-session.live.spec.ts');
-        expect(plan.JOURNEY_INVOCATIONS.J1D.worker).toBe('J1.a');
-        expect(plan.JOURNEY_INVOCATIONS.J1D.account).toBe('reuses:J1.a');
+        expect(plan.JOURNEY_INVOCATIONS.J1D.spec).toBe('tests/live/rwt-j1-own-account.live.spec.ts');
+        expect(plan.JOURNEY_INVOCATIONS.J1D.worker).toBe(undefined);
+        expect(plan.JOURNEY_INVOCATIONS.J1D.account).toBe('fresh-run-owned');
     });
 });
 
