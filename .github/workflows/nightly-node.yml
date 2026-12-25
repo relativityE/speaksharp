@@ -142,7 +142,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit "$rc"
           fi
-          jq -e '.admitted == true and (.dispositions | length == 9) and (.additionalDigest | test("^[a-f0-9]{64}$"))' "$out" >/dev/null
+          jq -e '.admitted == true and (.dispositions | length == 11) and (.additionalDigest | test("^[a-f0-9]{64}$"))' "$out" >/dev/null
           # The plan: a non-empty leg list and its digest, both from the issuer's own verified plan.
           # Assigned first, so a malformed plan stops this step (set -e) before run_mode is written and no child can start.
           plan_legs="$(jq -ec '.planLegs | select(type == "array" and length > 0 and all(test("^J[1-9](\\.[a-z])?$")))' "$out")"
@@ -234,6 +234,66 @@ jobs:
       POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
       NIGHTLY_J1_CLAUDE_FALLBACK_GRANT: ${{ secrets.NIGHTLY_J1_CLAUDE_FALLBACK_GRANT }}
       NIGHTLY_J1_CLAUDE_GRANT: ${{ secrets.NIGHTLY_J1_CLAUDE_GRANT }}
+
+  ordinary-j1-c:
+    # G10 (Dec 25): J1.c and J1.d each on their own run-owned account, beside J1 (issuer only), so a J1 stop never stops them.
+    needs: [reviewed-browser-issuer]
+    if: ${{ needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.c') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J1.c'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J1.c'].pair }}
+      journey_dispatch: J1.c
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+      POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+
+  ordinary-j1-d:
+    # G10 (Dec 25): beside J1, on its own run-owned account and its own three saved takes.
+    needs: [reviewed-browser-issuer]
+    if: ${{ needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.d') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-ordinary-journey.yml
+    with:
+      manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      kickoff_mode: ${{ inputs.mode }}
+      orchestration_sha: ${{ github.sha }}
+      served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
+      reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J1.d'].claim }}
+      reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J1.d'].pair }}
+      journey_dispatch: J1.d
+    secrets:
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
+      POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+
+  local-j5c-retention:
+    # G12 (Dec 25): J5.c's two isolated checks on their OWN disposable local stack, beside J1 (issuer only). No Stripe, provider or
+    # production credential is passed; not a leg job (J5.c's leg job is ordinary-j5-c); the report credits the checks only on this
+    # stack's own proven teardown (retention-stack-receipt.cjs). J2 not running no longer leaves them unrun.
+    needs: [reviewed-browser-issuer]
+    if: ${{ needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J5.c') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-local-retention-stack.yml
+    with:
+      nightly_manual_state_commit: ${{ needs.reviewed-browser-issuer.outputs.state_commit }}
+      nightly_kickoff_mode: ${{ inputs.mode }}
+      commit_sha: ${{ github.sha }}
+      nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
 
   trial-j1-e:
     # Kept off until the full expiry proof, including server refusals, is ready for hosted review.
@@ -671,6 +731,9 @@ jobs:
     needs:
       - reviewed-browser-issuer
       - coaching-j1
+      - ordinary-j1-c
+      - ordinary-j1-d
+      - local-j5c-retention
       - trial-j1-e
       - sandbox-deletion
       - sandbox-j2
@@ -775,6 +838,8 @@ jobs:
     needs:
       - reviewed-browser-issuer
       - coaching-j1
+      - ordinary-j1-c
+      - ordinary-j1-d
       - trial-j1-e
       - sandbox-deletion
       - sandbox-j2

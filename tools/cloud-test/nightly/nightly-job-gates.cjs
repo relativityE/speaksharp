@@ -59,6 +59,9 @@ const LEG_JOBS = Object.freeze(WRITER_JOBS.map(row => Object.freeze({ job: row.j
 
 const LAYOUT = Object.freeze({
     prefix: Object.freeze(['coaching-j1', 'trial-j1-e']),
+    // G10 (Dec 25): J1.c and J1.d each on their own run-owned account, beside J1 (they wait on nothing but the issuer, so a J1
+    // stop never stops them, and they add nothing to the spine). No job waits on them; each runs on its own account.
+    beside: Object.freeze(['ordinary-j1-c', 'ordinary-j1-d']),
     lanes: Object.freeze({
         coaching: Object.freeze(['coaching-j3-a', 'coaching-j3-b', 'coaching-j8', 'ordinary-j6']),
         ordinary: Object.freeze(['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c',
@@ -67,16 +70,17 @@ const LAYOUT = Object.freeze({
     }),
 });
 const LANE_JOBS = Object.freeze(Object.values(LAYOUT.lanes).flat());
-const LAYOUT_JOBS = Object.freeze([...LAYOUT.prefix, ...LANE_JOBS]);
+const LAYOUT_JOBS = Object.freeze([...LAYOUT.prefix, ...LAYOUT.beside, ...LANE_JOBS]);
 {
     const want = LEG_JOBS.map(j => j.job).sort();
     if (new Set(LAYOUT_JOBS).size !== LAYOUT_JOBS.length || JSON.stringify([...LAYOUT_JOBS].sort()) !== JSON.stringify(want))
         throw new Error('nightly layout must name every leg job exactly once');
 }
 
-/** The lane a job runs in: 'prefix' or a lane name; null for a job that is not a leg job. */
+/** The lane a job runs in: 'prefix', 'beside' or a lane name; null for a job that is not a leg job. */
 function laneOf(job) {
     if (LAYOUT.prefix.includes(job)) return 'prefix';
+    if (LAYOUT.beside.includes(job)) return 'beside';
     return Object.entries(LAYOUT.lanes).find(([, jobs]) => jobs.includes(job))?.[0] ?? null;
 }
 
@@ -85,6 +89,7 @@ function waitsOn(job) {
     const lane = laneOf(job);
     if (lane === null) return null;
     if (lane === 'prefix') return LAYOUT.prefix.slice(0, LAYOUT.prefix.indexOf(job));
+    if (lane === 'beside') return [];
     const own = LAYOUT.lanes[lane];
     return [...LAYOUT.prefix, ...own.slice(0, own.indexOf(job))];
 }

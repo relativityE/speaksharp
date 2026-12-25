@@ -83,7 +83,10 @@ function producerFailures(text, job, output = 'next_safe') {
 }
 
 const PLAN = 'fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs)';
-const NOT_LEGS = new Set([REPORT, 'nightly-cleanup-writer', 'nightly-duration-gate']);
+// G12 (Dec 25): J5.c's isolated checks run on their own disposable stack in their own job; it supplies checks, not a leg (J5.c's
+// leg job is ordinary-j5-c), so it is never a gate for, or gated by, a leg job.
+const CHECK_JOBS = new Set(['local-j5c-retention']);
+const NOT_LEGS = new Set([REPORT, 'nightly-cleanup-writer', 'nightly-duration-gate', ...CHECK_JOBS]);
 /** The leg a job's own condition selects it by (Sam 12-17 plan gate), or null. */
 const selfLeg = (cond) => {
     const m = new RegExp(String.raw`(?:^| && )contains\(fromJSON\(needs\.reviewed-browser-issuer\.outputs\.plan_legs\), '([^']+)'\)(?: && |$)`).exec(cond ?? '');
@@ -164,6 +167,8 @@ function guardFailures(nodeText, readChild = read, containment = CONTAINMENT_A) 
 // reviewed layout fails CI.
 const LAYOUT_A = Object.freeze({
     prefix: ['coaching-j1', 'trial-j1-e'],
+    // G10 (Dec 25): J1.c and J1.d on their own accounts, beside J1: they wait on nothing but the issuer.
+    beside: ['ordinary-j1-c', 'ordinary-j1-d'],
     lanes: {
         coaching: ['coaching-j3-a', 'coaching-j3-b', 'coaching-j8', 'ordinary-j6'],
         ordinary: ['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c',
@@ -181,7 +186,7 @@ const earlierOf = (jobs, name) => (jobs[name]?.needs ?? []).filter(n => n !== IS
 function layoutFailures(nodeText, readChild = read) {
     const jobs = jobsOf(nodeText);
     const f = [];
-    const placed = [...LAYOUT_A.prefix, ...laneJobs()];
+    const placed = [...LAYOUT_A.prefix, ...LAYOUT_A.beside, ...laneJobs()];
     const legs = legJobs(jobs);
     for (const n of placed) if (!legs.includes(n)) f.push(`dropped: ${n}`);
     for (const n of legs) if (!placed.includes(n)) f.push(`unplaced: ${n}`);
@@ -189,6 +194,7 @@ function layoutFailures(nodeText, readChild = read) {
     LAYOUT_A.prefix.forEach((n, i) => {
         if (jobs[n] && !same(earlierOf(jobs, n), LAYOUT_A.prefix.slice(0, i))) f.push(`${n}: prefix order`);
     });
+    for (const n of LAYOUT_A.beside) if (jobs[n] && earlierOf(jobs, n).length !== 0) f.push(`${n}: beside J1 waits on nothing but the issuer`);
     for (const [lane, list] of Object.entries(LAYOUT_A.lanes)) list.forEach((n, i) => {
         if (!jobs[n]) return;
         const got = earlierOf(jobs, n);
@@ -233,7 +239,7 @@ test('the graph is layout A: J1 → J1.e, three lanes in their order, J6 last in
     const jobs = jobsOf(read('nightly-node.yml'));
     // Every leg (the first included) is selected by its own plan leg, and each leg job has a distinct one.
     const self = legJobs(jobs).map(n => selfLeg(jobs[n].if));
-    assert.equal(self.length, 17);
+    assert.equal(self.length, 19);
     assert.equal(new Set(self).size, self.length);
     // The table the workflow is generated from is the same layout.
     const { LAYOUT } = require('../nightly-job-gates.cjs');
@@ -469,10 +475,10 @@ function nextNight({ ran, dispositions }, recovered = []) {
 
 test('F1 end-to-end: J1 fails but proves cleanup (every other leg FAILs with verified cleanup too) → J1.e and every later leg still run', () => {
     const { order, ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
-        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD', 'J1.d': 'HOLD' } });
+        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD' } });
     assert.deepEqual(ran, order);
-    assert.equal(ran.length, 17);
-    assert.equal(ran[1], 'trial-j1-e');
+    assert.equal(ran.length, 19);
+    assert.equal(ran.filter(n => !LAYOUT_A.beside.includes(n))[1], 'trial-j1-e');
 });
 
 test('end-to-end: J1 leaves cleanup unproven → J1.e and every later leg still run; the run reads INVALID for J1, never PASS', () => {
@@ -480,9 +486,10 @@ test('end-to-end: J1 leaves cleanup unproven → J1.e and every later leg still 
         stop: true, binding: BIND });
     assert.deepEqual(night.ran, night.order);
     assert.equal(night.outputs['coaching-j1'].next_safe, 'false', 'J1 itself is still unproven');
-    const sel = nightSelection(night, { unprovenLegs: ['J1.a', 'J1.b', 'J1.c', 'J1.d'] });
+    // G10: J1 owns J1.a and J1.b only; J1.c and J1.d ran on their own accounts and proved their own cleanup.
+    const sel = nightSelection(night, { unprovenLegs: ['J1.a', 'J1.b'] });
     assert.equal(sel.verdict, 'INVALID');
-    assert.deepEqual(sel.invalid.map(x => [x.leg, x.reason]), ['J1.a', 'J1.b', 'J1.c', 'J1.d'].map(l => [l, 'cleanup-unproven']));
+    assert.deepEqual(sel.invalid.map(x => [x.leg, x.reason]), ['J1.a', 'J1.b'].map(l => [l, 'cleanup-unproven']));
     // And the next night stays refused until a bound recovery clears J1.a.
     const { gate } = nextNight(night);
     assert.equal(gate.admitted, false);
@@ -492,7 +499,7 @@ test('end-to-end: J1 leaves cleanup unproven → J1.e and every later leg still 
 test('end-to-end, subset plan: J1 unproven no longer stops a selected later leg; with J1 unselected the same leg runs', () => {
     const unproven = { admitted: true, executed: false, reason: 'coaching-launched-without-exact-proof', stop: true, binding: BIND };
     const withJ1 = simulate(unproven, { planLegs: ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J4.a'] });
-    assert.deepEqual(withJ1.ran, ['coaching-j1', 'ordinary-j4-a']);
+    assert.deepEqual(withJ1.ran, ['coaching-j1', ...LAYOUT_A.beside, 'ordinary-j4-a']);
     const j4Only = simulate(unproven, { planLegs: ['J4.a'] });
     assert.deepEqual(j4Only.ran, ['ordinary-j4-a'], 'an unselected job never runs and never gates');
 });
@@ -504,9 +511,9 @@ test('F2 end-to-end: J4.a (its own account) leaves cleanup unproven → every la
     assert.equal(legProof({ kind: 'ordinary', binding: bindingFor('ordinary-j4-a'), testStep: 'failure',
         bytes: Buffer.from(JSON.stringify(bad)) }).nextSafe, false, 'the fixture really is unsafe');
     const night = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
-        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } },
+        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS' } },
         { unproven: { 'ordinary-j4-a': bad } });
-    assert.deepEqual(night.ran, night.order, 'all 17 leg jobs execute');
+    assert.deepEqual(night.ran, night.order, 'all 19 leg jobs execute');
     const sel = nightSelection(night, { unprovenLegs: ['J4.a'] });
     assert.equal(sel.verdict, 'INVALID');
     assert.deepEqual(sel.invalid, [{ leg: 'J4.a', reason: 'cleanup-unproven' }]);
@@ -521,11 +528,12 @@ test('F2 end-to-end: J4.a (its own account) leaves cleanup unproven → every la
 
 test('run order: J6 runs after J8 at the end of the coaching lane; each lane keeps its own order', () => {
     const { ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false,
-        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } });
+        binding: BIND, executedLegs: ['J1.a', 'J1.b'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS' } });
     assert.ok(ran.indexOf('ordinary-j6') > ran.indexOf('coaching-j8'));
     assert.deepEqual(require('../nightly-job-gates.cjs').needsFor('ordinary-j6'),
         [ISSUER, 'coaching-j1', 'trial-j1-e', 'coaching-j3-a', 'coaching-j3-b', 'coaching-j8']);
-    assert.deepEqual(ran.slice(0, 2), LAYOUT_A.prefix);
+    assert.deepEqual(ran.filter(n => LAYOUT_A.prefix.includes(n)), LAYOUT_A.prefix);
+    assert.deepEqual(ran.filter(n => LAYOUT_A.beside.includes(n)), LAYOUT_A.beside);
     for (const list of Object.values(LAYOUT_A.lanes)) assert.deepEqual(ran.filter(n => list.includes(n)), list);
 });
 
@@ -630,30 +638,31 @@ async function realJ1Disposition(edit) {
 const DELETION_TEARDOWN = (edit = {}) => ({ schema: 'account-deletion-combined/v1', release: O, stackRun: `billing-local-stack-${RUN}-1`,
     result: 'NOT_PROVEN', stackStopped: 'PASSED', stackDestroyed: 'PASSED', stripeFixturesRemoved: 'PASSED', ...edit });
 
-test('G9 control, real producer: J1.a FAILs, J1.d is never reached (no receipt), cleanup proven → every one of the 17 jobs runs', async () => {
-    const j1 = await realJ1Disposition(files => files.delete('returning-signout-j1d.receipt.json'));
+test('G10 control, real producer: J1.a FAILs and J1 is forced to stop → J1.c and J1.d beside it still run on their own accounts', async () => {
+    const j1 = await realJ1Disposition(() => {});
     assert.equal(j1.stop, false, j1.reason);
-    assert.deepEqual(j1.notReached, ['J1.d']);
+    assert.deepEqual(Object.keys(j1.legs).sort(), ['J1.a', 'J1.b'], 'J1 owns J1.a and J1.b only');
     const { order, ran } = simulate(j1);
     assert.deepEqual(ran, order);
-    assert.equal(ran.length, 17);
-    // Before G9 the same receipts were a run stop (J1 unproven). That no longer stops any other leg (PO 12-25): they all run,
-    // and J1's own record stays unproven, so the run reads INVALID for J1 instead.
+    assert.equal(ran.length, 19);
+    // A forced J1 stop leaves J1 unproven. That stops no other leg (Dec 25 run rule): they all run, J1.c and J1.d beside it on their
+    // own accounts, and J1's own record stays unproven, so the run reads INVALID for J1 instead.
     const pre = simulate({ ...j1, stop: true });
     assert.deepEqual(pre.ran, pre.order);
+    for (const n of LAYOUT_A.beside) assert.ok(pre.ran.includes(n), n);
     assert.equal(pre.outputs['coaching-j1'].next_safe, 'false');
 });
 
 test('ordinary-failure control: J1.f/J7.d\'s stack fails to start but its teardown is proven → J2, J9.a and J6 still run', () => {
     const { ran } = simulate({ admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
-        executedLegs: ['J1.a'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD', 'J1.c': 'HOLD', 'J1.d': 'HOLD' } },
+        executedLegs: ['J1.a'], legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD' } },
         { unproven: { 'sandbox-deletion': DELETION_TEARDOWN({ legs: { 'J1.f': 'NOT_PROVEN', 'J7.d': 'NOT_PROVEN' } }) } });
     for (const n of ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a', 'ordinary-j6']) assert.ok(ran.includes(n), n);
 });
 
 test('G8 control: J3.a refused before launch (bound) → J3.b, J8 and J6 still run; an unbound refusal runs them too but stays unproven', () => {
     const j1 = { admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
-        executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } };
+        executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS' } };
     const early = { admitted: false, executed: false, stop: true, qualification: 'nightly-only', reason: 'coaching-run-grant-unverified',
         refusedBeforeLaunch: true, binding: BIND };
     const ok = simulate(j1, { unproven: { 'coaching-j3-a': early } });
@@ -672,7 +681,7 @@ const RUN_29_RECEIPT = () => DELETION_TEARDOWN({ stackDestroyed: 'NOT_PROVEN', l
     defects: { run: ['journey_step_failed', 'receipt_shape', 'receipt_schema', 'stripe_mode', 'release_mismatch', 'stack_run_mismatch',
         'account_count', 'destruction_proof_missing'], 'J1.f': ['leg_account_count'], 'J7.d': ['leg_account_count'] } });
 const J1_OK = () => ({ admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
-    executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } });
+    executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS' } });
 
 test('F3 (#29 shape, G5): J1.f/J7.d\'s stack fails to start and its own receipt proves no Stripe residue → J2, J9.a and J6 run; the run reads INVALID for J1.f/J7.d and the next night stays refused', () => {
     const bad = RUN_29_RECEIPT();
@@ -680,7 +689,7 @@ test('F3 (#29 shape, G5): J1.f/J7.d\'s stack fails to start and its own receipt 
     assert.equal(legProof(proofArgs).nextSafe, false, 'its own teardown really is unproven');
     assert.deepEqual(stripeProof(proofArgs), { stripeClean: true, reason: 'stripe-fixtures-removed' });
     const night = simulate(J1_OK(), { unproven: { 'sandbox-deletion': bad } });
-    assert.deepEqual(night.ran, night.order, 'all 17 leg jobs execute');
+    assert.deepEqual(night.ran, night.order, 'all 19 leg jobs execute');
     assert.equal(night.outputs['sandbox-deletion'].stripe_clean, 'true');
     const sel = nightSelection(night, { unprovenLegs: ['J1.f', 'J7.d'] });
     assert.equal(sel.verdict, 'INVALID');
@@ -719,7 +728,7 @@ test('F4: real Stripe residue left by J1.f/J7.d → J2 and J9.a refuse (shared a
 
 test('F5: J8\'s one shared account left unproven → J8.a, J8.b and J8.c fail closed together (INVALID); every other leg runs', () => {
     const j1 = { admitted: true, executed: true, qualification: 'nightly-only', stop: false, binding: BIND,
-        executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J1.c': 'PASS', 'J1.d': 'PASS' } };
+        executedLegs: ['J1.a'], legs: { 'J1.a': 'PASS', 'J1.b': 'PASS' } };
     // The J8 producer's own stop: its parent cleanup or create journal is not proven (regression-run.cjs scoreJ8Runner).
     const j8 = { admitted: true, executed: true, qualification: 'nightly-only', stop: true, binding: BIND,
         reason: 'coaching-cleanup-unproven', executedLegs: ['J8.a'], legs: { 'J8.a': 'HOLD', 'J8.b': 'HOLD', 'J8.c': 'HOLD' } };

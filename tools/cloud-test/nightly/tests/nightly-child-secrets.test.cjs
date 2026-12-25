@@ -18,6 +18,7 @@ const load = f => yaml.load(fs.readFileSync(path.join(WORKFLOWS, f), 'utf8'));
 function childJobFor(file, withValues) {
     if (file === 'nightly-ordinary-journey.yml') return withValues.coaching_dispatch ? 'coaching' : 'ordinary';
     if (file === 'billing-local-stack-journey.yml') return withValues.lane === 'account_deletion' ? 'deletion' : 'journey';
+    if (file === 'nightly-local-retention-stack.yml') return 'retention';
     return null;
 }
 
@@ -85,13 +86,15 @@ test('the derived per-leg sets are the reviewed minimum', () => {
     // PO 12-22: each coaching leg's Claude fallback grant, read only on its Gemini-first route (nightly-ordinary-journey.yml).
     assert.deepEqual(sets['coaching-j3-a'], [...coaching, 'NIGHTLY_J3A_CLAUDE_FALLBACK_GRANT'].sort());
     assert.deepEqual(sets['coaching-j3-b'], [...coaching, 'NIGHTLY_J3B_CLAUDE_FALLBACK_GRANT', 'NIGHTLY_J3B_CLAUDE_GRANT'].sort());
-    for (const leg of ['ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c', 'ordinary-j6',
+    for (const leg of ['ordinary-j1-c', 'ordinary-j1-d', 'ordinary-j4-a', 'ordinary-j4-b', 'ordinary-j5-a', 'ordinary-j5-b', 'ordinary-j5-c', 'ordinary-j6',
         'ordinary-j7-a', 'ordinary-j7-b', 'ordinary-j7-c']) {
         // #9: the ordinary scorer PASSes only on the independent PostHog readback, which runs in the protected parent
         // (ordinary-readback.cjs); the browser child's own env never carries these (run-owned-browser.test.cjs).
         assert.deepEqual(sets[leg], coaching.slice().sort(), leg);
     }
     for (const leg of ['sandbox-deletion', 'sandbox-j2', 'sandbox-j9-a']) assert.deepEqual(sets[leg], stripe, leg);
+    // G12: J5.c's isolated checks run on their own disposable local stack, with no Stripe key and no production secret.
+    assert.deepEqual(sets['local-j5c-retention'], []);
     for (const set of Object.values(sets)) {
         assert.ok(!set.includes('GEMINI_API_KEY'), 'manual paid_value_loop key never reaches a nightly leg');
         assert.ok(!set.some(s => s.startsWith('STRIPE_LIVE')), 'no live Stripe key');
