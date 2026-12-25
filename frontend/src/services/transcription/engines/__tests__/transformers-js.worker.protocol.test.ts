@@ -402,9 +402,10 @@ describe('transformers-js.worker protocol contract', () => {
         /** Loads as @xenova/transformers 2.17.2 does (utils/hub.js getModelFile): stored copy, else fetch then store. */
         const setup = async (stored: Partial<typeof good>, served: Partial<Record<keyof typeof good, Uint8Array | number>> = {}) => {
             const files = new Map(Object.entries(stored).map(([file, body]) => [urlOf(file), body!]));
+            const at = (key: string) => new URL(key, 'http://localhost:3000/').href;
             const cache = {
-                match: async (url: string) => (files.has(url) ? new Response(files.get(url)!.slice() as BodyInit) : undefined),
-                put: async (url: string, response: Response) => { files.set(url, new Uint8Array(await response.arrayBuffer())); },
+                match: async (key: string) => (files.has(at(key)) ? new Response(files.get(at(key))!.slice() as BodyInit) : undefined),
+                put: async (key: string, response: Response) => { files.set(at(key), new Uint8Array(await response.arrayBuffer())); },
                 delete: async (url: string) => files.delete(url),
             };
             vi.stubGlobal('caches', { has: async () => true, open: async () => cache, match: async () => undefined });
@@ -415,7 +416,8 @@ describe('transformers-js.worker protocol contract', () => {
             });
             vi.stubGlobal('fetch', network);
             const read = async (file: string, fatal: boolean) => {
-                const hit = await cache.match(urlOf(file));
+                const from = env.useBrowserCache ? cache : env.useCustomCache ? env.customCache! : null;
+                const hit = await from?.match(`/models/${model}/${file}`).catch(() => undefined);
                 if (hit) return new Uint8Array(await hit.arrayBuffer());
                 let response: Response | undefined;
                 try { response = await self.fetch(`/models/${model}/${file}`); } catch { /* the library only warns here */ }
@@ -425,11 +427,12 @@ describe('transformers-js.worker protocol contract', () => {
                 }
                 if (response.status !== 200) throw new Error(`Error (${response.status})`);
                 const body = new Uint8Array(await response.arrayBuffer());
-                await cache.put(urlOf(file), new Response(body.slice() as BodyInit));
+                await from?.put(`/models/${model}/${file}`, new Response(body.slice() as BodyInit)).catch(() => undefined);
                 return body;
             };
             const used = vi.fn();
-            vi.doMock('@xenova/transformers', () => ({ env: { useBrowserCache: true }, pipeline: async () => {
+            const env: { useBrowserCache: boolean; useCustomCache?: boolean; customCache?: typeof cache } = { useBrowserCache: true };
+            vi.doMock('@xenova/transformers', () => ({ env, pipeline: async () => {
                 used(await read(REQUIRED, true), await read(OPTIONAL, false));
                 return vi.fn();
             } }));
@@ -445,7 +448,7 @@ describe('transformers-js.worker protocol contract', () => {
                 });
             };
             const fetched = () => network.mock.calls.map(([input]) => String(input).split(`/models/${model}/`)[1]);
-            return { load, fetched, used, network, stored: () => Object.fromEntries([...files].map(([url, body]) => [url.split(`/${model}/`)[1], body])) };
+            return { load, fetched, used, network, cache, stored: () => Object.fromEntries([...files].map(([url, body]) => [url.split(`/${model}/`)[1], body])) };
         };
 
         it('valid stored files load with no download', async () => {
@@ -475,6 +478,42 @@ describe('transformers-js.worker protocol contract', () => {
             delete served[file as keyof typeof good];
             expect(await load(34)).toMatchObject({ type: 'ready' });
             expect(stored()).toEqual(good);
+        });
+
+        it.each([REQUIRED, OPTIONAL])('a stored %s that changes or cannot be read when the library opens it is never used', async (file) => {
+            const { load, fetched, used, stored, cache } = await setup(good);
+            const real = cache.match;
+            cache.match = async (key) => (key.endsWith(file) ? { headers: new Headers(), arrayBuffer: async () => { throw new Error('read failed'); } } as unknown as Response : real(key));
+            expect(await load(36)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('MODEL_RESPONSE_INTEGRITY_FAILED') });
+            expect(used).not.toHaveBeenCalled();
+            cache.match = real;
+            expect(await load(37)).toMatchObject({ type: 'ready' });
+            expect(fetched()).toEqual([file]);
+            expect(stored()).toEqual(good);
+        });
+
+        it('storage that refuses to open means a checked download, never an unchecked copy', async () => {
+            const { load, fetched, used } = await setup({ ...good, [REQUIRED]: bad });
+            vi.stubGlobal('caches', { open: async () => { throw new Error('SecurityError'); } });
+            expect(await load(38)).toMatchObject({ type: 'ready' });
+            expect(fetched().sort()).toEqual([REQUIRED, OPTIONAL].sort());
+            expect(used).toHaveBeenCalledExactlyOnceWith(good[REQUIRED], good[OPTIONAL]);
+        });
+
+        it('a file that cannot be checked is refused and kept', async () => {
+            const { load, used, stored } = await setup(good);
+            vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('digest unavailable'));
+            expect(await load(39)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('digest unavailable') });
+            vi.restoreAllMocks();
+            expect(used).not.toHaveBeenCalled();
+            expect(stored()).toEqual(good);
+        });
+
+        it('a dropped connection on an optional file is a failed load, not a model without it', async () => {
+            const { load, used, network } = await setup({ [REQUIRED]: good[REQUIRED] });
+            network.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+            expect(await load(40)).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('Failed to fetch') });
+            expect(used).not.toHaveBeenCalled();
         });
 
         it('an optional file the server does not have is still optional', async () => {

@@ -32,7 +32,7 @@ import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
 import { modelResponsePins } from '../candidateAssetRequests';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
-import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
+import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
 import { mergeHintedFillers } from '../fillerHintMerge';
 import {
@@ -419,6 +419,16 @@ export class TransformersJSEngine extends STTEngine {
             // Release and app-developer reviews of 38253831: pipeline() cannot be aborted, so a load that completes after a destroy/terminate
             // is disposed below instead of being published.
             let loaded: Pipeline;
+            // CR-1: the same checked bytes the worker gives the library, for a browser without workers.
+            const libraryLoader = env.useBrowserCache ? installVerifiedLibraryLoader(
+                modelResponsePins(packageCandidate ?? effectiveCandidate().candidate),
+                [new URL(`/models/${localModelId}/`, window.location.origin).href],
+                (url, received) => progress_callback({ file: url.split(`/models/${localModelId}/`)[1], loaded: received })) : null;
+            env.useCustomCache = libraryLoader !== null;
+            if (libraryLoader) {
+                env.useBrowserCache = false;
+                env.customCache = libraryLoader.cache;
+            }
             try {
                 loaded = await pipeline(
                     'automatic-speech-recognition',
@@ -446,7 +456,7 @@ export class TransformersJSEngine extends STTEngine {
                     `${env.localModelPath}. Private STT is self-hosted and does not fetch from Hugging Face. ` +
                     `Original: ${localError instanceof Error ? localError.message : String(localError)}`,
                 );
-            }
+            } finally { libraryLoader?.release(); }
             if (superseded()) {
                 // Teardown already ran for this lifetime; a successor may own `transcriber`. Release the late pipeline
                 // and leave the successor's state alone.

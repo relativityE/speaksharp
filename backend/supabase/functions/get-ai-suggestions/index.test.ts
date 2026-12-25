@@ -488,11 +488,11 @@ function mockSupabase(options: MockOptions = {}) {
         state.quotaCount++;
         return abortableCall(slow.quota, () => {
           state.quotaUnitsSpent++;
-          return { data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1 }, error: options.quotaError ?? null };
+          return { data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) }, error: options.quotaError ?? null };
         }, slow.quotaLands === true);
       }
       return Promise.resolve({
-        data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1 },
+        data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) },
         error: options.quotaError ?? null,
       });
     },
@@ -1349,7 +1349,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   });
 
   await t.step('CR-3: a charge that does not name a real day is refused before any model is paid', async () => {
-    for (const usage_date of [null, '', 'today', '2026-02-30', '2026-12-24T23:59:59Z', 20261224]) {
+    for (const usage_date of [undefined, null, '', 'today', '2026-02-30', '2026-12-24T23:59:59Z', 20261224]) {
       resetProvider();
       const malformed = mockSupabase({ quota: { allowed: true, remaining: 19, limit: 20, used: 1, usage_date } as never });
       const res = await handler(request(), malformed.create);
@@ -3292,7 +3292,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
       }
       if (name === 'consume_ai_suggestion_quota') {
         counts.quota += 1;
-        return Promise.resolve({ data: { allowed: true, remaining: 20 - counts.quota, limit: 20, used: counts.quota }, error: null });
+        return Promise.resolve({ data: { allowed: true, remaining: 20 - counts.quota, limit: 20, used: counts.quota, usage_date: new Date().toISOString().slice(0, 10) }, error: null });
       }
       return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
     };

@@ -1,34 +1,13 @@
 /** Shared model-response verification. The caller owns consent and egress policy. */
 /** The one cache the verified loaders write to. ModelManager's readiness probe reads the same name, so the two can never drift apart. */
 export const VERIFIED_MODEL_CACHE = 'speaksharp-verified-model-v1';
-/** The one cache the built-in v2 model's library writes to. The app checks and repairs its files; the library stores them. */
+/** The one cache the built-in v2 model's files live in. The library reads and writes it only through the loader below. */
 export const LIBRARY_MODEL_CACHE = 'transformers-cache';
 export interface AssetResponsePin { url: string; sha256: string; bytes?: number }
 const digest = async (bytes: ArrayBuffer) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)))
     .map(n=>n.toString(16).padStart(2,'0')).join('');
 const matchesPin = async (body: ArrayBuffer, pin: AssetResponsePin) =>
     (pin.bytes===undefined||body.byteLength===pin.bytes) && await digest(body)===pin.sha256;
-/**
- * CR-1: the library reuses whatever it stored under a file's URL, so one wrong response would fail every later load.
- * Removes each stored copy whose bytes do not match its pin, from this one cache only, and returns how many there were.
- * Matching files, other models and other caches are left alone. A copy that cannot be read is not proven wrong: it stays.
- */
-export async function removeDamagedCachedAssets(pins: readonly AssetResponsePin[], cacheName: string,
-    storage: CacheStorage | undefined = typeof caches==='undefined'?undefined:caches): Promise<number> {
-    let damaged=0;
-    try {
-        if(!storage||!(await storage.has(cacheName)))return 0;
-        const cache=await storage.open(cacheName);
-        for(const pin of pins){
-            const cached=await cache.match(pin.url);
-            const body=cached?await cached.arrayBuffer().catch(()=>null):null;
-            if(!body||await matchesPin(body,pin))continue;
-            damaged+=1;
-            await cache.delete(pin.url);
-        }
-    } catch { /* Refused storage: the library runs without its cache, and what was found so far still counts. */ }
-    return damaged;
-}
 /**
  * Reads a pinned body, reporting each increase in received bytes. The library sees nothing until the body is verified,
  * so without this a healthy long transfer looks like a stalled download (#2159). A body that grows past its pinned size
@@ -58,7 +37,7 @@ async function readReportingBytes(response: Response, pin: AssetResponsePin, onB
 }
 /**
  * `onBytes`, when given, receives each pinned request's URL and its increasing received byte count.
- * `storage` null: the caller's library owns the cache and reads error statuses, so this only verifies what it fetches.
+ * `storage` null: the caller stores the files and reads error statuses itself, so this only verifies what it fetches.
  */
 export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scopes: readonly string[],
     upstream: typeof fetch, storage: CacheStorage | null | undefined = typeof caches==='undefined'?undefined:caches,
@@ -91,11 +70,69 @@ export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scop
         return verified;
     };
 }
-/** Main-thread ownership restoration must not remove a newer load's guard. */
-export function installVerifiedAssetFetch(pins: readonly AssetResponsePin[], scopes: readonly string[],
-    onBytes?: (url: string, loaded: number) => void) {
-    const previous=globalThis.fetch;
-    const guarded=createVerifiedAssetFetch(pins,scopes,previous.bind(globalThis),undefined,onBytes);
+/** What the library needs to load one model from checked bytes only: its download function and its cache. */
+export interface VerifiedLibraryLoader {
+    fetch: typeof fetch;
+    cache: { match(key: string): Promise<Response | undefined>; put(key: string, response: Response): Promise<void> };
+}
+/** The library treats a thrown read as "no such file" and carries on without an optional one. A body that fails cannot be skipped. */
+const failedBody = (error: unknown) => new Response(new ReadableStream({ start: controller => controller.error(error) }), { headers: { 'content-length': '0' } });
+/**
+ * CR-1: the library reuses whatever is stored under a file's URL, so one wrong response would fail every later load.
+ * Every stored or downloaded body is checked against its pin, and the bytes that were checked are the bytes handed over.
+ * A stored copy that is damaged or unreadable fails this load and is removed, so the next try downloads just that file.
+ * Storage that refuses to open is an ordinary miss: the file is downloaded and checked.
+ */
+export function createVerifiedLibraryLoader(pins: readonly AssetResponsePin[], scopes: readonly string[], upstream: typeof fetch,
+    onBytes?: (url: string, loaded: number) => void,
+    storage: CacheStorage | undefined = typeof caches==='undefined'?undefined:caches): VerifiedLibraryLoader {
+    const inventory = new Map(pins.map(pin=>[pin.url,pin]));
+    const pinFor = (key: string) => inventory.get(new URL(key,globalThis.location?.href).href);
+    const download = createVerifiedAssetFetch(pins,scopes,upstream,null,onBytes);
+    return {
+        fetch: async (input, init) => {
+            try { return await download(input,init); }
+            catch (error) { if(pinFor(input instanceof Request?input.url:input.toString()))return failedBody(error); throw error; }
+        },
+        cache: {
+            async match(key) {
+                const pin=pinFor(key);
+                if(!pin)return undefined;
+                let cache: Cache | undefined, stored: Response | undefined;
+                try { cache=await storage?.open(LIBRARY_MODEL_CACHE); stored=await cache?.match(pin.url); } catch { return undefined; }
+                if(!stored)return undefined;
+                const body=await stored.arrayBuffer().catch(()=>null);
+                try {
+                    if(body&&await matchesPin(body,pin)){
+                        const headers=new Headers(stored.headers);headers.delete('content-encoding');headers.set('content-length',String(body.byteLength));
+                        return new Response(body,{headers});
+                    }
+                } catch (error) { return failedBody(error); /* It could not be checked, so it is not proven damaged: not used, not removed. */ }
+                await cache!.delete(pin.url).catch(()=>undefined);
+                return failedBody(Error('MODEL_RESPONSE_INTEGRITY_FAILED'));
+            },
+            async put(key, response) {
+                const pin=pinFor(key);
+                if(pin&&storage)await(await storage.open(LIBRARY_MODEL_CACHE)).put(pin.url,response);
+            },
+        },
+    };
+}
+/** Replaces the global fetch until released. A newer load's guard is never removed, and a released guard left under it only passes through. */
+function installFetch(make: (previous: typeof fetch) => typeof fetch) {
+    const previous=globalThis.fetch,upstream=previous.bind(globalThis),inner=make(upstream);
+    let released=false;
+    const guarded: typeof fetch=(input,init)=>(released?upstream:inner)(input,init);
     globalThis.fetch=guarded;
-    return ()=>{if(globalThis.fetch===guarded)globalThis.fetch=previous;};
+    return ()=>{released=true;if(globalThis.fetch===guarded)globalThis.fetch=previous;};
+}
+export const installVerifiedAssetFetch = (pins: readonly AssetResponsePin[], scopes: readonly string[],
+    onBytes?: (url: string, loaded: number) => void) =>
+    installFetch(upstream=>createVerifiedAssetFetch(pins,scopes,upstream,undefined,onBytes));
+/** The same loader for the page itself, where the browser has no worker. */
+export function installVerifiedLibraryLoader(pins: readonly AssetResponsePin[], scopes: readonly string[],
+    onBytes?: (url: string, loaded: number) => void) {
+    let cache!: VerifiedLibraryLoader['cache'];
+    const release=installFetch(upstream=>{const loader=createVerifiedLibraryLoader(pins,scopes,upstream,onBytes);cache=loader.cache;return loader.fetch;});
+    return { cache, release };
 }

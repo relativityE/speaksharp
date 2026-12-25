@@ -221,11 +221,10 @@ interface QuotaResult {
   remaining?: number;
   limit?: number;
   used?: number;
-  /** CR-3: the UTC day this unit was charged to. Absent until the database version that returns it is applied. */
+  /** CR-3: the UTC day the database charged this unit to. */
   usage_date?: string;
   error?: string;
 }
-const utcDay = (): string => new Date().toISOString().slice(0, 10);
 const isUtcDay = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
   && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
@@ -1412,7 +1411,6 @@ export async function handler(
 
     diagnosticPhase = 'quota';
     const quotaDeadline = deadlineHooks.timeout(PRE_CLOCK_WRITE_MS);
-    const dayBeforeCharge = utcDay();
     const { data: quota, error: quotaError } = await supabaseClient.rpc('consume_ai_suggestion_quota', {
       p_limit: AI_SUGGESTION_DAILY_LIMIT,
     }).abortSignal(quotaDeadline);
@@ -1433,10 +1431,9 @@ export async function handler(
         limit: quotaResult.limit ?? AI_SUGGESTION_DAILY_LIMIT,
       }, 429);
     }
-    // CR-3: the save must name the day that was charged, even when the answer comes after 00:00 UTC. The database reports it.
-    // Until it does, the day is certain only if the charge began and ended on the same one. Unknown: refuse before paying a model.
-    const chargedDay = quotaResult?.usage_date !== undefined ? quotaResult.usage_date
-      : dayBeforeCharge === utcDay() ? dayBeforeCharge : null;
+    // CR-3: the save must name the day that was charged, even when the answer comes after 00:00 UTC. Only the database knows it
+    // (migration 20261225100000); this clock can differ. Without its receipt, refuse before paying a model.
+    const chargedDay = quotaResult?.usage_date;
     if (!isUtcDay(chargedDay)) {
       console.error('AI suggestion quota receipt did not name its day.');
       return finish({ error: 'AI coaching authority could not be verified. Please try again.', code: 'authority_unverified' }, 503);

@@ -1,7 +1,19 @@
 -- CR-3: a coaching request charged just before 00:00 UTC could save after it, naming a day its unit was never charged to.
 -- The save's ledger check then refused an answer that was already paid for. The charge now returns its own UTC day, which
 -- the coaching service passes back to the save. The day is always UTC, whatever time zone the caller's connection asks for.
--- The product-access wrapper, its grants, the counting and the ledger check are unchanged. Forward only.
+-- The product-access wrapper, its grants, the limit, the counting and the ledger check are unchanged. Forward only.
+-- Order: an older coaching service ignores the new field, so this can be applied first. A newer service without it refuses
+-- before paying a model.
+BEGIN;
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc
+    WHERE oid = to_regprocedure('public.consume_ai_suggestion_quota__unguarded(integer)')
+      AND prosecdef AND md5(prosrc) = '7c262a32aad5764011faaaccc19071aa') THEN
+    RAISE EXCEPTION 'exact coaching quota predecessor required';
+  END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION public.consume_ai_suggestion_quota__unguarded(p_limit integer DEFAULT 20)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -62,3 +74,8 @@ BEGIN
   );
 END;
 $$;
+
+-- The wrapper stays the only way in: no caller role may run the counting function itself.
+REVOKE ALL ON FUNCTION public.consume_ai_suggestion_quota__unguarded(integer) FROM PUBLIC, anon, authenticated, service_role;
+
+COMMIT;

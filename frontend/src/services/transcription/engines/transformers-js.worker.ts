@@ -3,7 +3,7 @@ import { computeWasmThreadCount, getHardwareThreads, isCrossOriginIsolated } fro
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
 import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
-import { createVerifiedAssetFetch, installVerifiedAssetFetch, LIBRARY_MODEL_CACHE, removeDamagedCachedAssets, type AssetResponsePin } from '../verifiedAssetFetch';
+import { createVerifiedLibraryLoader, installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 
 type Pipeline = Awaited<ReturnType<typeof import('@xenova/transformers')['pipeline']>>;
 import { createModelFetchObservation, modelAssetNetworkUse, trackModelAssets, type ModelAssetCheckpoint } from '../privateModelStartupMilestones';
@@ -261,35 +261,27 @@ async function init(
     // (env.allowLocalModels/localModelPath='/models/' are set to the local floor above.)
     env.allowLocalModels = true;
     env.allowRemoteModels = false;
-    // CR-1: a damaged stored file fails this load and is removed, so the next try downloads just that file. What the
-    // library fetches is checked before the library can use or store it.
-    // The library turns a fetch error into "file not found", and skips an optional file: the first refusal is kept here.
-    let refusal: unknown = null;
-    const verifiedFetch = responsePins && libraryCache
-        ? createVerifiedAssetFetch(responsePins, pinnedScopes(), assetFetch?.observedFetch ?? previousFetch.bind(self), null, reportReceivedBytes)
+    // CR-1: the library gets checked bytes only, from its cache and from the network. A damaged stored file fails this load
+    // and is removed, so the next try downloads just that file.
+    const libraryLoader = responsePins && libraryCache
+        ? createVerifiedLibraryLoader(responsePins, pinnedScopes(), assetFetch?.observedFetch ?? previousFetch.bind(self), reportReceivedBytes)
         : null;
-    const loaderFetch: typeof fetch | undefined = verifiedFetch
-        ? (input, requestInit) => verifiedFetch(input, requestInit).catch((error: unknown) => { refusal ??= error; throw error; })
-        : assetFetch?.observedFetch;
+    if (libraryLoader) {
+        env.useBrowserCache = false;
+        env.useCustomCache = true;
+        env.customCache = libraryLoader.cache;
+    }
+    const loaderFetch: typeof fetch | undefined = libraryLoader?.fetch ?? assetFetch?.observedFetch;
     try {
-        if (responsePins && libraryCache && await removeDamagedCachedAssets(responsePins, LIBRARY_MODEL_CACHE) > 0) {
-            throw new Error('MODEL_RESPONSE_INTEGRITY_FAILED');
-        }
         if (loaderFetch) self.fetch = loaderFetch;
         transcriber = await pipeline('automatic-speech-recognition', localModelId, {
             quantized: true,
             progress_callback,
         });
-        // A damaged optional file must not leave a model running without it.
-        if (refusal instanceof Error && refusal.message === 'MODEL_RESPONSE_INTEGRITY_FAILED') {
-            transcriber = null;
-            throw refusal;
-        }
     } catch (loadError) {
         // Fail-fast with a NAMED, attributable error so the harness/mic isn't left hanging.
         // The worker's onmessage handler catches this and posts a single type:'error'.
-        const cause = refusal ?? loadError;
-        const detail = cause instanceof Error ? cause.message : String(cause);
+        const detail = loadError instanceof Error ? loadError.message : String(loadError);
         throw new Error(`MODEL_LOAD_FAILED [${loadedModelKey} local /models/${localModelId}]: ${detail}`);
     } finally {
         if (loaderFetch && self.fetch === loaderFetch) self.fetch = previousFetch;

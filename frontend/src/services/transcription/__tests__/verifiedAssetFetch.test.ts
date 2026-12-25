@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { createVerifiedAssetFetch, LIBRARY_MODEL_CACHE, removeDamagedCachedAssets, VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch';
+import { createVerifiedAssetFetch, createVerifiedLibraryLoader, installVerifiedLibraryLoader, LIBRARY_MODEL_CACHE, VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch';
 
 /**
  * #2159: a pinned model file is buffered and verified before the library sees it, so the library cannot report
@@ -173,32 +173,48 @@ describe('CR-8: a damaged stored file repairs itself on the next try', () => {
     });
 });
 
-describe('CR-1: removing only what is proven damaged from the library cache', () => {
+describe('CR-1: the library receives checked bytes only', () => {
     const pins = async () => [{ url: URL_A, sha256: await sha(GOOD), bytes: 4 }, { url: URL_B, sha256: await sha(GOOD), bytes: 4 }];
+    const served = () => vi.fn(async () => new Response(GOOD.slice() as BodyInit));
+    const loader = async (storage: CacheStorage | undefined, network = served()) =>
+        createVerifiedLibraryLoader(await pins(), SCOPE, network as unknown as typeof fetch, undefined, storage);
+    const body = async (response: Response | undefined) => new Uint8Array(await response!.arrayBuffer());
+    // The library reads with a stream reader, which reports the refusal itself.
+    const read = async (response: Response | undefined) => { const reader = response!.body!.getReader(); while (!(await reader.read()).done); };
 
-    it.each(Object.entries(DAMAGED))('%s: removed, and every other file, model and cache is left alone', async (_name, bad) => {
+    it.each(Object.entries(DAMAGED))('%s: refused and removed, and every other file, model and cache is left alone', async (_name, bad) => {
         const { storage, names } = namedCaches({ [LIBRARY_MODEL_CACHE]: { [URL_A]: bad, [URL_B]: GOOD, [OTHER]: bad }, [VERIFIED_MODEL_CACHE]: { [URL_A]: bad } });
-        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, storage)).toBe(1);
+        const { cache } = await loader(storage);
+        await expect(read(await cache.match(URL_A))).rejects.toThrow('MODEL_RESPONSE_INTEGRITY_FAILED');
         expect(names()).toEqual({ [LIBRARY_MODEL_CACHE]: [OTHER, URL_B].sort(), [VERIFIED_MODEL_CACHE]: [URL_A] });
+        expect(await body(await cache.match(URL_B))).toEqual(GOOD);
+        expect(await cache.match(URL_A)).toBeUndefined();
     });
 
-    it('a valid or empty cache is untouched, and no cache is created', async () => {
-        const valid = namedCaches({ [LIBRARY_MODEL_CACHE]: { [URL_A]: GOOD, [URL_B]: GOOD } });
-        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, valid.storage)).toBe(0);
-        expect(valid.names()).toEqual({ [LIBRARY_MODEL_CACHE]: [URL_B, URL_A].sort() });
-        const empty = namedCaches({});
-        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, empty.storage)).toBe(0);
-        expect(empty.names()).toEqual({});
+    it('a stored file with no pin is never handed over, and nothing without a pin is stored', async () => {
+        const { storage, names } = namedCaches({ [LIBRARY_MODEL_CACHE]: { [OTHER]: GOOD } });
+        const { cache } = await loader(storage);
+        expect(await cache.match(OTHER)).toBeUndefined();
+        await cache.put('https://assets.example/models/pkg/extra.json', new Response('x'));
+        await cache.put(URL_A, new Response(GOOD.slice() as BodyInit));
+        expect(names()).toEqual({ [LIBRARY_MODEL_CACHE]: [OTHER, URL_A].sort() });
     });
 
-    it('a stored file that cannot be read is kept, and refused storage is not an error', async () => {
-        const { storage, names } = namedCaches({ [LIBRARY_MODEL_CACHE]: { [URL_A]: DAMAGED.truncated } });
-        const unreadable = { ...storage, has: async () => true, open: async (name: string) => ({
-            ...(await storage.open(name)), match: async () => ({ arrayBuffer: async () => { throw new Error('read failed'); } }),
-        }) } as unknown as CacheStorage;
-        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, unreadable)).toBe(0);
-        expect(names()).toEqual({ [LIBRARY_MODEL_CACHE]: [URL_A] });
-        const refused = { has: async () => { throw new Error('SecurityError'); } } as unknown as CacheStorage;
-        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, refused)).toBe(0);
+    it('a wrong download cannot be skipped by the library, and an unknown file is simply not there', async () => {
+        const { fetch } = await loader(undefined, vi.fn(async () => new Response(DAMAGED.truncated.slice() as BodyInit)));
+        await expect(read(await fetch(URL_A))).rejects.toThrow('MODEL_RESPONSE_INTEGRITY_FAILED');
+        await expect(fetch('https://assets.example/models/pkg/extra.json')).rejects.toThrow('UNPINNED_MODEL_RESPONSE');
+    });
+
+    it('two page loads that overlap leave the original fetch behind, whichever ends first', async () => {
+        const network = served();
+        vi.stubGlobal('fetch', network);
+        const first = installVerifiedLibraryLoader(await pins(), SCOPE), second = installVerifiedLibraryLoader(await pins(), SCOPE);
+        first.release();
+        expect(await body(await globalThis.fetch(URL_A))).toEqual(GOOD);
+        second.release();
+        // The released first guard may stay installed, but it no longer decides anything.
+        expect((await globalThis.fetch('https://assets.example/models/pkg/extra.json')).ok).toBe(true);
+        vi.unstubAllGlobals();
     });
 });

@@ -42,12 +42,23 @@ describe('CR-3: coaching is saved against the day it was charged to', () => {
         } catch (e) { return (e as Error).message; }
     };
 
+    type Shape = { body: string; owner: string; acl: string; definer: boolean; config: string };
+    let before: { counting: Shape; wrapper: Shape }, after: { counting: Shape; wrapper: Shape };
+    const functions = async () => {
+        const shape = async (name: string) => (await db.query<Shape>(`SELECT md5(prosrc) AS body, proowner::regrole::text AS owner,
+            coalesce(proacl::text,'') AS acl, prosecdef AS definer, coalesce(proconfig::text,'') AS config FROM pg_proc WHERE oid=$1::regprocedure`, [`public.${name}(integer)`])).rows[0];
+        return { counting: await shape('consume_ai_suggestion_quota__unguarded'), wrapper: await shape('consume_ai_suggestion_quota') };
+    };
     beforeAll(async () => {
         db = new PGlite();
         await db.exec(BOOTSTRAP);
         const files = readdirSync(DIR).filter(isProductReplayMigration).sort();
         if (!files.includes(MIGRATION)) throw new Error(`${MIGRATION} is not in the replayed chain`);
-        for (const file of files) await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
+        for (const file of files) {
+            if (file === MIGRATION) before = await functions();
+            await db.exec(readFileSync(resolve(DIR, file), 'utf8'));
+            if (file === MIGRATION) after = await functions();
+        }
     }, 120_000);
     afterAll(async () => { await db?.close(); });
 
@@ -84,6 +95,16 @@ describe('CR-3: coaching is saved against the day it was charged to', () => {
         // An ordinal the charged day never reached is still refused, and so is another person's charge.
         expect(await save(uid, session, yesterday, 2)).toMatch(/not backed by the usage ledger/);
         expect(await save(await account(), session, yesterday, 1)).toMatch(/not backed by the usage ledger/);
+    });
+
+    it('changes only that function: refuses any other predecessor, and leaves the access wrapper, owner and grants as they were', async () => {
+        expect(after.wrapper).toEqual(before.wrapper);
+        expect({ ...after.counting, body: '' }).toEqual({ ...before.counting, body: '' });
+        expect(after.counting.body).not.toBe(before.counting.body);
+        // Applied already, so the exact predecessor is gone: a second apply is refused and changes nothing.
+        await expect(db.exec(readFileSync(resolve(DIR, MIGRATION), 'utf8'))).rejects.toThrow('exact coaching quota predecessor required');
+        await db.exec('ROLLBACK');
+        expect(await functions()).toEqual(after);
     });
 
     it('the counting function stays closed to every caller, and the guarded one to signed-out callers', async () => {
