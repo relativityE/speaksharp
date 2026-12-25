@@ -126,6 +126,24 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
         expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(0);
         expect(verdicts(judge(input(well, ADVICE_DUR), actionable))).toEqual(PASS_BOTH);
     });
+    it.each([
+        'Naming owners and deadlines for every task made the board concrete.',
+        'You explained the lost update problem clearly.',
+    ])('a spoken word in the other number (deadline, deadlines) is still a spoken word → PASS: %s', (well) => {
+        expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(0);
+        expect(verdicts(judge(input(well, ADVICE_DUR), actionable))).toEqual(PASS_BOTH);
+    });
+    it.each([
+        ['The deadline reminders made the board concrete.', 1],
+        ['Your dated labels made the shared board clear.', 2],
+    ])('negative control: a detail nobody said still holds, beside spoken words: %s', (well, count) => {
+        expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(count);
+        expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWellReason: 'unsupported_detail' } });
+    });
+    it('negative control: only a plural matches, never a word that differs by its last letter (review of 93c9eb58)', () => {
+        expect(unsupportedDetailCount('The rat was clear.', 'We track the rate every week.')).toBe(1);
+        expect(unsupportedDetailCount('The rates were clear.', 'We track the rate every week.')).toBe(0);
+    });
     it('advice is not held to the transcript (it suggests what was not said)', () => {
         expect(phraseGrounding(rubric, 'next', 'Add how you will track missed deadlines.', 0.01, TRANSCRIPT)).toEqual({ verdict: 'PASS', reason: 'grounded' });
     });

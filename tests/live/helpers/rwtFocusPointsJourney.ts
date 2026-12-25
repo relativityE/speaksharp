@@ -116,7 +116,7 @@ import {
     FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, LOCAL_MEANING_LABEL, readCueInPage, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage,
     type CueRead, type FocusSet, type SessionRow, type TargetRead,
 } from './rwtFocusSameTarget';
-import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, panelFromReadings, pressLinkage, type PanelReading } from './repeatMetricWording';
+import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, pressLinkage, readSettledPanel, type PanelReading } from './repeatMetricWording';
 import { PARAPHRASED_POINT, armMeaningHold, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, type ParaphraseObservation, readMeaningHold, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
 // #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
@@ -1665,6 +1665,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const input = { sameTargetReason, linkage, stored };
                 let panelRead: Parameters<typeof noComparisonVerdict>[0]['page'] = null;
                 const route = `/progress/${persistedId}`;
+                // The panel on the page this step starts from, unless that is already the first take's: it must be gone before any reading.
+                const [oldPanel] = new URL(page.url()).pathname === route ? [] : await page.getByTestId('progress-panel').elementHandles();
                 if (!noComparisonPrerequisite(input) && await routeInJourneyDocument(page, route, journeyDoc)) {
                     const panel = page.getByTestId('progress-panel');
                     const settledAs = {
@@ -1679,11 +1681,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         eligible: await visible(settledAs.eligible), insufficient: await visible(settledAs.insufficient), ineligible: await visible(settledAs.ineligible),
                         attemptLines: await panel.locator('[data-testid^="progress-attempt-"]').count(),
                     });
-                    await settledAs.eligible.or(settledAs.insufficient).or(settledAs.ineligible).or(alert).first()
-                        .waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
-                    const first = await reading();
-                    const second = await reading();
-                    panelRead = panelFromReadings(first, second, await stillInJourneyDocumentOn(page, journeyDoc, route));
+                    // Only the first take's own panel counts: J3.b comes here from the repeat's page, which has a settled panel too.
+                    panelRead = await readSettledPanel({ takeId: persistedId!, reading,
+                        shownTakeId: () => page.getByTestId('saved-review').first().getAttribute('data-session-id', { timeout: 1_000 }).catch(() => null),
+                        ownPanel: async () => !oldPanel || await oldPanel.evaluate((el) => !el.isConnected).catch(() => false),
+                        stillHere: () => stillInJourneyDocumentOn(page, journeyDoc, route), wait: (ms) => page.waitForTimeout(ms) });
                 }
                 const verdict = noComparisonVerdict({ ...input, page: panelRead });
                 receipt.row(NO_COMPARISON_ROW, verdict.verdict, verdict.detail, verdict.evidence);

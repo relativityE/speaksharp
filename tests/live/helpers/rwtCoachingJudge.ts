@@ -330,6 +330,13 @@ const EVALUATIVE = new Set(['clear', 'clearly', 'clarity', 'made', 'make', 'make
     'first', 'second', 'next', 'step', 'steps', 'practical', 'useful', 'sense', 'logical', 'flow', 'kept', 'keep', 'focused', 'focus', 'stated', 'state',
     'described', 'describe', 'introduced', 'introduce', 'laid', 'lay', 'outlined', 'outline', 'tied', 'tie', 'linked', 'link', 'start', 'started', 'end', 'ended']);
 const stem = (w: string) => w.replace(/'s$/, '').replace(/(ing|ed|es|s|ly)$/, '');
+/** Only the plural "s", so "deadlines" is a spoken "deadline" (their stems differ: deadlin, deadline). No other ending: "rate" is not "rat". */
+const singular = (w: string) => w.replace(/'s$/, '').replace(/^([a-z]{3,}[^s])s$/, '$1');
+/** Whether `word` was among `words`: the same stem, or the same word in the other number. */
+const among = (words: readonly string[]) => {
+    const stems = new Set(words.map(stem)), singulars = new Set(words.map(singular));
+    return (word: string): boolean => stems.has(stem(word)) || singulars.has(singular(word));
+};
 const contentWords = (text: string) => norm(text).split(/[^a-z0-9']+/).map((w) => w.replace(/^'+|'+$/g, '')).filter((w) => w.length >= 3 && !STOPWORDS.has(w));
 
 /**
@@ -365,8 +372,8 @@ export function orderedSignpostPraise(praise: string, transcript: string | null)
  * ordered-signpost path only, the signposting commentary itself is evaluative wording.
  */
 export function unsupportedDetailCount(praise: string, transcript: string, signpostPath = false): number {
-    const said = new Set(contentWords(transcript).map(stem));
-    return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !(signpostPath && SIGNPOST_COMMENTARY.has(w)) && !said.has(stem(w))).length;
+    const said = among(contentWords(transcript));
+    return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !(signpostPath && SIGNPOST_COMMENTARY.has(w)) && !said(w)).length;
 }
 
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
@@ -376,7 +383,8 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     const unsupported = (phrase === 'well' ? g.workedUnsupported : g.adviceUnsupported).findIndex((p) => new RegExp(p, 'i').test(t));
     if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
     const signpostPath = phrase === 'well' && orderedSignpostPraise(text, transcript);
-    if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
+    const named = new Set(contentWords(text).map(singular));
+    if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t) || named.has(singular(a)))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
     if (contradiction === null || !transcript) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
     if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
     if (phrase === 'well' && unsupportedDetailCount(text, transcript, signpostPath) > 0) return { verdict: 'HOLD', reason: 'unsupported_detail' };
