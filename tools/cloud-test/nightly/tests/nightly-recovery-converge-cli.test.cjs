@@ -174,7 +174,10 @@ test('the producer publishes only the exact CLEARED 8-key report, compact, and n
         policyDigest: 'faab848e6ebcc5bd7f06c074b8c214fad24fc8b42b590ac5fa647f780d724e2b' };
     const rep = { mode: 'delete', status: 'CLEARED', found: 1, deleted: 1, remaining: 0, runId: J1.runId, attempt: 1, leg: 'J1.a' };
     const store = (extra = {}) => gitStore({ [`occurrence/${K}.json`]: line(c), [`cleanup/${K}.json`]: DEC25_CLEANUP_BASE_BYTES, ...extra });
-    const j1env = (s, over = {}) => env(s, { NIGHTLY_RECOVERY_SPEC: J1AB_RECOVERY_SPEC, NIGHTLY_RECOVERY_REPORT: JSON.stringify(rep), NIGHTLY_CLEANUP_BASELINE_DATE: '2026-12-25', ...over });
+    // Gate 3 rejects every diagnostic run after the recovery: the producer is that failed job, with its report publication a success.
+    const j1env = (s, over = {}) => env(s, { NIGHTLY_RECOVERY_SPEC: J1AB_RECOVERY_SPEC, NIGHTLY_RECOVERY_REPORT: JSON.stringify(rep), NIGHTLY_CLEANUP_BASELINE_DATE: '2026-12-25',
+        NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: over.GITHUB_RUN_ID ?? '49950000002', attempt: 1, sha: over.GITHUB_SHA ?? SHA, conclusion: 'failure' }),
+        NIGHTLY_RECOVERY_PUBLISH_OUTCOME: 'success', ...over });
 
     test('J1: the exact spec picks the J1 target; every other spec keeps its own', () => {
         assert.equal(targetForSpec(J1AB_RECOVERY_SPEC), J1);
@@ -195,13 +198,16 @@ test('the producer publishes only the exact CLEARED 8-key report, compact, and n
         }
     });
 
-    test('J1: negatives write nothing (wrong spec, a J1.b or other-run report, a hold, a failed producer, no stored cleanup record)', async () => {
+    test('J1: negatives write nothing (wrong spec, a J1.b or other-run report, a hold, a passed or other-run producer, no successful publication, no stored cleanup record)', async () => {
         const cases = [
             [{ NIGHTLY_RECOVERY_SPEC: 'tests/live/nightly-leg-recovery.live.spec.ts' }, J1],
             [{ NIGHTLY_RECOVERY_REPORT: JSON.stringify({ ...rep, leg: 'J1.b' }) }, undefined],
             [{ NIGHTLY_RECOVERY_REPORT: JSON.stringify({ ...rep, runId: '51804393187' }) }, undefined],
             [{ NIGHTLY_RECOVERY_REPORT: JSON.stringify({ ...rep, status: 'HOLD_RUN_RESIDUE' }) }, undefined],
-            [{ NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '49950000002', attempt: 1, sha: SHA, conclusion: 'failure' }) }, undefined],
+            [{ NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '49950000002', attempt: 1, sha: SHA, conclusion: 'success' }) }, undefined],
+            [{ NIGHTLY_RECOVERY_PUBLISH_OUTCOME: 'failure' }, undefined],
+            [{ NIGHTLY_RECOVERY_PUBLISH_OUTCOME: '' }, undefined],
+            [{ NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '49950000009', attempt: 1, sha: SHA, conclusion: 'failure' }) }, undefined],
             [{ NIGHTLY_RECOVERY_ACK: 'RWT-INTERRUPTED-RUN-RECOVERY-DELETE@' + 'd'.repeat(40) }, undefined],
         ];
         for (const [over, target] of cases) {

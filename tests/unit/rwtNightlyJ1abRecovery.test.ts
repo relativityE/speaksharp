@@ -515,3 +515,50 @@ describe('convergeJ1abRecoveryState: J1.a and J1.b together or not at all', () =
         expect(s.commits).toHaveLength(0);
     });
 });
+
+describe('end to end: the cleared account, its published report, then both records from the intentionally rejected producer', () => {
+    const cli = requireCjs(resolve(__dirname, '../../tools/cloud-test/nightly/nightly-recovery-converge-cli.cjs')) as {
+        run: (env: Record<string, string>, o: { api: unknown }) => Promise<{ written: unknown; records?: string; reason?: string }>;
+        publishableReport: (text: string, target: unknown) => string | null;
+    };
+    const { gitStore } = requireCjs(resolve(__dirname, '../../tools/cloud-test/nightly/tests/git-store.cjs')) as {
+        gitStore: (files: Record<string, string>) => { api: unknown; text: (p: string) => string; writes: () => number; base: string };
+    };
+    const KEY = '2026-12-25-run-51804393186';
+    const produce = async () => {
+        const { admin, cleanup } = fakeAdmin([J1]);
+        const report = await recover({ admin, cleanup: cleanup as never });
+        expect(report.status).toBe('CLEARED');
+        // The spec's report file, then the credential-free publish step's job output.
+        const published = cli.publishableReport(`${JSON.stringify(stateWriterReport(report))}\n`, T);
+        expect(published).not.toBeNull();
+        return published as string;
+    };
+    const env = (s: { base: string }, report: string, over: Record<string, string> = {}) => ({
+        GITHUB_RUN_ID: '51900000000', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: SHA, GITHUB_REF: 'refs/heads/main', NIGHTLY_RECOVERY_ACK: ACK,
+        NIGHTLY_RECOVERY_SPEC: 'tests/live/nightly-j1-recovery.live.spec.ts', NIGHTLY_RECOVERY_REPORT: report,
+        // Gate 3 then fails the diagnostic run as release qualification; its publish step succeeded.
+        NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '51900000000', attempt: 1, sha: SHA, conclusion: 'failure' }), NIGHTLY_RECOVERY_PUBLISH_OUTCOME: 'success',
+        NIGHTLY_CLEANUP_BASELINE_COMMIT: s.base, NIGHTLY_CLEANUP_BASELINE_DATE: '2026-12-25', ...over });
+    const files = () => ({ [`occurrence/${KEY}.json`]: `${JSON.stringify(CLAIM)}\n`, [`cleanup/${KEY}.json`]: converge.DEC25_CLEANUP_BASE_BYTES });
+    it('one cleared account gives J1.a and J1.b records on the stored cleanup record, confirmed on one snapshot', async () => {
+        const report = await produce();
+        const s = gitStore(files());
+        const r = await cli.run(env(s, report), { api: s.api });
+        expect(r.records).toBe('confirmed');
+        for (const leg of ['J1.a', 'J1.b']) expect(JSON.parse(s.text(`recovery/${KEY}/${leg}.json`))).toMatchObject({ leg, outcome: 'cleared', recovery: RECOVERY });
+        expect(s.text(`cleanup/${KEY}.json`)).toBe(converge.DEC25_CLEANUP_BASE_BYTES);
+    });
+    it('an actually failed producer (no successful publication), a passed one, another run\'s, or an unbound report writes nothing', async () => {
+        const report = await produce();
+        for (const over of [{ NIGHTLY_RECOVERY_PUBLISH_OUTCOME: 'failure' }, { NIGHTLY_RECOVERY_PUBLISH_OUTCOME: 'skipped' },
+            { NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '51900000000', attempt: 1, sha: SHA, conclusion: 'success' }) },
+            { NIGHTLY_RECOVERY_PRODUCER: JSON.stringify({ runId: '51900000001', attempt: 1, sha: SHA, conclusion: 'failure' }) },
+            { NIGHTLY_RECOVERY_REPORT: report.replace('"J1.a"', '"J1.b"') }, { NIGHTLY_RECOVERY_REPORT: report.replace('"CLEARED"', '"HOLD_RUN_RESIDUE"') }]) {
+            const s = gitStore(files());
+            const before = s.writes();
+            expect({ over, written: (await cli.run(env(s, report, over), { api: s.api })).written }).toEqual({ over, written: false });
+            expect(s.writes()).toBe(before);
+        }
+    });
+});

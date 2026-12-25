@@ -693,6 +693,12 @@ describe('the state-ref claim read and the entry point', () => {
         expect(wf.split('\n').filter((line) => line.includes('NIGHTLY_J1AB_ACCOUNT_DIGEST') && !line.trim().startsWith('#'))).toEqual([
             "          NIGHTLY_J1AB_ACCOUNT_DIGEST: ${{ steps.recovery_authority.outputs.j1ab_recovery_spec == 'true' && github.event.inputs.rwt_writes_ack == format('RWT-INTERRUPTED-RUN-RECOVERY-DELETE@{0}', github.sha) && secrets.NIGHTLY_J1AB_ACCOUNT_DIGEST || '' }}",
         ]);
+        // Gate 3 rejects every diagnostic run as release qualification after the recovery, so the J1 state writer takes the
+        // intentionally failed producer only with its own successful report publication, as J1.e does. The rejection stays.
+        expect(wf).toContain("(github.event.inputs.diagnostic_dast_spec == '" + j1ab + "' && needs.gate-3-dast.result == 'failure' && needs.gate-3-dast.outputs.recovery_publish_outcome == 'success')");
+        expect(wf).not.toContain("(github.event.inputs.diagnostic_dast_spec == '" + j1ab + "' && needs.gate-3-dast.result == 'success')");
+        const reject = wf.slice(wf.indexOf('      - name: Reject diagnostic run as release qualification'));
+        expect(reject).toMatch(/^ {6}- name: Reject diagnostic run as release qualification\n {8}timeout-minutes: 1\n {8}if: \$\{\{ always\(\) && github\.event\.inputs\.diagnostic_dast_spec != '' \}\}\n {8}run: \|\n[^\n]+\n {10}exit 1\n/);
         expect(decide(RECOVERY_SPEC, { RECOVERY_ACK: ACK }).output).not.toContain('j1ab');
         expect(decide(j1e, { RECOVERY_ACK: ACK }).output).not.toContain('j1ab');
         expect(wf.split('\n').filter((line) => line.includes('secrets.NIGHTLY_J1E_ACCOUNT_DIGEST'))).toEqual([

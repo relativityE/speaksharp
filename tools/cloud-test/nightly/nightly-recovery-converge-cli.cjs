@@ -51,8 +51,12 @@ async function run(env = process.env, { api, target = targetForSpec(env.NIGHTLY_
     // The report is data from the successful producer job of THIS run, attempt and commit; never another run's report.
     const producer = parse(env.NIGHTLY_RECOVERY_PRODUCER);
     const j1e = target.leg === J1E_RECOVERY_TARGET.leg;
-    if ((j1e && env.NIGHTLY_RECOVERY_PUBLISH_OUTCOME !== 'success') ||
-        !isDeepStrictEqual(producer, { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA, conclusion: j1e ? 'failure' : 'success' }))
+    // Gate 3 always fails a diagnostic run as release qualification (rc-gates "Reject diagnostic run as release qualification"),
+    // after the recovery and its report publication. For J1.e and run 51804393186's J1 the producer is that intentionally failed
+    // job, accepted only with its own successful report publication.
+    const rejectedDiagnostic = j1e || target === J1AB_RECOVERY_TARGET;
+    if ((rejectedDiagnostic && env.NIGHTLY_RECOVERY_PUBLISH_OUTCOME !== 'success') ||
+        !isDeepStrictEqual(producer, { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA, conclusion: rejectedDiagnostic ? 'failure' : 'success' }))
         return no('nightly-recovery-report-not-this-run');
     const report = parse(env.NIGHTLY_RECOVERY_REPORT);
     if (report === undefined) return no('nightly-recovery-report-unreadable');
