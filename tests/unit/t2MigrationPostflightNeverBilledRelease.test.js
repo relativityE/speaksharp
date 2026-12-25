@@ -16,7 +16,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
-  COACHING_CHARGED_DAY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -219,6 +219,52 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
       await pg.exec(restore);
     }
     await pg.exec(dayPostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // The deciding check of each Focus point: also independent, admitted only as the last row, with or without the two before it.
+    const decided = FOCUS_DECIDED_BY_MIGRATION;
+    for (const before of [BEFORE, [...BEFORE, retry.version], [...BEFORE, one.version], [...BEFORE, day.version], ledger]) expect(() => contract([...before, decided.version])).not.toThrow();
+    expect(() => contract([...BEFORE, decided.version, day.version])).toThrow();
+    expect(() => contract([...BEFORE.filter(v => v !== REFUSED_SAVE_MIGRATION.version), decided.version])).toThrow();
+    const decidedPostflight = readFileSync('scripts/focus-point-decided-by-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/focus-point-decided-by-db-preflight.sql');
+    await expect(pg.exec(decidedPostflight)).rejects.toThrow('FOCUS_DECIDED_BY_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, decided.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [decided.version]);
+    ledger.push(decided.version);
+    await executeRetrySql('scripts/focus-point-decided-by-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(readFileSync('scripts/focus-point-decided-by-db-preflight.sql', 'utf8'))).rejects.toThrow('FOCUS_DECIDED_BY_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const finalize = 'public.objective_finalize_evidence_v1__unguarded(uuid,jsonb)';
+    const finalizeBody = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${finalize}')) AS body`)).rows[0].body;
+    const closed = 'objective_evidence_decided_by_closed';
+    const closedCheck = (await pg.query(`SELECT pg_get_constraintdef(oid) AS body FROM pg_constraint WHERE conname='${closed}'`)).rows[0].body;
+    for (const [drift, restore] of [[finalizeBody.replace(/BEGIN/, 'BEGIN /* drift */'), finalizeBody],
+      [`GRANT EXECUTE ON FUNCTION ${finalize} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${finalize} FROM authenticated`],
+    ]) {
+      await pg.exec(drift);
+      await expect(pg.exec(decidedPostflight)).rejects.toThrow('FOCUS_DECIDED_BY_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      // A widened grant is refused by the partial-coverage check, which reads this body's grants first.
+      await expect(verify()).rejects.toThrow(/T2 (catalog mismatch|Focus Points partial coverage catalog or ACL mismatch)/);
+      await pg.exec(restore);
+    }
+    // The table is proven by this postflight alone.
+    for (const [drift, restore] of [
+      [`ALTER TABLE public.objective_evidence DROP CONSTRAINT ${closed}, ADD CONSTRAINT ${closed} CHECK (true)`,
+        `ALTER TABLE public.objective_evidence DROP CONSTRAINT ${closed}, ADD CONSTRAINT ${closed} ${closedCheck}`],
+      ['ALTER TABLE public.objective_evidence DISABLE ROW LEVEL SECURITY', 'ALTER TABLE public.objective_evidence ENABLE ROW LEVEL SECURITY'],
+      ['CREATE POLICY drift ON public.objective_evidence FOR UPDATE TO authenticated USING (true)', 'DROP POLICY drift ON public.objective_evidence']]) {
+      await pg.exec(drift);
+      await expect(pg.exec(decidedPostflight)).rejects.toThrow('FOCUS_DECIDED_BY_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await pg.exec(restore);
+    }
+    // CONTROL: the platform's default table grants, which production may carry and row security makes harmless, are not drift.
+    await pg.exec('GRANT ALL ON public.objective_evidence TO anon, authenticated');
+    await pg.exec(decidedPostflight);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

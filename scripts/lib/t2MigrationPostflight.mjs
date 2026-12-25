@@ -9,7 +9,7 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
-  ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION } from './exactMigrationGate.mjs';
+  ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -648,6 +648,14 @@ const COACHING_CHARGED_DAY_SUCCESSOR = [COACHING_CHARGED_DAY_MIGRATION, {
   'function:public.consume_ai_suggestion_quota__unguarded(integer)': 'f77b5396887be3a9447f0e6c7849160e',
 }];
 
+// The deciding check of each Focus point adds one optional evidence field and replaces only the finalize body behind the wrapper, after
+// checking its exact predecessor. It is as independent, so it too is admitted only as the ledger's last row, after either of those two.
+// Only the function is fingerprinted: the table predates the pinned chain and carries the platform's default grants, which a replay does
+// not reproduce, so its field, constraint and row security are proven by the migration's own postflight instead.
+const FOCUS_DECIDED_BY_SUCCESSOR = [FOCUS_DECIDED_BY_MIGRATION, {
+  'function:public.objective_finalize_evidence_v1__unguarded(uuid, jsonb)': 'b55c9651a311130835591247ffbb75b6',
+}];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -681,8 +689,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const coachingChargedDay = observedAfter.at(-1) === COACHING_CHARGED_DAY_MIGRATION.version;
-  const beforeChargedDay = coachingChargedDay ? observedAfter.slice(0, -1) : observedAfter;
+  const focusDecidedBy = observedAfter.at(-1) === FOCUS_DECIDED_BY_MIGRATION.version;
+  const beforeDecidedBy = focusDecidedBy ? observedAfter.slice(0, -1) : observedAfter;
+  const coachingChargedDay = beforeDecidedBy.at(-1) === COACHING_CHARGED_DAY_MIGRATION.version;
+  const beforeChargedDay = coachingChargedDay ? beforeDecidedBy.slice(0, -1) : beforeDecidedBy;
   const oneCoachingGeneration = beforeChargedDay.at(-1) === ONE_COACHING_GENERATION_MIGRATION.version;
   const observedSuccessors = oneCoachingGeneration ? beforeChargedDay.slice(0, -1) : beforeChargedDay;
   // The separately approved goal grant may install before deletion admission. Admit only that exact terminal row
@@ -707,7 +717,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
   }
   const successors = [...admittedSuccessors.slice(0, observedSuccessors.length),
     ...(oneCoachingGeneration ? [ONE_COACHING_GENERATION_SUCCESSOR] : []),
-    ...(coachingChargedDay ? [COACHING_CHARGED_DAY_SUCCESSOR] : [])];
+    ...(coachingChargedDay ? [COACHING_CHARGED_DAY_SUCCESSOR] : []),
+    ...(focusDecidedBy ? [FOCUS_DECIDED_BY_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
   if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)
