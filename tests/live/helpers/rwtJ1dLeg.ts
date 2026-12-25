@@ -100,12 +100,17 @@ async function ruleMethodAfterTap(page: Page): Promise<RuleMethodRead | null> {
 }
 
 /**
- * Finding 45: tick the two Recent rows' Compare boxes (newest first, so session 1 is the newest), press "Compare Selected (2)",
- * read the dialog, close it. Client state only (no request, no write). A Compare box or button that is not there is not offered.
+ * Finding 45: tick the two Recent rows' Compare boxes, press "Compare Selected (2)", read the dialog, close it. Client state only
+ * (no request, no write). A Compare box or button that is not there is not offered.
+ * `ids` are the two Recent rows as the history read lists them, newest first. The OLDER row is ticked first, so the dialog's
+ * Session 1 is the older take on both builds: today's dialog follows tick order, and the corrected one always puts the older
+ * take first. `takes` are returned older → newer, in that dialog order; every measure is still checked against its own row.
  */
-async function compareRecentRows(page: Page, ids: readonly [string, string]): Promise<CompareObservation> {
+export async function compareRecentRows(page: Page, ids: readonly [string, string]): Promise<CompareObservation> {
+    const [newer, older] = ids;
+    const ticked = [older, newer] as const;
     try {
-        for (const id of ids) {
+        for (const id of ticked) {
             const box = page.getByTestId(`session-history-item-${id}`).getByRole('checkbox');
             if ((await box.count()) !== 1) return { kind: 'not_offered' };
             await box.click({ timeout: 5_000 });
@@ -114,7 +119,7 @@ async function compareRecentRows(page: Page, ids: readonly [string, string]): Pr
         if (!(await press.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false))) return { kind: 'not_offered' };
         await press.click({ timeout: 5_000 });
         await page.locator('[aria-label="Session Comparison"]').first().waitFor({ state: 'visible', timeout: 5_000 }).catch(() => undefined);
-        return { kind: 'read', takes: [digestOf(ids[0]), digestOf(ids[1])], read: await page.evaluate(readCompareDialogInPage, undefined) };
+        return { kind: 'read', takes: [digestOf(ticked[0]), digestOf(ticked[1])], read: await page.evaluate(readCompareDialogInPage, undefined) };
     } catch {
         return { kind: 'unread' };
     } finally {

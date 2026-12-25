@@ -386,7 +386,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
     "SignOutRecorder#recordProbe","SignOutRecorder#markWindowEnd","SignOutRecorder#observeAtLeast","SignOutRecorder#settled","SignOutRecorder#snapshot"],
 }, {
   helperFile:'tests/live/helpers/rwtJ1dLeg.ts',testFile:'tests/unit/rwtJ1dLeg.test.ts',
-  callables:["runJ1dLeg","goalRoundTrip","pageUid","micState"],
+  callables:["runJ1dLeg","goalRoundTrip","pageUid","micState","compareRecentRows"],
 }, {
   // Elon's UI review Dec 24, finding 51: after-recording Session improvement = the reopened saved session = the app's calculation.
   helperFile:'tests/live/helpers/rwtSessionImprovementShown.ts',testFile:'tests/unit/rwtSessionImprovementShown.test.ts',
