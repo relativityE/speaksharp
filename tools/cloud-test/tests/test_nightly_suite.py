@@ -160,6 +160,7 @@ NIGHTLY_TEST_FILES = (
     "regression-sequence.test.cjs",
     "residue-inventory.test.cjs",
     "reviewed-source-compatibility.test.cjs",
+    "row-causes.test.cjs",
     "run-budget.test.cjs",
     "run-owned-browser.test.cjs",
     "runner-bridge.test.cjs",

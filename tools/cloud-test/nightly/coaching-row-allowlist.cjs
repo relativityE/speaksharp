@@ -546,7 +546,7 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             const publishFocusArrival = hit.id === 'marker-timing-vs-audio' &&
                 (hit.leg === 'J3.a' || hit.leg === 'J3.b') && (verdict === 'FAIL' || verdict === 'HOLD') &&
                 PUBLISHED_FOCUS_ARRIVALS.has(focusArrival);
-            const late = publishKind && hit.leg === 'J3.a' && hit.id === 'marker-timing-vs-audio' && ['marker-late', 'marker-multiple-violations'].includes(kind)
+            const late = publishKind && (hit.leg === 'J3.a' || hit.leg === 'J3.b') && hit.id === 'marker-timing-vs-audio' && ['marker-late', 'marker-multiple-violations'].includes(kind)
                 ? latePoints(row?.latePoints) : null;
             // J6 G0 (Sam, 12-18): its capped content-free timeline, re-validated here; FAIL/HOLD only, never on PASS.
             const timeline = hit.id === 'enforcement-on-for-this-run' && (verdict === 'FAIL' || verdict === 'HOLD')
@@ -556,7 +556,7 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
             // PO 12-20: why a held J1 or J3 check, or any suite's watchdog, is on hold, fixed codes only (hold-codes.cjs), re-checked here.
             const holdCodes = verdict === 'HOLD' && (HOLD_CODE_SUITES.has(name) || hit.id === 'fail-early-watchdog') ? publishedHoldCodes(row?.holdCodes) : null;
             // Run 51690450753: which predicate a download-bar or J1.d row failed or held on, fixed codes only (fail-codes.cjs).
-            const codes = verdict === 'FAIL' || verdict === 'HOLD' ? publishedFailCodes(hit.id, row?.failCodes) : null;
+            const codes = verdict === 'FAIL' || verdict === 'HOLD' ? publishedFailCodes(hit.id, row?.failCodes, name) : null;
             if (b.notPassing.length < MAX_IDS) b.notPassing.push({ id: hit.id, verdict, ...(publishKind ? { kind } : {}),
                 ...(late ? { latePoints: late } : {}), ...(publishFocusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}),
                 ...(holdCodes ? { holdCodes } : {}), ...(codes ? { codes } : {}) });

@@ -197,9 +197,10 @@ function observedFailureKind(row, raw) {
     return kinds.size > 1 ? 'marker-multiple-violations' : kinds.values().next().value ?? null;
 }
 
-// J3.a late markers: the helper's fixed point/band pairs, copied only when they name exactly the points its own verdicts prove late.
+// Late markers, J3.a and J3.b: the shared helper's fixed point/band pairs, copied only when they name exactly the points its own verdicts prove late.
+const LATE_POINT_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 function observedLatePoints(row, raw, suite) {
-    if (suite !== 'focus-points-session' || row.step !== 'marker timing vs audio' || row.verdict !== 'FAIL') return null;
+    if (!LATE_POINT_SUITES.has(suite) || row.step !== 'marker timing vs audio' || row.verdict !== 'FAIL') return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;

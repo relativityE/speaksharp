@@ -54,6 +54,7 @@ const REPEAT_REASONS = Object.freeze(new Set(['clarity_shown_as_progress', 'disc
 const J1D_SUITE = 'returning-signout-j1d';
 const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 const csv = (v) => (typeof v === 'string' && v.length <= 2000 ? v.split(',').filter(Boolean) : []);
+const { ROW_CAUSES } = require('./row-causes.cjs');
 /** Each further row: its suites, its receipt step, its published id, how its codes are read, and their vocabulary. */
 const MORE = Object.freeze([
     { suites: new Set(['open-mic-first-session', 'short-stop-own-account-j1c']), step: 'short-stop-no-save', id: 'short-stop-no-save', read: (e) => csv(e.codes), vocabulary: new Set(SHORT_STOP_CODES) },
@@ -64,6 +65,7 @@ const MORE = Object.freeze([
         vocabulary: VISIBLE_SAVED_CODES },
     { suites: new Set([J1D_SUITE]), step: 'J1.d:repeat-page-shows-saved-target-no-clarity', id: 'repeat-page-shows-saved-target-no-clarity',
         read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: REPEAT_REASONS },
+    ...ROW_CAUSES,
 ]);
 const BAR_STEP = 'download bar shows only what has arrived, to 100%';
 const BAR_SUITES = new Set(['open-mic-first-session', 'focus-points-session', 'focus-points-partial']);
@@ -86,14 +88,19 @@ function observedFailCodes(row, raw, suite) {
     if (!bar && !j1d && !more) return null;
     const matches = (Array.isArray(raw) ? raw : []).filter((x) => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
-    const e = matches[0].evidence ?? {};
-    const values = bar ? csv(e.codes) : more ? more.read(e) : typeof e.reason === 'string' ? [e.reason] : [];
+    const e = matches[0].evidence !== null && typeof matches[0].evidence === 'object' && !Array.isArray(matches[0].evidence) ? matches[0].evidence : {};
+    const values = bar ? csv(e.codes) : more ? more.read(e, matches[0].detail) : typeof e.reason === 'string' ? [e.reason] : [];
     const vocabulary = bar ? DOWNLOAD_BAR_CODES : more ? more.vocabulary : J1D_REASONS;
     const codes = [...new Set(values.map((v) => (vocabulary.has(v) ? v : UNLISTED)))].slice(0, MAX);
     return codes.length ? codes : [UNLISTED];
 }
-/** Re-checked at publication for that row id: only its listed codes, at most twelve; anything malformed publishes nothing. */
-function publishedFailCodes(id, codes) {
+/**
+ * Re-checked at publication for that row id: only its listed codes, at most twelve; anything malformed publishes nothing. A row-causes.cjs
+ * row also needs its own suite, because other suites use the same id for a row that this list was not reviewed for.
+ */
+function publishedFailCodes(id, codes, suite) {
+    const cause = ROW_CAUSES.find((m) => m.id === id);
+    if (cause && !cause.suites.has(suite)) return null;
     const vocabulary = CODE_IDS.get(id);
     return vocabulary && Array.isArray(codes) && codes.length > 0 && codes.length <= MAX
         && codes.every((c) => c === UNLISTED || vocabulary.has(c)) ? [...codes] : null;
