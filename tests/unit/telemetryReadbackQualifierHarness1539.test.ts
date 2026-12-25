@@ -109,7 +109,7 @@ const ORACLE_COLUMNS = {
         'comparison_evidence_document_id', 'review_surface', 'phase', 'suggestions_present', 'action', 'action_seq',
         'intended_route', 'route_class', 'link_state', 'submit_seq', 'error_category', 'producer_ts', 'persisted',
         'diagnostic_request_id', 'origin_attempt_id', 'end_reason', 'origin_boot_id', 'intent_kind', 'intent_outcome',
-        'step', 'option_selected', 'render_target_attempt_id'],
+        'step', 'option_selected', 'render_target_attempt_id', 'receipt_path'],
     acquisition: ['model_identity', 'acquired_candidate_id', 'cache_result', 'measurement_completeness',
         'measurement_reason_code', 'network_used', 'download_ms', 'init_ms', 'total_ms', 'network_bytes', 'partial_download_ms'],
 } as const;
