@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pendingBootstrap, closureMigration } from './account-closure-pending-fixture.mjs';
 
 const source='backend/supabase/migrations/20261019202856_account_coaching_admission_1643.sql';
+const oneGeneration='backend/supabase/migrations/20261224230000_one_coaching_generation_per_take.sql';
 const quotaMigration='20260530170000_ai_suggestion_daily_quota.sql';
 const authorityMigration='20260910193000_ai_suggestion_authority_receipt.sql';
 const model=JSON.parse(readFileSync('backend/supabase/functions/get-ai-suggestions/contract.json','utf8')).model;
@@ -260,12 +261,70 @@ test('account coaching admission and definitive/unknown completion: native causa
       const result=await waiter.done;assert.equal(result.code,0,result.stderr);
       assert.equal(JSON.parse(result.stdout.trim().split('\n').at(-1)).phase,'pending');assert.equal(phase(a),'');
     });
+    // Second review 12-24: one take, two operation ids (a second tab, or a retry while the first still runs).
+    const other=a=>({...a,operation:a.operation.replace('b8030000','b8050000')});
+    const twoAtOnce=async a=>{
+      const first=client(`coaching_first_${index}`,`BEGIN; ${begin(a)};`,true);await waitFor(()=>idle(`coaching_first_${index}`));
+      const second=client(`coaching_second_${index}`,begin(other(a))+';');
+      await waitFor(()=>second.exited||blocked(`coaching_second_${index}`,`coaching_first_${index}`));
+      const observedBlock=blocked(`coaching_second_${index}`,`coaching_first_${index}`);
+      first.child.stdin.end('COMMIT;\n');const f=await first.done,s=await second.done;
+      receipts.push({race:'one-take-two-operations',observedBlock,first:f,second:s});
+      assert.equal(f.code,0,f.stderr);assert.equal(s.code,0,s.stderr);assert.equal(observedBlock,true);
+      return JSON.parse(s.stdout.trim().split('\n').at(-1));
+    };
+    const age=(a,column,by='91 seconds')=>sql(`UPDATE account_coaching_operations SET ${column}=clock_timestamp()-interval '${by}' WHERE operation_id='${a.operation}'`);
+    const busy={admitted:false,reason:'coaching_in_progress'};
+    await t.test('BEFORE: the installed admission lets two operations generate for one take',async()=>{
+      assert.equal((await twoAtOnce(seed())).admitted,true);
+    });
+    const callers=()=>sql(`SELECT string_agg(r||':'||has_function_privilege(r,'public.begin_account_coaching_v1(uuid,uuid,uuid)','EXECUTE'),',' ORDER BY r)
+      FROM unnest(ARRAY['anon','authenticated','service_role']) r`);
+    const callersBefore=callers();
+    sql(readFileSync(oneGeneration,'utf8'));
+    await t.test('one generation per take: the second operation waits for the first, then is refused, and leaves no row',async()=>{
+      const a=seed();assert.deepEqual(await twoAtOnce(a),busy);
+      assert.equal(sql(`SELECT count(*) FROM account_coaching_operations WHERE user_id='${a.user}'`),'1');
+      assert.equal(phase(a),'admitted');
+      // The first operation is untouched: it still completes and saves.
+      json(quota(a));assert.deepEqual(json(persist(a)),JSON.parse(payload));assert.equal(phase(a),'completed');
+      // A request that looked for the saved review just before it landed is refused too; later ones are not held.
+      assert.deepEqual(json(begin(other(a))),busy);age(a,'updated_at');assert.equal(json(begin(other(a))).admitted,true);
+    });
+    await t.test('a review saved after an uncertain provider reply holds a second operation too',()=>{
+      const a=seed();json(begin(a));json(quota(a));json(persist(a,false));assert.equal(phase(a),'unknown');
+      assert.deepEqual(json(begin(other(a))),busy);age(a,'updated_at');assert.equal(json(begin(other(a))).admitted,true);
+    });
+    await t.test('CONTROLS: a settled failure, a dead request, another take and the same id behave as before',()=>{
+      for(const value of ['refused','unknown']){
+        const a=seed();json(begin(a));sql(outcome(a,value));assert.equal(json(begin(other(a))).admitted,true,value);
+      }
+      // A request still admitted may be running on a path with no bound after the provider answers (Off, pinned, Fixed):
+      // it holds past 90 seconds and up to the retirement age, and only then stops blocking by itself.
+      const dead=seed();json(begin(dead));assert.deepEqual(json(begin(other(dead))),busy);
+      age(dead,'admitted_at');assert.deepEqual(json(begin(other(dead))),busy);
+      age(dead,'admitted_at','14 minutes 59 seconds');assert.deepEqual(json(begin(other(dead))),busy);
+      age(dead,'admitted_at','15 minutes 1 second');assert.equal(json(begin(other(dead))).admitted,true);
+      const a=seed();json(begin(a));assert.equal(json(begin(a)).reason,'operation_already_recorded');
+      const take='b8060000-0000-4000-8000-000000000001';sql(`INSERT INTO sessions(id,user_id) VALUES('${take}','${a.user}')`);
+      assert.equal(json(begin({...other(a),session:take})).admitted,true);
+      const b=seed();assert.equal(json(begin(b)).admitted,true);
+      // Another account can neither be blocked by this take nor learn that it is running.
+      assert.equal(json(begin({...other(b),user:b.user,session:a.session})).reason,'session_unavailable');
+      const closing=seed();json(begin(closing));json(pending(closing));
+      assert.equal(json(begin(other(closing))).reason,'account_closure_pending');
+    });
+    await t.test('the replacement keeps its callers and refuses any other predecessor',()=>{
+      assert.equal(callers(),callersBefore);assert.equal(callersBefore,'anon:false,authenticated:false,service_role:true');
+      sql(readFileSync('tests/db/account-coaching-admission-invariants.sql','utf8'));
+      assert.throws(()=>sql(readFileSync(oneGeneration,'utf8')),/exact coaching admission predecessor required/);
+    });
   }finally{
     for(const c of clients)if(!c.child.stdin.destroyed)c.child.stdin.end();
     if(started)execFileSync('pg_ctl',['-D',data,'-w','stop','-m','immediate'],{encoding:'utf8'});
     await Promise.allSettled(clients.map(c=>c.done));
     mkdirSync('artifacts/account-coaching-admission',{recursive:true});
-    const files=[source,'tests/db/account-coaching-admission-realpg.mjs','tests/db/account-coaching-admission-invariants.sql',
+    const files=[source,oneGeneration,'tests/db/account-coaching-admission-realpg.mjs','tests/db/account-coaching-admission-invariants.sql',
       `backend/supabase/migrations/${quotaMigration}`,`backend/supabase/migrations/${authorityMigration}`];
     writeFileSync('artifacts/account-coaching-admission/receipts.json',JSON.stringify({createdAt:new Date().toISOString(),
       boundary:'native PostgreSQL; actual pending/quota/authority SQL; fixture Auth/signup; zero hosted/provider calls',

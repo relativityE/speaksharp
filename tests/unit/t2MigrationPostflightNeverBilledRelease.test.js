@@ -15,7 +15,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   COACHING_READINESS_MIGRATION, DELETION_ADMISSION_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, FOCUS_PARTIAL_MIGRATION,
   GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
-  STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -157,6 +157,35 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
       await pg.exec(restore);
     }
     await pg.exec(postflight);
+    expect((await verify()).passed).toBe(true);
+
+    // One coaching generation per take: independent of the rows above, admitted only as the last row.
+    const one = ONE_COACHING_GENERATION_MIGRATION;
+    for (const before of [BEFORE, [...BEFORE, retry.version], ledger]) expect(() => contract([...before, one.version])).not.toThrow();
+    expect(() => contract([...BEFORE, one.version, retry.version])).toThrow();
+    expect(() => contract([...BEFORE.filter(v => v !== REFUSED_SAVE_MIGRATION.version), one.version])).toThrow();
+    const onePostflight = readFileSync('scripts/one-coaching-generation-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/one-coaching-generation-db-preflight.sql');
+    await expect(pg.exec(onePostflight)).rejects.toThrow('ONE_COACHING_GENERATION_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, one.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [one.version]);
+    ledger.push(one.version);
+    await executeRetrySql('scripts/one-coaching-generation-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(readFileSync('scripts/one-coaching-generation-db-preflight.sql', 'utf8'))).rejects.toThrow('ONE_COACHING_GENERATION_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const admission = 'public.begin_account_coaching_v1(uuid,uuid,uuid)';
+    const admitBody = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${admission}')) AS body`)).rows[0].body;
+    for (const [drift, restore] of [[admitBody.replace(/BEGIN/, 'BEGIN /* drift */'), admitBody],
+      [`GRANT EXECUTE ON FUNCTION ${admission} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${admission} FROM authenticated`]]) {
+      await pg.exec(drift);
+      await expect(pg.exec(onePostflight)).rejects.toThrow('ONE_COACHING_GENERATION_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+    }
+    await pg.exec(onePostflight);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

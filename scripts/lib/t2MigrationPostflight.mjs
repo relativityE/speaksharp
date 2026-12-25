@@ -8,7 +8,8 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
 import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
-  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION } from './exactMigrationGate.mjs';
+  REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
+  ONE_COACHING_GENERATION_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -631,6 +632,12 @@ const OBSERVER_SUCCESSORS = [
   }],
 ];
 
+// One coaching generation per take replaces only the coaching admission, after checking its exact predecessor body. It is
+// independent of the rows above, so it is admitted only as the ledger's last row, after any successor prefix admitted without it.
+const ONE_COACHING_GENERATION_SUCCESSOR = [ONE_COACHING_GENERATION_MIGRATION, {
+  'function:public.begin_account_coaching_v1(uuid, uuid, uuid)': '48fb0ea0156f18457cf6e25236d767b9',
+}];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -663,7 +670,9 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const observerIndex = Array.isArray(ledgerWithObserver) ? ledgerWithObserver.indexOf(observer.version) : -1;
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
-  const observedSuccessors = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
+  const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
+  const oneCoachingGeneration = observedAfter.at(-1) === ONE_COACHING_GENERATION_MIGRATION.version;
+  const observedSuccessors = oneCoachingGeneration ? observedAfter.slice(0, -1) : observedAfter;
   // The separately approved goal grant may install before deletion admission. Admit only that exact terminal row
   // on the already admitted never-billed predecessor, not a general hole in the successor chain. The full original
   // ledger is still compared in the snapshot, and the goal source pin is still checked below.
@@ -684,7 +693,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
     || observedSuccessors.some((version, index) => admittedSuccessors[index]?.[0].version !== version))) {
     throw new Error(observerMessage);
   }
-  const successors = admittedSuccessors.slice(0, observedSuccessors.length);
+  const successors = [...admittedSuccessors.slice(0, observedSuccessors.length),
+    ...(oneCoachingGeneration ? [ONE_COACHING_GENERATION_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
   if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)
