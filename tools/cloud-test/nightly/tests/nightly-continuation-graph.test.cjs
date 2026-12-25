@@ -73,9 +73,12 @@ function producerFailures(text, job, output = 'next_safe') {
     const f = [];
     if (!new RegExp(String.raw`^    outputs:\n(?:      [\w-]+: [^\n]+\n)*      ${output}: \$\{\{ steps\.next-safe\.outputs\.${output} \}\}$`, 'm').test(body))
         f.push(`${job}: outputs.${output} must come from steps.next-safe`);
-    const step = /^      - name: [^\n]+\n        id: next-safe\n        if: \$\{\{ (!cancelled\(\)[^\n]*) \}\}\n(?:        env:\n(?:          [^\n]+\n)+)?        run: node tools\/cloud-test\/nightly\/next-safe-cli\.cjs [a-z-]+ "[^"\n]+" "\$\{\{ steps\.(test|stack_start)\.outcome \}\}"$/m.exec(body);
+    const step = /^      - name: [^\n]+\n        id: next-safe\n        if: \$\{\{ (!cancelled\(\)[^\n]*) \}\}\n(?:        env:\n(?:          [^\n]+\n)+)?        run: node tools\/cloud-test\/nightly\/next-safe-cli\.cjs [a-z-]+ "[^"\n]+" "\$\{\{ steps\.(test|stack_start)\.outcome \}\}"( "\$\{\{ steps\.stripe_account\.outcome \}\}")?$/m.exec(body);
     if (!step) f.push(`${job}: needs a final next-safe step running next-safe-cli.cjs on its credentialed step outcome`);
     else if (/always\(\)|\|\|/.test(step[1])) f.push(`${job}: next-safe step condition must not use always() or OR`);
+    // A Stripe-lane job's skipped stack start proves no new effects only; its own clean precheck must go with it.
+    else if ((step[2] === 'stack_start') !== (step[3] !== undefined))
+        f.push(`${job}: a stack_start next-safe step must pass its own stripe_account precheck outcome, and only it`);
     return f;
 }
 
@@ -545,6 +548,20 @@ test('reusable-workflow mapping: exactly one producing job decides; a skipped si
         assert.notEqual(v({ [a]: 'true', [b]: 'true' }), 'true', 'two producers is not the expected shape');
         for (const job of [a, b]) assert.deepEqual(producerFailures(text, job, output), [], `${file} ${job} ${output}`);
     }
+});
+
+test('negative control (review, #2312): a Stripe-lane next-safe step without its own precheck outcome is rejected', () => {
+    const text = read('billing-local-stack-journey.yml');
+    for (const job of ['journey', 'deletion']) assert.deepEqual(producerFailures(text, job, 'stripe_clean'), [], job);
+    const stripped = text.replaceAll(' "${{ steps.stripe_account.outcome }}"', '');
+    for (const job of ['journey', 'deletion'])
+        assert.match(producerFailures(stripped, job, 'stripe_clean').join('\n'), /must pass its own stripe_account precheck outcome/, job);
+    const ordinary = read('nightly-ordinary-journey.yml');
+    const [a] = mappedJobs(ordinary, 'next_safe');
+    const added = ordinary.replace(/(next-safe-cli\.cjs [a-z-]+ "[^"\n]+" "\$\{\{ steps\.test\.outcome \}\}")$/m, '$1 "${{ steps.stripe_account.outcome }}"');
+    assert.notEqual(added, ordinary);
+    assert.ok(producerFailures(added, a).length > 0 || producerFailures(added, mappedJobs(ordinary, 'next_safe')[1]).length > 0,
+        'a production leg never passes a Stripe precheck');
 });
 
 test('negative control: an OR in a successor condition or in the output mapping is rejected', () => {

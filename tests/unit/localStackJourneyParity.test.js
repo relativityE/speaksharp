@@ -38,7 +38,7 @@ function manualView(job, archived) {
     const nextSafe = view.steps.at(-1);
     expect(nextSafe.id).toBe('next-safe');
     expect(nextSafe.if).toBe("${{ !cancelled() && inputs.nightly_sandbox_scope != '' }}");
-    expect(nextSafe.run).toMatch(/^node tools\/cloud-test\/nightly\/next-safe-cli\.cjs sandbox-(billing|deletion) "\$GITHUB_WORKSPACE\/[a-z-]+-combined\.json" "\$\{\{ steps\.stack_start\.outcome \}\}"$/);
+    expect(nextSafe.run).toMatch(/^node tools\/cloud-test\/nightly\/next-safe-cli\.cjs sandbox-(billing|deletion) "\$GITHUB_WORKSPACE\/[a-z-]+-combined\.json" "\$\{\{ steps\.stack_start\.outcome \}\}" "\$\{\{ steps\.stripe_account\.outcome \}\}"$/);
     view.steps = view.steps.slice(0, -1);
     // J5.c's isolated checks: nightly J2 scope only, after J2's receipt and before its residue check and teardown. They hold
     // no Stripe or provider credential, are bounded, and can't fail the job.

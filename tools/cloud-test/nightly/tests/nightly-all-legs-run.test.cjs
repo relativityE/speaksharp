@@ -188,3 +188,30 @@ test('G18: J1.e after it ran reads HOLD, never NOT RUN, in the journeys, the leg
     assert.deepEqual(u.selection.invalid.find(x => x.leg === 'J1.e'), { leg: 'J1.e', reason: 'cleanup-unproven' });
     assert.doesNotMatch(JSON.stringify(u.journeys.find(j => j.journey === 'J1').subtests.find(l => l.id === 'J1.e')), /NOT RUN/);
 });
+
+// Review, #2312: a leg's own unproven cleanup lets unrelated legs run, but a CONFIRMED shared failure (the served release
+// drifted, a privacy proof failed, a credential refused) is never read as contained just because the accounts differ. Each
+// later leg re-checks the shared fact itself before it acts, and the leg that saw it can never count toward a clean run.
+test('a confirmed shared release, privacy or credential failure is never contained: the run is INVALID, never PASS', async t => {
+    const f = await artifacts(t);
+    // J1 saw the served release drift after its takes; J3.a's receipt could not be proven content-free (privacy).
+    await f.write('nightly-coaching-J1-911-1', 'nightly-coaching-disposition.json',
+        coaching(['J1.a', 'J1.b', 'J1.c', 'J1.d'], { stop: true, reason: 'coaching-release-drift' }));
+    await f.write('nightly-coaching-J3.a-911-1', 'nightly-coaching-disposition.json',
+        coaching(['J3.a'], { stop: true, reason: 'coaching-content-free-receipt-unproven' }));
+    // J4.a's own entry saw the drift on its own read after launch.
+    await f.write('nightly-disposition-J4.a-911-1', 'nightly-disposition.json', { admitted: true, executed: true, qualification: 'nightly-only',
+        reason: 'hosted-release-drift' });
+    const v = await reportFromHostedArtifacts({ root: f.root, binding, planDigest: f.plan.digest,
+        // J4.b's job refused its own credentials before the credentialed step: it launched and left no receipt.
+        jobResults: { 'coaching-j1': 'success', 'coaching-j3-a': 'success', 'ordinary-j4-a': 'success', 'ordinary-j4-b': 'failure' } });
+    const why = Object.fromEntries(v.selection.invalid.map(x => [x.leg, x.reason]));
+    assert.equal(v.selection.verdict, 'INVALID');
+    for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a']) assert.equal(why[leg], 'cleanup-unproven', `${leg} never counts as clean`);
+    assert.ok(why['J4.a'], 'the ordinary leg that saw the drift is named');
+    assert.equal(why['J4.b'], 'launched-no-execution-receipt');
+    for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J4.a', 'J4.b'])
+        assert.notEqual(v.selection.parents?.[leg]?.status, 'PASS', `${leg} is never PASS`);
+});
+// Each later leg's own refusal of a drifted or unverified release before it reserves anything is hosted-ordinary-entry.test.cjs
+// ('hosted-served-release-unverified'); the generated gates read no production leg's proof (refusedBy test above).

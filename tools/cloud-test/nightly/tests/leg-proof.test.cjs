@@ -169,8 +169,17 @@ test('G5: stripeProof reads only the shared Stripe account: stack unproven but r
     assert.equal(legProof({ kind: 'sandbox-deletion', binding: del, testStep: 'failure', bytes: j(deletion({ stackDestroyed: 'NOT_PROVEN' })) }).nextSafe,
         false, 'the leg\'s own teardown proof is unchanged');
     assert.deepEqual(at('sandbox-billing', sbx, billing({ stackDestroyed: 'NOT_PROVEN' })), { stripeClean: true, reason: 'stripe-fixtures-removed' });
-    // The stack step never started: only GET checks ran, nothing was created.
-    assert.deepEqual(at('sandbox-deletion', del, null, 'skipped'), { stripeClean: true, reason: 'credentialed-step-not-started' });
+    // The stack step never started: only GET checks ran, nothing was created. That proves no NEW effects only: the shared
+    // account is clean only when the leg's own account-wide precheck succeeded (review, #2312: a skipped start is not a clean
+    // account). A failed precheck is the dirty-account or credential refusal; skipped or unknown is not a precheck at all.
+    const skipped = (kind, binding, stripeCheck) => stripeProof({ kind, binding, testStep: 'skipped', bytes: null, stripeCheck });
+    for (const [kind, b] of [['sandbox-deletion', del], ['sandbox-billing', sbx]]) {
+        assert.deepEqual(skipped(kind, b, 'success'), { stripeClean: true, reason: 'stripe-precheck-clean-nothing-started' });
+        for (const check of ['failure', 'skipped', 'cancelled', '', undefined, 'true'])
+            assert.deepEqual(skipped(kind, b, check), { stripeClean: false, reason: 'stripe-precheck-not-clean' }, `${kind} precheck ${check}`);
+    }
+    assert.deepEqual(at('sandbox-deletion', del, null, 'skipped'), { stripeClean: false, reason: 'stripe-precheck-not-clean' },
+        'a skipped start with no precheck outcome is never clean');
     // Real residue, or anything not exactly bound to this run, is not clean.
     assert.deepEqual(at('sandbox-deletion', del, deletion({ stripeFixturesRemoved: 'NOT_PROVEN' })), { stripeClean: false, reason: 'stripe-residue-unproven' });
     for (const d of [deletion({ stackRun: 'billing-local-stack-1-1' }), deletion({ release: S }), deletion({ schema: 'billing-local-stack-combined/v4' })])
@@ -180,7 +189,7 @@ test('G5: stripeProof reads only the shared Stripe account: stack unproven but r
     assert.deepEqual(at('sandbox-deletion', del, deletion(), 'cancelled'), { stripeClean: false, reason: 'test-step-cancelled' });
     assert.equal(stripeProof({ kind: 'sandbox-deletion', binding: del, testStep: 'failure', bytes: Buffer.from('{') }).stripeClean, false);
     assert.equal(stripeProof({ kind: 'sandbox-deletion', binding: del, testStep: 'failure', bytes: null }).stripeClean, false);
-    assert.equal(at('sandbox-deletion', { ...del, attempt: 2 }, deletion(), 'skipped').stripeClean, false);
+    assert.equal(stripeProof({ kind: 'sandbox-deletion', binding: { ...del, attempt: 2 }, testStep: 'skipped', bytes: null, stripeCheck: 'success' }).stripeClean, false);
     // Production kinds have no Stripe proof at all.
     assert.equal(stripeProof({ kind: 'ordinary', binding: ord, testStep: 'failure', bytes: j(fixtures.ordinary()) }), null);
 });

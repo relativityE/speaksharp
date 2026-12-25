@@ -24,7 +24,8 @@ function readBounded(file){
 }
 
 function nextSafeFromEnv({argv,env}){
-    const [kind,file,testStep]=argv;
+    // The fourth argument is the Stripe lane's own clean precheck outcome (its `stripe_account` step); other kinds pass none.
+    const [kind,file,testStep,stripeCheck]=argv;
     const binding={runId:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT==='1'?1:null,
         orchestrationSha:env.NIGHTLY_ORCHESTRATION_SHA};
     if(env.NIGHTLY_SERVED_SHA)binding.servedSha=env.NIGHTLY_SERVED_SHA;
@@ -34,7 +35,7 @@ function nextSafeFromEnv({argv,env}){
     const bytes=testStep==='skipped'?null:readBounded(file);
     const result=legProof({kind,binding,testStep,bytes});
     // G5: a Stripe-lane leg also says whether it left the shared Stripe test account clean (leg-proof.cjs stripeProof).
-    const stripe=stripeProof({kind,binding,testStep,bytes});
+    const stripe=stripeProof({kind,binding,testStep,bytes,stripeCheck});
     return stripe?{...result,stripe}:result;
 }
 
