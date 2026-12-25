@@ -1,7 +1,13 @@
 import * as React from 'react';
 import { render, screen, cleanup } from '../../../../tests/support/test-utils';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ThisRunRail } from '../ThisRunRail';
+
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 /**
  * S-10 — slot D in `during`, on ink.
@@ -33,6 +39,15 @@ describe('ThisRunRail (S-10)', () => {
         expect(pace.className).toContain('text-ink-text');            // white, not the accent
         expect(pace.className).toContain('text-[40px]');              // the pair is read together
         expect(pace.className).not.toContain('text-[24px]');
+    });
+
+    it('names one filler in the singular', () => {
+        const { rerender } = render(<ThisRunRail fillerCount={1} wordsPerMinute={100} tip={null} />);
+        expect(screen.getByText('filler so far')).toBeInTheDocument();
+        for (const n of [0, 2]) {
+            rerender(<ThisRunRail fillerCount={n} wordsPerMinute={100} tip={null} />);
+            expect(screen.getByText('fillers so far')).toBeInTheDocument();
+        }
     });
 
     it('CASUALTY: the tip is neutral, not a second yellow', () => {

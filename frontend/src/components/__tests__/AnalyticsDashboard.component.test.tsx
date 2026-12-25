@@ -222,6 +222,10 @@ describe('AnalyticsDashboard', () => {
             // No all-time card may show the fixture's all-time numbers (10 sessions, 120 wpm) while unavailable.
             const allTimeCards = ['stat-card-total_sessions', 'stat-card-speaking_pace'].map((id) => screen.queryByTestId(id)?.textContent ?? '');
             expect(allTimeCards.join(' | ')).not.toMatch(/\b(10|120)\b/);
+            // Totals that failed to load are not "practise more": the pace card says what really happened.
+            const paceReason = screen.getByTestId('stat-card-speaking_pace-detail');
+            expect(paceReason).toHaveTextContent('Your all-time numbers can’t load right now. Reload the page to try again.');
+            expect(paceReason).not.toHaveTextContent('A couple more sessions');
             expect(screen.getByTestId(`${TEST_IDS.SESSION_HISTORY_ITEM}-session-1`)).toBeInTheDocument();
         });
 
@@ -589,7 +593,7 @@ describe('AnalyticsDashboard', () => {
             const unmeasured = [5, 4, 3, 2].map((n) => row(n, 140, {}));    // clarity_score 95 each, fillers never counted
             renderComponent({ sessionHistory: unmeasured });
             expect(screen.getByTestId('stat-card-clarity_score-interpretation')).toHaveTextContent(/^—$/);
-            expect(screen.getByTestId('stat-card-clarity_score-detail')).toHaveTextContent('Fillers weren’t measured in these sessions, so Clear delivery can’t be scored.');
+            expect(screen.getByTestId('stat-card-clarity_score-detail')).toHaveTextContent('Filler counts aren’t verified for these sessions, so Clear delivery can’t be scored.');
             expect(screen.getByTestId('stat-card-clarity_score')).not.toHaveTextContent('95');
         });
 
@@ -716,6 +720,35 @@ describe('AnalyticsDashboard', () => {
         expect(dialog.getAllByText('1.0')).toHaveLength(2); // its value and its change row
         expect(dialog.getAllByText('Not measured')).toHaveLength(3); // no pause evidence in either take, so no change either
         expect(dialog.queryByText(/clarity|77%|88%/i)).toBeNull();
+    });
+
+    it.each([['the newest first', 0, 1], ['the oldest first', 1, 0]])('Compare reads from the older take to the newer one when %s is ticked', (_name, first, second) => {
+        const take = (id: string, day: string, wpm: number, um: number) => ({
+            id, user_id: 'test-user', created_at: `2023-01-${day}T10:00:00Z`, duration: 60, total_words: wpm, wpm, clarity_score: 80, filler_counts: { um },
+        });
+        // Recent sessions lists the newest take first.
+        renderComponent({ sessionHistory: [take('newer', '02', 123, 1), take('older', '01', 111, 4)] });
+        const boxes = screen.getAllByRole('checkbox');
+        fireEvent.click(boxes[first]);
+        fireEvent.click(boxes[second]);
+        fireEvent.click(screen.getByRole('button', { name: /compare selected/i }));
+        const shown = (screen.getByText('Session Comparison').closest('[role="dialog"]') as HTMLElement).textContent ?? '';
+        expect(shown).toMatch(/Session 1.*111.*Session 2.*123/);
+        expect(shown).toMatch(/Jan 1, 2023.*Jan 2, 2023/);
+        // The change runs older to newer: 4 fillers a minute down to 1 is a fall, drawn as an improvement.
+        const changes = screen.getAllByTestId('improvement-indicator');
+        const fillers = changes[changes.length - 1];
+        expect(fillers.querySelector('.lucide-arrow-down')).not.toBeNull();
+        expect(fillers.className).toContain('text-status');
+        expect(fillers).toHaveTextContent('75.0%');
+    });
+
+    it('a take whose filler count is unverified says that, never that it had none', () => {
+        const [base] = mockSessionHistory;
+        renderComponent({ sessionHistory: [{ ...base, filler_counts: {} }] });
+        const missing = screen.getByTestId('session-row-missing-session-1');
+        expect(missing).toHaveTextContent('Filler count not verified for this take');
+        expect(missing).not.toHaveTextContent(/fillers weren’t measured|no fillers/i);
     });
 
     it('does not double-count synthetic total filler rows in session detail metrics', () => {

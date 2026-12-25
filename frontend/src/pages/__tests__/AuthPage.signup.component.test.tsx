@@ -5,6 +5,12 @@ import AuthPage from '../AuthPage';
 import * as AuthProvider from '@/contexts/AuthProvider';
 import * as supabaseClient from '@/lib/supabaseClient';
 
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/contexts/AuthProvider');
 vi.mock('@/lib/supabaseClient');
 
@@ -31,6 +37,15 @@ describe('AuthPage signup email validation', () => {
                 resetPasswordForEmail: vi.fn(),
             },
         } as unknown as ReturnType<typeof supabaseClient.getSupabaseClient>);
+    });
+
+    it('names the button that accepts the terms, on sign up and on sign in', () => {
+        const { unmount } = render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        expect(screen.getByTestId('sign-up-submit')).toHaveTextContent('Create Account');
+        expect(screen.getByText(/By clicking “Create Account”, you agree/)).toBeInTheDocument();
+        unmount();
+        render(<AuthPage />, { route: '/auth/signin', path: '/auth/signin' });
+        expect(screen.getByText(/By clicking “Sign In”, you agree/)).toBeInTheDocument();
     });
 
     it('blocks blank signup email before calling Supabase', async () => {

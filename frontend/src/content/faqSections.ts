@@ -119,7 +119,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'filler-words',
                 question: 'What counts as a filler word?',
                 answer: [
-                    'Words that interrupt your flow — "um", "uh", "like", "you know". SpeakSharp detects them live so you can see your own patterns, and you can add your own in session settings.',
+                    'Words that interrupt your flow: "um", "uh", "ah" and "you know". SpeakSharp detects them live so you can see your own patterns, and you can add your own in session settings.',
                 ],
             },
         ],
@@ -140,14 +140,14 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'focus-points-detect',
                 question: 'What can Focus Points detect?',
                 answer: [
-                    'It looks in your transcript for wording that matches each point. “Detected” means matching words were found — not that you made the point well — and an unusual phrasing can be missed.',
+                    'It compares the meaning of what you said with each point, so you don’t need the exact words. “Detected” means something you said was close in meaning — not that you made the point well — and a point can still be missed.',
                 ],
             },
             {
                 id: 'review-status',
                 question: 'Why is my review still coming, or unavailable?',
                 answer: [
-                    'Your review is written after the session saves, so it can take a moment, and it retries automatically if it is delayed.',
+                    'Your review is written after the session saves, so it can take a moment. If it is delayed by more than about a minute, press “Check for review” on the review card. If it couldn’t be written, “Try again” appears there when another try can help.',
                     'While you wait — or if it can’t be written — your filler and pace counts still show, because they are counted on your device and never depended on the network.',
                 ],
             },

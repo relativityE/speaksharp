@@ -343,7 +343,7 @@ export default function AuthPage() {
         </Card>
 
         <p className="text-center text-sm text-muted-foreground px-8">
-          By clicking continue, you agree to our <Link to="/terms" className="underline underline-offset-4 hover:text-signature-text">Terms of Service</Link> and <Link to="/privacy" className="underline underline-offset-4 hover:text-signature-text">Privacy Policy</Link>.
+          {view === 'sign_up' ? 'By clicking “Create Account”' : view === 'sign_in' ? 'By clicking “Sign In”' : 'By continuing'}, you agree to our <Link to="/terms" className="underline underline-offset-4 hover:text-signature-text">Terms of Service</Link> and <Link to="/privacy" className="underline underline-offset-4 hover:text-signature-text">Privacy Policy</Link>.
         </p>
       </div>
     </div>

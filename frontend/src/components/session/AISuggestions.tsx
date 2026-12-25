@@ -1188,15 +1188,15 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           Practice Loop review
         </h3>
         {inFlight ? (
-          /* The chip replaces the session meta — the one progress indicator the user needs. Retry is
-             silent and backed off; no error code, no spinner, no disabled primary action. It appears ONLY
-             while something really is in flight or scheduled. */
+          /* The chip replaces the session meta — the one progress indicator the user needs. It appears ONLY while
+             something really is in flight or scheduled, and says RETRYING only for a real automatic retry: a first
+             wait has not failed. */
           <span
             className="inline-flex shrink-0 items-center gap-[7px] text-[12px] font-extrabold text-signature"
-            data-testid="ai-suggestions-retrying"
+            data-testid={retrying ? 'ai-suggestions-retrying' : 'ai-suggestions-in-progress'}
           >
             <span aria-hidden="true" className="h-[7px] w-[7px] rounded-full bg-signature" />
-            RETRYING
+            {retrying ? 'RETRYING' : 'IN PROGRESS'}
           </span>
         ) : (
           sessionLabel && (

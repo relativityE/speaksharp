@@ -3,7 +3,7 @@ import React from 'react';
 import { plural, shortDate } from '@/lib/displayFormat';
 import { UH_AH_ESTIMATE_NOTE, namesUhOrAh } from '@/contracts/fillerCounts';
 import { FILLER_METHOD_DIFFERS_COPY } from '@/contracts/fillerMethod';
-import type { FillerBreakdownModel } from './fillerBreakdown';
+import { latestSessionName, type FillerBreakdownModel } from './fillerBreakdown';
 
 const Cell: React.FC<{ n: number }> = ({ n }) => (
     <td className="py-2.5 text-right tabular-nums">
@@ -19,7 +19,7 @@ const Cell: React.FC<{ n: number }> = ({ n }) => (
 );
 
 export const FillerWordsBreakdown: React.FC<{ model: FillerBreakdownModel }> = ({ model }) => {
-    const { latest, previous, rows, previousCountedDifferently } = model;
+    const { latest, previous, rows, previousCountedDifferently, newerUnmeasured } = model;
     if (!latest) {
         return <p className="text-[14px] font-semibold text-neutral-secondary">Appears after {plural(1, 'more session', 'more sessions')}</p>;
     }
@@ -28,14 +28,14 @@ export const FillerWordsBreakdown: React.FC<{ model: FillerBreakdownModel }> = (
     }
     return (
         <div data-testid="filler-words-breakdown">
-            <p className="text-[22px] font-extrabold text-neutral-heading">{latest.count} in your latest session</p>
+            <p className="text-[22px] font-extrabold text-neutral-heading">{latest.count} in your {latestSessionName(model)}</p>
             {previous && (
                 <p className="mt-0.5 text-[14px] font-semibold text-neutral-muted">
                     {previous.count} in the one before ({shortDate(previous.createdAt)})
                 </p>
             )}
             {previousCountedDifferently && (
-                <p className="mt-0.5 text-[13px] text-neutral-secondary" data-testid="filler-method-differs">{`Your latest session and the one before: ${FILLER_METHOD_DIFFERS_COPY}`}</p>
+                <p className="mt-0.5 text-[13px] text-neutral-secondary" data-testid="filler-method-differs">{`Your ${latestSessionName(model)} and the one before: ${FILLER_METHOD_DIFFERS_COPY}`}</p>
             )}
             {rows.length > 0 && (
                 <>
@@ -47,7 +47,7 @@ export const FillerWordsBreakdown: React.FC<{ model: FillerBreakdownModel }> = (
                         <thead>
                             <tr>
                                 <th scope="col" className="py-2 text-left text-[13px] font-extrabold text-neutral-heading">Word</th>
-                                <th scope="col" className="py-2 text-right text-[13px] font-extrabold text-neutral-heading">{shortDate(latest.createdAt)} (latest)</th>
+                                <th scope="col" className="py-2 text-right text-[13px] font-extrabold text-neutral-heading">{shortDate(latest.createdAt)} ({newerUnmeasured ? 'latest measured' : 'latest'})</th>
                                 {previous && <th scope="col" className="py-2 text-right text-[13px] font-extrabold text-neutral-heading">{shortDate(previous.createdAt)}</th>}
                             </tr>
                         </thead>

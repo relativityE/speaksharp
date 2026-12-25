@@ -74,6 +74,13 @@ describe('#1258 D6 Filler words: counts for the two newest measured sessions', (
         const model = fillerBreakdownModel([newest, invalid, measured, emptyMap, older]);
         expect(model.latest?.id).toBe(measured.id);
         expect(model.previous?.id).toBe(older.id);
+        // The count is not from the newest take, so neither place may call it "your latest session".
+        expect(fillerSummary(model)).toBe('2 in your latest measured session');
+        render(<FillerWordsBreakdown model={model} />);
+        expect(screen.getByText('2 in your latest measured session')).toBeInTheDocument();
+        expect(screen.getByRole('columnheader', { name: /\(latest measured\)/ })).toBeInTheDocument();
+        // control: a skipped OLDER take changes nothing about which one is latest.
+        expect(fillerSummary(fillerBreakdownModel([measured, emptyMap, older]))).toBe('2 in your latest session');
     });
 
     it('#1818: the session before is not set beside the latest when its fillers were counted in a different way', () => {

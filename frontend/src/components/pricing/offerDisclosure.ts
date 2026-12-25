@@ -5,7 +5,7 @@
 export function offerDisclosureChips(paymentsEnabled: boolean): readonly [string, string, string] {
     return [
         'Private transcription keeps audio local',
-        'Saved transcripts are sent to an AI service for coaching',
+        'AI coaching is your choice; it sends saved transcripts to an AI service',
         paymentsEnabled ? 'Pro continues only after Stripe confirmation' : 'No card is collected until paid continuation opens',
     ];
 }

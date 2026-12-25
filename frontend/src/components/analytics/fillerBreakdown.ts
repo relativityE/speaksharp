@@ -32,7 +32,7 @@ const human = (key: string): string | null => {
 
 interface MeasuredSession { id: string; createdAt: string; count: number; perWord: Record<string, number> }
 export interface FillerBreakdownRow { key: string; label: string; latest: number; previous: number }
-export interface FillerBreakdownModel { latest: MeasuredSession | null; previous: MeasuredSession | null; rows: FillerBreakdownRow[]; /** #1818 */ previousCountedDifferently?: true }
+export interface FillerBreakdownModel { latest: MeasuredSession | null; previous: MeasuredSession | null; rows: FillerBreakdownRow[]; /** #1818 */ previousCountedDifferently?: true; /** A newer take was skipped because its fillers were not measured. */ newerUnmeasured?: true }
 
 /** `sessions` newest first. */
 export function fillerBreakdownModel(
@@ -42,10 +42,11 @@ export function fillerBreakdownModel(
     const measured: MeasuredSession[] = [];
     let latestMeasurements: unknown;
     let previousCountedDifferently = false;
+    let newerUnmeasured = false;
     for (const session of sessions) {
         if (measured.length === 2) break;
         const metrics = getSessionAnalysisMetrics(session, { includeDiscourseMarkers });
-        if (metrics.fillerCount === null || metrics.fillerData === null) continue;
+        if (metrics.fillerCount === null || metrics.fillerData === null) { if (measured.length === 0) newerUnmeasured = true; continue; }
         // #1818: the take before is set beside the latest only when both were counted the same way.
         if (measured.length === 0) latestMeasurements = session.pause_metrics;
         else if (!sameFillerMethod(latestMeasurements, session.pause_metrics)) { previousCountedDifferently = true; break; }
@@ -64,11 +65,18 @@ export function fillerBreakdownModel(
         if (label !== null && (row.latest > 0 || row.previous > 0)) rows.push(row);
     }
     rows.sort((a, b) => b.latest - a.latest || b.previous - a.previous);
-    return { latest, previous, rows, ...(previousCountedDifferently ? { previousCountedDifferently: true as const } : {}) };
+    return {
+        latest, previous, rows, ...(previousCountedDifferently ? { previousCountedDifferently: true as const } : {}),
+        ...(latest && newerUnmeasured ? { newerUnmeasured: true as const } : {}),
+    };
 }
 
+/** Which session the count is from. A newer take without measured fillers was skipped, so "latest" alone would name the wrong one. */
+export const latestSessionName = ({ newerUnmeasured }: Pick<FillerBreakdownModel, 'newerUnmeasured'>): string =>
+    newerUnmeasured ? 'latest measured session' : 'latest session';
+
 /** The collapsed Trends row's value. Empty when no session has measured fillers yet. */
-export function fillerSummary({ latest }: FillerBreakdownModel): string {
+export function fillerSummary({ latest, newerUnmeasured }: FillerBreakdownModel): string {
     if (!latest) return '';
-    return latest.count > 0 ? `${latest.count} in your latest session` : 'No filler words detected';
+    return latest.count > 0 ? `${latest.count} in your ${latestSessionName({ newerUnmeasured })}` : 'No filler words detected';
 }
