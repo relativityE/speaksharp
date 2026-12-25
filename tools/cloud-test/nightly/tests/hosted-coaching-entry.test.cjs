@@ -156,9 +156,9 @@ test('G10 (was G9): J1\'s dispatch no longer carries J1.d, so J1.a stopping firs
     };
     assert.equal((await runHostedCoaching(g.args)).stop,true);
 });
-// Codex P2 on #2312: the same G9 case through the real browser port (makeCoachingBrowserPort → executeRunOwnedBrowser), not
-// an injected receipt map. J1.a writes its receipt with cleanup proven and stops before J1.d writes one.
-test('G9 through the real browser port: J1.a\'s receipt reaches the scorer, J1.d reads not reached, the dispatch does not stop',async t=>{
+// Codex P2 on #2312, carried to G10: through the real browser port (makeCoachingBrowserPort → executeRunOwnedBrowser), not an
+// injected receipt map. J1's dispatch now has one receipt, J1.a's, which proves J1.a and J1.b; J1.d runs in its own dispatch.
+test('G10 through the real browser port: J1\'s one receipt reaches the scorer; no receipt, or a stray J1.d receipt, stops it',async t=>{
     const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:path');
     const {makeCoachingBrowserPort}=require('../hosted-coaching-browser.cjs');
     const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
@@ -185,9 +185,11 @@ test('G9 through the real browser port: J1.a\'s receipt reaches the scorer, J1.d
     };
     const r=await run(['open-mic-first-session']);
     assert.equal(r.stop,false,r.reason);
-    assert.equal(r.legs['J1.d'],'HOLD');
-    assert.deepEqual(r.notReached,['J1.d']);
-    assert.equal(r.legs['J1.a'],'FAIL'); // scored from J1.a's own receipt, which the port now hands on
-    // Negative: with no receipt at all nothing proves the account deletion, so the dispatch stops.
+    assert.deepEqual(Object.keys(r.legs).sort(),['J1.a','J1.b']);
+    assert.equal(r.notReached,undefined);
+    assert.equal(r.legs['J1.a'],'FAIL'); // scored from J1.a's own receipt, which the port hands on
+    // Negatives: no receipt at all proves no account deletion; a receipt outside the dispatch (J1.d's, now its own dispatch)
+    // is refused at the browser boundary. Both stop.
     assert.equal((await run([])).stop,true);
+    assert.equal((await run(['open-mic-first-session','returning-signout-j1d'])).stop,true);
 });

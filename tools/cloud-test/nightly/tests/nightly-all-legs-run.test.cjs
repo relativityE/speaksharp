@@ -209,7 +209,7 @@ test('a confirmed shared release, privacy or credential failure is never contain
     const f = await artifacts(t);
     // J1 saw the served release drift after its takes; J3.a's receipt could not be proven content-free (privacy).
     await f.write('nightly-coaching-J1-911-1', 'nightly-coaching-disposition.json',
-        coaching(['J1.a', 'J1.b', 'J1.c', 'J1.d'], { stop: true, reason: 'coaching-release-drift' }));
+        coaching(['J1.a', 'J1.b'], { stop: true, reason: 'coaching-release-drift' }));
     await f.write('nightly-coaching-J3.a-911-1', 'nightly-coaching-disposition.json',
         coaching(['J3.a'], { stop: true, reason: 'coaching-content-free-receipt-unproven' }));
     // J4.a's own entry saw the drift on its own read after launch.
@@ -220,10 +220,10 @@ test('a confirmed shared release, privacy or credential failure is never contain
         jobResults: { 'coaching-j1': 'success', 'coaching-j3-a': 'success', 'ordinary-j4-a': 'success', 'ordinary-j4-b': 'failure' } });
     const why = Object.fromEntries(v.selection.invalid.map(x => [x.leg, x.reason]));
     assert.equal(v.selection.verdict, 'INVALID');
-    for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a']) assert.equal(why[leg], 'cleanup-unproven', `${leg} never counts as clean`);
+    for (const leg of ['J1.a', 'J1.b', 'J3.a']) assert.equal(why[leg], 'cleanup-unproven', `${leg} never counts as clean`);
     assert.ok(why['J4.a'], 'the ordinary leg that saw the drift is named');
     assert.equal(why['J4.b'], 'launched-no-execution-receipt');
-    for (const leg of ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J4.a', 'J4.b'])
+    for (const leg of ['J1.a', 'J1.b', 'J3.a', 'J4.a', 'J4.b'])
         assert.notEqual(v.selection.parents?.[leg]?.status, 'PASS', `${leg} is never PASS`);
 });
 // Each later leg's own refusal of a drifted or unverified release before it reserves anything is hosted-ordinary-entry.test.cjs

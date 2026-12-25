@@ -106,18 +106,16 @@ test('a Gemini-route leg carries its bound Claude fallback grant to the spec; a 
     }
 });
 
-// Codex P2 on #2312 (G9): J1.a stopped before J1.d wrote its receipt. The real browser port must still hand J1.a's receipt on,
-// so the scorer can read J1.d as not reached and J1.a's own cleanup row decides; before, the whole dispatch lost its files.
-test('G9: a J1.d receipt missing because J1.a stopped first still delivers J1.a\'s receipt through the real browser port',async t=>{
-    const f=await fixture(t,'J1',true,occurrence,false,null,['returning-signout-j1d']);
+// Codex P2 on #2312, carried to G10: J1's dispatch has one suite, J1.a's, which proves J1.a and J1.b. Its one receipt is the
+// exact set the real browser port hands on.
+test('G10: J1\'s one receipt is the whole set, delivered through the real browser port',async t=>{
+    const f=await fixture(t,'J1');
     const r=await f.port(f);
     assert.equal(r.executed,true);
     assert.deepEqual([...r.files.keys()],['open-mic-first-session.receipt.json']);
 });
-test('negative: the owner\'s receipt missing, no receipt at all, or a receipt outside the dispatch still refuses the set',async t=>{
-    const owner=await fixture(t,'J1',true,occurrence,false,null,['open-mic-first-session']);
-    assert.equal((await owner.port(owner)).reason,'run-owned-browser-receipt-set-mismatch');
-    const none=await fixture(t,'J1',true,occurrence,false,null,['open-mic-first-session','returning-signout-j1d']);
+test('negative: no receipt at all, or a dispatch\'s one receipt missing, still refuses the set',async t=>{
+    const none=await fixture(t,'J1',true,occurrence,false,null,['open-mic-first-session']);
     assert.equal((await none.port(none)).reason,'run-owned-browser-receipt-set-mismatch');
     // A dispatch with no cleanupBy keeps its exact receipt set: J3.a with its one receipt missing refuses.
     const j3a=await fixture(t,'J3.a',true,occurrence,false,null,Object.keys(DISPATCHES.find(x=>x.id==='J3.a').suites));
