@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { createVerifiedAssetFetch, VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch';
+import { createVerifiedAssetFetch, LIBRARY_MODEL_CACHE, removeDamagedCachedAssets, VERIFIED_MODEL_CACHE } from '../verifiedAssetFetch';
 
 /**
  * #2159: a pinned model file is buffered and verified before the library sees it, so the library cannot report
@@ -106,5 +106,99 @@ describe('createVerifiedAssetFetch transfer progress (#2159)', () => {
         expect(new Uint8Array(await (await fetchVerified(URL_A)).arrayBuffer())).toEqual(body);
         expect(puts).toEqual([URL_A]);
         expect(VERIFIED_MODEL_CACHE).toBe('speaksharp-verified-model-v1');
+    });
+});
+
+/** Real Cache Storage semantics for the calls used here: named caches, exact URLs, `match` limited by `cacheName`. */
+function namedCaches(initial: Record<string, Record<string, Uint8Array>>) {
+    const store = new Map(Object.entries(initial).map(([name, files]) => [name, new Map(Object.entries(files))]));
+    const open = (name: string) => {
+        if (!store.has(name)) store.set(name, new Map());
+        const files = store.get(name)!;
+        const read = (url: string) => { const body = files.get(url); return body ? new Response(body.slice() as BodyInit) : undefined; };
+        return {
+            match: async (url: string) => read(url),
+            put: async (url: string, response: Response) => { files.set(url, new Uint8Array(await response.arrayBuffer())); },
+            delete: async (url: string) => files.delete(url),
+        };
+    };
+    const storage = {
+        has: async (name: string) => store.has(name),
+        open: async (name: string) => open(name),
+        match: async (url: string, options?: { cacheName?: string }) => {
+            for (const name of options?.cacheName ? [options.cacheName] : store.keys()) {
+                const hit = store.has(name) ? await open(name).match(url) : undefined;
+                if (hit) return hit;
+            }
+            return undefined;
+        },
+    } as unknown as CacheStorage;
+    return { storage, names: () => Object.fromEntries([...store].map(([name, files]) => [name, [...files.keys()].sort()])) };
+}
+const URL_B = 'https://assets.example/models/pkg/config.json';
+const OTHER = 'https://assets.example/models/other/config.json';
+const GOOD = new Uint8Array([1, 2, 3, 4]);
+const DAMAGED = { truncated: GOOD.slice(0, 2), 'wrong bytes, same size': new Uint8Array([4, 3, 2, 1]) };
+
+describe('CR-8: a damaged stored file repairs itself on the next try', () => {
+    it.each(Object.entries(DAMAGED))('%s: refused and removed once, then only that file is fetched again', async (_name, bad) => {
+        const { storage, names } = namedCaches({ [VERIFIED_MODEL_CACHE]: { [URL_A]: bad, [URL_B]: GOOD }, unrelated: { [URL_A]: bad } });
+        const network = vi.fn(async () => new Response(GOOD.slice() as BodyInit));
+        const pins = [{ url: URL_A, sha256: await sha(GOOD), bytes: 4 }, { url: URL_B, sha256: await sha(GOOD), bytes: 4 }];
+        const get = createVerifiedAssetFetch(pins, SCOPE, network as unknown as typeof fetch, storage);
+        await expect(get(URL_A)).rejects.toThrow('MODEL_RESPONSE_INTEGRITY_FAILED');
+        expect(network).not.toHaveBeenCalled();
+        expect(names()).toEqual({ [VERIFIED_MODEL_CACHE]: [URL_B], unrelated: [URL_A] });
+        expect(new Uint8Array(await (await get(URL_A)).arrayBuffer())).toEqual(GOOD);
+        expect(new Uint8Array(await (await get(URL_B)).arrayBuffer())).toEqual(GOOD);
+        expect(network).toHaveBeenCalledTimes(1);
+        expect(new Uint8Array(await (await get(URL_A)).arrayBuffer())).toEqual(GOOD);
+        expect(network).toHaveBeenCalledTimes(1);
+    });
+
+    it('a server that keeps sending the wrong file is refused every time and never stored', async () => {
+        const { storage, names } = namedCaches({ [VERIFIED_MODEL_CACHE]: { [URL_A]: DAMAGED.truncated } });
+        const network = vi.fn(async () => new Response(DAMAGED.truncated.slice() as BodyInit));
+        const get = createVerifiedAssetFetch([{ url: URL_A, sha256: await sha(GOOD), bytes: 4 }], SCOPE, network as unknown as typeof fetch, storage);
+        for (let n = 0; n < 3; n += 1) await expect(get(URL_A)).rejects.toThrow('MODEL_RESPONSE_INTEGRITY_FAILED');
+        expect(names()).toEqual({ [VERIFIED_MODEL_CACHE]: [] });
+        expect(network).toHaveBeenCalledTimes(2);
+    });
+
+    it('storage that refuses the removal still ends in the same integrity failure', async () => {
+        const { storage } = namedCaches({ [VERIFIED_MODEL_CACHE]: { [URL_A]: DAMAGED.truncated } });
+        (storage as { open: unknown }).open = async () => { throw new Error('SecurityError'); };
+        const get = createVerifiedAssetFetch([{ url: URL_A, sha256: await sha(GOOD), bytes: 4 }], SCOPE, vi.fn() as unknown as typeof fetch, storage);
+        await expect(get(URL_A)).rejects.toThrow('MODEL_RESPONSE_INTEGRITY_FAILED');
+    });
+});
+
+describe('CR-1: removing only what is proven damaged from the library cache', () => {
+    const pins = async () => [{ url: URL_A, sha256: await sha(GOOD), bytes: 4 }, { url: URL_B, sha256: await sha(GOOD), bytes: 4 }];
+
+    it.each(Object.entries(DAMAGED))('%s: removed, and every other file, model and cache is left alone', async (_name, bad) => {
+        const { storage, names } = namedCaches({ [LIBRARY_MODEL_CACHE]: { [URL_A]: bad, [URL_B]: GOOD, [OTHER]: bad }, [VERIFIED_MODEL_CACHE]: { [URL_A]: bad } });
+        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, storage)).toBe(1);
+        expect(names()).toEqual({ [LIBRARY_MODEL_CACHE]: [OTHER, URL_B].sort(), [VERIFIED_MODEL_CACHE]: [URL_A] });
+    });
+
+    it('a valid or empty cache is untouched, and no cache is created', async () => {
+        const valid = namedCaches({ [LIBRARY_MODEL_CACHE]: { [URL_A]: GOOD, [URL_B]: GOOD } });
+        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, valid.storage)).toBe(0);
+        expect(valid.names()).toEqual({ [LIBRARY_MODEL_CACHE]: [URL_B, URL_A].sort() });
+        const empty = namedCaches({});
+        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, empty.storage)).toBe(0);
+        expect(empty.names()).toEqual({});
+    });
+
+    it('a stored file that cannot be read is kept, and refused storage is not an error', async () => {
+        const { storage, names } = namedCaches({ [LIBRARY_MODEL_CACHE]: { [URL_A]: DAMAGED.truncated } });
+        const unreadable = { ...storage, has: async () => true, open: async (name: string) => ({
+            ...(await storage.open(name)), match: async () => ({ arrayBuffer: async () => { throw new Error('read failed'); } }),
+        }) } as unknown as CacheStorage;
+        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, unreadable)).toBe(0);
+        expect(names()).toEqual({ [LIBRARY_MODEL_CACHE]: [URL_A] });
+        const refused = { has: async () => { throw new Error('SecurityError'); } } as unknown as CacheStorage;
+        expect(await removeDamagedCachedAssets(await pins(), LIBRARY_MODEL_CACHE, refused)).toBe(0);
     });
 });

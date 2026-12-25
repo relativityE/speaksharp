@@ -1,9 +1,34 @@
 /** Shared model-response verification. The caller owns consent and egress policy. */
 /** The one cache the verified loaders write to. ModelManager's readiness probe reads the same name, so the two can never drift apart. */
 export const VERIFIED_MODEL_CACHE = 'speaksharp-verified-model-v1';
+/** The one cache the built-in v2 model's library writes to. The app checks and repairs its files; the library stores them. */
+export const LIBRARY_MODEL_CACHE = 'transformers-cache';
 export interface AssetResponsePin { url: string; sha256: string; bytes?: number }
 const digest = async (bytes: ArrayBuffer) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)))
     .map(n=>n.toString(16).padStart(2,'0')).join('');
+const matchesPin = async (body: ArrayBuffer, pin: AssetResponsePin) =>
+    (pin.bytes===undefined||body.byteLength===pin.bytes) && await digest(body)===pin.sha256;
+/**
+ * CR-1: the library reuses whatever it stored under a file's URL, so one wrong response would fail every later load.
+ * Removes each stored copy whose bytes do not match its pin, from this one cache only, and returns how many there were.
+ * Matching files, other models and other caches are left alone. A copy that cannot be read is not proven wrong: it stays.
+ */
+export async function removeDamagedCachedAssets(pins: readonly AssetResponsePin[], cacheName: string,
+    storage: CacheStorage | undefined = typeof caches==='undefined'?undefined:caches): Promise<number> {
+    let damaged=0;
+    try {
+        if(!storage||!(await storage.has(cacheName)))return 0;
+        const cache=await storage.open(cacheName);
+        for(const pin of pins){
+            const cached=await cache.match(pin.url);
+            const body=cached?await cached.arrayBuffer().catch(()=>null):null;
+            if(!body||await matchesPin(body,pin))continue;
+            damaged+=1;
+            await cache.delete(pin.url);
+        }
+    } catch { /* Refused storage: the library runs without its cache, and what was found so far still counts. */ }
+    return damaged;
+}
 /**
  * Reads a pinned body, reporting each increase in received bytes. The library sees nothing until the body is verified,
  * so without this a healthy long transfer looks like a stalled download (#2159). A body that grows past its pinned size
@@ -31,9 +56,12 @@ async function readReportingBytes(response: Response, pin: AssetResponsePin, onB
     for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
     return body.buffer;
 }
-/** `onBytes`, when given, receives each pinned request's URL and its increasing received byte count. */
+/**
+ * `onBytes`, when given, receives each pinned request's URL and its increasing received byte count.
+ * `storage` null: the caller's library owns the cache and reads error statuses, so this only verifies what it fetches.
+ */
 export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scopes: readonly string[],
-    upstream: typeof fetch, storage: CacheStorage | undefined = typeof caches==='undefined'?undefined:caches,
+    upstream: typeof fetch, storage: CacheStorage | null | undefined = typeof caches==='undefined'?undefined:caches,
     onBytes?: (url: string, loaded: number) => void): typeof fetch {
     const inventory = new Map(pins.map(pin=>[pin.url,pin]));
     if(!pins.length || inventory.size!==pins.length || pins.some(p=>!/^[a-f0-9]{64}$/.test(p.sha256))) throw Error('MODEL_RESPONSE_PINS_INVALID');
@@ -47,11 +75,15 @@ export function createVerifiedAssetFetch(pins: readonly AssetResponsePin[], scop
         }
         if((init?.method??(input instanceof Request?input.method:'GET'))!=='GET')throw Error('MODEL_RESPONSE_METHOD_UNSUPPORTED');
         // Re-verify cached responses as well; never fall through to network after a corrupt cache hit.
-        const cached=await storage?.match(url);
+        const cached=await storage?.match(url,{cacheName:VERIFIED_MODEL_CACHE});
         const response=cached??await upstream(input,init);
-        if(!response.ok)throw Error('MODEL_RESPONSE_FAILED');
+        if(!response.ok){if(storage===null)return response; throw Error('MODEL_RESPONSE_FAILED');}
         const body=onBytes?await readReportingBytes(response,pin,(loaded)=>onBytes(url,loaded)):await response.arrayBuffer();
-        if((pin.bytes!==undefined&&body.byteLength!==pin.bytes)||await digest(body)!==pin.sha256)throw Error('MODEL_RESPONSE_INTEGRITY_FAILED');
+        if(!await matchesPin(body,pin)){
+            // CR-8: this attempt still fails, but the damaged copy goes, so the next one can fetch a clean file.
+            if(cached&&storage)try{await(await storage.open(VERIFIED_MODEL_CACHE)).delete(url);}catch{/* Refused storage keeps the copy; it is refused again. */}
+            throw Error('MODEL_RESPONSE_INTEGRITY_FAILED');
+        }
         const headers=new Headers(response.headers);headers.delete('content-encoding');headers.set('content-length',String(body.byteLength));
         const verified=new Response(body,{status:response.status,statusText:response.statusText,headers});
         Object.defineProperty(verified,'url',{value:response.url||url});

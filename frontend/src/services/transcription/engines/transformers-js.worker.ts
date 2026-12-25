@@ -3,7 +3,7 @@ import { computeWasmThreadCount, getHardwareThreads, isCrossOriginIsolated } fro
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
 import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
-import { installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
+import { createVerifiedAssetFetch, installVerifiedAssetFetch, LIBRARY_MODEL_CACHE, removeDamagedCachedAssets, type AssetResponsePin } from '../verifiedAssetFetch';
 
 type Pipeline = Awaited<ReturnType<typeof import('@xenova/transformers')['pipeline']>>;
 import { createModelFetchObservation, modelAssetNetworkUse, trackModelAssets, type ModelAssetCheckpoint } from '../privateModelStartupMilestones';
@@ -19,6 +19,8 @@ type WorkerRequest =
          *  fetches and not whatever else the worker might request. */
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
+        /** The built-in model: the library stores the files, and `responsePins` check what it stores and fetches (CR-1). */
+        libraryCache?: boolean;
         modelAssetFiles?: readonly string[];
         /** The candidate's model files: setup counts as downloaded only when every one is done (setupActivity). */
         setupFiles?: readonly string[];
@@ -137,6 +139,7 @@ async function init(
     modelAssetFiles?: readonly string[],
     setupFiles?: readonly string[],
     setupFileBytes?: Readonly<Record<string, number>>,
+    libraryCache = false,
 ): Promise<void> {
     if (transcriber) {
         post({ id, type: 'ready' });
@@ -169,21 +172,21 @@ async function init(
         const overall = aggregateProgress(event);
         if (overall !== null) post({ id, type: 'progress', progress: overall });
     };
-    if (responsePins) {
+    // A pinned file is verified before the library sees it, so the library reports no progress during its
+    // transfer. Report the received bytes instead, against the expected setup file that the URL serves.
+    const setupFileForUrl = (url: string) => setupFiles?.length
+        ? setupFiles.filter((file) => url.endsWith(`/${file}`)).sort((a, b) => b.length - a.length)[0] ?? null
+        : url;
+    const reportReceivedBytes = (url: string, loaded: number) => {
+        const file = setupFileForUrl(url);
+        if (file) reportSetupActivity({ status: 'progress', file, loaded });
+        if (file && setupFileBytes) reportPercent({ file, loaded });
+    };
+    const pinnedScopes = () => [new URL(`/models/${model!.localId}/`, self.location.origin).href];
+    if (responsePins && !libraryCache) {
         env.useBrowserCache = false;
         restorePackageFetch?.();
-        // A pinned file is verified before the library sees it, so the library reports no progress during its
-        // transfer. Report the received bytes instead, against the expected setup file that the URL serves.
-        const setupFileForUrl = (url: string) => setupFiles?.length
-            ? setupFiles.filter((file) => url.endsWith(`/${file}`)).sort((a, b) => b.length - a.length)[0] ?? null
-            : url;
-        restorePackageFetch = installVerifiedAssetFetch(responsePins,
-            [new URL(`/models/${model!.localId}/`, self.location.origin).href],
-            (url, loaded) => {
-                const file = setupFileForUrl(url);
-                if (file) reportSetupActivity({ status: 'progress', file, loaded });
-                if (file && setupFileBytes) reportPercent({ file, loaded });
-            });
+        restorePackageFetch = installVerifiedAssetFetch(responsePins, pinnedScopes(), reportReceivedBytes);
     }
 
     // PERF (P3): The ONNX WASM backend defaults to a single thread, which is the
@@ -224,7 +227,7 @@ async function init(
         ? modelAssetFiles.map((file) => [file, new URL(`/models/${model.localId}/${file}`, self.location.origin).href] as const)
         : []);
     const previousFetch = self.fetch;
-    const assetFetch = assetUrlByFile.size && !responsePins && env.useBrowserCache && !env.useFSCache
+    const assetFetch = assetUrlByFile.size && (!responsePins || libraryCache) && env.useBrowserCache && !env.useFSCache
         ? createModelFetchObservation(previousFetch.bind(self),
             new Map(Array.from(assetUrlByFile, ([file, url]) => [url, file])), self.location.origin,
             (failure) => post({ id, type: 'model-assets', checkpoint: { stage: 'fetch_failed', completed: 0, source: 'unknown', failure } }))
@@ -258,19 +261,38 @@ async function init(
     // (env.allowLocalModels/localModelPath='/models/' are set to the local floor above.)
     env.allowLocalModels = true;
     env.allowRemoteModels = false;
-    if (assetFetch) self.fetch = assetFetch.observedFetch;
+    // CR-1: a damaged stored file fails this load and is removed, so the next try downloads just that file. What the
+    // library fetches is checked before the library can use or store it.
+    // The library turns a fetch error into "file not found", and skips an optional file: the first refusal is kept here.
+    let refusal: unknown = null;
+    const verifiedFetch = responsePins && libraryCache
+        ? createVerifiedAssetFetch(responsePins, pinnedScopes(), assetFetch?.observedFetch ?? previousFetch.bind(self), null, reportReceivedBytes)
+        : null;
+    const loaderFetch: typeof fetch | undefined = verifiedFetch
+        ? (input, requestInit) => verifiedFetch(input, requestInit).catch((error: unknown) => { refusal ??= error; throw error; })
+        : assetFetch?.observedFetch;
     try {
+        if (responsePins && libraryCache && await removeDamagedCachedAssets(responsePins, LIBRARY_MODEL_CACHE) > 0) {
+            throw new Error('MODEL_RESPONSE_INTEGRITY_FAILED');
+        }
+        if (loaderFetch) self.fetch = loaderFetch;
         transcriber = await pipeline('automatic-speech-recognition', localModelId, {
             quantized: true,
             progress_callback,
         });
+        // A damaged optional file must not leave a model running without it.
+        if (refusal instanceof Error && refusal.message === 'MODEL_RESPONSE_INTEGRITY_FAILED') {
+            transcriber = null;
+            throw refusal;
+        }
     } catch (loadError) {
         // Fail-fast with a NAMED, attributable error so the harness/mic isn't left hanging.
         // The worker's onmessage handler catches this and posts a single type:'error'.
-        const detail = loadError instanceof Error ? loadError.message : String(loadError);
+        const cause = refusal ?? loadError;
+        const detail = cause instanceof Error ? cause.message : String(cause);
         throw new Error(`MODEL_LOAD_FAILED [${loadedModelKey} local /models/${localModelId}]: ${detail}`);
     } finally {
-        if (assetFetch && self.fetch === assetFetch.observedFetch) self.fetch = previousFetch;
+        if (loaderFetch && self.fetch === loaderFetch) self.fetch = previousFetch;
     }
 
     // Read the WORKER's own Resource Timing for the window this load occupied. `self.performance` is
@@ -440,7 +462,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
                 case 'init':
                     await init(request.id, request.isE2E, request.model, request.assetPrefixes ?? [],
                         request.expectedComponentGroups ?? [], request.diagnosticAssetUrls ?? [], request.attempt, request.responsePins, request.modelAssetFiles,
-                        request.setupFiles, request.setupFileBytes);
+                        request.setupFiles, request.setupFileBytes, request.libraryCache);
                     break;
                 case 'transcribe':
                     await releaseModelFromFillerPass();

@@ -50,6 +50,7 @@ type WorkerRequest =
         model?: { key: string; localId: string; remoteId: string };
         assetPrefixes?: string[];
         responsePins?: AssetResponsePin[];
+        libraryCache?: boolean;
         modelAssetFiles?: readonly string[];
         setupFiles?: readonly string[];
         setupFileBytes?: Readonly<Record<string, number>>;
@@ -1074,7 +1075,8 @@ export class TransformersJSEngine extends STTEngine {
                 // the main window's Resource Timing cannot see a worker's requests. It needs to know
                 // which requests are the model's.
                 assetPrefixes: acquisitionScopeFor(candidateForAttempt),
-                responsePins: candidateForAttempt.modelPackage ? modelResponsePins(candidateForAttempt) : undefined,
+                responsePins: modelResponsePins(candidateForAttempt),
+                libraryCache: !candidateForAttempt.modelPackage,
                 expectedComponentGroups: acquisitionComponentGroupsFor(candidateForAttempt),
                 ...(candidateForAttempt.execution.traceBrowserModelAssets && (this.options as TranscriptionModeOptions).onModelAssetCheckpoint
                     ? { modelAssetFiles: candidateForAttempt.execution.cacheFiles } : {}),
