@@ -308,6 +308,12 @@ const EDGE_TERMINAL_REVIEW_REASONS = new Set([
   'provider_http_4xx', 'provider_http_5xx', 'provider_transport', 'provider_timeout',
   'provider_malformed_response', 'missing_text', 'invalid_shape', 'over_character_ceiling', 'missing_model_version',
 ]);
+/**
+ * The coaching quota check failed BEFORE anything was sent, so an explicit retry cannot pay twice or lose an answer. The same
+ * reason can also end a request after a provider attempt (the spend meter), so the Edge must state that it made none.
+ */
+const quotaCheckFailedBeforeSending = (diagnostic: Record<string, unknown>): boolean =>
+  diagnostic.reason === 'quota_unavailable' && diagnostic.provider_attempts === 0;
 const AMBIGUOUS_REVIEW_MESSAGE = "Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.";
 const pendingInMemory = new Map<string, string | null>();
 const pendingKey = (ownerId: string, takeId: string): string => `coaching-pending:${ownerId}:${takeId}`;
@@ -943,6 +949,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           && (serverDiagnostic.reason === 'focus_results_pending' || serverDiagnostic.reason === 'coaching_model_pending');
         const trustedEdgeFailure = status !== null && serverDiagnostic?.status === status
           && ((typeof serverDiagnostic.reason === 'string' && EDGE_TERMINAL_REVIEW_REASONS.has(serverDiagnostic.reason))
+            || quotaCheckFailedBeforeSending(serverDiagnostic)
             || (status === 503 && closedFailure.code === CONSENT_UNAVAILABLE_CODE));
         // A missing or untrusted response may arrive after the server accepted the request. A proxy status
         // alone is not an authoritative refusal. A local failure before invocation did not send anything.

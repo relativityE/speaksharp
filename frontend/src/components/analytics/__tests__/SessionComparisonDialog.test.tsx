@@ -92,6 +92,23 @@ describe('SessionComparisonDialog', () => {
         expect(screen.getAllByTestId('improvement-indicator'), 'pace and pauses still change').toHaveLength(2);
     });
 
+    it('a change from zero shows the direction and no percentage; "0.0%" would say nothing changed', () => {
+        const fromZero: [SessionMetrics, SessionMetrics] = [{ ...mockSessions[0], fillers_per_min: 0 }, { ...mockSessions[1], fillers_per_min: 4 }];
+        render(<SessionComparisonDialog open={true} onOpenChange={() => { }} sessions={fromZero} />);
+        const [pace, , fillers] = screen.getAllByTestId('improvement-indicator');
+        expect(fillers).toHaveTextContent('up from 0');
+        expect(fillers.textContent).not.toContain('%');
+        expect(fillers, 'more fillers is worse').toHaveClass('text-regression');
+        // CONTROLS: a change from a non-zero value keeps its percentage, and no change at zero is a true 0.0%.
+        expect(pace).toHaveTextContent('16.7%');
+    });
+
+    it('CONTROL: zero in both sessions is no change', () => {
+        const zeros: [SessionMetrics, SessionMetrics] = [{ ...mockSessions[0], fillers_per_min: 0 }, { ...mockSessions[1], fillers_per_min: 0 }];
+        render(<SessionComparisonDialog open={true} onOpenChange={() => { }} sessions={zeros} />);
+        expect(screen.getAllByTestId('improvement-indicator')[2]).toHaveTextContent('0.0%');
+    });
+
     it('#1047: an unmeasured (null) transcript-derived metric renders "Not measured", never a sentinel 0', () => {
         const withNulls: [SessionMetrics, SessionMetrics] = [
             { ...mockSessions[0], wpm: null, pauses_per_min: null, fillers_per_min: null },

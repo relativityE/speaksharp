@@ -22,7 +22,10 @@ export const ProgressIndicator: React.FC<ProgressIndicatorProps> = ({
     decimals,
 }) => {
     const delta = value - previousValue;
-    const percentChange = previousValue !== 0 ? (delta / previousValue) * 100 : 0;
+    // A change from zero has no percentage: "0.0%" would say nothing changed.
+    const changeLabel = delta === 0 ? '0.0%'
+        : previousValue === 0 ? `${delta > 0 ? 'up' : 'down'} from 0`
+            : `${Math.abs((delta / previousValue) * 100).toFixed(1)}%`;
 
     // Determine if this is an improvement
     const isImprovement = !neutral && (inverse ? delta < 0 : delta > 0);
@@ -45,7 +48,7 @@ export const ProgressIndicator: React.FC<ProgressIndicatorProps> = ({
             <div className={cn('flex items-center gap-1 text-sm', colorClass)} data-testid="improvement-indicator">
                 <Icon className="h-4 w-4" />
                 <span>
-                    {Math.abs(percentChange).toFixed(1)}%
+                    {changeLabel}
                 </span>
             </div>
         </div>

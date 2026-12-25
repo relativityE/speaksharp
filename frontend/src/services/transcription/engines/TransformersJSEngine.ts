@@ -160,7 +160,8 @@ export const FILLER_PASS_RELEASE_MS = 5_000;
  * - Only real download progress re-arms the stall budget: a model file starting, its bytes increasing or finishing.
  * - Once every expected model file has arrived (or the worker reports `loaded`), model startup gets its own budget.
  *   The progress PERCENT never decides this: it can read 100% while the large files have not started.
- * - The whole setup is bounded by a generous cap, so a trickling download cannot hold the user forever.
+ * - A generous cap bounds setup that shows no new bytes. Each report of real download progress restarts it, so a slow
+ *   connection is never cut off while data is arriving; one that stops still ends at the stall budget.
  * Every message keeps "timed out", so acquisition telemetry still classifies it as `timeout`.
  */
 export const PRIVATE_SETUP_STALL_TIMEOUT_MS = 30_000;
@@ -1124,7 +1125,8 @@ export class TransformersJSEngine extends STTEngine {
                     : `model download stalled (no progress for ${PRIVATE_SETUP_STALL_TIMEOUT_MS}ms)`),
                 startingUp ? PRIVATE_SETUP_STARTUP_TIMEOUT_MS : PRIVATE_SETUP_STALL_TIMEOUT_MS);
                 let phaseTimer = arm();
-                const capTimer = setTimeout(() => fail(`model setup exceeded ${PRIVATE_SETUP_MAX_MS}ms`), PRIVATE_SETUP_MAX_MS);
+                const armCap = () => setTimeout(() => fail(`model setup exceeded ${PRIVATE_SETUP_MAX_MS}ms`), PRIVATE_SETUP_MAX_MS);
+                let capTimer = armCap();
                 pending = {
                     resolve,
                     reject,
@@ -1132,6 +1134,8 @@ export class TransformersJSEngine extends STTEngine {
                     noteSetupActivity: (phase) => {
                         if (phase === 'download') {
                             startingUp = false; // a file is (again) downloading: the stall budget applies
+                            clearTimeout(capTimer); // reported only when bytes arrived (setupActivity.ts)
+                            capTimer = armCap();
                         } else if (startingUp) {
                             return; // startup is one budget; later non-download messages do not extend it
                         } else if (phase === 'startup') {

@@ -686,7 +686,35 @@ describe('Private model setup timeout: a stall fails fast, a slow but moving dow
         expect(init.setupFileBytes).toMatchObject({ 'config.json': 2_202, 'onnx/decoder_model_merged_quantized.onnx': 53_707_027 });
     });
 
-    it('a download that trickles forever is still bounded by the overall cap', async () => {
+    it('a slow download whose bytes keep arriving is not ended by the 10-minute cap', async () => {
+        const { mod, deliver, result } = await start();
+        // The worker reports `downloading: true` only when a file starts, finishes or has MORE bytes than before.
+        for (let t = 0; t <= mod.PRIVATE_SETUP_MAX_MS; t += 20_000) {
+            await vi.advanceTimersByTimeAsync(20_000);
+            deliver({ type: 'setup-activity', downloading: true });
+        }
+        expect(result(), 'past the cap, with bytes still arriving').toBeNull();
+        deliver({ type: 'setup-activity', downloading: false });
+        await vi.advanceTimersByTimeAsync(5_000);
+        deliver({ type: 'ready' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result()?.isOk).toBe(true);
+    });
+
+    it('CONTROL: past the cap, a download whose bytes stop still fails after the stall budget', async () => {
+        const { mod, deliver, result } = await start();
+        for (let t = 0; t <= mod.PRIVATE_SETUP_MAX_MS; t += 20_000) {
+            await vi.advanceTimersByTimeAsync(20_000);
+            deliver({ type: 'setup-activity', downloading: true });
+        }
+        await vi.advanceTimersByTimeAsync(mod.PRIVATE_SETUP_STALL_TIMEOUT_MS - 1);
+        expect(result()).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(result()?.isOk).toBe(false);
+        expect(result()?.error?.message).toMatch(/timed out: model download stalled/);
+    });
+
+    it('CONTROL: percent messages without new bytes are still bounded by the overall cap', async () => {
         const { mod, deliver, result } = await start();
         let p = 0;
         while (result() === null && p < 99) {

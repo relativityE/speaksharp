@@ -334,6 +334,34 @@ describe('AISuggestions Integration', () => {
             expect(trackPracticeLoopReviewFailed).toHaveBeenCalledWith('service_configuration');
         });
 
+        // Second review 12-24: the daily-limit check failed before anything was sent, so nothing can be lost or paid twice.
+        const quotaFailure = (attempts: unknown) => httpErrorWithBody(503, async () => ({
+            code: 'quota_unavailable', diagnostics: { phase: 'quota', provider_attempts: attempts } }));
+
+        it('a failed daily-limit check that sent nothing offers Try again, and sends again only when pressed', async () => {
+            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(quotaFailure(0)).mockResolvedValue(okResponse);
+            render(<AISuggestions transcript="Hello world" canReview sessionId="s-quota-down" retryBackoffMs={10} />);
+            const again = await screen.findByRole('button', { name: /try again/i });
+            expect(screen.queryByText(ambiguousCopy)).toBeNull();
+            await sleep(60);
+            expect(mockSupabaseClient.functions.invoke, 'never resent on its own').toHaveBeenCalledTimes(1);
+            await userEvent.setup().click(again);
+            expect(await screen.findByText('Clear opening.')).toBeInTheDocument();
+            expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([
+            ['after a provider attempt', 1],
+            ['with no attempt count', undefined],
+            ['with a malformed attempt count', '0'],
+        ])('CONTROL: the same reason %s stays unconfirmed, with no resend offered', async (_case, attempts) => {
+            mockSupabaseClient.functions.invoke.mockResolvedValue(quotaFailure(attempts));
+            render(<AISuggestions transcript="Hello world" canReview sessionId={`s-quota-${String(attempts)}`} retryBackoffMs={10} />);
+            expect(await screen.findByText(ambiguousCopy)).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
+            expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(1);
+        });
+
         it('shows pre-provider coaching backoff honestly without automatic retries', async () => {
             mockSupabaseClient.functions.invoke.mockResolvedValue(
                 httpErrorWithBody(503, async () => ({ code: 'coaching_model_backoff' })),
