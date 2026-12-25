@@ -211,30 +211,118 @@ describe('awaitShortStopSettled', () => {
     const state = (o: Partial<ShortStopProbeState> = {}): ShortStopProbeState => ({ startAt: 0, stopAt: 1, stopWhileRecording: true, saved: false,
         settledMessage: false, unsettledMessage: false, ...o });
     const clock = () => { let t = 0; return { now: () => t, sleep: async (ms: number) => { t += ms; } }; };
+    const ready = async () => 'READY';
     it('settles as soon as the recorder is gone, nothing is pending and the page has spoken', async () => {
         const c = clock();
         const reads = [state(), state(), state({ settledMessage: true })];
-        const r = await awaitShortStopSettled({ ...c, readProbe: async () => reads.shift() ?? state({ settledMessage: true }), recorderGone: async () => true, pendingSaves: () => 0 });
+        const r = await awaitShortStopSettled({ ...c, readProbe: async () => reads.shift() ?? state({ settledMessage: true }), recorderGone: async () => true, pendingSaves: () => 0, runtimeState: ready });
         expect(r).toMatchObject({ settled: true, probe: { settledMessage: true } });
         expect(c.now()).toBe(500);
     });
     it('a pending save or a live recorder keeps it waiting; at the bound it is not settled', async () => {
         const c = clock();
-        const r = await awaitShortStopSettled({ ...c, readProbe: async () => state({ settledMessage: true }), recorderGone: async () => true, pendingSaves: () => 1 });
+        const r = await awaitShortStopSettled({ ...c, readProbe: async () => state({ settledMessage: true }), recorderGone: async () => true, pendingSaves: () => 1, runtimeState: ready });
         expect(r.settled).toBe(false);
         expect(c.now()).toBe(SHORT_STOP_SETTLE_MS);
-        const live = await awaitShortStopSettled({ ...clock(), readProbe: async () => state({ settledMessage: true }), recorderGone: async () => false, pendingSaves: () => 0 });
+        const live = await awaitShortStopSettled({ ...clock(), readProbe: async () => state({ settledMessage: true }), recorderGone: async () => false, pendingSaves: () => 0, runtimeState: ready });
         expect(live.settled).toBe(false);
-        const broken = await awaitShortStopSettled({ ...clock(), readProbe: async () => state({ settledMessage: true }), recorderGone: async () => { throw new Error('x'); }, pendingSaves: () => 0 });
+        const broken = await awaitShortStopSettled({ ...clock(), readProbe: async () => state({ settledMessage: true }), recorderGone: async () => { throw new Error('x'); }, pendingSaves: () => 0, runtimeState: ready });
         expect(broken.settled).toBe(false);
     });
-    it('a quiet page that never speaks settles at the bound (so the oracle can fail its silence); an unreadable probe never settles', async () => {
+    it('a quiet terminal page that never speaks settles at the bound (so the oracle can fail its silence); an unreadable probe never settles', async () => {
         const c = clock();
-        const r = await awaitShortStopSettled({ ...c, readProbe: async () => state(), recorderGone: async () => true, pendingSaves: () => 0 });
+        const r = await awaitShortStopSettled({ ...c, readProbe: async () => state(), recorderGone: async () => true, pendingSaves: () => 0, runtimeState: ready });
         expect(r).toMatchObject({ settled: true, probe: { settledMessage: false, unsettledMessage: false, saved: false } });
         expect(c.now()).toBe(SHORT_STOP_SETTLE_MS);
-        const blind = await awaitShortStopSettled({ ...clock(), readProbe: async () => null, recorderGone: async () => true, pendingSaves: () => 0 });
-        expect(blind).toEqual({ probe: null, settled: false });
+        const blind = await awaitShortStopSettled({ ...clock(), readProbe: async () => null, recorderGone: async () => true, pendingSaves: () => 0, runtimeState: ready });
+        expect(blind).toEqual({ probe: null, settled: false, finalizing: false, runtimeState: 'READY' });
+    });
+    // Review, 25 Dec: a delayed finalization (recorder gone, no save request yet, no message) is not a settled discard.
+    it('a page still finalizing at the bound is not settled: it reports finalizing, within the same bound (no extension)', async () => {
+        for (const stillIn of ['STOPPING', 'RECORDING', 'ENGINE_INITIALIZING', 'INITIATING']) {
+            const c = clock();
+            const r = await awaitShortStopSettled({ ...c, readProbe: async () => state(), recorderGone: async () => true, pendingSaves: () => 0, runtimeState: async () => stillIn });
+            expect(r).toMatchObject({ settled: false, finalizing: true });
+            expect(c.now()).toBe(SHORT_STOP_SETTLE_MS);
+        }
+        // Even when the page has spoken: a message before the runtime ends is not yet the end.
+        const spoke = await awaitShortStopSettled({ ...clock(), readProbe: async () => state({ settledMessage: true }), recorderGone: async () => true, pendingSaves: () => 0, runtimeState: async () => 'STOPPING' });
+        expect(spoke).toMatchObject({ settled: false, finalizing: true });
+    });
+    it('a terminal state reached inside the bound settles then, and an unread state is neither settled nor finalizing', async () => {
+        const c = clock();
+        const states = ['STOPPING', 'STOPPING', 'READY'];
+        const r = await awaitShortStopSettled({ ...c, readProbe: async () => state({ settledMessage: true }), recorderGone: async () => true, pendingSaves: () => 0,
+            runtimeState: async () => states.shift() ?? 'READY' });
+        expect(r).toMatchObject({ settled: true, finalizing: false });
+        expect(c.now()).toBe(500);
+        // Review, 25 Dec: an unknown or unrecognized state string is unread too, never proven finalizing.
+        for (const unread of [async () => null, async () => '', async () => { throw new Error('gone'); }, async () => 'stopping', async () => 'SOMETHING_NEW', async () => 'STOPPING ']) {
+            const u = await awaitShortStopSettled({ ...clock(), readProbe: async () => state(), recorderGone: async () => true, pendingSaves: () => 0, runtimeState: unread });
+            expect(u).toMatchObject({ settled: false, finalizing: false, runtimeState: null });
+        }
+    });
+    it('keeps the last state read that is one of the app\'s ten words, so a HOLD says which (an unknown string never replaces it)', async () => {
+        const states = ['STOPPING', 'SOMETHING_NEW', null];
+        const r = await awaitShortStopSettled({ ...clock(), readProbe: async () => state(), recorderGone: async () => true, pendingSaves: () => 0,
+            runtimeState: async () => (states.length ? states.shift()! : 'SOMETHING_NEW') });
+        expect(r).toMatchObject({ settled: false, finalizing: false, runtimeState: 'STOPPING' });
+        const finishing = await awaitShortStopSettled({ ...clock(), readProbe: async () => state(), recorderGone: async () => true, pendingSaves: () => 0, runtimeState: async () => 'STOPPING' });
+        expect(finishing).toMatchObject({ settled: false, finalizing: true, runtimeState: 'STOPPING' });
+    });
+});
+
+describe('J1.c delayed finalization (review, 25 Dec): HOLD still-finalizing, never a settled discard; hard failures still FAIL', () => {
+    const finalizing = (o: Partial<ShortStopObservation> = {}) => good({ settled: false, finalizing: true, notSavedShown: false,
+        rowsAfter: [...SAVED, { id: 'probe', status: 'active' }], acceptedFailedMarks: 0, ...o });
+    it('a take still finalizing when the bound ended HOLDs with its own code, not page-not-settled and not a FAIL', () => {
+        const row = judge(finalizing());
+        expect(row.verdict).toBe('HOLD');
+        expect(row.evidence?.codes).toBe('still-finalizing');
+        expect(judge(good({ settled: false })).evidence?.codes).toBe('page-not-settled');
+    });
+    it('the row records the last runtime state word, and never any other string', () => {
+        expect(judge(finalizing({ runtimeState: 'STOPPING' })).evidence).toMatchObject({ finalizing: true, runtimeState: 'STOPPING' });
+        expect(judge(finalizing({ runtimeState: 'session-abc' as never })).evidence?.runtimeState).toBeNull();
+        expect(judge(good()).evidence?.runtimeState).toBeNull();
+    });
+    it('precedence (review, 25 Dec): a settled, exercised short Stop with one unread field still FAILs a confirmed hard failure', () => {
+        for (const [o, code] of [[{ liveTracksAfterStop: 1 }, 'mic-live-after-stop'], [{ coachingRequests: 1 }, 'coaching-request-sent'],
+            [{ rowsAfter: [...SAVED, { id: 'probe', status: 'completed' }] }, 'take-saved']] as const) {
+            for (const unread of [{ sessionSavedSent: null }, { acceptedFailedMarks: null }, { notSavedShown: null }, { persistedIdBefore: null }] as const) {
+                const row = judge(good({ ...(o as Partial<ShortStopObservation>), ...(unread as Partial<ShortStopObservation>) }));
+                expect(row.verdict).toBe('FAIL');
+                expect(String(row.evidence?.codes).split(',')).toContain(code);
+            }
+        }
+        // Without a confirmed hard failure, the unread field still HOLDs not-observed.
+        expect(judge(good({ sessionSavedSent: null })).evidence?.codes).toBe('not-observed');
+        // A short Stop that was not exercised is not judged for hard failures: it holds.
+        expect(judge(good({ stopPressedWhileRecording: false, liveTracksAfterStop: 1, settled: false })).verdict).toBe('HOLD');
+        expect(judge(good({ stopPressedWhileRecording: null, liveTracksAfterStop: 1 })).verdict).toBe('HOLD');
+    });
+    it('a truly terminal page without the discard message still FAILs not-saved-not-shown', () => {
+        const row = judge(good({ settled: true, finalizing: false, notSavedShown: false, unsettledDiscardShown: false }));
+        expect(row.verdict).toBe('FAIL');
+        expect(String(row.evidence?.codes).split(',')).toContain('not-saved-not-shown');
+    });
+    it('a completed save, a live track, a coaching request or a bound id while finalizing is still a failure', () => {
+        for (const [o, code] of [
+            [{ rowsAfter: [...SAVED, { id: 'probe', status: 'completed' }] }, 'take-saved'],
+            [{ liveTracksAfterStop: 1 }, 'mic-live-after-stop'],
+            [{ coachingRequests: 1 }, 'coaching-request-sent'],
+            [{ acceptedCompletingSaves: 1 }, 'complete-request-accepted'],
+            [{ savedConfirmationShown: true }, 'saved-confirmation-shown'],
+            [{ sessionSavedSent: 1 }, 'session-saved-sent'],
+            [{ persistedIdAfter: { id: 'probe' } }, 'persisted-id-bound'],
+            [{ rowsAfter: [{ id: 's1', status: 'active' }, ...SAVED.slice(1), { id: 'probe', status: 'active' }] }, 'earlier-saved-take-changed'],
+        ] as const) {
+            const row = judge(finalizing(o as Partial<ShortStopObservation>));
+            expect(row.verdict).toBe('FAIL');
+            expect(String(row.evidence?.codes).split(',')).toContain(code);
+            // The same failure on a page that never settled at all.
+            expect(judge(good({ settled: false, ...(o as Partial<ShortStopObservation>) })).verdict).toBe('FAIL');
+        }
     });
 });
 

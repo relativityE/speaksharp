@@ -41,14 +41,12 @@ async function consume(replacement?: Buffer) {
     const journey = await import('../live/helpers/rwtJourney');
     const stream = await import('../live/helpers/fixtureAudioStream');
     const loaded = journey.loadRwtFixture('focus_points_partial_repeat_tts');
-    let handler: ((route: { fulfill: (o: { body: Buffer }) => void }) => unknown) | undefined;
+    // Nightly 51690450753: the swap serves its bytes as base64 in the page evaluate, never through a route (no route method here).
     let served: Buffer | undefined;
     const page = {
-      route: async (_glob: string, h: typeof handler) => { handler = h; },
-      evaluate: async () => 1,
+      evaluate: async (_fn: unknown, fixtureBase64: string) => { served = Buffer.from(fixtureBase64, 'base64'); return 1; },
     };
     await stream.swapFixtureAudio(page as never, loaded.path);
-    await handler?.({ fulfill: ({ body }) => { served = body; } });
     return {
       reads,
       key: loaded.key,

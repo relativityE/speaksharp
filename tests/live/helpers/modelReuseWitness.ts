@@ -33,7 +33,15 @@ export type ModelTransfer = { family: ModelFamily; phase: 'first' | 'reuse'; wei
   /** Started before the switch and not over by then: the bytes it brought afterwards, and whether that file had already arrived once. */
   acrossSwitch?: { bytes: number; again: boolean };
   /** Who asked: the page's own document (e.g. a fetch from the window) or one of its workers. Classification never depends on it. */
-  from?: 'page' | 'worker' };
+  from?: 'page' | 'worker';
+  /**
+   * Review, 25 Dec: the browser sent more than one request under this id (a redirect hop, or another target), so no status the
+   * record holds for it is known to be its own (status null). Proven weights (WEIGHTS_MIN_BYTES or more) still arrived;
+   * fewer bytes are genuinely unread, never reuse.
+   */
+  statusAmbiguous?: true;
+  /** An earlier request for this file is ambiguous and below the weights bound, so whether the file had arrived is not known. */
+  againUnknown?: true };
 export type ProductSwitch = { product: 'open-mic' | 'focus-points'; ready: boolean };
 export type WitnessFault = 'not-started' | 'worker-not-watched' | 'unwatched-target' | 'record-lost' | 'another-page-open' | 'service-worker-opened' | 'record-not-live'
   /** The watch was asked to disable the HTTP cache and the browser did not confirm it. */
@@ -42,19 +50,39 @@ export type WitnessFault = 'not-started' | 'worker-not-watched' | 'unwatched-tar
   | 'worker-requests-not-covered'
   /** Sam, Dec 24 (0034, 5b): the CDP record holds model requests, yet Playwright's own listener saw none (that listener is broken). */
   | 'playwright-saw-no-model-request';
+/** Nightly 51690450753: in normal mode the probe did not show the HTTP cache on (see HttpCacheMode), so nothing here is normal-cache proof. */
+export type CacheHold = 'http-cache-not-proven' | 'runtime-again-cache-mode-unread';
 /**
  * Whether the browser's HTTP cache was off while it watched (Sam, Dec 24 ruling 1: ORT runtime bytes are diagnostic only when the
  * observer explicitly disables the HTTP cache). Sam, Dec 24 (F9 cache): a Network.setCacheDisabled ACK from the page target covers
  * the page alone, never its workers, so:
- *   - `launch`: the browser's own command line disables it browser-wide (--disable-cache / --disk-cache-size=0, read with
- *     Browser.getBrowserCommandLine); read first, whatever the watch itself set;
+ *   - the browser's command line is diagnostic only (launchCacheFlags): measured in Chromium (review, 25 Dec), neither
+ *     --disable-cache nor --disk-cache-size=0 stopped a kept copy from answering, so neither flag proves the cache off;
  *   - `witness`: this watch sent Network.setCacheDisabled to the page AND to every worker it watched (nested ones through their
  *     parent), and each of them confirmed it with its own reply;
  *   - `page-only`: the page confirmed it, but at least one watched worker did not (refused, no reply yet, or not reachable), so a
  *     worker's cache mode is not known (`disabled` null; only the page's own requests are covered);
- *   - `none`: the command line was read, nothing turned the cache off; `unread`: neither set nor readable (null: not known).
+ *   - `none`: asked to turn it off and refused (cache-mode-not-set holds); `unread`: the watch never started (null: not known);
+ *   - `probe-contradicts-off` (`disabled: null`): every ACK came, yet the cacheable repeat was answered by the kept copy: HOLD;
+ *   - explicit-off needs the ACKs of the app's own workers (fixed before the probe; the probe's worker never counts), nothing
+ *     asked before its ACK, and both repeats whole again; an unread or ambiguous repeat is `unproven` (HOLD).
  */
-export type HttpCacheMode = { disabled: boolean | null; by: 'witness' | 'launch' | 'page-only' | 'none' | 'unread' };
+export type HttpCacheMode = { disabled: boolean | null; by: 'witness' | 'page-only' | 'none' | 'unread' | 'probe' | 'probe-refetched' | 'unproven' | 'probe-contradicts-off' };
+/**
+ * Nightly 51690450753 (J3.a): a Playwright route turns the browser's HTTP cache off for the routed page and its workers, and
+ * neither the launch line nor this watch's own setting shows it. So in normal mode the cache is never assumed: the live probe
+ * also asks the page and a worker for one small file of the app's own origin twice (the default cache mode), and the cache is
+ * on only when both repeats were answered by the kept copy: a true 304 as the browser reports it in responseReceivedExtraInfo
+ * (measured in Chromium: responseReceived says 200 for it, and loadingFinished counts only its headers). A status the browser did
+ * not report there, or reported for two requests at once, proves nothing:
+ *   - `probe` (`disabled: false`): both repeats came from the kept copy; a runtime file downloaded again is a real repeat;
+ *   - `probe-refetched` (`disabled: null`): a repeat came back whole; the cache is not shown on, and a whole refetch alone never
+ *     shows a deliberate cache-off either;
+ *   - `unproven` (`disabled: null`): the repeats were not both on record with their true statuses.
+ * Only the watch's own witnessed cache-off (`witness`) makes a runtime repeat evidence; a cache not proven on holds.
+ */
+export type CacheRepeat = 'served' | 'refetched' | 'unread';
+/** Launch-line switches read as diagnostic metadata only (launchCacheFlags): never proof of a cache on or off. */
 const CACHE_OFF_SWITCHES = /^--(?:disable-cache|disk-cache-size=0)$/;
 export type ModelCount = { requests: number; networkBytes: number; answeredFromCache: number };
 export type ModelReuseResult = {
@@ -74,7 +102,7 @@ const WEIGHTS = /\.(?:onnx|ort)(?:_data)?$/i;
 const MODEL_WEIGHTS_ANYWHERE = /\.(?:onnx|ort|onnx_data|ort_data|safetensors)$/i;
 /** Both models' weights are tens of megabytes; an error page or a set of headers is not a model arriving. */
 const WEIGHTS_MIN_BYTES = 1_000_000;
-const EVENTS = ['Network.requestWillBeSent', 'Network.responseReceived', 'Network.responseReceivedExtraInfo', 'Network.dataReceived', 'Network.loadingFinished', 'Network.loadingFailed',
+const EVENTS = ['Network.requestWillBeSent', 'Network.requestServedFromCache', 'Network.responseReceived', 'Network.responseReceivedExtraInfo', 'Network.dataReceived', 'Network.loadingFinished', 'Network.loadingFailed',
   'Target.attachedToTarget', 'Target.detachedFromTarget', 'Target.receivedMessageFromTarget'] as const;
 const SETTLE_MS = 5_000;
 /** How long one read of the browser itself (its command line) may take before it counts as not read. */
@@ -110,27 +138,45 @@ export function modelFamilyOf(href: string, { origin, speechRoot, meaningRoot }:
 
 /** A 304 says "use the copy you have": headers crossed the network, the model did not. */
 const downloaded = (t: Pick<ModelTransfer, 'bytes' | 'status'>) => t.bytes > 0 && t.status !== 304;
+/** Review, 25 Dec: an ambiguous status proves a download only by the weights bound; below it, bytes crossed but what they were is unread. */
+export const provenDownload = (t: Pick<ModelTransfer, 'bytes' | 'status' | 'statusAmbiguous'>) => t.statusAmbiguous ? t.bytes >= WEIGHTS_MIN_BYTES : downloaded(t);
+export const statusUnread = (t: Pick<ModelTransfer, 'bytes' | 'statusAmbiguous'>) => t.statusAmbiguous === true && t.bytes > 0 && t.bytes < WEIGHTS_MIN_BYTES;
 
-export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: readonly ProductSwitch[], faults: readonly WitnessFault[] = []): ModelReuseResult {
+/**
+ * `cache`: the HTTP cache the watch recorded (httpCache()). Absent: judged as before (a pure caller). Given: a runtime repeat FAILs
+ * only on a cache shown on (`disabled: false`); on an explicitly witnessed cache-off (`disabled: true`) it is evidence; otherwise
+ * it HOLDs. A normal-mode cache the probe did not show on holds `http-cache-not-proven` whatever else happened, so an unseen
+ * cache-off can never pass as normal. Speech and meaning repeats FAIL in every cache mode: both are kept outside the HTTP cache.
+ */
+export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: readonly ProductSwitch[], faults: readonly WitnessFault[] = [], cache?: HttpCacheMode | null): ModelReuseResult {
   const count = (family: ModelFamily, phase: ModelTransfer['phase']): ModelCount => {
     const rows = transfers.filter((t) => t.family === family && t.phase === phase);
     const late = transfers.reduce((sum, t) => sum + (t.family === family ? t.acrossSwitch?.bytes ?? 0 : 0), 0);
-    return { requests: rows.length, networkBytes: rows.reduce((sum, t) => sum + t.bytes, 0) + (phase === 'reuse' ? late : -late), answeredFromCache: rows.filter((t) => t.finished && !downloaded(t)).length };
+    return { requests: rows.length, networkBytes: rows.reduce((sum, t) => sum + t.bytes, 0) + (phase === 'reuse' ? late : -late), answeredFromCache: rows.filter((t) => t.finished && !downloaded(t) && !t.statusAmbiguous).length };
   };
   const fail: string[] = [];
   const hold: string[] = [];
   for (const family of FAMILIES) {
     const again = transfers.filter((t) => t.family === family && t.phase === 'reuse');
     const across = transfers.filter((t) => t.family === family && t.acrossSwitch);
-    if (again.some(downloaded) || across.some((t) => t.acrossSwitch!.again && t.acrossSwitch!.bytes > 0 && downloaded(t))) fail.push(`${family}-model-downloaded-again`);
+    if (again.some(provenDownload) || across.some((t) => t.acrossSwitch!.again && t.acrossSwitch!.bytes > 0 && provenDownload(t))) fail.push(`${family}-model-downloaded-again`);
+    else if (again.some(statusUnread) || across.some(statusUnread)) hold.push(`${family}-status-ambiguous`);
     else if (again.some((t) => !t.finished)) hold.push(`${family}-transfer-not-finished`);
     if (across.length) hold.push(`${family}-still-loading-at-switch`);
-    if (!transfers.some((t) => t.family === family && t.phase === 'first' && t.weights && t.finished && t.status === 200 && t.bytes >= WEIGHTS_MIN_BYTES)) hold.push(`${family}-first-load-not-witnessed`);
+    // Proven weights arrived whether or not the status is the row's own (an ambiguous id never hides an arrival).
+    if (!transfers.some((t) => t.family === family && t.phase === 'first' && t.weights && t.finished && (t.status === 200 || t.statusAmbiguous) && t.bytes >= WEIGHTS_MIN_BYTES)) hold.push(`${family}-first-load-not-witnessed`);
   }
   const runtimeAgain = transfers.filter((t) => t.family === 'runtime' && t.phase === 'reuse' && t.again);
   const runtimeAcross = transfers.filter((t) => t.family === 'runtime' && t.acrossSwitch);
-  if (runtimeAgain.some(downloaded) || runtimeAcross.some((t) => t.acrossSwitch!.again && t.acrossSwitch!.bytes > 0 && downloaded(t))) fail.push('runtime-downloaded-again');
-  else if (runtimeAgain.some((t) => !t.finished)) hold.push('runtime-transfer-not-finished');
+  const runtimeRepeated = runtimeAgain.some(provenDownload) || runtimeAcross.some((t) => t.acrossSwitch!.again && t.acrossSwitch!.bytes > 0 && provenDownload(t));
+  // A runtime repeat whose own status, or whose earlier arrival, is unread: neither reuse nor a proven second download.
+  const runtimeUnread = !runtimeRepeated && transfers.some((t) => t.family === 'runtime' && t.phase === 'reuse'
+    && ((t.again && statusUnread(t)) || (t.againUnknown === true && (statusUnread(t) || provenDownload(t)))));
+  if (runtimeRepeated && (cache === undefined || cache?.disabled === false)) fail.push('runtime-downloaded-again');
+  else if (runtimeRepeated && cache?.disabled !== true) hold.push('runtime-again-cache-mode-unread');
+  else if (runtimeUnread) hold.push('runtime-status-ambiguous');
+  else if (!runtimeRepeated && runtimeAgain.some((t) => !t.finished)) hold.push('runtime-transfer-not-finished');
+  if (cache !== undefined && (cache === null || ['probe-refetched', 'unproven', 'unread', 'probe-contradicts-off'].includes(cache.by))) hold.push('http-cache-not-proven');
   if (runtimeAcross.length) hold.push('runtime-still-loading-at-switch');
   if (transfers.some((t) => t.family === 'other' && t.phase === 'reuse')) fail.push('unknown-model-requested');
   if (transfers.some((t) => t.family === 'other' && t.acrossSwitch)) hold.push('unknown-model-still-loading-at-switch');
@@ -156,7 +202,11 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   /** Bound on the read of the browser's command line (CDP_READ_MS); a test seam. */
   cdpReadMs?: number;
 } = {}) {
-  type Row = Omit<ModelTransfer, 'family'> & { family: ModelFamily | null; by: number; url: string; statusReceived?: boolean; ended?: boolean; again: boolean; atSwitch?: number };
+  type Row = Omit<ModelTransfer, 'family'> & { family: ModelFamily | null; by: number; url: string; statusReceived?: boolean; ended?: boolean; again: boolean; atSwitch?: number;
+    /** Answered by the browser's own cache (Network.requestServedFromCache, or a response from the disk or memory cache). */
+    fromCache?: boolean;
+    /** The browser's request id (review, 25 Dec): a row whose id was sent more than once (a redirect hop, or another session) is ambiguous. */
+    rid: string };
   const rows: Row[] = [];
   const live = new Map<string, Row>();
   const switches: ProductSwitch[] = [];
@@ -173,6 +223,8 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
    * before it has answered: `beforeAnswer` holds each model request made while its worker's cache was not yet confirmed off.
    */
   const workerCache = new Map<number, WorkerCache>();
+  /** How many times the browser sent a request under each id, across every session and redirect hop (recorded or not). */
+  const sentIds = new Map<string, number>();
   let beforeAnswer = 0;
   /** Every model request Playwright saw, by address: it turns a worker's network events on before it lets the worker run. */
   const playwrightSaw: Array<{ url: string; phase: Row['phase'] }> = [];
@@ -184,36 +236,58 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   /** Workers attached to, in either cache mode; `appWorkers` is that count when the live probe started (the probe's own worker is not the app's). */
   let workersSeen = 0;
   let appWorkers: number | null = null;
+  /**
+   * Review, 25 Dec (ruling A): the workers that attached while the live probe ran. The probe's own worker is one of them, so an
+   * ACK from any of them never stands in for the app's; each still counts as doubt while it has not confirmed.
+   */
+  const probeWindowWorkers = new Set<number>();
+  let probing = false;
+  /**
+   * Explicit-off: at least one worker attached outside the probe window (an app worker) confirmed its own cache off, no watched
+   * worker is in doubt, and nothing was asked before its worker's ACK.
+   */
+  const appWorkersOff = () => [...workerCache].some(([id, state]) => state === 'acked' && !probeWindowWorkers.has(id))
+    && cacheIn('asked', 'refused') === 0 && beforeAnswer === 0;
 
   const onMessage = (by: number, { method, params = {} }: Message) => {
     if (method === 'Target.attachedToTarget' && (params.targetInfo as { type?: unknown } | undefined)?.type === 'worker') workersSeen += 1;
     const key = `${by} ${String(params.requestId)}`;
     if (method === 'Network.responseReceivedExtraInfo') {
       // The status really received: a 304 is reported as 200 elsewhere. The page's session announces it for its workers too, so
-      // it is matched on the request id alone, and only when exactly one request holds that id.
-      const holders = [...live].filter(([held]) => held.endsWith(` ${String(params.requestId)}`));
+      // it is matched on the request id alone, and only when exactly one request holds that id. Review, 25 Dec: "one" counts
+      // every request the browser sent under that id, recorded or not, in any session and across redirect hops, so an unrelated
+      // request's status, or another hop's, never lands on a recorded row.
+      const rid = String(params.requestId);
+      if ((sentIds.get(rid) ?? 0) !== 1) return;
+      const holders = [...live].filter(([held]) => held.endsWith(` ${rid}`));
       if (holders.length === 1) { holders[0][1].status = Number(params.statusCode); holders[0][1].statusReceived = true; }
       return;
     }
     if (method === 'Network.requestWillBeSent') {
+      sentIds.set(String(params.requestId), (sentIds.get(String(params.requestId)) ?? 0) + 1);
       // A redirect keeps its id: the hop before it is over, and its answer carried no model.
       const before = live.get(key);
       if (before) { before.finished = true; before.ended = true; before.status = (params.redirectResponse as { status?: number } | undefined)?.status ?? before.status; live.delete(key); }
       const url = (params.request as { url: string }).url;
       const family = modelFamilyOf(url, site);
-      if (!family && !(probe && url.includes(probe))) return;
+      const isProbe = !!probe && url.includes(probe);
+      if (!family && !isProbe) return;
       const row: Row = { family, by, url, phase, weights: family !== null && WEIGHTS.test(new URL(url).pathname), status: null, bytes: 0, finished: false,
-        again: rows.some((r) => r.url === url && r.finished && downloaded(r)) };
-      if (family && options.httpCache === 'disabled' && askedBeforeCacheOff(by, workerCache)) beforeAnswer += 1;
+        again: rows.some((r) => r.url === url && r.finished && downloaded(r)), rid: String(params.requestId) };
+      // Review, 25 Dec: a worker's model request, or its cacheable repeat, made before that worker confirmed its own cache off:
+      // off is not shown for it (the probe's no-store liveness asks say nothing of the cache, so they are not counted).
+      if ((family || (isProbe && url.includes(`${probe}-cache-`))) && options.httpCache === 'disabled' && askedBeforeCacheOff(by, workerCache)) beforeAnswer += 1;
       rows.push(row);
       live.set(key, row);
       return;
     }
     const row = live.get(key);
     if (!row) return;
+    if (method === 'Network.requestServedFromCache') { row.fromCache = true; return; }
     if (method === 'Network.responseReceived') {
-      const answer = params.response as { status?: number; fromServiceWorker?: boolean };
+      const answer = params.response as { status?: number; fromServiceWorker?: boolean; fromDiskCache?: boolean; fromMemoryCache?: boolean };
       if (!row.statusReceived) row.status = answer.status ?? null;
+      if (answer.fromDiskCache === true || answer.fromMemoryCache === true) row.fromCache = true;
       if (answer.fromServiceWorker) faults.add('service-worker-opened');
     } else if (method === 'Network.dataReceived') row.bytes += Math.max(0, Number(params.encodedDataLength) || 0);
     else if (method === 'Network.loadingFinished') { row.bytes = Math.max(row.bytes, Number(params.encodedDataLength) || 0); row.finished = true; row.ended = true; }
@@ -240,7 +314,10 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
         faults.add(fault === 'worker_not_watched' ? 'worker-not-watched' : 'unwatched-target');
         // The take matters more than this proof: letting go releases a worker still waiting to be watched.
         if (fault === 'worker_not_watched') void cdp.detach().catch(() => undefined);
-      }, { toleratesEnded: true, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => { workerCache.set(by, state); } : undefined });
+      }, { toleratesEnded: true, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => {
+        if (state === 'asked' && probing) probeWindowWorkers.add(by);
+        workerCache.set(by, state);
+      } : undefined });
       for (const method of EVENTS) raw.on(method, (params) => { watch({ method, params }); });
       await send('Network.enable');
       if (options.httpCache === 'disabled') {
@@ -251,27 +328,71 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     } catch { faults.add('not-started'); }
   }
 
+  /**
+   * Nightly 51690450753: the cacheable repeat of one requester, from its finished rows of the probe's cache file in order. The
+   * first answer whole (200 with bytes, not from the cache) then a later one from the kept copy (a 304, or served from the cache):
+   * `served`. The first whole, then the next whole again (200, bytes, not from the cache): `refetched`. Anything else: `unread`.
+   */
+  const cacheRepeatOf = (from: 'page' | 'worker'): CacheRepeat => {
+    if (!probe) return 'unread';
+    const asked = rows.filter((r) => r.url.endsWith(`${probe}-cache-${from}`) && (from === 'page') === (r.by === 1) && r.ended);
+    // Review, 25 Dec: only the true status the browser reported (responseReceivedExtraInfo, one holder) counts either way.
+    const single = (r: Row) => sentIds.get(r.rid) === 1;
+    const whole = (r: Row) => single(r) && r.finished && r.statusReceived === true && r.status === 200 && r.bytes > 0 && r.fromCache !== true;
+    const kept = (r: Row) => single(r) && r.finished && r.statusReceived === true && r.status === 304;
+    const first = asked.findIndex(whole);
+    if (first < 0) return 'unread';
+    const next = asked[first + 1];
+    if (!next) return 'unread';
+    return kept(next) ? 'served' : whole(next) ? 'refetched' : 'unread';
+  };
+
   /** A request of our own from the page and from a worker, read back from the record with its bytes. */
   const proveLive = async () => {
     appWorkers ??= workersSeen;
+    probing = true;
     probe = `reuse-${Date.now().toString(36)}`;
     await page.evaluate(async (mark) => {
       const url = `${location.origin}/favicon.ico?v=${mark}`;
       await fetch(`${url}-page`, { cache: 'no-store' }).catch(() => undefined);
+      // Nightly 51690450753: the cacheable repeat, asked in the browser's default cache mode. With the cache on, the second answer
+      // is the kept copy (a 304 or the cache itself); with it off, the file comes back whole again.
+      const twice = async (u: string) => { for (let i = 0; i < 2; i += 1) await fetch(u).then((r) => r.arrayBuffer()).catch(() => 0); };
+      await twice(`${url}-cache-page`);
       // Asked again until one is on record: Playwright lets a worker run at once, so its first request can come before the watch.
-      const source = `const ask = () => fetch(${JSON.stringify(`${url}-worker`)}, { cache: 'no-store' }).then((r) => r.arrayBuffer()).catch(() => 0); (async () => { for (let i = 0; i < 4; i += 1) { await ask(); await new Promise((r) => setTimeout(r, 150)); } postMessage(1); })();`;
+      // The worker's cacheable repeat comes after its own probe is on record, three times, so at least two are watched in order.
+      const source = `const ask = () => fetch(${JSON.stringify(`${url}-worker`)}, { cache: 'no-store' }).then((r) => r.arrayBuffer()).catch(() => 0); const keep = () => fetch(${JSON.stringify(`${url}-cache-worker`)}).then((r) => r.arrayBuffer()).catch(() => 0); (async () => { for (let i = 0; i < 4; i += 1) { await ask(); await new Promise((r) => setTimeout(r, 150)); } for (let i = 0; i < 3; i += 1) await keep(); postMessage(1); })();`;
       const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
       await new Promise<void>((done) => { worker.onmessage = () => done(); worker.onerror = () => done(); setTimeout(done, 5_000); });
       // Left running until the page goes: ending it at once could drop the last events of its own request.
     }, probe).catch(() => undefined);
     const seen = () => (['page', 'worker'] as const).every((from) => rows.some((r) => r.url.endsWith(`${probe}-${from}`) && r.finished && r.bytes > 0 && (from === 'page') === (r.by === 1)));
+    // In both modes: normal needs the kept-copy proof, explicit-off needs it absent (a kept copy contradicts the ACKs).
+    const repeatsSeen = () => (['page', 'worker'] as const).every((from) => cacheRepeatOf(from) !== 'unread');
     const settled = () => seen() && rows.every((r) => r.ended);
-    for (const end = Date.now() + SETTLE_MS; !settled() && Date.now() < end;) await new Promise((r) => { setTimeout(r, 50); });
+    for (const end = Date.now() + SETTLE_MS; !(settled() && repeatsSeen()) && Date.now() < end;) await new Promise((r) => { setTimeout(r, 50); });
+    probing = false;
     if (!seen()) faults.add('record-not-live');
   };
 
-  const transfersNow = () => rows.flatMap(({ family, phase: started, weights, status, bytes, finished, again, atSwitch, by }): ModelTransfer[] => family === null ? []
-    : [{ family, phase: started, weights, status, bytes, finished, again, from: by === 1 ? 'page' : 'worker', ...(atSwitch === undefined ? {} : { acrossSwitch: { bytes: bytes - atSwitch, again } }) }]);
+  /**
+   * Review, 25 Dec: judged as the ids stand now. A status assigned while an id was unique is dropped once the browser sends that
+   * id again, and whether a file had already arrived is read again from the earlier rows, so ambiguity can neither hide a proven
+   * download nor qualify a repeat as reuse.
+   */
+  const ambiguousRow = (r: Row) => sentIds.get(r.rid) !== 1;
+  const arrived = (r: Row) => r.finished && (ambiguousRow(r) ? r.bytes >= WEIGHTS_MIN_BYTES : downloaded(r));
+  const transfersNow = () => rows.flatMap((row, i): ModelTransfer[] => {
+    const { family, phase: started, weights, bytes, finished, atSwitch, by } = row;
+    if (family === null) return [];
+    const earlier = rows.slice(0, i).filter((r) => r.url === row.url);
+    const again = earlier.some(arrived);
+    const ambiguous = ambiguousRow(row);
+    const againUnknown = !again && earlier.some((r) => r.finished && ambiguousRow(r) && r.bytes > 0 && r.bytes < WEIGHTS_MIN_BYTES);
+    return [{ family, phase: started, weights, status: ambiguous ? null : row.status, bytes, finished, again, from: by === 1 ? 'page' : 'worker',
+      ...(ambiguous ? { statusAmbiguous: true as const } : {}), ...(againUnknown ? { againUnknown: true as const } : {}),
+      ...(atSwitch === undefined ? {} : { acrossSwitch: { bytes: bytes - atSwitch, again } }) }];
+  });
   let proven = false;
   /** The record so far, after the live probe has been read back once (its fault, if any, is in `faults`). */
   const observed = async () => {
@@ -297,15 +418,38 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
     snapshot: transfersNow,
     /** Whether the HTTP cache was off while it watched, and who turned it off (read once, on demand; never throws). */
     async httpCache(): Promise<HttpCacheMode> {
-      // Browser-wide proof first: the launch line covers the page and every worker alike.
-      // Bounded: a browser that never answers is a line not read.
+      // Review, 25 Dec: the launch line is never read as proof here (see launchCacheFlags); only this watch's own evidence counts.
+      if (faults.has('not-started')) return { disabled: null, by: 'unread' };
+      if (options.httpCache === 'disabled') {
+        // Asked to turn it off and refused: nothing claims it off (cache-mode-not-set holds).
+        if (!cacheSetByWitness) return { disabled: false, by: 'none' };
+        // The page's ACK covers the page alone: an app worker must have confirmed its own, none may be in doubt (ruling A).
+        if (!appWorkersOff()) return { disabled: null, by: 'page-only' };
+      }
+      if (!proven) { proven = true; await proveLive(); }
+      const repeats = [cacheRepeatOf('page'), cacheRepeatOf('worker')];
+      if (options.httpCache === 'disabled') {
+        // Read again after the probe: an app worker's or the probe worker's repeat asked before its own ACK leaves off unshown.
+        if (!appWorkersOff()) return { disabled: null, by: 'page-only' };
+        // A model request not on record, or none from any worker, leaves the workers' cache mode not shown either.
+        if (faults.has('model-request-not-recorded') || faults.has('worker-requests-not-covered')) return { disabled: null, by: 'page-only' };
+        // Ruling B: off is shown only when both repeats came back whole. A kept copy contradicts the ACKs; anything else
+        // (unread, ambiguous, a redirect) is not proof of off either.
+        if (repeats.every((r) => r === 'refetched')) return { disabled: true, by: 'witness' };
+        return repeats.includes('served') ? { disabled: null, by: 'probe-contradicts-off' } : { disabled: null, by: 'unproven' };
+      }
+      // Normal mode (nightly 51690450753): on only when the cacheable repeat showed it on, for the page and a worker alike.
+      if (repeats.every((r) => r === 'served')) return { disabled: false, by: 'probe' };
+      return repeats.includes('refetched') ? { disabled: null, by: 'probe-refetched' } : { disabled: null, by: 'unproven' };
+    },
+    /**
+     * Diagnostic metadata only (review, 25 Dec): whether the browser's command line carries --disable-cache or
+     * --disk-cache-size=0 (null: not read within the bound). Never an input to httpCache() or a verdict.
+     */
+    async launchCacheFlags(): Promise<boolean | null> {
       const line = send ? await answerWithin(send('Browser.getBrowserCommandLine'), options.cdpReadMs ?? CDP_READ_MS) as { arguments?: unknown } | null : null;
       const args = Array.isArray(line?.arguments) ? (line!.arguments as unknown[]).filter((a): a is string => typeof a === 'string') : null;
-      if (args?.some((a) => CACHE_OFF_SWITCHES.test(a))) return { disabled: true, by: 'launch' };
-      // The page's ACK covers the page alone: at least one worker must have confirmed its own, and none may be in doubt.
-      if (cacheSetByWitness) return cacheIn('acked') > 0 && cacheIn('asked', 'refused') + beforeAnswer === 0 ? { disabled: true, by: 'witness' } : { disabled: null, by: 'page-only' };
-      if (!args) return { disabled: null, by: 'unread' };
-      return { disabled: false, by: 'none' };
+      return args ? args.some((a) => CACHE_OFF_SWITCHES.test(a)) : null;
     },
     /** Per watched worker, whether it confirmed Network.setCacheDisabled (evidence only; `httpCache` is the verdict's input). */
     workerCacheCounts: () => ({ watched: workerCache.size, acked: cacheIn('acked'), refused: cacheIn('refused'), ended: cacheIn('ended'), beforeAnswer }),
@@ -325,9 +469,11 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       for (const row of rows) if (!row.ended) row.atSwitch = row.bytes;
     },
     switched(product: ProductSwitch['product'], ready: boolean) { if (phase === 'reuse') switches.push({ product, ready }); },
+    /** Per requester, what the cacheable repeat showed (evidence; httpCache() is the judge's input). */
+    cacheRepeats: () => ({ page: cacheRepeatOf('page'), worker: cacheRepeatOf('worker') }),
     async result(): Promise<ModelReuseResult> {
       const seen = await observed();
-      return judgeModelReuse(seen.transfers, seen.switches, seen.faults);
+      return judgeModelReuse(seen.transfers, seen.switches, seen.faults, await this.httpCache());
     },
     async stop() { stopping = true; context.off('page', onPage); context.off('serviceworker', onServiceWorker); page.off('request', onRequest); await cdp?.detach().catch(() => undefined); },
   };

@@ -721,8 +721,9 @@ describe('rwtColdSwitch.ts (F9): Open Mic then Focus Points downloads no model a
 
     describe('judging Open Mic → Focus Points', () => {
         it('the rules: runtime follows the recorded HTTP cache (Sam ruling 1); the brief write is allowed (ruling 2); the copy rule decides (#9)', () => {
-            expect([CACHE_OFF, { disabled: true, by: 'launch' }, CACHE_ON, { disabled: null, by: 'unread' }, null, undefined].map((c) => runtimeRedownloadIsEvidenceOnly(c as never)))
-                .toEqual([true, true, false, false, false, false]);
+            // Review, 25 Dec: the launch line is no longer a cache mode the witness reports; a whole refetch alone is never off.
+            expect([CACHE_OFF, { disabled: null, by: 'probe-refetched' }, CACHE_ON, { disabled: null, by: 'unread' }, null, undefined].map((c) => runtimeRedownloadIsEvidenceOnly(c as never)))
+                .toEqual([true, false, false, false, false, false]);
             expect(J1_END_BRIEF_WRITE_ALLOWED).toBe(true);
             expect(FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY).toBe(false);
             expect([COLD_SWITCH_ROW, COLD_SWITCH_ROW_ID]).toEqual(['Open Mic then Focus Points downloads no model again', 'open-mic-then-focus-no-download']);
@@ -749,10 +750,20 @@ describe('rwtColdSwitch.ts (F9): Open Mic then Focus Points downloads no model a
             // Still unfinished in the cache at the switch: the marker holds it, it is never a failure.
             expect(judge([...FIXED.slice(0, 3), late], { marker: MEANING_MISSING })).toMatchObject({ verdict: 'HOLD', codes: ['prefetch_unfinished'] });
         });
+        it('review, 25 Dec: an ambiguous status is never cache proof; proven weights still FAIL; bytes that prove nothing HOLD', () => {
+            const amb = (family: ModelTransfer['family'], bytes: number, extra: Partial<ModelTransfer> = {}) => t(family, { phase: 'reuse', status: null, bytes, statusAmbiguous: true, ...extra });
+            expect(judge([...FIXED, amb('speech', 228)])).toMatchObject({ verdict: 'HOLD', codes: ['speech-status-ambiguous'] });
+            expect(judge([...FIXED, amb('meaning', 228)])).toMatchObject({ verdict: 'HOLD', codes: ['meaning-status-ambiguous'] });
+            expect(judge([...FIXED, amb('speech', 40_000_000)]).codes).toContain('speech-model-downloaded-again');
+            expect(judge([...FIXED, amb('speech', 228, { status: 304 })]).codes).toEqual(['speech-status-ambiguous']);
+            expect(judge([...FIXED, amb('runtime', 228, { weights: false, again: true })], { httpCache: CACHE_ON }).codes).toEqual(['runtime-status-ambiguous']);
+            expect(judge([...FIXED, t('runtime', { phase: 'reuse', weights: false, bytes: 9_000_000, againUnknown: true })], { httpCache: CACHE_ON }).codes).toEqual(['runtime-status-ambiguous']);
+            // Zero bytes crossed: nothing to doubt, whatever the id.
+            expect(judge([...FIXED, amb('speech', 0)])).toMatchObject({ verdict: 'PASS' });
+        });
         it('ruling 1: a repeated runtime download is evidence only when the HTTP cache was recorded off; with it on it FAILs; not known HOLDs', () => {
             const again = [...FIXED, t('runtime', { phase: 'reuse', weights: false, again: true, bytes: 9_000_000 })];
             expect(judge(again)).toMatchObject({ verdict: 'PASS', codes: [], evidence: { runtimeAgainRequests: 1, runtimeAgainBytes: 9_000_000, runtimeRule: 'evidence-only', httpCache: 'witness' } });
-            expect(judge(again, { httpCache: { disabled: true, by: 'launch' } })).toMatchObject({ verdict: 'PASS', evidence: { runtimeRule: 'evidence-only', httpCache: 'launch' } });
             expect(judge(again, { httpCache: CACHE_ON })).toMatchObject({ verdict: 'FAIL', codes: ['runtime-downloaded-again'], evidence: { runtimeRule: 'gating', httpCache: 'none' } });
             for (const unknown of [{ disabled: null, by: 'unread' } as const, null, undefined]) {
                 expect(judge(again, { httpCache: unknown })).toMatchObject({ verdict: 'HOLD', codes: ['runtime-again-cache-mode-unread'], evidence: { runtimeRule: 'cache-mode-unread', httpCache: 'unread' } });

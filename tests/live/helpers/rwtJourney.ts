@@ -1753,12 +1753,15 @@ export async function shortStopEvidence(page: Page, label: string, readRows: () 
             const tracks = await boundedTeardown(page, label);
             return { ...obs, ...stopFacts(probe), ...shownFacts(probe), ...counts(), liveTracksAfterStop: tracks, reason: 'the short-Stop take could not be stopped' };
         }
-        const { probe, settled } = await awaitShortStopSettled({
+        const { probe, settled, finalizing, runtimeState } = await awaitShortStopSettled({
             readProbe: () => readShortStopProbe(page),
             recorderGone: async () => (await page.getByTestId('recorder-bar').count()) === 0,
             pendingSaves: () => tap.pending,
+            runtimeState: () => page.evaluate(() => document.documentElement.getAttribute('data-runtime-state')),
         });
         obs.settled = settled;
+        obs.finalizing = finalizing;
+        obs.runtimeState = runtimeState;
         obs.rowsAfter = await readRows();
         obs.persistedIdAfter = await readPersistedId(page);
         const live = await expect.poll(() => liveMicTracks(page), { timeout: 10_000 }).toBe(0).then(() => 0).catch(async () => liveMicTracks(page).catch(() => null));

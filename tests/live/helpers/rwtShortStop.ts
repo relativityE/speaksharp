@@ -65,6 +65,13 @@ export interface ShortStopObservation {
     persistedIdAfter: PersistedIdRead;
     /** Why the step ended early, in closed words; never a Playwright message (it can carry ids). */
     reason: string | null;
+    /**
+     * Review, 25 Dec: the page was still finalizing the take when the settle bound ended (its runtime not yet in a terminal
+     * state), so a missing discard message is not yet a failure. null when not observed.
+     */
+    finalizing?: boolean | null;
+    /** Review, 25 Dec: the last runtime state read that is one of the app's own ten words (no ids), so a HOLD says which. */
+    runtimeState?: RuntimeStateWord | null;
 }
 
 export function emptyShortStopObservation(): ShortStopObservation {
@@ -72,7 +79,7 @@ export function emptyShortStopObservation(): ShortStopObservation {
         startPressed: null, settled: false, rowsBefore: null, rowsAfter: null, acceptedCompletingSaves: null, acceptedFailedMarks: null, acceptedUnreadableSaves: null,
         pendingSaves: null, stopPressedWhileRecording: null, startToStopMs: null, savedConfirmationShown: null, notSavedShown: null,
         unsettledDiscardShown: null, coachingRequests: null, liveTracksAfterStop: null, sessionSavedSent: null, persistedIdBefore: null,
-        persistedIdAfter: null, reason: null,
+        persistedIdAfter: null, reason: null, finalizing: null, runtimeState: null,
     };
 }
 
@@ -158,27 +165,51 @@ export function shownFacts(probe: ShortStopProbeState | null): Pick<ShortStopObs
 }
 
 /**
- * Wait, bounded, for the page to settle after Stop: the recorder gone, no save request pending, and the page has said what
- * happened (saved, not saved, or not cleared). A page that says nothing by the bound, with the recorder gone and nothing
- * pending, has settled without telling the user: settled, and the oracle judges what it did not say. An unreadable probe is
- * never settled. Returns the last probe read and whether the page settled.
+ * The runtime states (SpeechRuntimeController.ts RuntimeState, the page's `data-runtime-state`) in which a stopped take has been
+ * decided. RECORDING, STOPPING and the start-up states are still finalizing; an unread state is never terminal.
+ */
+export const TERMINAL_RUNTIME_STATES: ReadonlySet<string> = new Set(['READY', 'IDLE', 'TERMINATED', 'FAILED', 'FAILED_VISIBLE', 'DOWNLOAD_REQUIRED']);
+/** The app's other four runtime states: the take is still being started or stopped. Any other string is not a state read. */
+export const FINALIZING_RUNTIME_STATES: ReadonlySet<string> = new Set(['RECORDING', 'STOPPING', 'INITIATING', 'ENGINE_INITIALIZING']);
+export type RuntimeStateWord = 'READY' | 'IDLE' | 'TERMINATED' | 'FAILED' | 'FAILED_VISIBLE' | 'DOWNLOAD_REQUIRED' | 'RECORDING' | 'STOPPING' | 'INITIATING' | 'ENGINE_INITIALIZING';
+/** One of the ten words, else null (an unknown or unrecognized string is unread, never a finalizing state). */
+export const runtimeStateWord = (state: unknown): RuntimeStateWord | null =>
+    typeof state === 'string' && (TERMINAL_RUNTIME_STATES.has(state) || FINALIZING_RUNTIME_STATES.has(state)) ? state as RuntimeStateWord : null;
+
+/**
+ * Wait, bounded, for the page to settle after Stop: the recorder gone, no save request pending, the runtime in a terminal state,
+ * and the page has said what happened (saved, not saved, or not cleared). A terminal page that says nothing by the bound, with
+ * the recorder gone and nothing pending, has settled without telling the user: settled, and the oracle judges what it did not
+ * say. Review, 25 Dec: a page whose runtime is still finalizing at the bound is NOT settled; it reports `finalizing`, an unproven
+ * prerequisite, never a settled discard. The bound is not extended. An unreadable probe, or a runtime state never read, is never
+ * settled, and an unread state is not reported as finalizing.
  */
 export async function awaitShortStopSettled(io: {
     readProbe: () => Promise<ShortStopProbeState | null>;
     recorderGone: () => Promise<boolean>;
     pendingSaves: () => number;
+    /** The page's `data-runtime-state` (null when unread). */
+    runtimeState: () => Promise<string | null>;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
-}, boundMs = SHORT_STOP_SETTLE_MS, pollMs = 250): Promise<{ probe: ShortStopProbeState | null; settled: boolean }> {
+}, boundMs = SHORT_STOP_SETTLE_MS, pollMs = 250): Promise<{ probe: ShortStopProbeState | null; settled: boolean; finalizing: boolean; runtimeState: RuntimeStateWord | null }> {
     const now = io.now ?? Date.now;
     const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     const deadline = now() + boundMs;
+    let last: RuntimeStateWord | null = null;
     for (;;) {
         const probe = await io.readProbe();
         const gone = await io.recorderGone().catch(() => false);
         const quiet = io.pendingSaves() === 0;
+        // Review, 25 Dec: only the app's own ten words are a state read; anything else is unread, never proven finalizing.
+        const state = runtimeStateWord(await io.runtimeState().catch(() => null));
+        if (state) last = state;
+        const terminal = state !== null && TERMINAL_RUNTIME_STATES.has(state);
         const told = !!probe && (probe.saved || probe.settledMessage || probe.unsettledMessage);
-        if ((gone && quiet && told) || now() >= deadline) return { probe, settled: probe !== null && gone && quiet };
+        if ((gone && quiet && terminal && told) || now() >= deadline) {
+            // Finalizing only on a state read now and not terminal: an unread state is not known to be anything (page-not-settled).
+            return { probe, settled: probe !== null && gone && quiet && terminal, finalizing: probe !== null && state !== null && !terminal, runtimeState: last };
+        }
         await sleep(pollMs);
     }
 }
@@ -303,6 +334,7 @@ const oracle = (): Oracle => (createRequire(import.meta.url)('../../../tools/clo
 export function shortStopInput(o: ShortStopObservation): Record<string, unknown> {
     return {
         settled: o.settled,
+        finalizing: o.finalizing ?? null,
         rowsBefore: o.rowsBefore,
         rowsAfter: o.rowsAfter,
         acceptedCompletingSaves: o.acceptedCompletingSaves === null || o.acceptedUnreadableSaves === null ? null : o.acceptedCompletingSaves + o.acceptedUnreadableSaves,
@@ -333,6 +365,8 @@ export function shortStopRow(receipt: RowSink, o: ShortStopObservation, judge: O
         pendingSaves: o.pendingSaves, savedConfirmationShown: o.savedConfirmationShown, notSavedShown: o.notSavedShown,
         unsettledDiscardShown: o.unsettledDiscardShown, coachingRequests: o.coachingRequests, liveTracksAfterStop: o.liveTracksAfterStop,
         sessionSavedSent: o.sessionSavedSent,
+        // Review, 25 Dec: one of the app's ten state words, or null; never another string.
+        finalizing: o.finalizing ?? null, runtimeState: runtimeStateWord(o.runtimeState),
         // Booleans only: the ids themselves never reach the receipt.
         persistedIdBeforeSet: o.persistedIdBefore ? o.persistedIdBefore.id !== null : null,
         persistedIdAfterSet: o.persistedIdAfter ? o.persistedIdAfter.id !== null : null,

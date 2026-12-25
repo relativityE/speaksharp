@@ -38,8 +38,8 @@ import { armMeaningHold, readMeaningHold, type MeaningHold } from './rwtFocusMea
  * as a gate in normal-cache mode; prefer normal cache when feasible."
  * The meaning worker's first start after the switch fetches the ONNX/ORT runtime files the speech worker already fetched (both
  * use TRANSFORMERS_V2_WASM_PATH_PREFIX); a browser with its HTTP cache on serves them from it. So the rule follows the cache
- * the witness recorded (modelReuseWitness.ts httpCache: the browser's command line, or its own Network.setCacheDisabled):
- *   - off (`disabled: true`, browser-wide by the launch line, or confirmed by the page and every watched worker): a repeat is
+ * the witness recorded (modelReuseWitness.ts httpCache: its own Network.setCacheDisabled, or its cacheable repeat):
+ *   - off (`disabled: true`, confirmed by the page and every watched worker, never by the launch line alone): a repeat is
  *     evidence (runtimeAgainRequests, runtimeAgainBytes) and never FAILs this row;
  *   - on (`disabled: false`): a repeat FAILs runtime-downloaded-again;
  *   - not known (null, or no witness): a repeat HOLDs runtime-again-cache-mode-unread (coverage incomplete, never PASS or FAIL).
@@ -351,9 +351,13 @@ export type ColdSwitchResult = {
 };
 
 const WEIGHTS_MIN_BYTES = 1_000_000;
-/** No bytes crossed for the model, or the server confirmed the kept copy (304). */
-const answeredFromCache = (t: ModelTransfer) => t.status === 304 || (t.finished && t.bytes === 0);
-const brought = (t: ModelTransfer) => t.bytes > 0 && t.status !== 304;
+/**
+ * No bytes crossed for the model, or the server confirmed the kept copy (304). Review, 25 Dec: an ambiguous status (the id was
+ * sent more than once) is never that confirmation; it proves a download only by the weights bound, and below it is unread.
+ */
+const answeredFromCache = (t: ModelTransfer) => (t.status === 304 && !t.statusAmbiguous) || (t.finished && t.bytes === 0);
+const statusUnread = (t: ModelTransfer) => t.statusAmbiguous === true && t.bytes > 0 && t.bytes < WEIGHTS_MIN_BYTES;
+const brought = (t: ModelTransfer) => (t.statusAmbiguous ? t.bytes >= WEIGHTS_MIN_BYTES : t.bytes > 0 && t.status !== 304);
 
 export const COLD_SWITCH_DETAIL = Object.freeze({
     PASS: 'after a cold Open Mic start both models were verified in the cache before the first Focus Points visit, and Focus Points was ready with no model downloaded again',
@@ -365,7 +369,7 @@ export const COLD_SWITCH_DETAIL = Object.freeze({
 export function judgeColdSwitch(input: ColdSwitchInput): ColdSwitchResult {
     const { transfers, faults, marker, focus, briefWritten } = input;
     const httpCache: HttpCacheMode = input.httpCache ?? { disabled: null, by: 'unread' };
-    const runtimeAgain = transfers.filter((t) => t.family === 'runtime' && t.phase === 'reuse' && t.again && !answeredFromCache(t));
+    const runtimeAgain = transfers.filter((t) => t.family === 'runtime' && t.phase === 'reuse' && t.again && !answeredFromCache(t) && !statusUnread(t));
     // Each repeat by who asked for it: a page-only ACK covers the page's own requests, never a worker's.
     const runtimeUncovered = runtimeAgain.filter((t) => !runtimeRedownloadIsEvidenceOnly(httpCache, t.from));
     const runtimeRule = (runtimeAgain.length > 0 ? runtimeUncovered.length === 0 : runtimeRedownloadIsEvidenceOnly(httpCache)) ? 'evidence-only' as const
@@ -388,7 +392,7 @@ export function judgeColdSwitch(input: ColdSwitchInput): ColdSwitchResult {
     const speech = family('speech');
     const meaning = family('meaning');
     // A NEW request after the switch for model bytes. In flight before the switch and still running is not new (Sam).
-    const newAfter = (name: CacheFamily) => transfers.some((t) => t.family === name && t.phase === 'reuse' && !answeredFromCache(t));
+    const newAfter = (name: CacheFamily) => transfers.some((t) => t.family === name && t.phase === 'reuse' && !answeredFromCache(t) && !statusUnread(t));
     if (newAfter('meaning')) fail.push(meaning.before.requests === 0 ? 'meaning-not-fetched-with-speech' : 'meaning-model-downloaded-again');
     if (newAfter('speech')) fail.push('speech-model-downloaded-again');
     // Ruling 1: a pinned model file that arrived over the network a second time, before the switch too, is a download again.
@@ -397,6 +401,10 @@ export function judgeColdSwitch(input: ColdSwitchInput): ColdSwitchResult {
     }
     if (runtimeUncovered.length > 0 && runtimeRule === 'gating') fail.push('runtime-downloaded-again');
     if (runtimeUncovered.length > 0 && runtimeRule === 'cache-mode-unread') hold.push('runtime-again-cache-mode-unread');
+    // Review, 25 Dec: a repeat whose status is not its own and whose bytes prove nothing, or whose earlier arrival is unread: HOLD.
+    for (const name of ['speech', 'meaning', 'runtime'] as const) {
+        if (transfers.some((t) => t.family === name && t.phase === 'reuse' && (statusUnread(t) || (name === 'runtime' && t.againUnknown === true && !answeredFromCache(t))))) hold.push(`${name}-status-ambiguous`);
+    }
     // Ruling 1: an unknown model file FAILs whenever it is asked for (before or after the switch, from the cache or not).
     if (transfers.some((t) => t.family === 'other')) fail.push('unknown-model-requested');
     if (transfers.some((t) => t.family === 'off-site')) fail.push('off-site-model-requested');
@@ -413,7 +421,7 @@ export function judgeColdSwitch(input: ColdSwitchInput): ColdSwitchResult {
 
     for (const name of ['speech', 'meaning'] as const) {
         if (name === 'meaning' && !transfers.some((t) => t.family === 'meaning')) { hold.push('meaning-never-requested'); continue; }
-        if (!transfers.some((t) => t.family === name && t.phase === 'first' && t.weights && t.finished && t.status === 200 && t.bytes - (t.acrossSwitch?.bytes ?? 0) >= WEIGHTS_MIN_BYTES)) {
+        if (!transfers.some((t) => t.family === name && t.phase === 'first' && t.weights && t.finished && (t.status === 200 || t.statusAmbiguous) && t.bytes - (t.acrossSwitch?.bytes ?? 0) >= WEIGHTS_MIN_BYTES)) {
             hold.push(`${name}-first-load-not-witnessed`);
         }
     }
