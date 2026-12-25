@@ -18,7 +18,7 @@ export const PRIVACY_PROMPT_COPY = {
   returningIntro: 'Until now, each saved session was stored in your account and sent for AI coaching automatically. Coaching is paused until you choose.',
   returningFooter: 'This applies to new sessions. Anything already saved stays as it is; manage it in Account → Privacy & data.',
   saveLegend: 'Save transcripts to your account?',
-  saveHelp: 'Your measurements (pace, filler words, clarity) are saved either way.',
+  saveHelp: 'Your measurements (pace, pauses and fillers) are saved either way.',
   aiLegend: 'Get AI coaching?',
   aiHelp: AI_COACHING_CONSENT,
   aiNeedsSave: 'AI coaching needs a saved transcript. Choose Save transcripts to use it.',

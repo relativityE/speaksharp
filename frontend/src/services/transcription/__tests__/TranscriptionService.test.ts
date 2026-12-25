@@ -131,6 +131,12 @@ describe('TranscriptionService', () => {
             } as unknown as MicStream
         });
 
+        const load = privateService as unknown as { modelLoadSource: 'download' | null };
+        // A model already on this device also reports progress. It is not a download, so nothing asks for the tab to stay open.
+        load.modelLoadSource = null;
+        (privateService as unknown as { processModelLoadProgress: (progress: number | null) => void }).processModelLoadProgress(7);
+        expect(toast.info).not.toHaveBeenCalled();
+        load.modelLoadSource = 'download';
         (privateService as unknown as { processModelLoadProgress: (progress: number | null) => void }).processModelLoadProgress(12);
         (privateService as unknown as { processModelLoadProgress: (progress: number | null) => void }).processModelLoadProgress(42);
         (privateService as unknown as { processModelLoadProgress: (progress: number | null) => void }).processModelLoadProgress(100);

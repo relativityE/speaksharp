@@ -86,7 +86,7 @@ export function landingDisclosureChips(
 ): readonly [string, string, string] | readonly [string, string] {
     const factual: readonly [string, string] = [
         'Private transcription keeps audio local',
-        'Saved transcripts are sent to an AI service for coaching',
+        'AI coaching is your choice; it sends saved transcripts to an AI service',
     ];
     return paymentsEnabled ? [...factual, 'Pro continues only after Stripe confirmation'] : factual;
 }

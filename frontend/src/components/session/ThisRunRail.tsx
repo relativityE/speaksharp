@@ -46,7 +46,7 @@ export const ThisRunRail: React.FC<ThisRunRailProps> = ({ fillerCount, wordsPerM
                     >
                         {fillerCount}
                     </p>
-                    <p className="mt-[5px] text-[13px] font-bold text-ink-muted">fillers so far</p>
+                    <p className="mt-[5px] text-[13px] font-bold text-ink-muted">{fillerCount === 1 ? 'filler so far' : 'fillers so far'}</p>
                 </div>
                 {/* Pace is omitted entirely rather than shown as a dash: a rate needs enough speech to be
                     true, and an em-dash beside a live number reads as a failed measurement. */}
