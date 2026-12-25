@@ -355,6 +355,8 @@ export interface MarkerTimingInput {
     completeAtSec?: readonly (number | null)[];
     /** Latest possible render start for the cued fixture. For a point clock the endpoints are identical. */
     audioStartLatestMs?: number;
+    /** When a looping recording starts again; from then on a green may answer the repeated words. Absent = it plays once. */
+    replayFromSec?: number;
     expectsLive: readonly boolean[];
     /** The heartbeat's last observed-pending time per point (snapshot.pendingSeenAtMs); absent = the delivery bound only. */
     pendingSeenAtMs?: readonly (number | null)[];
@@ -375,6 +377,7 @@ const changeLowerBoundMs = (change: MarkerObservation, seen: number | null): num
  * spoken (`completeAtSec`), whatever its order or delay; a never-spoken point must never be marked (a transient counts). PO 2026-12-25: a correct green passes however long the
  * app took and in whatever order the points turned green, because the app may still be working out the words. More than 10 s is
  * `ok-late`, maybe more than 10 s is `ok-near-limit`, and a definite reversal is `ok-reordered`: recorded, never a failure.
+ * A green that may come after the recording started again is `ok-after-replay`: correct, but which telling it answers is unknown.
  * The only mark while recording is `covered` (PO 2026-12-25), so any live `partial` is a violation, and so is any mark on a point its fixture makes only in part. Times are page-clock ms after the take's getUserMedia INVOCATION. The change is only
  * known to lie in (afterMs, observedAtMs]: PASS needs the WHOLE interval after that moment, an interval wholly before it is a
  * FAIL, and an interval that crosses it is `uncertain-early` (non-PASS). Verdicts carry exact ms bounds as seconds.
@@ -406,6 +409,7 @@ export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
         // The observer batches mutations: shared or overlapping observations are compatible with speaking order. Only a definite reversal is named.
         const prior = previous;
         previous = { loMs, hiMs: change.observedAtMs };
+        if (input.replayFromSec !== undefined && hi > input.replayFromSec) return `ok-after-replay@${bounds}`;
         // The interval is open below: a prior delivery AT the deadline puts every possible change after it (Codex P2 r4362921631).
         if (lo >= deadline) return `ok-late@${bounds}`;
         if (hi > deadline) return `ok-near-limit@${bounds}`;

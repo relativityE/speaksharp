@@ -224,8 +224,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     // Adds 35/53 s within unchanged 2100/1500 s case budgets; live completion/cleanup reserve remains unproven.
     // Stored eligibility and the numeric adapter still decide PASS/FAIL/HOLD, never the timer.
     const saveTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : 42_000;
-    // The numeric adapter requires BOTH source and repeat eligible. Keep the marker window unchanged,
-    // then extend only the partial source, without resampling, to the same candidate eligibility floor.
+    // The numeric adapter requires BOTH source and repeat eligible, so the partial source take runs to the same
+    // candidate eligibility floor.
     // PO 2026-12-25: each fully made point is watched for 20 s after it ends, so a late mark gets its real time.
     const watchSeconds = Math.max(fixture.entry.speechSeconds + 4, ...(fixture.entry.pointAudioWindows ?? []).flatMap((w, i) =>
         (w && expectsLiveChange(fixture.entry.expectedFinal?.[i] ?? '') ? [w[1] + LIVE_MARKER_WATCH_SECONDS] : [])));
@@ -822,7 +822,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             modelIdentityRow(receipt, run, await readSttIdentity(page), startedAt - acquisitionStarted, await readCpuRuntime(page));
 
             const markerStartedAt = firstCueOnce ? playback!.lo : startedAt;
-            const until = (firstCueOnce ? playback!.hi : startedAt) + Math.round(watchSeconds * 1000);
+            // Watched until Stop is due: a correct green at any moment before Stop counts (PO 2026-12-25).
+            const until = (firstCueOnce ? playback!.hi : startedAt) + sourceTakeMs;
             while (Date.now() < until) {
                 // One atomic read per sample: the statuses and the "Still to cover" marker come from the same evaluation.
                 const now = await sampleFocusRail(page, points.length);
@@ -885,12 +886,13 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const origin = playback?.lo ?? binding.invokedAtMs;
                 const timing = { windows, observations: sealed.observations, invokedAtMs: origin, completeAtSec: pointCompleteAt(fixtureKey, windows),
                     ...(playback ? { audioStartLatestMs: playback.hi } : {}),
+                    ...(cueAligned ? { replayFromSec: fixture.entry.speechSeconds + fixture.entry.trailingSilenceSeconds } : {}),
                     expectsLive: points.map((_, i) => expectsLiveChange(expectedFinal[i])), pendingSeenAtMs: sealed.pendingSeenAtMs };
                 const verdicts = classifyMarkerTiming(timing);
                 paraphraseTiming = verdicts[PARAPHRASED_POINT.index] ?? null;
                 const status = markerTimingStatus(verdicts);
                 receipt.row('marker timing vs audio', status,
-                    status === 'PASS' ? 'each fully made point turned green while recording, after its last needed detail was spoken; one that took more than 10 s is recorded as late'
+                    status === 'PASS' ? 'each fully made point turned green while recording, after its last needed detail was spoken; one that took more than 10 s is recorded as late, and one after the recording started again as after-replay'
                         : status === 'HOLD' ? 'a marker interval does not establish its timing'
                             : 'a fully made point was not green before Stop, or a marker changed before its point was fully said, though only partly made, or for an unspoken point',
                     { perPoint: verdicts.join(','), lateMarkers: lateMarkerBands(timing), reactionMs: markerReactions(timing, sealed.frozenAtMs), stepsMs: markerSteps(markTimes, windows, origin), maxAfterPointSec: LIVE_MARKER_MAX_AFTER_SECONDS, clock: playback ? 'page-side observation after cue-aligned actual render bound' : 'page-side observation after getUserMedia invocation',

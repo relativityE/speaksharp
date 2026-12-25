@@ -762,6 +762,29 @@ describe('PO 2026-12-25: green only when fully made; a correct late green passes
         expect(v[point]).toMatch(why);
         expect(markerTimingStatus(v)).toBe('FAIL');
     });
+    // J3.b plays its 37 s recording again before Stop at 60 s (Sam's finding on 08ea5d3f).
+    const replayed = (observations: Parameters<typeof judge>[0]) => classifyMarkerTiming({
+        windows: w4, invokedAtMs: INVOKED, expectsLive: live, completeAtSec: [6, 12, 20, null], replayFromSec: 37, observations });
+    it('a correct green at 35 s, before the recording starts again and before Stop, passes as late', () => {
+        const v = replayed([seen(0, 8), seen(1, 35)]);
+        expect(v[1]).toMatch(/^ok-late@/);
+        expect(markerTimingStatus(v)).toBe('PASS');
+    });
+    it.each([['after the recording started again', 45], ['while it was starting again', 37.05]] as const)('a correct green %s passes, but is never called a first-telling time', (_label, sec) => {
+        const v = replayed([seen(0, 8), seen(1, sec)]);
+        expect(v[1]).toMatch(/^ok-after-replay@/);
+        expect(markerTimingStatus(v)).toBe('PASS');
+    });
+    it.each([
+        ['never green, through both tellings', [seen(0, 8)], 1, /^no-live-change$/],
+        ['a partly made point turned green after the replay', [seen(0, 8), seen(1, 31), seen(2, 58)], 2, /^marked-though-not-fully-made$/],
+        ['a point never spoken turned green after the replay', [seen(0, 8), seen(1, 31), seen(3, 50)], 3, /^marked-though-never-spoken$/],
+        ['green before it was spoken', [seen(0, 4), seen(1, 45)], 0, /^early@/],
+    ] as const)('the replay excuses nothing: %s', (_label, observations, point, why) => {
+        const v = replayed([...observations]);
+        expect(v[point]).toMatch(why);
+        expect(markerTimingStatus(v)).toBe('FAIL');
+    });
     it('no time: the full 20 s was watched, or the take ended first; the two are never confused, and neither passes', () => {
         expect(reactions([seen(0, 8)], 33)).toBe('1:1900-2000,2:not-observed-within-20s');
         expect(reactions([seen(0, 8)], 32.9)).toBe('1:1900-2000,2:not-observed-before-stop');
