@@ -714,6 +714,27 @@ describe('PO 2026-11-30 J3.b: praise for ordered signposts is grounded only by t
         expect(unsupportedDetailCount(PRAISE, SPOKEN)).toBe(1);
         expect(unsupportedDetailCount(PRAISE, SPOKEN, true)).toBe(0);
     });
+    it('nightly 51863138126: "ordinal" and "chosen" are ordinary wording on the signpost path only, and never open it', () => {
+        const plain = 'Clear ordinal signposts (First, Second) made each chosen point easy to follow.';
+        expect(phraseGrounding(rubric, 'well', plain, 0.01, SPOKEN)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+        expect(unsupportedDetailCount(plain, SPOKEN, true)).toBe(0);
+        // Off the path both words are still details nobody said.
+        expect(unsupportedDetailCount(plain, SPOKEN)).toBeGreaterThanOrEqual(2);
+        expect(phraseGrounding(rubric, 'well', 'The ordinal board made each chosen owner clear.', 0.01, SPOKEN)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+        // Neither word is signposting commentary: without it, two spoken cues do not open the path.
+        expect(orderedSignpostPraise('Your chosen ordinal First and Second ideas were clear.', SPOKEN)).toBe(false);
+        // On the path, any other unspoken word still holds.
+        expect(phraseGrounding(rubric, 'well', 'Clear ordinal signposts (First, Second) and red labels made each chosen point easy to follow.', 0.01, SPOKEN)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+        // A signpost claim the speech does not support opens nothing, with or without an invented detail beside it.
+        for (const claim of ['Clear ordinal signposts (First, Third) made each chosen board point easy to follow.', 'Clear ordinal signposts (First, Third) and red labels made each chosen board point easy to follow.']) {
+            expect(orderedSignpostPraise(claim, SPOKEN)).toBe(false);
+            expect(phraseGrounding(rubric, 'well', claim, 0.01, SPOKEN)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+        }
+        // The recorded count is the one the verdict used.
+        const helps = (well: string) => judge(input(well, ADVICE_DUR, { transcript: SPOKEN }), { 'next:p3_duration': 0.99 })[1].evidence.unsupportedDetailWords;
+        expect(helps(plain)).toBe(0);
+        expect(helps('Clear ordinal signposts (First, Second) and purple stickers made each chosen point easy to follow.')).toBe(2);
+    });
     it('absent or reversed cues never take the path', () => {
         const absent = 'First, updates get lost across scattered tools. Then a shared board assigns an owner and a deadline.';
         const reversed = 'Second, a shared board assigns an owner. First, updates get lost across scattered tools.';

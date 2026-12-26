@@ -37,6 +37,11 @@ test('the three rows of run 51804393186 publish their cause and their own bounde
     assert.deepEqual(seen(J3B, HELPS, 'FAIL', { rubricVersion: 'x', bestPhrase: 'well', scores: 'planted words:0.2', bestScore: 0.41, openPointVerdict: 'HOLD', omissionVerdict: 'PASS',
         groundingWell: 'FAIL', groundingWellReason: 'contradicted_by_transcript', groundingNext: 'PASS', groundingNextReason: 'grounded' }),
     ['open-point:HOLD', 'well:FAIL', 'well-grounding:contradicted_by_transcript']);
+    // How many words were unsupported is a number beside that one reason only, never the words.
+    const held = { groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' };
+    assert.deepEqual(seen(J3B, HELPS, 'HOLD', { ...held, unsupportedDetailWords: 1 }), ['well:HOLD', 'well-grounding:unsupported_detail', 'unsupportedDetailWords:1']);
+    assert.deepEqual(seen(J3B, HELPS, 'HOLD', { ...held, unsupportedDetailWords: 'ordinal' }), ['well:HOLD', 'well-grounding:unsupported_detail', 'unsupportedDetailWords:invalid']);
+    assert.deepEqual(seen(J3B, HELPS, 'HOLD', { openPointVerdict: 'HOLD', groundingWell: 'PASS', groundingWellReason: 'grounded', unsupportedDetailWords: 0 }), ['open-point:HOLD']);
     assert.deepEqual(seen(J3B, HELPS, 'FAIL', undefined, 'no coaching answer'), ['no-coaching-answer']);
 });
 

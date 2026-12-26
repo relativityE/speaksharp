@@ -118,7 +118,8 @@ const part = (e, field, name) => (e[field] === 'PASS' ? [] : word(e, field, name
 const grounding = (e, field, name) => (e[field] === 'PASS' ? [] : word(e, `${field}Reason`, `${name}-grounding`, GROUNDING));
 const judged = (e, detail) => {
     if (typeof e.reason === 'string') return [e.reason];
-    const parts = [...JUDGED_PARTS.flatMap(([field, name]) => part(e, field, name)), ...grounding(e, 'groundingWell', 'well'), ...grounding(e, 'groundingNext', 'next')];
+    const parts = [...JUDGED_PARTS.flatMap(([field, name]) => part(e, field, name)), ...grounding(e, 'groundingWell', 'well'),
+        ...(e.groundingWellReason === 'unsupported_detail' ? count(e, 'unsupportedDetailWords') : []), ...grounding(e, 'groundingNext', 'next')];
     return parts.length ? parts : detail === 'no coaching answer' ? ['no-coaching-answer'] : [];
 };
 
@@ -143,6 +144,6 @@ const ROW_CAUSES = Object.freeze([
     { suites: new Set(['focus-points-partial']), step: 'Focus coaching helps cover the chosen points', id: 'focus-coaching-helps-cover-the-chosen-points',
         read: judged,
         vocabulary: list(JUDGE_HOLDS, 'no-coaching-answer', JUDGED_PARTS.flatMap(([, name]) => PART_VERDICTS.map((v) => `${name}:${v}`)),
-            ['well', 'next'].flatMap((p) => GROUNDING.map((g) => `${p}-grounding:${g}`))) },
+            ['well', 'next'].flatMap((p) => GROUNDING.map((g) => `${p}-grounding:${g}`)), countCodes(['unsupportedDetailWords'])) },
 ]);
 module.exports = { FENCE_CAUSES, SAME_TARGET_REASONS, SHOWN_TARGETS, ISOLATION_CAUSES, ISOLATION_COUNTS, NO_COMPARISON_REASONS, LINKAGES, PANELS, JUDGE_HOLDS, GROUNDING, ROW_CAUSES };
