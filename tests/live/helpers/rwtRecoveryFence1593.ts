@@ -110,6 +110,7 @@ export function timingIndependentContradiction(evidence: RecoveryFenceEvidence):
     const { ownerId: owner, first: a, successor: b, beforeFirst, beforeSuccessor, afterSave } = evidence;
     const firstId = identified(a.sessionId) ? a.sessionId : null;
     const nextId = identified(b.sessionId) ? b.sessionId : null;
+    const savedId = evidence.savedSessionId?.state === 'observed' && identified(evidence.savedSessionId.value) ? evidence.savedSessionId.value : null;
     const atA = () => sessionRows(a.snapshot, owner), atB = () => sessionRows(b.snapshot, owner), atC = () => sessionRows(afterSave, owner);
     const old = (list: readonly RecoverySession[]) => firstId === null ? undefined : list.find((row) => row.id === firstId);
     const mismatch = () => stop('FAIL', 'new take identity/count mismatch or reused session');
@@ -140,6 +141,11 @@ export function timingIndependentContradiction(evidence: RecoveryFenceEvidence):
         // After the save the successor exists, so its absence there is a fact.
         () => { if (newRows(atC()).length !== 1) mismatch(); },
         () => { if (nextId !== null && evidence.savedSessionId?.state === 'observed' && evidence.savedSessionId.value !== nextId) stop('FAIL', 'saved page binding mismatch'); },
+        // The left take, or one that existed before the successor, is the wrong saved take whoever the successor is.
+        () => { if (firstId !== null && savedId !== null && savedId === firstId) stop('FAIL', 'saved page binding mismatch'); },
+        ...[beforeFirst, beforeSuccessor].map((earlier) => () => {
+            if (savedId !== null && rows(earlier.rows, owner).some((row) => row.id === savedId)) stop('FAIL', 'saved page binding mismatch');
+        }),
         () => {
             if (nextId === null) return;
             const saved = exactRow(atC(), nextId);
@@ -157,7 +163,7 @@ export function timingIndependentContradiction(evidence: RecoveryFenceEvidence):
             if (early && last && early.recording_fenced_at !== null && (last.recording_fenced_at !== early.recording_fenced_at || last.recording_fenced_reason !== early.recording_fenced_reason)) stop('FAIL', 'active abandoned row lacks unchanged permanent displaced fence');
             if (early && last && ((early.status !== 'active' && last.status === 'active') || (early.status === 'failed' && last.status !== 'failed'))) stop('FAIL', 'abandoned status unknown or reopened');
         },
-        () => { if (firstId !== null && nextId !== null && atC().some((row) => row.status === 'active' && row.id !== firstId)) stop('FAIL', 'unproven active row after save'); },
+        () => { if (firstId !== null && atC().some((row) => row.status === 'active' && row.id !== firstId)) stop('FAIL', 'unproven active row after save'); },
     ];
     for (const check of checks) {
         try { check(); } catch (error) {

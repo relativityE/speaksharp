@@ -756,6 +756,35 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
             expect(recoveryFenceRow(bound(A, B), early(), afterSave(), observed('left'), 'run', U, true)).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
             expect(run(early(), bound(A, { ...B, leaseId: L1 }))).toMatchObject({ status: 'FAIL', detail: 'successor reused abandoned/baseline identity or lease' });
         });
+        describe('the next take is unknown but the left one is known (Sam, 12d684d6)', () => {
+            const saved = (id: RecoveryRead<string | null>, c = early(), after = afterSave()) => recoveryFenceRow(bound(A, B_UNKNOWN), c, after, id, 'run', U, true);
+            const withOlder = () => {
+                const older = { id: 'older', user_id: U }, olderRow = row('older', 'l0', { status: 'completed' }), c = early(), after = afterSave();
+                c.beforeFirst!.rows = complete([older]); c.beforeSuccessor!.rows = complete([older, { id: 'left', user_id: U }]);
+                for (const s of [c.first!.snapshot, c.successor!.snapshot, after.snapshot]) edit(s, (r) => [olderRow, ...r]);
+                return { c, after };
+            };
+            it('NC: a page that saved the left take, or one from before the run, saved the wrong take', () => {
+                expect(saved(observed('left'))).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
+                const { c, after } = withOlder();
+                expect(saved(observed('older'), c, after)).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
+                // The left take is wrong even when the earlier takes could not be read.
+                const blind = early(); blind.beforeFirst!.rows = { state: 'unavailable' }; blind.beforeSuccessor!.rows = { state: 'unavailable' };
+                expect(saved(observed('left'), blind)).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
+            });
+            it('NC: a take other than the left one still active after the save', () => {
+                const after = afterSave(); edit(after.snapshot, (r) => r.map((x) => x.id === 'next' ? { ...x, status: 'active' } : x));
+                expect(saved(observed('next'), early(), after)).toMatchObject({ status: 'FAIL', detail: 'unproven active row after save' });
+            });
+            it('holds when nothing contradicts it, or when the page or the rows could not be read', () => {
+                expect(saved(observed('next')).status).toBe('HOLD');
+                const { c, after } = withOlder();
+                expect(saved(observed('next'), c, after).status).toBe('HOLD');
+                expect(saved({ state: 'unavailable' }).status).toBe('HOLD');
+                const unread = afterSave(); unread.snapshot.rows = { state: 'unavailable' };
+                expect(saved(observed('next'), early(), unread).status).toBe('HOLD');
+            });
+        });
         it('an unreadable read is never a contradiction', () => {
             const c = early(); c.successor!.snapshot.rows = { state: 'unavailable' }; c.first!.snapshot.authority = { state: 'unavailable' };
             expect(run(c, bound(A, B_UNKNOWN)).status).toBe('HOLD');
