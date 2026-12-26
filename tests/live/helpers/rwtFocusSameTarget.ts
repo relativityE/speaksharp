@@ -33,7 +33,6 @@ export const CUE_DISCLOSURE = 'Suggested by the check on this device. It isn’t
 export const SAVED_ACTION_CRITERION = 'repeat_saved_action_v1';
 
 const sha256 = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export const pointHash = (labels: readonly string[]): string => sha256(labels);
 /** frontend/src/services/progress/repeatPracticeTarget.ts `hash([REPEAT_TARGET_CRITERION, action.kind, instruction])`. */
 export const instructionHash = (instruction: string): string => sha256([SAVED_ACTION_CRITERION, 'focus_coverage', instruction]);
 /** Same file: `hash(['focus_set_v1', projectId, briefId, topic, points])`. */
