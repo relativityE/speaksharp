@@ -884,9 +884,9 @@ export function watchTargets(root: Send, onMessage: (by: number, message: Messag
      * The model-reuse witness only; the privacy proof passes nothing and stays strict: any worker that does not answer is a fault.
      * `toleratesEnded`: a worker that ended before it answered is not a fault (the caller must then hear Target.detachedFromTarget and
      * check what that worker asked for elsewhere). `onWorkerCache`: every worker is also asked to turn its HTTP cache off.
-     * `onWorkerEnded`: a worker, or one it had started, is gone; the browser sends nothing more for what it was asking for.
+     * `onWorkerWatched`: the browser's own target id of each worker, so the caller can hear from the browser that this worker is gone.
      */
-    { toleratesEnded = false, onWorkerCache, onWorkerEnded }: { toleratesEnded?: boolean; onWorkerCache?: (by: number, state: WorkerCache) => void; onWorkerEnded?: (by: number) => void } = {}): (message: Message) => void {
+    { toleratesEnded = false, onWorkerCache, onWorkerWatched }: { toleratesEnded?: boolean; onWorkerCache?: (by: number, state: WorkerCache) => void; onWorkerWatched?: (by: number, targetId: string) => void } = {}): (message: Message) => void {
     let watched = 0;
     type Watch = { by: number; read: (message: Message) => void; end: () => void };
     const watch = (send: Send): Watch => {
@@ -904,7 +904,7 @@ export function watchTargets(root: Send, onMessage: (by: number, message: Messag
                 children.get(sessionId)?.end();
                 children.delete(sessionId);
             } else if (method === 'Target.attachedToTarget') {
-                const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
+                const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string; targetId?: string } };
                 let id = 0, ended = false, answered = false;
                 const waiting = new Map<number, (reply: Message) => void>();
                 // Settles on the worker's OWN reply, not on the browser having passed the message along.
@@ -920,10 +920,11 @@ export function watchTargets(root: Send, onMessage: (by: number, message: Messag
                 const onChild = worker ? watch(sendChild) : null;
                 const cache = onChild ? onWorkerCache : undefined, self = onChild?.by ?? 0;
                 cache?.(self, 'asked');
+                if (onChild && targetInfo.targetId) onWorkerWatched?.(self, targetInfo.targetId);
                 children.set(sessionId, {
                     by: self,
                     read: (message) => { if (message.id === undefined) onChild?.read(message); else waiting.get(message.id)?.(message); },
-                    end: () => { ended = true; if (!answered) cache?.(self, 'ended'); onChild?.end(); if (onChild) onWorkerEnded?.(self); },
+                    end: () => { ended = true; if (!answered) cache?.(self, 'ended'); onChild?.end(); },
                 });
                 void (async () => {
                     if (worker) {

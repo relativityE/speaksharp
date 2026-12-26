@@ -446,6 +446,22 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   page.on('request', onRequest);
   page.on('requestfinished', onRequestFinished);
 
+  /**
+   * Nightly 51944661397 (J3.a): a page reload or the app ended a worker part-way through a download, and the browser reports no end
+   * for that request, so it looked open for good. Only the browser's own word that this exact worker is GONE (Target.targetDestroyed on
+   * a session of its own) ends its open requests; they never count as finished. A detach proves nothing: a worker nobody watches any
+   * more can still be downloading (Sam, 26 Dec; measured in Chromium). Without that session no request is ended here, and the row holds.
+   */
+  const workerTargets = new Map<string, number>();
+  const wholeBrowser = await Promise.resolve(context.browser?.()?.newBrowserCDPSession()).catch(() => null);
+  if (wholeBrowser) {
+    wholeBrowser.on('Target.targetDestroyed', ({ targetId }) => {
+      const by = workerTargets.get(targetId);
+      if (by !== undefined) for (const [key, row] of live) if (row.by === by) { row.ended = true; live.delete(key); }
+    });
+    await wholeBrowser.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
+  }
+
   const cdp = await context.newCDPSession(page).catch(() => null);
   if (!cdp) faults.add('not-started');
   else {
@@ -460,11 +476,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
         faults.add(fault === 'worker_not_watched' ? 'worker-not-watched' : 'unwatched-target');
         // The take matters more than this proof: letting go releases a worker still waiting to be watched.
         if (fault === 'worker_not_watched') void cdp.detach().catch(() => undefined);
-      }, { toleratesEnded: true, onWorkerEnded: (by) => {
-        // Nightly 51944661397 (J3.a): a page reload or the app ended a worker part-way through a download, and the browser reports no
-        // end for that request. Nothing more can arrive for it, so it is over; it never counts as finished.
-        for (const [key, row] of live) if (row.by === by) { row.ended = true; live.delete(key); }
-      }, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => {
+      }, { toleratesEnded: true, onWorkerWatched: (by, targetId) => { workerTargets.set(targetId, by); }, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => {
         if (state === 'asked' && probing) probeWindowWorkers.add(by);
         workerCache.set(by, state);
       } : undefined });
@@ -698,7 +710,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       const seen = await observed();
       return judgeModelReuse(seen.transfers, seen.switches, seen.faults, await this.httpCache());
     },
-    async stop() { stopping = true; context.off('page', onPage); context.off('serviceworker', onServiceWorker); page.off('request', onRequest); page.off('requestfinished', onRequestFinished); await cdp?.detach().catch(() => undefined); },
+    async stop() { stopping = true; await wholeBrowser?.detach().catch(() => undefined); context.off('page', onPage); context.off('serviceworker', onServiceWorker); page.off('request', onRequest); page.off('requestfinished', onRequestFinished); await cdp?.detach().catch(() => undefined); },
   };
 }
 
