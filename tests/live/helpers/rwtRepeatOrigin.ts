@@ -59,6 +59,8 @@ export interface RepeatOriginRead {
     /** Each signal's shown lines joined with " | " (null: none shown); "(several)" when one id shows twice. */
     pauses: string | null;
     pace: string | null;
+    /** `repeat-pace-comparison` alone, never joined with the separate `repeat-origin-pace` sentence. */
+    paceComparison: string | null;
     fillers: string | null;
 }
 
@@ -74,7 +76,7 @@ export function repeatOriginInPage(ids: RepeatSignalIds, doc?: Pick<Document, 'q
     const whole = s ? norm(s.textContent) : null;
     return { sections: sections.length, text: whole === null ? null : tip && tip !== '(several)' ? norm(whole.replace(tip, ' ')) : whole,
         clarityBlock: s ? s.querySelectorAll('[data-testid="repeat-clarity-comparison"]').length > 0 : false,
-        tip, target: one(ids.target), values: one(ids.values), pauses: all(ids.pauses), pace: all(ids.pace), fillers: all(ids.fillers) };
+        tip, target: one(ids.target), values: one(ids.values), pauses: all(ids.pauses), pace: all(ids.pace), paceComparison: one('repeat-pace-comparison'), fillers: all(ids.fillers) };
 }
 
 /** A take's saved filler map exists (a measured zero counts): v6b2's counted-filler comparison has something to compare. */
@@ -192,7 +194,7 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
             return { status: 'FAIL', reason: 'target_not_saved', detail: 'the repeat values name a target other than the saved practice target' };
         }
     }
-    const compared = valuesShown || (onPace && o.saved.lifecycle === 'completed' && r.target !== null && ON_PACE_COMPARISON.test(r.pace ?? ''));
+    const compared = valuesShown || (onPace && o.saved.lifecycle === 'completed' && r.target !== null && ON_PACE_COMPARISON.test(r.paceComparison ?? ''));
     if (o.measured === null) return { status: 'HOLD', reason: 'evidence_unread', detail: 'the saved pace, pauses and fillers of the repeat or its original were not read' };
     if ((changeShown(r.pauses) && !o.measured.pauses) || (shownNumber(r.pace) && !o.measured.pace) || (changeShown(r.fillers) && !o.measured.fillers)) {
         return { status: 'FAIL', reason: 'signal_without_evidence', detail: 'the repeat page shows a pace, pause or filler change one of the takes did not measure' };

@@ -206,6 +206,7 @@ describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored com
         });
         it.each([
             ['no comparison at all', without('repeat-pace-comparison'), 'HOLD', 'own_repeat_not_compared'],
+            ['a completed attempt showing only the separate pace sentence', { ...without('repeat-pace-comparison'), 'repeat-origin-pace': 'Pace: 145 → 141 words per minute' }, 'HOLD', 'own_repeat_not_compared'],
             ['pace said to be unmeasured', { ...ON_PACE, 'repeat-pace-comparison': 'Pace: Not measured in both takes.' }, 'HOLD', 'own_repeat_not_compared'],
             ['the saved target not named', without('repeat-origin-target'), 'HOLD', 'own_repeat_not_compared'],
             ['the retired clarity target scored', { ...ON_PACE, 'repeat-origin-values': 'Clear delivery: 84 → 89 points (original session → this repeat).' }, 'FAIL', 'clarity_shown_as_progress'],
