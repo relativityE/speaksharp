@@ -15,12 +15,12 @@ let resolvedProduct: 'open_mic' | 'focus_points' | null = 'open_mic';
 let retryReady = true;
 type Fallback = (ctx: { action: React.ReactNode; product: 'open_mic' | 'focus_points' | null; retryReady: boolean }) => React.ReactNode;
 vi.mock('@/components/analytics/SavedPracticeLoopReview', () => ({
-    SavedPracticeLoopReview: ({ sessionId, noneFallback }: { sessionId: string; noneFallback?: Fallback }) =>
-        <section data-testid="saved-review" data-session={sessionId}>
+    SavedPracticeLoopReview: ({ sessionId, firstPartOnly, noneFallback }: { sessionId: string; firstPartOnly?: boolean; noneFallback?: Fallback }) =>
+        <section data-testid="saved-review" data-session={sessionId} data-first-part-only={String(firstPartOnly)}>
             {noneFallback?.({ action: <button data-testid="saved-review-practice">Practice again?</button>, product: resolvedProduct, retryReady })}
         </section>,
 }));
-vi.mock('../AISuggestions', () => ({ default: () => <div data-testid="ai-suggestions-stub" /> }));
+vi.mock('../AISuggestions', () => ({ default: ({ firstPartOnly }: { firstPartOnly?: boolean }) => <div data-testid="ai-suggestions-stub" data-first-part-only={String(firstPartOnly)} /> }));
 vi.mock('@/components/analytics/SavedFocusPointsCoverage', () => ({
     SavedFocusPointsCoverage: ({ sessionId }: { sessionId: string }) => <div data-testid="saved-fp" data-session={sessionId} />,
 }));
@@ -36,6 +36,16 @@ const row = (over: Partial<PracticeSession>): PracticeSession => ({
     total_words: 190, wpm: 120, filler_counts: { um: 2, uh: 1 }, transcript_state: 'available', transcript: 'The saved words.',
     ...over,
 } as PracticeSession);
+
+it('PO 2026-12-26: a reopened long take tells its review, and its Try again, that coaching reads only the first part', () => {
+    for (const [transcript, said] of [['w'.repeat(8001), 'true'], ['w'.repeat(8000), 'false']] as const) {
+        const { unmount } = render(<SavedSessionReturn session={row({ transcript })} onSeeAllSessions={vi.fn()} />);
+        expect(screen.getByTestId('saved-review')).toHaveAttribute('data-first-part-only', said);
+        fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+        expect(screen.getByTestId('ai-suggestions-stub')).toHaveAttribute('data-first-part-only', said);
+        unmount();
+    }
+});
 
 // PO real-voice take 2026-12-23 (#8): 60 words in 54.4 s is canonically 66 wpm; the saved duration rounds to 54 s, from
 // which the same words recompute to 67. Every surface must carry the canonical value and none may recompute it.
@@ -85,6 +95,8 @@ describe('SavedSessionReturn', () => {
         expect(screen.getByText(/190 words/)).toBeInTheDocument();
         expect(screen.getByTestId('this-run-card-fillers').textContent).toBe('3');
         expect(screen.queryByTestId('mic-start')).toBeNull();
+        // PO 2026-12-26: Progress lists the recent sessions, not all of them, so the button says that.
+        expect(screen.getByTestId('saved-session-return-see-all')).toHaveTextContent(/^See recent sessions$/);
         fireEvent.click(screen.getByTestId('saved-session-return-see-all'));
         expect(onSeeAll).toHaveBeenCalledTimes(1);
     });

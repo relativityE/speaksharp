@@ -382,7 +382,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         // Nothing is offered while the confidence pilot hides the review; it reports when the user reveals it.
         if (!inAfter || confidencePostPending) return;
         // The Focus Points rail offers "Retry this set" and "Start a new set" — not Practice again and
-        // See all sessions. Reporting the coaching review's menu for it described a screen that was
+        // See recent sessions. Reporting the coaching review's menu for it described a screen that was
         // never rendered, which is the one thing an "options offered" receipt must not do.
         const offered: string[] = isObjectiveSurface
             ? ['retry_points', ...(onNewSet ? ['new_set'] : [])]

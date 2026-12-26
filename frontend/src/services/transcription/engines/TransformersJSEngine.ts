@@ -32,6 +32,7 @@ import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
 import { modelResponsePins } from '../candidateAssetRequests';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
+import { ENGINE_FILE, withEngineFile } from './engineFileArrival';
 import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
 import { mergeHintedFillers } from '../fillerHintMerge';
@@ -403,8 +404,8 @@ export class TransformersJSEngine extends STTEngine {
                 options.onModelLoadProgress(0);
             }
 
-            const aggregateProgress = createProgressAggregator(setupFileBytes(
-                (this.options as { resolvedCandidate?: Candidate }).resolvedCandidate ?? effectiveCandidate().candidate));
+            const aggregateProgress = createProgressAggregator(withEngineFile(setupFileBytes(
+                (this.options as { resolvedCandidate?: Candidate }).resolvedCandidate ?? effectiveCandidate().candidate)));
             const progress_callback = (data: ProgressEvent) => {
                 // The download cannot be aborted: a superseded attempt keeps reporting after teardown (review of 29c088e4).
                 if (superseded()) return;
@@ -448,6 +449,8 @@ export class TransformersJSEngine extends STTEngine {
                     });
                     throw refused;
                 }
+                // The library never reports the engine file; an opened model is certain proof that it is here.
+                progress_callback({ status: 'done', file: ENGINE_FILE });
             } catch (error) {
                 const localError = libraryLoader?.refusal() ?? error;
                 // STRICT NO-HF: do NOT fall back to Hugging Face. Keep allowRemoteModels=false and fail

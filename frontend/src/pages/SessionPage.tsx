@@ -42,6 +42,7 @@ import { FINISHING_LAST_SESSION, progressGateNotice } from '@/services/progress/
 import { useSession } from '@/hooks/useSession';
 import { useQueryClient } from '@tanstack/react-query';
 import { resolveTranscriptView } from '@/lib/storage';
+import { coachingReadsFirstPartOnly } from '@/services/review/coachingReach';
 import { useRepeatPracticeTarget } from '@/services/progress/repeatPracticeTarget';
 import { armPracticeCue, dropUnusedPracticeCue, usePracticeCue } from '@/services/progress/practiceCue';
 import type { LocalTranscriptReview } from '@/services/SpeechRuntimeController';
@@ -1132,6 +1133,7 @@ export const SessionPage: React.FC = () => {
                             // #2187 (Codex P2): the take's saved next action needs only the completed save (and, for Focus
                             // Points, its written point results), never a saved transcript.
                             savedSessionReady={reviewReadyForRequest && focusResultsReady}
+                            firstPartOnly={coachingReadsFirstPartOnly(reviewTranscript)}
                             product={reviewIsFocusPoints ? 'focus_points' : 'open_mic'}
                             takeMeaning={takeMeaning}
                             blockedReason={focusCoachingBlocked

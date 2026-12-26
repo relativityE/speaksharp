@@ -24,7 +24,8 @@ describe('SessionVerdict (#1222 slot D after)', () => {
         expect(screen.getByTestId('verdict-fix')).toHaveTextContent(/What to improve/i);
         expect(screen.getByTestId('verdict-fix')).toHaveTextContent(/4 of your 5 fillers/);
         expect(screen.getByTestId('verdict-practice-again')).toBeInTheDocument();
-        expect(screen.getByTestId('verdict-see-all')).toBeInTheDocument();
+        // PO 2026-12-26: Progress lists the recent sessions, not all of them, so the action says that.
+        expect(screen.getByTestId('verdict-see-all')).toHaveTextContent(/^See recent sessions$/);
     });
 
     it('never shows a score/100 or confetti', () => {

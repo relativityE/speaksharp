@@ -57,6 +57,8 @@ interface AISuggestionsProps {
    * transcript. The saved next action follows this, not `canReview`: a take saved with transcript saving off still has one.
    */
   savedSessionReady?: boolean;
+  /** PO 2026-12-26: this take is longer than coaching reads, so its coaching used only the first part. */
+  firstPartOnly?: boolean;
   sessionId?: string;
   initialSuggestions?: AISuggestionsData;
   /** #1473 — delay before the single automatic retry of a recoverable failure. Product uses the default. */
@@ -405,7 +407,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 };
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
-  transcript = '', canReview, savedSessionReady, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
+  transcript = '', canReview, savedSessionReady, firstPartOnly = false, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
   sessionLabel, product, blockedReason, takeMeaning,
 }) => {
   const activeSessionRef = useRef(sessionId);
@@ -1294,6 +1296,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           evidence={evidence}
           nextAction={savedNextAction}
           nextActionPending={nextActionPending}
+          firstPartOnly={firstPartOnly}
         />
       )}
 

@@ -54,6 +54,14 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Synthetic worked.');
     });
 
+    it('PO 2026-12-26: right after Stop, a long take says coaching used only its first part; the next take never inherits that', async () => {
+        const { rerender } = render(<AISuggestions sessionId={A} canReview firstPartOnly product="open_mic" initialSuggestions={PAIR} />);
+        await waitFor(() => expect(screen.getByTestId('review-first-part-only')).toBeInTheDocument());
+        rerender(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={PAIR} />);
+        await waitFor(() => expect(screen.getByTestId('review-no-next-action')).toBeInTheDocument());
+        expect(screen.queryByTestId('review-first-part-only')).toBeNull();
+    });
+
     it('never shows the AI\'s own next step while this take\'s saved action is still being read (#2187)', async () => {
         let release!: () => void;
         loadSavedSessionReview.mockImplementationOnce((id: string) => new Promise((resolve) => {

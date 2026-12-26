@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '../../../tests/support/test-utils';
 import { progressFocusKey } from '@/lib/progressFocusPreference';
+import { DEFAULT_CUSTOM_PICKS, writeCustomPicks } from '@/lib/progressCustomPicks';
+import { clearLocalStorageExceptUnsettledStarts } from '@/services/recordingLease';
 import { setCurrentLogin } from '@/services/loginSessionLog';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -38,8 +40,8 @@ vi.mock('@/services/progress/sessionImprovement', async (original) => ({
 vi.mock('@/services/reviewSurfaceTelemetry', () => ({ trackSessionPdfDownloaded: (...args: unknown[]) => pdfDownloaded(...args) }));
 // #1258 G20: the saved review has its own tests; here only its placement and ownership of the next action matter.
 vi.mock('../analytics/SavedPracticeLoopReview', () => ({
-    SavedPracticeLoopReview: ({ sessionId, sessionLabel, footerLink }: { sessionId: string; sessionLabel?: string | null; footerLink?: { to: string; label: string } }) =>
-        <section data-testid="saved-review" data-session={sessionId} data-label={sessionLabel ?? ''} data-footer-to={footerLink?.to} data-footer-label={footerLink?.label} />,
+    SavedPracticeLoopReview: ({ sessionId, sessionLabel, firstPartOnly, footerLink }: { sessionId: string; sessionLabel?: string | null; firstPartOnly?: boolean; footerLink?: { to: string; label: string } }) =>
+        <section data-testid="saved-review" data-session={sessionId} data-label={sessionLabel ?? ''} data-first-part-only={String(firstPartOnly)} data-footer-to={footerLink?.to} data-footer-label={footerLink?.label} />,
 }));
 
 // Mock Recharts to avoid canvas/resize observer issues in JSDOM
@@ -56,10 +58,12 @@ vi.mock('recharts', () => ({
 // Define strict Mock Data matching Interfaces
 // PO 2026-12-23 (A7): the saved focus is per account (key + ':' + owner id).
 const FOCUS_KEY_TEST_USER = progressFocusKey('test-user');
+/** What the test account picked for Custom before the page opens. */
+const pickCustom = (stats: string[], slides: string[] = DEFAULT_CUSTOM_PICKS.slides) => { writeCustomPicks('test-user', { stats, slides }); };
 /** Clear Delivery is a Custom-only legacy diagnostic: the person has to pick Custom and its card. */
 const pickClearDelivery = () => {
     localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
-    localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['clarity_score']));
+    pickCustom(['clarity_score']);
 };
 
 const mockProfile: UserProfile = {
@@ -153,13 +157,38 @@ describe('AnalyticsDashboard', () => {
 
     it('A7: account B\'s default preset never inherits account A\'s shared-browser Custom picks', () => {
         // A's Custom picks live on the existing shared-browser keys (unchanged, by design); B has no saved focus.
-        localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['total_sessions', 'clarity_score']));
+        pickCustom(['total_sessions', 'clarity_score']);
         localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
         renderComponent({ sessionHistory: mockSessionHistory, profile: { ...mockProfile, id: 'second-user' } });
         expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Speak Clearly');
         const shown = screen.getAllByTestId(/^stat-card-[a-z_]+$/).map(el => el.getAttribute('data-testid'));
         expect(shown).not.toContain('stat-card-clarity_score');
         expect(shown).toContain('stat-card-pause_rhythm');
+    });
+
+    it('PO 2026-12-26: Custom cards picked before signing out are shown again after signing back in, for that account only', () => {
+        localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+        const { unmount } = renderComponent({ sessionHistory: mockSessionHistory });
+        const toggle = (name: string) => {
+            fireEvent.pointerDown(screen.getByTestId('choose-stat-cards-button'), { button: 0, ctrlKey: false });
+            fireEvent.click(screen.getByRole('menuitemcheckbox', { name }));
+        };
+        expect(screen.queryByTestId('stat-card-total_sessions')).toBeNull();
+        toggle('Pauses per minute');
+        toggle('Total Sessions');
+        expect(screen.getByTestId('stat-card-total_sessions')).toBeInTheDocument();
+        unmount();
+        clearLocalStorageExceptUnsettledStarts();
+        const second = renderComponent({ sessionHistory: mockSessionHistory, profile: { ...mockProfile, id: 'second-user' } });
+        fireEvent.pointerDown(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER), { button: 0, ctrlKey: false });
+        fireEvent.click(screen.getByRole('menuitemradio', { name: /Custom/ }));
+        expect(screen.queryByTestId('stat-card-total_sessions'), 'another account starts from the usual cards').toBeNull();
+        second.unmount();
+        clearLocalStorageExceptUnsettledStarts();
+        renderComponent({ sessionHistory: mockSessionHistory });
+        expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Custom');
+        expect(screen.getByTestId('stat-card-total_sessions')).toBeInTheDocument();
+        expect(screen.queryByTestId('stat-card-pause_rhythm')).toBeNull();
     });
 
     describe('PO 2026-12-23 (A7): the focus control names the choice, is kept per account, and resets', () => {
@@ -592,7 +621,7 @@ describe('AnalyticsDashboard', () => {
 
         it('PO 2026-12-23: Clear delivery (Custom) scores only the newest sessions with measured fillers and says how many', () => {
             localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
-            localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['clarity_score']));
+            pickCustom(['clarity_score']);
             renderComponent({ sessionHistory: history });
             const card = screen.getByTestId('stat-card-clarity_score');
             // Newest 4: two measured ({um:2}, {um:1}); the `{}` and null takes are left out.
@@ -603,7 +632,7 @@ describe('AnalyticsDashboard', () => {
 
         it('NEGATIVE CONTROL: no measured-filler session → Clear delivery shows "—" with the reason, never the inflated score', () => {
             localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
-            localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['clarity_score']));
+            pickCustom(['clarity_score']);
             const unmeasured = [5, 4, 3, 2].map((n) => row(n, 140, {}));    // clarity_score 95 each, fillers never counted
             renderComponent({ sessionHistory: unmeasured });
             expect(screen.getByTestId('stat-card-clarity_score-interpretation')).toHaveTextContent(/^—$/);
@@ -673,8 +702,7 @@ describe('AnalyticsDashboard', () => {
 
     it('supports custom measurement when users want specific tools outside predefined groups', () => {
         localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
-        localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['total_sessions', 'clarity_score']));
-        localStorage.setItem('speaksharp_custom_analysis_slides_v1', JSON.stringify(['clarity_trend', 'filler_words']));
+        pickCustom(['total_sessions', 'clarity_score'], ['clarity_trend', 'filler_words']);
 
         renderComponent({ sessionHistory: mockSessionHistory });
 
@@ -830,10 +858,19 @@ describe('AnalyticsDashboard', () => {
         });
         it('NEGATIVE CONTROL: Custom without the card picked does not show it', () => {
             localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
-            localStorage.setItem('speaksharp_custom_stat_cards_v1', JSON.stringify(['speaking_pace']));
+            pickCustom(['speaking_pace']);
             renderComponent({ sessionId: 'session-1', sessionHistory: saved });
             expect(screen.queryByTestId('clarity-score-value')).toBeNull();
         });
+    });
+
+    it('PO 2026-12-26: only the page that shows a long transcript says coaching read its first part; the overview reads no transcript and says nothing', () => {
+        const long = { ...mockSessionHistory[0], id: 'session-1', transcript_state: 'available', transcript: 'w'.repeat(8001) };
+        const { unmount } = renderComponent({ sessionId: 'session-1', sessionHistory: [long] });
+        expect(screen.getByTestId('saved-review')).toHaveAttribute('data-first-part-only', 'true');
+        unmount();
+        renderComponent({ sessionHistory: [long] });
+        expect(screen.getByTestId('saved-review')).toHaveAttribute('data-first-part-only', 'undefined');
     });
 
     it('explains session detail metrics so users can understand the numbers', () => {

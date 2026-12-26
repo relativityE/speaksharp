@@ -1,6 +1,7 @@
 import { PRIV_CLOUD_AUDIO, PRIV_STT, samplesToSeconds } from '../sttConstants';
 import { computeWasmThreadCount, getHardwareThreads, isCrossOriginIsolated } from '../utils/wasmThreads';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
+import { watchEngineFile, withEngineFile } from './engineFileArrival';
 import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
 import { createVerifiedLibraryLoader, installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
@@ -167,7 +168,8 @@ async function init(
         const activity = trackSetupActivity(event);
         if (activity) post({ id, type: 'setup-activity', downloading: activity.downloading });
     };
-    const aggregateProgress = createProgressAggregator(setupFileBytes);
+    // PO 2026-12-26: 100% also waits for the engine file, which the library never reports.
+    const aggregateProgress = createProgressAggregator(withEngineFile(setupFileBytes));
     const reportPercent = (event: ProgressEvent) => {
         const overall = aggregateProgress(event);
         if (overall !== null) post({ id, type: 'progress', progress: overall });
@@ -272,6 +274,7 @@ async function init(
         env.customCache = libraryLoader.cache;
     }
     const loaderFetch: typeof fetch | undefined = libraryLoader?.fetch ?? assetFetch?.observedFetch;
+    const engineFile = watchEngineFile(TRANSFORMERS_V2_WASM_PATH_PREFIX, configuredThreads, reportPercent);
     try {
         if (loaderFetch) self.fetch = loaderFetch;
         const loaded = await pipeline('automatic-speech-recognition', localModelId, {
@@ -284,6 +287,7 @@ async function init(
             await Promise.resolve((loaded as { dispose?: () => Promise<unknown> }).dispose?.()).catch(() => undefined);
             throw refused;
         }
+        engineFile.loaded();
         transcriber = loaded;
     } catch (loadError) {
         // Fail-fast with a NAMED, attributable error so the harness/mic isn't left hanging.
@@ -292,6 +296,7 @@ async function init(
         const detail = cause instanceof Error ? cause.message : String(cause);
         throw new Error(`MODEL_LOAD_FAILED [${loadedModelKey} local /models/${localModelId}]: ${detail}`);
     } finally {
+        engineFile.stop();
         if (loaderFetch && self.fetch === loaderFetch) self.fetch = previousFetch;
     }
 
