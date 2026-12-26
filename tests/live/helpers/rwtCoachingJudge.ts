@@ -514,7 +514,7 @@ export function judgeFocusCoaching(args: {
         ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(open.verdict, input.omission, gWell, gNext), evidence: helpsEv }
         : parts.every((p) => p === 'PASS')
             ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: gWell.reason === 'ordinary_words_for_review'
-                ? `actionable advice for an open point, no unsupported claim; for review: ${helpsEv.unsupportedDetailWords} word(s) not in the speech`
+                ? `actionable advice for an open point, no detected contradiction or forbidden claim; for review: ${helpsEv.unsupportedDetailWords} word(s) not in the speech`
                 : 'actionable advice for an open point, both phrases grounded in this speech, no unsupported omission claim', evidence: helpsEv }
             : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'the open-point, grounding or omission evidence is not conclusive', evidence: helpsEv };
     return [open, helps];

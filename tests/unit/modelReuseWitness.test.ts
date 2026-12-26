@@ -617,6 +617,17 @@ describe('the watch over the page and its workers', () => {
             expect((await b.tracker.result()).verdict).not.toBe('PASS');
         }
     });
+    it('negative control: that note never covers bytes of its own: a first runtime load still arriving after the switch holds, with no second request', async () => {
+        const b = await loadedOnce();
+        const t = straddling(b, RUNTIME, 'late');
+        t.bytes(10);
+        b.reopen();
+        t.bytes(8 * MB); t.finish(8 * MB + 10);
+        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-still-loading-at-switch'], notes: [], evidence: { runtime: { reuse: { requests: 0, networkBytes: 8 * MB } } } });
+        // Pure: any byte after the switch, and headers of a 304 that only confirm the kept copy.
+        const late = (bytes: number, status: number) => judgeModelReuse([...FIRST, loaded('runtime', { status, bytes, finished: false, acrossSwitch: { bytes, again: false } })], SWITCHES).verdict;
+        expect([late(1, 200), late(0, 200), late(210, 304)]).toEqual(['HOLD', 'PASS', 'PASS']);
+    });
     it('negative control: that note never covers a model: a speech or meaning file still loading beside it holds', async () => {
         const b = await loadedOnce();
         b.load('worker', RUNTIME);

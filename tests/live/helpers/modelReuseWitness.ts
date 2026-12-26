@@ -260,8 +260,8 @@ export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: r
   else if (!runtimeRepeated && runtimeAgain.some((t) => !t.finished)) hold.push('runtime-transfer-not-finished');
   if (cache !== undefined && (cache === null || ['probe-refetched', 'unproven', 'unread', 'probe-contradicts-off'].includes(cache.by))) hold.push('http-cache-not-proven');
   // PO 2026-12-26: what this row proves is that both models are ready and reused. A record of the shared runtime file that had not ended
-  // at the switch says nothing against that, so alone it is a note. With runtime bytes fetched after the switch, or a status nobody could read, it still holds.
-  const runtimeFetched = runtimeAcross.some(statusUnread) || transfers.some((t) => t.family === 'runtime' && t.phase === 'reuse' && t.bytes > 0 && t.status !== 304);
+  // at the switch says nothing against that, so alone it is a note. With runtime bytes after the switch (its own or another request's), or a status nobody could read, it still holds.
+  const runtimeFetched = runtimeAcross.some((t) => statusUnread(t) || (t.acrossSwitch!.bytes > 0 && t.status !== 304)) || transfers.some((t) => t.family === 'runtime' && t.phase === 'reuse' && t.bytes > 0 && t.status !== 304);
   if (runtimeAcross.length && runtimeFetched) hold.push('runtime-still-loading-at-switch');
   else if (runtimeAcross.length) notes.push('runtime-still-loading-at-switch');
   if (transfers.some((t) => t.family === 'other' && t.phase === 'reuse')) fail.push('unknown-model-requested');

@@ -124,7 +124,8 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
         const rows = judge(input(well, ADVICE_DUR), actionable, { well: 0.02 });
         expect(rows[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWell: 'PASS', groundingWellReason: 'ordinary_words_for_review', unsupportedDetailWords: words } });
         expect(rows[1].detail).toContain(`for review: ${words} word(s) not in the speech`);
-        expect(rows[1].detail).not.toMatch(/effective|engaging|labels/i); // a count, never the words
+        expect(rows[1].detail).toContain('no detected contradiction or forbidden claim'); // what was checked, never that every claim is supported
+        expect(rows[1].detail).not.toMatch(/effective|engaging|labels|unsupported/i); // a count, never the words
     });
     it.each([
         ['a person', 'You explained how Maria runs the board.'], ['a person who opens the sentence', 'Maria made the shared board clear.'],
