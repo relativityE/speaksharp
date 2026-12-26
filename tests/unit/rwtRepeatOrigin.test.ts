@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { COUNTED_FILLERS_LABEL, LEGACY_CLEAR_DELIVERY_LABEL } from '../../frontend/src/components/progress/repeatOutcomeCopy';
+import { COUNTED_FILLERS_LABEL, LEGACY_CLEAR_DELIVERY_LABEL, practiceTargetSentence } from '../../frontend/src/components/progress/repeatOutcomeCopy';
+import type { ProgressEvaluation } from '../../frontend/src/services/progress/buildProgressEvaluation';
+import { buildTakeaways } from '../../frontend/src/services/progress/progressPresentation';
 import { fillerMapSaved, readRepeatSavedInPage, RETIRED_CLARITY_TESTID, REPEAT_ORIGIN_ROW, REPEAT_SIGNAL_TESTIDS, type RepeatObservation, repeatOriginInPage, repeatOriginVerdict,
     type RepeatSaved } from '../live/helpers/rwtRepeatOrigin';
 
@@ -185,6 +187,31 @@ describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored com
     const v = (o: RepeatObservation[]) => repeatOriginVerdict(o, { ownRepeat: true });
     it('PASSes on its own stored comparison', () => {
         expect(v([NOT_REPEAT, OWN(page([V6B2]))])).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
+    });
+    // Nightly 51944661397: this recording is at a good pace (145 words per minute), so the app saves no pace goal and shows no target values.
+    describe('an original already at a good pace: the app compares pace, fillers and pauses, and scores no target', () => {
+        const target = buildTakeaways({ wpm: 145, clarityRaw: 88, fillerCount: 1 } as ProgressEvaluation, null).target;
+        const ON_PACE: Parts = { 'repeat-origin-tip': TIP_LINE, 'repeat-origin-target': practiceTargetSentence(target), 'repeat-pace-comparison': 'Pace: 145 → 141 words per minute',
+            'repeat-filler-comparison': `${COUNTED_FILLERS_LABEL}: 2.0 → 1.0 percent of words`, 'repeat-pause-comparison': 'Long pauses: 1.4 → 1.2 per minute' };
+        const saved = { saved: { ...SAVED, targetMetric: target.metric } };
+        const without = (id: Id): Parts => { const p = { ...ON_PACE }; delete p[id]; return p; };
+        it('PASSes on the app\'s own target and its measured comparison', () => {
+            expect(target.metric).toBe('clear_delivery');
+            expect(v([NOT_REPEAT, OWN(page([ON_PACE]), saved)])).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
+        });
+        it.each([
+            ['no comparison at all', without('repeat-pace-comparison'), 'HOLD', 'own_repeat_not_compared'],
+            ['pace said to be unmeasured', { ...ON_PACE, 'repeat-pace-comparison': 'Pace: Not measured in both takes.' }, 'HOLD', 'own_repeat_not_compared'],
+            ['the saved target not named', without('repeat-origin-target'), 'HOLD', 'own_repeat_not_compared'],
+            ['the retired clarity target scored', { ...ON_PACE, 'repeat-origin-values': 'Clear delivery: 84 → 89 points (original session → this repeat).' }, 'FAIL', 'clarity_shown_as_progress'],
+            ['a pace goal nobody was given', { ...ON_PACE, 'repeat-origin-target': 'Practice target: Pace, decrease toward 150 words per minute.' }, 'FAIL', 'target_not_saved'],
+        ] as const)('NC: %s never passes', (_n, parts, status, reason) => {
+            expect(v([OWN(page([parts]), saved)])).toMatchObject({ status, reason });
+        });
+        it('NC: a pace change one take did not measure, and a pace-goal repeat that shows only the general comparison, never pass', () => {
+            expect(v([OWN(page([ON_PACE]), { ...saved, measured: { ...MEASURED, pace: false } })])).toMatchObject({ status: 'FAIL', reason: 'signal_without_evidence' });
+            expect(v([OWN(page([{ ...NOT_COMPARED, 'repeat-pace-comparison': 'Pace: 212 → 141 words per minute' }]))])).toMatchObject({ status: 'HOLD', reason: 'own_repeat_not_compared' });
+        });
     });
     it('NC: another take\'s comparison never stands in for its not-compared page', () => {
         expect(repeatOriginVerdict([obs(page([V6B2])), OWN(page([NOT_COMPARED]))])).toMatchObject({ status: 'PASS' });

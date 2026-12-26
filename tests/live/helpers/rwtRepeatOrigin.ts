@@ -138,6 +138,8 @@ export interface RepeatObservation {
 export type RepeatOriginVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
 const norm = (t: unknown) => (typeof t === 'string' ? t.replace(/\s+/g, ' ').trim() : '');
 const shownNumber = (t: string | null) => t !== null && /\d/.test(t);
+/** RepeatOriginSection.tsx `repeat-pace-comparison`: both takes' measured pace. */
+const ON_PACE_COMPARISON = /^Pace: \d+ → \d+ words per minute$/;
 const changeShown = (t: string | null) => t !== null && /\d\s*→\s*\d/.test(t);
 
 /** One shown repeat page against its saved attempt. */
@@ -177,14 +179,20 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
         }
     }
     // Only the "a → b" form states values; "The original and repeat values … are not available." names no target.
-    const compared = r.values !== null && changeShown(r.values);
-    if (compared) {
+    const valuesShown = r.values !== null && changeShown(r.values);
+    // An original already at a good pace gives no pace goal, so its saved target is the retired clarity one (progressPresentation.ts
+    // buildTakeaways): the app names it, never scores it, and compares the measured pace, fillers and pauses instead. That comparison
+    // is stored only for a completed, comparable pair, so its pace change is this repeat's own comparison (J1.d, nightly 51944661397).
+    const onPace = o.saved.targetMetric === 'clear_delivery';
+    if (onPace && valuesShown) return { status: 'FAIL', reason: 'clarity_shown_as_progress', detail: 'the repeat page scores the retired clarity target' };
+    if (valuesShown) {
         const label = o.saved.targetMetric === 'filler_rate' ? [TARGET_METRIC_LABELS.filler_rate, COUNTED_FILLERS_LABEL]
             : [TARGET_METRIC_LABELS[o.saved.targetMetric as keyof typeof TARGET_METRIC_LABELS]].filter(Boolean);
         if (label.length === 0 || !label.some((l) => r.values!.startsWith(`${l}:`))) {
             return { status: 'FAIL', reason: 'target_not_saved', detail: 'the repeat values name a target other than the saved practice target' };
         }
     }
+    const compared = valuesShown || (onPace && r.target !== null && ON_PACE_COMPARISON.test(r.pace ?? ''));
     if (o.measured === null) return { status: 'HOLD', reason: 'evidence_unread', detail: 'the saved pace, pauses and fillers of the repeat or its original were not read' };
     if ((changeShown(r.pauses) && !o.measured.pauses) || (shownNumber(r.pace) && !o.measured.pace) || (changeShown(r.fillers) && !o.measured.fillers)) {
         return { status: 'FAIL', reason: 'signal_without_evidence', detail: 'the repeat page shows a pace, pause or filler change one of the takes did not measure' };
