@@ -1394,6 +1394,9 @@ export default class TranscriptionService {
   }
 
   private async ensureMicReadyForStart(): Promise<boolean> {
+    // One unplugged since it was opened would record only silence: let it go and open the one available now.
+    const held = this.mic?._mediaStream?.getAudioTracks?.() ?? [];
+    if (held.length > 0 && held.every((track) => track.readyState === 'ended')) this.releaseMicrophone();
     if (this.mic) return true;
 
     this.assertMayCapture();

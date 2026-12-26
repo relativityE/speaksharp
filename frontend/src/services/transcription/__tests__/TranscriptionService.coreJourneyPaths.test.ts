@@ -166,6 +166,19 @@ describe('TranscriptionService — core journey paths', () => {
       unplug();
       expect(onMicrophoneLost).not.toHaveBeenCalled();
     });
+
+    it('opens the microphone available now when the one it held was unplugged before Start', async () => {
+      const [gone, now] = [trackedMic(), trackedMic()];
+      vi.mocked(createMicStream).mockResolvedValueOnce(gone.mic).mockResolvedValueOnce(now.mic);
+      const engine = fakeStrategy();
+      vi.mocked(STTStrategyFactory.create).mockReturnValue(engine as unknown as ReturnType<typeof STTStrategyFactory.create>);
+      const service = makeService({ policy: privatePolicy });
+      await service.init();
+      gone.unplug();
+      await service.startTranscription(privatePolicy);
+      expect(service.getState()).toBe('RECORDING');
+      expect(vi.mocked(engine.start).mock.calls[0][0]).toBe(now.mic);
+    });
   });
 
   describe('one recording, one engine', () => {
