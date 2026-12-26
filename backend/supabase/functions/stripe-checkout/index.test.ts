@@ -657,6 +657,32 @@ Deno.test('local billing sandbox opens test-mode checkout and returns to the loc
   }
 });
 
+// Replaces the unreachable browser canary: check the real handler's outgoing parameters, never a provider URL.
+Deno.test('checkout return destinations always use the configured site, not a client body field', async () => {
+  const request = new Request('http://127.0.0.1:54321/functions/v1/stripe-checkout', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer valid-token', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ plan: 'pro', returnUrlOrigin: 'https://unrelated.example.invalid' }),
+  });
+  const creates: Record<string, unknown>[] = [];
+  const client = stripeWith({ sessions: { create: async (params) => {
+    creates.push(params);
+    return { id: 'cs_test_return', url: 'https://checkout.stripe.com/c/pay/cs_test_return' };
+  } } });
+  const response = await handler(request, { getEnv: localSandboxEnv, createSupabase: createSupabase(),
+    createAdmin, stripeClient: client, stripeClientMode: 'test' });
+  assertEquals(response.status, 200);
+  assertEquals(creates.length, 1);
+  const success = new URL(String(creates[0].success_url));
+  const cancel = new URL(String(creates[0].cancel_url));
+  assertEquals(success.origin, 'http://localhost:5173');
+  assertEquals(success.pathname, '/session');
+  assertEquals(success.searchParams.get('checkout'), 'success');
+  assertEquals(cancel.origin, 'http://localhost:5173');
+  assertEquals(cancel.pathname, '/pricing');
+  assertEquals(cancel.searchParams.get('checkout'), 'cancelled');
+});
+
 Deno.test('local billing sandbox is refused for hosted projects, loose flags, wrong origins and mode mismatch', async () => {
   const cases: Array<[string, Record<string, string | undefined>, string | undefined, 'test' | 'live' | 'unknown']> = [
     ['production project', { SUPABASE_URL: 'https://yxlapjuovrsvjswkwnrk.supabase.co' }, undefined, 'test'],

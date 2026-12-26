@@ -106,21 +106,19 @@ test.describe('Analytics Suite & Data Matrix', () => {
     await navigateToRoute(page, '/progress');
     await waitForFeature(page, 'analytics');
 
-    // Check for session list items
+    // The userPage fixture seeds saved sessions; missing history is a regression, not a passing detail test.
     const firstSession = page.getByTestId(/session-history-item-/).first();
-    
-    if (await firstSession.isVisible()) {
-      await openSessionDetailFromHistoryItem(page, firstSession);
+    await expect(firstSession, 'the seeded saved session must be visible').toBeVisible({ timeout: 15000 });
+    await openSessionDetailFromHistoryItem(page, firstSession);
 
-      // Verify Detail View URL and Header
-      await expect(page).toHaveURL(/\/progress\/[a-zA-Z0-9-]+/);
-      await expect(page.getByText(/session analysis/i)).toBeVisible();
-      
-      // Verify Detail Metrics
-      await expect(page.getByTestId('stat-card-speaking_pace')).toBeVisible();
-      // PO/Sam 2026-12-24: the legacy Clear Delivery diagnostic is offered only under the Custom focus.
-      await expect(page.getByText(/clear delivery/i)).toHaveCount(0);
-    }
+    // Verify Detail View URL and Header
+    await expect(page).toHaveURL(/\/progress\/[a-zA-Z0-9-]+/);
+    await expect(page.getByText(/session analysis/i)).toBeVisible();
+
+    // Verify Detail Metrics
+    await expect(page.getByTestId('stat-card-speaking_pace')).toBeVisible();
+    // PO/Sam 2026-12-24: the legacy Clear Delivery diagnostic is offered only under the Custom focus.
+    await expect(page.getByText(/clear delivery/i)).toHaveCount(0);
   });
 
   // SCENARIO 3: Error States (Invalid IDs)
