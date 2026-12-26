@@ -26,6 +26,7 @@ import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
+import { guardUnsaidDetails } from './transcriptDetailGuard.ts';
 import {
   evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, REVIEW_EVIDENCE_WRITE_MS, type GuardDecision, type SuggestionPair,
 } from './reviewEvidence.ts';
@@ -1900,6 +1901,17 @@ export async function handler(
           what_to_try_next_form: guarded.forms.what_to_try_next,
         }));
       }
+    }
+    // PO 2026-12-26: coaching never states a detail that is not in this talk. Judged against the whole saved transcript and everything
+    // the model was given. Like the guard above: the phrase is replaced, never re-asked, and only closed kinds are recorded.
+    const detailed = guardUnsaidDetails(suggestions, focusContext?.kind === 'focus' ? 'focus' : 'open_mic', { transcript: session.transcript, given: metricsText });
+    if (detailed.replaced.length > 0) {
+      suggestions = detailed.suggestions;
+      console.info('AI_COACHING_UNSAID_DETAIL_GUARD', JSON.stringify({
+        replaced: detailed.replaced.join(','),
+        what_worked: detailed.kinds.what_worked.join(','),
+        what_to_try_next: detailed.kinds.what_to_try_next.join(','),
+      }));
     }
 
     const quotaLimit = quotaResult?.limit;

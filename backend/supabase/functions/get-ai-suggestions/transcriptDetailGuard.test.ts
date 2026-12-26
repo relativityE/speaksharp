@@ -1,0 +1,84 @@
+import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
+import { DETAIL_SAFE_TEMPLATES, figures, guardUnsaidDetails, unsaidDetails, type UnsaidDetail } from './transcriptDetailGuard.ts';
+import set from './evaluation/transcripts.json' with { type: 'json' };
+
+const talk = (id: string) => ({ transcript: set.items.find((item) => item.id === id)!.transcript, given: '- Words Per Minute (WPM): 142' });
+const worked = (id: string, phrase: string) => unsaidDetails(phrase, 'what_worked', talk(id));
+
+// PO 2026-12-26: "AI could provide feedback that is correct but not use 'exact words' from the transcript."
+const RIGHT: [string, string][] = [
+  ['om-01-team-update', 'You explained the cause of the setup delay before the fix.'],
+  ['om-01-team-update', 'Naming the bottleneck and its remedy made the update easy to follow.'],
+  ['om-01-team-update', 'You gave three concrete results: a list, customers and a plan.'],
+  ['om-02-filler-heavy', 'You showed why the children need a greener place to eat.'],
+  ['om-02-filler-heavy', 'The 12 raised beds gave your request real evidence.'],
+  ['om-03-fast-pitch', 'Your trial results, "nine households to two", proved the product works.'],
+  ['om-03-fast-pitch', 'You turned a common flatmate argument into a clear need.'],
+  ['om-05-quotes-and-placeholders', "Opening with your grandmother's saying, “measure twice, cut once”, made the lesson stick."],
+  ['om-06-long-structure', 'Your three-part structure kept the later closing time easy to follow.'],
+  ['om-06-long-structure', 'You backed the change with evidence and admitted the parking problem.'],
+  ['om-06-long-structure', 'Clear Three-Part Structure With Strong Supporting Evidence'],
+  ['fp-01-points-all-detected', 'You put the busy phone line first, so online booking felt necessary.'],
+  ['fp-02-point-not-detected', "You told listeners exactly where old crates go: 'the depot on Mill Road'."],
+  ['om-01-team-update', 'A steady 142 words per minute kept the update clear.'],
+];
+Deno.test('a right reading in the coach\'s own words is never flagged', () => {
+  assertEquals(RIGHT.filter(([id, phrase]) => worked(id, phrase).length > 0), []);
+});
+
+const INVENTED: [string, string, UnsaidDetail][] = [
+  ['om-01-team-update', 'Saying "we finished early" made the benefit clear.', 'quote'],
+  ['om-01-team-update', 'Your line ‘customers loved it’ was a strong close.', 'quote'],
+  ['om-03-fast-pitch', 'Citing 500 renters gave the pitch weight.', 'number'],
+  ['om-03-fast-pitch', 'The five percent drop in late payments was persuasive.', 'number'],
+  ['om-02-filler-heavy', 'Mentioning twenty volunteers made the need feel real.', 'number'],
+  ['fp-01-points-all-detected', 'Your $2 million saving made the case.', 'number'],
+  ['om-06-long-structure', 'Your story about Sarah made the hours feel personal.', 'name'],
+  ['fp-02-point-not-detected', 'Explaining how Chicago sorts glass helped listeners.', 'name'],
+];
+Deno.test('an invented quote, figure or name is caught', () => {
+  for (const [id, phrase, kind] of INVENTED) assertEquals(worked(id, phrase), [kind], phrase);
+});
+
+// Kept visible on purpose: words alone cannot tell these from the right readings above (issue #2322).
+Deno.test('KNOWN LIMIT: an invented ordinary detail is not caught here', () => {
+  for (const [id, phrase] of [['om-01-team-update', "The board's red labels made the handoff clear."], ['om-06-long-structure', 'Your joke about the coffee machine relaxed the room.']]) {
+    assertEquals(worked(id, phrase), []);
+  }
+});
+
+Deno.test('advice may offer a line, a pause or a target the speaker did not say; only an invented name is caught', () => {
+  const next = (phrase: string) => unsaidDetails(phrase, 'what_to_try_next', talk('om-01-team-update'));
+  for (const phrase of ['Open with "Setup now takes half the time".', "Pause for two seconds before 'So next week we test'.", 'Aim for 20 words or fewer per sentence.',
+    'Try saying "Thanks, Maria" to close.', 'Try this: Open with the result.', 'Cut filler words. Pause instead.']) assertEquals(next(phrase), [], phrase);
+  assertEquals(next('Explain what Maria decided before the plan.'), ['name']);
+});
+
+Deno.test('figures: digits, words, separators, scales and years compare as the same number', () => {
+  assertEquals(figures('$1,200 or twelve hundred or 1.2 thousand'), [1200, 1200, 1200]);
+  assertEquals(figures('twenty-five, three hundred and five, 3.3 million'), [25, 305, 3_300_000]);
+  assertEquals(figures('two thousand and six; one hundred five; 300 5'), [2006, 105, 300, 5]);
+  assertEquals(figures('no figures here, and none hundred'), []);
+  assertEquals(unsaidDetails('Naming 2024 grounded the plan.', 'what_worked', { transcript: 'In twenty twenty-four we moved.', given: '' }), []);
+  assertEquals(unsaidDetails('Naming 2025 grounded the plan.', 'what_worked', { transcript: 'In twenty twenty-four we moved.', given: '' }), ['number']);
+});
+
+Deno.test('only the phrase with the invented detail is replaced, by words that state no detail themselves', () => {
+  const sources = talk('om-03-fast-pitch');
+  const pair = { version: 'v', what_worked: 'Citing 500 renters gave the pitch weight.', what_to_try_next: 'Slow down before the request.' };
+  for (const product of ['open_mic', 'focus'] as const) {
+    const out = guardUnsaidDetails(pair, product, sources);
+    assertEquals(out.replaced, ['what_worked']);
+    assertEquals(out.suggestions, { ...pair, what_worked: DETAIL_SAFE_TEMPLATES[product].what_worked });
+    assertEquals(guardUnsaidDetails(out.suggestions, product, { transcript: '', given: '' }).replaced, [], 'the replacement passes against an empty talk');
+  }
+  const clean = { ...pair, what_worked: 'You made the problem easy to recognise.' };
+  assert(guardUnsaidDetails(clean, 'open_mic', sources).suggestions === clean, 'a clean pair is returned untouched');
+});
+
+Deno.test('hostile or very long wording is judged quickly', () => {
+  const long = `${'"'.repeat(5_000)}${"'a ".repeat(5_000)}${'Aa '.repeat(5_000)}${'nine '.repeat(5_000)}`;
+  const from = performance.now();
+  unsaidDetails(long.slice(0, 20_000), 'what_worked', { transcript: long, given: '' });
+  assert(performance.now() - from < 1_500);
+});
