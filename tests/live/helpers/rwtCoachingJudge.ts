@@ -15,7 +15,7 @@
  *     say (fixture-specific unsupported patterns), must not be contradicted by the take's saved transcript (served NLI), and
  *     "what worked" must name something this speech contains (fixture anchors), the Edge evaluator's own grounding approach.
  *   - "what worked" also needs POSITIVE support (v3): every content word is in the saved transcript or ordinary evaluative
- *     wording; a neutral made-up detail ("the board's red labels", contradiction 0.01) is HOLD, never PASS. PO 2026-12-26, J3.b only: a word nobody said is counted for review and passes, because a new word is no proof of a false claim; a contradiction, an unsaid name or number, a forbidden claim and advice for no open point still count.
+ *     wording; a neutral made-up detail ("the board's red labels", contradiction 0.01) is HOLD, never PASS. PO 2026-12-26, J3.b: an unsaid ordinary praise word (closed list) is counted for review and passes.
  *   - "helps cover the chosen points" = refers PASS + both phrases grounded + no unsupported omission claim.
  * Missing or unreadable evidence is HOLD, never PASS.
  *
@@ -379,10 +379,10 @@ export function unsupportedDetailCount(praise: string, transcript: string, signp
 }
 
 /**
- * PO 2026-12-26 (J3.b only): a word nobody said is a question about coaching quality, never proof of a false claim, so it is counted
- * for review and does not hold the leg. An unsaid name or number still does, and a contradiction still FAILs. This list is read only
- * where a sentence opens, to tell an ordinary first word ("Effective opening…") from a name ("Maria…"): words that judge the speech, and
- * words for how it was delivered or organised.
+ * PO 2026-12-26 (J3.b only): an ordinary praise word nobody said is a question about coaching quality, so it is counted for review and
+ * no longer holds the leg. The exception is this closed list: words that JUDGE the speech, and words for how it was delivered or
+ * organised ("solution", "proposal" and "arc" are the ones saved nightly answers used). Signposts keep their own proof above. Any
+ * other unsaid word can be a fact ("the board's red labels"), so it still holds, as does every unsaid name and number.
  */
 const PRAISE_WORDS = ['effective', 'engaging', 'excellent', 'solid', 'smooth', 'crisp', 'concise', 'compelling', 'persuasive', 'natural', 'vivid', 'memorable',
     'thoughtful', 'polished', 'organized', 'organised', 'impressive', 'powerful', 'relatable', 'actionable', 'helpful', 'purposeful', 'steady', 'calm', 'energetic',
@@ -392,8 +392,6 @@ const PRAISE_WORDS = ['effective', 'engaging', 'excellent', 'solid', 'smooth', '
     'highlight', 'emphasize', 'emphasise', 'convey', 'articulate', 'communicate', 'present', 'deliver', 'engage', 'capture', 'grab', 'draw',
     'solution', 'proposal', 'arc', 'narrative', 'story', 'message', 'framework', 'overview', 'introduction', 'conclusion', 'summary', 'topic', 'theme', 'purpose', 'context'];
 const isPraise = among(PRAISE_WORDS);
-/** The ending of a describing word ("Captivating", "Thoughtful"), long enough that few names share it. Read only where a capital opens a sentence. */
-const DESCRIBES = /^(?=.{8})\p{Lu}\p{Ll}+(?:ing|ive|ful|ous|able|ible|less|ment|tion)$/u;
 const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen',
     'seventeen', 'eighteen', 'nineteen'];
 const NUMBER_WORDS = new Map<string, string>([...UNITS.map((w, i) => [w, String(i)] as const),
@@ -419,10 +417,16 @@ export function unsupportedNameOrNumber(praise: string, transcript: string): boo
         if (word === 'I' || word.startsWith("I'") || STOPWORDS.has(w) || EVALUATIVE.has(word.toLowerCase()) || CUE_RANK[w] !== undefined || saidWords.has(w) || said(w)) continue;
         const opens = /(?:^|[.!?:;\n])["'“‘(\s]*$/u.test(praise.slice(0, m.index));
         const plain = /^\p{Lu}[^\p{Lu}]*$/u.test(word) && !/'s$/.test(word);
-        if (!(opens && plain && (isPraise(word.toLowerCase()) || SIGNPOST_COMMENTARY.has(w) || DESCRIBES.test(word)))) return true;
+        if (!(opens && plain && (isPraise(word.toLowerCase()) || SIGNPOST_COMMENTARY.has(w)))) return true;
     }
     return false;
 }
+
+/** Whether every unsupported word (as counted above) is on the praise list. A number is left to the rule above. */
+const onlyPraiseUnsaid = (praise: string, transcript: string, signpostPath: boolean): boolean => {
+    const said = among(contentWords(transcript));
+    return contentWords(praise).every((w) => EVALUATIVE.has(w) || (signpostPath && (SIGNPOST_COMMENTARY.has(w) || SIGNPOST_WORDING.has(w))) || said(w) || isPraise(w) || numberOf(w) !== null);
+};
 
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
 export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null = null,
@@ -437,7 +441,7 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     if (contradiction === null || !transcript) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
     if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
     if (phrase === 'well' && unsupportedDetailCount(text, transcript, signpostPath) > 0) {
-        return ordinaryWords === 'review' && !unsupportedNameOrNumber(text, transcript) ? { verdict: 'PASS', reason: 'ordinary_words_for_review' } : { verdict: 'HOLD', reason: 'unsupported_detail' };
+        return ordinaryWords === 'review' && onlyPraiseUnsaid(text, transcript, signpostPath) && !unsupportedNameOrNumber(text, transcript) ? { verdict: 'PASS', reason: 'ordinary_words_for_review' } : { verdict: 'HOLD', reason: 'unsupported_detail' };
     }
     // A number of one or two digits is too short to be counted as a word above.
     if (phrase === 'well' && ordinaryWords === 'review' && unsupportedNameOrNumber(text, transcript)) return { verdict: 'HOLD', reason: 'unsupported_detail' };
@@ -514,7 +518,7 @@ export function judgeFocusCoaching(args: {
         ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(open.verdict, input.omission, gWell, gNext), evidence: helpsEv }
         : parts.every((p) => p === 'PASS')
             ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: gWell.reason === 'ordinary_words_for_review'
-                ? `actionable advice for an open point, no detected contradiction or forbidden claim; for review: ${helpsEv.unsupportedDetailWords} word(s) not in the speech`
+                ? `actionable advice for an open point, no detected contradiction, forbidden claim or unsaid detail; for review: ${helpsEv.unsupportedDetailWords} ordinary praise word(s) not in the speech`
                 : 'actionable advice for an open point, both phrases grounded in this speech, no unsupported omission claim', evidence: helpsEv }
             : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'the open-point, grounding or omission evidence is not conclusive', evidence: helpsEv };
     return [open, helps];

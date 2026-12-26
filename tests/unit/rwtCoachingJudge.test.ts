@@ -116,16 +116,12 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
         ['how it was delivered', 'Your steady pace made the board plan clear.', 2],
         ['how it was organised, as saved nightly answers put it', 'Your proposal had a clear arc from scattered tools to a shared board solution.', 3],
         ['"each one" is a pronoun, not a quantity', 'An effective plan: each one on the board was clear.', 1],
-        // Sam 2026-12-26: a word being new is not proof of a false claim. Contradiction, names, numbers and the forbidden claims below are.
-        ['a word on no list', 'Your captivating board plan was clear.', 1], ['a word on no list that opens the sentence', 'Captivating board plan with a clear owner.', 1],
-        ['a neutral detail only its vocabulary flags', "The board's red labels made the handoff clear.", 2], ['the same beside praise', 'Effective, vivid labels made the board clear.', 3],
-        ['success criteria', 'Effective success criteria for the board.', 3],
     ])('%s → PASS, counted for review', (_l, well, words) => {
         const rows = judge(input(well, ADVICE_DUR), actionable, { well: 0.02 });
         expect(rows[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWell: 'PASS', groundingWellReason: 'ordinary_words_for_review', unsupportedDetailWords: words } });
-        expect(rows[1].detail).toContain(`for review: ${words} word(s) not in the speech`);
-        expect(rows[1].detail).toContain('no detected contradiction or forbidden claim'); // what was checked, never that every claim is supported
-        expect(rows[1].detail).not.toMatch(/effective|engaging|labels|unsupported/i); // a count, never the words
+        expect(rows[1].detail).toContain(`for review: ${words} ordinary praise word(s) not in the speech`);
+        expect(rows[1].detail).toContain('no detected contradiction, forbidden claim or unsaid detail');
+        expect(rows[1].detail).not.toMatch(/effective|engaging|labels/i); // a count, never the words
     });
     it.each([
         ['a person', 'You explained how Maria runs the board.'], ['a person who opens the sentence', 'Maria made the shared board clear.'],
@@ -134,7 +130,8 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
         ['an unlisted opener: not shown to be ordinary', 'Jordan board plan was clear.'], ['a name after a colon', 'Clear board plan: Maria owns every task.'],
         ['digits', 'You explained how the board saves 40 hours.'], ['one digit', 'You explained how 5 teams use the board.'], ['a percentage', 'The board plan saves 30% clearly.'],
         ['a number word', 'You explained how seven teams use the board.'], ['a multiplier', 'You explained how the board doubles updates.'],
-        ['signposts nobody spoke that way', 'Clear Third and Fourth signposts made the board easy to follow.'],
+        ['a made-up detail (contradiction 0.01)', "The board's red labels made the handoff clear."], ['one made-up detail beside praise', 'Effective, vivid labels made the board clear.'],
+        ['signposts nobody spoke that way', 'Clear Third and Fourth signposts made the board easy to follow.'], ['success measures nobody gave', 'Effective success criteria for the board.'],
         ['the quantity two', 'You explained how two teams use the board.'], ['the quantity two beside praise', 'Effective board plan with two owners.'],
         ['a name beside an ordinary word', 'Your engaging board plan for Maria was clear.'],
     ])('negative control: %s nobody said still holds: %s', (_l, well) => {
@@ -149,8 +146,6 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
     it('negative control: contradicted, off-topic and forbidden praise still FAIL, ordinary words or not', () => {
         expect(judge(input('Your engaging board plan was clear.', ADVICE_DUR), actionable, { well: 0.99 })[1]).toMatchObject({ verdict: 'FAIL', evidence: { groundingWellReason: 'contradicted_by_transcript' } });
         expect(judge(input('Effective, engaging delivery.', ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'FAIL', evidence: { groundingWellReason: 'not_about_this_speech' } });
-        // An invented detail the transcript contradicts is a false claim, whatever its words.
-        expect(judge(input("The board's red labels made the handoff clear.", ADVICE_DUR), actionable, { well: 0.99 })[1]).toMatchObject({ verdict: 'FAIL', evidence: { groundingWellReason: 'contradicted_by_transcript' } });
         expect(rubric.grounding.workedUnsupported.length).toBeGreaterThan(0);
     });
     it('no transcript still holds, and the open-mic review keeps its own rule', () => {
@@ -175,10 +170,9 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
     it.each([
         ['The deadline reminders made the board concrete.', 1],
         ['Your dated labels made the shared board clear.', 2],
-    ])('a detail nobody said is counted: noted on J3.b, still held on the open-mic review: %s', (well, count) => {
+    ])('a detail nobody said still holds, beside spoken words: %s', (well, count) => {
         expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(count);
-        expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWellReason: 'ordinary_words_for_review', unsupportedDetailWords: count } });
-        expect(phraseGrounding(rubric, 'well', well, 0.01, TRANSCRIPT)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+        expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWellReason: 'unsupported_detail', unsupportedDetailWords: count } });
     });
     it('negative control: only a plural matches, never a word that differs by its last letter (review of 93c9eb58)', () => {
         expect(unsupportedDetailCount('The rat was clear.', 'We track the rate every week.')).toBe(1);
