@@ -356,6 +356,8 @@ const CUE_RANK: Readonly<Record<string, number>> = Object.freeze({ first: 1, fir
 // or determiner that starts the clause it introduces ("First we…", "Second, the…").
 const DISCOURSE_CUE = /(?:^|[.!?;:]\s*)(?:(firstly|secondly|thirdly|fourthly|fifthly|finally|lastly)\b|(first|second|third|fourth|fifth)(?=\s*[,:]|\s+(?:we|i|you|they|it|there|this|that|these|those|the|a|an|our|my|your|their|let's|lets)\b))/g;
 const SIGNPOST_COMMENTARY = new Set(['signpost', 'signposts', 'signposted', 'signposting', 'sequence', 'sequenced', 'ordered', 'numbered', 'enumerated']);
+/** Ordinary wording around signposts the path has already proven ("ordinal signposts made each chosen point easy to follow"). Never opens the path. */
+const SIGNPOST_WORDING = new Set(['ordinal', 'ordinals', 'chosen']);
 export function orderedSignpostPraise(praise: string, transcript: string | null): boolean {
     if (!transcript || !transcript.trim()) return false;
     const p = norm(praise);
@@ -373,7 +375,7 @@ export function orderedSignpostPraise(praise: string, transcript: string | null)
  */
 export function unsupportedDetailCount(praise: string, transcript: string, signpostPath = false): number {
     const said = among(contentWords(transcript));
-    return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !(signpostPath && SIGNPOST_COMMENTARY.has(w)) && !said(w)).length;
+    return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !(signpostPath && (SIGNPOST_COMMENTARY.has(w) || SIGNPOST_WORDING.has(w))) && !said(w)).length;
 }
 
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
@@ -454,7 +456,7 @@ export function judgeFocusCoaching(args: {
     const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
     const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission,
         groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: round(contra('well')),
-        unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript) : null,
+        unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript, orderedSignpostPraise(input.well, input.transcript)) : null,
         groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: round(contra('next')) };
     const parts: Verdict[] = [open.verdict, input.omission, gWell.verdict, gNext.verdict];
     const helps: JudgeRow = parts.includes('FAIL')
@@ -756,7 +758,7 @@ export function openMicAdvisoryRows(rubric: CoachingRubric, input: { well: strin
     const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
     const ev = { ...base, groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: lexicalOnly ? null : round(contra('well')),
         groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: lexicalOnly ? null : round(contra('next')),
-        unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript) : null,
+        unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript, orderedSignpostPraise(input.well, input.transcript)) : null,
         scorer: scored ? 'served_nli' : scorerHold ?? 'not_scored' };
     const parts = [gWell.verdict, gNext.verdict];
     const verdict: Verdict = parts.includes('FAIL') ? 'FAIL' : parts.every((p) => p === 'PASS') ? 'PASS' : 'HOLD';

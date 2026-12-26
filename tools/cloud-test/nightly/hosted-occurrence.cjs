@@ -8,9 +8,14 @@ const WORKFLOW = '.github/workflows/nightly-node.yml';
 const REF = 'refs/heads/main';
 const SHA = /^[a-f0-9]{40}$/;
 const RUN_ID = /^[1-9]\d{0,15}$/;
+/** What GitHub may report for a run whose jobs are changing over. Only these are read again: never `completed`, never an unknown value. */
+const BETWEEN_JOBS = Object.freeze(['queued','waiting','pending','requested']);
+const STATUS_REREADS = 5;
+const STATUS_WAIT_MS = 2_000;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve,ms));
 
 /** GitHub's read-only evidence for one scheduled root attempt. No environment path or caller-supplied URL. */
-async function readHostedOccurrence({ env = {}, checkoutSha, readGithub, manualAdmission } = {}) {
+async function readHostedOccurrence({ env = {}, checkoutSha, readGithub, manualAdmission, wait = pause } = {}) {
     const id = env.GITHUB_RUN_ID;
     const child=env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.NIGHTLY_KICKOFF_MODE==='full-once'&&
         SHA.test(env.NIGHTLY_MANUAL_STATE_COMMIT??'')&&SHA.test(env.NIGHTLY_SERVED_SHA??'')&&!manualAdmission;
@@ -24,15 +29,29 @@ async function readHostedOccurrence({ env = {}, checkoutSha, readGithub, manualA
         return { admitted:false, reason:'untrusted-hosted-environment' };
     }
     try {
-        const run = await readGithub(`/repos/${REPO}/actions/runs/${id}/attempts/1`);
+        const readRun = () => readGithub(`/repos/${REPO}/actions/runs/${id}/attempts/1`);
+        let run = await readRun();
         if(child){
-            if(!Number.isSafeInteger(run?.id)||String(run.id)!==id||run.run_attempt!==1||
-                run.repository?.full_name!==REPO||run.head_repository?.full_name!==REPO||
-                run.event!=='workflow_dispatch'||run.head_branch!=='main'||run.head_sha!==checkoutSha||
-                ![WORKFLOW,`${WORKFLOW}@${REF}`].includes(run.path)||run.status!=='in_progress'||
-                !Number.isSafeInteger(run.actor?.id)||run.triggering_actor?.id!==run.actor.id||
-                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(run.created_at??''))
-                return {admitted:false,reason:'github-child-attempt-disagrees'};
+            // Every field that names the run is checked on every read. This job is itself running in that run, so a status of
+            // `queued` can only mean GitHub is between jobs: read again, bounded. (J8 of nightly 51863138126 was refused by this one
+            // read; which field disagreed was not recorded, so that cause is not proven.) The run's actor and creation time never
+            // change, so a later read that names others is another run's record.
+            const first=run;
+            const names=(seen)=>!(!Number.isSafeInteger(seen?.id)||String(seen.id)!==id||seen.run_attempt!==1||
+                seen.repository?.full_name!==REPO||seen.head_repository?.full_name!==REPO||
+                seen.event!=='workflow_dispatch'||seen.head_branch!=='main'||seen.head_sha!==checkoutSha||
+                ![WORKFLOW,`${WORKFLOW}@${REF}`].includes(seen.path)||
+                !Number.isSafeInteger(seen.actor?.id)||seen.triggering_actor?.id!==seen.actor.id||
+                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(seen.created_at??'')||
+                seen.actor.id!==first?.actor?.id||seen.created_at!==first?.created_at);
+            for(let i=0;names(run)&&BETWEEN_JOBS.includes(run.status)&&i<STATUS_REREADS;i+=1){
+                await wait(STATUS_WAIT_MS);
+                run=await readRun();
+            }
+            if(!names(run))return {admitted:false,reason:'github-child-attempt-disagrees'};
+            if(run.status!=='in_progress'&&!BETWEEN_JOBS.includes(run.status))
+                return {admitted:false,reason:'github-child-attempt-status-refused'};
+            if(run.status!=='in_progress')return {admitted:false,reason:'github-child-attempt-not-in-progress'};
             const slot=`${run.created_at.slice(0,10)}T03:00:00Z`;
             const servedSha=env.NIGHTLY_SERVED_SHA;
             if(!await verifyManualChildClaim({runId:id,slot,sourceSha:checkoutSha,servedSha,

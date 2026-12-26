@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
     type BindingPage, type BindingRequest, type FenceCaptures, type RecoveryDb, type RecoveryQuery,
@@ -575,7 +577,7 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
         beforeFirst: { rows: complete([]), duplicateIdentity: false },
         beforeSuccessor: { rows: complete([{ id: 'left', user_id: U }]), duplicateIdentity: false },
         first: { recording: observed(true), snapshot: snap([row('left', L1)], L1), duplicate: false },
-        successor: { recording: observed(true), snapshot: snap([fenced, row('next', L2)], L2), duplicate: false },
+        successor: { recording: observed(true), snapshot: snap([fenced, row('next', L2)], L2), duplicate: false, created: true },
     });
     const afterSave = () => ({ snapshot: snap([fenced, row('next', L2, { status: 'completed' })], null), duplicateIdentity: false });
     const bound = (a: ReturnType<SessionCreateBinding['binding']>, b: ReturnType<SessionCreateBinding['binding']>) => ({ binding: (p: string) => (p === 'A' ? a : b) });
@@ -702,6 +704,105 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
         expect(await waited).toBe(true);
         // A take whose creation was never bound has no lease to confirm.
         expect(await b.awaitRelease('A', 20, 5)).toBe(false);
+    });
+
+    it('J5.c, nightly 51863138126: rows read before the next take was created hold; a row still missing after the server\'s answer fails', () => {
+        const early = (made: boolean) => { const c = captures(); c.successor = { ...c.successor!, created: made, snapshot: { ...c.successor!.snapshot,
+            rows: { state: 'observed', complete: true, value: (c.successor!.snapshot.rows as { value: readonly RecoverySession[] }).value.filter((r) => r.id !== 'next') } } }; return c; };
+        expect(run(early(false))).toMatchObject({ status: 'HOLD', detail: 'the next take\'s creation was not answered before its rows were read', evidence: { successorCreated: false } });
+        expect(run(early(true))).toMatchObject({ status: 'FAIL', detail: 'bound session row missing' });
+    });
+
+    describe('no answer to the next take\'s creation: only what its early read cannot show is held (Sam, 2cc609c4)', () => {
+        const B_UNKNOWN = { state: 'unavailable', reason: 'creation_unsettled' } as const;
+        type Rows = { value: readonly RecoverySession[] };
+        const edit = (s: RecoverySnapshot, change: (rows: readonly RecoverySession[]) => readonly RecoverySession[]) => { s.rows = complete(change((s.rows as Rows).value)); };
+        const early = () => { const c = captures(); c.successor!.created = false; edit(c.successor!.snapshot, () => [row('left', L1)]); c.successor!.snapshot.authority = observed({ user_id: U, lease_id: L1, state: 'recording' }); return c; };
+        const patchOld = (s: RecoverySnapshot, over: Partial<RecoverySession>) => edit(s, (rows) => rows.map((r) => r.id === 'left' ? { ...r, ...over } : r));
+        it.each([['known', B], ['unknown', B_UNKNOWN]] as const)('an early read alone holds (next take %s)', (_l, b) => {
+            expect(run(early(), bound(A, b))).toMatchObject({ status: 'HOLD', detail: 'the next take\'s creation was not answered before its rows were read' });
+            expect(run(early(), bound(A, b), afterSave(), false).status).toBe('HOLD');
+        });
+        type Change = (c: FenceCaptures, after: ReturnType<typeof afterSave>) => void;
+        const either: [string, Change, string][] = [
+            ['another account\'s row before the next take', (c) => { c.beforeSuccessor!.rows = complete([{ id: 'left', user_id: 'other' }]); }, 'row owner mismatch'],
+            ['another account\'s row in the early read itself', (c) => edit(c.successor!.snapshot, (r) => [...r, row('x', 'l', { user_id: 'other' })]), 'row owner mismatch'],
+            ['another account\'s row after the save', (_c, a) => edit(a.snapshot, (r) => [...r, row('x', 'l', { user_id: 'other' })]), 'row owner mismatch'],
+            ['another account\'s authority', (c) => { c.successor!.snapshot.authority = observed({ user_id: 'other', lease_id: L2, state: 'recording' }); }, 'authority owner mismatch'],
+            ['another run\'s read', (c) => { c.successor!.snapshot.runId = 'other'; }, 'snapshot run/owner mismatch'],
+            ['the left take\'s own row missing', (c) => edit(c.first!.snapshot, () => []), 'bound session row missing'],
+            ['an extra take before the next one', (c) => { c.beforeSuccessor!.rows = complete([{ id: 'left', user_id: U }, { id: 'x', user_id: U }]); }, 'new take identity/count mismatch or reused session'],
+            ['two new takes in the early read', (c) => edit(c.successor!.snapshot, (r) => [...r, row('x', 'l'), row('y', 'm')]), 'new take identity/count mismatch or reused session'],
+            ['two new takes after the save', (_c, a) => edit(a.snapshot, (r) => [...r, row('x', 'l', { status: 'completed' })]), 'new take identity/count mismatch or reused session'],
+            ['the left take\'s lease changed', (_c, a) => patchOld(a.snapshot, { lease_id: 'other' }), 'abandoned lease binding changed'],
+            ['the left take still active and never fenced', (_c, a) => patchOld(a.snapshot, { recording_fenced_at: null, recording_fenced_reason: null }), 'active abandoned row lacks unchanged permanent displaced fence'],
+            ['the left take reopened', (c) => patchOld(c.successor!.snapshot, { status: 'failed' }), 'abandoned status unknown or reopened'],
+            ['a lease still held after the save', (_c, a) => { a.snapshot.authority = observed({ user_id: U, lease_id: L2, state: 'recording' }); }, 'recording authority remains after save'],
+        ];
+        it.each(either)('NC: %s still fails, whether or not the next take is known', (_l, change, detail) => {
+            for (const b of [B, B_UNKNOWN]) { const c = early(), after = afterSave(); change(c, after); expect(run(c, bound(A, b), after)).toMatchObject({ status: 'FAIL', detail }); }
+        });
+        const known: [string, Change, string][] = [
+            ['its row was already there under another lease', (c) => edit(c.successor!.snapshot, (r) => [...r, row('next', 'other')]), 'recording row/status/lease mismatch'],
+            ['the one new row is another take', (c) => edit(c.successor!.snapshot, (r) => [...r, row('x', 'l')]), 'new take identity/count mismatch or reused session'],
+            ['its saved row is missing', (_c, a) => edit(a.snapshot, (r) => r.filter((x) => x.id !== 'next')), 'new take identity/count mismatch or reused session'],
+            ['it was not completed', (_c, a) => edit(a.snapshot, (r) => r.map((x) => x.id === 'next' ? { ...x, status: 'failed' } : x)), 'successor completion/lease mismatch'],
+        ];
+        it.each(known)('NC: a known next take still fails when %s', (_l, change, detail) => {
+            const c = early(), after = afterSave(); change(c, after);
+            expect(run(c, bound(A, B), after)).toMatchObject({ status: 'FAIL', detail });
+        });
+        it('NC: the page saving another take, or reusing the left one, still fails', () => {
+            expect(recoveryFenceRow(bound(A, B), early(), afterSave(), observed('left'), 'run', U, true)).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
+            expect(run(early(), bound(A, { ...B, leaseId: L1 }))).toMatchObject({ status: 'FAIL', detail: 'successor reused abandoned/baseline identity or lease' });
+        });
+        describe('the next take is unknown but the left one is known (Sam, 12d684d6)', () => {
+            const saved = (id: RecoveryRead<string | null>, c = early(), after = afterSave()) => recoveryFenceRow(bound(A, B_UNKNOWN), c, after, id, 'run', U, true);
+            const withOlder = () => {
+                const older = { id: 'older', user_id: U }, olderRow = row('older', 'l0', { status: 'completed' }), c = early(), after = afterSave();
+                c.beforeFirst!.rows = complete([older]); c.beforeSuccessor!.rows = complete([older, { id: 'left', user_id: U }]);
+                for (const s of [c.first!.snapshot, c.successor!.snapshot, after.snapshot]) edit(s, (r) => [olderRow, ...r]);
+                return { c, after };
+            };
+            it('NC: a page that saved the left take, or one from before the run, saved the wrong take', () => {
+                expect(saved(observed('left'))).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
+                const { c, after } = withOlder();
+                expect(saved(observed('older'), c, after)).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
+                // The left take is wrong even when the earlier takes could not be read.
+                const blind = early(); blind.beforeFirst!.rows = { state: 'unavailable' }; blind.beforeSuccessor!.rows = { state: 'unavailable' };
+                expect(saved(observed('left'), blind)).toMatchObject({ status: 'FAIL', detail: 'saved page binding mismatch' });
+            });
+            it('NC: a take other than the left one still active after the save', () => {
+                const after = afterSave(); edit(after.snapshot, (r) => r.map((x) => x.id === 'next' ? { ...x, status: 'active' } : x));
+                expect(saved(observed('next'), early(), after)).toMatchObject({ status: 'FAIL', detail: 'unproven active row after save' });
+            });
+            it('holds when nothing contradicts it, or when the page or the rows could not be read', () => {
+                expect(saved(observed('next')).status).toBe('HOLD');
+                const { c, after } = withOlder();
+                expect(saved(observed('next'), c, after).status).toBe('HOLD');
+                expect(saved({ state: 'unavailable' }).status).toBe('HOLD');
+                const unread = afterSave(); unread.snapshot.rows = { state: 'unavailable' };
+                expect(saved(observed('next'), early(), unread).status).toBe('HOLD');
+            });
+        });
+        it('an unreadable read is never a contradiction', () => {
+            const c = early(); c.successor!.snapshot.rows = { state: 'unavailable' }; c.first!.snapshot.authority = { state: 'unavailable' };
+            expect(run(c, bound(A, B_UNKNOWN)).status).toBe('HOLD');
+        });
+    });
+
+    it('waits for the server\'s answer to the next take\'s creation, bounded, and stops at once when it comes', async () => {
+        const page = fakePage(); const b = new SessionCreateBinding(ORIGIN, () => U); b.attach(page); b.arm('B');
+        expect(await b.awaitCreation('B', 20, 5), 'nothing was asked').toBe(false);
+        const n = rpc(L2); page.emit(n.request);
+        expect(await b.awaitCreation('B', 20, 5), 'asked, not answered').toBe(false);
+        const waited = b.awaitCreation('B', 5_000, 5);
+        setTimeout(() => { void n.created(created('next', L2)); }, 30);
+        expect(await waited).toBe(true);
+        expect(await b.awaitCreation('A', 20, 5), 'another take\'s').toBe(false);
+        const spec = readFileSync(path.join(__dirname, '../live/rwt-abandon-and-two-tabs.live.spec.ts'), 'utf8');
+        expect(spec.indexOf("await creations.awaitCreation('B'")).toBeGreaterThan(spec.indexOf('fence.beforeSuccessor = await'));
+        expect(spec.indexOf('const successorRead = await readSnapshot(')).toBeGreaterThan(spec.indexOf("await creations.awaitCreation('B'"));
     });
 
     it('carries only states and counts to the receipt, never an identity', () => {

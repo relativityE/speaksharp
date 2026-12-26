@@ -37,7 +37,29 @@ test('the three rows of run 51804393186 publish their cause and their own bounde
     assert.deepEqual(seen(J3B, HELPS, 'FAIL', { rubricVersion: 'x', bestPhrase: 'well', scores: 'planted words:0.2', bestScore: 0.41, openPointVerdict: 'HOLD', omissionVerdict: 'PASS',
         groundingWell: 'FAIL', groundingWellReason: 'contradicted_by_transcript', groundingNext: 'PASS', groundingNextReason: 'grounded' }),
     ['open-point:HOLD', 'well:FAIL', 'well-grounding:contradicted_by_transcript']);
+    // How many words were unsupported is a number beside that one reason only, never the words.
+    const held = { groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' };
+    assert.deepEqual(seen(J3B, HELPS, 'HOLD', { ...held, unsupportedDetailWords: 1 }), ['well:HOLD', 'well-grounding:unsupported_detail', 'unsupportedDetailWords:1']);
+    assert.deepEqual(seen(J3B, HELPS, 'HOLD', { ...held, unsupportedDetailWords: 'ordinal' }), ['well:HOLD', 'well-grounding:unsupported_detail', 'unsupportedDetailWords:invalid']);
+    assert.deepEqual(seen(J3B, HELPS, 'HOLD', { openPointVerdict: 'HOLD', groundingWell: 'PASS', groundingWellReason: 'grounded', unsupportedDetailWords: 0 }), ['open-point:HOLD']);
     assert.deepEqual(seen(J3B, HELPS, 'FAIL', undefined, 'no coaching answer'), ['no-coaching-answer']);
+});
+
+test('nightly 51863138126: J5.c\'s next take and J3.b\'s saved target publish their cause and their own closed states', () => {
+    const J5C = 'abandon-and-two-tabs-close-tab', NEXT = 'next take saves only itself', SAME = 'Practice again keeps the saved target';
+    const next = seen(J5C, NEXT, 'FAIL', { bindingA: 'observed', bindingB: 'observed', successorCreated: true, successorReleased: true, duplicateObserved: false, rowsBefore: 1 }, 'bound session row missing');
+    assert.deepEqual(next, ['bound-session-row-missing', 'left-take:observed', 'next-take:observed', 'next-take-created-before-read:yes', 'next-take-released:yes', 'duplicate-observed:no']);
+    const j5c = rowDiagnostics([{ suite: J5C, assertions: [{ assertion: NEXT, verdict: 'FAIL', failCodes: next }] }], { allowlist: ORDINARY_ROW_ALLOWLIST, dispatchSuites: suitesOf('J5.c') });
+    assert.deepEqual(j5c.byOwner['J5.c'].notPassing, [{ id: 'next-take-saves-only-itself', verdict: 'FAIL', codes: next }]);
+    const same = seen(J3B, SAME, 'FAIL', { reads: 40, shown: 'ready', savedAction: true, targetMatches: false, resultsKept: null, reason: 'saved-target-mismatch' });
+    assert.deepEqual(same, ['saved-target-mismatch', 'shown:ready', 'saved-point:yes', 'target-matches:no']);
+    assert.deepEqual(uploaded('J3.b', J3B, SAME, 'FAIL', same).byOwner['J3.b'].notPassing, [{ id: 'practice-again-keeps-the-saved-target', verdict: 'FAIL', codes: same }]);
+    // Nothing planted is copied: a near-miss sentence, a word, an id, or a value where a yes/no belongs.
+    for (const detail of ['bound session row missing for a@b.example', 'Bound session row missing', 'toString', '', null, 7]) assert.deepEqual(seen(J5C, NEXT, 'FAIL', {}, detail), [UNLISTED]);
+    assert.deepEqual(seen(J5C, NEXT, 'HOLD', { bindingA: 'planted', successorCreated: '5551234567' }, 'row owner mismatch'), ['row-owner-mismatch', UNLISTED]);
+    assert.deepEqual(seen(J3B, SAME, 'FAIL', { reason: 'my mother', shown: 'umbrella', savedAction: 1 }), [UNLISTED]);
+    // The same row name in the save-retry suite was not reviewed for these causes.
+    assert.equal(publishedFailCodes('next-take-saves-only-itself', next, 'save-retry-recovery'), null);
 });
 
 test('a value outside its row\'s own list is never copied: numbers under reason, words, other rows\' causes and near-miss sentences', () => {
@@ -117,6 +139,22 @@ test('every list is exactly what its producer writes, so a new or renamed cause 
     assert.deepEqual([...C.PANELS].sort(), [...states, 'not_read'].sort());
     assert.match(src('tests/live/helpers/rwtFocusPointsJourney.ts'), /`the no-comparison observation failed \(\$\{name\}\)`/);
 
+    const target = src('tests/live/helpers/rwtFocusSameTarget.ts');
+    const why = [...target.matchAll(/out\('(?:FAIL|HOLD)', '(?:[^'\\]|\\.)*', '([a-z-]+)'\)/g)].map((m) => m[1]);
+    assert.deepEqual([...C.SAME_TARGET_REASONS].sort(), [...new Set([...why, 'no-source'])].sort());
+    assert.match(src('tests/live/helpers/rwtFocusPointsJourney.ts'), /FOCUS_SAME_TARGET_ROW, 'HOLD', '[^']*', \{ reason: 'no-source' \}/);
+    assert.deepEqual([...C.SHOWN_TARGETS].sort(), [...[.../kind: ('ready'[^;]*);/.exec(target)[1].matchAll(/'([a-z]+)'/g)].map((m) => m[1]), 'not-observed'].sort());
+
+    const capture = src('tests/live/helpers/rwtRecoveryCapture.ts'), fence = src('tests/live/helpers/rwtRecoveryFence1593.ts');
+    const fenceRow = capture.slice(capture.indexOf('export function recoveryFenceRow'));
+    const binding = capture.slice(capture.indexOf('private readBinding'), capture.indexOf('/** Every identity observed'));
+    assert.match(fenceRow, /detail: `a take's creation contradicted itself \(\$\{bound\.reason\}\)`/);
+    assert.deepEqual(Object.keys(C.FENCE_CAUSES).sort(), [...new Set([
+        ...[...fenceRow.matchAll(/status: '(?:FAIL|HOLD)', detail: '((?:[^'\\]|\\.)*)'/g), ...fence.matchAll(/stop\('(?:FAIL|HOLD)', '((?:[^'\\]|\\.)*)'\)/g)].map((m) => plain(m[1])),
+        ...[...binding.matchAll(/state: 'contradiction', reason: '([a-z_]+)'/g)].map((m) => `a take's creation contradicted itself (${m[1]})`),
+    ])].sort());
+    assert.equal(new Set(Object.values(C.FENCE_CAUSES)).size, Object.keys(C.FENCE_CAUSES).length, 'one code per sentence');
+
     const judge = src('tests/live/helpers/rwtCoachingJudge.ts'), journey = src('tests/live/helpers/rwtFocusPointsJourney.ts');
     const helpsPart = judge.slice(judge.indexOf('export function judgeQuestions'), judge.indexOf('export async function focusCoachingJudgeRows') + 4000);
     const holds = [...helpsPart.matchAll(/hold: (?:signal\?\.aborted \? '([a-z_]+)' : )?'([a-z_]+)'/g)].flatMap((m) => [m[1], m[2]]).filter(Boolean);
@@ -130,10 +168,11 @@ test('every list is exactly what its producer writes, so a new or renamed cause 
 
 test('one publisher per row: no cause here is also a hold code, and each id is the reviewed map\'s own', () => {
     for (const { suites, step, id, vocabulary } of C.ROW_CAUSES) for (const suite of suites) {
-        assert.equal(ROW_ALLOWLIST.get(suite).get(step).id, id);
+        assert.equal((ROW_ALLOWLIST.get(suite) ?? ORDINARY_ROW_ALLOWLIST.get(suite)).get(step).id, id);
         assert.equal(CODE_IDS.get(id), vocabulary);
-        assert.ok(HOLD_CODE_SUITES.has(suite));
+        // An ordinary suite has no hold codes of its own; the coaching suites do, and never for this row.
+        assert.equal(HOLD_CODE_SUITES.has(suite), ROW_ALLOWLIST.has(suite), suite);
         assert.equal(observedHoldCodes({ step, verdict: 'HOLD' }, [{ step, verdict: 'HOLD', detail: '', evidence: {} }], suite), null, step);
-        for (const c of vocabulary) assert.match(c, /^[A-Za-z][A-Za-z_-]*(?::(?:[A-Za-z_]+|\d|9\+))?$/, c);
+        for (const c of vocabulary) assert.match(c, /^[A-Za-z][A-Za-z_-]*(?::(?:[A-Za-z_-]+|\d|9\+))?$/, c);
     }
 });

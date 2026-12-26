@@ -126,6 +126,9 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['SessionCreateBinding#onRequest','SessionCreateBinding#binding','SessionCreateBinding#readBinding',
     'SessionCreateBinding#detach','recoveryFenceRow'],
 }, {
+  helperFile:'tests/live/helpers/rwtRecoveryFence1593.ts',testFile:'tests/unit/rwtRecoveryCapture1593.test.ts',
+  callables:['timingIndependentContradiction','recoveryFence1593Verdict'],
+}, {
   helperFile:'tests/live/helpers/rwtDocumentIdentity.ts',testFile:'tests/unit/rwtWatchdog1593.test.ts',
   callables:['trackDocuments','documentTrackerOf'],
 }, {
@@ -439,7 +442,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["expectShownNextStep","nextStepLocator","persistedSessionId"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusSameTarget.ts',testFile:'tests/unit/rwtFocusSameTarget.test.ts',
-  callables:["pointHash","focusSameTargetVerdict","readTargetInPage","readReviewStepInPage","readDeviceCheckInPage","readCueInPage"],
+  callables:["instructionHash","focusSetHash","expectedSavedAction","focusSameTargetVerdict","readTargetInPage","readReviewStepInPage","readDeviceCheckInPage","readCueInPage"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusSaveIsolation.ts',testFile:'tests/unit/rwtFocusSaveIsolation.test.ts',
   callables:["focusDesignedSaves","focusCapturedTakes"],

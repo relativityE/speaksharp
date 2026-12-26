@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { digestOf, historyPreservedVerdict, j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
 
 const v_history = (obs: Parameters<typeof historyPreservedVerdict>[0]) => historyPreservedVerdict(obs).status;
-import { compareRecentRows, goalRoundTrip, REPEAT_RESOLVE_WAIT_MS, runJ1dLeg, settledRepeatSaved } from '../live/helpers/rwtJ1dLeg';
+import { compareRecentRows, goalRoundTrip, isLinkedRepeat, REPEAT_RESOLVE_WAIT_MS, runJ1dLeg, settledRepeatSaved } from '../live/helpers/rwtJ1dLeg';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -268,9 +268,28 @@ describe('settledRepeatSaved: the journey\'s own repeat waits (bounded) for this
         expect(c.now()).toBe(REPEAT_RESOLVE_WAIT_MS);
         expect(reads).toBe(REPEAT_RESOLVE_WAIT_MS / 500 + 1);
     });
-    it('only the journey\'s own repeat (take C) waits; every other take is read at once', () => {
+    // Run 51863138126: the row waited on take C, which the app never links, and HELD repeat_attempt_unresolved. The linked
+    // repeat is B, started from the saved review's own practice action; C starts from the after-recording review's button.
+    it('the linked repeat is take B, never the after-recording take C the improvement row reads', () => {
+        const ctx = { linkedRepeatTakeId: 'take-b', improvementTakeId: 'take-c' };
+        expect(['take-a', 'take-d', 'take-b', 'take-c'].filter((id) => isLinkedRepeat(ctx, id))).toEqual(['take-b']);
+    });
+    it('NC: with no named linked repeat, no take is one', () => {
+        for (const linkedRepeatTakeId of [null, undefined]) expect(isLinkedRepeat({ linkedRepeatTakeId }, 'take-c')).toBe(false);
+        expect(isLinkedRepeat({ linkedRepeatTakeId: '' }, '')).toBe(false);
+    });
+    it('the product links only the saved review\'s practice action, not the after-recording review\'s button', () => {
+        const read = (p: string) => readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../frontend/src', p), 'utf8');
+        expect(read('components/analytics/SavedPracticeLoopReview.tsx')).toContain('useLinkedRepeat(sessionId)');
+        for (const p of ['pages/SessionPage.tsx', 'components/session/SessionOverhaulView.tsx', 'components/session/SessionVerdict.tsx']) {
+            expect(read(p)).not.toMatch(/useLinkedRepeat|setPracticeAgainIntent/);
+        }
+    });
+    it('only the journey\'s linked repeat (take B) waits; every other take is read at once', () => {
         const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../live/helpers/rwtJ1dLeg.ts'), 'utf8');
-        expect(src).toContain('repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, id === ctx.improvementTakeId)');
+        expect(src).toContain('repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, isLinkedRepeat(ctx, id), ctx.linkedRepeatOriginalId ?? null)');
+        const own = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../live/helpers/rwtJ1OwnAccount.ts'), 'utf8');
+        expect(own).toContain('linkedRepeatTakeId: takeB, linkedRepeatOriginalId: takeA, improvementTakeId: takeC,');
         expect(src).toContain('expectedRepeat ? await settledRepeatSaved(readSaved, (ms) => page.waitForTimeout(ms)) : await readSaved()');
     });
 });

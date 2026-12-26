@@ -44,6 +44,13 @@ export interface J1dLegContext {
      * service-role client for the app's calculation over C's saved rows. Absent → the row HOLDs.
      */
     improvementTakeId?: string | null;
+    /**
+     * The journey's linked repeat: the take started from the saved review's own practice action (J1.d: B), the only one the
+     * app links and compares (useLinkedRepeat). C starts from the after-recording review's button, which links nothing.
+     */
+    linkedRepeatTakeId?: string | null;
+    /** The original the journey selected before that press (J1.d: A); the linked repeat must be saved against exactly it. */
+    linkedRepeatOriginalId?: string | null;
     afterRecordingImprovement?: AfterRecordingImprovement | null;
     improvementAdmin?: ImprovementAdmin | null;
 }
@@ -231,7 +238,7 @@ async function overviewRead(page: Page, card: string, header = false): Promise<P
  * none is read at once, so a block shown without an attempt still FAILs.
  */
 async function repeatObservationOf(page: Page, origin: string, anonKey: string | null, takeId: string,
-    savedTakes: Readonly<Record<string, SavedTakeFacts>> | null, expectedRepeat = false): Promise<RepeatObservation> {
+    savedTakes: Readonly<Record<string, SavedTakeFacts>> | null, expectedRepeat = false, expectedOriginalId: string | null = null): Promise<RepeatObservation> {
     const readSaved = async () => (anonKey ? await page.evaluate(readRepeatSavedInPage, { origin, anon: anonKey, id: takeId, tokenKey: AUTH_TOKEN_KEY.source }).catch(() => null) : null);
     // The app resolves a repeat's attempt after its save, without blocking it, and retries a pending one on each page load
     // (recordProgress.ts reconcileProgressEvaluations); this goto is such a load. So the journey's own repeat may still read
@@ -245,7 +252,12 @@ async function repeatObservationOf(page: Page, origin: string, anonKey: string |
         pauses: both.every((f) => f!.signals.pauses.state === 'measured' || f!.signals.pauses.state === 'either_zero'),
         fillers: both.every((f) => fillerMapSaved(f!.signals.fillers)),
     };
-    return { read, saved, measured, ...(expectedRepeat ? { expectedRepeat: true } : {}) };
+    return { read, saved, measured, ...(expectedRepeat ? { expectedRepeat: true, expectedOriginalId } : {}) };
+}
+
+/** Whether this take is the journey's named linked repeat; with none named (or an empty id), no take is. */
+export function isLinkedRepeat(ctx: Pick<J1dLegContext, 'linkedRepeatTakeId'>, takeId: string): boolean {
+    return typeof ctx.linkedRepeatTakeId === 'string' && ctx.linkedRepeatTakeId.length > 0 && takeId === ctx.linkedRepeatTakeId;
 }
 
 /** Bound on re-reading the journey's own repeat while this page load's reconciler resolves its pending attempt. */
@@ -498,7 +510,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             if (reopened[digestOf(id)]) transcripts[digestOf(id)] = await shownTranscript(page);
             // Nightly audit Dec 24 (M6, Sam's ruling): a reopened repeat states its saved target, the original tip and only measured
             // signals, with no clarity and no "like" counted. Every loaded take is read; only J1.b's repeat renders the block.
-            if (reopened[digestOf(id)]) repeats.push(await repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, id === ctx.improvementTakeId));
+            if (reopened[digestOf(id)]) repeats.push(await repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, isLinkedRepeat(ctx, id), ctx.linkedRepeatOriginalId ?? null));
             // Finding 51: on C's own loaded detail, its Session improvement (bounded; returns once settled) and the calculation.
             if (reopened[digestOf(id)] && id === ctx.improvementTakeId) {
                 obs.savedImprovement = await readImprovementScreen(page as never, SAVED_IMPROVEMENT, await pageUid(page), { boundTakeId: id })
@@ -510,8 +522,8 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         obs.reopened = reopened;
         obs.shownTranscripts = transcripts;
         obs.repeatOrigins = repeats.length === known.length ? repeats : null;
-        // The caller named its own repeat (take C; null when it did not save): the row rests on that take's own comparison.
-        obs.ownRepeatExpected = ctx.improvementTakeId !== undefined;
+        // The caller named its linked repeat (take B; null when it did not save): the row rests on that take's own comparison.
+        obs.ownRepeatExpected = ctx.linkedRepeatTakeId !== undefined;
 
         // The paired control (after): the same owner reads the exact take again.
         if (anonKey && requestedId && (await pageUid(page)) === ownerUid) {

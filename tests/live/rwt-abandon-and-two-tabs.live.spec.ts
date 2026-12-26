@@ -547,6 +547,8 @@ const AHT10_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mi
 const AHT11_START_PRESS_BUDGET: StartPressBudget = { total: 4, perControl: { 'mic-start': 4, 'mic-download': 3 } };
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
+/** The next take's row is created just after recording is shown; the wait ends at the server's answer, never at this bound when it comes. */
+const SUCCESSOR_CREATION_MS = 10_000;
 
 /** J6 strict: A presses once to record (Download & start on a cold model, or Start); no other place may press at all. */
 const ONE_INSTANCE_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-start': 1, 'mic-download': 1 } };
@@ -1190,8 +1192,10 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         watch.setFaultPhase(false);
         if (start.status !== 'PASS') return;
         // Case 10 B: the successor as it records, BEFORE Stop — the displaced take's fence must already hold.
+        // The app creates the take's row just after it shows RECORDING: wait for that answer, then read once, still recording.
+        const successorCreated = await creations.awaitCreation('B', SUCCESSOR_CREATION_MS);
         const successorRead = await readSnapshot(recoveryDb, recoveryRunId, owner.uid);
-        fence.successor = { recording: await readRecording(returned), snapshot: successorRead.snapshot, duplicate: successorRead.duplicateIdentity };
+        fence.successor = { recording: await readRecording(returned), snapshot: successorRead.snapshot, duplicate: successorRead.duplicateIdentity, created: successorCreated };
         creations.arm(null);
         await returned.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
         await stopBenchmarkRecording(returned, `abandon-${variant}-2`, 180_000);

@@ -38,8 +38,69 @@ const ISOLATION_CAUSES = Object.freeze({
 const ISOLATION_COUNTS = Object.freeze(['designedTakes', 'takes', 'leases', 'missingBindings', 'ambiguousBindings', 'straySaves', 'capturedTakes',
     'completedSessions', 'foreign', 'disagree']);
 
+/**
+ * Nightly 51863138126: J5.c's `next take saves only itself` failed and named no cause. rwtRecoveryCapture.ts recoveryFenceRow and the
+ * oracle behind it (rwtRecoveryFence1593.ts): the row's whole detail sentence, never a part of it, and its own closed states.
+ */
+const FENCE_CAUSES = Object.freeze({
+    'an account read observed a duplicate session identity': 'an-account-read-observed-a-duplicate-session-identity',
+    'a required capture point was not reached': 'a-required-capture-point-was-not-reached',
+    "the next take's creation was not answered before its rows were read": 'the-next-take-creation-was-not-answered-before-its-rows-were-read',
+    "the next take's recording lease is gone, but the server never confirmed releasing it": 'the-next-take-recording-lease-is-gone-but-the-server-never-confirmed-releasing-it',
+    "a take's creation contradicted itself (creation_owner_mismatch)": 'a-take-creation-contradicted-itself-creation-owner-mismatch',
+    "a take's creation contradicted itself (creation_lease_mismatch)": 'a-take-creation-contradicted-itself-creation-lease-mismatch',
+    "a take's creation contradicted itself (one_session_two_leases)": 'a-take-creation-contradicted-itself-one-session-two-leases',
+    'missing snapshot binding': 'missing-snapshot-binding',
+    'snapshot run/owner mismatch': 'snapshot-run-owner-mismatch',
+    'rows unavailable or incomplete': 'rows-unavailable-or-incomplete',
+    'unreadable row identity': 'unreadable-row-identity',
+    'row owner mismatch': 'row-owner-mismatch',
+    'duplicate row identity': 'duplicate-row-identity',
+    'required session field unselected or unreadable': 'required-session-field-unselected-or-unreadable',
+    'session status unreadable': 'session-status-unreadable',
+    'unknown session status cannot establish a closed row': 'unknown-session-status-cannot-establish-a-closed-row',
+    'authority read unavailable': 'authority-read-unavailable',
+    'authority identity unreadable': 'authority-identity-unreadable',
+    'authority owner mismatch': 'authority-owner-mismatch',
+    'bound session row missing': 'bound-session-row-missing',
+    'recording binding unavailable': 'recording-binding-unavailable',
+    'recording observation unavailable': 'recording-observation-unavailable',
+    'bound take was not observed recording': 'bound-take-was-not-observed-recording',
+    'recording row/status/lease mismatch': 'recording-row-status-lease-mismatch',
+    'recording take is fenced': 'recording-take-is-fenced',
+    'recording authority mismatch': 'recording-authority-mismatch',
+    'new take identity/count mismatch or reused session': 'new-take-identity-count-mismatch-or-reused-session',
+    'run/owner binding unavailable': 'run-owner-binding-unavailable',
+    'successor reused abandoned/baseline identity or lease': 'successor-reused-abandoned-baseline-identity-or-lease',
+    'unknown active row during recording': 'unknown-active-row-during-recording',
+    'saved page binding unavailable': 'saved-page-binding-unavailable',
+    'saved page binding mismatch': 'saved-page-binding-mismatch',
+    'successor completion/lease mismatch': 'successor-completion-lease-mismatch',
+    'successor was displaced before save': 'successor-was-displaced-before-save',
+    'recording authority remains after save': 'recording-authority-remains-after-save',
+    'abandoned lease binding changed': 'abandoned-lease-binding-changed',
+    'active abandoned row lacks unchanged permanent displaced fence': 'active-abandoned-row-lacks-unchanged-permanent-displaced-fence',
+    'abandoned status unknown or reopened': 'abandoned-status-unknown-or-reopened',
+    'unproven active row after save': 'unproven-active-row-after-save',
+});
+const BINDINGS = Object.freeze(['observed', 'unavailable', 'contradiction']);
+/** A yes/no field: `<name>:yes`, `<name>:no`; anything else but absent or null is published as `code-unlisted`. */
+const flag = (e, field, name) => !Object.hasOwn(e, field) || e[field] === null ? [] : [e[field] === true ? `${name}:yes` : e[field] === false ? `${name}:no` : ''];
+const FENCE_FLAGS = Object.freeze([['successorCreated', 'next-take-created-before-read'], ['successorReleased', 'next-take-released'], ['duplicateObserved', 'duplicate-observed']]);
+
+/** The same run: J3.b's `Practice again keeps the saved target` failed with its reason unpublished. rwtFocusSameTarget.ts, and the journey's own `no-source`. */
+const SAME_TARGET_REASONS = Object.freeze(['no-source', 'source-unread', 'saved-take-missing', 'source-set-missing', 'saved-results-invalid', 'no-distinct-repeat',
+    'not-observed', 'invented-target', 'no-target-unsettled', 'saved-target-mismatch', 'saved-target-unavailable', 'saved-target-lost', 'saved-target-not-shown', 'source-after-unread',
+    'saved-results-changed', 'repeat-set-unread', 'set-changed', 'review-unsettled', 'device-check-unread', 'not-checked-on-device', 'cue-unread', 'cue-stored',
+    'cue-mismatch', 'invented-step', 'no-step-shown', 'cue-unlabelled']);
+const SHOWN_TARGETS = Object.freeze(['ready', 'pending', 'unavailable', 'absent', 'not-observed']);
+const SAME_TARGET_FLAGS = Object.freeze([['savedAction', 'saved-point'], ['targetMatches', 'target-matches'], ['resultsKept', 'results-kept'], ['sameSet', 'same-set'],
+    ['reviewStep', 'review-step'], ['checkedOnDevice', 'checked-on-device'], ['cueShown', 'cue-shown'], ['cueMatches', 'cue-matches']]);
+const flagCodes = (flags) => flags.flatMap(([, name]) => [`${name}:yes`, `${name}:no`]);
+
 /** repeatMetricWording.ts noComparisonVerdict (its PASS reason is not a cause) and the journey's own failed observation. */
-const NO_COMPARISON_REASONS = Object.freeze(['no_target_unverified', 'press_not_unlinked', 'server_read_failed', 'attempt_stored', 'panel_not_settled', 'comparison_shown']);
+const NO_COMPARISON_REASONS = Object.freeze(['no_target_unverified', 'press_not_unlinked', 'server_read_failed', 'attempt_stored', 'panel_not_settled', 'comparison_shown',
+    'press_not_linked', 'target_attempt_not_bound_once']);
 const LINKAGES = Object.freeze(['linked', 'unlinked', 'unverified']);
 const PANELS = Object.freeze(['eligible', 'not_settled', 'error', 'insufficient', 'ineligible', 'not_read']);
 const NO_COMPARISON_COUNTS = Object.freeze(['boundToRepeat', 'onSource', 'attemptLines']);
@@ -57,7 +118,8 @@ const part = (e, field, name) => (e[field] === 'PASS' ? [] : word(e, field, name
 const grounding = (e, field, name) => (e[field] === 'PASS' ? [] : word(e, `${field}Reason`, `${name}-grounding`, GROUNDING));
 const judged = (e, detail) => {
     if (typeof e.reason === 'string') return [e.reason];
-    const parts = [...JUDGED_PARTS.flatMap(([field, name]) => part(e, field, name)), ...grounding(e, 'groundingWell', 'well'), ...grounding(e, 'groundingNext', 'next')];
+    const parts = [...JUDGED_PARTS.flatMap(([field, name]) => part(e, field, name)), ...grounding(e, 'groundingWell', 'well'),
+        ...(e.groundingWellReason === 'unsupported_detail' ? count(e, 'unsupportedDetailWords') : []), ...grounding(e, 'groundingNext', 'next')];
     return parts.length ? parts : detail === 'no coaching answer' ? ['no-coaching-answer'] : [];
 };
 
@@ -69,11 +131,19 @@ const ROW_CAUSES = Object.freeze([
         vocabulary: list(Object.values(ISOLATION_CAUSES), countCodes(ISOLATION_COUNTS)) },
     { suites: new Set(['focus-points-partial']), step: 'no repeat comparison is shown or stored without a target', id: 'no-comparison-without-a-target',
         read: (e, detail) => [typeof e.reason === 'string' ? e.reason : OBSERVATION_FAILED.test(String(detail ?? '')) ? 'observation-failed' : '',
-            ...word(e, 'linkage', 'linkage', LINKAGES), ...word(e, 'panelState', 'panel', PANELS), ...NO_COMPARISON_COUNTS.flatMap((f) => (e[f] === null ? [] : count(e, f)))],
-        vocabulary: list(NO_COMPARISON_REASONS, 'observation-failed', LINKAGES.map((v) => `linkage:${v}`), PANELS.map((v) => `panel:${v}`), countCodes(NO_COMPARISON_COUNTS)) },
+            ...word(e, 'linkage', 'linkage', LINKAGES), ...word(e, 'panelState', 'panel', PANELS), ...NO_COMPARISON_COUNTS.flatMap((f) => (e[f] === null ? [] : count(e, f))),
+            ...flag(e, 'sameAttempt', 'same-attempt')],
+        vocabulary: list(NO_COMPARISON_REASONS, 'observation-failed', LINKAGES.map((v) => `linkage:${v}`), PANELS.map((v) => `panel:${v}`), countCodes(NO_COMPARISON_COUNTS), 'same-attempt:yes', 'same-attempt:no') },
+    { suites: new Set(['focus-points-session', 'focus-points-partial']), step: 'Practice again keeps the saved target', id: 'practice-again-keeps-the-saved-target',
+        read: (e) => [typeof e.reason === 'string' ? e.reason : '', ...word(e, 'shown', 'shown', SHOWN_TARGETS), ...SAME_TARGET_FLAGS.flatMap(([f, name]) => flag(e, f, name))],
+        vocabulary: list(SAME_TARGET_REASONS, SHOWN_TARGETS.map((v) => `shown:${v}`), flagCodes(SAME_TARGET_FLAGS)) },
+    { suites: new Set(['abandon-and-two-tabs-navigate-away', 'abandon-and-two-tabs-close-tab']), step: 'next take saves only itself', id: 'next-take-saves-only-itself',
+        read: (e, detail) => [(typeof detail === 'string' && Object.hasOwn(FENCE_CAUSES, detail) && FENCE_CAUSES[detail]) || '', ...word(e, 'bindingA', 'left-take', BINDINGS),
+            ...word(e, 'bindingB', 'next-take', BINDINGS), ...FENCE_FLAGS.flatMap(([f, name]) => flag(e, f, name))],
+        vocabulary: list(Object.values(FENCE_CAUSES), ['left-take', 'next-take'].flatMap((n) => BINDINGS.map((v) => `${n}:${v}`)), flagCodes(FENCE_FLAGS)) },
     { suites: new Set(['focus-points-partial']), step: 'Focus coaching helps cover the chosen points', id: 'focus-coaching-helps-cover-the-chosen-points',
         read: judged,
         vocabulary: list(JUDGE_HOLDS, 'no-coaching-answer', JUDGED_PARTS.flatMap(([, name]) => PART_VERDICTS.map((v) => `${name}:${v}`)),
-            ['well', 'next'].flatMap((p) => GROUNDING.map((g) => `${p}-grounding:${g}`))) },
+            ['well', 'next'].flatMap((p) => GROUNDING.map((g) => `${p}-grounding:${g}`)), countCodes(['unsupportedDetailWords'])) },
 ]);
-module.exports = { ISOLATION_CAUSES, ISOLATION_COUNTS, NO_COMPARISON_REASONS, LINKAGES, PANELS, JUDGE_HOLDS, GROUNDING, ROW_CAUSES };
+module.exports = { FENCE_CAUSES, SAME_TARGET_REASONS, SHOWN_TARGETS, ISOLATION_CAUSES, ISOLATION_COUNTS, NO_COMPARISON_REASONS, LINKAGES, PANELS, JUDGE_HOLDS, GROUNDING, ROW_CAUSES };

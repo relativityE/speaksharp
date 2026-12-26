@@ -52,7 +52,7 @@ const WELL_FROM = Object.freeze(['coach', 'results']);
 const VISIBLE_SAVED_CODES = Object.freeze(new Set([...SHOWN_NEXT.map((k) => `shownNext:${k}`), ...WELL_FROM.map((w) => `wellFrom:${w}`)]));
 /** rwtRepeatOrigin.ts: why J1.d's reopened repeat page failed or held (nightly 51804393186: it held with no published reason). */
 const REPEAT_REASONS = Object.freeze(new Set(['clarity_shown_as_progress', 'discourse_counted_as_filler', 'evidence_unread', 'no_repeat_shown',
-    'no_stored_comparison', 'own_repeat_attempt_unread', 'own_repeat_not_compared', 'own_repeat_unobserved', 'repeat_attempt_unresolved', 'repeat_block_twice', 'repeat_unread', 'repeat_without_saved_attempt', 'saved_attempt_unread', 'saved_repeat_block_missing',
+    'no_stored_comparison', 'own_repeat_attempt_unread', 'own_repeat_not_compared', 'own_repeat_unobserved', 'repeat_attempt_unresolved', 'repeat_block_twice', 'repeat_original_differs', 'repeat_original_unknown', 'repeat_unread', 'repeat_without_saved_attempt', 'saved_attempt_unread', 'saved_repeat_block_missing',
     'signal_without_evidence', 'target_not_saved', 'tip_not_original']));
 const J1D_SUITE = 'returning-signout-j1d';
 const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
