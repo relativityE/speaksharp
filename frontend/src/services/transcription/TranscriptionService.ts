@@ -577,6 +577,7 @@ export default class TranscriptionService {
       onAudioData: options.onAudioData,
       onError: options.onError,
       onHistoryUpdate: options.onHistoryUpdate,
+      onCaptureLimitReached: options.onCaptureLimitReached,
     };
 
     // 2. stable strategyCallbacks

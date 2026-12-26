@@ -122,6 +122,15 @@ describe('TranscriptionService — core journey paths', () => {
     }
   });
 
+  it('passes the recording-limit signal to the callback the service was created with', async () => {
+    vi.mocked(STTStrategyFactory.create).mockReturnValueOnce(fakeStrategy() as unknown as ReturnType<typeof STTStrategyFactory.create>);
+    const service = makeService({ policy: privatePolicy, mockMic: okMic() });
+    await service.init();
+    const info = { bufferedSeconds: 900, limitSeconds: 900 };
+    createdCallbacks()[0].onCaptureLimitReached?.(info);
+    expect(onCaptureLimitReached).toHaveBeenCalledExactlyOnceWith(info);
+  });
+
   describe('one recording, one engine', () => {
     it('drops every callback from a superseded engine while the current engine still reaches the page', async () => {
       const engines = [fakeStrategy(), fakeStrategy()];
