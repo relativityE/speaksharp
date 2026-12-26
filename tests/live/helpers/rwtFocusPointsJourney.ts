@@ -1658,12 +1658,12 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         }
 
         // ── AHT-02/03 same-target-repeat, its Progress part ──
-        // A saved Focus take names no point (PO 2026-12-23, item 7), so neither Focus leg has a target to compare: both record that no
-        // comparison is stored or shown. The panel is read in THIS page (#2055: a second tab is refused), after every take saved.
+        // A saved take that names no point has no target to compare: no comparison is stored or shown. One whose verified missed point was
+        // practised has exactly one attempt, bound to that take and this repeat (Sam, nightly 51863138126). The panel is read in THIS page (#2055: a second tab is refused), after every take saved.
         await test.step('no repeat comparison is shown or stored without a target', async () => {
             try {
                 const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
-                let stored: { boundToRepeat: number; onSource: number } | null = null;
+                let stored: { boundToRepeat: number; onSource: number; sameAttempt: boolean } | null = null;
                 if (persistedId && repeatSessionId && persistedId !== repeatSessionId && owner.uid && admin) {
                     const { data: bound, error: boundErr } = await admin.from('progress_recommendation_attempts').select('id')
                         .eq('user_id', owner.uid).eq('practice_session_id', repeatSessionId).limit(2);
@@ -1672,7 +1672,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     const { data: onSource, error: sourceErr } = recsErr || !recs || recs.length === 0 ? { data: [], error: recsErr }
                         : await admin.from('progress_recommendation_attempts').select('id')
                             .eq('user_id', owner.uid).in('recommendation_id', recs.map((r) => r.id)).limit(2);
-                    if (!boundErr && !recsErr && !sourceErr && bound && recs && onSource) stored = { boundToRepeat: bound.length, onSource: onSource.length };
+                    if (!boundErr && !recsErr && !sourceErr && bound && recs && onSource) stored = { boundToRepeat: bound.length, onSource: onSource.length,
+                        sameAttempt: bound.length === 1 && onSource.length === 1 && bound[0].id === onSource[0].id };
                 }
                 const input = { sameTargetReason, linkage, stored };
                 let panelRead: Parameters<typeof noComparisonVerdict>[0]['page'] = null;

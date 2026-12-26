@@ -199,6 +199,19 @@ export class SessionCreateBinding {
         }
     }
 
+    /**
+     * Wait, at most `boundMs`, for this phase's creation to be answered. The app shows RECORDING first and creates the take's row
+     * after it, so a read taken the moment recording is seen can come before the row exists (J5.c, nightly 51863138126).
+     */
+    async awaitCreation(phase: string, boundMs: number, stepMs = 100): Promise<boolean> {
+        const deadline = Date.now() + boundMs;
+        for (;;) {
+            if (this.binding(phase).state !== 'unavailable') return true;
+            if (Date.now() >= deadline) return false;
+            await new Promise((resolve) => setTimeout(resolve, stepMs));
+        }
+    }
+
     onRequest(request: BindingRequest): void {
         if (this.closed) return;
         let url: URL;
@@ -294,7 +307,8 @@ export async function readRecording(page: { evaluate: <R>(fn: () => R) => Promis
 export type FenceCaptures = {
     beforeFirst?: RowsCapture<RecoveryRowIdentity>; beforeSuccessor?: RowsCapture<RecoveryRowIdentity>;
     first?: { recording: RecoveryRead<boolean>; snapshot: RecoverySnapshot; duplicate: boolean };
-    successor?: { recording: RecoveryRead<boolean>; snapshot: RecoverySnapshot; duplicate: boolean };
+    /** `created`: the server had answered this take's creation before the read, so a missing row is a fact, not an early look. */
+    successor?: { recording: RecoveryRead<boolean>; snapshot: RecoverySnapshot; duplicate: boolean; created: boolean };
 };
 
 /**
@@ -310,7 +324,7 @@ export function recoveryFenceRow(creations: Pick<SessionCreateBinding, 'binding'
     const a = creations.binding('A');
     const b = creations.binding('B');
     const evidence = {
-        bindingA: a.state, bindingB: b.state, successorReleased,
+        bindingA: a.state, bindingB: b.state, successorReleased, successorCreated: recovery.successor?.created ?? null,
         duplicateObserved: Boolean(recovery.beforeFirst?.duplicateIdentity || recovery.beforeSuccessor?.duplicateIdentity
             || recovery.first?.duplicate || recovery.successor?.duplicate || afterSave.duplicateIdentity),
     };
@@ -318,6 +332,9 @@ export function recoveryFenceRow(creations: Pick<SessionCreateBinding, 'binding'
     for (const bound of [a, b]) if (bound.state === 'contradiction') return { status: 'FAIL', detail: `a take's creation contradicted itself (${bound.reason})`, evidence };
     if (!recovery.beforeFirst || !recovery.beforeSuccessor || !recovery.first || !recovery.successor) {
         return { status: 'HOLD', detail: 'a required capture point was not reached', evidence };
+    }
+    if (!recovery.successor.created) {
+        return { status: 'HOLD', detail: 'the next take\'s creation was not answered before its rows were read', evidence };
     }
     const take = (bound: typeof a) => (bound.state === 'observed' ? { sessionId: bound.sessionId, leaseId: bound.leaseId } : { sessionId: null, leaseId: null });
     const verdict = recoveryFence1593Verdict({

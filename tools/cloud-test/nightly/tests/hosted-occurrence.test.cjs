@@ -130,10 +130,11 @@ test('NC: a status that never settles is refused after a bounded number of reads
     assert.equal(c.waits.length,5);
 });
 test('NC: a finished or unknown status, and any identity that differs, are refused on the first read',async()=>{
-    for(const extra of [{status:'completed'},{status:'something-new'},{status:null},{status:'queued',head_sha:'b'.repeat(40)},
-        {status:'queued',run_attempt:2},{status:'queued',event:'schedule'},{status:'queued',triggering_actor:{id:13}},{head_branch:'other'}]){
+    for(const [reason,extra] of [...[{status:'completed'},{status:'something-new'},{status:null}].map(x=>['github-child-attempt-status-refused',x]),
+        ...[{status:'queued',head_sha:'b'.repeat(40)},{status:'completed',head_sha:'b'.repeat(40)},{status:'queued',run_attempt:2},{status:'queued',event:'schedule'},
+            {status:'queued',triggering_actor:{id:13}},{head_branch:'other'}].map(x=>['github-child-attempt-disagrees',x])]){
         const c=childInput([extra,{}]);
-        assert.deepEqual(await readHostedOccurrence(c.input),{admitted:false,reason:'github-child-attempt-disagrees'},JSON.stringify(extra));
+        assert.deepEqual(await readHostedOccurrence(c.input),{admitted:false,reason},JSON.stringify(extra));
         assert.equal(c.count(),1);
         assert.deepEqual(c.waits,[]);
     }

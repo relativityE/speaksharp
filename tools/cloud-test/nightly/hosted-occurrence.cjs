@@ -44,8 +44,9 @@ async function readHostedOccurrence({ env = {}, checkoutSha, readGithub, manualA
                 await wait(STATUS_WAIT_MS);
                 run=await readRun();
             }
-            if(!names(run)||(run.status!=='in_progress'&&!BETWEEN_JOBS.includes(run.status)))
-                return {admitted:false,reason:'github-child-attempt-disagrees'};
+            if(!names(run))return {admitted:false,reason:'github-child-attempt-disagrees'};
+            if(run.status!=='in_progress'&&!BETWEEN_JOBS.includes(run.status))
+                return {admitted:false,reason:'github-child-attempt-status-refused'};
             if(run.status!=='in_progress')return {admitted:false,reason:'github-child-attempt-not-in-progress'};
             const slot=`${run.created_at.slice(0,10)}T03:00:00Z`;
             const servedSha=env.NIGHTLY_SERVED_SHA;

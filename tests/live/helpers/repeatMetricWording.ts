@@ -205,17 +205,18 @@ export function repeatMetricWordingVerdict(expected: ExpectedLines, page: PanelO
 }
 
 /**
- * Both Focus legs (J3.a, J3.b): a saved Focus take names no point (PO 2026-12-23, item 7), so its repeat has no target and nothing to
- * compare. This row proves that outcome: no attempt is stored and no comparison is shown. It is never credit for a comparison.
+ * Both Focus legs (J3.a, J3.b). A saved take that names no point gives its repeat no target and nothing to compare: no attempt is stored
+ * and no comparison is shown. A saved take whose verified missed point became the target (`saved-target-correct`) is the other case:
+ * then exactly one attempt is stored, and that same row binds this take and this repeat. It is never credit for a comparison.
  * J1.b keeps both comparison rows unchanged.
  */
 export const NO_COMPARISON_ROW = 'no repeat comparison is shown or stored without a target';
 export interface NoComparisonInput {
-    /** The reason the same-target row recorded; only `no-target-correct` (a PASS there) establishes that no target exists. */
+    /** The reason the same-target row PASSed with: `no-target-correct` or `saved-target-correct`; anything else establishes neither. */
     sameTargetReason: string | null;
     linkage: Linkage;
     /** Attempts bound to the repeat take, and attempts on the first take's recommendations; null = a read failed. */
-    stored: { boundToRepeat: number; onSource: number } | null;
+    stored: { boundToRepeat: number; onSource: number; sameAttempt: boolean } | null;
     page: { state: PanelObservation['state']; attemptLines: number; readsStable: boolean } | null;
 }
 
@@ -272,8 +273,19 @@ export async function readSettledPanel(o: {
     return { ...last, readsStable: last.readsStable && await o.stillHere() };
 }
 
-/** What must hold before the page is opened: a verified no-target repeat, a proven unlinked press and nothing stored. */
-export function noComparisonPrerequisite(input: Omit<NoComparisonInput, 'page'>): { verdict: 'FAIL' | 'HOLD'; detail: string; reason: string } | null {
+/**
+ * What must hold before the page is opened: a verified no-target repeat, a proven unlinked press and nothing stored. A repeat with the
+ * saved target is decided here, without the page: its one stored attempt is the binding itself.
+ */
+export function noComparisonPrerequisite(input: Omit<NoComparisonInput, 'page'>): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string; reason: string } | null {
+    if (input.sameTargetReason === 'saved-target-correct') {
+        if (input.linkage.kind !== 'linked') return { verdict: 'HOLD', detail: 'the practice press was not proven linked', reason: 'press_not_linked' };
+        if (!input.stored) return { verdict: 'HOLD', detail: 'the stored attempts could not be read', reason: 'server_read_failed' };
+        if (input.stored.boundToRepeat !== 1 || input.stored.onSource !== 1 || !input.stored.sameAttempt) {
+            return { verdict: 'FAIL', detail: 'the repeat of the saved target is not bound by exactly one attempt on its own take', reason: 'target_attempt_not_bound_once' };
+        }
+        return { verdict: 'PASS', detail: 'the repeat had the saved target and exactly one attempt binds it to that take, so nothing is compared without a target', reason: 'target-bound-once' };
+    }
     if (input.sameTargetReason !== 'no-target-correct') return { verdict: 'HOLD', detail: 'the repeat was not verified as correctly having no target', reason: 'no_target_unverified' };
     if (input.linkage.kind !== 'unlinked') return { verdict: 'HOLD', detail: 'the practice press was not proven unlinked', reason: 'press_not_unlinked' };
     if (!input.stored) return { verdict: 'HOLD', detail: 'the stored attempts could not be read', reason: 'server_read_failed' };
@@ -283,7 +295,7 @@ export function noComparisonPrerequisite(input: Omit<NoComparisonInput, 'page'>)
 
 export function noComparisonVerdict(input: NoComparisonInput): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string; evidence: Record<string, string | number | boolean | null> } {
     const { page } = input;
-    const evidence = { linkage: input.linkage.kind, boundToRepeat: input.stored?.boundToRepeat ?? null, onSource: input.stored?.onSource ?? null,
+    const evidence = { linkage: input.linkage.kind, boundToRepeat: input.stored?.boundToRepeat ?? null, onSource: input.stored?.onSource ?? null, sameAttempt: input.stored?.sameAttempt ?? null,
         panelState: page?.state ?? 'not_read', attemptLines: page?.attemptLines ?? null };
     const out = (verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, reason: string) => ({ verdict, detail, evidence: { ...evidence, reason } });
     const blocked = noComparisonPrerequisite(input);

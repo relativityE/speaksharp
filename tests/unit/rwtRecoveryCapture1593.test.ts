@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
     type BindingPage, type BindingRequest, type FenceCaptures, type RecoveryDb, type RecoveryQuery,
@@ -575,7 +577,7 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
         beforeFirst: { rows: complete([]), duplicateIdentity: false },
         beforeSuccessor: { rows: complete([{ id: 'left', user_id: U }]), duplicateIdentity: false },
         first: { recording: observed(true), snapshot: snap([row('left', L1)], L1), duplicate: false },
-        successor: { recording: observed(true), snapshot: snap([fenced, row('next', L2)], L2), duplicate: false },
+        successor: { recording: observed(true), snapshot: snap([fenced, row('next', L2)], L2), duplicate: false, created: true },
     });
     const afterSave = () => ({ snapshot: snap([fenced, row('next', L2, { status: 'completed' })], null), duplicateIdentity: false });
     const bound = (a: ReturnType<SessionCreateBinding['binding']>, b: ReturnType<SessionCreateBinding['binding']>) => ({ binding: (p: string) => (p === 'A' ? a : b) });
@@ -702,6 +704,30 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
         expect(await waited).toBe(true);
         // A take whose creation was never bound has no lease to confirm.
         expect(await b.awaitRelease('A', 20, 5)).toBe(false);
+    });
+
+    it('J5.c, nightly 51863138126: rows read before the next take was created hold; a row still missing after the server\'s answer fails', () => {
+        const early = (made: boolean) => { const c = captures(); c.successor = { ...c.successor!, created: made, snapshot: { ...c.successor!.snapshot,
+            rows: { state: 'observed', complete: true, value: (c.successor!.snapshot.rows as { value: readonly RecoverySession[] }).value.filter((r) => r.id !== 'next') } } }; return c; };
+        expect(run(early(false))).toMatchObject({ status: 'HOLD', detail: 'the next take\'s creation was not answered before its rows were read', evidence: { successorCreated: false } });
+        expect(run(early(true))).toMatchObject({ status: 'FAIL', detail: 'bound session row missing' });
+        // A known contradiction is still reported first.
+        const twice = early(false); twice.successor!.duplicate = true;
+        expect(run(twice).status).toBe('FAIL');
+    });
+
+    it('waits for the server\'s answer to the next take\'s creation, bounded, and stops at once when it comes', async () => {
+        const page = fakePage(); const b = new SessionCreateBinding(ORIGIN, () => U); b.attach(page); b.arm('B');
+        expect(await b.awaitCreation('B', 20, 5), 'nothing was asked').toBe(false);
+        const n = rpc(L2); page.emit(n.request);
+        expect(await b.awaitCreation('B', 20, 5), 'asked, not answered').toBe(false);
+        const waited = b.awaitCreation('B', 5_000, 5);
+        setTimeout(() => { void n.created(created('next', L2)); }, 30);
+        expect(await waited).toBe(true);
+        expect(await b.awaitCreation('A', 20, 5), 'another take\'s').toBe(false);
+        const spec = readFileSync(path.join(__dirname, '../live/rwt-abandon-and-two-tabs.live.spec.ts'), 'utf8');
+        expect(spec.indexOf("await creations.awaitCreation('B'")).toBeGreaterThan(spec.indexOf('fence.beforeSuccessor = await'));
+        expect(spec.indexOf('const successorRead = await readSnapshot(')).toBeGreaterThan(spec.indexOf("await creations.awaitCreation('B'"));
     });
 
     it('carries only states and counts to the receipt, never an identity', () => {
