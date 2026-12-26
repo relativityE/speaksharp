@@ -454,7 +454,8 @@ describe('TransformersJSEngine (Unit)', () => {
         };
         engine = new TransformersJSEngine(callbacks);
         await engine.init();
-        expect(callbacks.onModelLoadProgress).toHaveBeenCalledWith(50);
+        // 39.6 MB of the speech model's 79 MB and the engine file's 10 MB.
+        expect(callbacks.onModelLoadProgress).toHaveBeenCalledWith(44);
     });
 
     it('should handle non-Error catch during init', async () => {

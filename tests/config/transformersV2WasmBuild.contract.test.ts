@@ -1,12 +1,13 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 
 import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import { keepOrtScriptDir } from '../../scripts/lib/ortThreadScope.mjs';
+import { ENGINE_FILE_BYTES } from '../../frontend/src/services/transcription/engines/engineFileArrival';
 
 const viteConfig = readFileSync(resolve('frontend/vite.config.mjs'), 'utf8');
 
@@ -27,6 +28,14 @@ describe('Transformers.js v2 ORT build contract', () => {
             viteConfig.indexOf('server: {'),
         );
         expect(workerBlock).toContain('assetFileNames: assetFileName');
+    });
+
+    it('counts the engine file in the download bar at the installed package\'s real size', () => {
+        const dist = dirname(createRequire(resolve('frontend/package.json')).resolve('@xenova/transformers/dist/ort-wasm.wasm'));
+        const size = (variant: string) => statSync(resolve(dist, variant)).size;
+        expect(size('ort-wasm-simd-threaded.wasm')).toBe(ENGINE_FILE_BYTES);
+        const others = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm'].map(size);
+        expect(others.filter((bytes) => Math.abs(bytes / ENGINE_FILE_BYTES - 1) >= 0.1)).toEqual([]);
     });
 });
 

@@ -32,6 +32,7 @@ import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
 import { modelResponsePins } from '../candidateAssetRequests';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
+import { watchEngineFile, withEngineFile } from './engineFileArrival';
 import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
 import { mergeHintedFillers } from '../fillerHintMerge';
@@ -403,8 +404,8 @@ export class TransformersJSEngine extends STTEngine {
                 options.onModelLoadProgress(0);
             }
 
-            const aggregateProgress = createProgressAggregator(setupFileBytes(
-                (this.options as { resolvedCandidate?: Candidate }).resolvedCandidate ?? effectiveCandidate().candidate));
+            const aggregateProgress = createProgressAggregator(withEngineFile(setupFileBytes(
+                (this.options as { resolvedCandidate?: Candidate }).resolvedCandidate ?? effectiveCandidate().candidate)));
             const progress_callback = (data: ProgressEvent) => {
                 // The download cannot be aborted: a superseded attempt keeps reporting after teardown (review of 29c088e4).
                 if (superseded()) return;
@@ -429,6 +430,7 @@ export class TransformersJSEngine extends STTEngine {
                 env.useBrowserCache = false;
                 env.customCache = libraryLoader.cache;
             }
+            const engineFile = watchEngineFile(TRANSFORMERS_V2_WASM_PATH_PREFIX, progress_callback);
             try {
                 loaded = await pipeline(
                     'automatic-speech-recognition',
@@ -448,6 +450,7 @@ export class TransformersJSEngine extends STTEngine {
                     });
                     throw refused;
                 }
+                engineFile.loaded();
             } catch (error) {
                 const localError = libraryLoader?.refusal() ?? error;
                 // STRICT NO-HF: do NOT fall back to Hugging Face. Keep allowRemoteModels=false and fail
@@ -466,7 +469,7 @@ export class TransformersJSEngine extends STTEngine {
                     `${env.localModelPath}. Private STT is self-hosted and does not fetch from Hugging Face. ` +
                     `Original: ${localError instanceof Error ? localError.message : String(localError)}`,
                 );
-            } finally { libraryLoader?.release(); }
+            } finally { engineFile.stop(); libraryLoader?.release(); }
             if (superseded()) {
                 // Teardown already ran for this lifetime; a successor may own `transcriber`. Release the late pipeline
                 // and leave the successor's state alone.
