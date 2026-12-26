@@ -1499,7 +1499,9 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         });
         it(`negative control: any other request cut off by it (${how}) might have carried one, and holds`, async () => {
             for (const [url, method] of [['https://us.i.posthog.com/e/?data=abc', 'GET'], ['https://us.i.posthog.com/array', 'GET'], ['https://us.i.posthog.com/x/static/a.js', 'GET'],
-                [FILES[0]!, 'POST'], [FLAGS, 'GET'], ['https://us.i.posthog.com/e/', 'POST'], ['https://posthog.com.example.com/static/a.js', 'GET']] as const) {
+                [FILES[0]!, 'POST'], [FLAGS, 'GET'], ['https://us.i.posthog.com/e/', 'POST'], ['https://posthog.com.example.com/static/a.js', 'GET'],
+                ['https://notposthog.com/static/a.js', 'GET'], ['http://us-assets.i.posthog.com/static/a.js', 'GET'], ['https://us.i.posthog.com:8443/static/a.js', 'GET'],
+                ['https://us.i.posthog.com/decide/?v=3', 'POST'], ['https://us.i.posthog.com/flags/x', 'POST']] as const) {
                 expect(await closing({ how, last: (b) => pausedLoad(b, url, method) })).toEqual(heldAtClose);
             }
         });

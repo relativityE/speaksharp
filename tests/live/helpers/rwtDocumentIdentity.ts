@@ -64,13 +64,14 @@ export const STATED_PAGE_MAX_BYTES = 4 * STATED_BODY_MAX_BYTES;
 export const isPosthogControl = (pathname: string): boolean => /^\/(flags|decide)\/?$/i.test(pathname);
 
 /**
- * A PostHog request that cannot carry an event: the SDK's own files (GET /array/…, /static/…) or a control POST. Any other request might,
- * a GET included (older SDKs put events in the URL), so it is never one of these.
+ * A PostHog request that cannot carry an event: the SDK's own files (GET /array/…, /static/…) or a flags POST, over HTTPS to posthog.com
+ * or a subdomain. Any other request might, a GET included (older SDKs put events in the URL), so it is never one of these.
  */
 export const isPosthogEventless = (url: string, method: string): boolean => {
     try {
-        const { host, pathname } = new URL(url);
-        return POSTHOG_HOST.test(host) && ((method === 'GET' && /^\/(array|static)\/./.test(pathname)) || (method === 'POST' && isPosthogControl(pathname)));
+        const { protocol, host, pathname } = new URL(url);
+        return protocol === 'https:' && /^(?:[a-z0-9-]+\.)*posthog\.com$/.test(host)
+            && ((method === 'GET' && /^\/(array|static)\/./.test(pathname)) || (method === 'POST' && /^\/flags\/?$/.test(pathname)));
     } catch { return false; }
 };
 

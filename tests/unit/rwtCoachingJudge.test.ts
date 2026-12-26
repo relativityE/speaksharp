@@ -109,12 +109,13 @@ describe('rubric v2: grounding is judged PER PHRASE — one good phrase never ex
 
 describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef44f6ed)', () => {
     const actionable = { 'next:p3_duration': 0.99 };
-    // PO 2026-12-26, J3.b: an ordinary word nobody said is noted for review and no longer holds; a name or number still does.
+    // PO 2026-12-26, J3.b: an ordinary praise word nobody said is noted for review and no longer holds; a detail, name or number still does.
     it.each([
         ['nightly 51944661397: one unlisted praise word', 'Effective opening on updates lost across scattered tools.', 1],
         ['praise words in the middle', 'Your engaging, persuasive plan for the board was clear.', 2],
-        // Known and accepted by the PO: a made-up detail of ordinary words passes and is left to review (contradiction 0.01 / 0.02).
-        ['ordinary words that name a detail', "The board's red labels made the handoff clear.", 2],
+        ['how it was delivered', 'Your steady pace made the board plan clear.', 2],
+        ['how it was organised, as saved nightly answers put it', 'Your proposal had a clear arc from scattered tools to a shared board solution.', 3],
+        ['"each one" is a pronoun, not a quantity', 'An effective plan: each one on the board was clear.', 1],
     ])('%s → PASS, counted for review', (_l, well, words) => {
         const rows = judge(input(well, ADVICE_DUR), actionable, { well: 0.02 });
         expect(rows[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWell: 'PASS', groundingWellReason: 'ordinary_words_for_review', unsupportedDetailWords: words } });
@@ -128,6 +129,9 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
         ['an unlisted opener: not shown to be ordinary', 'Jordan board plan was clear.'], ['a name after a colon', 'Clear board plan: Maria owns every task.'],
         ['digits', 'You explained how the board saves 40 hours.'], ['one digit', 'You explained how 5 teams use the board.'], ['a percentage', 'The board plan saves 30% clearly.'],
         ['a number word', 'You explained how seven teams use the board.'], ['a multiplier', 'You explained how the board doubles updates.'],
+        ['a made-up detail (contradiction 0.01)', "The board's red labels made the handoff clear."], ['one made-up detail beside praise', 'Effective, vivid labels made the board clear.'],
+        ['signposts nobody spoke that way', 'Clear Third and Fourth signposts made the board easy to follow.'], ['success measures nobody gave', 'Effective success criteria for the board.'],
+        ['the quantity two', 'You explained how two teams use the board.'], ['the quantity two beside praise', 'Effective board plan with two owners.'],
         ['a name beside an ordinary word', 'Your engaging board plan for Maria was clear.'],
     ])('negative control: %s nobody said still holds: %s', (_l, well) => {
         expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' } });
@@ -165,9 +169,9 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
     it.each([
         ['The deadline reminders made the board concrete.', 1],
         ['Your dated labels made the shared board clear.', 2],
-    ])('a detail nobody said is still counted, beside spoken words: %s', (well, count) => {
+    ])('a detail nobody said still holds, beside spoken words: %s', (well, count) => {
         expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(count);
-        expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWellReason: 'ordinary_words_for_review', unsupportedDetailWords: count } });
+        expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWellReason: 'unsupported_detail', unsupportedDetailWords: count } });
     });
     it('negative control: only a plural matches, never a word that differs by its last letter (review of 93c9eb58)', () => {
         expect(unsupportedDetailCount('The rat was clear.', 'We track the rate every week.')).toBe(1);
