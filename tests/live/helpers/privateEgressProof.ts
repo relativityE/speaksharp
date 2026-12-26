@@ -568,7 +568,7 @@ export const READS: Readonly<Record<string, readonly string[]>> = {
             + `&session_progress_evaluations.${FORMULA}&session_progress_evaluations.eligible=eq.true&session_progress_evaluations.cohort_key=neq.<group>&limit=1`,
         'select=product,next_action_signal&id=eq.<id>&user_id=eq.<id>', 'select=id,user_id,created_at,status,product,pause_metrics,filler_counts&user_id=eq.<id>&id=in.(<ids>)',
         'select=id,created_at,user_id,status,product,pause_metrics,filler_counts,next_action_signal&user_id=eq.<id>&id=in.(<ids>)', 'select=id,user_id,product&user_id=eq.<id>&id=in.(<ids>)',
-        ...['', ',product'].map((more) => `select=id,ai_suggestions,transcript_state,next_action_signal,duration${more}&id=eq.<id>`),
+        ...['', ',product'].map((more) => `select=id,ai_suggestions,transcript,transcript_state,next_action_signal,duration${more}&id=eq.<id>`),
         // #38 (PO 2026-12-23): one take's counted words, and the two takes of one repeat. Bound to this account by `boundToOwner`.
         'select=id,filler_counts&user_id=eq.<id>&id=eq.<id>', 'select=id,filler_counts&user_id=eq.<id>&id=in.(<pair>)',
         // #1818: the same two takes with the measurements that say how each one's fillers were counted.
