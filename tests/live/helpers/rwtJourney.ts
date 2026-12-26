@@ -3163,11 +3163,12 @@ export async function focusCoachingRows(
     const omission = omissionClaimVerdict({ well, next, labels: request.openPoints?.labels ?? null });
     receipt.row('Focus coaching makes no omission claim', omission.status, omission.detail, { form: omission.form });
     // PO 2026-12-26: a name or number the speech does not hold is a bug, in either phrase. The take's saved transcript is read once,
-    // bounded (unreadable = HOLD), and used by the judge and the review packet below. The word digests let the nightly report compare
-    // J3.a's advice with J3.b's; they are never a verdict here.
+    // bounded (unreadable = HOLD), and used by the judge and the review packet below. The pair digest lets the nightly report compare
+    // J3.a's coaching with J3.b's; only an answer made for this request is comparable, never a saved copy. It is no verdict here.
     const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
     const invented = inventedDetailVerdict({ well, next, transcript, labels: request.openPoints?.labels });
-    receipt.row(INVENTED_DETAIL_ROWS.focus, invented.verdict, invented.detail, { ...invented.evidence, pairDigest: coachingPairDigest({ well, next }, evidenceRunId()) });
+    receipt.row(INVENTED_DETAIL_ROWS.focus, invented.verdict, invented.detail, { ...invented.evidence,
+        pairDigest: exchangeProvenance(takeExchanges, take).answerSource === 'fresh' ? coachingPairDigest({ well, next }, evidenceRunId()) : null });
     // #16 (nightly audit Dec 23): the "What went well" the person SEES never praises a point this take saved as not detected
     // (#2302 shows the coach's sentence only when every point was made; this is the independent check on the shown line). Same
     // labels and final statuses the judge input gets; an unsettled or unverified rail is HOLD.
