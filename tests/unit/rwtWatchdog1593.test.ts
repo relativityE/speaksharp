@@ -1485,6 +1485,37 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
         });
     }
 
+    /** A paused request that states no body, as the SDK's own files do. */
+    const pausedLoad = (b: Browser, url: string, method = 'GET', id = 'load') =>
+        b.cdp.emit('Fetch.requestPaused', { requestId: `fetch-${id}`, networkId: `net-${id}`, request: { url, method } });
+    const FILES = ['https://us-assets.i.posthog.com/array/key/config.js', 'https://us-assets.i.posthog.com/static/web-vitals.js?v=1'];
+    const FLAGS = 'https://us.i.posthog.com/flags/?v=2';
+
+    for (const how of ['close', 'detach-first'] as const) {
+        it(`nightly 51944661397: an SDK file or flags request cut off by a planned close (${how}) carries no event, so it does not lose the page (PASS)`, async () => {
+            for (const [url, method] of [...FILES.map((u) => [u, 'GET'] as const), [FLAGS, 'POST'] as const]) {
+                expect(await closing({ how, last: (b) => pausedLoad(b, url, method) })).toEqual([expect.objectContaining({ verdict: 'PASS', evidence: expect.objectContaining({ unprovenPages: 0 }) })]);
+            }
+        });
+        it(`negative control: any other request cut off by it (${how}) might have carried one, and holds`, async () => {
+            for (const [url, method] of [['https://us.i.posthog.com/e/?data=abc', 'GET'], ['https://us.i.posthog.com/array', 'GET'], ['https://us.i.posthog.com/x/static/a.js', 'GET'],
+                [FILES[0]!, 'POST'], [FLAGS, 'GET'], ['https://us.i.posthog.com/e/', 'POST'], ['https://posthog.com.example.com/static/a.js', 'GET']] as const) {
+                expect(await closing({ how, last: (b) => pausedLoad(b, url, method) })).toEqual(heldAtClose);
+            }
+        });
+        it(`negative control: an SDK file beside an event nobody read (${how}) never vouches for it`, async () => {
+            expect(await closing({ how, last: (b) => { pausedLoad(b, FILES[0]!); b.send('L1', [step('boot-1', b.wallMs())], { order: 'cdp-only' }); } })).toEqual(heldAtClose);
+        });
+    }
+    it('negative control: an SDK file load still holds when refused, never settled, reused, closed unplanned or crashed', async () => {
+        const last = (b: Browser) => pausedLoad(b, FILES[0]!);
+        expect(await closing({ last, ends: { error: new Error('cdpSession.send: Protocol error (Fetch.continueRequest): Invalid InterceptionId.') } })).toEqual(held('continuation-refused'));
+        expect(await closing({ last, ends: null })).toEqual(heldAtClose);
+        expect(await closing({ last: (b) => { pausedLoad(b, FILES[0]!); pausedLoad(b, FILES[1]!); } })).toEqual(heldAtClose);
+        expect(await closing({ last, planned: false })).toEqual(heldAtClose);
+        expect(await closing({ last, after: (b) => { b.page.emit('crash'); } })).toEqual(held('source-lost'));
+    });
+
     it('a browser id reused by a second paused request never carries the first one\'s proof (HOLD)', async () => {
         let earlier!: { body: Buffer; id: string };
         const before = (b: Browser) => { earlier = b.send('L1', [step('boot-1', at)], { url: SAME }); };
